@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Approval, Pending and Access adapt to folded and open screens. Completed
+  requests show the decision and, for one-time approvals, the grant expiry
+  and a link to Access.
+
 ## [0.21.0] - 2026-12-12
 
 ### Added

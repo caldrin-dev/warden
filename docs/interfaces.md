@@ -67,7 +67,7 @@ stable API for other clients. The code is in
 |---|---|---|
 | `GET /approve/{token}` | | The approval page for a pending request. |
 | `POST /approve/{token}/begin` | `{"window","target"}`: the chosen window, and the destination digest the page showed | Starts a passkey ceremony bound to the request and the duration the owner chose. An invalid duration outside `1m` through `365d` returns 400. A changed destination returns 409. |
-| `POST /approve/{token}/finish` | `{"ceremony","credential"}` | Verifies the assertion, and makes the grant. |
+| `POST /approve/{token}/finish` | `{"ceremony","credential"}` | Verifies the assertion and makes the grant. Returns the confirmation message and the grant expiry as `not_after` (Unix seconds). |
 | `POST /approve/{token}/deny` | `{}` | Denies the request. Takes no passkey. |
 | `GET /pending` | | The pending requests, each with Approve… and Deny buttons. |
 | `GET /pending/live` | | The pending requests' ids and seconds left, as JSON, for the page to refresh. Changes nothing. |

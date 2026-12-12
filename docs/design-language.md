@@ -151,10 +151,13 @@ it is decoration, and never animates in a way that delays the decision
 
 | Screen | Approve page layout |
 |---|---|
-| Under 600 px wide (phones, a folded foldable in portrait) | One column. The decision panel (grant duration, fingerprint and actions) is pinned to the bottom, so it is always reachable; the details scroll above it. |
-| 600 px wide and up (an unfolded foldable, tablets, desktop, a folded foldable in landscape) | Two columns: details on the left; decision panel on the right. The 64 px gap between them falls on the hinge of an unfolded foldable. |
-| 1000 px wide and up | Deny and Approve once stay side by side as on a phone. |
-| Up to 700 px tall | Compact spacing and type. The decision panel can scroll independently when a disclosure opens. |
+| Under 600 px wide, or portrait below 800 px wide | One column with the decision panel pinned to the bottom. Portrait foldables have a wider reading column. |
+| Landscape from 600 px wide, or any screen from 800 px wide | Two columns with a 64 px gap. Pending and Access pair adjacent cards within each section. |
+| Up to 700 px tall | Compact spacing and type. The decision panel scrolls independently when a disclosure opens. |
+
+After a decision, replace the countdown and controls with the broker's
+confirmation and a link to Pending. A one-time approval shows the grant
+expiry in local time, confirms no new rule was added and links to Access.
 
 The page uses `viewport-fit=cover` and pads with `env(safe-area-inset-*)`.
 Agent-controlled text (goals, agent names, session labels) wraps and stays in `<bdi>`; it
@@ -163,16 +166,15 @@ Pending and Access use cards on phones.
 
 ### Foldables
 
-Foldable phones such as the iPhone Duo are first-class targets. Its CSS
-viewport is not published; the sizes below assume a 3× scale from its panel resolutions
-(outer 1398 × 2034, inner 2670 × 1878) and must be checked on the device:
+Use the [iOS 27.1 simulator window sizes](https://individuation.dev/guides/iphone-duo-screen-sizes/)
+for the iPhone Duo. Safari toolbars can reduce the available height.
 
-| State | Viewport (CSS px) |
+| State | Window (points) |
 |---|---|
 | Folded, portrait | 466 × 678 |
 | Folded, landscape | 678 × 466 |
-| Unfolded, portrait | 626 × 890 |
-| Unfolded, landscape | 890 × 626 |
+| Unfolded, portrait | 669 × 951 |
+| Unfolded, landscape | 951 × 669 |
 
 ## Screenshots
 
@@ -181,5 +183,5 @@ screenshots of every page it touches at these sizes, in light and dark:
 
 - Small phone: 320 × 568 (no horizontal scroll)
 - Phone: 390 × 844
-- Foldable: 466 × 678, 678 × 466, 626 × 890, 890 × 626
+- Foldable: 466 × 678, 678 × 466, 669 × 951, 951 × 669, plus 626 × 890 and 890 × 626 for regression coverage
 - Desktop: 1280 × 800
