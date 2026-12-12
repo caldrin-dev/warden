@@ -63,6 +63,8 @@ main.wide>.warning{margin:0 0 16px;width:auto;max-width:none}
 .fp{display:flex;flex-direction:column;gap:4px}
 .fp>span,.reason>span{font-size:14px;font-weight:600;color:var(--muted)}
 .reason{border-left:3px solid var(--primary);padding-left:14px}
+.split .field:has(>.ssh-account){flex-flow:row wrap;column-gap:14px;align-items:center}
+.split .ssh-account~.detail{flex-basis:100%}
 .split .reason{font-size:19px;line-height:1.35;letter-spacing:-.015em;margin-block:10px}
 .split .reason>span{letter-spacing:normal;margin-bottom:4px}
 .split h1{overflow-wrap:anywhere;text-wrap:balance}
@@ -239,11 +241,26 @@ background:var(--surface);border:1px solid var(--line);border-radius:18px}
 .history td.who{min-width:12ch}
 .history td[data-label="Access"]{min-width:18ch}
 .history td[data-label="Access"] code{overflow-wrap:anywhere}}
-/* Open foldable, tablet, desktop: two columns, the gap falls on the hinge. */
-@media (min-width:600px){main.split{max-width:1040px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+/* Keep tall screens in reading order. Short folded landscape still needs two panes. */
+@media (min-width:800px), (min-width:600px) and (orientation:landscape){
+main.split{max-width:1040px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
 column-gap:64px;align-items:start;padding-top:28px}
+main.access,main[data-pending="list"]{max-width:1040px;display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));column-gap:32px;align-items:start}
+:is(main.access,main[data-pending="list"])>:not(.card),
+main.access>.card:not(.card + .card):not(:has(+ .card)){grid-column:1/-1}
+
 .split>.col:last-child{position:sticky;top:12px;max-height:calc(100dvh - 24px);overflow:auto;padding:2px}}
 @media (min-width:1000px){.btns{grid-template-columns:1fr 1fr}}
+@media (min-width:800px) and (orientation:landscape){
+main.split{padding:28px 40px;align-content:center;
+  min-height:calc(100dvh - 68px - env(safe-area-inset-top) - env(safe-area-inset-bottom))}
+.split h1{font-size:32px}
+.split .col{gap:16px}
+}
+@media (min-width:390px) and (max-width:599px) and (max-height:700px){
+main.split h1{font-size:25px}
+}
 /* Short screens (folded, landscape): tighter, so Approve and Deny stay on screen. */
 @media (max-height:700px){main{padding-top:10px;gap:10px}h1{font-size:23px}.col{gap:10px}.card{padding:12px;gap:10px}
 .fp .fingerprint{font-size:16px}.btn{height:48px}.done{padding-top:12px}.halo{width:150px;height:150px}.halo .mascot{width:112px;height:112px}}
@@ -273,7 +290,20 @@ body:has(#approval) header,body:has(.review) header{border:none}
 .review{gap:10px}
 .review h1{font-size:clamp(23px,6.2vw,29px)}
 .review .actions{margin-top:auto}
-@media (max-width:599px){
+.receipt-status,.receipt-row{margin:0;font-weight:600;color:var(--soft-ink)}
+.receipt-row{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 12px;
+  padding-block:16px;border-top:1px solid var(--line);font-size:15px;color:var(--muted)}
+.receipt-row strong{color:var(--ink)}
+@media (min-width:600px) and (max-width:799px) and (orientation:portrait){
+main.split,main.access,main[data-pending="list"],main.review{max-width:600px;padding-top:28px}
+.split h1{font-size:35px}
+.split .reason{margin-block:8px}
+@media (max-height:860px){
+main.split{padding-top:18px}
+main.split .fp{margin:12px 0}
+}
+}
+@media (max-width:599px), (max-width:799px) and (orientation:portrait){
 body:has(#approval),body:has(.review){display:flex;flex-direction:column;min-height:100dvh}
 main.split,main.review{flex:1}
 main.split>.col:last-child{position:sticky;bottom:0;margin:auto -20px -28px;

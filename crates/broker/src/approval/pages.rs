@@ -251,7 +251,7 @@ fn destination_access(
     match destination {
         Destination::Ssh(target) => html! {
             @if let Access::Ssh { user, .. } = &request.access {
-                span { "SSH as " strong { bdi { (user) } }
+                span.ssh-account { "SSH as " strong { bdi { (user) } }
                     @if target.mode == SshMode::Relay { " via the warden relay" }
                 }
                 (can_modify_badge("files and services"))

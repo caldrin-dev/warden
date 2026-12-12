@@ -18,6 +18,8 @@ Usage: scripts/playwright-run.sh scripts/check-grants-live.py <out-dir>
     keeps what it says about its certificate;
   - a poll that changes only the idle time updates that text in place.
 
+  Also check Duo layouts and the receipt after a simulated approval or denial.
+
   And the "pending" and "pending-empty" fixtures, with a mocked GET /pending/live
   and GET /pending:
 
@@ -445,6 +447,7 @@ def run():
                              f"{e.message.splitlines()[0]}\nhint: {INSTALL_HINT}") from e
         try:
             run_checks(browser, mock, origin, url, out, listed, with_new, empty, check)
+            check_decisions(browser, origin, check)
         finally:
             browser.close()
             server.shutdown()
@@ -452,6 +455,44 @@ def run():
     for failure in failures:
         print(f"error: {failure}", file=sys.stderr)
     return 1 if failures else 0
+
+
+def check_decisions(browser, origin, check):
+    page = browser.new_page(timezone_id="UTC", locale="en-US")
+    page.add_init_script("""navigator.credentials.get = async () => ({
+      id: 'fixture', type: 'public-key', rawId: new ArrayBuffer(1),
+      response: {}, getClientExtensionResults: () => ({})
+    })""")
+    page.route("**/begin", lambda route: route.fulfill(json={
+        "options": {"publicKey": {"challenge": "AAAA"}}, "ceremony": "fixture"
+    }))
+    page.route("**/finish", lambda route: route.fulfill(json={
+        "message": "Approved for 1h.", "not_after": 1893456000
+    }))
+    page.route("**/deny", lambda route: route.fulfill(json={"message": "Denied."}))
+    url = origin + "/approve-ssh-cert.html"
+    page.goto(url)
+    for width, height, paired in [(466, 678, False), (669, 951, False),
+                                  (669, 819, False), (951, 669, True), (678, 466, True)]:
+        page.set_viewport_size({"width": width, "height": height})
+        left, right = page.locator("#approval > .col").all()
+        side_by_side = right.bounding_box()["x"] > left.bounding_box()["x"] + 100
+        visible = page.locator("#set-up-rule").bounding_box()
+        check(f"decision layout at {width}x{height}",
+              side_by_side == paired and visible["y"] + visible["height"] <= height
+              and page.evaluate("document.documentElement.scrollWidth <= innerWidth"),
+              str(visible))
+    for action, message in [("approve", "Approved for 1h."), ("deny", "Denied.")]:
+        page.goto(url)
+        page.locator("#" + action).click()
+        page.locator(".receipt-status").wait_for()
+        receipt = page.locator("#approval").inner_text()
+        check(f"{action} replaces the countdown and controls",
+              message in receipt and not page.locator("#countdown, #approval button").count()
+              and page.locator('#approval a[href="/pending"]').count() == 1
+              and ("Jan 1, 2030" in receipt) == (action == "approve")
+              and ("No rule added" in receipt) == (action == "approve"), receipt)
+    page.close()
 
 
 def run_checks(browser, mock, origin, url, out, listed, with_new, empty, check):

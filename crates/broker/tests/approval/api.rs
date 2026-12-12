@@ -151,7 +151,8 @@ async fn api_request_notifies_and_approves() {
 
     let approved = broker.approve(&token, Window::M15).await;
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
-    assert_eq!(approved.body, r#"{"message":"Approved for 15m."}"#);
+    let receipt: serde_json::Value = serde_json::from_str(&approved.body).unwrap();
+    assert_eq!(receipt["message"], "Approved for 15m.");
 
     let RequestStatus::Approved(view) = status(&broker, &created.id).await else {
         panic!("expected approved");
@@ -159,6 +160,7 @@ async fn api_request_notifies_and_approves() {
     let now = broker.clock.now();
     assert_eq!(view.not_before, now);
     assert_eq!(view.not_after, now + 900);
+    assert_eq!(receipt["not_after"], view.not_after);
     assert_eq!(
         view.access,
         GrantAccess::Api(ApiGrant {

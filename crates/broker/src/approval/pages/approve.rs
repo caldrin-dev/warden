@@ -9,7 +9,7 @@ use crate::requests::{Destination, LinkHosts, PendingView};
 fn question(view: &PendingView) -> Markup {
     html! {
         h1 {
-            "Allow " em { bdi { (view.agent) } }
+            span.prompt { "Allow " } em { bdi { (view.agent) } }
             @match &view.request.access {
                 Access::Ssh { target, .. } => {
                     " to run commands on " em { bdi { (target) } }
@@ -19,7 +19,7 @@ fn question(view: &PendingView) -> Markup {
                 Access::CommitSigning {} => " to sign commits",
                 Access::Release { .. } => " to publish a release",
             }
-            "?"
+            span.prompt { "?" }
         }
     }
 }

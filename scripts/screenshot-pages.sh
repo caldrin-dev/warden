@@ -23,7 +23,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 base="$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1")"
 home="$(python3 -I -c 'import os; print(os.path.realpath(os.path.expanduser("~")))')"
 out="$base/warden-pages"
-sizes=(320x568 390x844 466x678 678x466 626x890 890x626 1280x800)
+sizes=(320x568 390x844 466x678 678x466 626x890 890x626 669x951 951x669 1280x800)
 shots="$out/shots"
 
 if [[ "$base" == "$root" || "$base" == "$root"/* ]]; then

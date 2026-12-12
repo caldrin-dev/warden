@@ -706,6 +706,7 @@ async fn approve_finish(
         Err(refusal) => return *refusal,
     };
     let grant_id = grant.grant_id.clone();
+    let not_after = grant.not_after;
     // The grants the owner's digest bound; approving must end exactly these.
     let replaces: Vec<Id> = view
         .github
@@ -729,7 +730,11 @@ async fn approve_finish(
         Err(e) => return request_error(&e),
     }
     tracing::info!(request = %view.id, grant = %grant_id, "request approved");
-    done(format!("Approved for {}.", binding.window))
+    Json(serde_json::json!({
+        "message": format!("Approved for {}.", binding.window),
+        "not_after": not_after,
+    }))
+    .into_response()
 }
 
 /// Why a ceremony bound to `binding` found its request no longer pending at `now`.

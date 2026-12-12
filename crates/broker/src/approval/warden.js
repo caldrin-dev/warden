@@ -126,6 +126,42 @@
     }
     duration?.addEventListener('input', updatePresets);
     let expired = false;
+    let timer;
+    const complete = (done, approved) => {
+      if (!done.message) throw new Error('Decision unknown. Check Access before retrying.');
+      window.clearTimeout(timer);
+      const status = el('p', 'receipt-status', done.message);
+      status.tabIndex = -1;
+      approval.querySelector('.expiry').replaceWith(status);
+      const prompts = approval.querySelectorAll('.prompt');
+      prompts[0].textContent = 'Request for ';
+      prompts[1].remove();
+
+      const panel = approval.lastElementChild;
+      const details = panel.querySelector('.disclosure');
+      details.open = false;
+      const actions = el('div', 'actions');
+      const link = (href, label, style) => {
+        const anchor = el('a', 'btn ' + style, label);
+        anchor.href = href;
+        actions.append(anchor);
+      };
+      panel.replaceChildren();
+      if (approved) {
+        if (Number.isSafeInteger(done.not_after)) {
+          const end = new Date(done.not_after * 1000);
+          panel.append(el('p', 'receipt-row', 'Grant expiry', el('strong', '',
+            end.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))));
+        }
+        panel.append(el('p', 'receipt-row', 'Automatic approval', el('strong', '', 'No rule added')));
+        link('/grants', 'View access', 'approve');
+      }
+      link('/pending', 'Back to requests', approved ? 'ghost' : 'approve');
+      panel.append(details, actions);
+      panel.scrollTop = 0;
+      status.focus();
+      window.scrollTo(0, 0);
+    };
 
     setupRule?.addEventListener('click', () => {
       const params = new URLSearchParams({ window: duration.value.trim() });
@@ -146,7 +182,7 @@
         show('Confirm with your passkey…', true);
         const credential = await getAssertion(begun.options);
         const done = await post(`${base}/finish`, { ceremony: begun.ceremony, credential });
-        show(done.message, true);
+        complete(done, true);
       } catch (error) {
         show(error.message, false);
         busy(controls, expired);
@@ -157,7 +193,7 @@
       busy(controls, true);
       try {
         const done = await post(`${base}/deny`, {});
-        show(done.message, true);
+        complete(done, false);
       } catch (error) {
         show(error.message, false);
         busy(controls, expired);
@@ -174,7 +210,7 @@
         countdown.textContent = left > 0 ? `expires in ${mins}:${secs}` : 'expired';
         expired = left === 0;
         if (expired) busy(controls, true);
-        else window.setTimeout(tick, 1000);
+        else timer = window.setTimeout(tick, 1000);
       };
       tick();
     }
