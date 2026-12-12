@@ -130,6 +130,8 @@ fn app_error(reason: &str) -> PolicyError {
 /// decoder produces is wiped after parsing. Accepted residual: the copies inside the HTTP stack are not wiped.
 #[derive(Clone)]
 pub struct GithubAppKey {
+    /// Explicit routing restriction. Absent only on a legacy singleton.
+    pub(crate) owner: Option<String>,
     app_id: String,
     installation_id: u64,
     key: Arc<KeyPair>,
@@ -153,6 +155,7 @@ impl GithubAppKey {
         Ok(Self {
             app_id,
             installation_id,
+            owner: None,
             key: parse_rsa_key(pem).map_err(app_error)?,
             permissions: GithubPermissionPolicy::legacy(),
         })
@@ -339,6 +342,8 @@ impl GithubTokenPolicy {
 /// What doctor found about the GitHub App.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GithubAppProbe {
+    /// Explicit owner mappings, without key material.
+    Accounts(Vec<(String, GithubTokenPolicy)>),
     /// It loads.
     Loaded {
         /// The App's id.

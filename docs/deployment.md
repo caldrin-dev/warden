@@ -422,7 +422,7 @@ cached: an edit in 1Password takes effect on the next request.
       first. Keep the old public key listed, so that earlier tags still verify.
 
 7. **Optional: add a GitHub App**, for [GitHub tokens for agents](github-app.md). Create
-   the App as that page says, then put its id, its installation id and its private key in one
+   one App per account. Put each owner login, App id, installation id and private key in its own
    item tagged `warden:github-app` ([the fields](1password-items.md#github-app)). `warden-server
    doctor` checks that it loads. A token is a credential the agent holds for an hour, and
    revoking does not recall it, so read

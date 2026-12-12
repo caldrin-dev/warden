@@ -234,7 +234,7 @@ impl Requests {
         let Access::GithubToken(access) = &req.access else {
             return;
         };
-        if github_scope::check_request(access).is_err() {
+        if github_scope::owner(&access.repositories).is_err() {
             return;
         }
         let reason = match why {
@@ -270,14 +270,14 @@ impl Requests {
         agent: &AgentName,
         github: &GithubTokenAccess,
     ) -> Result<Checked, RequestError> {
-        github_scope::check_request(github)?;
+        let owner = github_scope::owner(&github.repositories)?;
         // Does not read the key: any enrolled agent can get this far. No App is
         // refused as not configured, an unusable one as unavailable.
         // The refusals of a request for more than the owner allows are audited: an
         // agent that probes for permissions it was not offered is what the owner
         // reads the log for. They hold fixed texts and known permission names only.
         let permissions = self
-            .new_github_permissions(github.extra_permissions.as_ref())
+            .new_github_permissions(owner, github.extra_permissions.as_ref())
             .await?;
         Ok(Checked {
             read: None,

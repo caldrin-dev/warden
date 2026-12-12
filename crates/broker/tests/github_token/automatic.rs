@@ -482,3 +482,27 @@ async fn automatic_rule_for_a_set_requires_the_whole_set() {
     let pending = parsed(&create(&broker, &key, &just_one).await);
     assert_eq!(status(&broker, &pending.id).await, RequestStatus::Pending);
 }
+
+#[tokio::test]
+async fn remembered_permission_does_not_follow_the_name_to_another_account() {
+    let (broker, upstream, key) = start().await;
+    enable(&broker, &upstream).await;
+    let other = "example-org/example-repo";
+    broker.backend.set_github_accounts(vec![
+        ("example-owner", super::github_app_key().0),
+        (
+            "example-org",
+            warden_broker::policy::GithubAppKey::new(
+                "987654".into(),
+                super::INSTALLATION_ID + 1,
+                warden_broker::testkit::github_app::RSA2048_PKCS8,
+            )
+            .unwrap(),
+        ),
+    ]);
+    let before = upstream.received().len();
+    let request = TestBroker::github_token_request("Push the fix", Window::M15, &[other]);
+    let response = parsed(&create(&broker, &key, &request).await);
+    assert_eq!(status(&broker, &response.id).await, RequestStatus::Pending);
+    assert_eq!(before, upstream.received().len());
+}

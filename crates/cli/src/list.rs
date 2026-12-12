@@ -157,11 +157,17 @@ pub fn render(offers: &Offers, repo: Option<&Repository>) -> String {
             Some(window) => writeln!(out, "GitHub tokens: available, up to {window}"),
             None => writeln!(out, "GitHub tokens: available"),
         };
-        if let Some(default) = &offers.github.default_permissions {
+        let policy = match repo {
+            Some(Repository::Offer(local)) => local
+                .github_permissions
+                .as_deref()
+                .unwrap_or(&offers.github),
+            _ => &offers.github,
+        };
+        if let Some(default) = &policy.default_permissions {
             let _ = writeln!(out, "  Default permissions: {}", sanitize(default.as_str()));
         }
-        if let Some(extras) = offers
-            .github
+        if let Some(extras) = policy
             .extra_permissions
             .as_ref()
             .and_then(GrantedPermissions::without_metadata)

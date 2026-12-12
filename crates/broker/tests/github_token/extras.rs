@@ -363,3 +363,29 @@ async fn sensitive_request_page_offers_the_shared_presets() {
         "{body}"
     );
 }
+
+#[tokio::test]
+async fn extra_permissions_are_local_to_the_selected_owner() {
+    let (broker, key, upstream) = configured_on_fake().await;
+    let allowed =
+        warden_broker::testkit::github_app::app_with_permissions(GithubPermissionPolicy {
+            default: set("contents:read"),
+            allowed_extras: set("checks:write"),
+        });
+    let other = warden_broker::policy::GithubAppKey::new(
+        "987654".into(),
+        super::INSTALLATION_ID + 1,
+        warden_broker::testkit::github_app::RSA2048_PKCS8,
+    )
+    .unwrap();
+    broker
+        .backend
+        .set_github_accounts(vec![("example-owner", allowed), ("example-org", other)]);
+    let request = with_extras_for(Window::D7, &["example-org/example-repo"], "checks:write");
+    let (status, body) = post(&broker, &key, &request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains(EXTRA_NOT_ALLOWED));
+    let (status, body) = post(&broker, &key, &with_extras(Window::D7, "checks:write")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert!(upstream.received().is_empty());
+}

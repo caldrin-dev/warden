@@ -138,9 +138,19 @@ impl OnePasswordConnect {
         CommitSigningProbe::of(read)
     }
 
-    /// Load the GitHub App and drop it.
+    /// Load all agent Apps and retain only their public account and installation details.
     pub async fn probe_github_app(&self) -> GithubAppProbe {
-        GithubAppProbe::of(self.github_app().await)
+        match self.github_apps().await {
+            Ok(mut apps) if apps.len() == 1 && apps[0].owner.is_none() => {
+                GithubAppProbe::of(Ok(apps.remove(0)))
+            }
+            Ok(apps) => GithubAppProbe::Accounts(
+                apps.into_iter()
+                    .filter_map(|app| app.owner.clone().map(|name| (name, app.policy())))
+                    .collect(),
+            ),
+            Err(error) => GithubAppProbe::of(Err(error)),
+        }
     }
 
     /// Load every release signing key, check them against one another, the commit

@@ -121,16 +121,8 @@ async fn attempt(
     {
         return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
     }
-    if !(Window::MIN.secs()..=Window::MAX.secs()).contains(&active.window_secs)
-        || !active.window_secs.is_multiple_of(60)
-    {
-        return Err(refused(
-            StatusCode::FORBIDDEN,
-            "invalid stored grant duration",
-        ));
-    }
-    // Read once, before GitHub is asked: an owner's default that cannot be read
-    // refuses here, and the check after the mint compares only the grant.
+    let owner = request.repository.owner();
+    check_grant_scope(&active, owner)?;
     let mint = state.requests.github_mint_set(&active, wanted).await?;
     let permissions = narrowed(wanted, mint)?;
     let ActiveGithubToken {
@@ -140,15 +132,8 @@ async fn attempt(
         ..
     } = active;
 
-    let key = state
-        .backend
-        .github_app()
-        .await
-        .map_err(RequestError::from)?;
-    let current = key.policy();
-    if current.destination_digest() != grant.digest {
-        return Err(refused(StatusCode::CONFLICT, APP_CHANGED));
-    }
+    let default = wanted.is_none().then_some(&permissions);
+    let key = checked_app(state, owner, &grant.digest, default).await?;
     // Taken before GitHub is asked, so that refused calls cost GitHub nothing. A call
     // GitHub then refuses as unreachable still counts against the hour.
     if !state.requests.take_mint(agent).await? {
@@ -158,6 +143,7 @@ async fn attempt(
         &state.github,
         &key,
         repository.id,
+        owner,
         &permissions,
         state.clock.now(),
     )
@@ -179,6 +165,9 @@ async fn attempt(
         .append(event)
         .await
         .map_err(RequestError::from)?;
+    // Re-read routing before the final grant checks. A removed installation
+    // or narrower default during GitHub's call must withhold the token.
+    checked_app(state, owner, &grant.digest, default).await?;
     if !state
         .requests
         .automatic_grant_key_matches(&grant_id, agent, authenticated_key)
@@ -196,6 +185,40 @@ async fn attempt(
         repository_id: repository.id,
         permissions: Some(minted.granted.into()),
     })
+}
+
+fn check_grant_scope(active: &ActiveGithubToken, owner: &str) -> Result<(), Failure> {
+    if !(Window::MIN.secs()..=Window::MAX.secs()).contains(&active.window_secs)
+        || !active.window_secs.is_multiple_of(60)
+    {
+        return Err(refused(
+            StatusCode::FORBIDDEN,
+            "invalid stored grant duration",
+        ));
+    }
+    if !active.repository.name.owner().eq_ignore_ascii_case(owner) {
+        return Err(refused(StatusCode::CONFLICT, APP_CHANGED));
+    }
+    Ok(())
+}
+
+async fn checked_app(
+    state: &AppState,
+    owner: &str,
+    digest: &str,
+    default: Option<&PermissionSet>,
+) -> Result<crate::policy::GithubAppKey, Failure> {
+    let app = state
+        .backend
+        .github_app(owner)
+        .await
+        .map_err(RequestError::from)?;
+    if app.policy().destination_digest() != digest
+        || default.is_some_and(|set| !app.permissions().default.covers_all(set))
+    {
+        return Err(refused(StatusCode::CONFLICT, APP_CHANGED));
+    }
+    Ok(app)
 }
 
 fn mint_refusal(agent: &AgentName, error: &github_app::MintError) -> Failure {

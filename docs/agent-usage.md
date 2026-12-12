@@ -994,6 +994,11 @@ of this, and the owner sees every signature in the audit log.
 
 ### GitHub tokens
 
+Use a separate request for each repository owner. The broker selects the
+App automatically. Run `warden list` in the checkout to see that account's
+permissions. After a repository transfer, update the Git remote and request
+a new grant for the new name. A renewal cannot cross accounts.
+
 Once, on each machine, and needing no grant: `warden setup github`. It points git's global
 `credential.https://github.com.helper` at warden alone, first an empty value, which drops the
 helpers configured before it, then `!<warden> git-credential`. It writes `~/.local/bin/gh`, a

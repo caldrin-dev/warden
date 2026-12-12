@@ -273,15 +273,10 @@ impl Requests {
         let secs: i64 = row.try_get("window_secs")?;
         let window = Window::from_secs(secs)
             .map_err(|_| RequestError::Corrupt(format!("invalid {} window", kind.name())))?;
-        // The key or App is read so that a broker that lost it says so here, on the
-        // screen the owner is looking at, rather than on the approval page.
-        match kind {
-            OneAtATime::CommitSigning => {
-                self.approvable_commit_signing_policy().await?;
-            }
-            OneAtATime::GithubToken => {
-                self.github_token_policy().await?;
-            }
+        // Check the signing key here. GitHub renewals check the selected App
+        // when resolving the grant's current repository names below.
+        if kind == OneAtATime::CommitSigning {
+            self.approvable_commit_signing_policy().await?;
         }
         let renewing = renewing_scope(&row, kind)?;
         let access = match &renewing {
@@ -377,10 +372,33 @@ impl Requests {
     /// What the repositories of `scope` are called on GitHub now, with the name the
     /// grant has for any that changed. Nothing is stored.
     async fn current_names(&self, scope: &GrantScope) -> Result<Resolution, RequestError> {
-        let app = self.backend.github_app().await?;
+        let owner = scope
+            .list()
+            .first()
+            .ok_or(RequestError::NotFound)?
+            .name
+            .owner();
+        if scope
+            .list()
+            .iter()
+            .any(|r| !owner.eq_ignore_ascii_case(r.name.owner()))
+        {
+            return Err(RequestError::Corrupt("mixed GitHub owners".into()));
+        }
+        let app = self.backend.github_app(owner).await?;
         let ids: Vec<u64> = scope.list().iter().map(|r| r.id).collect();
         let answer = github_app::current_names(&self.github, &app, &ids, self.clock.now()).await;
-        resolution_of(answer, Some(scope))
+        let resolution = resolution_of(answer, Some(scope))?;
+        if let Resolution::Resolved(repos) = &resolution
+            && repos
+                .iter()
+                .any(|r| !owner.eq_ignore_ascii_case(r.name.owner()))
+        {
+            return Err(RequestError::Rejected(
+                "repository changed owner; request a new grant".into(),
+            ));
+        }
+        Ok(resolution)
     }
 
     /// Tell the owner about every commit signing and GitHub token grant about to end.

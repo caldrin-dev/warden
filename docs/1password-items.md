@@ -152,9 +152,14 @@ for the old key: see [rotating the key](threat-model.md#rotating-the-commit-sign
 
 ## GitHub App
 
-Tag: `warden:github-app`. Optional: with no such item, GitHub tokens are off. More than one
-is an error, and the local backend cannot hold one. An item with three fields, matched by label like the other items (case-sensitive, each label
-once):
+Tag: `warden:github-app`. Optional. Without an item GitHub tokens are off.
+The local backend cannot hold these items. Set one text field `owner` per
+item to the GitHub login of the account that owns the repositories. A single
+legacy item can omit it. Multiple items must all specify distinct owners
+(case-insensitive) and distinct installation IDs. Empty, malformed or duplicate
+owner fields disable routing. A bad App key prevents minting for every account.
+Each item has three other required fields, matched by label (case-sensitive,
+each label once).
 `app_id` (the App's id), `installation_id` (a positive number) and `private_key` (the
 App's RSA private key as PEM, PKCS#1 or PKCS#8, unencrypted, at least 2048 bits). Add them in
 1Password as custom fields, text for the two ids and concealed for the key; the item's category

@@ -142,6 +142,9 @@ pub enum OfferPart {
 /// `GET /v1/offers/repository/{owner}/{name}` answers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepositoryOffer {
+    /// Account-specific policy, only for a covered repository with explicit owner routing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_permissions: Option<Box<GithubOffer>>,
     /// The repository asked about.
     pub repository: RepoName,
     /// Whether the agent App covers it.

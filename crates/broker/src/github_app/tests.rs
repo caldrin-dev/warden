@@ -69,7 +69,15 @@ fn answer_body(token: &str, expires_at: &str, extra: &Value) -> Scripted {
 async fn mint_set(permissions: &PermissionSet, scripted: Scripted) -> Result<Minted, MintError> {
     let (upstream, api) = upstream().await;
     upstream.script_github_token(scripted);
-    mint(&api, &github_app_key().0, REPO_ID, permissions, NOW).await
+    mint(
+        &api,
+        &github_app_key().0,
+        REPO_ID,
+        "example-owner",
+        permissions,
+        NOW,
+    )
+    .await
 }
 
 async fn mint_with(scripted: Scripted) -> Result<InstallationToken, MintError> {
@@ -118,9 +126,16 @@ async fn mint_names_one_repository_id_with_fixed_permissions_and_headers() {
     let (upstream, api) = upstream().await;
     upstream.script_github_token(created("ghs_test", EXPIRES_AT));
     let (key, public) = github_app_key();
-    mint(&api, &key, REPO_ID, &PermissionSet::legacy(), NOW)
-        .await
-        .unwrap();
+    mint(
+        &api,
+        &key,
+        REPO_ID,
+        "example-owner",
+        &PermissionSet::legacy(),
+        NOW,
+    )
+    .await
+    .unwrap();
     let received = upstream.received();
     assert_eq!(received.len(), 1);
     let request = &received[0];
@@ -269,6 +284,7 @@ async fn mint_fails_closed_when_upstream_is_untrusted() {
         &api,
         &github_app_key().0,
         REPO_ID,
+        "example-owner",
         &PermissionSet::legacy(),
         NOW,
     )
@@ -288,6 +304,7 @@ async fn mint_waits_for_a_held_answer() {
             &api,
             &github_app_key().0,
             REPO_ID,
+            "example-owner",
             &PermissionSet::legacy(),
             NOW,
         )
@@ -570,14 +587,12 @@ async fn errors_carry_no_github_text() {
                "repositories": [{"id": REPO_ID, "full_name": MARKER}],
                "permissions": {"metadata": "read"}}),
     ];
-    // Whether `mint` and `resolve` must refuse each body. `mint` ignores names, so
-    // the third body is only a refusal for `resolve`.
-    let must_fail = [(true, true), (true, true), (false, true)];
-    for (body, (mint_fails, resolve_fails)) in bodies.into_iter().zip(must_fail) {
+    // Even with the approved ID, an unreadable owner must refuse the token.
+    for body in bodies {
         let minted = mint_with(Scripted::with_body(201, body.to_string())).await;
         let resolved = resolve_with(&[REPO], Scripted::with_body(201, body.to_string())).await;
-        assert_eq!(minted.is_err(), mint_fails, "{body}");
-        assert_eq!(resolved.is_err(), resolve_fails, "{body}");
+        assert!(minted.is_err());
+        assert!(resolved.is_err());
         for err in [minted.err(), resolved.err()].into_iter().flatten() {
             assert!(!format!("{err:?} {err}").contains(MARKER), "{err:?}");
         }
@@ -624,9 +639,16 @@ async fn mint_asks_for_the_set() {
         ("contents", "write"),
         ("metadata", "read"),
     ]));
-    mint(&api, &github_app_key().0, REPO_ID, &asked, NOW)
-        .await
-        .unwrap();
+    mint(
+        &api,
+        &github_app_key().0,
+        REPO_ID,
+        "example-owner",
+        &asked,
+        NOW,
+    )
+    .await
+    .unwrap();
     let body: Value = serde_json::from_slice(&upstream.received()[0].body).unwrap();
     assert_eq!(
         body["permissions"],

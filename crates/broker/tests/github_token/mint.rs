@@ -747,3 +747,74 @@ async fn legacy_grant_mints_legacy() {
         "contents:write,issues:write,metadata:read,pull_requests:write"
     );
 }
+
+#[tokio::test]
+async fn adding_an_account_keeps_the_old_grant_and_routes_the_same_repo_name() {
+    let upstream = fake_github().await;
+    let (broker, key) =
+        configured(TestBroker::with_github(super::api_of(&upstream), 2).await).await;
+    let old = approve(&broker, &upstream, "bot", Window::D30).await;
+    let other = "example-org/example-repo";
+    let second_id = INSTALLATION_ID + 1;
+    broker.backend.set_github_accounts(vec![
+        ("example-owner", super::github_app_key().0),
+        (
+            "example-org",
+            GithubAppKey::new("987654".into(), second_id, RSA2048_PKCS8).unwrap(),
+        ),
+    ]);
+    let new = approve_repositories(&broker, &upstream, "bot", Window::D30, &[(2001, other)]).await;
+    for (repo, id, installation, grant) in [
+        (REPO_A, 1001, INSTALLATION_ID, old),
+        (other, 2001, second_id, new),
+    ] {
+        upstream.script_github_token(created_for(&broker, TOKEN, id, repo));
+        let resp = mint_for(&broker, &key, repo).await;
+        assert_eq!(resp.status, StatusCode::OK);
+        assert_eq!(resp.json()["grant_id"], grant);
+        assert_eq!(
+            upstream.received().last().unwrap().path_and_query,
+            format!("/app/installations/{installation}/access_tokens")
+        );
+    }
+    let limited = mint(&broker, &key).await;
+    assert_refused(
+        &broker,
+        &limited,
+        StatusCode::TOO_MANY_REQUESTS,
+        HOURLY_LIMIT,
+    );
+}
+
+#[tokio::test]
+async fn changing_installation_during_mint_withholds_the_token() {
+    let (broker, upstream, key, _) = granted().await;
+    let (gate, call) = held_mint(&broker, &upstream, &key).await;
+    broker.backend.set_github_app(Some(
+        GithubAppKey::new(APP_ID.into(), INSTALLATION_ID + 1, RSA2048_PKCS8).unwrap(),
+    ));
+    gate.open();
+    assert_refused(
+        &broker,
+        &call.await.unwrap(),
+        StatusCode::CONFLICT,
+        "the GitHub App changed",
+    );
+}
+
+#[tokio::test]
+async fn same_repository_id_under_a_new_owner_requires_new_approval() {
+    let (broker, upstream, key, _) = granted().await;
+    upstream.script_github_token(created_for(
+        &broker,
+        TOKEN,
+        1001,
+        "example-org/example-repo",
+    ));
+    assert_refused(
+        &broker,
+        &mint(&broker, &key).await,
+        StatusCode::CONFLICT,
+        REPOSITORY_UNREACHABLE,
+    );
+}

@@ -48,7 +48,7 @@ impl TestBroker {
         let key = self
             .state
             .backend
-            .github_app()
+            .github_app(scope.list().first().map_or("", |r| r.name.owner()))
             .await
             .expect("the broker holds an App");
         let policy = key.policy();

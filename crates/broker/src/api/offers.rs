@@ -35,7 +35,7 @@ pub(super) async fn list(
         backend.list_ssh_targets(),
         backend.list_api_secrets(),
         backend.has_github_app(),
-        backend.github_permissions(),
+        backend.github_permissions(None),
         backend.has_commit_signing_key(),
         backend.has_release_signing(),
         backend.has_release_app(),

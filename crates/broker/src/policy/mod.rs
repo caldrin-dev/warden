@@ -323,22 +323,25 @@ pub trait SecretBackend: Send + Sync + 'static {
     /// [`PolicyError::Unavailable`].
     async fn has_commit_signing_key(&self) -> Result<bool, PolicyError>;
 
-    /// Load the GitHub App: its ids and RSA private key, in one read of its item.
+    /// Load the agent App for the requested repository owner.
     /// Only the 1Password backend can hold one.
     ///
     /// # Errors
     /// [`PolicyError::NoGithubApp`] if none is configured,
     /// [`PolicyError::GithubApp`] or [`PolicyError::Unavailable`].
-    async fn github_app(&self) -> Result<GithubAppKey, PolicyError>;
+    async fn github_app(&self, owner: &str) -> Result<GithubAppKey, PolicyError>;
 
-    /// The two permission fields of the GitHub App item, parsed and checked, without
-    /// the private key: the default set and the extras a request may add.
+    /// Read defaults and allowed extras without parsing private keys. With no
+    /// owner, report only a global policy (legacy configuration).
     ///
     /// # Errors
     /// [`PolicyError::NoGithubApp`] if none is configured,
     /// [`PolicyError::GithubApp`] naming a field that cannot be used, or
     /// [`PolicyError::Unavailable`].
-    async fn github_permissions(&self) -> Result<GithubPermissionPolicy, PolicyError>;
+    async fn github_permissions(
+        &self,
+        owner: Option<&str>,
+    ) -> Result<GithubPermissionPolicy, PolicyError>;
 
     /// Whether a GitHub App is configured, without reading it: what an agent with no
     /// grant can cause.

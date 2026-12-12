@@ -325,6 +325,10 @@ unsigned for you. It signs commits only, never tags. See
 
 ## GitHub tokens
 
+One broker can serve personal and organization repositories. Configure a
+[private App per account](docs/github-app.md#put-the-app-in-1password).
+Each request covers repositories from one account.
+
 warden can give an agent a token for GitHub, from a GitHub App you create and install only
 on the repositories the agent may reach, so that no personal access token or deploy key lives
 on its machine:

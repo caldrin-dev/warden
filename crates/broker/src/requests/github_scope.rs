@@ -26,18 +26,17 @@ const ONE_ACCOUNT: &str = "the repositories of one request must belong to one ac
 /// # Errors
 /// [`RequestError::Rejected`] for a request naming no repository (a CLI from
 /// before grants were scoped) or repositories of more than one owner.
-pub(super) fn check_request(access: &GithubTokenAccess) -> Result<(), RequestError> {
-    let Some(first) = access.repositories.first() else {
+pub(super) fn owner(repositories: &[RepoName]) -> Result<&str, RequestError> {
+    let Some(first) = repositories.first() else {
         return Err(RequestError::Rejected(OLD_CLIENT.to_owned()));
     };
-    if access
-        .repositories
+    if repositories
         .iter()
         .any(|r| !r.owner().eq_ignore_ascii_case(first.owner()))
     {
         return Err(RequestError::Rejected(ONE_ACCOUNT.to_owned()));
     }
-    Ok(())
+    Ok(first.owner())
 }
 
 /// A repository of a request, as GitHub resolved it.
@@ -222,6 +221,7 @@ impl Requests {
         id: &Id,
         agent: &AgentName,
         access: &GithubTokenAccess,
+        app: &crate::policy::GithubAppKey,
     ) -> Result<GithubPending, RequestError> {
         let permissions = self.stored_permissions(id).await?;
         if access.is_legacy() {
@@ -237,7 +237,7 @@ impl Requests {
         }
         let resolution = match self.stored_resolution(id).await? {
             Some(resolution) => resolution,
-            None => self.resolve_and_store(id, access).await?,
+            None => self.resolve_and_store(id, access, app).await?,
         };
         let replaces = self
             .replaced_grants(agent, &resolution, access.extra_permissions.as_ref())
@@ -245,12 +245,12 @@ impl Requests {
         let also_live = self
             .also_live_grants(agent, &resolution, access.extra_permissions.as_ref())
             .await?;
-        let allowlist = self.backend.github_permissions().await?;
+        let allowlist = app.permissions();
         let not_allowed = access
             .extra_permissions
             .as_ref()
-            .map_or_else(Vec::new, |extras| refused_extras(extras, &allowlist));
-        let installation = self.installation_check(&permissions.full).await?;
+            .map_or_else(Vec::new, |extras| refused_extras(extras, allowlist));
+        let installation = self.installation_check(app, &permissions.full).await?;
         Ok(GithubPending {
             resolution,
             replaces,
@@ -283,10 +283,10 @@ impl Requests {
         &self,
         id: &Id,
         access: &GithubTokenAccess,
+        app: &crate::policy::GithubAppKey,
     ) -> Result<Resolution, RequestError> {
-        let app = self.backend.github_app().await?;
         let answer =
-            github_app::resolve(&self.github, &app, &access.repositories, self.clock.now()).await;
+            github_app::resolve(&self.github, app, &access.repositories, self.clock.now()).await;
         let resolution = resolution_of(answer, None)?;
         self.record_resolution(id, resolution).await
     }

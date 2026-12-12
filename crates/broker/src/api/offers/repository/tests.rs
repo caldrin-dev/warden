@@ -116,6 +116,7 @@ async fn covered_repository() {
         got,
         RepositoryOffer {
             repository: RepoName::try_from(REPO.to_owned()).unwrap(),
+            github_permissions: None,
             github_token: GithubTokenStatus::Covered,
             commit_signing: true,
             release: ReleaseStatus::NoKey,
@@ -317,4 +318,25 @@ async fn asking_writes_no_audit_entry() {
     upstream.script_github_token(resolved(&broker, REPO));
     ask(&broker, &key).await;
     assert_eq!(broker.audit_types(), before);
+}
+
+#[tokio::test]
+async fn named_policy_is_only_offered_for_a_covered_repository() {
+    let (broker, key, upstream) = on_fake().await;
+    broker
+        .backend
+        .set_github_accounts(vec![("example-org", github_app_key().0)]);
+    let global = broker.api_get(&key, "/v1/offers").await.json();
+    assert_eq!(global["github"]["configured"], true);
+    assert!(global["github"].get("default_permissions").is_none());
+    upstream.script_github_token(resolved(&broker, REPO));
+    let policy = ask(&broker, &key).await.github_permissions.unwrap();
+    assert!(policy.default_permissions.is_some());
+    let other = broker
+        .api_get(&key, "/v1/offers/repository/other/example-repo")
+        .await
+        .json();
+    assert_eq!(other["github_token"], "not_configured");
+    assert!(other.get("github_permissions").is_none());
+    assert_eq!(github_calls(&upstream), 1);
 }

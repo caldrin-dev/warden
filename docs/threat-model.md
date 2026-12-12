@@ -1045,6 +1045,18 @@ author line is true.
 
 ## GitHub tokens
 
+**Multiple accounts share one broker and vault.** Every enrolled agent can
+ask about any configured repository. A compromise of the host or vault
+exposes all configured App keys. The broker reads all tagged items to
+detect ambiguous routing, including when answering discovery questions.
+Only the selected installation is contacted. Each request has one owner.
+An explicit mapping has no fallback. Changing one installation invalidates
+its grants without changing another account's grant digest. A transfer
+requires fresh approval even when the repository ID stays the same.
+Minting checks the returned owner and ID and rereads the App binding before
+delivery. The hourly limit is shared across accounts. Cached discovery
+answers confer no access.
+
 An agent that pushes to GitHub needs a credential on its machine. The broker can hold the
 private key of a GitHub App instead, and mint the agent an installation token under a grant.
 This is **the one access where the agent holds a usable credential**: for an API, an SSH

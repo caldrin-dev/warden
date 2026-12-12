@@ -17,7 +17,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use warden_broker_proto::offers::{GithubTokenStatus, ReleaseStatus, RepositoryOffer};
+use warden_broker_proto::offers::{GithubOffer, GithubTokenStatus, ReleaseStatus, RepositoryOffer};
 use warden_broker_proto::release::RepoName;
 
 use crate::AppState;
@@ -48,8 +48,10 @@ pub(in crate::api) async fn answer(
         .has_commit_signing_key()
         .await
         .map_err(|e| Failure::Request(RequestError::Unavailable(e.to_string())))?;
+    let (github_token, github_permissions) = github_token(&state, &repo, now).await;
     let offer = RepositoryOffer {
-        github_token: github_token(&state, &repo, now).await,
+        github_token,
+        github_permissions,
         release: release(&state, &repo).await,
         commit_signing,
         repository: repo,
@@ -60,24 +62,40 @@ pub(in crate::api) async fn answer(
 }
 
 /// Whether the agent App's installation covers `repo`, by GitHub's answer.
-async fn github_token(state: &AppState, repo: &RepoName, now: i64) -> GithubTokenStatus {
-    let key = match state.backend.github_app().await {
+async fn github_token(
+    state: &AppState,
+    repo: &RepoName,
+    now: i64,
+) -> (GithubTokenStatus, Option<Box<GithubOffer>>) {
+    let key = match state.backend.github_app(repo.owner()).await {
         Ok(key) => key,
-        Err(PolicyError::NoGithubApp) => return GithubTokenStatus::NotConfigured,
+        Err(PolicyError::NoGithubApp) => return (GithubTokenStatus::NotConfigured, None),
         Err(e) => {
             tracing::warn!(error = %e, "the GitHub App could not be read for a repository offer");
-            return GithubTokenStatus::Unavailable;
+            return (GithubTokenStatus::Unavailable, None);
         }
     };
     match github_app::resolve(&state.github, &key, std::slice::from_ref(repo), now).await {
-        Ok(_) => GithubTokenStatus::Covered,
+        Ok(_) => {
+            let permissions = key.owner.as_ref().map(|_| {
+                let policy = key.permissions();
+                Box::new(GithubOffer {
+                    configured: true,
+                    max_window: Some(warden_broker_proto::Window::D30),
+                    default_permissions: Some(policy.default.clone().into()),
+                    extra_permissions: (!policy.allowed_extras.is_only_metadata())
+                        .then(|| policy.allowed_extras.clone().into()),
+                })
+            });
+            (GithubTokenStatus::Covered, permissions)
+        }
         // A 422 to the token request, or a 201 naming the repository under another
         // owner: GitHub's own answer that the installation does not reach it.
-        Err(MintError::NotAccessible) => GithubTokenStatus::NotCovered,
+        Err(MintError::NotAccessible) => (GithubTokenStatus::NotCovered, None),
         Err(e) => {
             // The text of a `MintError` is fixed: nothing GitHub said is in it.
             tracing::warn!(error = %e, "GitHub could not tell whether it covers a repository");
-            GithubTokenStatus::Unavailable
+            (GithubTokenStatus::Unavailable, None)
         }
     }
 }

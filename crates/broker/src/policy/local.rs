@@ -705,11 +705,14 @@ impl SecretBackend for LocalBackend {
 
     /// The local backend holds no GitHub App: that is 1Password only, so that a
     /// compromised host does not also hold the key that mints repository tokens.
-    async fn github_app(&self) -> Result<GithubAppKey, PolicyError> {
+    async fn github_app(&self, _owner: &str) -> Result<GithubAppKey, PolicyError> {
         Err(PolicyError::NoGithubApp)
     }
 
-    async fn github_permissions(&self) -> Result<GithubPermissionPolicy, PolicyError> {
+    async fn github_permissions(
+        &self,
+        _owner: Option<&str>,
+    ) -> Result<GithubPermissionPolicy, PolicyError> {
         Err(PolicyError::NoGithubApp)
     }
 

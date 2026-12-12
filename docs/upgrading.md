@@ -10,6 +10,15 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## Upgrade the server
 
+**Multiple GitHub accounts.** This feature needs no database migration.
+Upgrade the broker before adding a second `warden:github-app` item. Set
+`owner` on the original item first, keeping both IDs unchanged. Check
+`warden-server doctor`, add the other account's item, then check again and
+test `warden list` in each checkout. Existing grants stay bound to their
+original installation. Older brokers refuse multiple items and ignore an
+explicit owner on a single item. Restore the previous item configuration
+before downgrading.
+
 Schema migrations run at the first start of a new version, in order, so you can
 move across several releases at once. They are **one-way**: an older warden
 cannot open a database that a newer one has migrated. So before every upgrade:

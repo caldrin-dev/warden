@@ -291,16 +291,73 @@ impl OnePasswordConnect {
         serde_json::from_slice(&body).map_err(|e| unreadable(&e))
     }
 
-    /// The item tagged `warden:github-app`, with the failures of finding it as the
-    /// errors the GitHub App has.
-    async fn github_app_item(&self) -> Result<(String, KeyItem), PolicyError> {
-        self.tagged_item(GITHUB_APP_TAG, "GitHub App")
-            .await
-            .map_err(|e| match e {
-                KeyItemError::Absent => PolicyError::NoGithubApp,
-                KeyItemError::Unusable(reason) => PolicyError::GithubApp(reason),
-                KeyItemError::Backend(e) => e,
+    /// Validate the complete routing table before selecting an account. A missing
+    /// owner is compatible only with the original single-item configuration.
+    async fn github_items(&self) -> Result<Vec<(Option<String>, String, KeyItem)>, PolicyError> {
+        let summaries = self.tagged(GITHUB_APP_TAG).await?;
+        if summaries.is_empty() {
+            return Err(PolicyError::NoGithubApp);
+        }
+        let mut owners = std::collections::HashSet::new();
+        let mut installations = std::collections::HashSet::new();
+        let mut items = Vec::new();
+        let multiple = summaries.len() > 1;
+        for summary in summaries {
+            check_id(&summary.id)?;
+            let body = self.vault_bytes(&["items", &summary.id]).await?;
+            let item: KeyItem = serde_json::from_slice(&body).map_err(|_| {
+                PolicyError::GithubApp(format!(
+                    "item {}: unreadable GitHub App item",
+                    summary.title
+                ))
+            })?;
+            let fields = values_by_label(&item.fields, &["owner"])
+                .map_err(|_| PolicyError::GithubApp("repeated GitHub App owner field".into()))?;
+            let owner = fields.get("owner").map(|value| value.to_ascii_lowercase());
+            if let Some(name) = &owner {
+                if RepoName::try_from(format!("{name}/repo")).is_err()
+                    || name.ends_with('-')
+                    || name.contains("--")
+                {
+                    return Err(PolicyError::GithubApp("invalid GitHub App owner".into()));
+                }
+                if !owners.insert(name.clone()) {
+                    return Err(PolicyError::GithubApp("duplicate GitHub App owner".into()));
+                }
+            } else if multiple {
+                return Err(PolicyError::GithubApp(
+                    "each GitHub App needs exactly one owner when several are configured".into(),
+                ));
+            }
+            if multiple {
+                let installation = values_by_label(&item.fields, &["installation_id"])
+                    .ok()
+                    .and_then(|values| values.get("installation_id")?.trim().parse::<u64>().ok())
+                    .filter(|id| *id > 0)
+                    .ok_or_else(|| {
+                        PolicyError::GithubApp("invalid GitHub App installation_id".into())
+                    })?;
+                if !installations.insert(installation) {
+                    return Err(PolicyError::GithubApp(
+                        "duplicate GitHub App installation".into(),
+                    ));
+                }
+            }
+            items.push((owner, summary.title, item));
+        }
+        Ok(items)
+    }
+
+    async fn github_apps(&self) -> Result<Vec<GithubAppKey>, PolicyError> {
+        self.github_items()
+            .await?
+            .into_iter()
+            .map(|(owner, title, item)| {
+                let mut app = parse_github_app(&title, &item.fields)?;
+                app.owner = owner;
+                Ok(app)
             })
+            .collect()
     }
 
     /// The title and decoded body of the one item tagged `tag`; `what` names the
@@ -534,16 +591,30 @@ impl SecretBackend for OnePasswordConnect {
         })
     }
 
-    async fn github_app(&self) -> Result<GithubAppKey, PolicyError> {
-        let (title, item) = self.github_app_item().await?;
-        parse_github_app(&title, &item.fields)
+    async fn github_app(&self, owner: &str) -> Result<GithubAppKey, PolicyError> {
+        self.github_apps()
+            .await?
+            .into_iter()
+            .find(|app| {
+                app.owner
+                    .as_ref()
+                    .is_none_or(|name| name.eq_ignore_ascii_case(owner))
+            })
+            .ok_or(PolicyError::NoGithubApp)
     }
 
-    async fn github_permissions(&self) -> Result<GithubPermissionPolicy, PolicyError> {
-        // The item, private key included, is dropped when this call returns; only its
-        // permission fields are parsed.
-        let (title, item) = self.github_app_item().await?;
-        parse_permission_fields(&title, &item.fields)
+    async fn github_permissions(
+        &self,
+        owner: Option<&str>,
+    ) -> Result<GithubPermissionPolicy, PolicyError> {
+        let mut selected = None;
+        for (account, title, item) in self.github_items().await? {
+            let permissions = parse_permission_fields(&title, &item.fields)?;
+            if account.is_none_or(|name| owner.is_some_and(|o| name.eq_ignore_ascii_case(o))) {
+                selected = Some(permissions);
+            }
+        }
+        selected.ok_or(PolicyError::NoGithubApp)
     }
 
     async fn has_github_app(&self) -> Result<bool, PolicyError> {
