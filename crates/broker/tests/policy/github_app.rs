@@ -450,8 +450,8 @@ async fn doctor_probe_names_the_bad_permission_field() {
     let GithubAppProbe::Invalid(why) = backend(&server).probe_github_app().await else {
         panic!("a bad permission field must make the probe fail");
     };
-    assert!(why.contains("default_permissions"), "{why}");
-    assert!(!why.contains("wirte"), "{why}");
+    assert!(why.contains("default_permissions"));
+    assert!(!why.contains("wirte"));
     let server = with_item(with_permissions(Some("contents:read"), Some("checks:read"))).await;
     assert!(matches!(
         backend(&server).probe_github_app().await,
