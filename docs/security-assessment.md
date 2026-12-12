@@ -1,6 +1,9 @@
 # Security assessment
 
-**2026-12-12, release App routing.** A broker or vault compromise now
+**2026-12-12, release 0.22.0.** Reviewed agent and release App selection,
+repository discovery and grant checks across owner changes.
+
+**Release App routing.** A broker or vault compromise now
 exposes release authority across configured owners. Limit each App to
 publishing repositories. A malformed mapping blocks all owners. A missing
 route blocks the affected owner. Grants still bind the release App ID and

@@ -340,7 +340,7 @@ and those after v0.9.0 `.deb` and `.rpm` packages:
 verify one. On another platform, build the CLI from source with Rust 1.99 or later:
 
 ```sh
-cargo install --locked --git https://github.com/pecheriere/warden --tag v0.21.1 warden-broker-cli
+cargo install --locked --git https://github.com/pecheriere/warden --tag v0.22.0 warden-broker-cli
 ```
 
 For an older release without binaries, substitute that release's tag.
