@@ -34,8 +34,8 @@ impl Backend {
     const fn how_to_add_app(self) -> &'static str {
         match self {
             Self::OnePassword => {
-                "To publish releases through warden, tag one item warden:github-release-app, \
-                 with the fields app_id and private_key (the App's RSA key as PEM): see \
+                "To publish releases through warden, tag one item per owner warden:github-release-app, \
+                 with the fields owner, app_id and private_key (the App's RSA key as PEM): see \
                  docs/1password-items.md."
             }
             Self::Local => {
@@ -83,6 +83,17 @@ pub(super) fn signing_check(probe: Option<ReleaseSigningProbe>, backend: Backend
 pub(super) fn app_check(probe: Option<ReleaseAppProbe>, backend: Backend) -> Check {
     match probe {
         None => Check::could_not_check(APP, NOT_CHECKED, FIX_CONNECT),
+        Some(ReleaseAppProbe::Accounts(accounts)) => {
+            let names = accounts
+                .into_iter()
+                .map(|(owner, id)| format!("{owner} (App {id})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Check::pass(
+                APP,
+                format!("Release Apps load for {names}. GitHub access was not tested."),
+            )
+        }
         Some(ReleaseAppProbe::Loaded { app_id }) => Check::pass(
             APP,
             format!(

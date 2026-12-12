@@ -159,9 +159,21 @@ impl OnePasswordConnect {
         ReleaseSigningProbe::of(self.release_signing_keys().await)
     }
 
-    /// Load the release GitHub App and drop it.
+    /// Validate the release Apps and retain only the account and App IDs.
     pub async fn probe_release_app(&self) -> ReleaseAppProbe {
-        ReleaseAppProbe::of(self.release_app().await)
+        match self.release_apps().await {
+            Err(e) => ReleaseAppProbe::of(Err(e)),
+            Ok(apps) => {
+                let mut accounts = Vec::new();
+                for (owner, app) in apps {
+                    let Some(name) = owner else {
+                        return ReleaseAppProbe::of(Ok(app));
+                    };
+                    accounts.push((name, app.app_id().to_owned()));
+                }
+                ReleaseAppProbe::Accounts(accounts)
+            }
+        }
     }
 
     /// How many target items in the vault are in certificate mode. A title

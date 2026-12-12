@@ -104,14 +104,11 @@ async fn github_token(
 /// App exists. Whether GitHub trusts the key is not checked here.
 async fn release(state: &AppState, repo: &RepoName) -> ReleaseStatus {
     let outcome = match state.backend.release_signing(repo).await {
-        // Only that the key exists matters: it is dropped at the end of this arm.
-        Ok(_key) => state.backend.has_release_app().await.map(|app| {
-            if app {
-                ReleaseStatus::Ready
-            } else {
-                ReleaseStatus::NoReleaseApp
-            }
-        }),
+        Ok(_key) => match state.backend.release_app(repo).await {
+            Ok(_) => Ok(ReleaseStatus::Ready),
+            Err(PolicyError::NoReleaseApp) => Ok(ReleaseStatus::NoReleaseApp),
+            Err(e) => Err(e),
+        },
         Err(PolicyError::NoReleaseKey) => Ok(ReleaseStatus::NoKey),
         Err(e) => Err(e),
     };

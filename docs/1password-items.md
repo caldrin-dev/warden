@@ -218,15 +218,17 @@ key out. `warden-server doctor` shows the result in its `release-signing` check.
 
 ## Release GitHub App
 
-Tag: `warden:github-release-app`. Optional: with no such item, there is no release App. More
-than one is an error, and the local backend cannot hold one. A second GitHub App, apart from
+Tag: `warden:github-release-app`. Optional: with no such item, there is no release App. The
+local backend cannot hold one. A second GitHub App, apart from
 the one in [GitHub App](#github-app), for [releases](agent-usage.md#releases). warden mints
 its tokens only inside the broker and hands them to no one. It has no installation in the item:
 the broker finds the App's installation on the repository when it needs it. The App's setup on
-GitHub is in [The release App](github-app.md#the-release-app). Two fields, matched by label like the others:
+GitHub is in [The release App](github-app.md#the-release-app). The broker checks every tagged item before selecting one.
+An invalid item blocks all releases.
 
 | Field | Rule |
 |---|---|
+| `owner` | GitHub account login. Required and unique (ignoring case) with multiple release Apps. A single item without this field serves all owners. A named item serves only that owner. |
 | `app_id` | Required. The App's id: 1 to 64 letters, digits, dots, underscores and dashes. |
 | `private_key` | Required. The App's RSA private key as PEM, PKCS#1 or PKCS#8, unencrypted, at least 2048 bits. |
 

@@ -1,5 +1,11 @@
 # Security assessment
 
+**2026-12-12, release App routing.** A broker or vault compromise now
+exposes release authority across configured owners. Limit each App to
+publishing repositories. A malformed mapping blocks all owners. A missing
+route blocks the affected owner. Grants still bind the release App ID and
+repository signing policy, and each step checks both.
+
 **2026-12-12, multiple GitHub accounts.** Adding installations increases
 the impact of broker or vault compromise and the number of items read
 during discovery. A bad key can interrupt minting for all accounts.

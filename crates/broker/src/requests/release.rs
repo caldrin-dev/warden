@@ -140,7 +140,11 @@ impl Requests {
             .release_signing(repository)
             .await
             .map_err(not_configured)?;
-        let app = self.backend.release_app().await.map_err(not_configured)?;
+        let app = self
+            .backend
+            .release_app(repository)
+            .await
+            .map_err(not_configured)?;
         Ok(ReleasePolicy::new(&key, &app, tag))
     }
 
@@ -167,7 +171,11 @@ impl Requests {
             .release_signing(repository)
             .await
             .map_err(not_configured)?;
-        let app = self.backend.release_app().await.map_err(not_configured)?;
+        let app = self
+            .backend
+            .release_app(repository)
+            .await
+            .map_err(not_configured)?;
         Ok(ReleaseSlot {
             dedupe_key: format!(
                 "{agent}|release|{}|{tag}",

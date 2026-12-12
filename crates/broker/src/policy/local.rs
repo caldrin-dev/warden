@@ -727,7 +727,7 @@ impl SecretBackend for LocalBackend {
         Err(PolicyError::NoReleaseKey)
     }
 
-    async fn release_app(&self) -> Result<ReleaseAppKey, PolicyError> {
+    async fn release_app(&self, _repository: &RepoName) -> Result<ReleaseAppKey, PolicyError> {
         Err(PolicyError::NoReleaseApp)
     }
 

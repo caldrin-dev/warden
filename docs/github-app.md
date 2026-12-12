@@ -305,6 +305,12 @@ in `~/.local/bin`. It changes nothing on GitHub. See
 
 ## The release App
 
+Configure release Apps independently of agent Apps. For multiple owners,
+set the [release App item's owner](1password-items.md#release-github-app) to the
+account that owns the repositories. After a transfer, check the installation,
+the tag ruleset exception and the repository on the signing item before
+requesting a fresh grant under the new name.
+
 [Releases](agent-usage.md#releases) use a second GitHub App, apart from the one above. The
 agent never holds its token: the broker mints it, creates the tag, attaches the manifest and
 publishes the draft with it, and drops it. So this App has none of the risks of

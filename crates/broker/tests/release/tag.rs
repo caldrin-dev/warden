@@ -288,3 +288,24 @@ async fn tag_step_that_fails_at_github_after_the_claim_stays_used() {
     assert_eq!(again.status, StatusCode::CONFLICT);
     assert_eq!(error(&again), STEP_DONE);
 }
+
+#[tokio::test]
+async fn approved_tag_survives_only_with_its_owner_route() {
+    let h = harness(Shape::Everything).await;
+    let release = approved(&h).await;
+    let app = |id: &str| {
+        ReleaseAppKey::new(id.to_owned(), std::str::from_utf8(RSA2048_PKCS8).unwrap()).unwrap()
+    };
+    h.broker
+        .backend
+        .set_release_accounts(vec![("other", app("987654"))]);
+    assert_eq!(call(&h).await.status, StatusCode::BAD_REQUEST);
+    assert!(!claimed(&h, release.grant_id()).await);
+    assert_eq!(posts(&h, "/git/tags"), 0);
+    h.broker.backend.set_release_accounts(vec![
+        ("other", app("987655")),
+        ("Example-Owner", app("987654")),
+    ]);
+    assert_eq!(call(&h).await.status, StatusCode::OK);
+    assert!(claimed(&h, release.grant_id()).await);
+}

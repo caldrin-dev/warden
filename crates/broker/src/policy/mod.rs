@@ -363,13 +363,13 @@ pub trait SecretBackend: Send + Sync + 'static {
         repository: &RepoName,
     ) -> Result<ReleaseSigningKey, PolicyError>;
 
-    /// Load the release GitHub App: its id and RSA private key, in one read of its
-    /// item. Only the 1Password backend can hold one.
+    /// Load the release App selected by the repository owner. Only the
+    /// 1Password backend can hold release Apps.
     ///
     /// # Errors
     /// [`PolicyError::NoReleaseApp`] if none is configured,
     /// [`PolicyError::ReleaseApp`] or [`PolicyError::Unavailable`].
-    async fn release_app(&self) -> Result<ReleaseAppKey, PolicyError>;
+    async fn release_app(&self, repository: &RepoName) -> Result<ReleaseAppKey, PolicyError>;
 
     /// Look up an API secret's policy by name. The whole item is validated,
     /// the credential included, but its value is not returned.

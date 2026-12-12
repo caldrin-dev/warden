@@ -128,7 +128,10 @@ async fn release_app_loads() {
         }),
     )
     .await;
-    let app = backend(&server).release_app().await.unwrap();
+    let app = backend(&server)
+        .release_app(&repo("example-owner/one"))
+        .await
+        .unwrap();
     assert_eq!(app.app_id(), APP_ID);
 }
 
@@ -136,7 +139,10 @@ async fn release_app_loads() {
 async fn no_release_app_is_not_configured() {
     let server = connect_mock().await;
     mount_items(&server, &summaries("warden:github-release-app", &[])).await;
-    let err = backend(&server).release_app().await.unwrap_err();
+    let err = backend(&server)
+        .release_app(&repo("example-owner/one"))
+        .await
+        .unwrap_err();
     assert!(matches!(err, PolicyError::NoReleaseApp), "{err:?}");
 }
 
@@ -148,7 +154,12 @@ async fn two_release_apps_fail() {
         &summaries("warden:github-release-app", &["ra1", "ra2"]),
     )
     .await;
-    let err = backend(&server).release_app().await.unwrap_err();
+    mount_item(&server, "ra1", &json!({"fields":[]})).await;
+    mount_item(&server, "ra2", &json!({"fields":[]})).await;
+    let err = backend(&server)
+        .release_app(&repo("example-owner/one"))
+        .await
+        .unwrap_err();
     assert!(
         matches!(&err, PolicyError::ReleaseApp(r) if r.contains("exactly one")),
         "{err:?}"
@@ -357,6 +368,8 @@ async fn the_release_app_probe_fails_on_two_items() {
         &summaries("warden:github-release-app", &["ra1", "ra2"]),
     )
     .await;
+    mount_item(&server, "ra1", &json!({"fields":[]})).await;
+    mount_item(&server, "ra2", &json!({"fields":[]})).await;
     let probe = backend(&server).probe_release_app().await;
     assert!(matches!(probe, ReleaseAppProbe::Invalid(_)), "{probe:?}");
 }
@@ -394,4 +407,71 @@ async fn the_release_app_probe_reports_the_app_id() {
             app_id: APP_ID.to_owned()
         }
     );
+}
+
+async fn routed_apps(entries: &[(&str, &[&str], &str)]) -> MockServer {
+    let server = connect_mock().await;
+    let ids: Vec<_> = entries.iter().map(|e| e.0).collect();
+    mount_items(&server, &summaries("warden:github-release-app", &ids)).await;
+    for &(id, owners, key) in entries {
+        let mut fields = vec![field("app_id", id), field("private_key", key)];
+        fields.extend(owners.iter().map(|owner| field("owner", owner)));
+        mount_item(&server, id, &json!({"id":id,"fields":fields})).await;
+    }
+    server
+}
+
+#[tokio::test]
+async fn release_apps_route_by_owner_without_fallback() {
+    let key = std::str::from_utf8(RSA2048_PKCS8).unwrap();
+    let entries: [(&str, &[&str], &str); 2] = [("101", &["Alpha"], key), ("202", &["beta"], key)];
+    for count in 1..=2 {
+        let server = routed_apps(&entries[..count]).await;
+        let policy = backend(&server);
+        assert_eq!(
+            policy
+                .release_app(&repo("ALPHA/tool"))
+                .await
+                .unwrap()
+                .app_id(),
+            "101"
+        );
+        if count == 2 {
+            assert_eq!(
+                policy
+                    .release_app(&repo("Beta/tool"))
+                    .await
+                    .unwrap()
+                    .app_id(),
+                "202"
+            );
+            assert!(
+                matches!(policy.probe_release_app().await,ReleaseAppProbe::Accounts(accounts) if accounts.len()==2)
+            );
+        }
+        assert!(matches!(
+            policy.release_app(&repo("unknown/tool")).await,
+            Err(PolicyError::NoReleaseApp)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn broken_sibling_blocks_release_even_for_matching_owner() {
+    let key = std::str::from_utf8(RSA2048_PKCS8).unwrap();
+    for (owners, pem) in [
+        (&[][..], key),
+        (&["ALPHA"], key),
+        (&["bad/name"], key),
+        (&["beta", "beta"], key),
+        (&["beta"], "invalid-pem-marker"),
+    ] {
+        let server = routed_apps(&[("101", &["alpha"], key), ("202", owners, pem)]).await;
+        let err = backend(&server)
+            .release_app(&repo("alpha/tool"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PolicyError::ReleaseApp(_)));
+        assert!(!err.to_string().contains("invalid-pem-marker"));
+    }
 }

@@ -19,6 +19,13 @@ original installation. Older brokers refuse multiple items and ignore an
 explicit owner on a single item. Restore the previous item configuration
 before downgrading.
 
+For release Apps, follow the same order separately with
+`warden:github-release-app`. Check which owners the existing App serves
+before restricting it to one. Keep its App ID and repository signing keys
+unchanged to preserve grants for repositories that stay with that owner.
+A missing mapping disables releases for that owner. A malformed mapping
+disables releases for all owners.
+
 Schema migrations run at the first start of a new version, in order, so you can
 move across several releases at once. They are **one-way**: an older warden
 cannot open a database that a newer one has migrated. So before every upgrade:
