@@ -371,17 +371,17 @@ async fn the_release_app_probe_fails_on_two_items() {
     mount_item(&server, "ra1", &json!({"fields":[]})).await;
     mount_item(&server, "ra2", &json!({"fields":[]})).await;
     let probe = backend(&server).probe_release_app().await;
-    assert!(matches!(probe, ReleaseAppProbe::Invalid(_)), "{probe:?}");
+    assert!(matches!(probe, ReleaseAppProbe::Invalid(_)));
 }
 
 #[tokio::test]
 async fn the_release_app_probe_reports_none() {
     let server = connect_mock().await;
     mount_items(&server, &json!([])).await;
-    assert_eq!(
+    assert!(matches!(
         backend(&server).probe_release_app().await,
         ReleaseAppProbe::NotConfigured
-    );
+    ));
 }
 
 #[tokio::test]
@@ -401,12 +401,10 @@ async fn the_release_app_probe_reports_the_app_id() {
         }),
     )
     .await;
-    assert_eq!(
+    assert!(matches!(
         backend(&server).probe_release_app().await,
-        ReleaseAppProbe::Loaded {
-            app_id: APP_ID.to_owned()
-        }
-    );
+        ReleaseAppProbe::Loaded { app_id } if app_id == APP_ID
+    ));
 }
 
 async fn routed_apps(entries: &[(&str, &[&str], &str)]) -> MockServer {
@@ -446,7 +444,7 @@ async fn release_apps_route_by_owner_without_fallback() {
                 "202"
             );
             assert!(
-                matches!(policy.probe_release_app().await,ReleaseAppProbe::Accounts(accounts) if accounts.len()==2)
+                matches!(policy.probe_release_app().await, ReleaseAppProbe::Accounts(accounts) if accounts.len() == 2)
             );
         }
         assert!(matches!(
