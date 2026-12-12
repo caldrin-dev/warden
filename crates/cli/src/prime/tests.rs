@@ -58,6 +58,7 @@ fn target(name: &str, user: &str) -> SshTargetOffer {
 fn repository() -> RepositoryOffer {
     RepositoryOffer {
         repository: "example-org/example-repo".parse().unwrap(),
+        github_permissions: None,
         github_token: GithubTokenStatus::Covered,
         commit_signing: true,
         release: ReleaseStatus::NoKey,

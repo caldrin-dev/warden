@@ -59,7 +59,7 @@ fn reason(err: &PolicyError) -> &str {
 #[tokio::test]
 async fn github_app_loads_from_the_tagged_item() {
     let server = with_item(full(RSA2048_PKCS1)).await;
-    let key = backend(&server).github_app().await.unwrap();
+    let key = backend(&server).github_app("example-org").await.unwrap();
     assert!(format!("{key:?}").contains(APP_ID));
     assert!(backend(&server).has_github_app().await.unwrap());
 }
@@ -68,7 +68,10 @@ async fn github_app_loads_from_the_tagged_item() {
 async fn github_app_absent_is_not_configured() {
     let server = connect_mock().await;
     mount_items(&server, &summaries(&[])).await;
-    let err = backend(&server).github_app().await.unwrap_err();
+    let err = backend(&server)
+        .github_app("example-org")
+        .await
+        .unwrap_err();
     assert!(matches!(err, PolicyError::NoGithubApp), "{err:?}");
     assert!(!backend(&server).has_github_app().await.unwrap());
 }
@@ -77,7 +80,11 @@ async fn github_app_absent_is_not_configured() {
 async fn two_github_app_items_is_an_error() {
     let server = connect_mock().await;
     mount_items(&server, &summaries(&["ga1", "ga2"])).await;
-    let err = backend(&server).github_app().await.unwrap_err();
+    mount_item(&server, "ga1", &item("ga1", &full(RSA2048_PKCS1))).await;
+    let err = backend(&server)
+        .github_app("example-org")
+        .await
+        .unwrap_err();
     assert!(reason(&err).contains("exactly one"), "{err:?}");
     assert!(backend(&server).has_github_app().await.unwrap());
 }
@@ -88,7 +95,10 @@ async fn github_app_missing_field_is_invalid() {
         let mut fields = full(RSA2048_PKCS8);
         fields.retain(|f| f["label"] != missing);
         let server = with_item(fields).await;
-        let err = backend(&server).github_app().await.unwrap_err();
+        let err = backend(&server)
+            .github_app("example-org")
+            .await
+            .unwrap_err();
         assert!(reason(&err).contains(missing), "{missing}: {err:?}");
 
         let mut blank = full(RSA2048_PKCS8);
@@ -98,7 +108,10 @@ async fn github_app_missing_field_is_invalid() {
             }
         }
         let server = with_item(blank).await;
-        let err = backend(&server).github_app().await.unwrap_err();
+        let err = backend(&server)
+            .github_app("example-org")
+            .await
+            .unwrap_err();
         assert!(reason(&err).contains(missing), "{missing}: {err:?}");
     }
 }
@@ -109,7 +122,10 @@ async fn github_app_fields_are_matched_by_label_not_id() {
     let mut fields = full(RSA2048_PKCS8);
     fields[0] = json!({"id": "app_id", "type": "STRING", "label": "App", "value": APP_ID});
     let server = with_item(fields).await;
-    let err = backend(&server).github_app().await.unwrap_err();
+    let err = backend(&server)
+        .github_app("example-org")
+        .await
+        .unwrap_err();
     assert!(reason(&err).contains("field \"app_id\""), "{err:?}");
 }
 
@@ -118,7 +134,10 @@ async fn github_app_repeated_label_is_refused() {
     let mut fields = full(RSA2048_PKCS8);
     fields.push(field("installation_id", "999"));
     let server = with_item(fields).await;
-    let err = backend(&server).github_app().await.unwrap_err();
+    let err = backend(&server)
+        .github_app("example-org")
+        .await
+        .unwrap_err();
     assert!(
         reason(&err).contains("\"installation_id\" appears more than once"),
         "{err:?}"
@@ -139,7 +158,10 @@ async fn github_app_repeated_label_is_refused_even_without_a_value() {
                 fields.push(empty.clone());
             }
             let server = with_item(fields).await;
-            let err = backend(&server).github_app().await.unwrap_err();
+            let err = backend(&server)
+                .github_app("example-org")
+                .await
+                .unwrap_err();
             assert!(
                 reason(&err).contains("\"private_key\" appears more than once"),
                 "{empty} first={first}: {err:?}"
@@ -154,7 +176,10 @@ async fn github_app_non_numeric_installation_is_invalid() {
         let mut fields = full(RSA2048_PKCS8);
         fields[1] = field("installation_id", bad);
         let server = with_item(fields).await;
-        let err = backend(&server).github_app().await.unwrap_err();
+        let err = backend(&server)
+            .github_app("example-org")
+            .await
+            .unwrap_err();
         assert!(reason(&err).contains("installation_id"), "{bad}: {err:?}");
         assert!(!err.to_string().contains(bad), "echoed {bad}: {err}");
     }
@@ -165,7 +190,10 @@ async fn github_app_bad_key_is_invalid_and_never_quoted() {
     let mut fields = full(RSA2048_PKCS8);
     fields[2] = field("private_key", "SECRET-NOT-A-KEY");
     let server = with_item(fields).await;
-    let err = backend(&server).github_app().await.unwrap_err();
+    let err = backend(&server)
+        .github_app("example-org")
+        .await
+        .unwrap_err();
     assert!(reason(&err).contains("private_key"), "{err:?}");
     assert!(!err.to_string().contains("SECRET-NOT-A-KEY"), "{err}");
     assert!(!err.to_string().contains(TOKEN), "{err}");
@@ -175,8 +203,8 @@ async fn github_app_bad_key_is_invalid_and_never_quoted() {
 async fn github_app_read_once_per_call() {
     let server = with_item(full(RSA2048_PKCS8)).await;
     let connect = backend(&server);
-    connect.github_app().await.unwrap();
-    connect.github_app().await.unwrap();
+    connect.github_app("example-org").await.unwrap();
+    connect.github_app("example-org").await.unwrap();
     let item_path = format!("/v1/vaults/{VAULT_ID}/items/ga1");
     let reads = server
         .received_requests()
@@ -207,7 +235,10 @@ async fn github_app_unreadable_item_never_quotes_it() {
         .respond_with(ResponseTemplate::new(200).set_body_string("{\"fields\": SECRET"))
         .mount(&server)
         .await;
-    let err = backend(&server).github_app().await.unwrap_err();
+    let err = backend(&server)
+        .github_app("example-org")
+        .await
+        .unwrap_err();
     assert!(!err.to_string().contains("SECRET"), "{err}");
 }
 
@@ -225,11 +256,14 @@ fn with_permissions(default: Option<&str>, extra: Option<&str>) -> Vec<Value> {
 #[tokio::test]
 async fn permission_fields_missing_mean_legacy_and_no_extras() {
     let server = with_item(full(RSA2048_PKCS8)).await;
-    let policy = backend(&server).github_permissions().await.unwrap();
+    let policy = backend(&server)
+        .github_permissions(Some("example-org"))
+        .await
+        .unwrap();
     assert_eq!(policy, GithubPermissionPolicy::legacy());
     assert_eq!(policy.default, PermissionSet::legacy());
     assert!(policy.allowed_extras.is_only_metadata());
-    let key = backend(&server).github_app().await.unwrap();
+    let key = backend(&server).github_app("example-org").await.unwrap();
     assert_eq!(key.permissions(), &policy);
 }
 
@@ -240,7 +274,10 @@ async fn permission_fields_parse() {
         Some("actions:read,statuses:read"),
     ))
     .await;
-    let policy = backend(&server).github_permissions().await.unwrap();
+    let policy = backend(&server)
+        .github_permissions(Some("example-org"))
+        .await
+        .unwrap();
     assert_eq!(
         policy.default,
         PermissionSet::parse("checks:read,contents:write,issues:write,pull_requests:write")
@@ -251,7 +288,11 @@ async fn permission_fields_parse() {
         PermissionSet::parse("actions:read,statuses:read").unwrap()
     );
     assert_eq!(
-        backend(&server).github_app().await.unwrap().permissions(),
+        backend(&server)
+            .github_app("example-org")
+            .await
+            .unwrap()
+            .permissions(),
         &policy
     );
 }
@@ -282,8 +323,14 @@ async fn bad_permission_field_makes_the_app_unusable() {
             fields.push(field(label, value));
             let server = with_item(fields).await;
             for err in [
-                backend(&server).github_permissions().await.unwrap_err(),
-                backend(&server).github_app().await.unwrap_err(),
+                backend(&server)
+                    .github_permissions(Some("example-org"))
+                    .await
+                    .unwrap_err(),
+                backend(&server)
+                    .github_app("example-org")
+                    .await
+                    .unwrap_err(),
             ] {
                 let why = reason(&err);
                 assert!(
@@ -311,14 +358,17 @@ const SENSITIVE_SAMPLE: [&str; 4] = [
 async fn sensitive_in_allowlist_is_usable() {
     for sensitive in SENSITIVE_SAMPLE {
         let server = with_item(with_permissions(None, Some(sensitive))).await;
-        let policy = backend(&server).github_permissions().await.unwrap();
+        let policy = backend(&server)
+            .github_permissions(Some("example-org"))
+            .await
+            .unwrap();
         assert_eq!(policy.default, PermissionSet::legacy());
         assert_eq!(
             policy.allowed_extras,
             PermissionSet::parse(sensitive).unwrap(),
             "{sensitive}"
         );
-        backend(&server).github_app().await.unwrap();
+        backend(&server).github_app("example-org").await.unwrap();
     }
 }
 
@@ -327,8 +377,14 @@ async fn sensitive_in_default_makes_the_app_unusable() {
     for sensitive in SENSITIVE_SAMPLE {
         let server = with_item(with_permissions(Some(sensitive), None)).await;
         for err in [
-            backend(&server).github_permissions().await.unwrap_err(),
-            backend(&server).github_app().await.unwrap_err(),
+            backend(&server)
+                .github_permissions(Some("example-org"))
+                .await
+                .unwrap_err(),
+            backend(&server)
+                .github_app("example-org")
+                .await
+                .unwrap_err(),
         ] {
             let why = reason(&err);
             assert!(why.contains("field \"default_permissions\""), "{why}");
@@ -343,7 +399,10 @@ async fn repeated_permission_label_is_refused() {
     let mut fields = with_permissions(Some("contents:read"), None);
     fields.push(field("default_permissions", "issues:read"));
     let server = with_item(fields).await;
-    let err = backend(&server).github_permissions().await.unwrap_err();
+    let err = backend(&server)
+        .github_permissions(Some("example-org"))
+        .await
+        .unwrap_err();
     assert!(
         reason(&err).contains("\"default_permissions\" appears more than once"),
         "{err:?}"
@@ -359,12 +418,18 @@ async fn github_permissions_does_not_need_the_key() {
         }
     }
     let server = with_item(fields).await;
-    let policy = backend(&server).github_permissions().await.unwrap();
+    let policy = backend(&server)
+        .github_permissions(Some("example-org"))
+        .await
+        .unwrap();
     assert_eq!(
         policy.default,
         PermissionSet::parse("contents:read").unwrap()
     );
-    let err = backend(&server).github_app().await.unwrap_err();
+    let err = backend(&server)
+        .github_app("example-org")
+        .await
+        .unwrap_err();
     assert!(reason(&err).contains("private_key"), "{err:?}");
 }
 
@@ -372,7 +437,10 @@ async fn github_permissions_does_not_need_the_key() {
 async fn github_permissions_absent_app_is_not_configured() {
     let server = connect_mock().await;
     mount_items(&server, &summaries(&[])).await;
-    let err = backend(&server).github_permissions().await.unwrap_err();
+    let err = backend(&server)
+        .github_permissions(Some("example-org"))
+        .await
+        .unwrap_err();
     assert!(matches!(err, PolicyError::NoGithubApp), "{err:?}");
 }
 
@@ -388,5 +456,99 @@ async fn doctor_probe_names_the_bad_permission_field() {
     assert!(matches!(
         backend(&server).probe_github_app().await,
         GithubAppProbe::Loaded { .. }
+    ));
+}
+
+async fn two_accounts(second: &str, installation: u64) -> MockServer {
+    let server = connect_mock().await;
+    mount_items(&server, &summaries(&["ga1", "ga2"])).await;
+    let mut first = full(RSA2048_PKCS1);
+    first.push(field("owner", "Example-Owner"));
+    mount_item(&server, "ga1", &item("ga1", &first)).await;
+    let mut other = full(RSA2048_PKCS8);
+    other[0] = field("app_id", "987654");
+    other[1] = field("installation_id", &installation.to_string());
+    other.push(field("owner", second));
+    other.push(field("default_permissions", "contents:read"));
+    other.push(field("extra_permissions", "checks:write"));
+    mount_item(&server, "ga2", &item("ga2", &other)).await;
+    server
+}
+
+#[tokio::test]
+async fn owner_selects_one_installation_and_its_permissions() {
+    let server = two_accounts("example-org", INSTALLATION_ID + 1).await;
+    let connect = backend(&server);
+    let old = connect.github_app("example-owner").await.unwrap();
+    assert_eq!(old.app_id(), APP_ID);
+    assert_eq!(old.permissions(), &GithubPermissionPolicy::legacy());
+    let org = connect.github_app("EXAMPLE-ORG").await.unwrap();
+    assert_eq!(org.installation_id(), INSTALLATION_ID + 1);
+    assert_eq!(org.app_id(), "987654");
+    let permissions = connect
+        .github_permissions(Some("example-org"))
+        .await
+        .unwrap();
+    assert_eq!(org.permissions(), &permissions);
+    assert_eq!(
+        permissions.default,
+        PermissionSet::parse("contents:read").unwrap()
+    );
+    assert_eq!(
+        permissions.allowed_extras,
+        PermissionSet::parse("checks:write").unwrap()
+    );
+    for owner in [None, Some("unknown")] {
+        assert!(matches!(
+            connect.github_permissions(owner).await,
+            Err(PolicyError::NoGithubApp)
+        ));
+    }
+    assert!(matches!(
+        connect.github_app("unknown").await,
+        Err(PolicyError::NoGithubApp)
+    ));
+    assert!(
+        matches!(connect.probe_github_app().await, GithubAppProbe::Accounts(accounts) if accounts.len() == 2)
+    );
+}
+
+#[tokio::test]
+async fn ambiguous_or_invalid_account_disables_routing() {
+    for (owner, id) in [
+        ("example-OWNER", INSTALLATION_ID + 1),
+        ("example-org", INSTALLATION_ID),
+        ("", INSTALLATION_ID + 1),
+        ("secret/invalid", INSTALLATION_ID + 1),
+    ] {
+        let server = two_accounts(owner, id).await;
+        let connect = backend(&server);
+        let error = connect.github_app("example-owner").await.unwrap_err();
+        assert!(!reason(&error).contains("secret/invalid"));
+        assert!(matches!(
+            connect.github_permissions(Some("example-owner")).await,
+            Err(PolicyError::GithubApp(_))
+        ));
+        assert!(matches!(
+            connect.probe_github_app().await,
+            GithubAppProbe::Invalid(_)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn explicit_singleton_has_no_fallback_and_repeated_owner_is_invalid() {
+    let mut fields = full(RSA2048_PKCS1);
+    fields.push(field("owner", "example-org"));
+    let server = with_item(fields.clone()).await;
+    assert!(matches!(
+        backend(&server).github_app("other").await,
+        Err(PolicyError::NoGithubApp)
+    ));
+    fields.push(field("owner", "other"));
+    let server = with_item(fields).await;
+    assert!(matches!(
+        backend(&server).github_permissions(Some("other")).await,
+        Err(PolicyError::GithubApp(_))
     ));
 }

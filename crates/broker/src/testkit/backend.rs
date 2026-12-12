@@ -30,7 +30,7 @@ pub struct FakeBackend {
     commit_signing: Mutex<Option<PrivateKey>>,
     commit_signing_outage: Mutex<Option<String>>,
     commit_signing_reads: std::sync::atomic::AtomicUsize,
-    github_app: Mutex<Option<GithubAppKey>>,
+    github_app: Mutex<Vec<GithubAppKey>>,
     github_app_outage: Mutex<Option<String>>,
     github_permissions: Mutex<Option<GithubPermissionPolicy>>,
     github_permissions_outage: Mutex<Option<String>>,
@@ -78,7 +78,7 @@ impl FakeBackend {
             )),
             commit_signing_outage: Mutex::new(None),
             commit_signing_reads: std::sync::atomic::AtomicUsize::new(0),
-            github_app: Mutex::new(None),
+            github_app: Mutex::new(Vec::new()),
             github_app_outage: Mutex::new(None),
             github_permissions: Mutex::new(None),
             github_permissions_outage: Mutex::new(None),
@@ -349,7 +349,45 @@ impl FakeBackend {
     /// # Panics
     /// If the lock is poisoned.
     pub fn set_github_app(&self, app: Option<GithubAppKey>) {
-        *self.github_app.lock().expect("app lock poisoned") = app;
+        *self.github_app.lock().expect("app lock poisoned") = app.into_iter().collect();
+    }
+
+    /// Configure explicit accounts for integration tests.
+    ///
+    /// # Panics
+    /// If the fake backend lock is poisoned.
+    pub fn set_github_accounts(&self, accounts: Vec<(&str, GithubAppKey)>) {
+        *self.github_app.lock().expect("app lock poisoned") = accounts
+            .into_iter()
+            .map(|(owner, mut app)| {
+                app.owner = Some(owner.to_owned());
+                app
+            })
+            .collect();
+    }
+
+    fn selected_app(&self, owner: Option<&str>) -> Result<GithubAppKey, PolicyError> {
+        let mut app = self
+            .github_app
+            .lock()
+            .map_err(|_| PolicyError::Unavailable("fake backend lock poisoned".to_owned()))?
+            .iter()
+            .find(|app| {
+                app.owner.as_ref().is_none_or(|account| {
+                    owner.is_some_and(|name| name.eq_ignore_ascii_case(account))
+                })
+            })
+            .cloned()
+            .ok_or(PolicyError::NoGithubApp)?;
+        if let Some(policy) = self
+            .github_permissions
+            .lock()
+            .map_err(|_| PolicyError::Unavailable("fake backend lock poisoned".to_owned()))?
+            .clone()
+        {
+            app = app.with_permissions(policy);
+        }
+        Ok(app)
     }
 
     /// Replace what [`SecretBackend::github_permissions`] answers (`None`: the
@@ -588,41 +626,29 @@ impl SecretBackend for FakeBackend {
         Ok(state != CaState::Absent)
     }
 
-    async fn github_permissions(&self) -> Result<GithubPermissionPolicy, PolicyError> {
+    async fn github_permissions(
+        &self,
+        owner: Option<&str>,
+    ) -> Result<GithubPermissionPolicy, PolicyError> {
         Self::outage(&self.github_app_outage)?;
         Self::outage(&self.github_permissions_outage)?;
-        let app = self
-            .github_app
-            .lock()
-            .map_err(|_| PolicyError::Unavailable("fake backend lock poisoned".to_owned()))?
-            .clone()
-            .ok_or(PolicyError::NoGithubApp)?;
-        let set = self
-            .github_permissions
-            .lock()
-            .map_err(|_| PolicyError::Unavailable("fake backend lock poisoned".to_owned()))?
-            .clone();
-        Ok(set.unwrap_or_else(|| app.permissions().clone()))
+        Ok(self.selected_app(owner)?.permissions().clone())
     }
 
     async fn has_github_app(&self) -> Result<bool, PolicyError> {
         Self::outage(&self.github_app_outage)?;
-        Ok(self
+        Ok(!self
             .github_app
             .lock()
             .map_err(|_| PolicyError::Unavailable("fake backend lock poisoned".to_owned()))?
-            .is_some())
+            .is_empty())
     }
 
-    async fn github_app(&self) -> Result<GithubAppKey, PolicyError> {
+    async fn github_app(&self, owner: &str) -> Result<GithubAppKey, PolicyError> {
         Self::outage(&self.github_app_outage)?;
         self.github_app_reads
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.github_app
-            .lock()
-            .map_err(|_| PolicyError::Unavailable("fake backend lock poisoned".to_owned()))?
-            .clone()
-            .ok_or(PolicyError::NoGithubApp)
+        self.selected_app(Some(owner))
     }
 
     async fn release_signing(

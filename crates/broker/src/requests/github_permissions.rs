@@ -250,9 +250,10 @@ impl Requests {
     /// does not hold: the owner is not asked.
     pub(super) async fn new_github_permissions(
         &self,
+        owner: &str,
         extras: Option<&PermissionSet>,
     ) -> Result<StoredPermissions, RequestError> {
-        let policy = self.backend.github_permissions().await?;
+        let policy = self.backend.github_permissions(Some(owner)).await?;
         if let Some(extras) = extras
             && let Err(refused) = check_extras(extras, &policy)
         {
@@ -278,7 +279,10 @@ impl Requests {
             Access::GithubToken(github) => {
                 // The allowlist is not asked here: a renewal whose extras it no
                 // longer holds is created, and its page says which one.
-                let policy = self.backend.github_permissions().await?;
+                let policy = self
+                    .backend
+                    .github_permissions(Some(super::github_scope::owner(&github.repositories)?))
+                    .await?;
                 Ok(Some(full_set(
                     &policy.default,
                     github.extra_permissions.as_ref(),
@@ -296,10 +300,10 @@ impl Requests {
     /// [`InstallationCheck::Unreadable`].
     pub(super) async fn installation_check(
         &self,
+        key: &crate::policy::GithubAppKey,
         wanted: &PermissionSet,
     ) -> Result<InstallationCheck, RequestError> {
-        let key = self.backend.github_app().await?;
-        match github_app::installation_permissions(&self.github, &key, self.clock.now()).await {
+        match github_app::installation_permissions(&self.github, key, self.clock.now()).await {
             Ok(held) => {
                 let missing = held.missing(wanted);
                 Ok(if missing.is_empty() {

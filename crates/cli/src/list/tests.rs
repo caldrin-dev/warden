@@ -43,6 +43,7 @@ fn target(name: &str, destination: Option<Destination>) -> SshTargetOffer {
 fn repository(token: GithubTokenStatus, release: ReleaseStatus) -> RepositoryOffer {
     RepositoryOffer {
         repository: "example-org/example-repo".parse().unwrap(),
+        github_permissions: None,
         github_token: token,
         commit_signing: true,
         release,
@@ -457,4 +458,23 @@ fn render_omits_the_sensitive_note_when_no_extra_is_sensitive() {
     let text = render(&offers, None);
     assert!(text.contains("actions:read\n"));
     assert!(!text.contains("sensitive"));
+}
+
+#[test]
+fn repository_permissions_are_shown_only_for_the_selected_checkout() {
+    let mut offers = empty();
+    offers.github.configured = true;
+    let mut local = repository(GithubTokenStatus::Covered, ReleaseStatus::NoKey);
+    local.github_permissions = Some(Box::new(GithubOffer {
+        configured: true,
+        max_window: None,
+        default_permissions: Some(
+            GrantedPermissions::parse("contents:read,metadata:read").unwrap(),
+        ),
+        extra_permissions: Some(GrantedPermissions::parse("checks:write").unwrap()),
+    }));
+    let text = render(&offers, Some(&Repository::Offer(local)));
+    assert!(text.contains("Default permissions: contents:read,metadata:read"));
+    assert!(text.contains("checks:write"));
+    assert!(!render(&offers, None).contains("permissions"));
 }

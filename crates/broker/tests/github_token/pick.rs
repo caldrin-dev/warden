@@ -319,7 +319,7 @@ async fn less_privileged_grant_approved_during_mint_withholds_the_token() {
 }
 
 #[tokio::test]
-async fn default_unreadable_after_github_answers_still_gives_the_token() {
+async fn mint_rechecks_the_app_without_another_separate_permissions_lookup() {
     let (broker, key, upstream, grant) = with_actions().await;
     let gate = Gate::new();
     upstream.script_github_token(
@@ -340,8 +340,8 @@ async fn default_unreadable_after_github_answers_still_gives_the_token() {
         async move { mint(&broker, &key, None).await }
     });
     upstream.wait_for_github_token_calls(expected).await;
-    // The set was computed before GitHub was asked: the check after it compares the
-    // grant only, so the default is not read again.
+    // The complete App still loads, including its default permissions.
+    // Only the separate permissions lookup is unavailable.
     broker
         .backend
         .set_github_permissions_outage(Some("the vault is unreachable"));

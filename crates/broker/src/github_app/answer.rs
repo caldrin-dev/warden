@@ -61,12 +61,18 @@ impl Answer {
     pub(super) fn check_minted(
         &self,
         repository_id: u64,
+        owner: &str,
         asked: &PermissionSet,
     ) -> Result<PermissionSet, MintError> {
         let [only] = self.repositories.as_slice() else {
             return Err(MintError::WrongScope);
         };
-        if only.id != repository_id {
+        if only.id != repository_id
+            || !only
+                .full_name
+                .parse::<RepoName>()
+                .is_ok_and(|name| name.owner().eq_ignore_ascii_case(owner))
+        {
             return Err(MintError::WrongScope);
         }
         if SELECTION_IS_SELECTED && self.selection.as_deref() != Some("selected") {

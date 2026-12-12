@@ -143,7 +143,10 @@ impl Requests {
         if snapshot.permissions != permissions.full || snapshot.extras != access.extra_permissions {
             return Ok(None);
         }
-        let app = self.backend.github_app().await?;
+        let app = self
+            .backend
+            .github_app(crate::requests::github_scope::owner(&access.repositories)?)
+            .await?;
         let policy = app.policy();
         if snapshot.app_digest != policy.destination_digest() || checks_changed(snapshot, &app) {
             return Ok(None);

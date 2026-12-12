@@ -90,8 +90,15 @@ impl Requests {
     /// # Errors
     /// [`RequestError::Rejected`] if the broker holds no App,
     /// [`RequestError::Unavailable`] if it cannot be read.
-    pub(super) async fn github_token_policy(&self) -> Result<GithubTokenPolicy, RequestError> {
-        Ok(self.backend.github_app().await?.policy())
+    pub(super) async fn github_token_policy(
+        &self,
+        repositories: &[RepoName],
+    ) -> Result<GithubTokenPolicy, RequestError> {
+        Ok(self
+            .backend
+            .github_app(super::github_scope::owner(repositories)?)
+            .await?
+            .policy())
     }
 
     /// The GitHub token grant `agent` may mint with now for `repository`, matched

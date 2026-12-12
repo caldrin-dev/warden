@@ -112,8 +112,8 @@ impl Requests {
     /// The permissions to mint with under `picked` for `wanted`, before the request's
     /// own permissions narrow them: the grant's own when the request names
     /// permissions (the caller narrows them to what was named), and otherwise the
-    /// owner's current default set, limited to what the grant holds. Read once per
-    /// mint, before GitHub is asked.
+    /// owner's current default set, limited to what the grant holds. The App check
+    /// also verifies this set before and after contacting GitHub.
     ///
     /// # Errors
     /// The owner's default cannot be read: the caller refuses.
@@ -125,7 +125,10 @@ impl Requests {
         if wanted.is_some() {
             return Ok(picked.permissions.clone());
         }
-        let policy = self.backend.github_permissions().await?;
+        let policy = self
+            .backend
+            .github_permissions(Some(picked.repository.name.owner()))
+            .await?;
         Ok(policy.default.intersection(&picked.permissions))
     }
 }

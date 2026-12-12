@@ -1,5 +1,12 @@
 # Security assessment
 
+**2026-12-12, multiple GitHub accounts.** Adding installations increases
+the impact of broker or vault compromise and the number of items read
+during discovery. A bad key can interrupt minting for all accounts.
+Use separate private Apps with selected repositories. Separate brokers
+are still needed for separate trust levels. The broker checks the account
+as well as the repository ID before handing out a token.
+
 **2026-12-12, release 0.21.0.** Reviewed device authentication, remembered
 permissions and dependency updates. A trusted device can reuse a remembered
 permission while the screen is locked. Remove the rule and revoke its grants

@@ -193,7 +193,7 @@ pub struct Minted {
 }
 
 /// Mint an installation token for `key`'s installation with `permissions`,
-/// limited to the repository with id `repository_id`. `now` is Unix seconds.
+/// limited to `repository_id` under the approved `owner`. `now` is Unix seconds.
 /// There is no way to mint a token without naming a repository.
 ///
 /// The client trusts the system roots (or the pinned CA), refuses redirects and
@@ -207,6 +207,7 @@ pub async fn mint(
     api: &GithubApi,
     key: &GithubAppKey,
     repository_id: u64,
+    owner: &str,
     permissions: &PermissionSet,
     now: i64,
 ) -> Result<Minted, MintError> {
@@ -215,7 +216,7 @@ pub async fn mint(
         "repository_ids": [repository_id],
     });
     let answer = request(api, key, &body, now).await?;
-    let granted = answer.check_minted(repository_id, permissions)?;
+    let granted = answer.check_minted(repository_id, owner, permissions)?;
     Ok(Minted {
         token: answer.token,
         granted,

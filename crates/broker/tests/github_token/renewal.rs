@@ -681,3 +681,15 @@ async fn a_renewal_finding_a_pending_request_keeps_that_requests_set_across_a_ch
         warden_broker_proto::github_permissions::PermissionSet::legacy()
     );
 }
+
+#[tokio::test]
+async fn renewal_cannot_follow_a_transfer() {
+    let (broker, _, upstream) = configured_on_fake().await;
+    let grant = approve(&broker, &upstream, "bot", Window::D30).await;
+    upstream.script_github_token(resolved(&broker, &[(1001, "other-owner/example-repo")]));
+    let response = broker
+        .post_json(&format!("/grants/{grant}/renew"), &json!({}))
+        .await;
+    assert!(response.status.is_client_error(), "{}", response.body);
+    assert_eq!(minting_with(&broker).await, Some(grant));
+}

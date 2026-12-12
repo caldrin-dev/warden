@@ -298,7 +298,10 @@ impl Requests {
         if input.repositories.len() > MAX_REPOSITORIES {
             return Err(refused("choose one to ten GitHub repositories"));
         }
-        let app = self.backend.github_app().await?;
+        let app = self
+            .backend
+            .github_app(super::github_scope::owner(&input.repositories)?)
+            .await?;
         let extras = input.extras.clone().filter(|set| !set.is_only_metadata());
         if let Some(extras) = &extras {
             check_extras(extras, app.permissions())

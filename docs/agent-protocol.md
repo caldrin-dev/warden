@@ -869,6 +869,8 @@ holds decisions and grants. The broker's own log notes that an agent listed offe
   absent. Hiding changes only what
   is listed, never what can be requested. A relay target shows its host and port when
   listed in full, although the agent never connects there.
+- With explicit owner routing, both global permission fields are omitted.
+  Look up the repository to get its account's policy.
 - `github.default_permissions` and `github.extra_permissions` are the owner's default set and
   the permissions an agent may ask for beyond it, in the written form of a grant's and read
   leniently by a client (an unknown name is text). Both are left out when no GitHub App is
@@ -916,13 +918,16 @@ checked before anything else is read.
 }
 ```
 
+- `github_permissions` is present for a covered repository with explicit
+  owner routing. It has the same shape as `github` in the global offer,
+  with the selected account's defaults and allowed extras.
 - `github_token`: whether the agent GitHub App's installation covers the repository.
   The broker asks GitHub for a token limited to reading that repository's metadata,
   as it does to resolve the repositories of a `github` request, and drops it unused.
   - `covered`: GitHub issued it.
   - `not_covered`: GitHub answered that the installation cannot reach the repository
     (`422`, or a token for the same name under another owner).
-  - `not_configured`: no GitHub App is configured.
+  - `not_configured`: no agent App is configured for this owner.
   - `unavailable`: the broker could not tell: GitHub could not be reached, refused the
     App (`401`, `403`, `404`, a rate limit, `5xx`), answered something it did not
     understand, or the App could not be read.

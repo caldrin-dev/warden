@@ -85,6 +85,7 @@ mod tests {
     fn offer(name: &str) -> RepositoryOffer {
         RepositoryOffer {
             repository: repo(name),
+            github_permissions: None,
             github_token: GithubTokenStatus::Covered,
             commit_signing: true,
             release: ReleaseStatus::NoKey,

@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- One broker can use a separate GitHub App and permission policy for each
+  repository owner. Existing single-App configurations still work. After a
+  transfer, request a new grant under the new owner.
+
 ## [0.21.1] - 2026-12-12
 
 ### Changed

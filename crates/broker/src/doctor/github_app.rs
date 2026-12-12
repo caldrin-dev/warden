@@ -18,8 +18,8 @@ impl Backend {
     const fn how_to_add(self) -> &'static str {
         match self {
             Self::OnePassword => {
-                "To mint GitHub tokens for agents, tag one item warden:github-app, with the \
-                 fields app_id, installation_id and private_key (the App's RSA key as PEM), and \
+                "To mint GitHub tokens for agents, tag one item per owner warden:github-app, with the \
+                 fields owner, app_id, installation_id and private_key (the App's RSA key as PEM), and \
                  optionally default_permissions and extra_permissions: see \
                  docs/1password-items.md."
             }
@@ -39,6 +39,22 @@ pub(super) fn check(probe: Option<GithubAppProbe>, backend: Backend) -> Check {
             "Not checked: Connect or the vault is not usable.",
             "Fix Connect first, then run doctor again.",
         ),
+        Some(GithubAppProbe::Accounts(apps)) => {
+            let accounts = apps
+                .into_iter()
+                .map(|(owner, app)| {
+                    format!(
+                        "{owner} (App {}, installation {})",
+                        app.app_id, app.installation_id
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            Check::pass(
+                NAME,
+                format!("GitHub Apps load for {accounts}. GitHub access was not tested."),
+            )
+        }
         Some(GithubAppProbe::Loaded {
             app_id,
             installation_id,

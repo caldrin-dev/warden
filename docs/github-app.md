@@ -191,9 +191,10 @@ SSH, APIs, signing and releases keep working.
 
 ## Create the App
 
-Create one App per broker: the broker reads exactly one App, and treats more than one
-`warden:github-app` item as an error. Agents that need another trust level need their own
-broker. The App is yours, on your account or organization.
+Create a private agent App on each personal account or organization you want
+the broker to cover. Install it only on the repositories agents may need.
+All agents on this broker can request access to any configured account.
+Use separate brokers for different trust levels.
 
 1. On GitHub, **Settings**, **Developer settings**, **GitHub Apps**, **New GitHub App**.
 2. Give it a name that says what it is, such as `warden agents`, and any homepage URL.
@@ -228,13 +229,19 @@ broker. The App is yours, on your account or organization.
 
 ## Put the App in 1Password
 
-Add one item to warden's vault, tagged `warden:github-app`, with three custom fields
-labelled `app_id`, `installation_id` and `private_key` (text for the ids, concealed for the key). The exact rules are in
+Add one item per account to warden's vault, tagged `warden:github-app`. Set
+`owner` to the account login, such as `example-owner` or `example-org`. Use a
+different installation for each. Set each item's permissions independently.
+The broker selects the item by the owner in `owner/repository`, ignoring case.
+An unknown owner gets no access. A single older item without `owner` still
+works. Give it its owner before adding a second item.
+
+The remaining required fields are `app_id`, `installation_id` and `private_key` (text for the ids, concealed for the key). The exact rules are in
 [1Password items](1password-items.md#github-app). Paste the whole `.pem` file, header and
 footer lines included, into `private_key`, and delete the downloaded file.
 
-`warden-server doctor` has a `github-app` check that loads the item and says what is wrong
-with it. It cannot tell whether GitHub still accepts the App: only a token tells you that.
+`warden-server doctor` has a `github-app` check that loads all items and lists the configured
+accounts or reports a configuration error. It cannot tell whether GitHub still accepts the App: only a token tells you that.
 GitHub tokens are off while there is no such item.
 
 Changing the App id or the installation ends every grant made for the old one, and the agents

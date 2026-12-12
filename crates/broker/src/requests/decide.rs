@@ -98,16 +98,26 @@ impl Requests {
         .ok_or(RequestError::NotFound)?;
         let body: String = row.try_get("body")?;
         let request: CreateRequest = serde_json::from_str(&body)?;
-        let destination = self.destination(&request).await?;
+
         let id: Id = parse(&row, "id")?;
         let release = match request.access {
             Access::Release { .. } => Some(self.release_facts(&id).await?),
             _ => None,
         };
         let agent: AgentName = parse(&row, "agent")?;
-        let github = match &request.access {
-            Access::GithubToken(access) => Some(self.github_pending(&id, &agent, access).await?),
-            _ => None,
+        let (destination, github) = match &request.access {
+            Access::GithubToken(access) => {
+                // A pre-scoping request can only display its refusal on a legacy broker.
+                let owner = if access.is_legacy() {
+                    ""
+                } else {
+                    super::github_scope::owner(&access.repositories)?
+                };
+                let app = self.backend.github_app(owner).await?;
+                let pending = self.github_pending(&id, &agent, access, &app).await?;
+                (super::Destination::GithubToken(app.policy()), Some(pending))
+            }
+            _ => (self.destination(&request).await?, None),
         };
         Ok(PendingView {
             id,
