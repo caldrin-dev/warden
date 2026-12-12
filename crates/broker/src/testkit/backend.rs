@@ -36,7 +36,7 @@ pub struct FakeBackend {
     github_permissions_outage: Mutex<Option<String>>,
     github_app_reads: std::sync::atomic::AtomicUsize,
     release_keys: Mutex<Vec<ReleaseSigningKey>>,
-    release_app: Mutex<Option<ReleaseAppKey>>,
+    release_app: Mutex<Vec<(Option<String>, ReleaseAppKey)>>,
     release_signing_outage: Mutex<Option<String>>,
     release_app_outage: Mutex<Option<String>>,
     target_outage: Mutex<Option<String>>,
@@ -84,7 +84,7 @@ impl FakeBackend {
             github_permissions_outage: Mutex::new(None),
             github_app_reads: std::sync::atomic::AtomicUsize::new(0),
             release_keys: Mutex::new(Vec::new()),
-            release_app: Mutex::new(None),
+            release_app: Mutex::new(Vec::new()),
             release_signing_outage: Mutex::new(None),
             release_app_outage: Mutex::new(None),
             target_outage: Mutex::new(None),
@@ -440,7 +440,19 @@ impl FakeBackend {
     /// # Panics
     /// If the lock is poisoned.
     pub fn set_release_app(&self, app: Option<ReleaseAppKey>) {
-        *self.release_app.lock().expect("app lock poisoned") = app;
+        *self.release_app.lock().expect("app lock poisoned") =
+            app.into_iter().map(|app| (None, app)).collect();
+    }
+
+    /// Replace the release Apps with explicit owner mappings.
+    ///
+    /// # Panics
+    /// If the fake backend lock is poisoned.
+    pub fn set_release_accounts(&self, apps: Vec<(&str, ReleaseAppKey)>) {
+        *self.release_app.lock().expect("app lock poisoned") = apps
+            .into_iter()
+            .map(|(name, app)| (Some(name.to_owned()), app))
+            .collect();
     }
 
     /// Make the release signing presence check fail with
@@ -698,11 +710,18 @@ impl SecretBackend for FakeBackend {
             .ok_or(PolicyError::NoReleaseKey)
     }
 
-    async fn release_app(&self) -> Result<ReleaseAppKey, PolicyError> {
+    async fn release_app(&self, repository: &RepoName) -> Result<ReleaseAppKey, PolicyError> {
+        Self::outage(&self.release_app_outage)?;
         self.release_app
             .lock()
             .map_err(|_| PolicyError::Unavailable("fake backend lock poisoned".to_owned()))?
-            .clone()
+            .iter()
+            .find_map(|(owner, app)| {
+                owner
+                    .as_ref()
+                    .is_none_or(|name| name.eq_ignore_ascii_case(repository.owner()))
+                    .then(|| app.clone())
+            })
             .ok_or(PolicyError::NoReleaseApp)
     }
 
@@ -778,10 +797,10 @@ impl SecretBackend for FakeBackend {
 
     async fn has_release_app(&self) -> Result<bool, PolicyError> {
         Self::outage(&self.release_app_outage)?;
-        Ok(self
+        Ok(!self
             .release_app
             .lock()
             .map_err(|_| PolicyError::Unavailable("fake backend lock poisoned".to_owned()))?
-            .is_some())
+            .is_empty())
     }
 }

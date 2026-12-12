@@ -1421,7 +1421,8 @@ What it exposes, and why that is accepted:
 - **The repository question answers one guess at a time and never enumerates.** The agent
   names a repository and the broker says whether the agent App's installation covers it,
   whether commit signing is available, and whether a release signing key names it with a
-  release App configured. Nothing asks GitHub for the installation's list of repositories,
+  release App configured for its owner. When a signing key matches, the broker reads
+  and validates all release App keys without minting a release token. Nothing asks GitHub for the installation's list of repositories,
   and no route lists the repositories warden covers. The answer is the same for every agent.
 - **Neither route is audited.** They decide no access, create no request and notify no one,
   and the audit log records decisions and grants. The server log records each call with the

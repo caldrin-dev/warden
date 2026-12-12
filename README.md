@@ -350,6 +350,10 @@ page; sensitive extras such as `workflows` are marked with what they let the hol
 
 ## Releases
 
+For repositories under different accounts, configure a separate
+[release App](docs/github-app.md#the-release-app) per owner. Each repository
+still needs its own signing key.
+
 An agent can ask you to approve one release: one tag, at one commit, of one repository. You read
 the commit, its date and the changelog section on your phone, which the broker fetched from
 GitHub and not from the agent, and approve with your passkey. The request defaults to one day. The grant can end sooner when its last step is used. The broker then takes the steps itself, each once, with a signing key and a GitHub

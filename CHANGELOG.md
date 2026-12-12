@@ -11,6 +11,8 @@ All notable changes to this project are recorded here. The format follows
 - One broker can use a separate GitHub App and permission policy for each
   repository owner. Existing single-App configurations still work. After a
   transfer, request a new grant under the new owner.
+- Release Apps can also be selected by repository owner. Repository discovery
+  checks for a matching release App before reporting releases as ready.
 
 ## [0.21.1] - 2026-12-12
 

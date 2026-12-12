@@ -1,9 +1,9 @@
-//! Release signing items and the release App item, read from 1Password Connect.
+//! Release signing items and the release App items, read from 1Password Connect.
 
 use warden_broker_proto::release::RepoName;
 
 use super::{
-    KeyItem, KeyItemError, OnePasswordConnect, RELEASE_APP_TAG, RELEASE_SIGNING_TAG, check_id,
+    KeyItem, OnePasswordConnect, RELEASE_APP_TAG, RELEASE_SIGNING_TAG, app_owner, check_id,
 };
 use crate::policy::release_app::parse_item as parse_release_app;
 use crate::policy::release_signing::parse_item as parse_release_signing;
@@ -85,17 +85,39 @@ impl OnePasswordConnect {
             .ok_or(PolicyError::NoReleaseKey)
     }
 
-    pub(super) async fn release_app_key(&self) -> Result<ReleaseAppKey, PolicyError> {
-        match self
-            .tagged_item(RELEASE_APP_TAG, "release GitHub App")
-            .await
-        {
-            Ok((title, item)) => {
-                parse_release_app(&title, &item.fields).map_err(PolicyError::ReleaseApp)
-            }
-            Err(KeyItemError::Absent) => Err(PolicyError::NoReleaseApp),
-            Err(KeyItemError::Unusable(reason)) => Err(PolicyError::ReleaseApp(reason)),
-            Err(KeyItemError::Backend(e)) => Err(e),
+    /// Check every mapping before selecting one. No order-dependent fallback.
+    pub(super) async fn release_apps(
+        &self,
+    ) -> Result<Vec<(Option<String>, ReleaseAppKey)>, PolicyError> {
+        let summaries = self.tagged(RELEASE_APP_TAG).await?;
+        if summaries.is_empty() {
+            return Err(PolicyError::NoReleaseApp);
         }
+        let multiple = summaries.len() > 1;
+        let mut apps = Vec::new();
+        let mut owners = std::collections::HashSet::new();
+        for summary in summaries {
+            check_id(&summary.id)?;
+            let body = self.vault_bytes(&["items", &summary.id]).await?;
+            let item: KeyItem = serde_json::from_slice(&body).map_err(|_| {
+                PolicyError::ReleaseApp(format!(
+                    "item {}: unreadable release GitHub App item",
+                    summary.title
+                ))
+            })?;
+            drop(body);
+            let owner = app_owner(&item.fields, multiple).map_err(PolicyError::ReleaseApp)?;
+            if let Some(name) = &owner
+                && !owners.insert(name.clone())
+            {
+                return Err(PolicyError::ReleaseApp(
+                    "duplicate release App owner".into(),
+                ));
+            }
+            let app =
+                parse_release_app(&summary.title, &item.fields).map_err(PolicyError::ReleaseApp)?;
+            apps.push((owner, app));
+        }
+        Ok(apps)
     }
 }

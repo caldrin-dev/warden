@@ -340,3 +340,17 @@ async fn named_policy_is_only_offered_for_a_covered_repository() {
     assert!(other.get("github_permissions").is_none());
     assert_eq!(github_calls(&upstream), 1);
 }
+
+#[tokio::test]
+async fn another_owners_release_app_does_not_make_repository_ready() {
+    let (broker, key, upstream) = on_fake().await;
+    broker.backend.add_release_key(signing(REPO));
+    broker
+        .backend
+        .set_release_accounts(vec![("other", release_app())]);
+    upstream.script_github_token(resolved(&broker, REPO));
+    assert_eq!(
+        ask(&broker, &key).await.release,
+        ReleaseStatus::NoReleaseApp
+    );
+}

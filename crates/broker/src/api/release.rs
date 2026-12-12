@@ -140,7 +140,11 @@ pub(super) async fn prepare(
         .release_signing(&release.grant().repository)
         .await
         .map_err(not_configured)?;
-    let app = state.backend.release_app().await.map_err(not_configured)?;
+    let app = state
+        .backend
+        .release_app(&release.grant().repository)
+        .await
+        .map_err(not_configured)?;
     if ReleasePolicy::new(&key, &app, &release.grant().tag).digest() != release.grant().digest {
         return Err(refused(StatusCode::CONFLICT, POLICY_CHANGED));
     }

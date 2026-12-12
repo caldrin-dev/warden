@@ -84,6 +84,26 @@ struct KeyItem {
     fields: Vec<SecretField>,
 }
 
+/// Agent and release Apps use separate routing tables with identical login rules.
+fn app_owner(fields: &[SecretField], multiple: bool) -> Result<Option<String>, String> {
+    let fields = values_by_label(fields, &["owner"])
+        .map_err(|_| String::from("repeated GitHub App owner field"))?;
+    let owner = fields.get("owner").map(|value| value.to_ascii_lowercase());
+    if let Some(name) = &owner {
+        if RepoName::try_from(format!("{name}/repo")).is_err()
+            || name.ends_with('-')
+            || name.contains("--")
+        {
+            return Err(String::from("invalid GitHub App owner"));
+        }
+    } else if multiple {
+        return Err(String::from(
+            "each GitHub App needs exactly one owner when several are configured",
+        ));
+    }
+    Ok(owner)
+}
+
 /// Reads policy from a 1Password Connect server. Items are fetched on every
 /// call; only the vault id is cached, and it is resolved again when Connect
 /// stops knowing it (the vault was recreated).
@@ -311,23 +331,11 @@ impl OnePasswordConnect {
                     summary.title
                 ))
             })?;
-            let fields = values_by_label(&item.fields, &["owner"])
-                .map_err(|_| PolicyError::GithubApp("repeated GitHub App owner field".into()))?;
-            let owner = fields.get("owner").map(|value| value.to_ascii_lowercase());
-            if let Some(name) = &owner {
-                if RepoName::try_from(format!("{name}/repo")).is_err()
-                    || name.ends_with('-')
-                    || name.contains("--")
-                {
-                    return Err(PolicyError::GithubApp("invalid GitHub App owner".into()));
-                }
-                if !owners.insert(name.clone()) {
-                    return Err(PolicyError::GithubApp("duplicate GitHub App owner".into()));
-                }
-            } else if multiple {
-                return Err(PolicyError::GithubApp(
-                    "each GitHub App needs exactly one owner when several are configured".into(),
-                ));
+            let owner = app_owner(&item.fields, multiple).map_err(PolicyError::GithubApp)?;
+            if let Some(name) = &owner
+                && !owners.insert(name.clone())
+            {
+                return Err(PolicyError::GithubApp("duplicate GitHub App owner".into()));
             }
             if multiple {
                 let installation = values_by_label(&item.fields, &["installation_id"])
@@ -628,8 +636,16 @@ impl SecretBackend for OnePasswordConnect {
         self.release_signing_for(repository).await
     }
 
-    async fn release_app(&self) -> Result<ReleaseAppKey, PolicyError> {
-        self.release_app_key().await
+    async fn release_app(&self, repository: &RepoName) -> Result<ReleaseAppKey, PolicyError> {
+        self.release_apps()
+            .await?
+            .into_iter()
+            .find_map(|(owner, app)| {
+                owner
+                    .is_none_or(|name| name.eq_ignore_ascii_case(repository.owner()))
+                    .then_some(app)
+            })
+            .ok_or(PolicyError::NoReleaseApp)
     }
 
     async fn api_secret(&self, name: &SecretName) -> Result<ApiSecretPolicy, PolicyError> {

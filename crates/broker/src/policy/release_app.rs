@@ -85,6 +85,8 @@ impl fmt::Debug for ReleaseAppKey {
 /// Whether the release App loads, for doctor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReleaseAppProbe {
+    /// Owner logins and App IDs, without key material.
+    Accounts(Vec<(String, String)>),
     /// It loads.
     Loaded {
         /// The App's id.

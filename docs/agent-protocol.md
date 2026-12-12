@@ -935,10 +935,10 @@ checked before anything else is read.
   repository and repeated here so that one answer is enough.
 - `release`:
   - `ready`: a release signing key names this repository and a release GitHub App
-    exists. Whether GitHub trusts the key, and the signers file and tag ruleset, are
+    loads for its owner. Whether GitHub trusts the key, and the signers file and tag ruleset, are
     not checked.
   - `no_key`: no release signing key names this repository.
-  - `no_release_app`: a key names it but no release GitHub App is configured.
+  - `no_release_app`: a key names it but no release GitHub App covers its owner.
   - `unavailable`: the release signing keys or the release App could not be read.
 - An answer is kept for 5 minutes per repository, so asking again within that time
   does not ask GitHub again and may not show a change made meanwhile. An answer whose
