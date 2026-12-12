@@ -61,7 +61,7 @@ approve** reviews the exact permission for a key-signed agent or trusted device 
 limit each future grant and set an end date. In **Access**, revoke a grant
 to stop it now, or remove the rule to stop future approvals too.
 
-**Status: early.** The current release is **0.21.1**. warden has a single
+**Status: early.** The current release is **0.22.0**. warden has a single
 maintainer and has not had an independent security review. Before 1.0,
 expect this to change:
 
@@ -241,7 +241,7 @@ it; follow it for a real setup.
    published ports, Connect on its own network. Verify the image first:
 
    ```sh
-   gh attestation verify oci://ghcr.io/pecheriere/warden:0.21.1 --owner pecheriere
+   gh attestation verify oci://ghcr.io/pecheriere/warden:0.22.0 --owner pecheriere
    ```
 
    [The Compose file](docs/deployment.md#5-run-warden),
