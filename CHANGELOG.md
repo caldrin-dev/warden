@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-12
+
 ### Changed
 
 - Approval, Pending and Access adapt to folded and open screens. Completed
