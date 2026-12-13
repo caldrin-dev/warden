@@ -28,7 +28,7 @@ fn commands_pin_the_cli_version() {
             "plugin",
             "marketplace",
             "add",
-            "pecheriere/warden#v1.2.3",
+            "caldrin-dev/warden#v1.2.3",
             "--scope",
             "user",
         ])
@@ -84,7 +84,7 @@ fn dry_run_prints_without_running() {
     let out = String::from_utf8(out).unwrap();
     assert_eq!(
         out,
-        "claude plugin marketplace add pecheriere/warden#v1.2.3 --scope user\n\
+        "claude plugin marketplace add caldrin-dev/warden#v1.2.3 --scope user\n\
          claude plugin install warden@warden --scope user\n\
          claude plugin update warden@warden --scope user\n"
     );
@@ -97,7 +97,7 @@ fn dry_run_prints_the_commands_without_claude_too() {
         |_: &Path, _: &[String]| -> io::Result<ExitStatus> { panic!("a dry run ran a command") };
     run_with(true, "1.2.3", None, &mut out, &mut run_one).unwrap();
     let out = String::from_utf8(out).unwrap();
-    assert!(out.starts_with("claude plugin marketplace add pecheriere/warden#v1.2.3"));
+    assert!(out.starts_with("claude plugin marketplace add caldrin-dev/warden#v1.2.3"));
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn without_claude_prints_the_plugin_commands_and_succeeds() {
     run_with(false, "1.2.3", None, &mut out, &mut run_one).unwrap();
     let out = String::from_utf8(out).unwrap();
     let lines: Vec<&str> = out.lines().collect();
-    assert!(lines.contains(&"/plugin marketplace add pecheriere/warden#v1.2.3"));
+    assert!(lines.contains(&"/plugin marketplace add caldrin-dev/warden#v1.2.3"));
     assert!(lines.contains(&"/plugin install warden@warden"));
 }
 

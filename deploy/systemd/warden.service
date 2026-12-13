@@ -24,7 +24,7 @@
 
 [Unit]
 Description=warden approval broker
-Documentation=https://github.com/pecheriere/warden/blob/main/docs/deployment-systemd.md
+Documentation=https://github.com/caldrin-dev/warden/blob/main/docs/deployment-systemd.md
 After=network-online.target tailscaled.service
 Wants=network-online.target
 

@@ -535,7 +535,9 @@ are open (`ss -tnp`, `conntrack -L`) before you trust an observed list.
 ## 5. Run warden
 
 The image is published for `linux/amd64` and `linux/arm64` as
-`ghcr.io/pecheriere/warden:<version>`, with a build provenance attestation.
+`ghcr.io/caldrin-dev/warden:<version>`, with a build provenance attestation.
+Images through 0.22.0 remain under `ghcr.io/pecheriere/warden`. Use the
+original publisher when verifying those images.
 Verify it, and pin the digest you verified:
 
 ```sh
@@ -950,7 +952,7 @@ migrated. So for every upgrade:
 2. Verify the new image's attestation and note its digest:
 
    ```sh
-   gh attestation verify oci://ghcr.io/pecheriere/warden:<version> --owner pecheriere
+   gh attestation verify oci://ghcr.io/caldrin-dev/warden:<version> --owner caldrin-dev
    ```
 
 3. Stop warden and back up `/data` (above).

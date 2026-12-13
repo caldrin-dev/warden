@@ -33,7 +33,8 @@ This needs only Docker with Buildx. Create a builder with the BuildKit that
 
 ```sh
 version=x.y.z
-git clone --branch "v$version" --depth 1 https://github.com/pecheriere/warden
+publisher=pecheriere  # through 0.22.0 inclusive. Use caldrin-dev for later releases.
+git clone --branch "v$version" --depth 1 https://github.com/caldrin-dev/warden
 cd warden
 buildkit=$(sed -n 's/.*driver-opts: image=//p' .github/workflows/release.yml | head -n 1)
 docker buildx create --name warden-repro --driver docker-container --driver-opt "image=$buildkit"
@@ -48,7 +49,7 @@ manifest with the published one for that platform:
 ```sh
 mkdir image && tar -xf image.tar -C image
 jq -r '.manifests[0].digest' image/index.json
-docker buildx imagetools inspect "ghcr.io/pecheriere/warden:$version" --raw \
+docker buildx imagetools inspect "ghcr.io/$publisher/warden:$version" --raw \
   | jq -r '.manifests[] | select(.platform.architecture == "arm64") | .digest'
 ```
 
@@ -61,7 +62,7 @@ checked here.
 ## Reproduce an archive
 
 ```sh
-git clone --branch "v$version" --depth 1 https://github.com/pecheriere/warden
+git clone --branch "v$version" --depth 1 https://github.com/caldrin-dev/warden
 cd warden
 rustup toolchain install
 rustup target add x86_64-unknown-linux-musl     # the platform's target

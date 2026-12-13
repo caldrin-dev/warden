@@ -21,7 +21,7 @@ use anyhow::{Context as _, Result};
 use crate::{EXIT_ERROR, Exit};
 
 /// The GitHub repository that holds the marketplace.
-const REPOSITORY: &str = "pecheriere/warden";
+const REPOSITORY: &str = "caldrin-dev/warden";
 
 /// The plugin, as `<plugin>@<marketplace>`.
 const PLUGIN: &str = "warden@warden";

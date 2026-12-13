@@ -334,7 +334,7 @@ impl Prepared {
              \x20 Everyone on this machine counts as the owner, and everything\n\
              \x20 below is throwaway. Do not put real secrets near it.\n\
              \x20 A real deployment works differently:\n\
-             \x20 https://github.com/pecheriere/warden/blob/main/docs/deployment.md\n\
+             \x20 https://github.com/caldrin-dev/warden/blob/main/docs/deployment.md\n\
              ================================================================\n\
              \n\
              Listening on loopback only. Data in {dir} (deleted when this stops).\n\

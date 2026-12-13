@@ -30,7 +30,7 @@ This adds the marketplace pinned to the tag of your `warden` version, installs
 the plugin and updates it. By hand, the same thing is:
 
 ```sh
-claude plugin marketplace add pecheriere/warden#v<version> --scope user
+claude plugin marketplace add caldrin-dev/warden#v<version> --scope user
 claude plugin install warden@warden --scope user
 claude plugin update warden@warden --scope user
 ```

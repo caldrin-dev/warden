@@ -14,7 +14,7 @@ description: |-
   Client for warden, a self-hosted approval broker for AI agents and scripts.
   An agent uses it to ask for temporary access to a server or an API, and to use
   that access once its owner has approved it with a passkey.
-homepage: https://github.com/pecheriere/warden
+homepage: https://github.com/caldrin-dev/warden
 license: MIT OR Apache-2.0
 overrides:
   deb:

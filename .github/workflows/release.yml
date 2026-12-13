@@ -1,11 +1,11 @@
 name: release
 
-# Publishes ghcr.io/pecheriere/warden:<version> for a `v*` tag on main, after the
+# Publishes ghcr.io/caldrin-dev/warden:<version> for a `v*` tag on main, after the
 # full CI and the dependency age check pass. Each platform builds on a native
 # runner (the Dockerfile compiles in the target architecture) and pushes by
 # digest; `merge` joins the two into one multi-arch image and attaches a
 # build-provenance attestation, verifiable with
-#   gh attestation verify oci://ghcr.io/pecheriere/warden:<version> --owner pecheriere
+#   gh attestation verify oci://ghcr.io/caldrin-dev/warden:<version> --owner caldrin-dev
 #
 # It also builds the `warden` CLI, `warden-server` and the local demo on native
 # runners, attests the archives, and leaves them on a draft GitHub release. They build
@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/pecheriere/warden
+  IMAGE: ghcr.io/caldrin-dev/warden
 
 jobs:
   on-main:

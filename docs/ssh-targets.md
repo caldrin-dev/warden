@@ -185,7 +185,7 @@ To cut an approved agent off at once:
 We tested this on OpenSSH 9.2 in a Debian 12 container, not on other systems or on
 appliances. Try it on yours.
 
-[i35]: https://github.com/pecheriere/warden/issues/35
+[i35]: https://github.com/caldrin-dev/warden/issues/35
 
 ## Relay targets
 

@@ -7,7 +7,7 @@ promises only what one person can keep.
 ## Reporting a vulnerability
 
 Report vulnerabilities privately through GitHub security advisories:
-<https://github.com/pecheriere/warden/security/advisories/new>. Only the
+<https://github.com/caldrin-dev/warden/security/advisories/new>. Only the
 maintainer and the people added to the report can read it. You need a GitHub
 account.
 
@@ -60,7 +60,7 @@ signatures and attestations on a release, and which older releases lack them.
 ## Where vulnerabilities are published
 
 - **GitHub security advisories:**
-  <https://github.com/pecheriere/warden/security/advisories>. Vulnerabilities
+  <https://github.com/caldrin-dev/warden/security/advisories>. Vulnerabilities
   found in warden through this process are published here.
 - **The changelog:** every security fix in a release is listed in that release's
   `### Security` section of [CHANGELOG.md](CHANGELOG.md), which is also the

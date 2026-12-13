@@ -1,5 +1,11 @@
 # Verifying a release
 
+Releases through 0.22.0 were built by `pecheriere/warden`. For these,
+set `publisher=pecheriere`. For later releases set `publisher=caldrin-dev`.
+Downloads come from the new repository in both cases. The publisher selects
+the original attestation owner, workflow and image namespace. Keep the exact
+workflow and tag checks even when verifying a pre-transfer release.
+
 Each warden release from the first one after v0.8.1 can be checked in two
 independent ways. They answer different questions, so check both.
 
@@ -35,7 +41,7 @@ The public keys are in [`docs/release-signers`](release-signers), in the format
 `ssh-keygen` reads:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/pecheriere/warden/main/docs/release-signers
+curl -fsSLO https://raw.githubusercontent.com/caldrin-dev/warden/main/docs/release-signers
 grep -v '^#' release-signers | awk '{ print $3, $4 }' | ssh-keygen -lf -
 ```
 
@@ -66,7 +72,7 @@ today's: a key is removed from `release-signers` once it is retired, and an old
 release still verifies against the list it shipped with.
 
 ```sh
-curl -fsSL "https://raw.githubusercontent.com/pecheriere/warden/v$version/docs/release-signers" -o release-signers
+curl -fsSL "https://raw.githubusercontent.com/caldrin-dev/warden/v$version/docs/release-signers" -o release-signers
 ```
 
 The identity differs by release. Releases signed by the maintainer's own key use
@@ -104,9 +110,10 @@ its attestation is refused. That does not cover earlier in the run: see
 
 ```sh
 version=x.y.z         # the release you picked
+publisher=pecheriere  # through 0.22.0 inclusive. Use caldrin-dev for later releases.
 platform=linux-amd64  # or linux-arm64, macos-arm64
 file="warden-$version-$platform.tar.gz"   # or any file in the table above
-base="https://github.com/pecheriere/warden/releases/download/v$version"
+base="https://github.com/caldrin-dev/warden/releases/download/v$version"
 curl -fLO "$base/$file"
 curl -fLO "$base/warden-$version-SHA256SUMS"
 curl -fLO "$base/warden-$version-SHA256SUMS.sig"
@@ -120,8 +127,8 @@ ssh-keygen -Y verify -f release-signers -I warden-release \
 grep -F "  $file" "warden-$version-SHA256SUMS" | shasum -a 256 -c -
 
 # warden's release workflow built it from that tag.
-gh attestation verify "$file" --repo pecheriere/warden \
-  --signer-workflow pecheriere/warden/.github/workflows/release.yml \
+gh attestation verify "$file" --owner "$publisher" \
+  --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
   --source-ref "refs/tags/v$version"
 ```
 
@@ -143,10 +150,11 @@ Homebrew kept. Its name in the cache differs, so compare the hash by hand:
 
 ```sh
 version=x.y.z           # the version Homebrew installed: brew list --versions warden
+publisher=pecheriere  # through 0.22.0 inclusive. Use caldrin-dev for later releases.
 file=$(brew --cache pecheriere/tap/warden)
 shasum -a 256 "$file"   # must equal the manifest's line for warden-<version>-<platform>.tar.gz
-gh attestation verify "$file" --repo pecheriere/warden \
-  --signer-workflow pecheriere/warden/.github/workflows/release.yml \
+gh attestation verify "$file" --owner "$publisher" \
+  --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
   --source-ref "refs/tags/v$version"
 ```
 
@@ -156,16 +164,16 @@ The manifest lists the digest of the multi-arch image. Run warden by that digest
 not by its tag: a registry can move a tag.
 
 ```sh
-digest=$(awk -v ref="ghcr.io/pecheriere/warden:$version" '$2 == ref { print "sha256:" $1 }' \
+digest=$(awk -v ref="ghcr.io/$publisher/warden:$version" '$2 == ref { print "sha256:" $1 }' \
   "warden-$version-SHA256SUMS")
 echo "$digest"   # stop if this is empty
-gh attestation verify "oci://ghcr.io/pecheriere/warden@$digest" --repo pecheriere/warden \
-  --signer-workflow pecheriere/warden/.github/workflows/release.yml \
+gh attestation verify "oci://ghcr.io/$publisher/warden@$digest" --owner "$publisher" \
+  --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
   --source-ref "refs/tags/v$version"
 ```
 
 Verify the manifest's signature first, as in step 2. Then pin
-`ghcr.io/pecheriere/warden@$digest` in your Compose file.
+`ghcr.io/$publisher/warden@$digest` in your Compose file.
 
 ## 4. Verify the source
 

@@ -803,7 +803,7 @@ enrolled passkeys and agents (re-enroll them).
 ## 13. Deployment model
 
 - warden runs as a container (multi-arch, distroless base), published as
-  `ghcr.io/pecheriere/warden` with a build provenance attestation or built
+  `ghcr.io/caldrin-dev/warden` with a build provenance attestation or built
   from this repository, as a non-root user with all capabilities dropped and
   a read-only root filesystem. The data volume (database and audit log) is the
   only writable path and is backed up. A

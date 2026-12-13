@@ -162,7 +162,7 @@ falls short.
   decision is shared between secrets (`client_for`). One `ssh-agent` per grant
   on the agent's machine ([`cli/src/agent.rs`](../crates/cli/src/agent.rs)).
   Where it falls short: grants of one agent are not separated by task
-  ([#49](https://github.com/pecheriere/warden/issues/49)).
+  ([#49](https://github.com/caldrin-dev/warden/issues/49)).
 - **Psychological acceptability.** The page and the notification say **Read-only**
   or **Can modify:** ([`approval/pages.rs`](../crates/broker/src/approval/pages.rs)).
   `doctor` says what to fix. Where it falls short: approving is one tap and a
@@ -243,7 +243,7 @@ such path, which was searched for on the date above.
 | Header injection (CWE-113) | CR, LF and NUL refused; reserved, routing, override and client-address headers refused (`check_headers`). | |
 | Log and terminal injection (CWE-117, CWE-150) | Goals have no control, separator or invisible characters. The CLI removes them from what it prints. Logs are structured fields. | |
 | Unsafe deserialization (CWE-502) | `serde` into typed structures; no code or type names in data. | |
-| Resource exhaustion (CWE-400, CWE-770) | Size and time limits on bodies, proxied calls and relay sessions, with counts per agent and overall; pre-login limits; a nonce is stored only after its signature verifies. A budget for bodies read before their signature is checked, a cap on waiting long-polls per agent, a connection cap per listener and a header read timeout keep agents from using up what the approval UI needs. | **No limit on how many requests an agent makes or on how many notifications they cause, and the database and audit log grow without bound.** See [the assessment](security-assessment.md#findings-of-this-review). Nothing limits how many repositories an agent asks about with `GET /v1/offers/repository/{owner}/{name}`, and each uncached one mints a token at GitHub, so an agent key can spend the agent App's rate limit there; nor how often it calls `GET /v1/offers`, each of which reads every target and API secret item, values read and dropped ([threat model](threat-model.md#what-an-agent-can-learn-about-what-warden-covers), [#254](https://github.com/pecheriere/warden/issues/254)). |
+| Resource exhaustion (CWE-400, CWE-770) | Size and time limits on bodies, proxied calls and relay sessions, with counts per agent and overall; pre-login limits; a nonce is stored only after its signature verifies. A budget for bodies read before their signature is checked, a cap on waiting long-polls per agent, a connection cap per listener and a header read timeout keep agents from using up what the approval UI needs. | **No limit on how many requests an agent makes or on how many notifications they cause, and the database and audit log grow without bound.** See [the assessment](security-assessment.md#findings-of-this-review). Nothing limits how many repositories an agent asks about with `GET /v1/offers/repository/{owner}/{name}`, and each uncached one mints a token at GitHub, so an agent key can spend the agent App's rate limit there; nor how often it calls `GET /v1/offers`, each of which reads every target and API secret item, values read and dropped ([threat model](threat-model.md#what-an-agent-can-learn-about-what-warden-covers), [#254](https://github.com/caldrin-dev/warden/issues/254)). |
 | Time-of-check to time-of-use (CWE-367) | One item read gives both policy and secret. The destination digest is checked at approval and at use. Approval is one conditional `UPDATE`. A public key's binding is checked inside the write transaction. | |
 | Hash truncation (CWE-328) | The 48-bit fingerprint is for people to compare and is not a security check: the approval is tied by token hash and ceremony. | An agent can find two requests with the same fingerprint, so a match proves little if the agent is the attacker. |
 | Timing leaks on secrets (CWE-208) | Bearer keys and approval tokens are looked up by SHA-256 hash, so no secret is compared byte by byte. | Agent names [can be probed](threat-model.md#authentication-of-callers), which is accepted. |
@@ -459,9 +459,9 @@ It too applies to new logins only.
   it against that manifest before it merges
   ([pecheriere/homebrew-tap](https://github.com/pecheriere/homebrew-tap)).
 - **Fuzzing and coverage**: a scheduled job fuzzes part of the code that parses
-  untrusted input ([#91](https://github.com/pecheriere/warden/issues/91)), and CI
+  untrusted input ([#91](https://github.com/caldrin-dev/warden/issues/91)), and CI
   measures coverage and fails below 80% of lines
-  ([#97](https://github.com/pecheriere/warden/issues/97)).
+  ([#97](https://github.com/caldrin-dev/warden/issues/97)).
 - **Not yet in place**: an independent review.
 
 When behaviour changes, [`AGENTS.md`](../AGENTS.md) requires the documents to

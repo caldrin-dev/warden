@@ -4,7 +4,7 @@
 maintainer has decided not to create the repository or a test app for now. Today
 every grant needs a passkey, and [the threat model](../threat-model.md) says so
 correctly. It changes only when the code does. Tracking issue:
-[#149](https://github.com/pecheriere/warden/issues/149), with the maintainer's
+[#149](https://github.com/caldrin-dev/warden/issues/149), with the maintainer's
 decisions in its comments.
 
 ## Where this ends up
@@ -386,7 +386,7 @@ minutes,** and denies anything. Phone keys follow the passkey's limits.
 | **Read-only API only** | Something warden can prove ([`is_read_only`](../../crates/proto/src/lib.rs)). | **Most of the value.** [Most of what stops an agent](advance-approval.md) is a push or a shell command. |
 | **Opt-in per item** (`watch_max_window` in the vault item) | The owner marks an SSH account as narrow enough, read fresh at each decision. | Upkeep for each item, and a judgement warden cannot check. |
 | **A mode the owner sets** (for example "away, 2 hours", on the passkey page, with an expiry) | Wider approval only when the owner chose it, for a limited time. | One more state to get wrong and forget. It must not be something an agent can set. |
-| **A mode per session** | A wider rule for work the owner is watching. | **warden has no session.** The `[session]` prefix is agent-written, so a prompt-injected agent can claim any name, and [grants are not tied to a task](https://github.com/pecheriere/warden/issues/49). It needs a real, broker-issued session first. |
+| **A mode per session** | A wider rule for work the owner is watching. | **warden has no session.** The `[session]` prefix is agent-written, so a prompt-injected agent can claim any name, and [grants are not tied to a task](https://github.com/caldrin-dev/warden/issues/49). It needs a real, broker-issued session first. |
 | **No limit** | Everything. | The margin: a reflex or a thief with the passcode gets a 4 hour shell, behind no check for each approval. |
 
 ### If something is compromised or stolen

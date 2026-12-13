@@ -165,11 +165,12 @@ maintainer's signature:
 
 ```sh
 version=x.y.z         # the release you picked
+publisher=pecheriere  # through 0.22.0 inclusive. Use caldrin-dev for later releases.
 platform=linux-amd64  # or linux-arm64
 file="warden-server-$version-$platform.tar.gz"
-curl -fLO "https://github.com/pecheriere/warden/releases/download/v$version/$file"
-gh attestation verify "$file" --repo pecheriere/warden \
-  --signer-workflow pecheriere/warden/.github/workflows/release.yml \
+curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
+gh attestation verify "$file" --owner "$publisher" \
+  --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
   --source-ref "refs/tags/v$version"
 tar -xzf "$file"
 cp "warden-server-$version-$platform/warden-server" .
@@ -178,7 +179,7 @@ cp "warden-server-$version-$platform/warden-server" .
 You also need the unit from the same tag:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/pecheriere/warden/v$version/deploy/systemd/warden.service"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v$version/deploy/systemd/warden.service"
 ```
 
 The unit keeps the system's library directories executable, because a binary built
@@ -194,7 +195,7 @@ older glibc than the host, so that the host needs no compiler. The repository's
 [rustup](https://rustup.rs/). The build also needs a C toolchain.
 
 ```sh
-git clone --depth 1 --branch <version tag> https://github.com/pecheriere/warden
+git clone --depth 1 --branch <version tag> https://github.com/caldrin-dev/warden
 cd warden
 git rev-parse HEAD   # record the commit you built
 cargo build --release --locked -p warden-broker

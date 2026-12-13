@@ -50,10 +50,10 @@ person. The maintainer's own changes are merged without review by anyone else.
 | Repository administration: settings, rulesets, collaborators | The maintainer |
 | Merging to `main`, and creating releases and tags | The maintainer. Release tags cannot be moved or deleted |
 | Private vulnerability reports, and security alerts | The maintainer |
-| Container images in `ghcr.io/pecheriere/warden` | The maintainer's account owns them. The release workflow publishes them with GitHub's short-lived workflow token |
+| Container images in `ghcr.io/caldrin-dev/warden` | The maintainer's account owns them. The release workflow publishes them with GitHub's short-lived workflow token |
 | The project website on GitHub Pages | Published by the Pages workflow from `main` |
 
 The repository stores no long-lived secrets for GitHub Actions.
 
 What happens if the maintainer becomes unavailable is tracked in
-[#102](https://github.com/pecheriere/warden/issues/102).
+[#102](https://github.com/caldrin-dev/warden/issues/102).

@@ -29,9 +29,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-repo=pecheriere/warden
-image=ghcr.io/pecheriere/warden
-workflow=pecheriere/warden/.github/workflows/release.yml
+repo=caldrin-dev/warden
+image=ghcr.io/caldrin-dev/warden
+workflow=caldrin-dev/warden/.github/workflows/release.yml
 signers=docs/release-signers
 identity=warden-release
 namespace=warden-release

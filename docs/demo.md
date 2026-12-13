@@ -19,7 +19,7 @@ refuses.
 
 Releases after v0.9.0 attach `warden-demo-<version>-<platform>.tar.gz` for macOS
 arm64, Linux amd64 and Linux arm64, next to the `warden` CLI. Pick a release that
-lists them on the [releases page](https://github.com/pecheriere/warden/releases).
+lists them on the [releases page](https://github.com/caldrin-dev/warden/releases).
 The name, a `NOT-FOR-REAL-USE.txt` in the archive and the program's own output
 all say that it is a demo. It is attested and signed like the other files, so you
 can [verify where it came from](verifying-releases.md), which says nothing about
@@ -30,14 +30,15 @@ first terminal:
 
 ```sh
 version=x.y.z         # the release you picked
+publisher=pecheriere  # through 0.22.0 inclusive. Use caldrin-dev for later releases.
 platform=linux-amd64  # or linux-arm64, macos-arm64
-base="https://github.com/pecheriere/warden/releases/download/v$version"
+base="https://github.com/caldrin-dev/warden/releases/download/v$version"
 mkdir warden-try && cd warden-try
 for name in warden-demo warden; do
   file="$name-$version-$platform.tar.gz"
   curl -fLO "$base/$file"
-  gh attestation verify "$file" --repo pecheriere/warden \
-    --signer-workflow pecheriere/warden/.github/workflows/release.yml \
+  gh attestation verify "$file" --owner "$publisher" \
+    --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
     --source-ref "refs/tags/v$version"
   tar -xzf "$file" --strip-components=1
 done
@@ -59,7 +60,7 @@ start without the system's CA certificates.
 In a first terminal:
 
 ```sh
-git clone https://github.com/pecheriere/warden && cd warden
+git clone https://github.com/caldrin-dev/warden && cd warden
 cargo build --locked -p warden-demo -p warden-broker-cli
 target/debug/warden-demo
 ```
