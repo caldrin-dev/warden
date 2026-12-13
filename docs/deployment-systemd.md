@@ -165,7 +165,7 @@ maintainer's signature:
 
 ```sh
 version=x.y.z         # the release you picked
-publisher=pecheriere  # through 0.22.0 inclusive. Use caldrin-dev for later releases.
+publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
 platform=linux-amd64  # or linux-arm64
 file="warden-server-$version-$platform.tar.gz"
 curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"

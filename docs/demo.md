@@ -30,7 +30,7 @@ first terminal:
 
 ```sh
 version=x.y.z         # the release you picked
-publisher=pecheriere  # through 0.22.0 inclusive. Use caldrin-dev for later releases.
+publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
 platform=linux-amd64  # or linux-arm64, macos-arm64
 base="https://github.com/caldrin-dev/warden/releases/download/v$version"
 mkdir warden-try && cd warden-try

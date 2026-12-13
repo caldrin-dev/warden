@@ -30,9 +30,9 @@ serde_json = "1.0.154"
 # The features the broker enables, so the targets test the same build of it.
 ssh-key = { version = "=0.7.0-rc.12", default-features = false, features = ["alloc", "ecdsa", "ed25519", "getrandom"] }
 url = "2.5.9"
-warden-agent-hook = { path = "../crates/hook", version = "0.22.0" }
-warden-broker = { path = "../crates/broker", version = "0.22.0", features = ["fuzzing"] }
-warden-broker-proto = { path = "../crates/proto", version = "0.22.0" }
+warden-agent-hook = { path = "../crates/hook", version = "0.22.1" }
+warden-broker = { path = "../crates/broker", version = "0.22.1", features = ["fuzzing"] }
+warden-broker-proto = { path = "../crates/proto", version = "0.22.1" }
 
 [[bin]]
 name = "signed_headers"

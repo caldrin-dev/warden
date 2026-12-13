@@ -110,7 +110,7 @@ its attestation is refused. That does not cover earlier in the run: see
 
 ```sh
 version=x.y.z         # the release you picked
-publisher=pecheriere  # through 0.22.0 inclusive. Use caldrin-dev for later releases.
+publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
 platform=linux-amd64  # or linux-arm64, macos-arm64
 file="warden-$version-$platform.tar.gz"   # or any file in the table above
 base="https://github.com/caldrin-dev/warden/releases/download/v$version"
@@ -151,7 +151,7 @@ Homebrew kept. Its name in the cache differs, so compare the hash by hand:
 
 ```sh
 version=x.y.z           # the version Homebrew installed: brew list --versions warden
-publisher=pecheriere  # through 0.22.0 inclusive. Use caldrin-dev for later releases.
+publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
 file=$(brew --cache caldrin-dev/tap/warden)
 shasum -a 256 "$file"   # must equal the manifest's line for warden-<version>-<platform>.tar.gz
 gh attestation verify "$file" --owner "$publisher" \
