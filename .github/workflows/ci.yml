@@ -88,7 +88,7 @@ jobs:
           key: ${{ hashFiles('Cargo.toml', 'rust-toolchain.toml') }}
       # A prebuilt binary, checked against the hash in the action's manifest at this
       # commit, and nothing else: no fallback to building or another source.
-      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-nextest@0.9.151
           fallback: none
@@ -166,7 +166,7 @@ jobs:
         run: cargo install cargo-llvm-cov --version 0.9.1 --locked
       # A prebuilt binary, checked against the hash in the action's manifest at this
       # commit, and nothing else: no fallback to building or another source.
-      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-nextest@0.9.151
           fallback: none
