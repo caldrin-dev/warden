@@ -457,7 +457,7 @@ It too applies to new logins only.
   ([`release.yml`](../.github/workflows/release.yml)). The Homebrew tap's formula
   is bumped from the release's signed manifest, and the tap's required checks verify
   it against that manifest before it merges
-  ([pecheriere/homebrew-tap](https://github.com/pecheriere/homebrew-tap)).
+  ([caldrin-dev/homebrew-tap](https://github.com/caldrin-dev/homebrew-tap)).
 - **Fuzzing and coverage**: a scheduled job fuzzes part of the code that parses
   untrusted input ([#91](https://github.com/caldrin-dev/warden/issues/91)), and CI
   measures coverage and fails below 80% of lines

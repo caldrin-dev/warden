@@ -63,11 +63,11 @@ Install the CLI on the agent's machine. It needs the OpenSSH client tools.
 With [Homebrew](https://brew.sh), on macOS (Apple silicon) or Linux (x86-64 or arm64):
 
 ```sh
-brew install pecheriere/tap/warden
+brew install caldrin-dev/tap/warden
 ```
 
 This installs the latest release's binary from the
-[pecheriere/homebrew-tap](https://github.com/pecheriere/homebrew-tap) formula, and
+[caldrin-dev/homebrew-tap](https://github.com/caldrin-dev/homebrew-tap) formula, and
 `brew upgrade` updates it after that. Homebrew checks each download against the
 checksum in the formula, and the tap's CI refuses a formula whose checksums are not
 the ones in the release's signed manifest. To check the binary as well, run

@@ -1696,7 +1696,7 @@ warden's guarantees depend on its environment being set up as follows.
   They are made and checked in one job, which
   [Verifying a release](verifying-releases.md#not-covered-yet) lists as not covered yet.
 - **The Homebrew tap decides what `brew upgrade` installs.** The formula in
-  [pecheriere/homebrew-tap](https://github.com/pecheriere/homebrew-tap) pins the CLI's
+  [caldrin-dev/homebrew-tap](https://github.com/caldrin-dev/homebrew-tap) pins the CLI's
   release archives by SHA-256, and Homebrew refuses any other download. Whoever can
   change that formula chooses the binary. Once a release is published, a workflow in
   the tap opens a bump pull request with auto-merge on, using a token that can write

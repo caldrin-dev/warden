@@ -8,9 +8,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Homebrew installs now use `caldrin-dev/tap/warden`. Existing installations
+  can [keep their local tap name](https://github.com/caldrin-dev/homebrew-tap#existing-installations).
+
 - Warden moved to [caldrin-dev/warden](https://github.com/caldrin-dev/warden).
   New releases use the Caldrin repository and image namespace. Existing
-  signatures, device capabilities and the Homebrew tap stay the same.
+  signatures and device capabilities stay the same.
 
 ## [0.22.0] - 2026-12-12
 
