@@ -85,7 +85,7 @@ maintainer's public key before then; there is no source for it off GitHub yet:
 
 ```sh
 version=x.y.z         # the release you picked
-publisher=pecheriere  # through 0.22.0 inclusive. Use caldrin-dev for later releases.
+publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
 platform=linux-amd64  # or linux-arm64, macos-arm64
 file="warden-$version-$platform.tar.gz"
 curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
@@ -108,7 +108,7 @@ repository, so install the next release's package yourself:
 
 ```sh
 version=x.y.z
-publisher=pecheriere  # through 0.22.0 inclusive. Use caldrin-dev for later releases.
+publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
 file="warden_${version}_amd64.deb"      # or arm64
 # file="warden-$version-1.x86_64.rpm"   # or aarch64
 curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"

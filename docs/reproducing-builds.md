@@ -33,7 +33,7 @@ This needs only Docker with Buildx. Create a builder with the BuildKit that
 
 ```sh
 version=x.y.z
-publisher=pecheriere  # through 0.22.0 inclusive. Use caldrin-dev for later releases.
+publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
 git clone --branch "v$version" --depth 1 https://github.com/caldrin-dev/warden
 cd warden
 buildkit=$(sed -n 's/.*driver-opts: image=//p' .github/workflows/release.yml | head -n 1)
