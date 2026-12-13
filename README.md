@@ -276,7 +276,7 @@ it; follow it for a real setup.
      --public-key "ssh-ed25519 AAAA… build-agent"
    # on the agent machine, with Homebrew (binaries, .deb, .rpm and building
    # from source are in Agent usage)
-   brew install pecheriere/tap/warden
+   brew install caldrin-dev/tap/warden
    warden login --server https://warden-api.example.ts.net --agent build-agent \
      --ssh-key ~/.ssh/build-agent.pub
    ```

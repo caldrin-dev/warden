@@ -63,7 +63,7 @@ releases. The Homebrew tap keeps its own copy of the list, reviewed in its own
 repository, which you can compare too:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/pecheriere/homebrew-tap/main/release-signers \
+curl -fsSL https://raw.githubusercontent.com/caldrin-dev/homebrew-tap/main/release-signers \
   | grep -v '^#' | awk '{ print $3, $4 }' | ssh-keygen -lf -
 ```
 
@@ -140,9 +140,10 @@ ask for a signature on a file attested under another name, so check the manifest
 
 ### Homebrew
 
-`brew install pecheriere/tap/warden` downloads the CLI's archive for your platform,
+`brew install caldrin-dev/tap/warden` downloads the CLI's archive for your platform,
 from the same release. Homebrew refuses it unless it matches the checksum in the
-[tap's formula](https://github.com/pecheriere/homebrew-tap/blob/main/Formula/warden.rb).
+[tap's formula](https://github.com/caldrin-dev/homebrew-tap/blob/main/Formula/warden.rb).
+For a checkout that kept its old local tap name, use that name in the cache command.
 The tap's CI checks those checksums against the signed manifest, with its own copy
 of `release-signers`, before a bump merges. To check
 the archive yourself, verify the manifest's signature as above, then check the file
@@ -151,7 +152,7 @@ Homebrew kept. Its name in the cache differs, so compare the hash by hand:
 ```sh
 version=x.y.z           # the version Homebrew installed: brew list --versions warden
 publisher=pecheriere  # through 0.22.0 inclusive. Use caldrin-dev for later releases.
-file=$(brew --cache pecheriere/tap/warden)
+file=$(brew --cache caldrin-dev/tap/warden)
 shasum -a 256 "$file"   # must equal the manifest's line for warden-<version>-<platform>.tar.gz
 gh attestation verify "$file" --owner "$publisher" \
   --signer-workflow "$publisher/warden/.github/workflows/release.yml" \

@@ -313,12 +313,12 @@ advisory with no fixed release yet fails no check.
    so never publish that way: releases are immutable, so a release published without
    the files can never gain them, including the signed manifest.
 5. Right after publishing, the agent starts the `bump` workflow in
-   [pecheriere/homebrew-tap](https://github.com/pecheriere/homebrew-tap). Unless
+   [caldrin-dev/homebrew-tap](https://github.com/caldrin-dev/homebrew-tap). Unless
    `warden status` shows a live grant with `+actions:write` on the tap, it first asks
    for one:
-   `warden request github pecheriere/homebrew-tap --extra-permissions actions:write --for 1h --goal "[release x.y.z] Start the tap's bump workflow for x.y.z"`.
+   `warden request github caldrin-dev/homebrew-tap --extra-permissions actions:write --for 1h --goal "[release x.y.z] Start the tap's bump workflow for x.y.z"`.
    It then runs
-   `GH_TOKEN=$(warden github token --repo pecheriere/homebrew-tap --permissions actions:write) gh workflow run bump.yml -R pecheriere/homebrew-tap`
+   `token=$(warden github token --repo caldrin-dev/homebrew-tap --permissions actions:write) && [ -n "$token" ] && GH_TOKEN=$token gh workflow run bump.yml -R caldrin-dev/homebrew-tap`
    and revokes that grant once the run has started. The workflow's hourly schedule
    stays as a fallback, because GitHub can delay scheduled runs by hours (the 0.17.0
    bump waited about 7). The workflow opens a pull request that bumps the formula,

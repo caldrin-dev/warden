@@ -333,7 +333,7 @@ refused with `401`.
 ## CLI commands
 
 `warden` is the agent's client. It needs the OpenSSH client tools (`ssh`,
-`ssh-agent`, `ssh-add`). Install it with `brew install pecheriere/tap/warden` on
+`ssh-agent`, `ssh-add`). Install it with `brew install caldrin-dev/tap/warden` on
 macOS (Apple silicon) or Linux. Releases after v0.8.1 also attach attested binaries,
 and those after v0.9.0 `.deb` and `.rpm` packages:
 [Agent usage](agent-usage.md#one-time-setup) has the commands to download and

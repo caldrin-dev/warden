@@ -14,8 +14,10 @@ GitHub and choose **Custom**, then **Releases**.
 `git remote set-url origin https://github.com/caldrin-dev/warden.git`.
 Request new repository grants under `caldrin-dev/warden`. Keep the
 `github.com/pecheriere/warden/device` capability in existing policies.
-It is a protocol identifier. The release signing key and Homebrew tap
-are unchanged. See [release verification](verifying-releases.md) for
+It is a protocol identifier. The release signing key is unchanged.
+The [Homebrew tap](https://github.com/caldrin-dev/homebrew-tap#existing-installations)
+moved to Caldrin and supports existing local tap names.
+See [release verification](verifying-releases.md) for
 the image and attestation owner to use for each release.
 
 **Multiple GitHub accounts.** This feature needs no database migration.
