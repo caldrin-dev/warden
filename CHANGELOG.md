@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-12
+
 ### Fixed
 
 - Parallel Git and GitHub CLI calls from a trusted device now share a token
