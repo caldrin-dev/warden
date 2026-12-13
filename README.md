@@ -238,7 +238,8 @@ it; follow it for a real setup.
    ```
 
 3. **Run Connect and warden** with Docker Compose: hardened containers, no
-   published ports, Connect on its own network. Verify the image first:
+   published ports, Connect on its own network. The 0.22.0 image predates the
+   transfer. Verify it under its [original publisher](docs/verifying-releases.md).
 
    ```sh
    gh attestation verify oci://ghcr.io/pecheriere/warden:0.22.0 --owner pecheriere

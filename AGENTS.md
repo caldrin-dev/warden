@@ -271,7 +271,10 @@ advisory with no fixed release yet fails no check.
    section in `CHANGELOG.md` (noting any new migration), and updates every
    mention of the previous version in the README and `docs/` (install
    commands, image tags, attestation examples). The notes saying that
-   binaries start after v0.8.1 stay as they are. A minor release also reviews
+   binaries start after v0.8.1 stay as they are. Keep 0.22.0 as the last
+   pre-transfer release in historical verification instructions. For new
+   install examples use `ghcr.io/caldrin-dev/warden` and the `caldrin-dev`
+   attestation owner. A minor release also reviews
    `docs/security-assessment.md` and updates its date.
 2. After it merges, the agent asks for the release grant:
    `warden request release caldrin-dev/warden vx.y.z --commit <sha> --goal "[release x.y.z] Release x.y.z: ..."`,
