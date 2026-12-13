@@ -5,7 +5,7 @@ Tailscale, and [the threat model](../threat-model.md), [the deployment
 guide](../deployment.md) and [the configuration
 reference](../configuration.md) describe that behaviour correctly. They change
 only when the code does. Tracking issue:
-[#75](https://github.com/pecheriere/warden/issues/75).
+[#75](https://github.com/caldrin-dev/warden/issues/75).
 
 ## Recommendation
 
@@ -316,7 +316,7 @@ model.
 ## Exposing the listeners
 
 warden cannot see its network, so these are documented requirements, with checks
-for `warden-server doctor` ([#77](https://github.com/pecheriere/warden/issues/77))
+for `warden-server doctor` ([#77](https://github.com/caldrin-dev/warden/issues/77))
 where a check is possible.
 
 **What is lost if an agent can reach the approval page.** The threat model counts
@@ -505,7 +505,7 @@ behaviour described in options C and D.
    the same-host forgery in the Services layout. It is out of scope for #75, and it
    would add a login step to the recommended setup.
 
-Related: [#73](https://github.com/pecheriere/warden/issues/73) (the local demo)
+Related: [#73](https://github.com/caldrin-dev/warden/issues/73) (the local demo)
 needs its own answer for localhost and must not use this mode's settings to weaken
-a real deployment. [#74](https://github.com/pecheriere/warden/issues/74) (no
+a real deployment. [#74](https://github.com/caldrin-dev/warden/issues/74) (no
 Docker) should treat the same-host findings above as input.

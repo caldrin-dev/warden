@@ -274,15 +274,15 @@ advisory with no fixed release yet fails no check.
    binaries start after v0.8.1 stay as they are. A minor release also reviews
    `docs/security-assessment.md` and updates its date.
 2. After it merges, the agent asks for the release grant:
-   `warden request release pecheriere/warden vx.y.z --commit <sha> --goal "[release x.y.z] Release x.y.z: ..."`,
+   `warden request release caldrin-dev/warden vx.y.z --commit <sha> --goal "[release x.y.z] Release x.y.z: ..."`,
    with the merge commit on `main`. The owner approves it on the phone, which is the yes
    for that version and commit. The agent then runs
-   `warden release tag pecheriere/warden vx.y.z`, and the broker creates the signed
+   `warden release tag caldrin-dev/warden vx.y.z`, and the broker creates the signed
    annotated tag with its release key, which `docs/release-signers` lists for
    `warden-release`. A tag cannot be replaced afterwards, and step 3 refuses one
    from another key. `.github/workflows/release.yml` refuses a tag that
    does not match the version, reruns CI, builds the multi-arch image,
-   pushes it to `ghcr.io/pecheriere/warden`, builds and attests the CLI archives and its
+   pushes it to `ghcr.io/caldrin-dev/warden`, builds and attests the CLI archives and its
    `.deb` and `.rpm`, then the server's archives, then the demo's, and leaves a draft release for the tag, with the archives attached
    and the changelog section as its notes. If a later step fails, what came before it
    exists but no draft does, and the run's summary says so: rerun the
@@ -302,7 +302,7 @@ advisory with no fixed release yet fails no check.
    manifest) or the script fails, ask for a new release grant for the same tag and
    commit, which covers only the steps left, and run the script again.
 4. Only after the script printed Signed for this tag, the agent checks the draft and
-   publishes it: `warden release publish pecheriere/warden vx.y.z`. Never publish
+   publishes it: `warden release publish caldrin-dev/warden vx.y.z`. Never publish
    after a failure, whatever the script failed on: `publish` only checks that the
    draft holds the files the broker signed, not what the script checks. `publish`
    refuses a draft without the manifest, but a publish outside warden, from the GitHub

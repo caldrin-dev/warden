@@ -77,7 +77,7 @@ downloaded.
 Without Homebrew, releases after v0.8.1 attach binaries for macOS arm64, Linux amd64 and Linux
 arm64 (fully static, with no dependency on the distribution's libc). Pick a
 release that lists `warden-<version>-<platform>.tar.gz` files on the
-[releases page](https://github.com/pecheriere/warden/releases). Checking the
+[releases page](https://github.com/caldrin-dev/warden/releases). Checking the
 attestation needs a logged-in [`gh`](https://cli.github.com/).
 [Verifying a release](verifying-releases.md) adds the check of the maintainer's
 signature. That also holds if GitHub is compromised later, but only if you got the
@@ -85,11 +85,12 @@ maintainer's public key before then; there is no source for it off GitHub yet:
 
 ```sh
 version=x.y.z         # the release you picked
+publisher=pecheriere  # through 0.22.0 inclusive. Use caldrin-dev for later releases.
 platform=linux-amd64  # or linux-arm64, macos-arm64
 file="warden-$version-$platform.tar.gz"
-curl -fLO "https://github.com/pecheriere/warden/releases/download/v$version/$file"
-gh attestation verify "$file" --repo pecheriere/warden \
-  --signer-workflow pecheriere/warden/.github/workflows/release.yml \
+curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
+gh attestation verify "$file" --owner "$publisher" \
+  --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
   --source-ref "refs/tags/v$version"
 tar -xzf "$file"
 mkdir -p ~/.local/bin
@@ -107,11 +108,12 @@ repository, so install the next release's package yourself:
 
 ```sh
 version=x.y.z
+publisher=pecheriere  # through 0.22.0 inclusive. Use caldrin-dev for later releases.
 file="warden_${version}_amd64.deb"      # or arm64
 # file="warden-$version-1.x86_64.rpm"   # or aarch64
-curl -fLO "https://github.com/pecheriere/warden/releases/download/v$version/$file"
-gh attestation verify "$file" --repo pecheriere/warden \
-  --signer-workflow pecheriere/warden/.github/workflows/release.yml \
+curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
+gh attestation verify "$file" --owner "$publisher" \
+  --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
   --source-ref "refs/tags/v$version"
 sudo apt install "./$file"              # or: sudo dnf install "./$file"
 ```
@@ -122,7 +124,7 @@ The packages hold only the CLI. They are not signed with a package key, so
 On another platform, build the CLI from source with Rust 1.99 or later:
 
 ```sh
-cargo install --locked --git https://github.com/pecheriere/warden --tag v0.22.0 warden-broker-cli
+cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.22.0 warden-broker-cli
 ```
 
 For an older release without binaries, substitute that release's tag.
@@ -1190,8 +1192,8 @@ never try to get around warden by any other route.
 - **Revoking does not invalidate an issued certificate** on the target
   ([issue #35][i35]).
 
-[i49]: https://github.com/pecheriere/warden/issues/49
-[i35]: https://github.com/pecheriere/warden/issues/35
+[i49]: https://github.com/caldrin-dev/warden/issues/49
+[i35]: https://github.com/caldrin-dev/warden/issues/35
 
 ## Agent hooks
 
@@ -1238,7 +1240,7 @@ This runs `claude plugin` three times, without a shell, and stops at the first
 command that fails, with its exit status:
 
 ```sh
-claude plugin marketplace add pecheriere/warden#v<version> --scope user
+claude plugin marketplace add caldrin-dev/warden#v<version> --scope user
 claude plugin install warden@warden --scope user
 claude plugin update warden@warden --scope user
 ```

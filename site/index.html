@@ -10,7 +10,7 @@
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#142348">
 <title>warden: your agent asks, you approve from your phone, the grant expires</title>
 <meta name="description" content="warden is a self-hosted approval broker for AI agents and scripts. An agent asks for SSH or API access and says why, you approve with a passkey for a time window, and what warden does is audited.">
-<link rel="canonical" href="https://pecheriere.github.io/warden/">
+<link rel="canonical" href="https://caldrin-dev.github.io/warden/">
 <link rel="icon" href="mascot.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -62,7 +62,7 @@
     <a href="#uses">Use cases</a>
     <a href="#trust">Trust</a>
     <a href="#start">Start</a>
-    <a href="https://github.com/pecheriere/warden">GitHub</a>
+    <a href="https://github.com/caldrin-dev/warden">GitHub</a>
   </nav>
   <details class="nav-menu">
     <summary class="menu" aria-label="Menu"><svg width="24" height="24" aria-hidden="true"><use href="#i-menu"/></svg></summary>
@@ -72,7 +72,7 @@
       <a href="#uses">Use cases</a>
       <a href="#trust">Trust</a>
       <a href="#start">Start</a>
-      <a href="https://github.com/pecheriere/warden">GitHub</a>
+      <a href="https://github.com/caldrin-dev/warden">GitHub</a>
     </nav>
   </details>
 </header>
@@ -87,7 +87,7 @@
       <p class="lede">warden is a self-hosted approval broker for AI agents and scripts. An agent asks for SSH or API access and says why. You approve with a passkey for a time window, the agent gets that access and no reusable key for your systems, and what warden does goes in an audit log. When the window ends, API calls are refused and relay sessions close. In SSH certificate mode new logins stop, but a session already open keeps running.</p>
       <p class="cta">
         <a class="btn primary" href="#start">Try the demo</a>
-        <a class="btn ghost" href="https://github.com/pecheriere/warden/blob/main/docs/threat-model.md">Read the threat model</a>
+        <a class="btn ghost" href="https://github.com/caldrin-dev/warden/blob/main/docs/threat-model.md">Read the threat model</a>
       </p>
     </div>
     <figure class="phone hero-phone">
@@ -201,7 +201,7 @@
         </div>
         <div class="field">
           <p class="label">Limit</p>
-          <p>Revoking stops new use through warden, but an issued certificate stays valid on the host until it expires, at most 4 hours, and a login already open continues after that (<a href="https://github.com/pecheriere/warden/issues/35">#35</a>).</p>
+          <p>Revoking stops new use through warden, but an issued certificate stays valid on the host until it expires, at most 4 hours, and a login already open continues after that (<a href="https://github.com/caldrin-dev/warden/issues/35">#35</a>).</p>
         </div>
       </article>
       <article class="card use">
@@ -233,7 +233,7 @@
         </div>
         <div class="field">
           <p class="label">Limit</p>
-          <p>It needs the <a href="https://github.com/pecheriere/warden/blob/main/docs/deployment.md#10-the-sidecar-layout-for-relay-targets">sidecar layout</a>, which is documented but not yet tested end to end. warden uses these credentials, so a compromised warden can expose them.</p>
+          <p>It needs the <a href="https://github.com/caldrin-dev/warden/blob/main/docs/deployment.md#10-the-sidecar-layout-for-relay-targets">sidecar layout</a>, which is documented but not yet tested end to end. warden uses these credentials, so a compromised warden can expose them.</p>
         </div>
       </article>
     </div>
@@ -256,12 +256,12 @@
           <li><strong>Grants are bounded.</strong> A grant lasts for the duration you approve, from 1 minute to 365 days. In SSH certificate mode the time limit is on new logins: a session already open keeps running. A release grant covers one tag at one commit. warden keeps the signing key and records each signature, but a signature means warden signed for that agent, not that you reviewed the change. A GitHub token is the one credential the agent holds: it lasts an hour, covers one repository you approved, and revoking the grant does not recall one already minted.</li>
           <li><strong>The approval page stays off agent machines.</strong> Your tailnet policy grants it to your phone only, so an injected agent cannot put a prompt in front of you on a machine it controls. You set this policy: warden itself only checks that the caller is the owner.</li>
           <li><strong>Nothing on the internet.</strong> warden is reachable only over your tailnet, and refuses requests that arrive through Tailscale Funnel.</li>
-          <li><strong>Open source.</strong> MIT or Apache-2.0, written in Rust with <code>unsafe</code> forbidden in its own crates. The <a href="https://github.com/pecheriere/warden/blob/main/docs/threat-model.md">threat model</a> is public.</li>
-          <li><strong>Attested releases.</strong> Check where the image was built before you run it:
+          <li><strong>Open source.</strong> MIT or Apache-2.0, written in Rust with <code>unsafe</code> forbidden in its own crates. The <a href="https://github.com/caldrin-dev/warden/blob/main/docs/threat-model.md">threat model</a> is public.</li>
+          <li><strong>Attested releases.</strong> For images from before the transfer, see the <a href="https://github.com/caldrin-dev/warden/blob/main/docs/verifying-releases.md">verification guide</a>. For new images, run
             <figure class="cmd inline">
 <pre><code>gh attestation verify \
-  oci://ghcr.io/pecheriere/warden:&lt;version&gt; \
-  --owner pecheriere</code></pre>
+  oci://ghcr.io/caldrin-dev/warden:&lt;version&gt; \
+  --owner caldrin-dev</code></pre>
             </figure>
           </li>
         </ul>
@@ -272,7 +272,7 @@
           <li><strong>Whoever controls the warden host.</strong> Root there can read the CA key and relay credentials (and every secret, with the local backend), rewrite the database and audit log, and issue grants. Keep the host as locked down as the most sensitive thing it reaches.</li>
           <li><strong>Whoever controls the 1Password vault.</strong> The vault decides what warden may hand out and where secrets may go.</li>
           <li><strong>A compromised agent machine, within its approvals.</strong> Code running as the agent's OS user can make requests and use its active grants. A copied agent key works until you revoke the agent, though it cannot approve anything.</li>
-          <li><strong>A grant used for another task.</strong> Grants are not tied to a task, so everything running as that OS user can use them (<a href="https://github.com/pecheriere/warden/issues/49">#49</a>).</li>
+          <li><strong>A grant used for another task.</strong> Grants are not tied to a task, so everything running as that OS user can use them (<a href="https://github.com/caldrin-dev/warden/issues/49">#49</a>).</li>
           <li><strong>A misleading goal you approve.</strong> warden shows the goal, the scope and a fingerprint. It cannot judge whether the goal is honest.</li>
           <li><strong>What happens during the window.</strong> An approved shell or API scope can do anything it permits until the grant ends.</li>
           <li><strong>Instant revocation everywhere.</strong> Issued certificates last until they expire, open logins to those hosts continue after that, and stopping an API call in flight does not undo what the API already did.</li>
@@ -296,16 +296,16 @@
         <p>Everyone on the machine counts as the owner, so keep real secrets away from it. It does not cover SSH or the phone-only separation that makes warden safe.</p>
         <p class="label">You need</p>
         <ul class="plain tight">
-          <li><a href="https://rustup.rs">Rust</a>, to build the demo as shown here. New releases also attach <a href="https://github.com/pecheriere/warden/blob/main/docs/demo.md#with-the-release-binaries">a demo binary</a>, which needs neither Rust nor the C toolchain</li>
+          <li><a href="https://rustup.rs">Rust</a>, to build the demo as shown here. New releases also attach <a href="https://github.com/caldrin-dev/warden/blob/main/docs/demo.md#with-the-release-binaries">a demo binary</a>, which needs neither Rust nor the C toolchain</li>
           <li>A C toolchain. On Debian or Ubuntu, install <code>build-essential</code>.</li>
           <li>A browser that can create a passkey</li>
         </ul>
-        <p><a href="https://github.com/pecheriere/warden/blob/main/docs/demo.md">What the demo does and does not show</a></p>
+        <p><a href="https://github.com/caldrin-dev/warden/blob/main/docs/demo.md">What the demo does and does not show</a></p>
       </div>
       <div class="track-main">
         <figure class="cmd">
           <figcaption>First terminal</figcaption>
-<pre><code>git clone https://github.com/pecheriere/warden && cd warden
+<pre><code>git clone https://github.com/caldrin-dev/warden && cd warden
 cargo build --locked -p warden-demo -p warden-broker-cli
 target/debug/warden-demo</code></pre>
         </figure>
@@ -331,10 +331,10 @@ cat "$WARDEN_DEMO_DIR/audit.jsonl"</code></pre>
         <h3>For a real setup</h3>
         <p>Run warden with Tailscale, Docker and 1Password on a dedicated Linux server. Each server has one owner who approves requests and can remember specific permissions for each key-signed agent or trusted device.</p>
         <p class="cta">
-          <a class="btn primary" href="https://github.com/pecheriere/warden#quick-start">README quick start</a>
-          <a class="btn ghost" href="https://github.com/pecheriere/warden/blob/main/docs/deployment.md">Deployment guide</a>
+          <a class="btn primary" href="https://github.com/caldrin-dev/warden#quick-start">README quick start</a>
+          <a class="btn ghost" href="https://github.com/caldrin-dev/warden/blob/main/docs/deployment.md">Deployment guide</a>
         </p>
-        <p>Approving without Tailscale (<a href="https://github.com/pecheriere/warden/issues/75">#75</a>) is planned and does not exist yet. Secrets without 1Password exist as <a href="https://github.com/pecheriere/warden/blob/main/docs/local-backend.md">local files</a>, which are weaker: a compromised host gets every secret.</p>
+        <p>Approving without Tailscale (<a href="https://github.com/caldrin-dev/warden/issues/75">#75</a>) is planned and does not exist yet. Secrets without 1Password exist as <a href="https://github.com/caldrin-dev/warden/blob/main/docs/local-backend.md">local files</a>, which are weaker: a compromised host gets every secret.</p>
       </div>
       <div>
         <p class="label">You need</p>
@@ -357,15 +357,15 @@ cat "$WARDEN_DEMO_DIR/audit.jsonl"</code></pre>
     <p class="label">Read more</p>
     <h2 id="docs-h">Documentation</h2>
     <ul class="doc-grid">
-      <li><a href="https://github.com/pecheriere/warden/blob/main/docs/demo.md">Local demo</a><span>Trying the flow on one machine, and what that leaves out.</span></li>
-      <li><a href="https://github.com/pecheriere/warden/blob/main/docs/deployment.md">Deployment</a><span>Running warden safely, from Tailscale to backups and upgrades.</span></li>
-      <li><a href="https://github.com/pecheriere/warden/blob/main/docs/threat-model.md">Threat model</a><span>What warden protects, what it does not, and what it assumes.</span></li>
-      <li><a href="https://github.com/pecheriere/warden/blob/main/docs/agent-usage.md">Agent usage</a><span>Setting up an agent and how it should ask for access.</span></li>
-      <li><a href="https://github.com/pecheriere/warden/blob/main/docs/agent-instructions.md">Agent instructions</a><span>The rules an agent follows to ask for access, which <code>warden prime</code> prints with what the broker offers it.</span></li>
-      <li><a href="https://github.com/pecheriere/warden/blob/main/docs/configuration.md">Configuration</a><span>Every environment variable and command.</span></li>
-      <li><a href="https://github.com/pecheriere/warden/blob/main/docs/design.md">Design</a><span>The design and its decisions.</span></li>
-      <li><a href="https://github.com/pecheriere/warden/blob/main/CHANGELOG.md">Changelog</a><span>What changed in each release. Read it before you upgrade.</span></li>
-      <li><a href="https://github.com/pecheriere/warden">Repository</a><span>The source, issues and releases on GitHub.</span></li>
+      <li><a href="https://github.com/caldrin-dev/warden/blob/main/docs/demo.md">Local demo</a><span>Trying the flow on one machine, and what that leaves out.</span></li>
+      <li><a href="https://github.com/caldrin-dev/warden/blob/main/docs/deployment.md">Deployment</a><span>Running warden safely, from Tailscale to backups and upgrades.</span></li>
+      <li><a href="https://github.com/caldrin-dev/warden/blob/main/docs/threat-model.md">Threat model</a><span>What warden protects, what it does not, and what it assumes.</span></li>
+      <li><a href="https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md">Agent usage</a><span>Setting up an agent and how it should ask for access.</span></li>
+      <li><a href="https://github.com/caldrin-dev/warden/blob/main/docs/agent-instructions.md">Agent instructions</a><span>The rules an agent follows to ask for access, which <code>warden prime</code> prints with what the broker offers it.</span></li>
+      <li><a href="https://github.com/caldrin-dev/warden/blob/main/docs/configuration.md">Configuration</a><span>Every environment variable and command.</span></li>
+      <li><a href="https://github.com/caldrin-dev/warden/blob/main/docs/design.md">Design</a><span>The design and its decisions.</span></li>
+      <li><a href="https://github.com/caldrin-dev/warden/blob/main/CHANGELOG.md">Changelog</a><span>What changed in each release. Read it before you upgrade.</span></li>
+      <li><a href="https://github.com/caldrin-dev/warden">Repository</a><span>The source, issues and releases on GitHub.</span></li>
     </ul>
   </div>
 </section>
@@ -376,7 +376,7 @@ cat "$WARDEN_DEMO_DIR/audit.jsonl"</code></pre>
   <div class="wrap foot-grid">
     <div class="halo" aria-hidden="true"><svg class="mascot"><use href="#mascot"/></svg></div>
     <div>
-      <p><strong>warden</strong> is open source, under MIT or Apache-2.0, at your option. Report a vulnerability privately as described in <a href="https://github.com/pecheriere/warden/blob/main/SECURITY.md">SECURITY.md</a>.</p>
+      <p><strong>warden</strong> is open source, under MIT or Apache-2.0, at your option. Report a vulnerability privately as described in <a href="https://github.com/caldrin-dev/warden/blob/main/SECURITY.md">SECURITY.md</a>.</p>
       <p>This page has no scripts, cookies or trackers, and loads nothing from other sites. GitHub Pages hosts it, under GitHub's terms and privacy policy.</p>
     </div>
   </div>

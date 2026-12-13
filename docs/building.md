@@ -29,7 +29,7 @@ Always pass `--locked`, so that the build uses exactly the versions in
 `Cargo.lock`.
 
 ```sh
-git clone https://github.com/pecheriere/warden && cd warden
+git clone https://github.com/caldrin-dev/warden && cd warden
 
 # Everything, for development: target/debug/warden-server, warden, warden-demo
 cargo build --workspace --locked

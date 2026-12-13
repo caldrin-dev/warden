@@ -9,7 +9,7 @@ By taking part you agree to the [code of conduct](CODE_OF_CONDUCT.md).
 ## Where to discuss
 
 Public discussion happens in
-[GitHub issues](https://github.com/pecheriere/warden/issues) and pull requests.
+[GitHub issues](https://github.com/caldrin-dev/warden/issues) and pull requests.
 Discussions are not enabled. Use an issue for questions and ideas too.
 
 The exception is a suspected vulnerability: never open a public issue for one.
@@ -17,7 +17,7 @@ Follow the [security policy](SECURITY.md).
 
 ## Reporting a bug
 
-[Open an issue](https://github.com/pecheriere/warden/issues/new) and say:
+[Open an issue](https://github.com/caldrin-dev/warden/issues/new) and say:
 
 - which version you run (`warden --version`, and the image tag or
   `warden-server --version` on the server);

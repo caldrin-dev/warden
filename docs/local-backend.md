@@ -153,7 +153,7 @@ owned by anyone else, even though it could write it:
 
 ```sh
 docker run --rm --user 0 -v /etc/warden/policy:/policy --entrypoint /warden-server \
-  ghcr.io/pecheriere/warden:<version> \
+  ghcr.io/caldrin-dev/warden:<version> \
   seal-policy --from /policy/policy.draft /policy/policy.toml
 ```
 

@@ -1,7 +1,7 @@
 # Binding the passkey signature to the request it approves
 
 **Status: decided, not planned.** Nothing here is implemented. The maintainer accepted
-the recommendation below, and [#117](https://github.com/pecheriere/warden/issues/117)
+the recommendation below, and [#117](https://github.com/caldrin-dev/warden/issues/117)
 is closed. [The threat model](../threat-model.md#approval-binding) describes what warden
 does.
 
@@ -68,7 +68,7 @@ software authenticator warden's tests use: with the swapped state the assertion
 verifies, and with the original state it fails with `MismatchedChallenge`, so a swap
 that goes wrong fails closed. Not tested: a real phone or a real browser. `warden.js`
 just passes the challenge on, so it should not need a change. In the source of 0.6.2
-([#120](https://github.com/pecheriere/warden/issues/120)) the type behind the field
+([#120](https://github.com/caldrin-dev/warden/issues/120)) the type behind the field
 changed but its name and base64url form did not; that was read, not run. Upstream
 has not been asked for an API.
 

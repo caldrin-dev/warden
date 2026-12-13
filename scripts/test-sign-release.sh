@@ -330,7 +330,7 @@ reset_stub
 printf 'warden-%s-SHA256SUMS\nwarden-%s-SHA256SUMS.sig\n' "$version" "$version" > "$STUB/also-listed"
 sign "$tag" > /dev/null
 manifest=$STUB/uploaded/warden-$version-SHA256SUMS
-[ "$(cut -d' ' -f1-4 "$STUB/warden-args")" = "release sign-manifest pecheriere/warden $tag" ] \
+[ "$(cut -d' ' -f1-4 "$STUB/warden-args")" = "release sign-manifest caldrin-dev/warden $tag" ] \
   || { echo "FAIL: signs_through_warden: warden got: $(cat "$STUB/warden-args")" >&2; exit 1; }
 [ "$(basename "$(cut -d' ' -f5 "$STUB/warden-args")")" = "warden-$version-SHA256SUMS" ] \
   || { echo "FAIL: signs_through_warden: wrong manifest name: $(cat "$STUB/warden-args")" >&2; exit 1; }
@@ -356,7 +356,7 @@ echo 'ok: the signature verifies'
 )
 echo 'ok: the manifest catches a changed archive'
 
-if ! grep -Fxq "$image_digest  ghcr.io/pecheriere/warden:$version" "$manifest"; then
+if ! grep -Fxq "$image_digest  ghcr.io/caldrin-dev/warden:$version" "$manifest"; then
   echo "FAIL: the manifest does not name the image" >&2
   exit 1
 fi

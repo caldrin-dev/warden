@@ -10,6 +10,14 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## Upgrade the server
 
+**Repository transfer.** Set the checkout remote with
+`git remote set-url origin https://github.com/caldrin-dev/warden.git`.
+Request new repository grants under `caldrin-dev/warden`. Keep the
+`github.com/pecheriere/warden/device` capability in existing policies.
+It is a protocol identifier. The release signing key and Homebrew tap
+are unchanged. See [release verification](verifying-releases.md) for
+the image and attestation owner to use for each release.
+
 **Multiple GitHub accounts.** This feature needs no database migration.
 Upgrade the broker before adding a second `warden:github-app` item. Set
 `owner` on the original item first, keeping both IDs unchanged. Check

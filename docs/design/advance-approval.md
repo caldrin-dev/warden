@@ -4,7 +4,7 @@
 person, and [the threat model](../threat-model.md), [the design](../design.md)
 and [the agent documentation](../agent-usage.md) describe that correctly. They
 change only when the code does. Tracking issue:
-[#107](https://github.com/pecheriere/warden/issues/107).
+[#107](https://github.com/caldrin-dev/warden/issues/107).
 
 ## Where this ends up
 
@@ -69,7 +69,7 @@ down in advance.
   cannot see what a command does, and the recommended layout has no relay. A
   later, separate decision: see [SSH](#ssh).
 - **`git push`.** It belongs to
-  [#80](https://github.com/pecheriere/warden/issues/80), and pushed code is
+  [#80](https://github.com/caldrin-dev/warden/issues/80), and pushed code is
   agent-chosen content by nature. See [Git](#git-80).
 - **Agent-supplied parameters of any kind**, including query strings, path
   segments, bodies and headers. An open body on an exact path can be the whole
@@ -98,11 +98,11 @@ document was written on.
 | **The query, body and most headers are the agent's**, and the query is not audited. | `check_headers`, `decode_body` in `rules.rs`; `CallRecord::new` in [`api.rs`](../../crates/broker/src/api.rs) | An allow-list of method and path leaves all of this open. |
 | A call is audited before it is sent, and if that fails it is not sent. The policy and secret are read together at call time and compared with the approved digest. | `call` in `api.rs` | Reused as it is. |
 | Revoking refuses new calls and stops a call in flight, but cannot undo what the origin did with it. | `call` in `api.rs`; `CallSlots` in [`proxy/slots.rs`](../../crates/broker/src/proxy/slots.rs) | Stated limit. |
-| A certificate has one principal, no critical options, `permit-pty` only, and is issued once, at approval. | `issue` in [`ssh_ca.rs`](../../crates/broker/src/ssh_ca.rs); `ssh_grant` in `approval/mod.rs` | After issue the broker is out of the path: it cannot count, see or stop use ([#35](https://github.com/pecheriere/warden/issues/35)). |
+| A certificate has one principal, no critical options, `permit-pty` only, and is issued once, at approval. | `issue` in [`ssh_ca.rs`](../../crates/broker/src/ssh_ca.rs); `ssh_grant` in `approval/mod.rs` | After issue the broker is out of the path: it cannot count, see or stop use ([#35](https://github.com/caldrin-dev/warden/issues/35)). |
 | The relay accepts one session channel per connection, then `shell` or `exec`, and passes the exec bytes unchanged. It also forwards stdin, signals, window changes, a pty and some environment. | Module comment in [`relay/server.rs`](../../crates/broker/src/relay/server.rs) and `exec_request` in [`relay/server/handler/protocol.rs`](../../crates/broker/src/relay/server/handler/protocol.rs); `start` in [`relay/onward.rs`](../../crates/broker/src/relay/onward.rs) | The relay can see a command. Comparing it is not enough, because the command's input stays open. |
 | The relay's audit keeps the first 200 characters of a command, with invalid UTF-8 replaced. | `Program::audited` in [`relay/session.rs`](../../crates/broker/src/relay/session.rs) | The log is not an exact record of what ran. |
 | The relay is unavailable on the recommended layout. | README's table of setups; "SSH relay targets are not supported" for systemd in the threat model | An SSH design based on the relay does not reach most deployments. |
-| A grant belongs to an agent, not a task. Everything running as that OS user shares it. | `agent_grant` in [`requests/grants.rs`](../../crates/broker/src/requests/grants.rs); [#49](https://github.com/pecheriere/warden/issues/49) | See [Who can use it](#who-can-use-it). |
+| A grant belongs to an agent, not a task. Everything running as that OS user shares it. | `agent_grant` in [`requests/grants.rs`](../../crates/broker/src/requests/grants.rs); [#49](https://github.com/caldrin-dev/warden/issues/49) | See [Who can use it](#who-can-use-it). |
 | A notifier failure puts a pending request in `error`. A doorbell always carries a link. | `notify` in [`requests/create.rs`](../../crates/broker/src/requests/create.rs); `Doorbell` in [`notify/mod.rs`](../../crates/broker/src/notify/mod.rs) | A per-use notice has nothing to approve, so `Doorbell` needs a form without a link. |
 
 ## Hard rules for any option
@@ -196,7 +196,7 @@ change it. `ssh-key`'s `Builder::critical_option` can set it.
   - **Uses are not audited by warden.** It records `cert_issued` and never sees
     a login. The record is in the target's logs.
   - **Revoking does nothing**
-    ([#35](https://github.com/pecheriere/warden/issues/35)). Over a 12-hour
+    ([#35](https://github.com/caldrin-dev/warden/issues/35)). Over a 12-hour
     night this is the threat model's accepted risk at three times its accepted
     length.
   - **Stdin stays open.** The command is fixed but its input is the agent's, and
@@ -234,7 +234,7 @@ Possible later, under the conditions in [SSH](#ssh).
 A prefix, a pattern or an allowed program with free arguments.
 
 **Rejected,** except for one protocol with a defined grammar, which is
-[#80](https://github.com/pecheriere/warden/issues/80)'s git commands. [Why
+[#80](https://github.com/caldrin-dev/warden/issues/80)'s git commands. [Why
 matching commands does not work](#why-matching-commands-does-not-work) has the
 reasons.
 
@@ -449,7 +449,7 @@ the owner answered this ceremony, not what the page displayed. Whatever
 terminates TLS can show one thing and approve another ([owner
 identity](owner-identity.md#one-limit-that-is-easy-to-miss-the-tls-terminator-can-swap-an-approval)).
 An advance approval raises the value of that swap, and it matters more if
-[#75](https://github.com/pecheriere/warden/issues/75) brings in a third party.
+[#75](https://github.com/caldrin-dev/warden/issues/75) brings in a third party.
 
 ### Who can use it
 
@@ -478,7 +478,7 @@ Hardware does not stop code on the agent's machine, which can ask the key to
 sign for as long as it runs there. It leaves that attacker nothing to take away,
 and revoking the agent ends it.
 
-**[#49](https://github.com/pecheriere/warden/issues/49) is not solved here, and
+**[#49](https://github.com/caldrin-dev/warden/issues/49) is not solved here, and
 this must be said plainly.** Every session and process running as the agent's OS
 user can spend these uses, and the audit log cannot tell them apart. Flags
 cannot enforce a boundary between them, as the comment on #49 says. Only a
@@ -570,7 +570,7 @@ time remaining, and with one Revoke that ends the whole approval.
 - **A call in flight stops**, and its response is withheld. Spacing and the
   one-at-a-time rule limit this to one call. It does not undo what the origin
   already did.
-- **[#35](https://github.com/pecheriere/warden/issues/35) does not apply**,
+- **[#35](https://github.com/caldrin-dev/warden/issues/35) does not apply**,
   because no certificate exists. This is a large part of why the first version
   is API-only.
 - **Revoking the agent** ends it too. **Removing the passkey that approved it
@@ -616,7 +616,7 @@ what was approved.
 | Reads something in the response that contains more injected instructions. | **No.** Responses are untrusted input to the agent. |
 | Never runs the action it was meant to, or runs it too late, so a job silently does not happen. | **No.** Approval cannot require anything to happen. |
 | Runs the two actions in an order the owner did not expect. | **No.** No order is enforced. |
-| Lets another session of the same agent do any of this. | **No**, see [#49](https://github.com/pecheriere/warden/issues/49). The audit log cannot tell them apart. |
+| Lets another session of the same agent do any of this. | **No**, see [#49](https://github.com/caldrin-dev/warden/issues/49). The audit log cannot tell them apart. |
 | Costs money, if the API bills per call. | **Bounded** by the count. |
 | Changes a query, body or header. | **Yes.** It supplies none of them. |
 | Reaches another path, method or origin. | **Yes.** |
@@ -711,12 +711,12 @@ misparsed.
   else. The owner can then read the whole of what can happen. This is the part
   warden cannot enforce.
 - **Proof of possession from
-  [#49](https://github.com/pecheriere/warden/issues/49).** The relay admits a
+  [#49](https://github.com/caldrin-dev/warden/issues/49).** The relay admits a
   key held in a per-grant `ssh-agent` for the window, and overnight that is 12
   hours in reach of every session of that user.
 - **Relay availability:** not on the recommended layout today, as listed above.
 
-### Git ([#80](https://github.com/pecheriere/warden/issues/80))
+### Git ([#80](https://github.com/caldrin-dev/warden/issues/80))
 
 #80 parses `git-upload-pack` and `git-receive-pack` strictly, and this is the one case where
 parsing is reasonable: a small grammar with no shell semantics to preserve. It
@@ -853,9 +853,9 @@ uses, 60 s, 4 KiB. They are starting points for the owner to change.
     API does not offer that today, the host is a root of trust anyway, and the
     recommendation is not to pursue it.
 
-Related: [#49](https://github.com/pecheriere/warden/issues/49) (grants shared by
-an agent's sessions), [#35](https://github.com/pecheriere/warden/issues/35)
-(revoking a certificate), [#44](https://github.com/pecheriere/warden/issues/44)
-(a call in flight), [#80](https://github.com/pecheriere/warden/issues/80) (git
-over the relay), [#75](https://github.com/pecheriere/warden/issues/75)
+Related: [#49](https://github.com/caldrin-dev/warden/issues/49) (grants shared by
+an agent's sessions), [#35](https://github.com/caldrin-dev/warden/issues/35)
+(revoking a certificate), [#44](https://github.com/caldrin-dev/warden/issues/44)
+(a call in flight), [#80](https://github.com/caldrin-dev/warden/issues/80) (git
+over the relay), [#75](https://github.com/caldrin-dev/warden/issues/75)
 (approving without Tailscale).

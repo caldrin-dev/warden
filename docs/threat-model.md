@@ -37,7 +37,7 @@ warden does **not** protect against:
 - **Use of a grant for another task by the same agent.** Grants are not tied
   to a task: everything that runs as the agent's OS user can use any of the
   agent's active grants (issue
-  [#49](https://github.com/pecheriere/warden/issues/49)).
+  [#49](https://github.com/caldrin-dev/warden/issues/49)).
 - **The owner approving a misleading goal.** warden shows the goal, the
   scope and a fingerprint; it cannot judge whether the goal is honest.
 - **What happens on the target or API during the window.** An approved
@@ -63,7 +63,7 @@ warden does **not** protect against:
 - **Instant revocation everywhere.** An issued certificate stays valid on
   its target until it expires, and an open login to a certificate target continues
   even after that (issue
-  [#35](https://github.com/pecheriere/warden/issues/35)). Stopping a proxied
+  [#35](https://github.com/caldrin-dev/warden/issues/35)). Stopping a proxied
   API call already in flight does not undo what the API has done with it.
 
 This page is about a real deployment. The [local demo](demo.md) is a separate
@@ -579,7 +579,7 @@ These were recorded during implementation and are accepted for this release.
   report a counter of 0 (most platform passkeys) cannot be checked this way: a
   cloned one of those is not detected.
 - **Grants are not tied to a task** (issue
-  [#49](https://github.com/pecheriere/warden/issues/49)). `warden ssh` and
+  [#49](https://github.com/caldrin-dev/warden/issues/49)). `warden ssh` and
   `warden http` use any active grant of the agent for the target or secret
   (the one that stays valid longest), and the broker accepts any grant of
   the calling agent. Two sessions of one agent, or one session across
@@ -706,7 +706,7 @@ These were recorded during implementation and are accepted for this release.
   one can state another's. The pages say the agent stated it and that it is not
   verified. It is free text in the notification and the audit log, like the goal, so
   it can look like a link there. It does not stop one session from using another's
-  grant ([#49](https://github.com/pecheriere/warden/issues/49)).
+  grant ([#49](https://github.com/caldrin-dev/warden/issues/49)).
 - **A link in a request is the agent's too.** It is off unless the owner lists hosts
   (`WARDEN_REQUEST_LINK_HOSTS`), matched exactly, and a request linking anywhere else
   is refused, with nothing stored or notified.
@@ -1441,14 +1441,14 @@ What it costs:
   secret item, its secret value or relay credential included, which the broker drops unused.
   Nothing limits how often an agent key calls it, so a key that calls it in a loop keeps the
   broker and Connect busy and keeps secrets passing through the broker's memory
-  ([#254](https://github.com/pecheriere/warden/issues/254)).
+  ([#254](https://github.com/caldrin-dev/warden/issues/254)).
 - **Open: an agent key can spend the agent App's rate limit at GitHub.** The question is not
   audited and not counted against the 60 tokens an hour per agent. An agent key that cycles
   through distinct names, including case variants of one name since the cache is keyed on the
   name as given, makes one token request at GitHub per name. That spends the App's rate limit,
   which every agent shares, and can delay or fail the token mints of real grants until GitHub
   resets it. Nothing in warden limits it yet
-  ([#254](https://github.com/pecheriere/warden/issues/254)); the server log shows who asked.
+  ([#254](https://github.com/caldrin-dev/warden/issues/254)); the server log shows who asked.
 - **The shared cache can show that someone asked.** It is shared by every agent, so a quick
   answer can tell an agent that some agent asked about that repository in the last 5
   minutes. The impact is low: the answer is the same for every agent, and the timing says

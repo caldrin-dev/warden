@@ -39,7 +39,7 @@ mod release;
 
 /// Where the settings are documented, for the release this binary is from.
 const SETTINGS_DOC: &str = concat!(
-    "https://github.com/pecheriere/warden/blob/v",
+    "https://github.com/caldrin-dev/warden/blob/v",
     env!("CARGO_PKG_VERSION"),
     "/docs/configuration.md#server-environment-variables"
 );

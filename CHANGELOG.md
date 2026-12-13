@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Warden moved to [caldrin-dev/warden](https://github.com/caldrin-dev/warden).
+  New releases use the Caldrin repository and image namespace. Existing
+  signatures, device capabilities and the Homebrew tap stay the same.
+
 ## [0.22.0] - 2026-12-12
 
 ### Added

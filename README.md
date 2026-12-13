@@ -1,6 +1,6 @@
 # warden
 
-[![CI on main](https://github.com/pecheriere/warden/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pecheriere/warden/actions/workflows/ci.yml?query=branch%3Amain)
+[![CI on main](https://github.com/caldrin-dev/warden/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/caldrin-dev/warden/actions/workflows/ci.yml?query=branch%3Amain)
 
 warden is a self-hosted **approval broker** for AI agents and scripts.
 
@@ -14,7 +14,7 @@ machine holds no reusable target SSH key, API token or target password.
 It authenticates with an agent key or an explicitly enrolled
 [trusted device](docs/trusted-devices.md). The exception is a [GitHub token](#github-tokens), which the agent holds for an hour.
 
-The [project page](https://pecheriere.github.io/warden/) shows the flow, the
+The [project page](https://caldrin-dev.github.io/warden/) shows the flow, the
 use cases and how to start.
 
 <img src="docs/design/mockups/approve-iphone-light.png" alt="The approve page on a phone: the agent, the access with a read-only badge, the goal, the fingerprint, the grant window and the Approve and Deny buttons" width="320">
@@ -32,7 +32,7 @@ Otherwise build it from source, with [Rust](https://rustup.rs). You also need a
 browser that can create a passkey. In a first terminal:
 
 ```sh
-git clone https://github.com/pecheriere/warden && cd warden
+git clone https://github.com/caldrin-dev/warden && cd warden
 cargo build --locked -p warden-demo -p warden-broker-cli
 target/debug/warden-demo
 ```
@@ -69,8 +69,8 @@ expect this to change:
   database migrations are one-way. Read the [changelog](CHANGELOG.md) and
   back up before you upgrade.
 - **How you install and set it up.** Setup is
-  manual ([#77](https://github.com/pecheriere/warden/issues/77),
-  [#78](https://github.com/pecheriere/warden/issues/78)).
+  manual ([#77](https://github.com/caldrin-dev/warden/issues/77),
+  [#78](https://github.com/caldrin-dev/warden/issues/78)).
 - **Which setups exist.** See [Supported setups](#supported-setups).
 
 ## Why warden
@@ -188,7 +188,7 @@ The [local demo](docs/demo.md) is for trying warden, not one of these setups:
 it is not secure for real use.
 
 Approving without Tailscale is planned but **does not exist yet**
-([#75](https://github.com/pecheriere/warden/issues/75)).
+([#75](https://github.com/caldrin-dev/warden/issues/75)).
 
 ### Requirements
 
@@ -431,9 +431,9 @@ root of trust; with the local backend it holds every secret too) or the
 its machine misusing its window, or against a misleading goal you approve.
 Grants are not yet tied to a task, so one
 agent's sessions can share them
-([#49](https://github.com/pecheriere/warden/issues/49)), a revoke stops an API
+([#49](https://github.com/caldrin-dev/warden/issues/49)), a revoke stops an API
 call in flight but cannot undo what the API did with it, and it does not cancel
-an issued certificate ([#35](https://github.com/pecheriere/warden/issues/35)). The
+an issued certificate ([#35](https://github.com/caldrin-dev/warden/issues/35)). The
 [threat model](docs/threat-model.md) has the full picture.
 
 Report a vulnerability privately as described in [SECURITY.md](SECURITY.md).
