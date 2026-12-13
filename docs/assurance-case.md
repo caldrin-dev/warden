@@ -6,6 +6,11 @@ mismatched claims and revocation. [Proxy tests](../crates/broker/tests/proxy/mai
 check the exact GET restriction. The tests simulate Serve and cannot establish
 the deployment's ingress isolation.
 
+[Device token tests](../crates/broker/tests/github_token/device.rs) check
+that concurrent requests can share one audited mint without crossing
+repository, permission or grant boundaries. Revocation and missing App
+configuration prevent reuse.
+
 This page argues why warden meets its security requirements, and points at the
 code that does the work so that you can check. It does not repeat the
 [threat model](threat-model.md), which says what warden protects, who it trusts

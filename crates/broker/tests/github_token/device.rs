@@ -1,0 +1,122 @@
+//! warden-umg: concurrent device clients share mints only within a live scope.
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use serde_json::{Value, json};
+use warden_broker::requests::Clock as _;
+use warden_broker::testkit::github_app::minted_answer;
+use warden_broker::testkit::upstream::{Gate, Scripted};
+use warden_broker::testkit::{TestBroker, TestResponse};
+use warden_broker_proto::Window;
+
+const AGENT: &str = "build-agent";
+const REPO: &str = "example-owner/example-repo";
+const REUSE: &str = "/v1/github-token?cache=reuse";
+const REFRESH: &str = "/v1/github-token?cache=refresh";
+
+async fn ask(broker: &TestBroker, path: &str, body: Value) -> TestResponse {
+    broker
+        .api_send(
+            Request::post(path)
+                .header("Authorization", "WardenDevice build-agent")
+                .header(
+                    "Tailscale-App-Capabilities",
+                    r#"{"github.com/pecheriere/warden/device":[{"agent":"build-agent"}]}"#,
+                )
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn concurrent_helpers_share_the_last_mint_but_cannot_cross_scopes_or_revocation() {
+    let upstream = super::fake_github().await;
+    let (broker, _) =
+        super::configured(TestBroker::with_github(super::api_of(&upstream), 1).await).await;
+    let state = broker.state();
+    warden_broker::agents::add_device(&state.pool, &state.audit, &AGENT.parse().unwrap())
+        .await
+        .unwrap();
+    let other = "example-owner/another-repo";
+    let grant = super::approve_repositories(
+        &broker,
+        &upstream,
+        AGENT,
+        Window::D7,
+        &[(1001, REPO), (1002, other)],
+    )
+    .await;
+    upstream.script_github_token(minted_answer(
+        "ghs_device_0123456789",
+        broker.clock.now() + 3600,
+        &[(1001, REPO)],
+    ));
+    let get = || ask(&broker, REUSE, json!({"repository": REPO}));
+    let (first, second) = tokio::join!(get(), get());
+    for response in [first, second] {
+        assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+        assert_eq!(response.json()["token"], "ghs_device_0123456789");
+    }
+    assert_eq!(broker.audit_events("github_token_minted").len(), 1);
+    for (path, body) in [
+        (REUSE, json!({"repository": other})),
+        (
+            REUSE,
+            json!({"repository": REPO, "permissions":"contents:read"}),
+        ),
+        ("/v1/github-token", json!({"repository": REPO})),
+        (REFRESH, json!({"repository": REPO})),
+    ] {
+        assert_eq!(
+            ask(&broker, path, body).await.status,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+    assert_eq!(get().await.status, StatusCode::OK);
+    broker.backend.set_github_app(None);
+    assert_ne!(get().await.status, StatusCode::OK);
+    broker
+        .backend
+        .set_github_app(Some(warden_broker::testkit::github_app_key().0));
+    assert_eq!(get().await.status, StatusCode::OK);
+    let revoked = broker
+        .post_json(&format!("/grants/{grant}/revoke"), &json!({}))
+        .await;
+    assert_eq!(revoked.status, StatusCode::OK);
+    assert_eq!(get().await.status, StatusCode::FORBIDDEN);
+    assert_eq!(super::github_calls(&upstream).len(), 2);
+    super::approve(&broker, &upstream, AGENT, Window::D7).await;
+    assert_eq!(get().await.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn failed_device_mint_releases_its_reservation_and_blocks_overlapping_refresh() {
+    let (broker, _, upstream) = super::configured_on_fake().await;
+    let state = broker.state();
+    warden_broker::agents::add_device(&state.pool, &state.audit, &AGENT.parse().unwrap())
+        .await
+        .unwrap();
+    super::approve(&broker, &upstream, AGENT, Window::D7).await;
+    let gate = Gate::new();
+    upstream.script_github_token(Scripted::status(503).held_by(&gate));
+    let get = || ask(&broker, REUSE, json!({"repository": REPO}));
+    let overlap = async {
+        upstream.wait_for_github_token_calls(2).await;
+        let result = ask(&broker, REFRESH, json!({"repository": REPO})).await;
+        gate.open();
+        result
+    };
+    let (original, refresh) = tokio::join!(get(), overlap);
+    assert_eq!(original.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(refresh.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(super::github_calls(&upstream).len(), 2);
+    upstream.script_github_token(minted_answer(
+        "ghs_device_0123456789",
+        broker.clock.now() + 3600,
+        &[(1001, REPO)],
+    ));
+    assert_eq!(get().await.status, StatusCode::OK);
+    assert_eq!(broker.audit_events("github_token_minted").len(), 1);
+}

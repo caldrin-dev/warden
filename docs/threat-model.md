@@ -1149,9 +1149,8 @@ What an attacker gets, and what stops it:
   Approval is
   refused when the installation does not hold the set, which the broker reads at each view,
   begin and finish of the page; a read it cannot make refuses too.
-- **Within a grant, the agent gets tokens with no prompt**, up to 60 an hour (UTC), per
-  agent across all its grants: far more
-  than the CLI, which keeps each token for its hour, needs, and few enough that a looping
+- **Within a grant, the agent gets tokens with no prompt**, up to 60 mint attempts
+  an hour (UTC) per agent across its grants. Reuse costs no mint. A looping
   agent cannot use up the App's rate limit at GitHub, which every agent shares, or fill the
   audit log through mints. The repository question of `warden list` and `warden prime` is
   outside this limit, an open gap described under
@@ -1163,7 +1162,13 @@ What an attacker gets, and what stops it:
 - **Revoking cannot recall a token already minted.** It stops the next mint at once,
   including one finishing when the revocation lands: that token is not given out. A token
   already out lives until GitHub ends it, at most an hour, and the agent may hold one for
-  each repository it asked for. The CLI also keeps the tokens in `github-token.json` in its
+  each repository it asked for. Device clients can request reuse in broker
+  memory. The broker retains up to 256 audited tokens and sweeps those with
+  less than five minutes left. It admits up to 32 pending scopes and 32
+  waiters per scope. Reuse checks the current grant, identity, repository,
+  App binding and permissions. Revocation stops delivery even if the secret
+  remains in memory. The server logs reuse without creating another mint
+  audit event. Key and bearer logins keep the tokens in `github-token.json` in the CLI's
   state directory (mode 0600, for that agent and broker, one per repository and permission set), and
   serves each for the rest of its hour after the owner revokes in the approval UI, as nothing
   tells the CLI. `warden revoke` on the agent's machine drops it. An owner who must end a

@@ -1047,7 +1047,8 @@ permissions the owner approved (by default `contents`, `pull_requests` and `issu
 lasts an hour. It cannot push, open pull requests,
 comment or edit issues on another repository the App is installed on, but it can still open
 a new issue on a public repository the App is installed on, and you should assume it can open
-issues and comment on any public repository, installed or not. warden keeps one token per
+issues and comment on any public repository, installed or not. Device logins
+ask the broker to reuse tokens in memory. Other logins keep one token per
 repository and permission set in `github-token.json` in its state directory, mode 0600 (an
 older file is ignored and replaced), and gets a new one when less than 5 minutes of it remain. Use it only through `git` and `gh`: do not print it, write it into a
 file, put it in a URL or hand it to another program.
@@ -1073,7 +1074,7 @@ When no token can be had, `git` or `gh` fails, with the reason on stderr:
 | "the broker does not support repository-scoped GitHub grants: upgrade the broker" (exit 1). | Tell the owner: the broker is upgraded before the CLI. |
 | The grant ended while the token was being minted (exit 5). | If the owner has just approved a new grant, run the command once more. Otherwise tell the owner. |
 | "GitHub tokens are not configured on this broker" (exit 1). | Tell the owner. |
-| "this agent has reached its limit of GitHub tokens for this hour" (exit 1; the limit is per agent, across all its grants). | Something on this machine asks for far more tokens than `git` and `gh` need (the CLI keeps one for its hour). Stop it rather than retrying, and tell the owner if you cannot find it. |
+| "this agent has reached its limit of GitHub tokens for this hour" (exit 1) | All sessions and grants of the agent share 60 new mint attempts per hour. Check for repeated `--fresh` calls. Device logins need both ends upgraded for reuse. Avoid retry loops. |
 | The broker refused the request when it was made, for example because the agent is over its [request limits](configuration.md#request-limits) (exit 1, with the wait in the message). | Wait that long, or reuse the request already pending. Do not retry sooner. |
 | GitHub or the broker is unavailable, or the broker cannot be reached (exit 1). | As in [When the broker is unreachable](#when-the-broker-is-unreachable): tell the owner and try again once it answers. `warden doctor` checks the connection. |
 
@@ -1082,7 +1083,8 @@ past this. `warden doctor` checks the setup (the `github.token` check), and the 
 every token minted in the audit log.
 
 **Revoking and tokens.** A grant that is revoked or ends stops new tokens at once, but a
-token already minted works until GitHub ends it, at most an hour later. The cached one is
+token already minted works until GitHub ends it, at most an hour later. Revocation
+stops broker reuse immediately. A token cached locally by a key or bearer login is
 served for the rest of its hour even after the owner revokes in the approval UI. `warden
 revoke <grant>` on this machine deletes it. The owner is told a few days before a GitHub
 token grant ends and can renew it from the approval UI with a passkey; otherwise the next

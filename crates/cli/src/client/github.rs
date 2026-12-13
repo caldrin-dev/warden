@@ -27,8 +27,17 @@ impl Client {
         &self,
         repository: &RepoName,
         asked: &AskedSet,
+        fresh: bool,
     ) -> Result<GithubTokenResponse, CallError> {
-        let url = self.url("v1/github-token")?;
+        let mut url = self.url("v1/github-token")?;
+        if matches!(self.auth, super::Auth::Device(_)) {
+            // Older brokers ignore the query and still mint on every call.
+            url.set_query(Some(if fresh {
+                "cache=refresh"
+            } else {
+                "cache=reuse"
+            }));
+        }
         let body = json_body(&GithubTokenRequest {
             repository: repository.clone(),
             permissions: match asked {

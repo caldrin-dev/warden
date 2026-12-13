@@ -104,6 +104,10 @@ impl FromRequestParts<AppState> for Owner {
 #[derive(Clone)]
 pub(crate) struct RuleIdentity(pub(crate) String);
 
+/// Only a verified Serve capability may opt into broker token reuse.
+#[derive(Clone, Copy)]
+pub(crate) struct DeviceLogin;
+
 #[derive(serde::Deserialize)]
 struct Capabilities {
     #[serde(rename = "github.com/pecheriere/warden/device")]
@@ -144,6 +148,7 @@ async fn device(
     .map_err(|_| AuthRejection::Internal)?
     .ok_or(AuthRejection::Unauthorized)?;
     parts.extensions.insert(RuleIdentity(identity));
+    parts.extensions.insert(DeviceLogin);
     Ok(AuthedAgent(agent))
 }
 

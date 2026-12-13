@@ -50,6 +50,7 @@ mod bus;
 mod commit_signing;
 mod daily_use;
 mod device_read;
+pub(crate) mod device_tokens;
 mod github_overlap;
 mod github_permissions;
 mod github_pick;
@@ -449,6 +450,7 @@ pub struct Requests {
     relay_sessions_per_day: u32,
     /// GitHub tokens per agent per hour.
     github_token_per_hour: u32,
+    pub(crate) device_tokens: Arc<device_tokens::Cache>,
     /// Failed rule checks for permissions without a GitHub refusal record.
     automatic_refusals: Arc<Throttle<AgentName, u64>>,
     /// What has been recorded of refusals to sign.
@@ -554,6 +556,7 @@ impl Requests {
             proxy_calls_per_day: CALLS_PER_DAY,
             relay_sessions_per_day: SESSIONS_PER_DAY,
             github_token_per_hour: MINTS_PER_HOUR,
+            device_tokens: Arc::default(),
             automatic_refusals,
             signing_refusals,
             github_refusals,

@@ -10,6 +10,10 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## Upgrade the server
 
+**Trusted devices.** Upgrade the broker and CLI for GitHub token reuse.
+Either order works. Until both are upgraded, each device call mints a
+new token. A broker restart clears the cache and preserves the hourly count.
+
 **Repository transfer.** Set the checkout remote with
 `git remote set-url origin https://github.com/caldrin-dev/warden.git`.
 Request new repository grants under `caldrin-dev/warden`. Keep the

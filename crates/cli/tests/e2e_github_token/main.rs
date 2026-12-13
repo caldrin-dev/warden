@@ -710,11 +710,34 @@ async fn device_login_and_git_credentials_need_no_agent_key_or_disk_token() {
             .contains("device = true")
     );
     get_grant(&s).await;
-    for token in [TOKEN, "ghs_secondToken0123456789"] {
-        script_token(&s, token, (REPO_ID, REPO));
+    // warden-umg: independent helpers share one mint without storing a token locally.
+    script_token(&s, TOKEN, (REPO_ID, REPO));
+    let second = "ghs_secondToken0123456789";
+    script_token(&s, second, (REPO_ID, REPO));
+    for _ in 0..2 {
         let out = s.machine.credential("get", GITHUB_INPUT);
         assert!(out.status.success(), "{}", text(&out.stderr));
-        assert!(text(&out.stdout).contains(token));
+        assert!(text(&out.stdout).contains(TOKEN));
         assert!(!s.machine.cache().exists());
     }
+    let fresh = s
+        .machine
+        .warden()
+        .args(["github", "token", "--repo", REPO, "--fresh"])
+        .output()
+        .unwrap();
+    assert!(fresh.status.success(), "{}", text(&fresh.stderr));
+    assert_eq!(text(&fresh.stdout).trim(), second);
+    let again = s.machine.credential("get", GITHUB_INPUT);
+    assert!(text(&again.stdout).contains(second));
+    assert_eq!(upstream_calls(&s.upstream).len(), 3);
+    assert!(!s.machine.cache().exists());
+    s.broker.clock.advance(3300);
+    let boundary = s.machine.credential("get", GITHUB_INPUT);
+    assert!(text(&boundary.stdout).contains(second));
+    s.broker.clock.advance(1);
+    script_token(&s, TOKEN, (REPO_ID, REPO));
+    let renewed = s.machine.credential("get", GITHUB_INPUT);
+    assert!(text(&renewed.stdout).contains(TOKEN));
+    assert_eq!(upstream_calls(&s.upstream).len(), 4);
 }

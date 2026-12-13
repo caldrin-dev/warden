@@ -3,7 +3,8 @@
 //!
 //! The broker mints a GitHub App installation token for one repository under this
 //! agent's active `github_token` grant that covers it. GitHub ends it after an
-//! hour; the CLI keeps it in `<state>/github-token.json` (see [`cache`]), one entry
+//! hour. Device logins ask for reuse in broker memory. Other logins keep
+//! it in `<state>/github-token.json` (see [`cache`]), one entry
 //! per repository and set of permissions asked for, and mints again once less than
 //! [`MIN_REMAINING_SECS`] remain.
 //!
@@ -192,7 +193,7 @@ pub async fn cached_or_mint(
             AskedSet::Default => require_scoped(&config.server).await?,
             AskedSet::Exactly(_) => require_permissions(&config.server).await?,
         }
-        Ok(client.github_token(repository, asked).await?)
+        Ok(client.github_token(repository, asked, fresh).await?)
     };
     if config.device {
         return Ok(checked_entry(mint().await?, repository, asked)?
@@ -299,8 +300,9 @@ fn explain(e: anyhow::Error) -> anyhow::Error {
         CallError::Refused(m) if m.contains(HOURLY_LIMIT) => (
             EXIT_ERROR,
             format!(
-                "cannot get a GitHub token: {m}. Something is asking for far more tokens than git \
-                 and gh need: do not retry in a loop; if it goes on, tell the owner"
+                "cannot get a GitHub token: {m}. All sessions of this agent share the limit. \
+                 Check for repeated --fresh calls or older device clients and brokers, \
+                 and do not retry in a loop"
             ),
         ),
         CallError::Refused(m) if m.contains(NOT_CONFIGURED) => (

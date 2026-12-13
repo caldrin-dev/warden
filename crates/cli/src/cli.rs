@@ -191,7 +191,8 @@ pub(crate) enum ReleaseCmd {
 #[derive(Debug, Subcommand)]
 pub(crate) enum GithubCmd {
     /// Print a GitHub token on stdout, and nothing else: the cached one while it
-    /// has 5 minutes left, otherwise a new one from the broker. Without an active
+    /// has 5 minutes left, otherwise a new one from the broker. Device logins
+    /// ask the broker to reuse tokens in memory and never cache them on disk. Without an active
     /// grant, it asks the owner for one (30 days) and waits; it exits 5 if the
     /// owner does not approve. The `gh` wrapper of `warden setup github` runs it.
     ///

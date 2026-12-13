@@ -345,6 +345,10 @@ cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.22.0
 
 For an older release without binaries, substitute that release's tag.
 
+For device logins, GitHub token caching below happens in broker memory.
+The CLI never uses `github-token.json` for those logins. Every call
+requires a reachable broker and a live grant.
+
 | Command | What it does |
 |---------|--------------|
 | `warden login --device --server <url> --agent <name>` | Verify [Serve enrolment](trusted-devices.md) and save the public name and broker URL. |
