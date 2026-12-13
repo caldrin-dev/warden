@@ -1,5 +1,11 @@
 # Security assessment
 
+**2026-12-12, trusted device tokens.** Reuse extends the time a broker
+memory disclosure could expose installation tokens. The broker keeps up
+to 256 in volatile secret storage, rechecks grants on delivery and sweeps
+near-expiry tokens. The device CLI still writes no tokens to disk. The
+hourly limit still applies to every new mint attempt.
+
 **2026-12-12, release 0.22.0.** Reviewed agent and release App selection,
 repository discovery and grant checks across owner changes.
 

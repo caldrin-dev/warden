@@ -80,8 +80,10 @@ needed. The machine still holds its Tailscale identity.
 For GitHub, use [the existing helper and wrapper](github-app.md) and review
 each [automatic rule](github-app.md#automatic-approvals) with a passkey.
 A matching request can obtain another grant after expiry without a phone
-prompt. Device mode mints per invocation and skips Warden's on-disk token
-cache. Budget for the existing limit of 60 mints per agent per hour. Git
+prompt. Device mode keeps tokens off disk. With both ends upgraded, the
+broker reuses tokens in memory and checks access on every call. Concurrent
+calls for the same grant, repository and permissions share one mint.
+Only new mint attempts count toward the 60 per agent per hour. Git
 and gh receive a bearer token good for up to one hour. Check other credential
 helpers, environment variables and logging separately.
 

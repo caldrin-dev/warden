@@ -9,6 +9,8 @@
 //! token, the JWT that asked for it and anything GitHub said never appear in an
 //! error, a log line or the audit log.
 
+use std::sync::Arc;
+
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -26,6 +28,7 @@ use crate::AppState;
 use crate::audit::AuditEvent;
 use crate::github_app;
 use crate::identity::AuthedAgent;
+use crate::requests::device_tokens::{Lookup, Scope, reusable};
 use crate::requests::{ActiveGithubToken, GithubLookup, RequestError};
 
 /// What the agent is told when GitHub gave no token. Fixed: nothing GitHub said, and
@@ -37,6 +40,13 @@ const GITHUB_UNAVAILABLE: &str = "GitHub could not issue a token; try again late
 const REVOKED_DURING: &str = "grant revoked during the call";
 const EXPIRED_DURING: &str = "grant expired during the call";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Direct,
+    Reuse,
+    Refresh,
+}
+
 /// `POST /v1/github-token`: mint a token for the repository the body names, under
 /// the agent's grant that covers it. Runs on its own task, so that a disconnecting
 /// agent can neither stop it halfway nor keep it out of the audit log. A body that
@@ -45,6 +55,8 @@ pub(super) async fn mint(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
     identity: Option<axum::Extension<crate::identity::RuleIdentity>>,
+    device: Option<axum::Extension<crate::identity::DeviceLogin>>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
     body: Result<ApiJson<serde_json::Value>, Failure>,
 ) -> Result<Json<GithubTokenResponse>, Failure> {
     // Fixed text, as it goes in the audit log: a parser's message can quote the body.
@@ -61,7 +73,13 @@ pub(super) async fn mint(
             .map_err(|_| refused(StatusCode::BAD_REQUEST, "the request body is not valid"))
     });
     let key = identity.map(|axum::Extension(id)| id.0);
-    tokio::spawn(audited(state, agent, key, body))
+    // An old CLI sends no query, including for --fresh. Preserve its semantics.
+    let mode = match (device, query.as_deref()) {
+        (Some(_), Some("cache=reuse")) => Mode::Reuse,
+        (Some(_), Some("cache=refresh")) => Mode::Refresh,
+        _ => Mode::Direct,
+    };
+    tokio::spawn(audited(state, agent, key, mode, body))
         .await
         .map_err(|_| Failure::Request(RequestError::Internal("minting task failed")))?
         .map(Json)
@@ -71,10 +89,11 @@ async fn audited(
     state: AppState,
     agent: AgentName,
     key: Option<String>,
+    mode: Mode,
     body: Result<GithubTokenRequest, Failure>,
 ) -> Result<GithubTokenResponse, Failure> {
     let mut grant_id = None;
-    let result = attempt(&state, &agent, key.as_deref(), body, &mut grant_id).await;
+    let result = attempt(&state, &agent, key.as_deref(), mode, body, &mut grant_id).await;
     if let Err(failure) = &result {
         let reason = failure.outcome();
         tracing::info!(agent = %agent, reason = %reason, "GitHub token refused");
@@ -94,6 +113,7 @@ async fn attempt(
     state: &AppState,
     agent: &AgentName,
     authenticated_key: Option<&str>,
+    mode: Mode,
     body: Result<GithubTokenRequest, Failure>,
     seen: &mut Option<Id>,
 ) -> Result<GithubTokenResponse, Failure> {
@@ -125,48 +145,45 @@ async fn attempt(
     check_grant_scope(&active, owner)?;
     let mint = state.requests.github_mint_set(&active, wanted).await?;
     let permissions = narrowed(wanted, mint)?;
+    let default = wanted.is_none().then_some(&permissions);
+    let lookup = if mode == Mode::Direct {
+        None
+    } else {
+        let scope = Scope {
+            agent: agent.clone(),
+            identity: authenticated_key
+                .ok_or_else(|| refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT))?
+                .to_owned(),
+            grant: active.grant_id.clone(),
+            destination: active.grant.digest.clone(),
+            repository: active.repository.clone(),
+            default: wanted.is_none(),
+            permissions: permissions.clone(),
+        };
+        Some(
+            state
+                .requests
+                .device_tokens
+                .lookup(scope, state.clock.now(), mode == Mode::Refresh)
+                .await
+                .ok_or_else(|| refused(StatusCode::SERVICE_UNAVAILABLE, "token cache busy"))?,
+        )
+    };
+    let reused = matches!(lookup, Some(Lookup::Hit(_)));
+    let minted = if let Some(Lookup::Hit(token)) = &lookup {
+        token.clone()
+    } else {
+        let key = checked_app(state, owner, &active.grant.digest, default).await?;
+        Arc::new(mint_and_record(state, agent, &active, &key, &permissions).await?)
+    };
+
+    // Reuse only audited tokens. Both paths must pass the same delivery checks.
     let ActiveGithubToken {
         grant_id,
         grant,
         repository,
         ..
     } = active;
-
-    let default = wanted.is_none().then_some(&permissions);
-    let key = checked_app(state, owner, &grant.digest, default).await?;
-    // Taken before GitHub is asked, so that refused calls cost GitHub nothing. A call
-    // GitHub then refuses as unreachable still counts against the hour.
-    if !state.requests.take_mint(agent).await? {
-        return Err(refused(StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT));
-    }
-    let minted = github_app::mint(
-        &state.github,
-        &key,
-        repository.id,
-        owner,
-        &permissions,
-        state.clock.now(),
-    )
-    .await
-    .map_err(|error| mint_refusal(agent, &error))?;
-
-    let event = AuditEvent::GithubTokenMinted {
-        grant_id: grant_id.clone(),
-        agent: agent.clone(),
-        installation_id: key.installation_id(),
-        permissions: minted.granted.iter().map(|p| p.to_string()).collect(),
-        expires_at: minted.token.expires_at,
-        repository: Some(repository.name.clone()),
-        repository_id: Some(repository.id),
-    };
-    drop(key);
-    state
-        .audit
-        .append(event)
-        .await
-        .map_err(RequestError::from)?;
-    // Re-read routing before the final grant checks. A removed installation
-    // or narrower default during GitHub's call must withhold the token.
     checked_app(state, owner, &grant.digest, default).await?;
     if !state
         .requests
@@ -176,15 +193,71 @@ async fn attempt(
         return Err(ended(state, agent, &grant_id, REVOKED_DURING).await);
     }
     still_the_grant(state, agent, &request, &grant_id, repository.id).await?;
-    tracing::info!(agent = %agent, grant = %grant_id, "GitHub token minted");
+    let now = state.clock.now();
+    if minted.token.expires_at <= now || (reused && !reusable(&minted, now)) {
+        return Err(refused(StatusCode::SERVICE_UNAVAILABLE, GITHUB_UNAVAILABLE));
+    }
+    if let Some(Lookup::Miss(reservation)) = lookup {
+        state
+            .requests
+            .device_tokens
+            .publish(*reservation, minted.clone())
+            .await;
+    }
+    if reused {
+        tracing::info!(agent = %agent, grant = %grant_id, "GitHub token reused");
+    } else {
+        tracing::info!(agent = %agent, grant = %grant_id, "GitHub token minted");
+    }
     Ok(GithubTokenResponse {
         token: minted.token.token.expose_secret().to_owned(),
         expires_at: minted.token.expires_at,
         grant_id,
-        repository: repository.name.clone(),
+        repository: repository.name,
         repository_id: repository.id,
-        permissions: Some(minted.granted.into()),
+        permissions: Some(minted.granted.clone().into()),
     })
+}
+
+async fn mint_and_record(
+    state: &AppState,
+    agent: &AgentName,
+    active: &ActiveGithubToken,
+    key: &crate::policy::GithubAppKey,
+    permissions: &PermissionSet,
+) -> Result<github_app::Minted, Failure> {
+    let repository = &active.repository;
+    // Taken before GitHub is asked, so that refused calls cost GitHub nothing. A call
+    // GitHub then refuses as unreachable still counts against the hour.
+    if !state.requests.take_mint(agent).await? {
+        return Err(refused(StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT));
+    }
+    let minted = github_app::mint(
+        &state.github,
+        key,
+        repository.id,
+        repository.name.owner(),
+        permissions,
+        state.clock.now(),
+    )
+    .await
+    .map_err(|error| mint_refusal(agent, &error))?;
+
+    let event = AuditEvent::GithubTokenMinted {
+        grant_id: active.grant_id.clone(),
+        agent: agent.clone(),
+        installation_id: key.installation_id(),
+        permissions: minted.granted.iter().map(|p| p.to_string()).collect(),
+        expires_at: minted.token.expires_at,
+        repository: Some(repository.name.clone()),
+        repository_id: Some(repository.id),
+    };
+    state
+        .audit
+        .append(event)
+        .await
+        .map_err(RequestError::from)?;
+    Ok(minted)
 }
 
 fn check_grant_scope(active: &ActiveGithubToken, owner: &str) -> Result<(), Failure> {

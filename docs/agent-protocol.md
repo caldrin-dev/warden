@@ -999,6 +999,16 @@ Have a commit signed under the agent's active commit signing grant; see
 
 ### `POST /v1/github-token`
 
+Trusted devices may append `?cache=reuse` to share an audited token in broker
+memory or `?cache=refresh` to mint and replace it. Only these exact queries
+on device calls use the cache. Older brokers ignore the query. Older clients
+omit it and still mint on every call. Reuse needs at least five minutes left,
+the same agent and device identity, grant, installation binding, repository,
+permission set and choice of default or explicit permissions. All delivery
+checks still apply. A concurrent reuse caller can share an in-flight mint.
+A failed shared mint, a concurrent forced refresh or a full queue returns
+`503` to the waiting or excess caller without starting another mint.
+
 Mint a GitHub App installation token for one repository, under one of the agent's active
 GitHub token grants that cover it, read anew for each call; the grant id is not sent. Signed.
 The body names the repository, as `owner/name`, and optionally `permissions`, and nothing else:
@@ -1082,9 +1092,8 @@ Which grant a token comes from, when several cover the repository (one per set o
   approved meanwhile. The first grant is still live. The token is not given out; asking again
   mints under the grant that applies now.
 - `429` `{"error":"this agent has reached its limit of GitHub tokens for this hour; it starts
-  again at the top of the hour"}`: the agent has had 60 tokens since the top of the hour
-  (UTC), across all its grants. GitHub is not asked. A token lasts an hour, so keep it and ask again only when it is
-  about to end, as the CLI does.
+  again at the top of the hour"}`: the agent has spent 60 mint attempts since the top
+  of the hour (UTC) across all its grants. Reuse does not spend this budget.
 - `503` `{"error":"GitHub could not issue a token; try again later"}`, or `{"error":"secret
   backend unavailable"}`. Nothing GitHub said is passed on.
 - `500`: no token, as with an entry that cannot be written to the audit log.

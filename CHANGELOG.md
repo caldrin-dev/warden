@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Parallel Git and GitHub CLI calls from a trusted device now share a token
+  in broker memory. Upgrade both ends to avoid spending the hourly limit
+  on repeated calls. Device logins still keep tokens off disk.
+
 ### Changed
 
 - Homebrew installs now use `caldrin-dev/tap/warden`. Existing installations

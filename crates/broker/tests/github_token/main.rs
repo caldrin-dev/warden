@@ -11,6 +11,7 @@ use warden_broker::testkit::{TestBroker, github_app_key};
 use warden_broker_proto::{Id, Window};
 
 mod automatic;
+mod device;
 mod extras;
 mod legacy;
 mod mint;

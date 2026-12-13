@@ -53,8 +53,10 @@ set it up.
 
 - **Revoking a grant does not recall a token already minted.** GitHub, not warden, ends it,
   within the hour, for each repository the agent held a token for. A token is a bearer secret: whoever has it can use it until then.
-- **Device logins skip the cache** and mint once per invocation, limited to
-  60 mints per agent per hour. Other programs receiving the token may store it.
+- **Device logins keep tokens off disk.** The broker rechecks authorization
+  and reuses tokens in memory until less than five minutes remain. Only
+  new mint attempts count toward the 60 per agent per hour. Other programs
+  receiving the token may store it.
 - **For key and bearer logins the CLI keeps the token** in `github-token.json` in its state directory, mode 0600, for
   that agent and broker, with one entry per repository and asked permission set. It serves that file for the rest of the hour even after you revoke
   the grant in the approval UI, because nothing tells the CLI. `warden revoke <grant>` on the

@@ -103,6 +103,7 @@ pub async fn sweep_loop(
     loop {
         tokio::select! {
             _ = ticker.tick() => {
+                requests.device_tokens.sweep(requests.clock.now()).await;
                 match requests.sweep_expired().await {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(expired = n, "expired pending requests"),
