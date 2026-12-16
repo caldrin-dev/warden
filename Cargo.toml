@@ -45,8 +45,8 @@ url = { version = "2.5.9", features = ["serde"] }
 sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 
 # Auth, SSH and crypto
-webauthn-rs = "=0.6.2"
-webauthn-authenticator-rs = { version = "=0.6.2", features = ["softpasskey"] }
+webauthn-rs = "=0.6.3"
+webauthn-authenticator-rs = { version = "=0.6.3", features = ["softpasskey"] }
 # Use the SSH key stack that russh already links so all Ed25519 operations
 # share the patched curve25519-dalek dependency.
 ssh-key = { version = "=0.7.0-rc.12", default-features = false, features = ["alloc", "ecdsa"] }
