@@ -79,13 +79,28 @@ async fn review(broker: &TestBroker, upstream: &HttpsUpstream) -> TestResponse {
 }
 
 async fn enable(broker: &TestBroker, upstream: &HttpsUpstream) -> Id {
+    enable_profile(broker, upstream, None).await
+}
+
+async fn enable_profile(
+    broker: &TestBroker,
+    upstream: &HttpsUpstream,
+    profile: Option<&str>,
+) -> Id {
     let mut authenticator = broker.enroll_soft_passkey().await;
-    let review = review(broker, upstream).await;
+    let mut form = input();
+    let review = if let Some(mode) = profile {
+        form["rule"]["scheduled"] = json!(mode);
+        resolved(broker, upstream, 1001);
+        broker.get(&format!("/automatic/review?agent=build-agent&repositories=example-owner%2Fexample-repo&extras=&cap=15m&scheduled={mode}")).await
+    } else {
+        review(broker, upstream).await
+    };
     resolved(broker, upstream, 1001);
     let started = broker
         .post_json(
             "/automatic/begin",
-            &json!({"input":input(),"digest":digest(&review)}),
+            &json!({"input":form,"digest":digest(&review)}),
         )
         .await;
     let (ceremony, credential) = TestBroker::sign(&mut authenticator, &started);
@@ -93,12 +108,125 @@ async fn enable(broker: &TestBroker, upstream: &HttpsUpstream) -> Id {
     let finish = broker
         .post_json(
             "/automatic/finish",
-            &json!({"input":input(),"ceremony":ceremony,"credential":credential}),
+            &json!({"input":form,"ceremony":ceremony,"credential":credential}),
         )
         .await;
     assert_eq!(finish.status, StatusCode::OK, "{}", finish.body);
     serde_json::from_value(broker.audit_events("automatic_rule_enabled")[0]["rule_id"].clone())
         .unwrap()
+}
+
+#[tokio::test]
+async fn scheduled_reads_require_the_exact_rule_on_every_scan() {
+    let (broker, upstream, key) = start().await;
+    super::extras::allow(&broker, super::extras::LEGACY, "checks:read");
+    let read = async |id: u64, profile: &str| {
+        let body = json!({"repository":REPO,"repository_id":id,"profile":profile});
+        broker
+            .api_signed(
+                &key,
+                AGENT,
+                "POST",
+                "/v1/github-read-token",
+                &serde_json::to_vec(&body).unwrap(),
+            )
+            .await
+    };
+    assert_eq!(read(1001, "reviews").await.status, StatusCode::FORBIDDEN);
+    let rule = enable_profile(&broker, &upstream, Some("reviews")).await;
+    for (id, mode) in [(1001, "issues"), (1002, "reviews")] {
+        assert_eq!(read(id, mode).await.status, StatusCode::FORBIDDEN);
+    }
+    let scan = async || {
+        resolved(&broker, &upstream, 1001);
+        upstream.script_github_token(super::token_answer(
+            "ghs_test_0123456789",
+            broker.clock.now() + 3600,
+            &[(1001, REPO)],
+            &[
+                ("metadata", "read"),
+                ("pull_requests", "read"),
+                ("checks", "read"),
+            ],
+            "selected",
+        ));
+        let result = read(1001, "reviews").await;
+        assert_eq!(result.status, StatusCode::OK, "{}", result.body);
+        assert_eq!(
+            result.json()["permissions"],
+            "checks:read,metadata:read,pull_requests:read"
+        );
+        result.json()["grant_id"].clone()
+    };
+    let first = scan().await;
+    let grant_id: Id = serde_json::from_value(first.clone()).unwrap();
+    assert!(matches!(
+        broker.state().requests.renew_grant(&grant_id).await,
+        Err(warden_broker::requests::RequestError::NotFound)
+    ));
+    assert!(super::active_for(&broker, AGENT, REPO).await.is_none());
+    assert_eq!(read(1001, "reviews").await.json()["grant_id"], first);
+    broker.clock.advance(900);
+    let second = scan().await;
+    assert_ne!(first, second);
+    let paused = broker
+        .post_json(&format!("/automatic/{rule}/pause"), &json!({}))
+        .await;
+    assert_eq!(paused.status, StatusCode::OK);
+    assert_eq!(read(1001, "reviews").await.status, StatusCode::FORBIDDEN);
+    assert_eq!(broker.capture.rung().len(), 0);
+}
+
+#[tokio::test]
+async fn scheduled_issue_reads_coexist_with_a_development_grant() {
+    let (broker, upstream, key) = start().await;
+    super::extras::allow(&broker, super::extras::LEGACY, "checks:read");
+    let development =
+        super::approve_repositories(&broker, &upstream, AGENT, Window::H1, &[(1001, REPO)]).await;
+    let read = async || {
+        let body = json!({"repository":REPO,"repository_id":1001,"profile":"issues"});
+        broker
+            .api_signed(
+                &key,
+                AGENT,
+                "POST",
+                "/v1/github-read-token",
+                &serde_json::to_vec(&body).unwrap(),
+            )
+            .await
+    };
+    assert_eq!(read().await.status, StatusCode::FORBIDDEN);
+    enable_profile(&broker, &upstream, Some("issues")).await;
+    resolved(&broker, &upstream, 1001);
+    upstream.script_github_token(super::token_answer(
+        "ghs_test_0123456789",
+        broker.clock.now() + 3600,
+        &[(1001, REPO)],
+        &[
+            ("metadata", "read"),
+            ("pull_requests", "read"),
+            ("checks", "read"),
+            ("issues", "read"),
+        ],
+        "selected",
+    ));
+    let result = read().await;
+    assert_eq!(result.status, StatusCode::OK, "{}", result.body);
+    assert_eq!(
+        result.json()["permissions"],
+        "checks:read,issues:read,metadata:read,pull_requests:read"
+    );
+    assert_ne!(result.json()["grant_id"], development);
+    assert_eq!(
+        super::active_for(&broker, AGENT, REPO)
+            .await
+            .unwrap()
+            .grant_id
+            .as_str(),
+        development
+    );
+    super::extras::allow(&broker, super::extras::LEGACY, "actions:read");
+    assert_eq!(read().await.status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

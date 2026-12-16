@@ -326,6 +326,9 @@ unsigned for you. It signs commits only, never tags. See
 
 ## GitHub tokens
 
+For unattended review queues, [scheduled reads](docs/github-app.md#scheduled-reads)
+use a separate, read-only rule and never open an approval prompt.
+
 One broker can serve personal and organization repositories. Configure a
 [private App per account](docs/github-app.md#put-the-app-in-1password).
 Each request covers repositories from one account.

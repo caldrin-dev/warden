@@ -97,6 +97,10 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
             agent(post(commit_signing::sign), PROXY_BODY_LIMIT),
         )
         .route(
+            "/v1/github-read-token",
+            agent(post(github_token::read), BODY_LIMIT),
+        )
+        .route(
             "/v1/github-token",
             agent(post(github_token::mint), BODY_LIMIT),
         )

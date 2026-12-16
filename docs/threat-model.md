@@ -1253,6 +1253,14 @@ fails, saying so. Nothing falls back to another credential.
 
 ### Automatic approvals
 
+Scheduled GitHub readers use a distinct rule for each repository and exact
+read profile. A scheduled grant cannot be selected by the ordinary token
+endpoint or renewed into a development grant. The scheduled endpoint checks
+the rule revision, identity and current permission policy even on reuse.
+It never creates pending requests. A compromised enrolled identity could
+keep reading private review data while the rule is enabled. Limit the rule
+lifetime and remove it to stop future issuance.
+
 A rule can cover any kind of request. SSH rules bind the target, account
 and destination policy but allow a fresh ephemeral public key. API rules
 bind the requested methods and path and the effective destination. Commit

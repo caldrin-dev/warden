@@ -117,6 +117,22 @@ which rule version approved it, and whether the grant expired or was revoked.
 It also shows owner decisions and recorded policy refusals. Filter by agent,
 repository, or outcome, or open History for a rule directly from settings.
 
+## Scheduled reads
+
+Under Automatic approvals, the GitHub access selector keeps the usual default
+and offers two read-only profiles. Both read repository metadata, pull requests
+and checks. The second also reads issues. Each repository gets a separate
+rule. The review shows every permission before the owner signs. The App
+installation and the combined default and allowed extra permissions must
+cover the profile. Write access in the default never carries over.
+
+Each scan names the exact repository, numeric ID and profile. Only an enabled
+rule for that key or enrolled device can start a grant. Grant expiry permits
+a new short grant under the same rule. Pause or remove the rule to stop future
+scans. Revoking a single grant leaves the rule active. Existing GitHub tokens
+remain usable until GitHub expires them. Every process sharing the enrolled
+identity can use that rule.
+
 ## Permissions
 
 A grant holds a set of permissions, fixed when the request is made. Each is `name:level`,

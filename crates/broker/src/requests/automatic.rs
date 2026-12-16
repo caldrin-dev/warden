@@ -19,6 +19,7 @@ use super::{
 use crate::{audit::AuditEvent, github_app};
 
 mod issue;
+mod scheduled;
 mod scope;
 
 pub(crate) use scope::{ExactDetails, ExactScope, GithubScope, RuleTarget};
@@ -26,6 +27,8 @@ pub(crate) use scope::{ExactDetails, ExactScope, GithubScope, RuleTarget};
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuleInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled: Option<warden_broker_proto::github_token::ReadProfile>,
     pub agent: AgentName,
     pub repositories: Vec<RepoName>,
     pub extras: Option<PermissionSet>,
@@ -75,6 +78,7 @@ pub(crate) fn page_fixture() -> (Rule, RulePlan) {
         agent: "build-agent".parse().unwrap(),
         key_fingerprint: "SHA256:AAABBBCCCDDDEEEFFFGGGHHHIIIJJJKKKLLLMMMNNNOOO".to_owned(),
         target: RuleTarget::Github(GithubScope {
+            scheduled: None,
             repositories: vec![GrantRepository {
                 name: "example-owner/example-repo".parse().unwrap(),
                 id: 1001,
@@ -247,6 +251,16 @@ impl Requests {
         if pending.is_some_and(|view| view.agent != input.agent) {
             return Err(refused("the requesting agent changed"));
         }
+        if input.scheduled.is_some()
+            && (input.extras.is_some()
+                || pending.is_some()
+                || existing.is_some()
+                || input.repositories.is_empty())
+        {
+            return Err(refused(
+                "scheduled reads require a separate repository rule without extras",
+            ));
+        }
         let targets = if !input.repositories.is_empty() {
             self.github_targets(input, pending, now).await?
         } else if input.extras.is_some() {
@@ -307,7 +321,24 @@ impl Requests {
             check_extras(extras, app.permissions())
                 .map_err(|extra| refused(&not_allowed_text(&extra, app.permissions())))?;
         }
-        let permissions = full_set(&app.permissions().default, extras.as_ref()).full;
+        let permissions = if let Some(profile) = input.scheduled {
+            let reads = profile
+                .permissions()
+                .map_err(|_| refused("unknown scheduled permissions"))?;
+            if !app
+                .permissions()
+                .default
+                .union(&app.permissions().allowed_extras)
+                .covers_all(&reads)
+            {
+                return Err(refused(
+                    "GitHub policy does not cover these scheduled reads",
+                ));
+            }
+            reads
+        } else {
+            full_set(&app.permissions().default, extras.as_ref()).full
+        };
         let app_digest = app.policy().destination_digest();
         let resolution = resolution_of(
             github_app::resolve(&self.github, &app, &input.repositories, now).await,
@@ -333,6 +364,7 @@ impl Requests {
         require_installation(self, &app, &permissions, now).await?;
         let target = |repositories| {
             RuleTarget::Github(GithubScope {
+                scheduled: input.scheduled,
                 repositories,
                 app_digest: app_digest.clone(),
                 permissions: permissions.clone(),

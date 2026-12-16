@@ -384,5 +384,43 @@ pub async fn print_token(
         .context("cannot write the token")
 }
 
+/// Bypass both the interactive grant flow and the local developer token cache.
+pub(crate) async fn print_read_token(
+    repository: RepoName,
+    repository_id: std::num::NonZeroU64,
+    issues: bool,
+) -> Result<()> {
+    use warden_broker_proto::github_token::{GithubReadRequest, ReadProfile};
+    let profile = if issues {
+        ReadProfile::Issues
+    } else {
+        ReadProfile::Reviews
+    };
+    let request = GithubReadRequest {
+        repository,
+        repository_id,
+        profile,
+    };
+    let (_, client) = crate::client()?;
+    let response = client
+        .read_token(&request)
+        .await
+        .map_err(|_| Exit::new(EXIT_NO_GRANT, "scheduled GitHub read unavailable"))?;
+    let expected = profile.permissions()?;
+    if response.repository_id != repository_id.get()
+        || response
+            .permissions
+            .as_ref()
+            .and_then(|p| p.known().ok())
+            .as_ref()
+            != Some(&expected)
+        || response.expires_at <= unix_now()
+    {
+        return Err(anyhow!("unexpected scheduled GitHub token scope or expiry"));
+    }
+    let entry = checked_entry(response, &request.repository, &AskedSet::Exactly(expected))?;
+    writeln!(std::io::stdout().lock(), "{}", entry.token.as_str()).context("cannot write the token")
+}
+
 #[cfg(test)]
 mod tests;

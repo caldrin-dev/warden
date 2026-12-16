@@ -122,6 +122,16 @@ impl Requests {
         repository: &RepoName,
         wanted: Option<&PermissionSet>,
     ) -> Result<GithubLookup, RequestError> {
+        self.github_lookup(agent, repository, wanted, None).await
+    }
+
+    pub(crate) async fn github_lookup(
+        &self,
+        agent: &AgentName,
+        repository: &RepoName,
+        wanted: Option<&PermissionSet>,
+        scheduled: Option<warden_broker_proto::github_token::ReadProfile>,
+    ) -> Result<GithubLookup, RequestError> {
         let mut grants = Vec::new();
         for row in self.active_rows(agent, "github_token").await? {
             let view: String = row.try_get("view")?;
@@ -150,7 +160,9 @@ impl Requests {
                     "GitHub token grant changed kind".to_owned(),
                 ));
             };
-            grants.push((parse::<Id>(&row, "id")?, grant, window_secs, not_after));
+            if grant.scheduled == scheduled {
+                grants.push((parse::<Id>(&row, "id")?, grant, window_secs, not_after));
+            }
         }
         let ids: Vec<u64> = grants
             .iter()

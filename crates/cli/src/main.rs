@@ -268,15 +268,23 @@ async fn run(cmd: Cmd) -> Result<()> {
 /// `warden github token`: prints a token for the repository the flags or `gh`'s
 /// arguments name.
 async fn run_github(what: GithubCmd) -> Result<()> {
-    let GithubCmd::Token {
-        repo,
-        permissions,
-        fresh,
-        gh_args,
-        args,
-    } = what;
-    let repository = github_token::repository_for(repo, gh_args, &args)?;
-    github_token::print_token(&repository, permissions, fresh).await
+    match what {
+        GithubCmd::ReadToken {
+            repo,
+            repo_id,
+            issues,
+        } => github_token::print_read_token(repo, repo_id, issues).await,
+        GithubCmd::Token {
+            repo,
+            permissions,
+            fresh,
+            gh_args,
+            args,
+        } => {
+            let repository = github_token::repository_for(repo, gh_args, &args)?;
+            github_token::print_token(&repository, permissions, fresh).await
+        }
+    }
 }
 
 /// Both hook commands exit 0 whatever happens: a broken hook must not stop the

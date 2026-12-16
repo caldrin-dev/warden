@@ -38,6 +38,13 @@ pub(in crate::approval) fn page(
                         label.label for="rule-repositories" { "Repositories" }
                         input #rule-repositories name="repositories" type="text" required placeholder="owner/repo" spellcheck="false" autocapitalize="off";
                         p.detail { "One rule per repository, up to ten." }
+                        label.label for="rule-mode" { "GitHub access" }
+                        select #rule-mode name="scheduled" {
+                            option value="" { "Default permissions" }
+                            option value="reviews" { "Read · PRs and checks" }
+                            option value="issues" { "Read · PRs, checks, issues" }
+                        }
+                        p.detail.read-help { "Scheduled reads stop when the rule ends. No write access." }
                         label.label for="rule-extras" { "Extra GitHub permissions" }
                         input #rule-extras name="extras" type="text" placeholder="checks:read,actions:read" spellcheck="false" autocapitalize="off";
                     }
@@ -245,6 +252,7 @@ fn permission(scope: &RuleScope) -> Markup {
         @match &scope.target {
             RuleTarget::Github(github) => {
                 @for repo in &github.repositories { div { strong { bdi { (repo.name) } } } }
+                @if github.scheduled.is_some() { strong { "Scheduled reads only" } }
                 @let extras = github.extras.as_ref().map_or_else(Vec::new, |set| set.extras_beyond(&PermissionSet::metadata_only()).iter().collect());
                 (super::github_token::permissions(&github.permissions, &extras, "beyond the default"))
                 p.detail { "Issued GitHub tokens may last up to an hour after minting." }

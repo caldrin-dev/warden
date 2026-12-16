@@ -549,7 +549,8 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 | `POST /v1/grants/{id}/http` | Make an HTTPS call with an `api` grant. |
 | `GET /v1/commit-signing/key` | The public half of the broker's commit signing key. |
 | `POST /v1/commit-signing/sign` | Have a commit signed, under the agent's active commit signing grant. |
-| `POST /v1/github-token` | Mint a GitHub App installation token, for one repository, under the least privileged of the agent's active GitHub token grants that cover it and hold what the request names. |
+| `POST /v1/github-token` | Mint a GitHub App installation token under the least privileged ordinary grant covering the repository and permissions. |
+| `POST /v1/github-read-token` | Read pull requests and checks, optionally issues, using an exact scheduled rule. |
 
 ### `GET /healthz`
 
@@ -996,6 +997,22 @@ Have a commit signed under the agent's active commit signing grant; see
 - `429`: the grant has reached its limit of signatures for this UTC day, 5000 by default.
 - `500`, or `503` `{"error":"secret backend unavailable"}`: no signature, as with an
   entry that cannot be written to the audit log.
+
+### `POST /v1/github-read-token`
+
+Requires a signing key or trusted device. Send the exact approved name, positive
+GitHub ID and profile, either `reviews` or `issues`.
+
+```json
+{"repository":"example/app","repository_id":1234,"profile":"reviews"}
+```
+
+The broker issues or reuses a scheduled grant under the matching enabled rule
+and returns the same token response as below. A missing rule or mismatched
+scope returns 403 without a pending request. No ordinary grant participates.
+The response includes the numeric ID and exact read permissions. Scheduled
+grants carry a `scheduled` field with the profile name. Neither manual renewal
+nor the ordinary token endpoint accepts them.
 
 ### `POST /v1/github-token`
 

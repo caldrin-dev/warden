@@ -433,9 +433,47 @@ impl GrantScope {
     }
 }
 
+/// Fixed, read-only profiles for unattended repository scans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadProfile {
+    /// Pull requests and checks.
+    Reviews,
+    /// Pull requests, checks and issues.
+    Issues,
+}
+
+impl ReadProfile {
+    /// The complete set, including implicit metadata read.
+    ///
+    /// # Errors
+    /// Returns an error if the permission catalog no longer accepts this set.
+    pub fn permissions(self) -> Result<PermissionSet, crate::github_permissions::PermissionError> {
+        PermissionSet::parse(match self {
+            Self::Reviews => "pull_requests:read,checks:read",
+            Self::Issues => "pull_requests:read,checks:read,issues:read",
+        })
+    }
+}
+
+/// A scheduled scan names a single repository by both name and immutable ID.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GithubReadRequest {
+    /// The approved repository.
+    pub repository: RepoName,
+    /// GitHub's numeric repository ID.
+    pub repository_id: std::num::NonZeroU64,
+    /// Exact read scope.
+    pub profile: ReadProfile,
+}
+
 /// GitHub token grant details. The private key itself is never part of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GithubTokenGrant {
+    /// Only for the dedicated scheduled read endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled: Option<ReadProfile>,
     /// The App's id, as the owner approved it.
     pub app_id: String,
     /// The installation the tokens are minted for.

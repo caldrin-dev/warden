@@ -21,6 +21,8 @@ pub(crate) enum RuleTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GithubScope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled: Option<warden_broker_proto::github_token::ReadProfile>,
     pub repositories: Vec<GrantRepository>,
     pub app_digest: String,
     pub permissions: PermissionSet,
@@ -161,6 +163,12 @@ fn slot(access: &Access) -> Result<(String, String), RequestError> {
 impl RuleTarget {
     pub(super) fn slot(&self) -> Result<(String, String), RequestError> {
         match self {
+            Self::Github(github) if github.scheduled.is_some() => {
+                let [repo] = github.repositories.as_slice() else {
+                    return Err(refused("scheduled rule must cover one repository"));
+                };
+                Ok(read_slot(&repo.name, &github.permissions))
+            }
             Self::Github(github) => Ok(github_slot(
                 github.repositories.iter().map(|repo| &repo.name),
                 github.extras.as_ref(),
@@ -170,13 +178,36 @@ impl RuleTarget {
     }
 }
 
+fn read_slot(repo: &RepoName, permissions: &PermissionSet) -> (String, String) {
+    (
+        format!("read:{}", repo.as_str().to_ascii_lowercase()),
+        permissions.to_string(),
+    )
+}
+
 impl Requests {
     pub(super) async fn matching_rule(
         &self,
         agent: &AgentName,
         access: &Access,
     ) -> Result<Option<Rule>, RequestError> {
-        let index = slot(access)?;
+        self.rule_in_slot(agent, slot(access)?).await
+    }
+
+    pub(super) async fn scheduled_rule(
+        &self,
+        agent: &AgentName,
+        repo: &RepoName,
+        permissions: &PermissionSet,
+    ) -> Result<Option<Rule>, RequestError> {
+        self.rule_in_slot(agent, read_slot(repo, permissions)).await
+    }
+
+    async fn rule_in_slot(
+        &self,
+        agent: &AgentName,
+        index: (String, String),
+    ) -> Result<Option<Rule>, RequestError> {
         let row = sqlx::query(
             "SELECT * FROM current_automatic_rules
              WHERE agent = ? AND repository = ? AND extras = ? AND state = 'enabled'",
@@ -225,6 +256,7 @@ impl RuleScope {
             agent: old.agent,
             key_fingerprint: old.key_fingerprint,
             target: RuleTarget::Github(GithubScope {
+                scheduled: None,
                 repositories: vec![old.repository],
                 app_digest: old.app_digest,
                 permissions: old.permissions,

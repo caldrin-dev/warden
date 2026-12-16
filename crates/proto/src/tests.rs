@@ -560,6 +560,7 @@ fn github_token_access_serde_shape() {
 #[test]
 fn github_token_grant_serde_shape() {
     let grant = GrantAccess::GithubToken(GithubTokenGrant {
+        scheduled: None,
         app_id: "12345".to_owned(),
         installation_id: 678,
         digest: "ab12".to_owned(),

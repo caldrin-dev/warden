@@ -585,6 +585,14 @@ fn automatic_pages() -> Vec<(&'static str, Markup)> {
         NOW,
     );
     let reviewed = super::automatic::review(&plan, "reviewed", "{}", None);
+    let mut scheduled = plan.clone();
+    if let crate::requests::automatic::RuleTarget::Github(target) = &mut scheduled.scopes[0].target
+    {
+        let profile = warden_broker_proto::github_token::ReadProfile::Reviews;
+        target.scheduled = Some(profile);
+        target.permissions = profile.permissions().unwrap();
+        target.extras = None;
+    }
     let version = super::automatic::version(&rule.id, rule.revision, &rule.scope);
     let saved = super::automatic::saved(std::slice::from_ref(&rule), NOW);
     let crate::requests::automatic::RuleTarget::Github(github) = &rule.scope.target else {
@@ -633,6 +641,14 @@ fn automatic_pages() -> Vec<(&'static str, Markup)> {
     );
     vec![
         ("automatic-settings", settings),
+        (
+            "automatic-read-settings",
+            super::automatic::page(&[], std::slice::from_ref(&agent), None, NOW),
+        ),
+        (
+            "automatic-read-review",
+            super::automatic::review(&scheduled, "reviewed", "{}", None),
+        ),
         ("automatic-review", reviewed),
         ("automatic-combined", combined),
         (

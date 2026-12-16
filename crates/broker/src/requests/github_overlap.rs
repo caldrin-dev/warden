@@ -22,6 +22,7 @@ const REPLACED: &str = "replaced";
 
 /// What a stored GitHub token grant is compared by.
 struct Held {
+    scheduled: bool,
     scope: GrantScope,
     /// What its tokens have.
     permissions: PermissionSet,
@@ -34,7 +35,9 @@ impl Held {
     /// the same repositories and was approved with the same extras (none being none),
     /// or it is a legacy grant, which names no repository and is ended by any approval.
     fn replaced_by(&self, new: &GrantScope, extras: Option<&PermissionSet>) -> bool {
-        self.scope.overlaps(new) && (self.scope.is_legacy() || self.extras.as_ref() == extras)
+        !self.scheduled
+            && self.scope.overlaps(new)
+            && (self.scope.is_legacy() || self.extras.as_ref() == extras)
     }
 }
 
@@ -43,6 +46,7 @@ fn held_by(view: &str) -> Result<Held, RequestError> {
     let view = stored_view(view)?;
     match view.access {
         GrantAccess::GithubToken(grant) => Ok(Held {
+            scheduled: grant.scheduled.is_some(),
             permissions: github_permissions_of(&grant)?,
             extras: github_extras_of(&grant)?,
             scope: grant.repositories,

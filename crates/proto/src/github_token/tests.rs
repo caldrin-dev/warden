@@ -203,6 +203,7 @@ fn grant_scope_round_trips_and_refuses_bad_lists() {
     let scope =
         GrantScope::repositories(vec![granted("example-owner/example-repo", 1001)]).unwrap();
     let grant = GrantAccess::GithubToken(GithubTokenGrant {
+        scheduled: None,
         app_id: "1".to_owned(),
         installation_id: 2,
         digest: "ab".to_owned(),
@@ -574,6 +575,7 @@ fn summary_names_extras_without_metadata() {
 #[test]
 fn grant_extras_round_trip_and_are_absent_when_none() {
     let mut grant = GithubTokenGrant {
+        scheduled: None,
         app_id: "1".to_owned(),
         installation_id: 2,
         digest: "ab".to_owned(),

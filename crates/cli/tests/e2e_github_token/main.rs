@@ -24,6 +24,7 @@ mod extras;
 mod narrowing;
 mod offline;
 mod old_broker;
+mod scheduled;
 
 const AGENT: &str = "build-agent";
 const TOKEN: &str = "ghs_e2eToken0123456789";

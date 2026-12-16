@@ -67,6 +67,7 @@ fn grant(scope: GrantScope) -> GrantView {
         not_before: 0,
         not_after: 1,
         access: GrantAccess::GithubToken(GithubTokenGrant {
+            scheduled: None,
             app_id: "1".to_owned(),
             installation_id: 2,
             digest: "ab".repeat(16),

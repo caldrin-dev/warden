@@ -227,6 +227,13 @@
     const enable = document.getElementById('enable-rule');
     const inputs = document.querySelectorAll('.rule-form input, .rule-form button');
     for (const form of document.querySelectorAll('.rule-form')) {
+      const mode = form.querySelector('#rule-mode');
+      const extras = form.querySelector('#rule-extras');
+      if (mode && extras) {
+        const sync = () => { if (mode.value) extras.value = ''; };
+        mode.addEventListener('change', sync);
+        sync();
+      }
       // The passkey signs the last server-rendered review. Never let an
       // unsubmitted duration or end date appear to be part of that review.
       if (enable) form.addEventListener('input', () => {

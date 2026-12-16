@@ -10,6 +10,11 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## Upgrade the server
 
+**Scheduled GitHub reads.** Upgrade the broker and CLI before switching a
+worker. No existing rule becomes a scheduled rule. Enroll separate read rules
+and verify the repository IDs. Remove scheduled rules and let issued tokens
+expire before rolling back to a broker that cannot distinguish these grants.
+
 **Trusted devices.** Upgrade the broker and CLI for GitHub token reuse.
 Either order works. Until both are upgraded, each device call mints a
 new token. A broker restart clears the cache and preserves the hourly count.
