@@ -98,7 +98,8 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y openssh-server openssh-client
           sudo systemctl disable --now ssh.socket ssh.service
-          if ss -Hltn 'sport = :22' | grep -q .; then
+          listeners=$(ss -Hltn 'sport = :22')
+          if [[ -n "$listeners" ]]; then
             echo "something still listens on port 22" >&2
             exit 1
           fi
@@ -178,7 +179,8 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y openssh-server openssh-client
           sudo systemctl disable --now ssh.socket ssh.service
-          if ss -Hltn 'sport = :22' | grep -q .; then
+          listeners=$(ss -Hltn 'sport = :22')
+          if [[ -n "$listeners" ]]; then
             echo "something still listens on port 22" >&2
             exit 1
           fi
@@ -229,17 +231,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # CI pulls public images only. Ignore any Docker login on the hosted runner.
+      - &public-docker
+        name: Use a clean Docker configuration
+        run: |
+          config=$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")
+          echo "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          command: check
-      # The fuzz crate is its own workspace, with its own Cargo.lock.
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          manifest-path: fuzz/Cargo.toml
-          command: check
+      # The runner builds Docker actions before step environment variables
+      # take effect. Build the same pinned action here under DOCKER_CONFIG.
+      - name: Build cargo-deny-action v2.1.5
+        run: docker build -t warden-deny https://github.com/EmbarkStudios/cargo-deny-action.git#bb119f768ea239e765aeaef5769558d4f21213aa
+      - name: Check the workspace and fuzz dependencies
+        run: |
+          # The entrypoint takes a toolchain override and three optional
+          # authentication inputs before the cargo-deny arguments.
+          for manifest in Cargo.toml fuzz/Cargo.toml; do
+            docker run --rm -v "$GITHUB_WORKSPACE:/github/workspace" -w /github/workspace \
+              warden-deny '' '' '' '' --log-level warn --manifest-path "$manifest" --all-features check
+          done
 
   crate-age:
     # Compares Cargo.lock with the PR's base, so it only runs on pull requests.
@@ -342,6 +354,7 @@ jobs:
         run: |
           file=$(python3 -I .github/scripts/collect_archives.py name "$PRODUCT" "$PLATFORM")
           python3 -I .github/scripts/collect_archives.py check "$PRODUCT" "$PLATFORM" "dist/$file"
+      - *public-docker
       # The release makes these from its attested archives, in the packages job.
       - name: Make the CLI's packages, and install them in clean containers
         if: matrix.product == 'cli' && runner.os == 'Linux'
@@ -409,6 +422,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *public-docker
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
