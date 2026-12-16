@@ -33,6 +33,7 @@ pub(super) async fn proxy_call(
     AuthedAgent(agent): AuthedAgent,
     identity: Option<axum::Extension<crate::identity::RuleIdentity>>,
     Path(id): Path<String>,
+    #[cfg(test)] channel: Option<axum::Extension<crate::sessions::Channel>>,
     ApiJson(req): ApiJson<ProxyRequest>,
 ) -> Result<Json<ProxyResponse>, Failure> {
     let id = parse_id(&id)?;
@@ -48,6 +49,13 @@ pub(super) async fn proxy_call(
             "grant identity changed".to_owned(),
         ));
     }
+    #[cfg(test)]
+    let state = {
+        // This extractor owns a per-request clone. Never put the channel in shared state.
+        let mut state = state;
+        state.sessions.bind(channel.map(|ext| ext.0));
+        state
+    };
     tokio::spawn(audited_call(state, agent, id, grant, req))
         .await
         .map_err(|_| Failure::Request(RequestError::Internal("proxy call task failed")))?
@@ -228,6 +236,23 @@ async fn audited_call(
     result
 }
 
+#[cfg(test)]
+fn check_session(
+    state: &AppState,
+    agent: &AgentName,
+    grant_id: &Id,
+    req: &ProxyRequest,
+) -> Result<(), Failure> {
+    if state.sessions.allows(agent, grant_id, req) {
+        Ok(())
+    } else {
+        Err(Failure::Client(
+            StatusCode::FORBIDDEN,
+            "session read refused".into(),
+        ))
+    }
+}
+
 /// Check `req` against the secret's current policy, which must still be
 /// the approved one; record that the call starts (or refuse it if that
 /// cannot be recorded); send it with the secret, stopping if the grant ends
@@ -243,6 +268,8 @@ async fn call(
     slot: &CallSlot,
     record: &mut CallRecord,
 ) -> Result<ProxyResponse, Failure> {
+    #[cfg(test)]
+    check_session(state, agent, grant_id, req)?;
     let exact: bool = sqlx::query_scalar(
         "SELECT r.device_read FROM requests r JOIN grants g ON g.request_id=r.id
          WHERE g.id=? AND g.agent=?",
@@ -317,9 +344,12 @@ async fn call(
     // Whichever finishes first: the other is dropped, and dropping the call
     // closes its connection to the upstream. The end comes first so that a call
     // told to stop never goes on to use an answer that arrived at that moment.
+    let ended = call_ended(state, agent, grant_id, slot);
+    #[cfg(test)]
+    let ended = state.sessions.until_end(ended);
     let forwarded = tokio::select! {
         biased;
-        end = call_ended(state, agent, grant_id, slot) => Err(end),
+        end = ended => Err(end),
         result = proxy::forward(&policy, &secret, prepared, &limits, slot.progress()) => Ok(result),
     };
     drop(secret);
@@ -343,6 +373,8 @@ async fn call(
     if let Some(end) = grant_end(state, agent, grant_id).await? {
         return Err(end.into());
     }
+    #[cfg(test)]
+    check_session(state, agent, grant_id, req).map_err(|_| CallEnd::Revoked)?;
     record.redactions = response.redactions;
     Ok(response)
 }

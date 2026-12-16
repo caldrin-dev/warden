@@ -532,6 +532,8 @@ impl TestBroker {
         )
         .expect("passkey service");
         let state = AppState {
+            #[cfg(test)]
+            sessions: crate::sessions::Sessions::default(),
             pool,
             config: config.clone(),
             identity: Arc::new(TailscaleServeIdentity),

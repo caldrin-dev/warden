@@ -40,6 +40,8 @@ pub mod relay;
 pub mod release_signing;
 pub mod requests;
 pub mod serve;
+#[cfg(test)]
+mod sessions;
 pub mod signed;
 pub mod ssh_ca;
 pub mod store;
@@ -53,6 +55,8 @@ pub mod testkit;
 /// Shared state handed to every request handler.
 #[derive(Clone)]
 pub struct AppState {
+    #[cfg(test)]
+    pub(crate) sessions: sessions::Sessions,
     /// `SQLite` pool.
     pub pool: SqlitePool,
     /// Server configuration.
