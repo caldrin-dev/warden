@@ -54,6 +54,7 @@ jobs:
       # No action: one that moved its release branches orphaned a pin once, and
       # rustup is on the runner image. The version is rust-toolchain.toml's.
       - name: Install the Rust toolchain
+        if: runner.os == 'macOS'
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
           rustup toolchain install 1.99.1 --profile minimal --no-self-update
@@ -61,18 +62,15 @@ jobs:
       # In the checkout, so the target lands on the toolchain rust-toolchain.toml
       # selects, which the action's `targets` input does not reach.
       - name: Add the build target
+        if: runner.os == 'macOS'
         env:
           TARGET: ${{ matrix.target }}
         run: |
           rustup toolchain install
           rustup target add "$TARGET"
-      # The musl targets link everything statically, aws-lc's C code included,
-      # which needs a C compiler for musl.
-      - name: Install the musl C toolchain
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Build and pack the binary
         env:
+          DOCKER_CONFIG: ${{ runner.temp }}/public-docker
           PRODUCT: ${{ inputs.product }}
           TARGET: ${{ matrix.target }}
           PLATFORM: ${{ matrix.platform }}

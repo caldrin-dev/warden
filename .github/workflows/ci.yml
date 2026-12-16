@@ -324,6 +324,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the Rust toolchain
+        if: runner.os == 'macOS'
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
           rustup toolchain install 1.99.1 --profile minimal --no-self-update
@@ -331,16 +332,13 @@ jobs:
       # In the checkout, so the target lands on the toolchain rust-toolchain.toml
       # selects, which the action's `targets` input does not reach.
       - name: Add the build target
+        if: runner.os == 'macOS'
         env:
           TARGET: ${{ matrix.target }}
         run: |
           rustup toolchain install
           rustup target add "$TARGET"
-      # The musl targets link everything statically, aws-lc's C code included,
-      # which needs a C compiler for musl.
-      - name: Install the musl C toolchain
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - *public-docker
       - name: Build and pack the binary
         env:
           PRODUCT: ${{ matrix.product }}
@@ -354,7 +352,6 @@ jobs:
         run: |
           file=$(python3 -I .github/scripts/collect_archives.py name "$PRODUCT" "$PLATFORM")
           python3 -I .github/scripts/collect_archives.py check "$PRODUCT" "$PLATFORM" "dist/$file"
-      - *public-docker
       # The release makes these from its attested archives, in the packages job.
       - name: Make the CLI's packages, and install them in clean containers
         if: matrix.product == 'cli' && runner.os == 'Linux'
