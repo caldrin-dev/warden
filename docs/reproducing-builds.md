@@ -18,8 +18,8 @@ archives did not exist.
 | Source | The tag's commit | The tag's commit |
 | Rust | `rust-toolchain.toml`, an exact version | The Dockerfile's base image, by digest |
 | Dependencies | `Cargo.lock` | `Cargo.lock` |
-| C compiler, linker | **The runner's**: see the limits below | The Dockerfile's base image, by digest |
-| Base image | None | The Dockerfile's two digests |
+| C compiler, linker | Linux uses the Dockerfile's builder by digest. macOS uses Xcode. | The Dockerfile's base image, by digest |
+| Base image | Linux uses the builder plus pinned musl packages | The Dockerfile's two digests |
 | Time | The commit's, set by the script | `SOURCE_DATE_EPOCH`, the commit's |
 | BuildKit | None | The version in `release.yml` |
 | Paths | Need not match | Need not match |
@@ -64,15 +64,21 @@ checked here.
 ```sh
 git clone --branch "v$version" --depth 1 https://github.com/caldrin-dev/warden
 cd warden
-rustup toolchain install
-rustup target add x86_64-unknown-linux-musl     # the platform's target
-scripts/package-binary.sh cli x86_64-unknown-linux-musl linux-amd64 dist   # or server, demo
+scripts/package-binary.sh cli x86_64-unknown-linux-musl linux-amd64 dist
 shasum -a 256 dist/*.tar.gz
 ```
 
 Compare the result with the hash in the release's `warden-<version>-SHA256SUMS`,
-if it has one, or with the archive you downloaded. You need `python3`, and on Linux
-`musl-tools`. The packaging script uses `/tmp/warden-package-build` to give
+if it has one, or with the archive you downloaded. Use Docker on a machine of
+the target architecture for Linux. For ARM64 use `aarch64-unknown-linux-musl`
+and `linux-arm64`. Replace `cli` with `server` or `demo` for those archives.
+The script uses the Rust builder pinned in the Dockerfile and installs exact
+versions of Debian's musl packages. On macOS use Python 3, install the Rust
+toolchain with `rustup toolchain install` and use `aarch64-apple-darwin`
+and `macos-arm64` for the CLI or demo. For older tags use the instructions
+in that tag's checkout.
+
+The packaging script uses `/tmp/warden-package-build` to give
 native dependencies the same build paths across checkouts.
 `.github/workflows/build-archives.yml` has the runner and targets of each
 platform.
@@ -97,12 +103,11 @@ build host is pinned in `packaging/nfpm.yaml`.
 
 These are known limits, not gaps in the check.
 
-- **The archives' C compiler and linker come from the runner.** The Linux archives use
-  the `musl-tools` and GCC that Ubuntu 24.04 offers on the day, and the macOS
-  archives use the Xcode on `macos-15`. The workflow checks two builds on the same
-  runner image. A later rebuild can differ when those tools change, and the
-  versions are recorded only in the run's log, which GitHub deletes after a time.
-  The image does not have this limit, because everything is pinned by digest.
+- **Linux builds need the pinned packages to remain available.** A missing
+  musl version stops the build. Ubuntu runner updates used to change the GCC
+  version embedded in a binary even when the machine code matched.
+- **macOS archives use the runner's Xcode.** A later rebuild can differ when
+  Xcode changes. GitHub retains the runner details only for the life of the log.
 - **A build on another machine type or a different OS can differ**, for the same
   reason. To compare, use the runner image the release used.
 

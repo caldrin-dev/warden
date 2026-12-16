@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Linux release archives now use the same pinned compiler across runner
+  updates so that rebuilding a commit gives consistent binaries.
+
 ## [0.22.1] - 2026-12-12
 
 ### Fixed
