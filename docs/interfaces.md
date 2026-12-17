@@ -1,5 +1,8 @@
 # External interfaces
 
+The web approval interface supports [installation-wide GitHub rules](github-app.md#installation-rules).
+The existing token endpoint can issue a narrow grant under those rules.
+
 [Device authentication](agent-protocol.md#trusted-device-authentication)
 adds a Serve capability on the agent listener and two operator audit events,
 `device_added` and `device_read_approved`. The owner listener is unchanged.

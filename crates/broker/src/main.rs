@@ -559,11 +559,17 @@ async fn secret_backend(
 ) -> Result<(Arc<dyn SecretBackend>, Option<Arc<dyn FlushHeld>>)> {
     match &config.backend {
         BackendSettings::OnePassword(connect) => Ok((
-            Arc::new(OnePasswordConnect::new(
-                connect.url.clone(),
-                connect.token.clone(),
-                connect.vault.clone(),
-            )),
+            Arc::new(
+                OnePasswordConnect::new(
+                    connect.url.clone(),
+                    connect.token.clone(),
+                    connect.vault.clone(),
+                )
+                .with_requestable_permissions(
+                    std::env::var_os("WARDEN_GITHUB_REQUEST_ALL").as_deref()
+                        == Some(std::ffi::OsStr::new("1")),
+                ),
+            ),
             None,
         )),
         BackendSettings::Local(settings) => {

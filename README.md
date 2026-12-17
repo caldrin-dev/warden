@@ -410,7 +410,8 @@ token. See [Agent usage](docs/agent-usage.md#releases),
 ## Security
 
 - **An agent can only ask.** Your enrolled passkey authorizes individual
-  approvals and narrowly scoped automatic approval rules. The approval pages
+  approvals and automatic approval rules. [Installation rules](docs/github-app.md#installation-rules)
+  can cover every GitHub repository and future permission of one installation. The approval pages
   are reachable only from your phone.
 - **Bounded grants.** Each grant is limited to the duration and scope you approve,
   with a duration from 1 minute to 365 days. API requests are read-only unless the agent asks

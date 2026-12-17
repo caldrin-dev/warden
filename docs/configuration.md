@@ -1,5 +1,11 @@
 # Configuration reference
 
+For 1Password Connect, `WARDEN_GITHUB_REQUEST_ALL=1` replaces the
+`extra_permissions` limit on all agent Apps with every level this broker
+supports. Leave it unset to use the item limits. Existing fields must still
+parse. The default token set and release App are unchanged. See
+[installation rules](github-app.md#installation-rules).
+
 `warden login --device --server <URL> --agent <name>` verifies the Serve
 capability and saves `device = true` without an SSH key or bearer. This
 option conflicts with `--ssh-key`. In this mode the GitHub cache descriptions

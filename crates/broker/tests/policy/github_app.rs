@@ -268,6 +268,41 @@ async fn permission_fields_missing_mean_legacy_and_no_extras() {
 }
 
 #[tokio::test]
+async fn request_all_expands_only_the_requestable_set_on_both_policy_paths() {
+    let server = with_item(with_permissions(
+        Some("metadata:read"),
+        Some("actions:read"),
+    ))
+    .await;
+    let source = backend(&server).with_requestable_permissions(true);
+    let policy = source
+        .github_permissions(Some("example-org"))
+        .await
+        .unwrap();
+    assert!(policy.default.is_only_metadata());
+    assert!(
+        policy.allowed_extras.covers_all(
+            &PermissionSet::parse(
+                "actions:write,workflows:write,pull_requests:write,administration:write"
+            )
+            .unwrap()
+        )
+    );
+    assert_eq!(
+        PermissionSet::parse(&policy.allowed_extras.to_string()).unwrap(),
+        policy.allowed_extras
+    );
+    assert_eq!(
+        source
+            .github_app("example-org")
+            .await
+            .unwrap()
+            .permissions(),
+        &policy
+    );
+}
+
+#[tokio::test]
 async fn permission_fields_parse() {
     let server = with_item(with_permissions(
         Some("contents:write,pull_requests:write,issues:write,checks:read"),

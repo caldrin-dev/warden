@@ -134,6 +134,13 @@ impl Requests {
     ) -> Result<GithubLookup, RequestError> {
         let mut grants = Vec::new();
         for row in self.active_rows(agent, "github_token").await? {
+            // An explicit narrow mint must never become the git helper's default.
+            let narrow = row
+                .try_get::<String, _>("request_slot")?
+                .starts_with(&format!("{agent}|installation|"));
+            if wanted.is_none() && narrow {
+                continue;
+            }
             let view: String = row.try_get("view")?;
             let view = super::stored_view(&view)?;
             // The longest any of the stored bounds says: the row's window, its
@@ -161,16 +168,22 @@ impl Requests {
                 ));
             };
             if grant.scheduled == scheduled {
-                grants.push((parse::<Id>(&row, "id")?, grant, window_secs, not_after));
+                grants.push((
+                    parse::<Id>(&row, "id")?,
+                    grant,
+                    window_secs,
+                    not_after,
+                    narrow,
+                ));
             }
         }
         let ids: Vec<u64> = grants
             .iter()
-            .filter_map(|(_, grant, _, _)| grant.repositories.covering(repository))
+            .filter_map(|(_, grant, ..)| grant.repositories.covering(repository))
             .map(|found| found.id)
             .collect();
         let mut candidates = Vec::new();
-        for (grant_id, grant, window_secs, not_after) in grants {
+        for (grant_id, grant, window_secs, not_after, narrow) in grants {
             let found = grant.repositories.covering(repository).or_else(|| {
                 grant
                     .repositories
@@ -181,13 +194,9 @@ impl Requests {
             let Some(found) = found.cloned() else {
                 continue;
             };
-            candidates.push(Candidate::new(
-                grant_id,
-                grant,
-                found,
-                window_secs,
-                not_after,
-            )?);
+            let mut candidate = Candidate::new(grant_id, grant, found, window_secs, not_after)?;
+            candidate.narrow = narrow;
+            candidates.push(candidate);
         }
         let picked = match pick(&candidates, wanted) {
             Pick::None => return Ok(GithubLookup::None),

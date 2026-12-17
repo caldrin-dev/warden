@@ -936,6 +936,11 @@ rebuilds; the credentials file can be reissued with
 
 ### Upgrades
 
+Keep `WARDEN_GITHUB_REQUEST_ALL` unset to retain existing agent App limits.
+Set it to `1` only when agents may ask for every supported GitHub permission.
+Review the [installation rule risks](github-app.md#installation-rules) before
+authorizing any broad rule.
+
 Back up and restore automatic approval rules together with the broker database.
 After a restore, review **Access** before reconnecting agents. An older
 backup can restore rules the owner has since removed.

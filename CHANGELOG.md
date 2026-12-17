@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Web approval rules for all repositories in a GitHub App installation.
+  Select permissions or allow all current and future permissions for one
+  agent. The optional `WARDEN_GITHUB_REQUEST_ALL=1` setting lets agents
+  request supported permissions without listing each one in 1Password.
+
 ## [0.23.0] - 2026-12-16
 
 ### Added

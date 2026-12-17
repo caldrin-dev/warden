@@ -409,6 +409,24 @@ impl fmt::Display for Permission {
 pub struct PermissionSet(BTreeMap<&'static str, Level>);
 
 impl PermissionSet {
+    /// Highest documented installation token level for each known permission.
+    #[must_use]
+    pub fn all_supported() -> Self {
+        Self(
+            known_names()
+                .map(|name| {
+                    let level = if name != "metadata" && level_documented(name, Level::Write) {
+                        Level::Write
+                    } else {
+                        Level::Read
+                    };
+                    (name, level)
+                })
+                .chain([("metadata", Level::Read)])
+                .collect(),
+        )
+    }
+
     /// What every token had before permissions were configurable.
     #[must_use]
     pub fn legacy() -> Self {

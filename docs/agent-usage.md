@@ -1004,6 +1004,12 @@ of this, and the owner sees every signature in the audit log.
 
 ### GitHub tokens
 
+With an [installation rule](github-app.md#installation-rules), request
+only what the operation needs. For example, a client using
+`warden github token --permissions pull_requests:write` can get that
+permission automatically even when the owner's default includes other
+writes. Only pass the token directly to the intended tool.
+
 Use a separate request for each repository owner. The broker selects the
 App automatically. Run `warden list` in the checkout to see that account's
 permissions. After a repository transfer, update the Git remote and request

@@ -94,6 +94,12 @@ impl Requests {
     ) -> Result<Vec<ReplacedGrant>, RequestError> {
         let mut found = Vec::new();
         for row in self.active_rows(agent, "github_token").await? {
+            if row
+                .try_get::<String, _>("request_slot")?
+                .starts_with(&format!("{agent}|installation|"))
+            {
+                continue;
+            }
             let view: String = row.try_get("view")?;
             let held = held_by(&view)?;
             if keep(&held) {
@@ -173,7 +179,7 @@ pub(super) async fn end_overlapping(
     now: i64,
 ) -> Result<Vec<Id>, RequestError> {
     let rows = sqlx::query(
-        "SELECT id, request_id, view FROM grants \
+        "SELECT id, request_id, view, (SELECT dedupe_key FROM requests WHERE id = grants.request_id) AS request_slot FROM grants \
          WHERE agent = ?1 AND id != ?2 AND revoked_at IS NULL AND not_after > ?3 \
          AND json_extract(view, '$.access.kind') = 'github_token'",
     )
@@ -184,6 +190,12 @@ pub(super) async fn end_overlapping(
     .await?;
     let mut grants: Vec<(Id, Id)> = Vec::new();
     for row in &rows {
+        if row
+            .try_get::<String, _>("request_slot")?
+            .starts_with(&format!("{agent}|installation|"))
+        {
+            continue;
+        }
         let view: String = row.try_get("view")?;
         if held_by(&view)?.replaced_by(new, extras) {
             grants.push((parse(row, "id")?, parse(row, "request_id")?));

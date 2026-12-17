@@ -12,8 +12,29 @@ use crate::policy::SshMode;
 use crate::requests::{Destination, ReleaseFacts, RequestError, Requests, sha256_hex};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum InstallationPermissions {
+    All,
+    Selected(PermissionSet),
+}
+
+impl InstallationPermissions {
+    pub(super) fn permits(&self, wanted: &PermissionSet) -> bool {
+        match self {
+            Self::All => true,
+            Self::Selected(set) => set.covers_all(wanted),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum RuleTarget {
+    Installation {
+        app_digest: String,
+        installation_id: u64,
+        permissions: InstallationPermissions,
+    },
     Github(GithubScope),
     Exact(ExactScope),
 }
@@ -163,6 +184,18 @@ fn slot(access: &Access) -> Result<(String, String), RequestError> {
 impl RuleTarget {
     pub(super) fn slot(&self) -> Result<(String, String), RequestError> {
         match self {
+            Self::Installation {
+                app_digest,
+                permissions,
+                ..
+            } => Ok((
+                format!("installation:{app_digest}"),
+                match permissions {
+                    InstallationPermissions::All => "all",
+                    InstallationPermissions::Selected(_) => "selected",
+                }
+                .to_owned(),
+            )),
             Self::Github(github) if github.scheduled.is_some() => {
                 let [repo] = github.repositories.as_slice() else {
                     return Err(refused("scheduled rule must cover one repository"));
@@ -186,6 +219,39 @@ fn read_slot(repo: &RepoName, permissions: &PermissionSet) -> (String, String) {
 }
 
 impl Requests {
+    pub(super) async fn installation_rule(
+        &self,
+        agent: &AgentName,
+        key: &str,
+        owner: &str,
+    ) -> Result<Option<Rule>, RequestError> {
+        let enabled: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM automatic_rules WHERE agent = ? AND state = 'enabled' AND repository LIKE 'installation:%')")
+            .bind(agent.as_str()).fetch_one(&self.pool).await?;
+        if !enabled {
+            return Ok(None);
+        }
+        let digest = self
+            .backend
+            .github_app(owner)
+            .await?
+            .policy()
+            .destination_digest();
+        for mode in ["all", "selected"] {
+            if let Some(rule) = self
+                .rule_in_slot(agent, (format!("installation:{digest}"), mode.to_owned()))
+                .await?
+                && rule.scope.key_fingerprint == key
+                && rule
+                    .scope
+                    .window_at(Window::M15, self.clock.now())
+                    .is_some()
+            {
+                return Ok(Some(rule));
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) async fn matching_rule(
         &self,
         agent: &AgentName,
@@ -203,7 +269,7 @@ impl Requests {
         self.rule_in_slot(agent, read_slot(repo, permissions)).await
     }
 
-    async fn rule_in_slot(
+    pub(super) async fn rule_in_slot(
         &self,
         agent: &AgentName,
         index: (String, String),
@@ -272,6 +338,17 @@ impl RuleScope {
 mod tests {
     use super::*;
     use crate::requests::ReleasePolicy;
+
+    #[test]
+    fn incomplete_installation_rule_never_means_allow_all() {
+        let mut row =
+            serde_json::to_value(crate::requests::automatic::page_fixture().0.scope).unwrap();
+        row["target"] =
+            serde_json::json!({"installation":{"app_digest":"example","installation_id":123}});
+        assert!(RuleScope::decode(&row.to_string()).is_err());
+        row["target"]["installation"]["permissions"] = serde_json::Value::Null;
+        assert!(RuleScope::decode(&row.to_string()).is_err());
+    }
 
     #[test]
     fn older_versions_retain_the_same_single_repository_and_permissions() {

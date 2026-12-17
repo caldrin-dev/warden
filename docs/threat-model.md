@@ -1045,6 +1045,17 @@ author line is true.
 
 ## GitHub tokens
 
+**Installation rules expand the trust boundary.** A passkey can authorize
+an agent across every current and future repository of one App installation.
+Allow all inherits future rights, including rights that can change code,
+workflows and repository settings. The holder of the agent key can request
+them without a second prompt. Selected mode checks the whole requested set.
+Each grant still binds resolved repository IDs, the App and the agent key.
+The operator can replace item-level extra permission limits with all
+supported levels using `WARDEN_GITHUB_REQUEST_ALL=1`. References below to
+the extras list then mean that expanded set. GitHub installation checks
+still apply. Pausing a rule cannot recall tokens already issued.
+
 **Multiple accounts share one broker and vault.** Every enrolled agent can
 ask about any configured repository. A compromise of the host or vault
 exposes all configured App keys. The broker reads all tagged items to

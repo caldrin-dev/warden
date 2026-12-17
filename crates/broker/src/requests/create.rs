@@ -62,6 +62,24 @@ fn github_slot(agent: &AgentName, request: &GithubTokenAccess) -> String {
 }
 
 impl Requests {
+    pub(super) fn narrow_token_check(
+        agent: &AgentName,
+        github: &GithubTokenAccess,
+        wanted: &warden_broker_proto::github_permissions::PermissionSet,
+    ) -> Checked {
+        Checked {
+            read: None,
+            dedupe_key: format!("{agent}|installation|{}|{wanted}", github.slot()),
+            subject: format!("GitHub token for {}", github.slot()),
+            release: None,
+            existing: None,
+            permissions: Some(StoredPermissions {
+                full: wanted.clone(),
+                beyond_default: wanted.iter().filter(|p| p.name() != "metadata").collect(),
+            }),
+        }
+    }
+
     pub(super) fn scheduled_check(
         agent: &AgentName,
         github: &GithubTokenAccess,
