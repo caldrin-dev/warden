@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-16
+
 ### Added
 
 - An optional broker TOML file controls GitHub installation approvals. The

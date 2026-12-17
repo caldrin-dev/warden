@@ -1,12 +1,12 @@
 # Security assessment
 
-**2026-12-16, file-managed approvals.** A file writer can interrupt
+**2026-12-16, release 0.25.0.** A file writer can interrupt
 installation approvals and propose changes. Observed reductions persist
 across restarts and revoke the rule's grants. Passkey review binds increases
 to the agent key, account, installation and requested permissions. A host
 administrator can still replace broker state. Issued tokens can outlive a cut.
 
-**2026-12-16, release 0.24.0.** An installation-wide Allow all rule delegates
+**2026-12-16, installation approvals.** An installation-wide Allow all rule delegates
 future GitHub permission and repository additions to the installation's
 administrators. A compromised agent could exercise them immediately.
 Use selected permissions and limit the installation to necessary repositories.
