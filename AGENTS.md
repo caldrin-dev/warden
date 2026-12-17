@@ -6,6 +6,8 @@ README explains what warden is; `docs/design.md` and
 the threat model before touching anything that handles secrets, grants or
 approval.
 
+Done means: merged on `main` (squash, signed, required checks green, no red `main`), then, for a change to shipped code, released by the [Releases](#releases) steps (phone-approved release grant, signed tag, signed manifest, `warden release publish`, Homebrew tap `bump`) when the project policy `release` key allows it, the running broker upgraded as `docs/deployment.md#upgrades` says (attestation checked, `/data` backed up, digest pinned), and `warden-server doctor` plus `warden status` run clean against it; a docs-only or test-only change is done at merge.
+
 ## Tracking work: beads
 
 This section is for the maintainer and the maintainer's agents. An outside
