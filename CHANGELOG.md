@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-16
+
 ### Added
 
 - Scheduled GitHub reads can use a separate automatic rule for one repository.
