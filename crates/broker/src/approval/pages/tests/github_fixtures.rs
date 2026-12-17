@@ -36,6 +36,8 @@ pub(super) fn github_token_request_for(access: GithubTokenAccess) -> CreateReque
         window: Window::D30,
         session: None,
         link: None,
+        origin: None,
+        dir: None,
     }
 }
 

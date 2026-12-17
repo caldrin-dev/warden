@@ -57,6 +57,7 @@ macro_rules! string_newtype {
     };
 }
 
+mod claims;
 pub mod commit_signing;
 pub mod doctor;
 pub mod github_permissions;
@@ -71,6 +72,7 @@ mod window;
 mod wordlist;
 mod words;
 
+pub use self::claims::{MAX_DIR_BYTES, MAX_ORIGIN_BYTES, check_dir, check_origin};
 pub use self::grant::{
     ApiGrant, GrantAccess, GrantView, ProxyRequest, ProxyResponse, RelayGrant, SshGrant,
 };
@@ -283,6 +285,15 @@ pub struct CreateRequest {
     /// fingerprint when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<SessionLink>,
+    /// Where the request comes from, as the agent's CLI states it, such as
+    /// `claude:<session id>`: a claim, never an identity. Checked by
+    /// [`check_origin`]. Part of the fingerprint when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// The directory the agent's CLI ran in, as it states it: a claim. Checked
+    /// by [`check_dir`]. Part of the fingerprint when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
 }
 
 impl CreateRequest {
@@ -301,6 +312,12 @@ impl CreateRequest {
         }
         if let Access::GithubToken(access) = &self.access {
             access.check_new()?;
+        }
+        if let Some(origin) = &self.origin {
+            check_origin(origin)?;
+        }
+        if let Some(dir) = &self.dir {
+            check_dir(dir)?;
         }
         Ok(())
     }

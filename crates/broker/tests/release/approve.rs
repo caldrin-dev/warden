@@ -26,6 +26,8 @@ fn release() -> warden_broker_proto::CreateRequest {
         window: Window::MAX,
         session: None,
         link: None,
+        origin: None,
+        dir: None,
     }
 }
 

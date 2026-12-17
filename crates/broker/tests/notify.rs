@@ -39,6 +39,8 @@ fn request(goal: &str) -> CreateRequest {
     CreateRequest {
         session: None,
         link: None,
+        origin: None,
+        dir: None,
         goal: Goal::try_from(goal.to_owned()).unwrap(),
         access: Access::Ssh {
             target: TargetName::try_from("pi".to_owned()).unwrap(),

@@ -125,6 +125,7 @@ impl Requests {
                     window,
                     session,
                     link,
+                    ..
                 } = serde_json::from_str(&body)?;
                 Ok(PendingRequest {
                     id: parse(row, "id")?,

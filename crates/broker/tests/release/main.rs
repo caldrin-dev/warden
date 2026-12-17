@@ -149,6 +149,8 @@ async fn approved(h: &Harness) -> warden_broker::requests::ActiveRelease {
         window: warden_broker_proto::Window::D1,
         session: None,
         link: None,
+        origin: None,
+        dir: None,
     };
     let (_, token) = h.broker.create_request("build-agent", request).await;
     let done = h

@@ -157,6 +157,8 @@ fn github_request(
         window,
         session,
         link,
+        origin: None,
+        dir: None,
     }
 }
 

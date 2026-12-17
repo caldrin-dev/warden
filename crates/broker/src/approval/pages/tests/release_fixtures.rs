@@ -25,6 +25,8 @@ pub(super) fn release_request() -> CreateRequest {
         window: Window::D1,
         session: None,
         link: None,
+        origin: None,
+        dir: None,
     }
 }
 

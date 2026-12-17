@@ -303,6 +303,8 @@ impl Requests {
             window,
             session: None,
             link: None,
+            origin: None,
+            dir: None,
         };
         let this = self.clone();
         detached(async move { this.create_renewal(&agent, kind, req, renewing).await }).await

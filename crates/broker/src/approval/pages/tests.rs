@@ -83,6 +83,8 @@ fn ssh_request(goal: Goal, window: Window) -> CreateRequest {
     CreateRequest {
         session: None,
         link: None,
+        origin: None,
+        dir: None,
         goal,
         access: Access::Ssh {
             target: TargetName::try_from("switch-01".to_owned()).unwrap(),
@@ -97,6 +99,8 @@ fn api_request(goal: Goal, methods: &[&str]) -> CreateRequest {
     CreateRequest {
         session: None,
         link: None,
+        origin: None,
+        dir: None,
         goal,
         access: Access::Api {
             secret: SecretName::try_from("home-api".to_owned()).unwrap(),
@@ -141,6 +145,8 @@ fn signing_request() -> CreateRequest {
         window: Window::D30,
         session: None,
         link: None,
+        origin: None,
+        dir: None,
     }
 }
 

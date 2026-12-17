@@ -49,6 +49,8 @@ fn request(link: &str) -> CreateRequest {
         window: Window::M15,
         session: Some(SessionLabel::try_from(HOSTILE_LABEL.to_owned()).unwrap()),
         link: Some(SessionLink::try_from(link.to_owned()).unwrap()),
+        origin: None,
+        dir: None,
     }
 }
 

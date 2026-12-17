@@ -57,6 +57,8 @@ impl Requests {
             access: Access::GithubToken(access),
             session: None,
             link: None,
+            origin: None,
+            dir: None,
             window: Window::H1,
         };
         Ok(self

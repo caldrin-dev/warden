@@ -130,6 +130,8 @@ impl TestBroker {
         CreateRequest {
             session: None,
             link: None,
+            origin: None,
+            dir: None,
             goal: Goal::try_from(goal.to_owned()).expect("valid goal"),
             access: Access::Ssh {
                 target: TargetName::try_from("pi".to_owned()).expect("valid target"),
@@ -167,6 +169,8 @@ impl TestBroker {
             window,
             session: None,
             link: None,
+            origin: None,
+            dir: None,
         }
     }
 
@@ -192,6 +196,8 @@ impl TestBroker {
             window,
             session: None,
             link: None,
+            origin: None,
+            dir: None,
         }
     }
 
@@ -236,6 +242,8 @@ impl TestBroker {
             window,
             session: None,
             link: None,
+            origin: None,
+            dir: None,
         }
     }
 
@@ -248,6 +256,8 @@ impl TestBroker {
         CreateRequest {
             session: None,
             link: None,
+            origin: None,
+            dir: None,
             goal: Goal::try_from(goal.to_owned()).expect("valid goal"),
             access: Access::Api {
                 secret: SecretName::try_from(secret.to_owned()).expect("valid secret name"),

@@ -67,6 +67,8 @@ fn ssh_request(target: &str, user: &str, window: Window, public_key: &str) -> Cr
     CreateRequest {
         session: None,
         link: None,
+        origin: None,
+        dir: None,
         goal: Goal::try_from("restart the backup job".to_owned()).unwrap(),
         access: Access::Ssh {
             target: TargetName::try_from(target.to_owned()).unwrap(),
@@ -90,6 +92,8 @@ fn api_request(secret: &str, window: Window) -> CreateRequest {
     CreateRequest {
         session: None,
         link: None,
+        origin: None,
+        dir: None,
         goal: Goal::try_from("list the open pull requests".to_owned()).unwrap(),
         access: Access::Api {
             secret: SecretName::try_from(secret.to_owned()).unwrap(),

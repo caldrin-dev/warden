@@ -545,6 +545,8 @@ fn fingerprint_covers_extras() {
         window: Window::D1,
         session: None,
         link: None,
+        origin: None,
+        dir: None,
     };
     let plain = fingerprint(
         &agent,

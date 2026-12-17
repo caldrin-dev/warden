@@ -105,6 +105,8 @@ async fn a_commit_signing_request_is_listed_with_no_approval_link() {
         window: Window::D30,
         session: Some("build-work".to_owned().try_into().unwrap()),
         link: None,
+        origin: None,
+        dir: None,
     };
     let (created, token) = broker.create_request("bot", request).await;
 

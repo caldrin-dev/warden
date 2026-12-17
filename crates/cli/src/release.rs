@@ -39,6 +39,8 @@ pub(crate) fn release_request(
         window,
         session,
         link,
+        origin: None,
+        dir: None,
     }
 }
 

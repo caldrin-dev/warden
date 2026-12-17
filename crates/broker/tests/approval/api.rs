@@ -49,6 +49,8 @@ fn scoped_request(methods: Option<&[&str]>, path_prefix: Option<&str>) -> Create
     CreateRequest {
         session: None,
         link: None,
+        origin: None,
+        dir: None,
         goal: Goal::try_from("list the open pull requests".to_owned()).unwrap(),
         access: Access::Api {
             secret: SecretName::try_from("github".to_owned()).unwrap(),

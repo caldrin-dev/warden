@@ -23,6 +23,8 @@ fn sample_request() -> CreateRequest {
         window: Window::M30,
         session: None,
         link: None,
+        origin: None,
+        dir: None,
     }
 }
 
@@ -369,6 +371,8 @@ fn scope_fields_absent_keep_fingerprint() {
         window: Window::M15,
         session: None,
         link: None,
+        origin: None,
+        dir: None,
     };
     assert_eq!(
         serde_json::to_string(&req.access).unwrap(),

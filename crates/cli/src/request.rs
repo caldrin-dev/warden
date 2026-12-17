@@ -101,6 +101,8 @@ pub(crate) async fn request_ssh(
         window,
         session,
         link,
+        origin: None,
+        dir: None,
     };
     let grant = request_grant(
         &config,
@@ -140,6 +142,8 @@ pub(crate) async fn request_api(
         window,
         session,
         link,
+        origin: None,
+        dir: None,
     };
     let grant = request_grant(
         &config,
@@ -189,6 +193,8 @@ pub(crate) async fn request_signing(
         window,
         session,
         link,
+        origin: None,
+        dir: None,
     };
     let grant = request_grant(&config, &client, &req, "for commit signing", Pending::Same).await?;
     let GrantAccess::CommitSigning(signing) = &grant.access else {
@@ -327,6 +333,18 @@ enum Pending {
 /// another fingerprint, is waited on instead. Ctrl-C withdraws only a request
 /// this command made ([`made_here`]): never such a request, nor one with the
 /// same fingerprint that the broker says was already pending.
+/// `req` with where it comes from, as this CLI states it: claims for a delegate
+/// approver to read.
+fn claimed(req: &CreateRequest) -> Result<CreateRequest> {
+    let origin = request_context::origin(|name| std::env::var_os(name))
+        .map_err(|message| Exit::new(EXIT_USAGE, message))?;
+    Ok(CreateRequest {
+        origin,
+        dir: request_context::dir(std::env::current_dir().ok()),
+        ..req.clone()
+    })
+}
+
 async fn request_grant(
     config: &Config,
     client: &Client,
@@ -334,6 +352,8 @@ async fn request_grant(
     subject: &str,
     pending: Pending,
 ) -> Result<GrantView> {
+    let claimed = claimed(req)?;
+    let req = &claimed;
     // Registered before anything is sent, so Ctrl-C is never lost.
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .context("cannot listen for Ctrl-C")?;

@@ -123,6 +123,8 @@ impl TestBroker {
             window: Window::D30,
             session: None,
             link: None,
+            origin: None,
+            dir: None,
         };
         let fingerprint = fingerprint(&agent.parse().expect("a valid agent name"), &request);
         let body = serde_json::to_string(&request).expect("a request serialises");

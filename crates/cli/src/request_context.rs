@@ -2,10 +2,12 @@
 //! label and a link. Both are the agent's claim, for the owner to read.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use clap::Args;
 use warden_broker_proto::{
-    AgentName, CreateRequest, Fingerprint, SessionLabel, SessionLink, fingerprint,
+    AgentName, CreateRequest, Fingerprint, SessionLabel, SessionLink, check_dir, check_origin,
+    fingerprint,
 };
 
 /// Sets the label for every request made from this environment. An empty value
@@ -76,17 +78,65 @@ pub enum Answered {
     Other,
 }
 
+/// Sets the origin every request from this environment states. Default: the
+/// Claude Code session (`claude:$CLAUDE_CODE_SESSION_ID`), else the Codex thread
+/// (`codex:$CODEX_THREAD_ID`).
+pub const ORIGIN_ENV: &str = "WARDEN_ORIGIN";
+
+/// The origin to state, from `var` (an environment lookup): [`ORIGIN_ENV`] when
+/// set and not empty, else the agent session the CLI runs in, if any.
+///
+/// # Errors
+/// An [`ORIGIN_ENV`] that is not a valid origin, without quoting it. A session
+/// ID that would make an invalid origin is left out instead: the agent did not
+/// choose it.
+pub fn origin(var: impl Fn(&str) -> Option<OsString>) -> Result<Option<String>, String> {
+    let set = |name: &str| {
+        var(name)
+            .and_then(|v| v.into_string().ok())
+            .filter(|v| !v.trim().is_empty())
+    };
+    if let Some(value) = var(ORIGIN_ENV).filter(|v| !v.is_empty()) {
+        let value = value
+            .into_string()
+            .map_err(|_| format!("{ORIGIN_ENV}: not valid UTF-8"))?;
+        check_origin(&value).map_err(|e| format!("{ORIGIN_ENV}: {e}"))?;
+        return Ok(Some(value));
+    }
+    let derived = [
+        ("claude", "CLAUDE_CODE_SESSION_ID"),
+        ("codex", "CODEX_THREAD_ID"),
+    ]
+    .into_iter()
+    .find_map(|(tool, name)| set(name).map(|id| format!("{tool}:{id}")));
+    Ok(derived.filter(|o| check_origin(o).is_ok()))
+}
+
+/// The directory to state: `cwd` when it is a valid one, else none.
+#[must_use]
+pub fn dir(cwd: Option<PathBuf>) -> Option<String> {
+    cwd.and_then(|p| p.into_os_string().into_string().ok())
+        .filter(|d| check_dir(d).is_ok())
+}
+
 /// Compare `answered`, the fingerprint a broker answered with, to `req`. A broker
-/// that does not know labels and links hashes the request without them.
+/// that does not know labels and links hashes the request without them; one that
+/// does not know origins and directories hashes it without those, which only a
+/// delegate approver reads, so the request is still the same.
 #[must_use]
 pub fn compare(answered: &Fingerprint, agent: &AgentName, req: &CreateRequest) -> Answered {
-    if *answered == fingerprint(agent, req) {
+    let unclaimed = CreateRequest {
+        origin: None,
+        dir: None,
+        ..req.clone()
+    };
+    if *answered == fingerprint(agent, req) || *answered == fingerprint(agent, &unclaimed) {
         return Answered::Same;
     }
     let bare = CreateRequest {
         session: None,
         link: None,
-        ..req.clone()
+        ..unclaimed
     };
     if *answered == fingerprint(agent, &bare) {
         Answered::WithoutContext
@@ -179,6 +229,8 @@ mod tests {
             window: Window::M15,
             session: None,
             link: None,
+            origin: None,
+            dir: None,
         };
         let labelled = CreateRequest {
             session: Some("one".parse().unwrap()),
@@ -210,6 +262,71 @@ mod tests {
         assert_eq!(compare(&of(&other_goal), &agent, &bare), Answered::Other);
         // A plain request does not take a labelled one for its own.
         assert_eq!(compare(&of(&labelled), &agent, &bare), Answered::Other);
+        // A broker that does not know origins and directories answers the same
+        // request; one that knows neither those nor labels answers it without context.
+        let claimed = CreateRequest {
+            origin: Some("claude:abc".to_owned()),
+            dir: Some("/work/repo".to_owned()),
+            ..labelled.clone()
+        };
+        assert_eq!(compare(&of(&claimed), &agent, &claimed), Answered::Same);
+        assert_eq!(compare(&of(&labelled), &agent, &claimed), Answered::Same);
+        assert_eq!(
+            compare(&of(&bare), &agent, &claimed),
+            Answered::WithoutContext
+        );
+    }
+
+    /// The origin stated in an environment holding just `pairs`.
+    fn origin_in(pairs: &[(&str, &str)]) -> Result<Option<String>, String> {
+        super::origin(|name| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| OsString::from(v))
+        })
+    }
+
+    #[test]
+    fn the_origin_comes_from_the_first_variable_set() {
+        let all = [
+            ("WARDEN_ORIGIN", "ci:job-1"),
+            ("CLAUDE_CODE_SESSION_ID", "c-1"),
+            ("CODEX_THREAD_ID", "x-1"),
+        ];
+        let first = |pairs| origin_in(pairs).unwrap().unwrap();
+        assert_eq!(first(&all), "ci:job-1");
+        assert_eq!(first(&all[1..]), "claude:c-1");
+        assert_eq!(first(&all[2..]), "codex:x-1");
+        assert_eq!(origin_in(&[]).unwrap(), None);
+        // A blank value counts as unset.
+        assert_eq!(
+            first(&[("WARDEN_ORIGIN", ""), ("CODEX_THREAD_ID", "x-1")]),
+            "codex:x-1"
+        );
+    }
+
+    #[test]
+    fn a_bad_origin_is_refused_or_left_out() {
+        let message = origin_in(&[("WARDEN_ORIGIN", "has space")]).unwrap_err();
+        assert!(message.starts_with("WARDEN_ORIGIN: "), "{message}");
+        assert!(!message.contains("has space"), "{message}");
+        // A session ID the agent did not choose is left out, not refused.
+        assert_eq!(
+            origin_in(&[("CLAUDE_CODE_SESSION_ID", "a b")]).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn the_directory_is_stated_only_when_valid() {
+        use std::path::PathBuf;
+        assert_eq!(
+            super::dir(Some(PathBuf::from("/work/repo"))).as_deref(),
+            Some("/work/repo")
+        );
+        assert_eq!(super::dir(Some(PathBuf::from("/a\nb"))), None);
+        assert_eq!(super::dir(None), None);
     }
 
     #[test]
