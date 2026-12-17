@@ -190,6 +190,19 @@ pub(crate) enum ReleaseCmd {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum GithubCmd {
+    /// Read pull requests and checks under a matching automatic rule.
+    /// Never prompts, uses development grants or stores a token on disk.
+    ReadToken {
+        /// Repository name, owner/repo.
+        #[arg(long)]
+        repo: RepoName,
+        /// Approved numeric repository ID.
+        #[arg(long)]
+        repo_id: std::num::NonZeroU64,
+        /// Match the profile that also reads issues.
+        #[arg(long)]
+        issues: bool,
+    },
     /// Print a GitHub token on stdout, and nothing else: the cached one while it
     /// has 5 minutes left, otherwise a new one from the broker. Device logins
     /// ask the broker to reuse tokens in memory and never cache them on disk. Without an active

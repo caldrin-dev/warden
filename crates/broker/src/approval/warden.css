@@ -194,6 +194,11 @@ background:var(--ground);color:var(--ink);font:inherit;font-size:17px}
 .history-controls > summary,.rule-config > summary{cursor:pointer;font-weight:700;line-height:44px}
 .history a,.rule-review a{color:var(--primary)}
 .rule-config{display:block}
+.rule-form{grid-template-columns:minmax(0,1fr)}
+.rule-form select{min-width:0;max-width:100%}
+#rule-mode:has(option[value=""]:checked)~.read-help,
+#rule-mode:has(option:not([value=""]):checked)~label[for=rule-extras],
+#rule-mode:has(option:not([value=""]):checked)~#rule-extras{display:none}
 .rule-card :is(p,h2),.rule-review :is(p,h2){margin:0}
 .rule-card .btns{display:flex;flex-wrap:wrap;gap:8px}
 .rule-card .btns .btn{flex:1 1 auto;font-size:15px;border-width:1px;border-radius:12px}

@@ -149,7 +149,9 @@ impl OneAtATime {
 #[must_use]
 pub(crate) fn renewable(access: &GrantAccess) -> bool {
     match access {
-        GrantAccess::GithubToken(grant) => !grant.repositories.is_legacy(),
+        GrantAccess::GithubToken(grant) => {
+            grant.scheduled.is_none() && !grant.repositories.is_legacy()
+        }
         other => OneAtATime::of(other).is_some(),
     }
 }

@@ -72,6 +72,19 @@ pub fn broker_grant_line(grant: &GrantView, local: &[Id]) -> String {
         GrantAccess::CommitSigning(signing) => {
             format!("commit signing with {}", signing.key_fingerprint)
         }
+        GrantAccess::GithubToken(token) if token.scheduled.is_some() => {
+            let names = token
+                .repositories
+                .list()
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "scheduled GitHub reads for {names} ({})",
+                token.permissions.as_str()
+            )
+        }
         GrantAccess::GithubToken(token) => {
             let line = token.repositories.summary();
             match token
@@ -338,6 +351,7 @@ mod tests {
             not_before: 100,
             not_after: 200,
             access: GrantAccess::GithubToken(GithubTokenGrant {
+                scheduled: None,
                 app_id: "123456".to_owned(),
                 installation_id: 7,
                 digest: "d".repeat(64),
@@ -366,6 +380,7 @@ mod tests {
             not_before: 100,
             not_after: 200,
             access: GrantAccess::GithubToken(GithubTokenGrant {
+                scheduled: None,
                 app_id: "123456".to_owned(),
                 installation_id: 7,
                 digest: "d".repeat(64),

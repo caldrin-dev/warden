@@ -62,6 +62,24 @@ fn github_slot(agent: &AgentName, request: &GithubTokenAccess) -> String {
 }
 
 impl Requests {
+    pub(super) fn scheduled_check(
+        agent: &AgentName,
+        github: &GithubTokenAccess,
+        permissions: warden_broker_proto::github_permissions::PermissionSet,
+    ) -> Checked {
+        Checked {
+            read: None,
+            dedupe_key: format!("{agent}|scheduled|{}|{permissions}", github.slot()),
+            subject: format!("Scheduled GitHub read for {}", github.slot()),
+            release: None,
+            existing: None,
+            permissions: Some(StoredPermissions {
+                full: permissions,
+                beyond_default: Vec::new(),
+            }),
+        }
+    }
+
     /// Validate `req` against policy, store it and notify the owner in the
     /// background. A duplicate of the agent's pending request for the same
     /// target (or secret) and kind returns that request instead, whatever

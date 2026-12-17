@@ -25,6 +25,8 @@ pub(super) struct Settings {
 
 #[derive(Deserialize)]
 pub(super) struct RuleForm {
+    #[serde(default)]
+    scheduled: String,
     agent: AgentName,
     repositories: String,
     extras: String,
@@ -133,6 +135,12 @@ fn parse_form(form: RuleForm) -> Result<ReviewInput, RequestError> {
     };
     Ok(ReviewInput {
         rule: RuleInput {
+            scheduled: match form.scheduled.as_str() {
+                "" => None,
+                "reviews" => Some(warden_broker_proto::github_token::ReadProfile::Reviews),
+                "issues" => Some(warden_broker_proto::github_token::ReadProfile::Issues),
+                _ => return Err(RequestError::Rejected("unknown GitHub access".to_owned())),
+            },
             agent: form.agent,
             repositories,
             extras,
@@ -171,6 +179,7 @@ fn rule_from_request(view: &PendingView, cap: Window, expires_at: Option<i64>) -
         _ => (Vec::new(), None),
     };
     RuleInput {
+        scheduled: None,
         agent: view.agent.clone(),
         repositories,
         extras,

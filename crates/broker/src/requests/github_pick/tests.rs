@@ -22,6 +22,7 @@ fn candidate(n: u8, permissions: &str, extras: Option<&str>, not_after: i64) -> 
         id: 1001,
     };
     let grant = GithubTokenGrant {
+        scheduled: None,
         app_id: "12345".to_owned(),
         installation_id: 67890,
         digest: "00".repeat(32),

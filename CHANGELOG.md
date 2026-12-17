@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Scheduled GitHub reads can use a separate automatic rule for one repository.
+  Choose pull requests and checks, optionally including issues. The new
+  `warden github read-token` command never prompts or uses a development grant.
+
 ### Fixed
 
 - Linux release archives now use the same pinned compiler across runner

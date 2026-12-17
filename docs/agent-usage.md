@@ -564,6 +564,14 @@ rebase can need many signatures, so ask once for the work. See [Signing commits]
 
 ### Requesting GitHub tokens
 
+For an unattended reader, `warden github read-token --repo example/app --repo-id 1234`
+uses the [scheduled read rule](github-app.md#scheduled-reads) for pull requests
+and checks. Append `--issues` only for the rule that includes issues. Both
+ends must support this command. The CLI writes only the token to stdout on
+success. Capture it in memory and send it only to the GitHub API. A wrapper
+that obtains its own token may replace it. On failure skip the source. Never
+retry with a development credential. This command uses no local token cache.
+
 ```sh
 warden request github example-owner/example-repo --goal "Push branches and open PRs for build-agent's fixes"
 ```

@@ -1,5 +1,11 @@
 # Security assessment
 
+**2026-12-16, scheduled reads.** An enabled rule can repeatedly issue
+read-only tokens for private review data. It binds the repository name and ID,
+agent identity, App, read profile and time limits. The broker separates these
+grants from manual renewals and ordinary token selection. Pause stops future
+issuance. Tokens already issued remain usable through their GitHub expiry.
+
 **2026-12-12, trusted device tokens.** Reuse extends the time a broker
 memory disclosure could expose installation tokens. The broker keeps up
 to 256 in volatile secret storage, rechecks grants on delivery and sweeps

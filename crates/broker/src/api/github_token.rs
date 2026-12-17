@@ -17,8 +17,8 @@ use axum::http::StatusCode;
 use secrecy::ExposeSecret as _;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::github_token::{
-    AMBIGUOUS_GRANT, APP_CHANGED, GithubTokenRequest, GithubTokenResponse, HOURLY_LIMIT,
-    NO_ACTIVE_GRANT, OLD_CLIENT, OTHER_GRANT_APPLIES, PERMISSIONS_NOT_IN_GRANT,
+    AMBIGUOUS_GRANT, APP_CHANGED, GithubReadRequest, GithubTokenRequest, GithubTokenResponse,
+    HOURLY_LIMIT, NO_ACTIVE_GRANT, OLD_CLIENT, OTHER_GRANT_APPLIES, PERMISSIONS_NOT_IN_GRANT,
     REPOSITORY_UNREACHABLE,
 };
 use warden_broker_proto::{AgentName, Id, Window};
@@ -45,6 +45,27 @@ enum Mode {
     Direct,
     Reuse,
     Refresh,
+}
+
+enum Input {
+    Interactive(GithubTokenRequest),
+    Scheduled(GithubReadRequest),
+}
+
+pub(super) async fn read(
+    State(state): State<AppState>,
+    AuthedAgent(agent): AuthedAgent,
+    identity: Option<axum::Extension<crate::identity::RuleIdentity>>,
+    body: Result<ApiJson<GithubReadRequest>, Failure>,
+) -> Result<Json<GithubTokenResponse>, Failure> {
+    let key = identity.map(|axum::Extension(id)| id.0);
+    let body = body
+        .map(|ApiJson(value)| Input::Scheduled(value))
+        .map_err(|_| refused(StatusCode::BAD_REQUEST, "invalid scheduled read"));
+    tokio::spawn(audited(state, agent, key, Mode::Reuse, body))
+        .await
+        .map_err(|_| Failure::Request(RequestError::Internal("scheduled read task failed")))?
+        .map(Json)
 }
 
 /// `POST /v1/github-token`: mint a token for the repository the body names, under
@@ -79,10 +100,16 @@ pub(super) async fn mint(
         (Some(_), Some("cache=refresh")) => Mode::Refresh,
         _ => Mode::Direct,
     };
-    tokio::spawn(audited(state, agent, key, mode, body))
-        .await
-        .map_err(|_| Failure::Request(RequestError::Internal("minting task failed")))?
-        .map(Json)
+    tokio::spawn(audited(
+        state,
+        agent,
+        key,
+        mode,
+        body.map(Input::Interactive),
+    ))
+    .await
+    .map_err(|_| Failure::Request(RequestError::Internal("minting task failed")))?
+    .map(Json)
 }
 
 async fn audited(
@@ -90,7 +117,7 @@ async fn audited(
     agent: AgentName,
     key: Option<String>,
     mode: Mode,
-    body: Result<GithubTokenRequest, Failure>,
+    body: Result<Input, Failure>,
 ) -> Result<GithubTokenResponse, Failure> {
     let mut grant_id = None;
     let result = attempt(&state, &agent, key.as_deref(), mode, body, &mut grant_id).await;
@@ -109,21 +136,45 @@ fn refused(status: StatusCode, message: impl Into<String>) -> Failure {
     Failure::Client(status, message.into())
 }
 
-async fn attempt(
+async fn authorize(
     state: &AppState,
     agent: &AgentName,
     authenticated_key: Option<&str>,
-    mode: Mode,
-    body: Result<GithubTokenRequest, Failure>,
+    body: Result<Input, Failure>,
     seen: &mut Option<Id>,
-) -> Result<GithubTokenResponse, Failure> {
-    let request = body?;
+) -> Result<(GithubTokenRequest, ActiveGithubToken), Failure> {
+    let (request, scheduled) = match body? {
+        Input::Interactive(request) => (request, None),
+        Input::Scheduled(read) => {
+            let key =
+                authenticated_key.ok_or_else(|| refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT))?;
+            if !state.requests.scheduled_read(agent, key, &read).await? {
+                return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
+            }
+            let permissions = read
+                .profile
+                .permissions()
+                .map_err(|_| RequestError::Internal("invalid read profile"))?;
+            (
+                GithubTokenRequest {
+                    repository: read.repository.clone(),
+                    permissions: Some(permissions),
+                },
+                Some(read),
+            )
+        }
+    };
     let wanted = request.permissions.as_ref();
     // Unreadable state refuses here: `?` on a storage failure, before GitHub or the
     // key is touched.
     let lookup = state
         .requests
-        .active_github_token_for(agent, &request.repository, wanted)
+        .github_lookup(
+            agent,
+            &request.repository,
+            wanted,
+            scheduled.as_ref().map(|r| r.profile),
+        )
         .await?;
     let active = match lookup {
         GithubLookup::None => return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT)),
@@ -142,7 +193,32 @@ async fn attempt(
         return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
     }
     let owner = request.repository.owner();
+    if let Some(read) = &scheduled {
+        if active.repository.id != read.repository_id.get()
+            || !active.repository.name.matches(&read.repository)
+            || Some(&active.permissions) != wanted
+            || active.grant.repositories.list().len() != 1
+            || !state.requests.scheduled_current(&active.grant_id).await?
+        {
+            return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
+        }
+        check_read_policy(state, owner, &active.permissions).await?;
+    }
     check_grant_scope(&active, owner)?;
+    Ok((request, active))
+}
+
+async fn attempt(
+    state: &AppState,
+    agent: &AgentName,
+    authenticated_key: Option<&str>,
+    mode: Mode,
+    body: Result<Input, Failure>,
+    seen: &mut Option<Id>,
+) -> Result<GithubTokenResponse, Failure> {
+    let (request, active) = authorize(state, agent, authenticated_key, body, seen).await?;
+    let wanted = request.permissions.as_ref();
+    let owner = request.repository.owner();
     let mint = state.requests.github_mint_set(&active, wanted).await?;
     let permissions = narrowed(wanted, mint)?;
     let default = wanted.is_none().then_some(&permissions);
@@ -192,7 +268,21 @@ async fn attempt(
     {
         return Err(ended(state, agent, &grant_id, REVOKED_DURING).await);
     }
-    still_the_grant(state, agent, &request, &grant_id, repository.id).await?;
+    if grant.scheduled.is_some() {
+        check_read_policy(state, owner, &permissions).await?;
+        if minted.granted != permissions || !state.requests.scheduled_current(&grant_id).await? {
+            return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
+        }
+    }
+    still_the_grant(
+        state,
+        agent,
+        &request,
+        &grant_id,
+        repository.id,
+        grant.scheduled,
+    )
+    .await?;
     let now = state.clock.now();
     if minted.token.expires_at <= now || (reused && !reusable(&minted, now)) {
         return Err(refused(StatusCode::SERVICE_UNAVAILABLE, GITHUB_UNAVAILABLE));
@@ -217,6 +307,27 @@ async fn attempt(
         repository_id: repository.id,
         permissions: Some(minted.granted.clone().into()),
     })
+}
+
+async fn check_read_policy(
+    state: &AppState,
+    owner: &str,
+    permissions: &PermissionSet,
+) -> Result<(), Failure> {
+    let policy = state
+        .backend
+        .github_permissions(Some(owner))
+        .await
+        .map_err(RequestError::from)?;
+    if policy
+        .default
+        .union(&policy.allowed_extras)
+        .covers_all(permissions)
+    {
+        Ok(())
+    } else {
+        Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT))
+    }
 }
 
 async fn mint_and_record(
@@ -320,12 +431,18 @@ async fn still_the_grant(
     request: &GithubTokenRequest,
     grant_id: &Id,
     repository_id: u64,
+    scheduled: Option<warden_broker_proto::github_token::ReadProfile>,
 ) -> Result<(), Failure> {
     // A grant that has ended meanwhile, or been replaced, gets nothing. Only storage
     // is read: the set to mint with was settled before GitHub was asked.
     let still_active = state
         .requests
-        .active_github_token_for(agent, &request.repository, request.permissions.as_ref())
+        .github_lookup(
+            agent,
+            &request.repository,
+            request.permissions.as_ref(),
+            scheduled,
+        )
         .await?;
     match &still_active {
         GithubLookup::One(active)

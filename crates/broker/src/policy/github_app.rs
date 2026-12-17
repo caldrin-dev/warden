@@ -329,6 +329,7 @@ impl GithubTokenPolicy {
         extra_permissions: Option<PermissionSet>,
     ) -> GithubTokenGrant {
         GithubTokenGrant {
+            scheduled: None,
             app_id: self.app_id.clone(),
             installation_id: self.installation_id,
             digest: self.destination_digest(),

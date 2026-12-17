@@ -59,6 +59,18 @@ impl Requests {
         let Some(rule) = self.matching_rule(agent, &request.access).await? else {
             return Ok(None);
         };
+        self.issue_for_rule(agent, key, request, checked, rule)
+            .await
+    }
+
+    pub(super) async fn issue_for_rule(
+        &self,
+        agent: &AgentName,
+        key: &str,
+        request: &CreateRequest,
+        checked: &Checked,
+        rule: Rule,
+    ) -> Result<Option<CreatedResponse>, RequestError> {
         let snapshot = &rule.scope;
         if snapshot.key_fingerprint != key
             || self.pending_in_slot(&checked.dedupe_key).await?.is_some()
@@ -168,6 +180,8 @@ impl Requests {
         }
         let duration = i64::try_from(window.secs())
             .map_err(|_| RequestError::Internal("grant window out of range"))?;
+        let mut grant = policy.grant(scope, snapshot.permissions.clone(), snapshot.extras.clone());
+        grant.scheduled = snapshot.scheduled;
         Ok(Some((
             GrantView {
                 grant_id: Id::random(),
@@ -175,11 +189,7 @@ impl Requests {
                 not_after: now
                     .checked_add(duration)
                     .ok_or(RequestError::Internal("grant end out of range"))?,
-                access: GrantAccess::GithubToken(policy.grant(
-                    scope,
-                    snapshot.permissions.clone(),
-                    snapshot.extras.clone(),
-                )),
+                access: GrantAccess::GithubToken(grant),
             },
             resolution,
         )))
@@ -375,6 +385,15 @@ async fn store_decision(
 }
 
 fn checks_changed(snapshot: &GithubScope, app: &crate::policy::GithubAppKey) -> bool {
+    if let Some(profile) = snapshot.scheduled {
+        return snapshot.extras.is_some()
+            || profile.permissions().as_ref().ok() != Some(&snapshot.permissions)
+            || !app
+                .permissions()
+                .default
+                .union(&app.permissions().allowed_extras)
+                .covers_all(&snapshot.permissions);
+    }
     snapshot
         .extras
         .as_ref()
@@ -457,7 +476,9 @@ impl Candidate {
                     let RuleTarget::Github(snapshot) = &self.rule.scope.target else {
                         return Err(RequestError::Corrupt("GitHub rule changed kind".to_owned()));
                     };
-                    if !grant.repositories.overlaps(&new.repositories) {
+                    if grant.scheduled != new.scheduled
+                        || !grant.repositories.overlaps(&new.repositories)
+                    {
                         continue;
                     }
                     if grant.repositories.is_legacy() {

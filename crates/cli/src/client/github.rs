@@ -45,6 +45,18 @@ impl Client {
                 AskedSet::Exactly(set) => Some(set.clone()),
             },
         })?;
+        self.fetch_token(url, body).await
+    }
+
+    pub(crate) async fn read_token(
+        &self,
+        request: &warden_broker_proto::github_token::GithubReadRequest,
+    ) -> Result<GithubTokenResponse, CallError> {
+        self.fetch_token(self.url("v1/github-read-token")?, json_body(request)?)
+            .await
+    }
+
+    async fn fetch_token(&self, url: Url, body: Vec<u8>) -> Result<GithubTokenResponse, CallError> {
         let resp = self.call(Method::POST, url, Some(body)).await?;
         if resp.status() != StatusCode::OK {
             return Err(failure(resp).await);
