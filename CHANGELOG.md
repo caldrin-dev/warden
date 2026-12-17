@@ -12,6 +12,11 @@ All notable changes to this project are recorded here. The format follows
   Choose pull requests and checks, optionally including issues. The new
   `warden github read-token` command never prompts or uses a development grant.
 
+### Fixed
+
+- Linux release archives now use the same pinned compiler across runner
+  updates so that rebuilding a commit gives consistent binaries.
+
 ## [0.22.1] - 2026-12-12
 
 ### Fixed

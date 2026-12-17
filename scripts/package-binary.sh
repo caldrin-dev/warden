@@ -23,7 +23,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-if [ "$#" -ne 4 ]; then
+if [ "$#" -ne 4 ] && ! [[ $# == 5 && $5 == --inside-builder ]]; then
   echo "usage: $0 <cli|demo|server> <rust-target> <platform> <out-dir>" >&2
   exit 2
 fi
@@ -66,6 +66,37 @@ case "$product" in
 esac
 
 epoch=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
+
+# warden-8le: even a runner GCC patch revision changes the ELF build ID.
+# Keep Linux compilation and packaging in the pinned builder. The inner
+# invocation shares the same product checks and build command with macOS.
+if [[ $target == *-linux-musl && $# == 4 ]]; then
+  builder=$(awk '$1 == "FROM" && $3 == "AS" && $4 == "builder" { print $2 }' Dockerfile)
+  if [[ ! $builder =~ ^rust:[a-z0-9.-]+@sha256:[0-9a-f]{64}$ ]]; then
+    echo "Expected one digest-pinned Rust builder in Dockerfile" >&2
+    exit 1
+  fi
+  mkdir -p "$4"
+  output=$(cd "$4" && pwd -P)
+
+  # Stream the sources, keeping the different checkout paths used by the
+  # repeatability check. Only the output directory is mounted from the host.
+  # Only tracked inputs. macOS tar otherwise adds ._ files beside SQL migrations.
+  git ls-files -z -- Cargo.toml Cargo.lock rust-toolchain.toml crates docs/agent-instructions.md \
+    scripts/package-binary.sh LICENSE-APACHE LICENSE-MIT NOTICE |
+    COPYFILE_DISABLE=1 tar -cf - --null -T - |
+    docker run --rm -i --workdir "/build$PWD" --env "SOURCE_DATE_EPOCH=$epoch" \
+      --mount "type=bind,src=$output,dst=/out" "$builder" bash -euc '
+        tar -xf -
+        apt-get update -qq
+        apt-get install -y --no-install-recommends \
+          musl=1.2.3-1 musl-dev=1.2.3-1 musl-tools=1.2.3-1
+        rustup toolchain install
+        rustup target add "$2"
+        exec scripts/package-binary.sh "$1" "$2" "$3" /out --inside-builder
+      ' bash "$1" "$2" "$3"
+  exit 0
+fi
 
 # Without this, the binary holds the absolute paths of the checkout and of cargo's
 # registry, in panic messages, and so differs by directory and user name. RUSTFLAGS
