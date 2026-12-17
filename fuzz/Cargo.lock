@@ -4014,7 +4014,7 @@ dependencies = [
 
 [[package]]
 name = "warden-agent-hook"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "toml",
  "url",
@@ -4023,7 +4023,7 @@ dependencies = [
 
 [[package]]
 name = "warden-broker"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4066,7 +4066,7 @@ dependencies = [
 
 [[package]]
 name = "warden-broker-proto"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "getrandom 0.4.4",
  "hex",

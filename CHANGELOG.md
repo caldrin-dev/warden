@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-16
+
+No new database migration. Upgrade the broker first. Installation-wide rules
+start disabled and require passkey approval in the web interface.
+
 ### Added
 
 - Web approval rules for all repositories in a GitHub App installation.
