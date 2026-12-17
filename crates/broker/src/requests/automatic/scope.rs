@@ -31,6 +31,8 @@ impl InstallationPermissions {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum RuleTarget {
     Installation {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_owner: Option<String>,
         app_digest: String,
         installation_id: u64,
         permissions: InstallationPermissions,
@@ -185,6 +187,10 @@ impl RuleTarget {
     pub(super) fn slot(&self) -> Result<(String, String), RequestError> {
         match self {
             Self::Installation {
+                file_owner: Some(owner),
+                ..
+            } => Ok((format!("installation:file:{owner}"), "managed".to_owned())),
+            Self::Installation {
                 app_digest,
                 permissions,
                 ..
@@ -225,6 +231,18 @@ impl Requests {
         key: &str,
         owner: &str,
     ) -> Result<Option<Rule>, RequestError> {
+        if self.github_rules.get().is_some() {
+            self.sync_github_file().await?;
+            return self
+                .rule_in_slot(
+                    agent,
+                    (
+                        format!("installation:file:{}", owner.to_ascii_lowercase()),
+                        "managed".to_owned(),
+                    ),
+                )
+                .await;
+        }
         let enabled: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM automatic_rules WHERE agent = ? AND state = 'enabled' AND repository LIKE 'installation:%')")
             .bind(agent.as_str()).fetch_one(&self.pool).await?;
         if !enabled {

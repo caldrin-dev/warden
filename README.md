@@ -410,7 +410,9 @@ token. See [Agent usage](docs/agent-usage.md#releases),
 ## Security
 
 - **An agent can only ask.** Your enrolled passkey authorizes individual
-  approvals and automatic approval rules. [Installation rules](docs/github-app.md#installation-rules)
+  approvals and automatic approval rules. A [broker file](docs/github-app.md#file-managed-approvals)
+  can reduce GitHub installation access. Increases require a passkey.
+  [Installation rules](docs/github-app.md#installation-rules)
   can cover every GitHub repository and future permission of one installation. The approval pages
   are reachable only from your phone.
 - **Bounded grants.** Each grant is limited to the duration and scope you approve,

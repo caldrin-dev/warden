@@ -570,11 +570,22 @@ fn remembered_ssh_pages() -> Vec<(&'static str, Markup)> {
 fn installation_review() -> Markup {
     let (_, mut plan) = crate::requests::automatic::page_fixture();
     plan.scopes[0].target = crate::requests::automatic::RuleTarget::Installation {
+        file_owner: Some("example-owner".to_owned()),
         installation_id: 1234,
         app_digest: "example".to_owned(),
-        permissions: crate::requests::automatic::InstallationPermissions::All,
+        permissions: crate::requests::automatic::InstallationPermissions::Selected(
+            warden_broker_proto::github_permissions::PermissionSet::parse("pull_requests:write")
+                .unwrap(),
+        ),
     };
     super::automatic::review(&plan, "reviewed", "{}", None)
+}
+
+fn file_settings() -> Markup {
+    let entry: crate::requests::automatic::FileEntry = toml::from_str(
+        "agent='build-agent'\nowner='example-owner'\nmode='selected'\npermissions='pull_requests:write'"
+    ).unwrap();
+    super::automatic::page(&[], &[], None, NOW, Some(&[entry]))
 }
 
 fn automatic_pages() -> Vec<(&'static str, Markup)> {
@@ -593,6 +604,7 @@ fn automatic_pages() -> Vec<(&'static str, Markup)> {
         std::slice::from_ref(&agent),
         None,
         NOW,
+        None,
     );
     let reviewed = super::automatic::review(&plan, "reviewed", "{}", None);
     let mut scheduled = plan.clone();
@@ -652,9 +664,10 @@ fn automatic_pages() -> Vec<(&'static str, Markup)> {
     vec![
         ("automatic-settings", settings),
         ("automatic-installation", installation_review()),
+        ("automatic-file", file_settings()),
         (
             "automatic-read-settings",
-            super::automatic::page(&[], std::slice::from_ref(&agent), None, NOW),
+            super::automatic::page(&[], std::slice::from_ref(&agent), None, NOW, None),
         ),
         (
             "automatic-read-review",

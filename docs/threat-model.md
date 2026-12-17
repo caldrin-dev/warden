@@ -1045,6 +1045,14 @@ author line is true.
 
 ## GitHub tokens
 
+With file management enabled, the file supplies desired rights, while the
+reviewed rule and its persistent limit bound issuance. The broker rechecks
+changes around GitHub verification and before token delivery. A file writer
+can stop service or propose broader rights. A file edit alone cannot approve
+them. Anyone able to replace the broker executable or its database remains
+inside the trusted computing base. Changes between reads and already issued
+tokens are outside the file's revocation guarantee.
+
 **Installation rules expand the trust boundary.** A passkey can authorize
 an agent across every current and future repository of one App installation.
 Allow all inherits future rights, including rights that can change code,

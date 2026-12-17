@@ -13,13 +13,28 @@ pub(in crate::approval) fn page(
     agents: &[AgentInfo],
     edit: Option<&Rule>,
     now: i64,
+    entries: Option<&[crate::requests::automatic::FileEntry]>,
 ) -> Markup {
     let scope = edit.map(|rule| &rule.scope);
     let content = html! {
         main.wide {
             h1 { "Automatic approvals" }
             a href="/grants" { "Back to Access" }
-            @if edit.is_none() {
+            @if let Some(rows) = entries {
+                @if rows.is_empty() {
+                    p.detail { "GitHub installation approvals are off. No active entries in the broker file." }
+                }
+                @for (index, entry) in rows.iter().enumerate() {
+                    @let approved = rules.iter().any(|r| r.state == "enabled" && entry.matches(&r.scope)
+                        && matches!(&r.scope.target, RuleTarget::Installation { permissions, .. } if *permissions == entry.desired()));
+                    section.card {
+                            p.label { @if approved { "GitHub · Saved" } @else { "GitHub · Review needed" } }
+                            h2 { (entry.agent) " · " (entry.owner) }
+                            p.detail { "From the broker configuration · 15 minutes per grant" }
+                            a.btn.ghost href=(format!("/automatic?review={index}")) { @if approved { "Review binding" } @else { "Review increase" } }
+                    }
+                }
+            } @else if edit.is_none() {
                 details.card.rule-config {
                     summary { "GitHub approvals" }
                     form.rule-form action="/automatic/review" method="get" {
@@ -46,8 +61,8 @@ pub(in crate::approval) fn page(
                     }
                 }
             }
-            details.card.rule-config open[edit.is_some() || rules.is_empty()] {
-                summary { @if edit.is_some() { "Edit limits" } @else { "Add a GitHub rule" } }
+            details.card.rule-config open[edit.is_some() || (entries.is_none() && rules.is_empty())] {
+                summary { @if edit.is_some() { "Edit limits" } @else if entries.is_some() { "Repository-specific rules" } @else { "Add a GitHub rule" } }
                 form.rule-form action="/automatic/review" method="get" {
                     @if let Some(rule) = edit {
                         (permission(&rule.scope))
@@ -137,8 +152,10 @@ fn cards(rules: &[Rule], now: i64) -> Markup {
                     button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/pause", rule.id)) { "Turn off and revoke" }
                 }
                 div.btns {
-                    a.btn.ghost href=(format!("/automatic?edit={}", rule.id)) {
-                        @if enabled { "Edit rule" } @else { "Review and enable" }
+                    @if !matches!(rule.scope.target, RuleTarget::Installation {file_owner: Some(_), ..}) {
+                        a.btn.ghost href=(format!("/automatic?edit={}", rule.id)) {
+                            @if enabled { "Edit rule" } @else { "Review and enable" }
+                        }
                     }
                     button.btn.deny type="button" data-remove-rule=(rule.id) { "Remove rule" }
                 }
@@ -178,7 +195,8 @@ pub(in crate::approval) fn review(
 ) -> Markup {
     let content = html! {
         main.review {
-            h1 { "Always approve this access?" }
+            @let managed = plan.scopes.iter().any(|s| matches!(s.target, RuleTarget::Installation { file_owner: Some(_), .. }));
+            h1 { @if managed { (managed_heading(&plan.scopes[0])) } @else { "Always approve this access?" } }
             @for scope in &plan.scopes {
                 section.card.rule-review {
                     (permission(scope))
@@ -219,12 +237,13 @@ pub(in crate::approval) fn review(
             p.detail { "Matching requests are approved even if the reason changes or the agent revokes a grant." }
             div.actions {
                 button.btn.approve #enable-rule type="button" data-input=(input) data-digest=(digest) {
-                    @if approval.is_some() { "Approve and save rule" } @else { "Enable with passkey" }
+                    @if managed { "Approve with passkey" } @else if approval.is_some() { "Approve and save rule" } @else { "Enable with passkey" }
                 }
                 @if let Some((_, _, token)) = approval {
                     a.btn.ghost href=(format!("/approve/{token}")) { "Back" }
                 } @else {
-                    a.btn.ghost href="/grants" { "Cancel" }
+                    @if managed { a.btn.ghost href="/automatic" { "Not now" } }
+                    @else { a.btn.ghost href="/grants" { "Cancel" } }
                 }
                 p.result #result role="status" {}
             }
@@ -273,6 +292,28 @@ fn identity(scope: &RuleScope) -> Markup {
     }
 }
 
+fn managed_heading(scope: &RuleScope) -> &'static str {
+    use crate::requests::automatic::InstallationPermissions;
+    match &scope.target {
+        RuleTarget::Installation {
+            permissions: InstallationPermissions::All,
+            ..
+        } => "Allow all GitHub permissions?",
+        RuleTarget::Installation {
+            permissions: InstallationPermissions::Selected(set),
+            ..
+        } if set
+            .iter()
+            .filter(|p| p.name() != "metadata")
+            .map(|p| p.to_string())
+            .eq(["pull_requests:write"]) =>
+        {
+            "Allow pull request writes?"
+        }
+        _ => "Allow this GitHub access?",
+    }
+}
+
 fn permission(scope: &RuleScope) -> Markup {
     html! {
         h2 { bdi { (scope.agent) } }
@@ -280,10 +321,24 @@ fn permission(scope: &RuleScope) -> Markup {
             p.detail { "Any process on this enrolled device can request this access." }
         }
         @match &scope.target {
-            RuleTarget::Installation { installation_id, permissions, .. } => {
-                strong { "Every current and future repository in GitHub installation " (installation_id) }
+            RuleTarget::Installation { file_owner, installation_id, permissions, .. } => {
+                @if let Some(owner) = file_owner {
+                    p.label { "GitHub · " (owner) " · Broker configuration" }
+                }
+                p.detail { "Every current and future repository in GitHub installation " (installation_id) }
                 @if let crate::requests::automatic::InstallationPermissions::Selected(set) = permissions {
-                    p { "Only requests fully covered by " code { (set) } }
+                    @if file_owner.is_some() {
+                        @for p in set.iter().filter(|p| p.name() != "metadata") {
+                            @if p.name() == "pull_requests" && p.level() == warden_broker_proto::github_permissions::Level::Write {
+                                strong { "Pull requests · Write" }
+                                p.detail { "Can open and edit pull requests." }
+                            } @else {
+                                div { strong { (p.name().replace('_', " ")) " · " (p.level()) } }
+                            }
+                        }
+                    } @else {
+                        p { "Only requests fully covered by " code { (set) } }
+                    }
                 } @else {
                     p { "Allow all current and future permissions, including administration and workflow changes." }
                 }

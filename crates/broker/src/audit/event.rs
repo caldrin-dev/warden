@@ -66,6 +66,15 @@ pub enum AuditEvent {
         /// Reviewed agent key, destination, access scope and time limits.
         scope: String,
     },
+    /// A broker file narrowed an existing approval without a new signature.
+    GithubRuleReduced {
+        /// Affected rule.
+        rule_id: Id,
+        /// Original passkey-approved revision.
+        revision: i64,
+        /// Remaining permission set.
+        permissions: String,
+    },
     /// The owner paused or deleted a rule and ended its grants.
     AutomaticRuleStopped {
         /// Rule id.

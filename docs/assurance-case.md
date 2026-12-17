@@ -1,5 +1,10 @@
 # Security assurance case
 
+For a [file-managed installation](github-app.md#file-managed-approvals), a
+passkey approves the ceiling. Migration 0016 records reductions. The
+[integration tests](../crates/broker/tests/github_token/automatic/file.rs)
+cover concurrent cuts, rollback, malformed files and grant revocation.
+
 For R3, the operator may allow every supported permission to be requested.
 The passkey holder can delegate current and future permissions to one agent
 for an entire installation. [Installation rules](github-app.md#installation-rules)

@@ -18,7 +18,9 @@ use super::{
 };
 use crate::{audit::AuditEvent, github_app};
 
+mod file;
 mod issue;
+pub(crate) use file::FileEntry;
 mod scheduled;
 mod scope;
 
@@ -134,10 +136,12 @@ pub(crate) struct Rule {
 impl Rule {
     fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, RequestError> {
         let scope: String = row.try_get("scope")?;
+        let mut scope = RuleScope::decode(&scope)?;
+        file::apply_limit(&mut scope, row.try_get("file_limit")?)?;
         Ok(Self {
             id: parse(row, "id")?,
             revision: row.try_get("revision")?,
-            scope: RuleScope::decode(&scope)?,
+            scope,
             state: row.try_get("state")?,
             generation: row.try_get("generation")?,
         })
@@ -241,7 +245,7 @@ impl Requests {
         pending: Option<&PendingView>,
     ) -> Result<RulePlan, RequestError> {
         let now = self.clock.now();
-        let existing = if let Some(id) = &input.replace {
+        let mut existing = if let Some(id) = &input.replace {
             if pending.is_some() || input.repositories.len() > 1 {
                 return Err(refused("edit one rule at a time"));
             }
@@ -273,31 +277,10 @@ impl Requests {
             {
                 return Err(refused("choose a separate installation rule"));
             }
-            let sample = format!("{owner}/example")
-                .parse::<RepoName>()
-                .map_err(|_| refused("invalid GitHub owner"))?;
-            let app = self
-                .backend
-                .github_app(super::github_scope::owner(&[sample])?)
-                .await?;
-            require_installation(
-                self,
-                &app,
-                input
-                    .extras
-                    .as_ref()
-                    .unwrap_or(&PermissionSet::metadata_only()),
-                now,
-            )
-            .await?;
-            vec![RuleTarget::Installation {
-                app_digest: app.policy().destination_digest(),
-                installation_id: app.installation_id(),
-                permissions: input.extras.clone().map_or(
-                    InstallationPermissions::All,
-                    InstallationPermissions::Selected,
-                ),
-            }]
+            vec![
+                self.installation_target(input, owner, &mut existing, now)
+                    .await?,
+            ]
         } else if !input.repositories.is_empty() {
             self.github_targets(input, pending, now).await?
         } else if input.extras.is_some() {
@@ -309,6 +292,17 @@ impl Requests {
                 view.release.as_ref(),
             )?)]
         } else if let Some(rule) = &existing {
+            if matches!(
+                rule.scope.target,
+                RuleTarget::Installation {
+                    file_owner: Some(_),
+                    ..
+                }
+            ) || (self.github_rules.get().is_some()
+                && matches!(rule.scope.target, RuleTarget::Installation { .. }))
+            {
+                return Err(refused("review the GitHub configuration file instead"));
+            }
             // Limit-only edits preserve the exact destination. Issuance
             // still checks current policy and marks drift for review.
             if rule.scope.agent != input.agent {
@@ -454,6 +448,7 @@ impl Requests {
         let transition = "enabling automatic approval rules";
         record(&self.audit, prepared.events().collect(), transition).await?;
         let applied: Result<Vec<Revoked>, RequestError> = async {
+            self.check_file_plan(plan).await?;
             let mut tx = begin(&self.pool).await?;
             let now = self.clock.now();
             check_plan(&mut tx, plan, now).await?;
@@ -709,10 +704,11 @@ async fn store_versions(
     for (scope, write) in plan.scopes.iter().zip(prepared) {
         let (slot, extras) = scope.target.slot()?;
         sqlx::query(
-            "INSERT INTO automatic_rules (id, agent, repository, extras, revision, generation, state)
-             VALUES (?, ?, ?, ?, ?, 1, 'enabled')
+            "INSERT INTO automatic_rules (id, agent, repository, extras, revision, generation, state, file_limit)
+             VALUES (?, ?, ?, ?, ?, 1, 'enabled', ?)
              ON CONFLICT(id) DO UPDATE SET agent = excluded.agent, repository = excluded.repository,
                 extras = excluded.extras, revision = excluded.revision,
+                file_limit = excluded.file_limit,
                 generation = automatic_rules.generation + 1, state = 'enabled'",
         )
         .bind(write.id.as_str())
@@ -720,6 +716,7 @@ async fn store_versions(
         .bind(slot)
         .bind(extras)
         .bind(write.revision)
+        .bind(file::initial_limit(scope)?)
         .execute(&mut *conn)
         .await?;
         sqlx::query(

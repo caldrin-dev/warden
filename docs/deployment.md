@@ -936,6 +936,13 @@ rebuilds; the credentials file can be reissued with
 
 ### Upgrades
 
+For [file-managed GitHub approvals](github-app.md#file-managed-approvals),
+bind a dedicated directory read-only into the container, for example
+`./rules:/etc/warden/rules:ro`. Set `WARDEN_GITHUB_RULES_FILE` to
+`/etc/warden/rules/github.toml`. Keep the directory operator-owned and
+readable by the broker user. Mounting the directory lets atomic file
+replacements reach the running container.
+
 Keep `WARDEN_GITHUB_REQUEST_ALL` unset to retain existing agent App limits.
 Set it to `1` only when agents may ask for every supported GitHub permission.
 Review the [installation rule risks](github-app.md#installation-rules) before

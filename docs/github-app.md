@@ -150,6 +150,53 @@ is requestable for every configured agent App. GitHub must hold the
 requested rights before approval. The setting changes no App installation
 and enables no automatic rule by itself.
 
+## File-managed approvals
+
+Set `WARDEN_GITHUB_RULES_FILE` to an absolute path on the broker. This
+replaces the installation form with a read-only web review. The file
+contains no credentials. For example, to propose pull request writes for
+one key-signed agent and turn off installation approvals for another owner,
+use this TOML file.
+
+```toml
+[[github]]
+agent = "build-agent"
+owner = "example-org"
+mode = "selected"
+permissions = "pull_requests:write"
+
+[[github]]
+agent = "build-agent"
+owner = "another-org"
+mode = "off"
+```
+
+Each pair of agent and GitHub owner appears once. The owner selects the
+configured App installation. A rule matches requests for that owner only.
+Choose `selected` with a comma-separated permissions string, or `all` or
+`off` without a permissions field. Use `github = []` to turn off every
+installation rule. Broker and GitHub App limits still apply.
+
+In **Access → Manage automatic approvals**, review each increase and verify
+the agent, owner and installation ID. Each approval lasts until paused or
+reduced and caps grants at 15 minutes. Allow all covers future permissions
+and repositories. A new identity or installation needs a fresh review.
+Existing web-only installation rules stop when file management starts.
+Repository-specific rules, scheduled reads and independent grants remain separate.
+
+The broker reads the file before installation use and token delivery, and
+during its 15-second sweep. Publish edits by atomic rename. On a reduction,
+the broker revokes live grants from the rule and retains the intersection
+of approved and desired rights. Additional rights wait for another passkey.
+Changing the file back cannot undo an observed reduction. Issued tokens
+may still work until expiry. The broker cannot observe intermediate edits
+replaced between reads or while it is stopped.
+
+A missing, unreadable, oversized (over 64 KiB) or invalid file disables
+installation rules. Correct the file and review the proposals again.
+Removing the environment setting and restarting stops file rules and
+restores the manual installation form.
+
 ## Scheduled reads
 
 Under Automatic approvals, the GitHub access selector keeps the usual default

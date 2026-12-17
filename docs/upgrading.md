@@ -75,6 +75,11 @@ before starting. Downgrading requires restoring that backup.
 
 ## Remembered permissions
 
+Migration 0016 adds a persistent GitHub permission limit to automatic rules.
+The file feature is opt-in. Back up before upgrading. Restoring an older
+database can restore earlier approvals, so check the file and active rules
+before returning a restored broker to service.
+
 Existing single-repository GitHub rules keep their scope. No new access is
 enabled on upgrade. Check **Access** for active grants and remembered
 permissions. Restore a matching database backup when rolling back, since

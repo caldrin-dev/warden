@@ -1004,6 +1004,9 @@ of this, and the owner sees every signature in the audit log.
 
 ### GitHub tokens
 
+File-managed installation rules can reduce access during a session.
+A broader file entry requires the owner's passkey before use.
+
 With an [installation rule](github-app.md#installation-rules), request
 only what the operation needs. For example, a client using
 `warden github token --permissions pull_requests:write` can get that
