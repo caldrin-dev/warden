@@ -108,6 +108,7 @@ fn app_owner(fields: &[SecretField], multiple: bool) -> Result<Option<String>, S
 /// call; only the vault id is cached, and it is resolved again when Connect
 /// stops knowing it (the vault was recreated).
 pub struct OnePasswordConnect {
+    request_all: bool,
     client: reqwest::Client,
     base: Url,
     token: SecretString,
@@ -135,6 +136,7 @@ impl OnePasswordConnect {
             .build()
             .expect("reqwest client with static configuration");
         Self {
+            request_all: false,
             client,
             base: url,
             token,
@@ -356,6 +358,22 @@ impl OnePasswordConnect {
         Ok(items)
     }
 
+    /// Let agents request any supported permission. Approval and issuance
+    /// still require the installation to hold the full requested set.
+    #[must_use]
+    pub fn with_requestable_permissions(mut self, all: bool) -> Self {
+        self.request_all = all;
+        self
+    }
+
+    fn requestable(&self, mut policy: GithubPermissionPolicy) -> GithubPermissionPolicy {
+        if self.request_all {
+            policy.allowed_extras =
+                warden_broker_proto::github_permissions::PermissionSet::all_supported();
+        }
+        policy
+    }
+
     async fn github_apps(&self) -> Result<Vec<GithubAppKey>, PolicyError> {
         self.github_items()
             .await?
@@ -363,7 +381,8 @@ impl OnePasswordConnect {
             .map(|(owner, title, item)| {
                 let mut app = parse_github_app(&title, &item.fields)?;
                 app.owner = owner;
-                Ok(app)
+                let policy = self.requestable(app.permissions().clone());
+                Ok(app.with_permissions(policy))
             })
             .collect()
     }
@@ -619,7 +638,7 @@ impl SecretBackend for OnePasswordConnect {
         for (account, title, item) in self.github_items().await? {
             let permissions = parse_permission_fields(&title, &item.fields)?;
             if account.is_none_or(|name| owner.is_some_and(|o| name.eq_ignore_ascii_case(o))) {
-                selected = Some(permissions);
+                selected = Some(self.requestable(permissions));
             }
         }
         selected.ok_or(PolicyError::NoGithubApp)

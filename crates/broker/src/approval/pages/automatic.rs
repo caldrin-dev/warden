@@ -19,6 +19,33 @@ pub(in crate::approval) fn page(
         main.wide {
             h1 { "Automatic approvals" }
             a href="/grants" { "Back to Access" }
+            @if edit.is_none() {
+                details.card.rule-config {
+                    summary { "GitHub approvals" }
+                    form.rule-form action="/automatic/review" method="get" {
+                        p.detail { "Applies to all current and future repositories in one installation." }
+                        label.label for="installation-agent" { "Key-signed agent or device" }
+                        select #installation-agent name="agent" required {
+                            @for agent in agents.iter().filter(|agent| agent.revoked_at.is_none() && agent.fingerprint.is_some()) {
+                                option value=(agent.name) { (agent.name) }
+                            }
+                        }
+                        input type="hidden" name="repositories" value="";
+                        label.label for="installation" { "GitHub owner to look up the installation" }
+                        input #installation name="installation" required spellcheck="false" autocapitalize="off";
+                        label.label for="installation-mode" { "Automatic approvals" }
+                        select #installation-mode name="scheduled" {
+                            option value="selected" { "Selected permissions only" }
+                            option value="all" { "Allow all current and future permissions" }
+                        }
+                        label.label for="installation-permissions" { "Selected permissions · leave blank for Allow all" }
+                        input #installation-permissions name="extras" placeholder="pull_requests:write" spellcheck="false" autocapitalize="off";
+                        p.detail { "Allow all includes administration and workflow changes within broker and App limits. Selected rules stay active when you turn off Allow all." }
+                        input type="hidden" name="cap" value="15m";
+                        button.btn.ghost type="submit" { "Review GitHub approvals" }
+                    }
+                }
+            }
             details.card.rule-config open[edit.is_some() || rules.is_empty()] {
                 summary { @if edit.is_some() { "Edit limits" } @else { "Add a GitHub rule" } }
                 form.rule-form action="/automatic/review" method="get" {
@@ -106,6 +133,9 @@ fn cards(rules: &[Rule], now: i64) -> Markup {
                 }
                 (permission(&rule.scope))
                 (duration(&rule.scope))
+                @if enabled && matches!(rule.scope.target, RuleTarget::Installation { .. }) {
+                    button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/pause", rule.id)) { "Turn off and revoke" }
+                }
                 div.btns {
                     a.btn.ghost href=(format!("/automatic?edit={}", rule.id)) {
                         @if enabled { "Edit rule" } @else { "Review and enable" }
@@ -116,7 +146,7 @@ fn cards(rules: &[Rule], now: i64) -> Markup {
                     summary { "Rule details" }
                     (identity(&rule.scope))
                     a.btn.ghost href=(format!("/history?rule={}", rule.id)) { "View history" }
-                    @if enabled {
+                    @if enabled && !matches!(rule.scope.target, RuleTarget::Installation { .. }) {
                         button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/pause", rule.id)) {
                             "Pause rule and revoke"
                         }
@@ -250,6 +280,15 @@ fn permission(scope: &RuleScope) -> Markup {
             p.detail { "Any process on this enrolled device can request this access." }
         }
         @match &scope.target {
+            RuleTarget::Installation { installation_id, permissions, .. } => {
+                strong { "Every current and future repository in GitHub installation " (installation_id) }
+                @if let crate::requests::automatic::InstallationPermissions::Selected(set) = permissions {
+                    p { "Only requests fully covered by " code { (set) } }
+                } @else {
+                    p { "Allow all current and future permissions, including administration and workflow changes." }
+                }
+                p.detail { "Any process using this identity can request access. Turning off revokes grants. Issued tokens may last up to an hour." }
+            },
             RuleTarget::Github(github) => {
                 @for repo in &github.repositories { div { strong { bdi { (repo.name) } } } }
                 @if github.scheduled.is_some() { strong { "Scheduled reads only" } }

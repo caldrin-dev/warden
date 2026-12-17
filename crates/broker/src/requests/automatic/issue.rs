@@ -24,6 +24,7 @@ use crate::requests::{
 use crate::ssh_ca;
 
 struct Candidate {
+    narrow: bool,
     rule: Rule,
     grant: GrantView,
     resolution: Option<Resolution>,
@@ -49,6 +50,41 @@ enum Live {
 }
 
 impl Requests {
+    /// A permission-specific mint has no reason to acquire the owner's entire
+    /// default set. Only a reviewed installation rule can issue this grant.
+    pub(crate) async fn installation_mint(
+        &self,
+        agent: &AgentName,
+        key: &str,
+        repo: &warden_broker_proto::release::RepoName,
+        wanted: &warden_broker_proto::github_permissions::PermissionSet,
+    ) -> Result<bool, RequestError> {
+        let Some(rule) = self.installation_rule(agent, key, repo.owner()).await? else {
+            return Ok(false);
+        };
+        let RuleTarget::Installation { permissions, .. } = &rule.scope.target else {
+            return Ok(false);
+        };
+        if !permissions.permits(wanted) || wanted.is_only_metadata() {
+            return Ok(false);
+        }
+        let access = GithubTokenAccess::new(vec![repo.clone()], None, Some(wanted.clone()))
+            .map_err(|_| RequestError::Internal("invalid installation token request"))?;
+        let checked = Self::narrow_token_check(agent, &access, wanted);
+        let request = CreateRequest {
+            goal: warden_broker_proto::Goal::try_from(format!("GitHub token for {repo}"))
+                .map_err(|_| RequestError::Internal("invalid token goal"))?,
+            access: Access::GithubToken(access),
+            session: None,
+            link: None,
+            window: Window::M15,
+        };
+        Ok(self
+            .issue_for_rule(agent, key, &request, &checked, rule)
+            .await?
+            .is_some())
+    }
+
     pub(in crate::requests) async fn automatic_request(
         &self,
         agent: &AgentName,
@@ -56,7 +92,21 @@ impl Requests {
         request: &CreateRequest,
         checked: &Checked,
     ) -> Result<Option<CreatedResponse>, RequestError> {
-        let Some(rule) = self.matching_rule(agent, &request.access).await? else {
+        let rule = if let Some(rule) = self.matching_rule(agent, &request.access).await? {
+            rule
+        } else if let Access::GithubToken(access) = &request.access {
+            let Some(rule) = self
+                .installation_rule(
+                    agent,
+                    key,
+                    crate::requests::github_scope::owner(&access.repositories)?,
+                )
+                .await?
+            else {
+                return Ok(None);
+            };
+            rule
+        } else {
             return Ok(None);
         };
         self.issue_for_rule(agent, key, request, checked, rule)
@@ -69,7 +119,7 @@ impl Requests {
         key: &str,
         request: &CreateRequest,
         checked: &Checked,
-        rule: Rule,
+        mut rule: Rule,
     ) -> Result<Option<CreatedResponse>, RequestError> {
         let snapshot = &rule.scope;
         if snapshot.key_fingerprint != key
@@ -82,16 +132,24 @@ impl Requests {
             return Ok(None);
         };
         self.reserve_automatic_check(agent).await?;
+        let installation = matches!(snapshot.target, RuleTarget::Installation { .. });
         let id = Id::random();
         let (grant, resolution) = match (&snapshot.target, &request.access, &checked.permissions) {
-            (RuleTarget::Github(scope), Access::GithubToken(access), Some(permissions)) => {
-                let Some((grant, resolution)) = self
-                    .verified_github_grant(scope, access, permissions, window, now)
+            (
+                target @ (RuleTarget::Github(_) | RuleTarget::Installation { .. }),
+                Access::GithubToken(access),
+                Some(permissions),
+            ) => {
+                let Some((grant, resolution, concrete)) = self
+                    .verified_github_grant(target, access, permissions, window, now)
                     .await?
                 else {
-                    self.mark_rule_for_review(rule).await?;
+                    if !installation {
+                        self.mark_rule_for_review(rule).await?;
+                    }
                     return Ok(None);
                 };
+                rule.scope.target = RuleTarget::Github(concrete);
                 (grant, Some(resolution))
             }
             (RuleTarget::Exact(scope), _, None) => {
@@ -132,6 +190,9 @@ impl Requests {
             }
         };
         let candidate = Candidate {
+            narrow: checked
+                .dedupe_key
+                .starts_with(&format!("{agent}|installation|")),
             rule,
             grant,
             resolution,
@@ -146,33 +207,60 @@ impl Requests {
 
     async fn verified_github_grant(
         &self,
-        snapshot: &GithubScope,
+        target: &RuleTarget,
         access: &GithubTokenAccess,
         permissions: &StoredPermissions,
         window: Window,
         now: i64,
-    ) -> Result<Option<(GrantView, Resolution)>, RequestError> {
-        if snapshot.permissions != permissions.full || snapshot.extras != access.extra_permissions {
-            return Ok(None);
-        }
+    ) -> Result<Option<(GrantView, Resolution, GithubScope)>, RequestError> {
         let app = self
             .backend
             .github_app(crate::requests::github_scope::owner(&access.repositories)?)
             .await?;
         let policy = app.policy();
-        if snapshot.app_digest != policy.destination_digest() || checks_changed(snapshot, &app) {
-            return Ok(None);
+        let digest = policy.destination_digest();
+        match target {
+            RuleTarget::Github(snapshot)
+                if snapshot.app_digest == digest
+                    && snapshot.permissions == permissions.full
+                    && snapshot.extras == access.extra_permissions
+                    && !checks_changed(snapshot, &app) => {}
+            RuleTarget::Installation {
+                app_digest,
+                installation_id,
+                permissions: allowed,
+            } if *app_digest == digest
+                && *installation_id == app.installation_id()
+                && allowed.permits(&permissions.full) => {}
+            _ => return Ok(None),
         }
         let resolution = resolution_of(
             github_app::resolve(&self.github, &app, &access.repositories, now).await,
             None,
         )?;
-        let Some(scope) = resolution
-            .scope()
-            .filter(|scope| same_repositories(scope, snapshot))
-        else {
+        let Some(scope) = resolution.scope() else {
             return Ok(None);
         };
+        let snapshot = match target {
+            RuleTarget::Github(snapshot) if same_repositories(&scope, snapshot) => snapshot.clone(),
+            RuleTarget::Installation { .. } => GithubScope {
+                scheduled: None,
+                repositories: scope.list().to_vec(),
+                app_digest: digest,
+                permissions: permissions.full.clone(),
+                extras: access.extra_permissions.clone(),
+            },
+            _ => return Ok(None),
+        };
+        if matches!(target, RuleTarget::Installation { .. })
+            && !app
+                .permissions()
+                .default
+                .union(&app.permissions().allowed_extras)
+                .covers_all(&permissions.full)
+        {
+            return Ok(None);
+        }
         match require_installation(self, &app, &permissions.full, now).await {
             Ok(()) => {}
             Err(RequestError::Rejected(_)) => return Ok(None),
@@ -192,6 +280,7 @@ impl Requests {
                 access: GrantAccess::GithubToken(grant),
             },
             resolution,
+            snapshot,
         )))
     }
 
@@ -241,9 +330,9 @@ impl Requests {
             revision: candidate.rule.revision,
             requested_secs: requested.window.secs(),
             granted_secs: granted.secs(),
-            permissions: match &snapshot.target {
-                RuleTarget::Github(github) => github.permissions.to_string(),
-                RuleTarget::Exact(_) => checked.subject.clone(),
+            permissions: match &grant.access {
+                GrantAccess::GithubToken(token) => github_permissions_of(token)?.to_string(),
+                _ => checked.subject.clone(),
             },
             reused,
         });
@@ -459,7 +548,7 @@ impl Candidate {
             GrantAccess::GithubToken(_) => "github_token",
         };
         let rows = sqlx::query(
-            "SELECT view FROM grants WHERE agent = ? AND revoked_at IS NULL AND not_after > ?
+            "SELECT view, (SELECT dedupe_key FROM requests WHERE id = grants.request_id) AS request_slot FROM grants WHERE agent = ? AND revoked_at IS NULL AND not_after > ?
              AND json_extract(view, '$.access.kind') = ?",
         )
         .bind(self.rule.scope.agent.as_str())
@@ -473,6 +562,13 @@ impl Candidate {
             let view = stored_view(&view)?;
             match (&view.access, &self.grant.access) {
                 (GrantAccess::GithubToken(grant), GrantAccess::GithubToken(new)) => {
+                    if row
+                        .try_get::<String, _>("request_slot")?
+                        .starts_with(&format!("{}|installation|", self.rule.scope.agent))
+                        != self.narrow
+                    {
+                        continue;
+                    }
                     let RuleTarget::Github(snapshot) = &self.rule.scope.target else {
                         return Err(RequestError::Corrupt("GitHub rule changed kind".to_owned()));
                     };

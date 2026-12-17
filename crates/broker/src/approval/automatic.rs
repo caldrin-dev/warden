@@ -26,6 +26,8 @@ pub(super) struct Settings {
 #[derive(Deserialize)]
 pub(super) struct RuleForm {
     #[serde(default)]
+    installation: Option<String>,
+    #[serde(default)]
     scheduled: String,
     agent: AgentName,
     repositories: String,
@@ -133,9 +135,22 @@ fn parse_form(form: RuleForm) -> Result<ReviewInput, RequestError> {
                 .map_err(|e| RequestError::Rejected(e.to_string()))?,
         )
     };
+    if form.installation.is_some()
+        && match form.scheduled.as_str() {
+            "all" => !form.extras.trim().is_empty(),
+            "selected" => extras.is_none(),
+            _ => true,
+        }
+    {
+        return Err(RequestError::Rejected(
+            "Choose all or enter the selected permissions".to_owned(),
+        ));
+    }
     Ok(ReviewInput {
         rule: RuleInput {
+            installation: form.installation.clone(),
             scheduled: match form.scheduled.as_str() {
+                "all" | "selected" if form.installation.is_some() => None,
                 "" => None,
                 "reviews" => Some(warden_broker_proto::github_token::ReadProfile::Reviews),
                 "issues" => Some(warden_broker_proto::github_token::ReadProfile::Issues),
@@ -179,6 +194,7 @@ fn rule_from_request(view: &PendingView, cap: Window, expires_at: Option<i64>) -
         _ => (Vec::new(), None),
     };
     RuleInput {
+        installation: None,
         scheduled: None,
         agent: view.agent.clone(),
         repositories,

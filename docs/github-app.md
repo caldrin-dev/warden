@@ -76,6 +76,9 @@ the permissions GitHub granted, expiry) and each refusal, never the token. See [
 
 ## Automatic approvals
 
+For a rule spanning repositories, see [installation rules](#installation-rules).
+The following table describes rules saved from individual requests.
+
 Choose **Always approve…** on a pending request to review the permission
 and approve it with your passkey. **Approve once** leaves no new rule.
 A rule works for the same agent key or [enrolled device](trusted-devices.md) and the same access even if
@@ -116,6 +119,36 @@ sessions can stay open. Revocation closes SSH relay sessions.
 which rule version approved it, and whether the grant expired or was revoked.
 It also shows owner decisions and recorded policy refusals. Filter by agent,
 repository, or outcome, or open History for a rule directly from settings.
+
+## Installation rules
+
+In **Access → Manage automatic approvals → GitHub approvals**, choose a
+key-signed agent or enrolled device and enter the GitHub account that
+selects the App. Verify the installation ID in the review before signing
+with your passkey. The rule covers every repository the installation can
+reach now or later. The account is a lookup hint. A single App configured
+without an owner serves every account it can reach.
+
+- **Allow all** includes future permissions as GitHub enables them, including
+  administration and workflow writes. Any process with the agent identity
+  can use them. Keep the App limited to repositories you trust that agent with.
+- **Selected permissions** accepts a comma-separated set such as
+  `pull_requests:write,checks:read`. Each request must fit entirely within
+  the set. Pull request write includes editing as well as creation.
+  Ask for a narrow token with `--permissions pull_requests:write` to avoid
+  requesting the broader default set. A default grant still requires every
+  default permission. An existing grant can also authorize a token.
+
+Both rules start with a 15-minute grant cap. Pause and revoke **Allow all**
+to return to the separate selected rule. Pause or remove that rule too to
+stop both. Repository rules, unrelated grants and scheduled reads remain
+separate. Issued tokens can last up to an hour.
+
+By default the App item's permission limits still apply. With
+`WARDEN_GITHUB_REQUEST_ALL=1` on the broker, every supported permission
+is requestable for every configured agent App. GitHub must hold the
+requested rights before approval. The setting changes no App installation
+and enables no automatic rule by itself.
 
 ## Scheduled reads
 

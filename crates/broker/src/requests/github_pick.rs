@@ -19,6 +19,7 @@ use super::{ActiveGithubToken, RequestError, Requests, github_extras_of, github_
 /// An active grant covering the repository asked for, read strictly.
 #[derive(Debug, Clone)]
 pub(super) struct Candidate {
+    pub(super) narrow: bool,
     pub(super) grant_id: Id,
     pub(super) grant: GithubTokenGrant,
     /// The repository asked for, as the grant stores it.
@@ -50,6 +51,7 @@ impl Candidate {
         let permissions = github_permissions_of(&grant)?;
         let extras = github_extras_of(&grant)?.unwrap_or_else(PermissionSet::metadata_only);
         Ok(Self {
+            narrow: false,
             grant_id,
             grant,
             repository,
@@ -78,10 +80,9 @@ pub(super) enum Pick<'a> {
 /// is among every candidate, and the caller refuses naming what it lacks.
 pub(super) fn pick<'a>(candidates: &'a [Candidate], wanted: Option<&PermissionSet>) -> Pick<'a> {
     for (at, candidate) in candidates.iter().enumerate() {
-        if let Some(first) = candidates[..at]
-            .iter()
-            .find(|earlier| earlier.extras == candidate.extras)
-        {
+        if let Some(first) = candidates[..at].iter().find(|earlier| {
+            earlier.narrow == candidate.narrow && earlier.extras == candidate.extras
+        }) {
             return Pick::Ambiguous(first.grant_id.clone());
         }
     }

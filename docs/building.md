@@ -1,5 +1,8 @@
 # Building and dependencies
 
+The GitHub installation tests use a local HTTPS fixture and a software
+passkey. Run them with `cargo nextest run -p warden-broker --all-features --locked -E 'test(installation_approval) | test(request_all)'`.
+
 The trusted device tests use simulated Serve headers and a local HTTPS
 fixture. Run `cargo nextest run --workspace --all-features --locked -E 'test(device)'`
 for this subset. Verify the actual proxy separately before deployment.

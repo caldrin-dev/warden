@@ -87,7 +87,6 @@ async fn enable_profile(
     upstream: &HttpsUpstream,
     profile: Option<&str>,
 ) -> Id {
-    let mut authenticator = broker.enroll_soft_passkey().await;
     let mut form = input();
     let review = if let Some(mode) = profile {
         form["rule"]["scheduled"] = json!(mode);
@@ -96,15 +95,29 @@ async fn enable_profile(
     } else {
         review(broker, upstream).await
     };
-    resolved(broker, upstream, 1001);
+    enable_review(broker, Some(upstream), form, &review).await
+}
+
+async fn enable_review(
+    broker: &TestBroker,
+    upstream: Option<&HttpsUpstream>,
+    form: Value,
+    review: &TestResponse,
+) -> Id {
+    let mut authenticator = broker.enroll_soft_passkey().await;
+    if let Some(upstream) = upstream {
+        resolved(broker, upstream, 1001);
+    }
     let started = broker
         .post_json(
             "/automatic/begin",
-            &json!({"input":form,"digest":digest(&review)}),
+            &json!({"input":form,"digest":digest(review)}),
         )
         .await;
     let (ceremony, credential) = TestBroker::sign(&mut authenticator, &started);
-    resolved(broker, upstream, 1001);
+    if let Some(upstream) = upstream {
+        resolved(broker, upstream, 1001);
+    }
     let finish = broker
         .post_json(
             "/automatic/finish",
@@ -114,6 +127,151 @@ async fn enable_profile(
     assert_eq!(finish.status, StatusCode::OK, "{}", finish.body);
     serde_json::from_value(broker.audit_events("automatic_rule_enabled")[0]["rule_id"].clone())
         .unwrap()
+}
+
+#[tokio::test]
+async fn installation_approval_requires_the_whole_request_and_stops_when_paused() {
+    for (mode, extras, approved) in [
+        ("all", "", true),
+        ("selected", "pull_requests:write,issues:read", false),
+        (
+            "selected",
+            "contents:write,issues:write,pull_requests:write",
+            true,
+        ),
+    ] {
+        let (broker, upstream, key) = start().await;
+        let mut form = input();
+        form["rule"]["repositories"] = json!([]);
+        form["rule"]["installation"] = json!("example-owner");
+        if !extras.is_empty() {
+            form["rule"]["extras"] = json!(extras);
+        }
+        let review = broker.get(&format!("/automatic/review?agent=build-agent&repositories=&installation=example-owner&extras={extras}&cap=15m&scheduled={mode}")).await;
+        let rule = enable_review(&broker, None, form, &review).await;
+        if !approved {
+            let mint = async |permissions: &str| {
+                broker
+                    .api_signed(
+                        &key,
+                        AGENT,
+                        "POST",
+                        "/v1/github-token",
+                        &serde_json::to_vec(&json!({"repository":REPO,"permissions":permissions}))
+                            .unwrap(),
+                    )
+                    .await
+            };
+            assert_eq!(mint("contents:write").await.status, StatusCode::FORBIDDEN);
+            resolved(&broker, &upstream, 1001);
+            upstream.script_github_token(super::token_answer(
+                "ghs_test_0123456789",
+                broker.clock.now() + 3600,
+                &[(1001, REPO)],
+                &[("metadata", "read"), ("pull_requests", "write")],
+                "selected",
+            ));
+            let token = mint("pull_requests:write").await;
+            assert_eq!(token.status, StatusCode::OK);
+            assert_eq!(
+                token.json()["permissions"],
+                "metadata:read,pull_requests:write"
+            );
+            assert_eq!(mint("contents:write").await.status, StatusCode::FORBIDDEN);
+            resolved(&broker, &upstream, 1001);
+            upstream.script_github_token(super::token_answer(
+                "ghs_test_9876543210",
+                broker.clock.now() + 3600,
+                &[(1001, REPO)],
+                &[("metadata", "read"), ("issues", "read")],
+                "selected",
+            ));
+            assert_eq!(mint("issues:read").await.status, StatusCode::OK);
+            let default = broker
+                .api_signed(
+                    &key,
+                    AGENT,
+                    "POST",
+                    "/v1/github-token",
+                    &serde_json::to_vec(&json!({"repository":REPO})).unwrap(),
+                )
+                .await;
+            assert_eq!(default.status, StatusCode::FORBIDDEN);
+        }
+        let request = TestBroker::github_token_request("Update code", Window::D30, &[REPO]);
+        if approved {
+            resolved(&broker, &upstream, 1001);
+        }
+        let result = parsed(&create(&broker, &key, &request).await);
+        assert_eq!(
+            result.automatic,
+            approved.then_some(AutomaticApproval::Granted)
+        );
+        if approved {
+            let grant = granted(&broker, &result.id).await;
+            assert_eq!(grant.not_after - grant.not_before, 900);
+            assert_eq!(
+                broker
+                    .post_json(&format!("/automatic/{rule}/pause"), &json!({}))
+                    .await
+                    .status,
+                StatusCode::OK
+            );
+            assert!(
+                parsed(&create(&broker, &key, &request).await)
+                    .automatic
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn installation_narrow_mint_and_ordinary_grant_with_same_extra_coexist() {
+    let (broker, upstream, key) = start().await;
+    let mut form = input();
+    form["rule"]["repositories"] = json!([]);
+    form["rule"]["installation"] = json!("example-owner");
+    let review = broker.get("/automatic/review?agent=build-agent&repositories=&installation=example-owner&extras=&cap=15m&scheduled=all").await;
+    enable_review(&broker, None, form, &review).await;
+    // Allow all follows new permissions without re-signing the original rule.
+    super::extras::allow(&broker, super::extras::LEGACY, "checks:read");
+    let mint = async || {
+        broker
+            .api_signed(
+                &key,
+                AGENT,
+                "POST",
+                "/v1/github-token",
+                &serde_json::to_vec(&json!({"repository":REPO,"permissions":"checks:read"}))
+                    .unwrap(),
+            )
+            .await
+    };
+    let answer = || {
+        upstream.script_github_token(super::token_answer(
+            "ghs_test_0123456789",
+            broker.clock.now() + 3600,
+            &[(1001, REPO)],
+            &[("metadata", "read"), ("checks", "read")],
+            "selected",
+        ));
+    };
+    resolved(&broker, &upstream, 1001);
+    answer();
+    assert_eq!(mint().await.status, StatusCode::OK);
+    resolved(&broker, &upstream, 1001);
+    let result = parsed(
+        &create(
+            &broker,
+            &key,
+            &super::extras::with_extras(Window::M15, "checks:read"),
+        )
+        .await,
+    );
+    assert_eq!(result.automatic, Some(AutomaticApproval::Granted));
+    answer();
+    assert_eq!(mint().await.status, StatusCode::OK);
 }
 
 #[tokio::test]

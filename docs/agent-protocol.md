@@ -1016,6 +1016,12 @@ nor the ordinary token endpoint accepts them.
 
 ### `POST /v1/github-token`
 
+When an authenticated key or device requests explicit permissions and
+no live grant covers them, an enabled [installation rule](github-app.md#installation-rules)
+can issue a narrow grant during this call. Its permissions are exactly the
+requested set including metadata. A call without permissions does not pick
+these narrow grants. Scheduled reads remain separate.
+
 Trusted devices may append `?cache=reuse` to share an audited token in broker
 memory or `?cache=refresh` to mint and replace it. Only these exact queries
 on device calls use the cache. Older brokers ignore the query. Older clients

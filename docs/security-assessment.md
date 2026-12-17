@@ -1,5 +1,12 @@
 # Security assessment
 
+**2026-12-16, unreleased.** An installation-wide Allow all rule delegates
+future GitHub permission and repository additions to the installation's
+administrators. A compromised agent could exercise them immediately.
+Use selected permissions and limit the installation to necessary repositories.
+Pause and revoke stops new grants under that rule. Tokens already issued
+can remain valid for an hour.
+
 **2026-12-16, release 0.23.0.** An enabled rule can repeatedly issue
 read-only tokens for private review data. It binds the repository name and ID,
 agent identity, App, read profile and time limits. The broker separates these

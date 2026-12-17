@@ -567,6 +567,16 @@ fn remembered_ssh_pages() -> Vec<(&'static str, Markup)> {
     ]
 }
 
+fn installation_review() -> Markup {
+    let (_, mut plan) = crate::requests::automatic::page_fixture();
+    plan.scopes[0].target = crate::requests::automatic::RuleTarget::Installation {
+        installation_id: 1234,
+        app_digest: "example".to_owned(),
+        permissions: crate::requests::automatic::InstallationPermissions::All,
+    };
+    super::automatic::review(&plan, "reviewed", "{}", None)
+}
+
 fn automatic_pages() -> Vec<(&'static str, Markup)> {
     use crate::requests::history::AutomaticDecision;
 
@@ -641,6 +651,7 @@ fn automatic_pages() -> Vec<(&'static str, Markup)> {
     );
     vec![
         ("automatic-settings", settings),
+        ("automatic-installation", installation_review()),
         (
             "automatic-read-settings",
             super::automatic::page(&[], std::slice::from_ref(&agent), None, NOW),

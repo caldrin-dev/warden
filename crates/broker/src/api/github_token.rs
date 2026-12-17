@@ -176,6 +176,26 @@ async fn authorize(
             scheduled.as_ref().map(|r| r.profile),
         )
         .await?;
+    let needs_grant = match &lookup {
+        GithubLookup::None => true,
+        GithubLookup::One(active) => wanted.is_some_and(|set| !active.permissions.covers_all(set)),
+        GithubLookup::Ambiguous(_) => false,
+    };
+    let lookup = if needs_grant
+        && scheduled.is_none()
+        && let (Some(key), Some(set)) = (authenticated_key, wanted)
+        && state
+            .requests
+            .installation_mint(agent, key, &request.repository, set)
+            .await?
+    {
+        state
+            .requests
+            .github_lookup(agent, &request.repository, wanted, None)
+            .await?
+    } else {
+        lookup
+    };
     let active = match lookup {
         GithubLookup::None => return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT)),
         GithubLookup::Ambiguous(first) => {

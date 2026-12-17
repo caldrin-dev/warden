@@ -1,5 +1,10 @@
 # Upgrading
 
+GitHub installation rules start disabled. Existing permission lists still
+apply unless the operator sets `WARDEN_GITHUB_REQUEST_ALL=1`. Before a
+downgrade restore the pre-upgrade backup, since older brokers cannot
+interpret installation rules.
+
 **Only the latest release gets fixes, including security fixes.** warden does
 not maintain older versions: the way to get a fix is to upgrade. See the
 [security policy](../SECURITY.md).

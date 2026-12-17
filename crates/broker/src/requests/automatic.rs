@@ -22,11 +22,15 @@ mod issue;
 mod scheduled;
 mod scope;
 
-pub(crate) use scope::{ExactDetails, ExactScope, GithubScope, RuleTarget};
+pub(crate) use scope::{
+    ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleTarget,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuleInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled: Option<warden_broker_proto::github_token::ReadProfile>,
     pub agent: AgentName,
@@ -261,7 +265,40 @@ impl Requests {
                 "scheduled reads require a separate repository rule without extras",
             ));
         }
-        let targets = if !input.repositories.is_empty() {
+        let targets = if let Some(owner) = &input.installation {
+            if pending.is_some()
+                || input.scheduled.is_some()
+                || !input.repositories.is_empty()
+                || existing.is_some()
+            {
+                return Err(refused("choose a separate installation rule"));
+            }
+            let sample = format!("{owner}/example")
+                .parse::<RepoName>()
+                .map_err(|_| refused("invalid GitHub owner"))?;
+            let app = self
+                .backend
+                .github_app(super::github_scope::owner(&[sample])?)
+                .await?;
+            require_installation(
+                self,
+                &app,
+                input
+                    .extras
+                    .as_ref()
+                    .unwrap_or(&PermissionSet::metadata_only()),
+                now,
+            )
+            .await?;
+            vec![RuleTarget::Installation {
+                app_digest: app.policy().destination_digest(),
+                installation_id: app.installation_id(),
+                permissions: input.extras.clone().map_or(
+                    InstallationPermissions::All,
+                    InstallationPermissions::Selected,
+                ),
+            }]
+        } else if !input.repositories.is_empty() {
             self.github_targets(input, pending, now).await?
         } else if input.extras.is_some() {
             return Err(refused("choose at least one GitHub repository"));

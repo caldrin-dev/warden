@@ -1,5 +1,10 @@
 # Security assurance case
 
+For R3, the operator may allow every supported permission to be requested.
+The passkey holder can delegate current and future permissions to one agent
+for an entire installation. [Installation rules](github-app.md#installation-rules)
+still require live repository and permission checks before issuance.
+
 Device authentication depends on isolated Serve ingress. The
 [identity tests](../crates/broker/tests/identity.rs) cover malformed and
 mismatched claims and revocation. [Proxy tests](../crates/broker/tests/proxy/main.rs)
