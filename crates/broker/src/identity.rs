@@ -11,6 +11,7 @@ use warden_broker_proto::{AgentName, ApiError};
 
 use crate::AppState;
 use crate::agents::{self, AgentError};
+use crate::delegate;
 use crate::signed::{self, SignedAgent};
 
 /// Header set by Tailscale Serve with the authenticated user's login.
@@ -207,6 +208,10 @@ impl FromRequestParts<AppState> for AuthedAgent {
             .and_then(|v| v.strip_prefix("Bearer "))
             .filter(|k| !k.is_empty())
             .ok_or(AuthRejection::Unauthorized)?;
+        // A delegate token is never an agent key, whatever the agents table holds.
+        if delegate::is_token(key) {
+            return Err(AuthRejection::Unauthorized);
+        }
         match agents::authenticate(&state.pool, key).await {
             Ok(name) => Ok(Self(name)),
             Err(AgentError::Unknown | AgentError::Revoked) => Err(AuthRejection::Unauthorized),

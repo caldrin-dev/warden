@@ -121,6 +121,7 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
             "/v1/grants/{id}/http",
             agent(post(proxy_call::proxy_call), PROXY_BODY_LIMIT),
         )
+        .merge(crate::delegate::api::routes())
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn(refuse_funnel))

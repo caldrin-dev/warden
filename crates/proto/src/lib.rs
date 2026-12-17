@@ -76,7 +76,7 @@ pub use self::claims::{MAX_DIR_BYTES, MAX_ORIGIN_BYTES, check_dir, check_origin}
 pub use self::grant::{
     ApiGrant, GrantAccess, GrantView, ProxyRequest, ProxyResponse, RelayGrant, SshGrant,
 };
-pub use self::names::{AgentName, Goal, SecretName, TargetName, UnixUser};
+pub use self::names::{AgentName, DelegateName, Goal, SecretName, TargetName, UnixUser};
 pub use self::session::{SessionLabel, SessionLink};
 pub use self::window::Window;
 pub use commit_signing::CommitSigningGrant;

@@ -18,14 +18,14 @@ use warden_broker_proto::signing::{
     TIMESTAMP_HEADER, canonical_message,
 };
 use warden_broker_proto::{
-    Access, AgentName, CreateRequest, CreatedResponse, GithubTokenAccess, Goal, SecretName,
-    TargetName, UnixUser, Window,
+    Access, AgentName, CreateRequest, CreatedResponse, DelegateName, GithubTokenAccess, Goal,
+    SecretName, TargetName, UnixUser, Window,
 };
 
 use super::{TestBroker, TestResponse};
-use crate::agents;
 use crate::requests::Clock;
 use crate::testkit::{CapturingNotifier, TEST_ORIGIN, TEST_OWNER};
+use crate::{agents, delegate};
 
 impl TestBroker {
     /// Add an agent and return its key.
@@ -39,6 +39,32 @@ impl TestBroker {
             .expect("add agent")
             .expose()
             .to_owned()
+    }
+
+    /// Add a delegate approver, audited, and return its token.
+    ///
+    /// # Panics
+    /// If the delegate cannot be added.
+    pub async fn add_delegate(&self, name: &str) -> String {
+        let name = DelegateName::try_from(name.to_owned()).expect("valid delegate name");
+        let now = self.state.clock.now();
+        delegate::add_audited(&self.state.pool, &self.state.audit, &name, now)
+            .await
+            .expect("add delegate")
+            .expose()
+            .to_owned()
+    }
+
+    /// Revoke a delegate approver.
+    ///
+    /// # Panics
+    /// If the delegate cannot be revoked.
+    pub async fn revoke_delegate(&self, name: &str) {
+        let name = DelegateName::try_from(name.to_owned()).expect("valid delegate name");
+        let now = self.state.clock.now();
+        delegate::revoke(&self.state.pool, &name, now)
+            .await
+            .expect("revoke delegate");
     }
 
     /// Add a key-signed agent with a fresh signing key of `algorithm`

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
-use warden_broker_proto::{AgentName, Fingerprint, Id, TargetName, UnixUser};
+use warden_broker_proto::{AgentName, DelegateName, Fingerprint, Id, TargetName, UnixUser};
 
 use crate::proxy::CallEnd;
 
@@ -604,6 +604,16 @@ pub enum AuditEvent {
     AgentRevoked {
         /// Agent name.
         agent: AgentName,
+    },
+    /// A delegate approver was added. Its token is not recorded.
+    DelegateAdded {
+        /// Delegate name.
+        delegate: DelegateName,
+    },
+    /// A delegate approver was revoked: its token no longer works.
+    DelegateRevoked {
+        /// Delegate name.
+        delegate: DelegateName,
     },
     /// A one-time passkey enrollment code was made on the host. Neither the
     /// code nor its hash is recorded.
