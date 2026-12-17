@@ -24,6 +24,7 @@ use crate::requests::{
 use crate::ssh_ca;
 
 struct Candidate {
+    file_managed: bool,
     narrow: bool,
     rule: Rule,
     grant: GrantView,
@@ -133,6 +134,13 @@ impl Requests {
         };
         self.reserve_automatic_check(agent).await?;
         let installation = matches!(snapshot.target, RuleTarget::Installation { .. });
+        let file_managed = matches!(
+            snapshot.target,
+            RuleTarget::Installation {
+                file_owner: Some(_),
+                ..
+            }
+        );
         let id = Id::random();
         let (grant, resolution) = match (&snapshot.target, &request.access, &checked.permissions) {
             (
@@ -190,6 +198,7 @@ impl Requests {
             }
         };
         let candidate = Candidate {
+            file_managed,
             narrow: checked
                 .dedupe_key
                 .starts_with(&format!("{agent}|installation|")),
@@ -229,6 +238,7 @@ impl Requests {
                 app_digest,
                 installation_id,
                 permissions: allowed,
+                ..
             } if *app_digest == digest
                 && *installation_id == app.installation_id()
                 && allowed.permits(&permissions.full) => {}
@@ -284,6 +294,23 @@ impl Requests {
         )))
     }
 
+    async fn eligible_grant(
+        &self,
+        candidate: &Candidate,
+        requested: &CreateRequest,
+        checked: &Checked,
+        at: i64,
+    ) -> Result<Live, RequestError> {
+        if candidate.file_managed {
+            self.reconcile_locked().await?;
+        }
+        let mut conn = self.pool.acquire().await?;
+        if !candidate.current(&mut conn, requested, checked, at).await? {
+            return Ok(Live::NeedsReview);
+        }
+        candidate.live(&mut conn, at).await
+    }
+
     async fn issue_automatic(
         &self,
         id: Id,
@@ -293,13 +320,9 @@ impl Requests {
     ) -> Result<Option<CreatedResponse>, RequestError> {
         let _change = self.recorded_change.lock().await;
         let at = self.clock.now();
-        let live = {
-            let mut conn = self.pool.acquire().await?;
-            if !candidate.current(&mut conn, requested, checked, at).await? {
-                return Ok(None);
-            }
-            candidate.live(&mut conn, at).await?
-        };
+        let live = self
+            .eligible_grant(candidate, requested, checked, at)
+            .await?;
         let snapshot = &candidate.rule.scope;
         let grant = match &live {
             Live::Equivalent(grant) => grant.clone(),
@@ -345,6 +368,9 @@ impl Requests {
         }
         record(&self.audit, events, &transition).await?;
         let applied = async {
+            if candidate.file_managed {
+                self.reconcile_locked().await?;
+            }
             let mut tx = begin(&self.pool).await?;
             let now = self.clock.now();
             if !candidate.current(&mut tx, requested, checked, now).await?

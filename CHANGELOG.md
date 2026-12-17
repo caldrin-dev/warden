@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- An optional broker TOML file controls GitHub installation approvals. The
+  web interface asks for a passkey before increasing access. Reductions
+  revoke affected grants and survive a file rollback. Migration 0016 records
+  the remaining permissions separately from the original signed review.
+
 ## [0.24.0] - 2026-12-16
 
 No new database migration. Upgrade the broker first. Installation-wide rules

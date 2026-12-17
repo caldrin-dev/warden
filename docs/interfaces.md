@@ -1,5 +1,8 @@
 # External interfaces
 
+The optional [GitHub rules file](github-app.md#file-managed-approvals) is
+operator input. The web interface shows the proposed permissions for review.
+
 The web approval interface supports [installation-wide GitHub rules](github-app.md#installation-rules).
 The existing token endpoint can issue a narrow grant under those rules.
 

@@ -1,5 +1,9 @@
 # Configuration reference
 
+`WARDEN_GITHUB_RULES_FILE` selects a broker-local TOML file for
+[file-managed installation rules](github-app.md#file-managed-approvals).
+It is independent of which permissions agents can request.
+
 For 1Password Connect, `WARDEN_GITHUB_REQUEST_ALL=1` replaces the
 `extra_permissions` limit on all agent Apps with every level this broker
 supports. Leave it unset to use the item limits. Existing fields must still

@@ -416,6 +416,7 @@ pub(crate) enum GrantEnd {
 /// The request lifecycle service.
 #[derive(Clone)]
 pub struct Requests {
+    github_rules: Arc<std::sync::OnceLock<std::path::PathBuf>>,
     pool: SqlitePool,
     audit: Arc<AuditLog>,
     backend: Arc<dyn SecretBackend>,
@@ -536,6 +537,7 @@ impl Requests {
                 AuditEvent::ProxyCallsRefusedHeld { agent, count }
             });
         Self {
+            github_rules: Arc::default(),
             pool,
             audit,
             backend,

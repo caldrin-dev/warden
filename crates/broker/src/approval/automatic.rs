@@ -20,6 +20,7 @@ use crate::requests::{AuditOutcome, PendingView, RequestError, sha256_hex};
 
 #[derive(Deserialize, Default)]
 pub(super) struct Settings {
+    review: Option<usize>,
     edit: Option<Id>,
 }
 
@@ -80,6 +81,23 @@ struct Review {
 }
 
 pub(super) async fn page(State(state): State<AppState>, Query(form): Query<Settings>) -> Response {
+    let entries = match state.requests.github_entries().await {
+        Ok(entries) => entries,
+        Err(e) => return request_error(&e),
+    };
+    if let Some(index) = form.review {
+        let Some(entry) = entries.as_ref().and_then(|rows| rows.get(index)) else {
+            return request_error(&RequestError::NotFound);
+        };
+        return render_review(
+            &state,
+            ReviewInput {
+                rule: entry.input(),
+                approval: None,
+            },
+        )
+        .await;
+    }
     let rules = match state.requests.automatic_rules().await {
         Ok(rules) => rules,
         Err(e) => return internal_page("automatic approvals", &e),
@@ -95,7 +113,8 @@ pub(super) async fn page(State(state): State<AppState>, Query(form): Query<Setti
     if form.edit.is_some() && edit.is_none() {
         return request_error(&RequestError::NotFound);
     }
-    pages::automatic::page(&rules, &agents, edit, state.clock.now()).into_response()
+    pages::automatic::page(&rules, &agents, edit, state.clock.now(), entries.as_deref())
+        .into_response()
 }
 
 pub(super) async fn version(

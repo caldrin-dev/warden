@@ -1016,6 +1016,9 @@ nor the ordinary token endpoint accepts them.
 
 ### `POST /v1/github-token`
 
+File-managed installation limits are rechecked before delivery, including
+cached device tokens. A reduced rule can end an in-flight grant.
+
 When an authenticated key or device requests explicit permissions and
 no live grant covers them, an enabled [installation rule](github-app.md#installation-rules)
 can issue a narrow grant during this call. Its permissions are exactly the

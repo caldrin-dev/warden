@@ -1,5 +1,8 @@
 # Building and dependencies
 
+Use the nextest filter `test(automatic::file)` to exercise installation
+file changes during passkey verification and token issuance.
+
 The GitHub installation tests use a local HTTPS fixture and a software
 passkey. Run them with `cargo nextest run -p warden-broker --all-features --locked -E 'test(installation_approval) | test(request_all)'`.
 

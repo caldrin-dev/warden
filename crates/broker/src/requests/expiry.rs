@@ -104,6 +104,9 @@ pub async fn sweep_loop(
         tokio::select! {
             _ = ticker.tick() => {
                 requests.device_tokens.sweep(requests.clock.now()).await;
+                if let Err(e) = requests.sync_github_file().await {
+                    tracing::error!(error = %e, "GitHub file reconciliation failed");
+                }
                 match requests.sweep_expired().await {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(expired = n, "expired pending requests"),

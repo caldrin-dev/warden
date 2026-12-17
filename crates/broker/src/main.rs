@@ -648,6 +648,8 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     .with_link_hosts(config.link_hosts.clone())
     .with_call_limits(config.proxy.max_calls_per_agent, config.proxy.max_calls)
     .with_github_api(github.clone());
+    let file = std::env::var_os("WARDEN_GITHUB_RULES_FILE").map(std::path::PathBuf::from);
+    requests.configure_github_file(file).await?;
     if let Some(throttle) = backend_throttle {
         requests.audit_throttles().register(throttle);
     }

@@ -165,6 +165,7 @@ async fn authorize(
         }
     };
     let wanted = request.permissions.as_ref();
+    state.requests.sync_github_file().await?;
     // Unreadable state refuses here: `?` on a storage failure, before GitHub or the
     // key is touched.
     let lookup = state
@@ -281,6 +282,7 @@ async fn attempt(
         ..
     } = active;
     checked_app(state, owner, &grant.digest, default).await?;
+    state.requests.sync_github_file().await?;
     if !state
         .requests
         .automatic_grant_key_matches(&grant_id, agent, authenticated_key)
