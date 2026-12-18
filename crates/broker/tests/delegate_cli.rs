@@ -1,9 +1,15 @@
 //! `warden-server delegate add|list|revoke`, the real binary.
 
+use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use tempfile::TempDir;
+
+// Public, inert test vector. The broker receives only the verifier.
+const TOKEN: &str = "wdd_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const DIGEST: &str = "81a3a37ca7ffafabe9b9e67c2807c9eb5675501c320ee5938afae6bb24ecfb80";
+const OTHER: &str = "abdc795908a4e52ae30160d552d428ffe2defe45d67c02227699bfb2f58d939a";
 
 struct Server {
     dir: TempDir,
@@ -21,12 +27,33 @@ impl Server {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_warden-server"))
+        self.run_with_input(
+            args,
+            if args.starts_with(&["delegate", "add"]) {
+                DIGEST
+            } else {
+                ""
+            },
+        )
+    }
+
+    fn run_with_input(&self, args: &[&str], input: &str) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_warden-server"))
             .args(args)
             .env("WARDEN_DB_PATH", self.path("db.sqlite"))
             .env("WARDEN_AUDIT_PATH", self.path("audit.log"))
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
             .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
     }
 
     fn succeeds(&self, args: &[&str]) -> Output {
@@ -48,8 +75,6 @@ fn text(bytes: &[u8]) -> String {
 // audit mount is unavailable. A new permission still needs a working log.
 #[tokio::test]
 async fn clearing_the_ceiling_survives_an_unavailable_audit_log() {
-    use std::io::Write as _;
-    use std::process::Stdio;
     let server = Server::new();
     server.succeeds(&["delegate", "add", "controller"]);
     let configure = |input: &str, path: &str| {
@@ -112,19 +137,55 @@ fn revoking_with_missing_or_empty_audit_settings_still_stops_access() {
     }
 }
 
-#[test]
-fn add_prints_the_token_alone_on_stdout_and_records_no_token() {
+// warden-4pk: no credential may enter operator output or the audit log.
+#[tokio::test]
+async fn add_enrolls_only_the_supplied_verifier_without_printing_a_credential() {
     let server = Server::new();
-    let out = server.succeeds(&["delegate", "add", "phone-cards"]);
-    let stdout = text(&out.stdout);
-    let token = stdout.strip_suffix('\n').unwrap();
-    assert!(token.starts_with("wdd_") && token.len() == 47, "{stdout}");
-    assert!(!text(&out.stderr).contains(token));
+    let args = ["delegate", "add", "phone-cards"];
+    for invalid in [
+        "",
+        TOKEN,
+        &DIGEST[..63],
+        &DIGEST.to_uppercase(),
+        &"g".repeat(64),
+        &format!("{DIGEST} "),
+        &format!("{DIGEST}\n\n"),
+        &format!("{DIGEST}\nextra"),
+    ] {
+        let out = server.run_with_input(&args, invalid);
+        assert!(!out.status.success());
+        assert_eq!(out.stdout, b"");
+        assert!(!text(&out.stderr).contains(TOKEN));
+    }
+    assert_eq!(server.succeeds(&["delegate", "list"]).stdout, b"");
+    let out = server.run_with_input(&args, &format!("{DIGEST}\n"));
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"");
+    let db = sqlx::SqlitePool::connect(server.path("db.sqlite").to_str().unwrap())
+        .await
+        .unwrap();
+    let delegate = warden_broker::delegate::authenticate(&db, TOKEN)
+        .await
+        .unwrap();
+    assert_eq!(delegate.as_str(), "phone-cards");
+    assert!(
+        warden_broker::delegate::authenticate(&db, DIGEST)
+            .await
+            .is_err()
+    );
+    assert!(
+        !server
+            .run(&["delegate", "add", "same-verifier"])
+            .status
+            .success()
+    );
 
     let audit = server.audit();
     assert!(audit.contains(r#""type":"delegate_added""#), "{audit}");
     assert!(audit.contains("phone-cards"), "{audit}");
-    assert!(!audit.contains(token), "{audit}");
+    for output in [text(&out.stderr), audit] {
+        assert!(!output.contains(TOKEN) && !output.contains(DIGEST));
+    }
 
     let list = text(&server.succeeds(&["delegate", "list"]).stdout);
     assert!(list.starts_with("phone-cards\tcreated@"), "{list}");
@@ -137,7 +198,7 @@ fn add_prints_the_token_alone_on_stdout_and_records_no_token() {
 fn a_name_is_taken_for_good_and_must_be_valid() {
     let server = Server::new();
     server.succeeds(&["delegate", "add", "phone-cards"]);
-    let again = server.run(&["delegate", "add", "phone-cards"]);
+    let again = server.run_with_input(&["delegate", "add", "phone-cards"], OTHER);
     assert!(!again.status.success());
     assert!(
         text(&again.stderr).contains("already exists"),
@@ -146,9 +207,41 @@ fn a_name_is_taken_for_good_and_must_be_valid() {
     );
     assert_eq!(text(&again.stdout), "");
 
-    let invalid = server.run(&["delegate", "add", "Phone_Cards"]);
-    assert!(!invalid.status.success());
+    let invalid = server.run_with_input(&["delegate", "add", "Phone_Cards"], "");
+    assert_eq!(invalid.status.code(), Some(2));
     assert_eq!(text(&invalid.stdout), "");
+}
+
+#[tokio::test]
+async fn an_enrolled_digest_cannot_turn_malformed_or_agent_credentials_into_a_controller() {
+    let server = Server::new();
+    for (name, malformed, digest) in [
+        (
+            "short",
+            "wdd_AQ",
+            "fe729bf397c30a052ef162eb2775d02002feaf759f197191ec462b603f327e33",
+        ),
+        (
+            "trailing-bits",
+            "wdd_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB",
+            "d0a37fe36ef1b7bdee812b7bc8b99fdd2cbbc23d25119abbaba81ec26fcfc681",
+        ),
+        (
+            "agent",
+            "wdn_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "25928be821db08890451a479b81bcc1bd13b90b0dacdaf68f32648bad0ccb508",
+        ),
+    ] {
+        let added = server.run_with_input(&["delegate", "add", name], digest);
+        assert!(added.status.success());
+        let db = sqlx::SqlitePool::connect(server.path("db.sqlite").to_str().unwrap())
+            .await
+            .unwrap();
+        assert!(matches!(
+            warden_broker::delegate::authenticate(&db, malformed).await,
+            Err(warden_broker::delegate::DelegateError::Unknown)
+        ));
+    }
 }
 
 #[test]
@@ -182,10 +275,16 @@ fn revoke_ends_the_delegate_and_is_on_record() {
     );
     assert_eq!(server.audit().matches("delegate_revoked").count(), 1);
 
-    // The name stays taken.
+    // Both identities stay taken independently.
     assert!(
         !server
-            .run(&["delegate", "add", "phone-cards"])
+            .run_with_input(&["delegate", "add", "phone-cards"], OTHER)
+            .status
+            .success()
+    );
+    assert!(
+        !server
+            .run(&["delegate", "add", "other-controller"])
             .status
             .success()
     );

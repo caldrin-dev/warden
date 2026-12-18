@@ -27,16 +27,15 @@ pub fn transport_for_fuzzing(data: &[u8]) -> (bool, Option<&str>, Option<String>
     (fetch, branch, dispatch::graph_right(data))
 }
 
-use std::fmt;
-
-use secrecy::{ExposeSecret as _, SecretString};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sqlx::{Row as _, SqlitePool};
 use warden_broker_proto::DelegateName;
 
-use crate::agents::{TokenError, key_hash, random_token};
+use crate::agents::key_hash;
 use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::requests::revocation::commit_with_entries;
-use crate::requests::{RequestError, begin};
+use crate::requests::{RequestError, begin, note_if_not_applied, record};
 
 /// Prefix of every delegate token.
 const TOKEN_PREFIX: &str = "wdd_";
@@ -50,8 +49,8 @@ pub fn is_token(presented: &str) -> bool {
 /// Failure of a delegate operation.
 #[derive(Debug, thiserror::Error)]
 pub enum DelegateError {
-    /// A delegate with this name exists already (revoked ones keep their name).
-    #[error("delegate already exists")]
+    /// Names and digests are unique even after revocation.
+    #[error("delegate already exists with this name or verifier")]
     AlreadyExists,
     /// No delegate matches.
     #[error("unknown delegate")]
@@ -62,43 +61,15 @@ pub enum DelegateError {
     /// The database failed.
     #[error("database error: {0}")]
     Db(#[from] sqlx::Error),
-    /// Making a fresh token failed.
-    #[error("{0}")]
-    Token(#[source] TokenError),
+    /// The operator supplied an invalid verifier.
+    #[error("expected the delegate's lowercase SHA-256 verifier on standard input")]
+    InvalidDigest,
     /// Storing a revocation failed, so it did not happen.
     #[error("the revocation could not be stored: {0}")]
     Revocation(#[source] RequestError),
-    /// The delegate was created but recording that failed, so it was revoked.
-    #[error("delegate creation could not be audited, so the delegate was revoked: {0}")]
+    /// Audit must finish before the verifier can be used.
+    #[error("delegate creation could not be audited: {0}")]
     Unaudited(#[source] AuditError),
-    /// Recording the creation failed and revoking the delegate failed as well.
-    #[error(
-        "delegate creation could not be audited ({audit}) and revoking it failed ({revoke}); \
-         revoke it manually"
-    )]
-    UnauditedNotRevoked {
-        /// Why the audit append failed.
-        audit: AuditError,
-        /// Why the revocation failed.
-        revoke: sqlx::Error,
-    },
-}
-
-/// A freshly generated delegate token. Never printed by `Debug`.
-pub struct DelegateToken(SecretString);
-
-impl DelegateToken {
-    /// The token text; handle with care.
-    #[must_use]
-    pub fn expose(&self) -> &str {
-        self.0.expose_secret()
-    }
-}
-
-impl fmt::Debug for DelegateToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("DelegateToken(<redacted>)")
-    }
 }
 
 /// Listing entry for a delegate. Contains no token material.
@@ -112,54 +83,59 @@ pub struct DelegateInfo {
     pub revoked: Option<i64>,
 }
 
-/// Create a delegate at `now` (unix seconds), record
-/// [`AuditEvent::DelegateAdded`], and return its token. If the audit entry
-/// cannot be written, the delegate is revoked at once so no unaudited
-/// credential stays usable.
+/// Record [`AuditEvent::DelegateAdded`] before making the controller's
+/// verifier usable at `now` (unix seconds). Never hold a write lock across
+/// the audit append. Revocations need the database even if the log stalls.
 ///
 /// # Errors
-/// [`DelegateError::AlreadyExists`] if the name is taken, even by a revoked
-/// delegate; [`DelegateError::Unaudited`] or
-/// [`DelegateError::UnauditedNotRevoked`] if the audit append failed; token
-/// or storage failures.
+/// [`DelegateError::AlreadyExists`] if the name or verifier is taken, even by a revoked
+/// delegate; [`DelegateError::Unaudited`] if the audit append failed, an
+/// invalid digest or a storage failure.
 pub async fn add_audited(
     pool: &SqlitePool,
     audit: &AuditLog,
     name: &DelegateName,
+    digest: &str,
     now: i64,
-) -> Result<DelegateToken, DelegateError> {
-    let token = DelegateToken(random_token(TOKEN_PREFIX).map_err(DelegateError::Token)?);
-    let inserted = sqlx::query("INSERT INTO delegates (name, digest, created) VALUES (?, ?, ?)")
-        .bind(name.as_str())
-        .bind(key_hash(token.expose()))
-        .bind(now)
-        .execute(pool)
-        .await;
-    match inserted {
-        Ok(_) => {}
-        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
-            return Err(DelegateError::AlreadyExists);
-        }
-        Err(e) => return Err(e.into()),
+) -> Result<(), DelegateError> {
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(DelegateError::InvalidDigest);
+    }
+    let taken: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM delegates WHERE name=? OR digest=?)")
+            .bind(name.as_str())
+            .bind(digest)
+            .fetch_one(pool)
+            .await?;
+    if taken {
+        return Err(DelegateError::AlreadyExists);
     }
     let added = AuditEvent::DelegateAdded {
         delegate: name.clone(),
     };
-    if let Err(audit_error) = audit.append(added).await {
-        let revoked = sqlx::query("UPDATE delegates SET revoked = ? WHERE name = ?")
-            .bind(now)
-            .bind(name.as_str())
-            .execute(pool)
-            .await;
-        return Err(match revoked {
-            Ok(_) => DelegateError::Unaudited(audit_error),
-            Err(revoke) => DelegateError::UnauditedNotRevoked {
-                audit: audit_error,
-                revoke,
-            },
-        });
-    }
-    Ok(token)
+    let transition = format!("enrollment of delegate {name}");
+    record(audit, vec![added], &transition)
+        .await
+        .map_err(DelegateError::Unaudited)?;
+    let inserted = sqlx::query("INSERT INTO delegates (name, digest, created) VALUES (?, ?, ?)")
+        .bind(name.as_str())
+        .bind(digest)
+        .bind(now)
+        .execute(pool)
+        .await;
+    let applied = match inserted {
+        Ok(_) => Ok(()),
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+            Err(DelegateError::AlreadyExists)
+        }
+        Err(e) => Err(e.into()),
+    };
+    note_if_not_applied(audit, &applied, &transition).await;
+    applied
 }
 
 /// The active delegate holding `presented`.
@@ -171,6 +147,13 @@ pub async fn authenticate(
     pool: &SqlitePool,
     presented: &str,
 ) -> Result<DelegateName, DelegateError> {
+    let encoded = presented
+        .strip_prefix(TOKEN_PREFIX)
+        .ok_or(DelegateError::Unknown)?;
+    let mut decoded = zeroize::Zeroizing::new([0u8; 32]);
+    if URL_SAFE_NO_PAD.decode_slice(encoded, decoded.as_mut_slice()) != Ok(32) {
+        return Err(DelegateError::Unknown);
+    }
     let row = sqlx::query("SELECT name, revoked FROM delegates WHERE digest = ?")
         .bind(key_hash(presented))
         .fetch_optional(pool)
@@ -243,7 +226,8 @@ fn parse_name(stored: String) -> Result<DelegateName, DelegateError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{TOKEN_PREFIX, is_token, random_token};
+    use super::{TOKEN_PREFIX, is_token};
+    use crate::agents::random_token;
     use secrecy::ExposeSecret as _;
 
     #[test]
@@ -252,5 +236,34 @@ mod tests {
         assert!(is_token(token.expose_secret()));
         assert_eq!(token.expose_secret().len(), 47);
         assert!(!is_token("wdn_abc"));
+    }
+
+    #[tokio::test]
+    async fn failed_enrollment_audit_does_not_activate_or_reserve_a_controller() {
+        use super::{
+            AuditLog, DelegateError, DelegateName, add_audited, authenticate, key_hash, list,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::store::open(&dir.path().join("db.sqlite"))
+            .await
+            .unwrap();
+        let audit = AuditLog::unwritable(&dir.path().join("audit.jsonl"));
+        let name = DelegateName::try_from("controller".to_owned()).unwrap();
+        let bearer = random_token(TOKEN_PREFIX).unwrap();
+        let digest = key_hash(bearer.expose_secret());
+        let result = add_audited(&pool, &audit, &name, &digest, 10).await;
+        assert!(matches!(result, Err(DelegateError::Unaudited(_))));
+        assert_eq!(list(&pool).await.unwrap(), []);
+        let repaired = AuditLog::open(&dir.path().join("audit.jsonl"))
+            .await
+            .unwrap();
+        add_audited(&pool, &repaired, &name, &digest, 11)
+            .await
+            .unwrap();
+        assert_eq!(
+            authenticate(&pool, bearer.expose_secret()).await.unwrap(),
+            name
+        );
     }
 }

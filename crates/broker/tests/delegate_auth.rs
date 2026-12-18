@@ -205,10 +205,65 @@ async fn unknown_and_revoked_delegates_are_refused() {
 #[tokio::test]
 async fn adding_a_delegate_is_audited_without_its_token() {
     let broker = TestBroker::new().await;
-    let token = broker.add_delegate("phone-cards").await;
+    // warden-4pk: the controller already holds its bearer. Even during a
+    // stalled append, nobody may authenticate with the new verifier.
+    let stall = broker.state().audit.stall_appends(|_| true);
+    let enrollment = broker.add_delegate("phone-cards");
+    tokio::pin!(enrollment);
+    tokio::select! {
+        () = stall.until_holding(1) => (),
+        _ = &mut enrollment => panic!("enrollment completed before audit"),
+    }
+    let controllers = warden_broker::delegate::list(&broker.state().pool)
+        .await
+        .unwrap();
+    drop(stall);
+    assert_eq!(controllers, []);
+    let token = enrollment.await;
     let added = broker.audit_events("delegate_added");
     assert_eq!(added.len(), 1, "{added:?}");
     assert_eq!(added[0]["delegate"], "phone-cards");
     let log = std::fs::read_to_string(broker.audit_path()).unwrap();
     assert!(!log.contains(&token));
+}
+
+#[tokio::test]
+async fn enrollment_reports_a_racing_operator_separately_from_storage_failure() {
+    use warden_broker::audit::AuditLog;
+    use warden_broker::delegate::{DelegateError, add_audited, list};
+    use warden_broker_proto::DelegateName;
+
+    let broker = TestBroker::new().await;
+    let state = broker.state();
+    let name = DelegateName::try_from("launcher".to_owned()).unwrap();
+    let digest = "a".repeat(64);
+    let stall = state.audit.stall_appends(|_| true);
+    let adding = add_audited(&state.pool, &state.audit, &name, &digest, 11);
+    tokio::pin!(adding);
+    tokio::select! {
+        () = stall.until_holding(1) => (),
+        _ = &mut adding => panic!("enrollment completed before audit"),
+    }
+    // A second operator can finish while the first log handle is stalled.
+    let other = AuditLog::open(broker.audit_path()).await.unwrap();
+    add_audited(&state.pool, &other, &name, &"b".repeat(64), 10)
+        .await
+        .unwrap();
+    drop(stall);
+    assert!(matches!(adding.await, Err(DelegateError::AlreadyExists)));
+
+    sqlx::query(
+        "CREATE TRIGGER fail_add BEFORE INSERT ON delegates
+        BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    let second = DelegateName::try_from("second".to_owned()).unwrap();
+    let failed = add_audited(&state.pool, &state.audit, &second, &digest, 12).await;
+    assert!(matches!(failed, Err(DelegateError::Db(_))));
+    let active = list(&state.pool).await.unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].created, 10);
+    assert_eq!(broker.audit_events("error").len(), 2);
 }

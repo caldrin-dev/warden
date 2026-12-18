@@ -13,9 +13,8 @@ use crate::server_cli::{open_audit, record_revocation};
 /// The `delegate` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum DelegateCommand {
-    /// Create a delegate approver and print its token once, on stdout. Give
-    /// the token to the app only: whoever holds it can decide the requests a
-    /// delegate may decide.
+    /// Enroll a controller. Read the lowercase SHA-256 digest of its
+    /// locally generated bearer from standard input, optionally followed by LF.
     Add {
         /// The delegate's name.
         name: DelegateName,
@@ -48,12 +47,15 @@ pub async fn run(
     let now = SystemClock.now();
     match command {
         DelegateCommand::Add { name } => {
+            use std::io::Read as _;
+            let mut input = Vec::new();
+            std::io::stdin().lock().take(66).read_to_end(&mut input)?;
+            let digest = std::str::from_utf8(input.strip_suffix(b"\n").unwrap_or(&input))
+                .map_err(|_| super::DelegateError::InvalidDigest)?;
             let audit = open_audit(&audit_path?).await?;
-            let token = super::add_audited(pool, &audit, &name, now)
+            super::add_audited(pool, &audit, &name, digest, now)
                 .await
                 .with_context(|| format!("adding delegate {name}"))?;
-            eprintln!("warning: this token is shown once and cannot be recovered; store it now.");
-            println!("{}", token.expose());
             eprintln!("delegate {name} added");
         }
         DelegateCommand::Configure { name } => {

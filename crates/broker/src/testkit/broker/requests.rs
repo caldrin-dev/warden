@@ -46,13 +46,15 @@ impl TestBroker {
     /// # Panics
     /// If the delegate cannot be added.
     pub async fn add_delegate(&self, name: &str) -> String {
+        use secrecy::ExposeSecret as _;
         let name = DelegateName::try_from(name.to_owned()).expect("valid delegate name");
         let now = self.state.clock.now();
-        delegate::add_audited(&self.state.pool, &self.state.audit, &name, now)
+        let token = agents::random_token("wdd_").expect("test token");
+        let digest = agents::key_hash(token.expose_secret());
+        delegate::add_audited(&self.state.pool, &self.state.audit, &name, &digest, now)
             .await
-            .expect("add delegate")
-            .expose()
-            .to_owned()
+            .expect("add delegate");
+        token.expose_secret().to_owned()
     }
 
     /// Revoke a delegate approver.

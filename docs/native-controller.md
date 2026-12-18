@@ -25,11 +25,19 @@ credential store, out of agent environments, arguments, worktrees, logs,
 reports and browser storage. Never put a real token into a test.
 
 Run operator commands on the broker host with its database and audit
-settings. The lifecycle is separate from agent enrollment.
+settings. The lifecycle is separate from agent enrollment. Have the
+controller generate 32 random bytes with the OS random generator. Its
+bearer is `wdd_` followed by the unpadded base64url encoding of those
+bytes. Store the bearer in the controller's private credential store.
+Compute SHA-256 over that complete ASCII string, including the prefix
+and without a newline. Send only the 64 lowercase hexadecimal digits
+over the authenticated operator channel to the add command. It accepts
+one optional trailing LF. Warden records enrollment in the audit log
+before accepting the verifier. Neither names nor digests can be reused.
 
 | Operator command | Effect |
 | --- | --- |
-| `warden-server delegate add launcher` | Print a new bearer once to standard output. Send it directly through a protected provisioning channel. Initially nothing is permitted. |
+| `warden-server delegate add launcher` | Read the verifier from standard input. Initially nothing is permitted. |
 | `warden-server delegate list` | Show names, creation and revocation times. |
 | `warden-server delegate configure launcher` | Read a complete JSON array from standard input. A successful replacement invalidates prior requests, approvals and active uses. |
 | `warden-server delegate revoke launcher` | Disable this credential permanently, including in-flight uses. Names cannot be reused. |
