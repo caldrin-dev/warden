@@ -6,12 +6,22 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-18
+
+Back up the broker database before upgrading. From 0.24.0 the broker applies
+two one-way migrations. Migration 0016 preserves reductions to GitHub
+installation approvals and 0017 adds native controllers. Upgrade the broker
+first. Leave controllers unconfigured to keep existing workflows unchanged.
+
 ### Added
 
 - Optional native controllers can request a single repository operation
   under an operator-defined ceiling. Warden holds the credentials and can
   stop active calls. Migration 0017 creates empty controller tables.
   Existing agent grants and passkey rules are unchanged.
+- An optional TOML file controls installation approvals. Increasing access
+  requires a passkey. These settings were prepared for 0.25.0 and are
+  shipping for the first time here.
 
 ## [0.25.0] - 2026-12-16
 
