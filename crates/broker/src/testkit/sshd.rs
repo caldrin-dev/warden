@@ -142,11 +142,10 @@ impl Sshd {
         let authorized_keys = match login {
             SshdLogin::Key(key) | SshdLogin::Certificate(key, _) => {
                 let authorized = dir.path().join("authorized_keys");
-                let prefix = match login {
-                    SshdLogin::Certificate(_, principal) => {
-                        format!("cert-authority,principals=\"{principal}\" ")
-                    }
-                    SshdLogin::Key(_) => String::new(),
+                let prefix = if let SshdLogin::Certificate(_, principal) = login {
+                    format!("cert-authority,principals=\"{principal}\" ")
+                } else {
+                    String::new()
                 };
                 write_private(
                     &authorized,
