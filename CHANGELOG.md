@@ -25,6 +25,8 @@ first. Leave controllers unconfigured to keep existing workflows unchanged.
 
 ## [0.25.0] - 2026-12-16
 
+Prepared on this date and first published with 0.26.0. There is no 0.25.0 tag.
+
 ### Added
 
 - An optional broker TOML file controls GitHub installation approvals. The
