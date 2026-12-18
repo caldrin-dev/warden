@@ -39,6 +39,8 @@ pub const LOGIN_PASSWORD_VAR: &str = "WARDEN_TEST_LOGIN_PASSWORD";
 pub enum SshdLogin {
     /// With this public key only.
     Key(PublicKey),
+    /// With a user certificate signed by this throwaway CA, for one principal.
+    Certificate(PublicKey, String),
     /// With the user's password only (Linux; see the module docs).
     #[cfg(target_os = "linux")]
     Password,
@@ -138,11 +140,17 @@ impl Sshd {
                 .expect("writing to a String cannot fail");
         }
         let authorized_keys = match login {
-            SshdLogin::Key(key) => {
+            SshdLogin::Key(key) | SshdLogin::Certificate(key, _) => {
                 let authorized = dir.path().join("authorized_keys");
+                let prefix = match login {
+                    SshdLogin::Certificate(_, principal) => {
+                        format!("cert-authority,principals=\"{principal}\" ")
+                    }
+                    SshdLogin::Key(_) => String::new(),
+                };
                 write_private(
                     &authorized,
-                    &format!("{}\n", key.to_openssh().expect("encode login key")),
+                    &format!("{prefix}{}\n", key.to_openssh().expect("encode login key")),
                 );
                 writeln!(
                     config,

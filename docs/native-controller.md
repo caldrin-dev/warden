@@ -1,0 +1,165 @@
+# Native controllers
+
+A trusted launcher can ask Warden to perform one operation for a verified
+native session. A controller can approve its own requests inside a ceiling
+set by the broker operator. **Anyone with the controller credential and
+access through the owner's Serve identity can exercise that ceiling.**
+Leave it empty unless the launcher can establish and supervise the actual
+process that will receive the result.
+
+The controller checks the active process, launch generation, enrolled
+checkout, permitted repositories, local rule or human decision and caller
+liveness. Warden authenticates the controller and independently checks
+every operation. It cannot inspect a remote process. Agent labels, working
+directories and signed agent requests have no authority on these routes.
+Existing agents, grants, passkeys and release approval use their original
+protocols. No agent can claim a controller decision.
+
+## Operator setup
+
+Start with the [usual private ingress](deployment.md#2-tailscale). Expose
+only the agent listener through Serve. Prevent direct untrusted access to
+its socket. The controller must verify the broker's HTTPS identity and
+disable redirects. Keep its credential in the controller service's private
+credential store, out of agent environments, arguments, worktrees, logs,
+reports and browser storage. Never put a real token into a test.
+
+Run operator commands on the broker host with its database and audit
+settings. The lifecycle is separate from agent enrollment.
+
+| Operator command | Effect |
+| --- | --- |
+| `warden-server delegate add launcher` | Print a new bearer once to standard output. Send it directly through a protected provisioning channel. Initially nothing is permitted. |
+| `warden-server delegate list` | Show names, creation and revocation times. |
+| `warden-server delegate configure launcher` | Read a complete JSON array from standard input. A successful replacement invalidates prior requests, approvals and active uses. |
+| `warden-server delegate revoke launcher` | Disable this credential permanently, including in-flight uses. Names cannot be reused. |
+
+Review the whole policy before replacement. Keep a private operator copy.
+For example, the following single entry permits one project to look up
+repository metadata. Obtain the immutable repository ID from a trusted
+source. The name is lowercase and must match the installation's response.
+
+```json
+[
+  {
+    "project": "33333333-3333-4333-8333-333333333333",
+    "repository": "example/service",
+    "repository_id": 1001,
+    "permission": {"kind":"github","right":"metadata:read"}
+  }
+]
+```
+
+All entries require a project UUID and a repository. Supply
+`repository_id` only for GitHub, fetch and push, with the same ID for every
+entry for that repository. The maximum policy is 1,024 entries and 256 KiB.
+Permission objects are independent.
+
+| Example | Limit |
+| --- | --- |
+| `{"kind":"github","right":"pull_requests:read"}` | One exact right. Each right in a compound operation needs its own entry. |
+| `{"kind":"fetch"}` | Git upload-pack discovery and version 2 reads. |
+| `{"kind":"push","prefix":"topic/"}` | One non-deleting branch update below this prefix, including discovery. No tags, default branch, protected branches, branch rules or push options. |
+| `{"kind":"api","secret":"monitor","method":"GET","prefix":"/v1/status"}` | An HTTPS secret already configured for that method and path. Prefix matching requires a segment boundary. |
+| `{"kind":"ssh","target":"build","user":"builder"}` | An exec command as the named non-root user on an existing pinned target. Use a restricted target account. |
+| `{"kind":"commit"}` | An SSH signature on a parsed Git commit. No tag, release or arbitrary signing. |
+
+GitHub allows classified repository metadata, content, releases, issues,
+pull requests, checks, actions and statuses reads. Separate writes cover
+selected pull request and issue operations and merging with an expected
+head SHA. Only `contents`, `issues` and `pull_requests` have write rights.
+GitHub App permissions and Warden's sensitive permissions policy still
+apply. No endpoint returns the installation token. The current controllers
+do not support arbitrary GraphQL, user or installation administration,
+release publishing or interactive SSH forwarding.
+
+## Wire protocol
+
+Use the private agent listener under `/v1/delegate`. Send exactly one
+`Authorization: Bearer` header with the controller token. The owner's
+Serve login is mandatory. Do not mix in device or signed-agent headers.
+The [conformance cases](../crates/broker/tests/fixtures/native-v1.json)
+show the version 1 envelope and negative examples.
+
+1. Prepare the exact operation bytes. For GitHub, send these to
+   `POST /classify` first. It returns the inferred `action`, `repository`
+   and lowercase SHA-256 `digest`. Classification makes no upstream call
+   and authorizes nothing. Verify the result against the enrollment.
+2. Send `POST /native` with version 1, four distinct canonical UUIDv4
+   strings for session, generation, project and nonce, provider
+   (`claude` or `codex`), repository, action, digest, and `issued` and
+   `expires` as Unix seconds. Use a fresh nonce and a lifetime of at most
+   300 seconds. The response contains `intent`, `fingerprint` and `state`.
+   Check the entire returned intent and retain the broker's fingerprint.
+   An identical create is idempotent. A different use of that nonce conflicts.
+3. `GET /requests` returns only this controller's pending envelopes.
+   Reconcile with `GET /native/{nonce}`. Any unfamiliar launch must be
+   canceled. Never infer approval from a pending list entry disappearing.
+4. Send `POST /native/{nonce}/decision` with `fingerprint` and `choice`
+   (`approve`, `deny`, `cancel` or `revoke`). Approve only while the
+   exact local caller and decision remain valid.
+5. Send the original bytes once to `POST /native/{nonce}/use`. Supply
+   `X-Controller-Session`, `X-Controller-Generation` and `X-Operation`
+   with the session UUID, generation UUID and broker fingerprint.
+   Consumption is atomic and precedes dispatch. A consumed request may
+   already have changed upstream state. Never replay it after response loss.
+6. Withdraw active calls with `revoke`. On termination send
+   `POST /native/close/{generation}`, verify the returned `closed` UUID
+   and retry uncertain cleanup. A closed launch remains fenced across
+   restart. Resume with a fresh generation verified by the launcher.
+
+### Operation bytes
+
+- GitHub takes JSON with `repository`, `method`, `path`, optional `query`,
+  `accept` and `body_b64`. The action carries the method, path and sorted
+  comma-separated rights. The broker parses the payload again before use,
+  verifies node ownership for mutations and checks the selected App.
+- Git takes the literal bytes `advertise` or `rpc` followed by a newline
+  and the pkt-line body. The action is `fetch` or `push`. A successful
+  reply streams a Git advertisement or result, capped at 512 MiB. Truncated
+  transfers and stream errors are failures.
+- API takes JSON with a list of header pairs in `headers` and optional
+  `query` and `body_b64`. The action contains `secret`, `method` and
+  `path`. As with GitHub, the JSON reply contains the upstream status,
+  selected headers, base64 body and redaction count. Check the status.
+- SSH takes JSON with `command` and optional `stdin_b64`. The action
+  carries `target` and `user`. The reply returns the exit `status`,
+  `stdout_b64` and `stderr_b64`. Combined output is limited to 4 MiB.
+- Commit takes the exact Git commit payload. The response carries the SSH
+  `signature`, `commit` and `public_key`. Verify the key and signature
+  locally before handing them to Git.
+
+Each action has a `kind`. Use standard padded base64. Request limits are
+16 KiB for envelopes, 1 KiB for decisions, 256 KiB for commits, 16 MiB for
+Git and 2 MiB for other operations. A controller may create up to 128 new
+requests per minute and have up to 128 pending or approved at a time.
+Ordinary agent signature processing, controller decisions and long-running
+operations have separate body budgets. A controller shares the proxy and
+relay capacity limits and has its own usage counts under the broker limits.
+
+## Revocation and recovery
+
+Treat an invalid response, broken stream, unavailable broker or unknown
+permission as a refusal. A 409 can mean the request was consumed.
+A 429 indicates capacity or usage limits. Check state before any recovery.
+Track active calls locally. On restart cancel obsolete decisions and close
+all previous generations before releasing work. Store only recovery IDs and
+the decisions needed for cleanup. Do not persist bodies or credentials
+with them.
+
+For an emergency stop revoke the controller. To disable all operations while
+keeping its identity configure `[]`. Both commit the cut even without a
+working audit file. Check the error output for queued entries and restore
+audit service. The log records the session, generation, nonce, repository,
+resource and outcome. Signing also records the payload hash and public key
+fingerprint. Closed operations expire from the database after the longest
+usage window, at least a day past their expiry. Closure markers remain.
+
+Revocation prevents future use and interrupts active transfers. It cannot
+undo a completed write, erase bytes already delivered, or guarantee that a
+remote job exits when its connection closes. An authorized shell can act
+with the target account's full rights, including any elevation the target
+allows. Repository checks cannot prove the origin of commit bytes.
+A malicious host administrator or a compromised launcher is outside the
+process identity guarantee. Keep broader actions behind individual passkey
+approval in the normal Warden workflow.

@@ -246,6 +246,29 @@ pub(crate) struct Onward {
     cut: Arc<Cutoff>,
 }
 
+/// Both login forms stay inside the broker. A certificate login has a
+/// fresh private key for just this connection and is never serialized.
+pub(crate) enum Login {
+    Relay(RelayCredential),
+    Certificate(Arc<ssh_key::PrivateKey>, Box<ssh_key::Certificate>),
+}
+
+impl Onward {
+    pub(crate) fn on_cancel(&self) -> DisconnectGuard {
+        DisconnectGuard(Some(self.cut.clone()))
+    }
+}
+
+pub(crate) struct DisconnectGuard(Option<Arc<Cutoff>>);
+
+impl Drop for DisconnectGuard {
+    fn drop(&mut self) {
+        if let Some(cut) = self.0.take() {
+            cut.now();
+        }
+    }
+}
+
 /// Connect to `target`, verify its host key, and log in as `user` with
 /// `credential`. Each step (connecting and the handshake, logging in,
 /// opening the channel) must finish within `timeout`. The credential is
@@ -254,6 +277,15 @@ pub(crate) async fn connect(
     target: &SshTarget,
     user: &UnixUser,
     credential: RelayCredential,
+    timeout: Duration,
+) -> Result<Onward, OnwardError> {
+    connect_with(target, user, Login::Relay(credential), timeout).await
+}
+
+pub(crate) async fn connect_with(
+    target: &SshTarget,
+    user: &UnixUser,
+    credential: Login,
     timeout: Duration,
 ) -> Result<Onward, OnwardError> {
     let host_key_algorithms = host_key_algorithms(&target.host_keys);
@@ -286,11 +318,14 @@ pub(crate) async fn connect(
             .set_nodelay(true)
             .map_err(|_| OnwardError::Unreachable)?;
         let (socket, cut) = with_cutoff(socket).map_err(|_| OnwardError::Unreachable)?;
-        Ok::<_, OnwardError>((client::connect_stream(config, socket, handler).await, cut))
+        // russh starts a task before key exchange completes. On cancellation
+        // the task can retain the socket, so actively shut it down.
+        let guard = DisconnectGuard(Some(Arc::new(cut)));
+        Ok::<_, OnwardError>((client::connect_stream(config, socket, handler).await, guard))
     })
     .await;
-    let (mut handle, cut) = match connected {
-        Ok(Ok((Ok(handle), cut))) => (handle, Arc::new(cut)),
+    let (mut handle, mut guard) = match connected {
+        Ok(Ok((Ok(handle), guard))) => (handle, guard),
         // The handshake fails when the target has no host key of a pinned
         // type, or when its host key is refused: say so.
         Ok(Ok((
@@ -308,7 +343,7 @@ pub(crate) async fn connect(
     };
     let login = tokio::time::timeout(timeout, async {
         match &credential {
-            RelayCredential::Key(text) => {
+            Login::Relay(RelayCredential::Key(text)) => {
                 let key = russh::keys::PrivateKey::from_openssh(text.as_str())
                     .map_err(|_| OnwardError::BadCredential)?;
                 handle
@@ -319,8 +354,12 @@ pub(crate) async fn connect(
                     .await
                     .map_err(|_| OnwardError::Unreachable)
             }
-            RelayCredential::Password(password) => handle
+            Login::Relay(RelayCredential::Password(password)) => handle
                 .authenticate_password(user.as_str(), password.as_str())
+                .await
+                .map_err(|_| OnwardError::Unreachable),
+            Login::Certificate(key, cert) => handle
+                .authenticate_openssh_cert(user.as_str(), key.clone(), cert.as_ref().clone())
                 .await
                 .map_err(|_| OnwardError::Unreachable),
         }
@@ -349,7 +388,7 @@ pub(crate) async fn connect(
     Ok(Onward {
         handle,
         channel,
-        cut,
+        cut: guard.0.take().ok_or(OnwardError::Unreachable)?,
     })
 }
 

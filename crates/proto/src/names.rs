@@ -1,5 +1,5 @@
-//! Validated names and the goal text: agent, target, secret and Unix user
-//! names, and the purpose of a request.
+//! Validated names and the goal text: agent, delegate, target, secret and
+//! Unix user names, and the purpose of a request.
 
 use std::fmt;
 use std::str::FromStr;
@@ -21,12 +21,17 @@ fn is_name(s: &str, first: impl Fn(u8) -> bool, rest: impl Fn(u8) -> bool) -> bo
 #[serde(try_from = "String", into = "String")]
 pub struct AgentName(String);
 
+/// `^[a-z0-9][a-z0-9-]{0,31}$`, the form of agent and delegate names.
+fn is_principal_name(value: &str) -> bool {
+    let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    is_name(value, alnum, |b| alnum(b) || b == b'-')
+}
+
 impl TryFrom<String> for AgentName {
     type Error = ParseError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-        if is_name(&value, alnum, |b| alnum(b) || b == b'-') {
+        if is_principal_name(&value) {
             Ok(Self(value))
         } else {
             Err(ParseError::new(
@@ -37,6 +42,29 @@ impl TryFrom<String> for AgentName {
     }
 }
 string_newtype!(AgentName);
+
+/// Name of a delegate approver, an app the owner trusts to decide some
+/// requests: `^[a-z0-9][a-z0-9-]{0,31}$`, like an agent name. A delegate is
+/// never an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct DelegateName(String);
+
+impl TryFrom<String> for DelegateName {
+    type Error = ParseError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if is_principal_name(&value) {
+            Ok(Self(value))
+        } else {
+            Err(ParseError::new(
+                "delegate name",
+                "must match ^[a-z0-9][a-z0-9-]{0,31}$",
+            ))
+        }
+    }
+}
+string_newtype!(DelegateName);
 
 /// Name of a target: `^[a-z0-9][a-z0-9-]{0,31}$`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

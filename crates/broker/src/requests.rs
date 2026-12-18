@@ -21,8 +21,8 @@ use sqlx::{Row as _, SqlitePool};
 use url::Url;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{
-    AgentName, CreateRequest, Fingerprint, GithubTokenGrant, GrantAccess, GrantView, Id,
-    TargetName, UnixUser,
+    AgentName, CreateRequest, DelegateName, Fingerprint, GithubTokenGrant, GrantAccess, GrantView,
+    Id, TargetName, UnixUser,
 };
 
 use crate::agents::AgentError;
@@ -429,6 +429,8 @@ pub struct Requests {
     sessions: Arc<LiveSessions>,
     /// Proxied calls in flight, stopped when their grant is revoked.
     proxy_calls: Arc<CallSlots>,
+    relay_slots: Arc<std::sync::OnceLock<Arc<crate::relay::SessionSlots>>>,
+    native_refusals: Arc<Throttle<DelegateName, u64>>,
     /// Held while writing the waiting audit entries to the log.
     entry_writer: Arc<tokio::sync::Mutex<()>>,
     /// How long a change waits for its entries to be written, when a test has
@@ -498,6 +500,33 @@ enum Scope {
 }
 
 impl Requests {
+    /// Native requests share the broker's configured use limits. Count
+    /// across a controller rather than resetting on each one-shot grant.
+    pub(crate) const fn controller_limits(&self) -> (u32, u32, u32, u32) {
+        (
+            self.commit_signing_per_day,
+            self.github_token_per_hour,
+            self.proxy_calls_per_day,
+            self.relay_sessions_per_day,
+        )
+    }
+
+    pub(crate) fn relay_slots(
+        &self,
+        total: usize,
+        per_grant: usize,
+    ) -> Arc<crate::relay::SessionSlots> {
+        self.relay_slots
+            .get_or_init(|| crate::relay::SessionSlots::new(total, per_grant))
+            .clone()
+    }
+
+    pub(crate) async fn native_refusal(&self, name: &DelegateName, event: AuditEvent) {
+        self.native_refusals
+            .record(&self.audit, name, self.clock.now(), 1, event)
+            .await;
+    }
+
     /// Build the service. Approval links are `<public_url>/approve/<token>`.
     /// Relay targets can be requested only when `relay` (where agents reach
     /// the relay) is given. Agents are held to the default [`RequestLimits`];
@@ -547,6 +576,18 @@ impl Requests {
             clock,
             relay: relay.map(Arc::new),
             sessions: LiveSessions::new(),
+            relay_slots: Arc::default(),
+            native_refusals: throttles.throttle(
+                "a refused controller request",
+                Allowance {
+                    per_key: REFUSALS_PER_MINUTE,
+                    overall: None,
+                },
+                Summary::PerKey(|delegate, count| AuditEvent::NativeRefusalsHeld {
+                    delegate,
+                    count,
+                }),
+            ),
             proxy_calls: CallSlots::new(calls.max_calls_per_agent, calls.max_calls),
             entry_writer: Arc::default(),
             #[cfg(feature = "testkit")]

@@ -64,6 +64,8 @@ pub struct Scripted {
     pub gate: Option<Gate>,
     /// Whether the body goes in 1 KiB chunks, with no `Content-Length`.
     pub chunked: bool,
+    /// Send just headers and leave the response open until disconnected.
+    pub stall_body: bool,
 }
 
 impl Scripted {
@@ -76,6 +78,7 @@ impl Scripted {
             body: Vec::new(),
             gate: None,
             chunked: false,
+            stall_body: false,
         }
     }
 
@@ -165,6 +168,7 @@ impl Default for Gate {
 /// - `/binary`: [`BINARY_BODY`], which is not UTF-8;
 /// - anything else: `200` with `hello from upstream`.
 pub struct HttpsUpstream {
+    routes: ScriptedRoutes,
     origin: Url,
     ca_pem: String,
     received: Arc<Mutex<Vec<Received>>>,
@@ -185,10 +189,12 @@ impl Drop for HttpsUpstream {
 }
 
 type Log = Arc<Mutex<Vec<Received>>>;
+type ScriptedRoutes = Arc<Mutex<VecDeque<(String, Scripted)>>>;
 
 /// What the handlers share.
 #[derive(Clone)]
 struct Shared {
+    routes: ScriptedRoutes,
     log: Log,
     /// How many `/hang` and `/drip` calls the caller walked away from.
     abandoned: Arc<watch::Sender<u64>>,
@@ -235,6 +241,7 @@ impl HttpsUpstream {
             .expect("bind upstream listener");
         let port = listener.local_addr().expect("upstream address").port();
         let received: Log = Arc::default();
+        let responses = ScriptedRoutes::default();
         let abandoned = Arc::new(watch::Sender::new(0));
         let released = Arc::new(watch::Sender::new(false));
         let scripts: Arc<Mutex<VecDeque<Scripted>>> = Arc::default();
@@ -243,6 +250,7 @@ impl HttpsUpstream {
         let token_calls = Arc::new(watch::Sender::new(0));
         let github_release = GithubReleaseFake::default();
         let router = Router::new().fallback(handle).with_state(Shared {
+            routes: responses.clone(),
             log: received.clone(),
             abandoned: abandoned.clone(),
             released: released.clone(),
@@ -254,6 +262,7 @@ impl HttpsUpstream {
         });
         let server = tokio::spawn(serve(listener, acceptor, router)).abort_handle();
         Self {
+            routes: responses,
             origin: Url::parse(&format!("https://localhost:{port}")).expect("upstream origin"),
             ca_pem,
             received,
@@ -332,6 +341,17 @@ impl HttpsUpstream {
     /// Let calls to `/held` answer.
     pub fn release_held(&self) {
         self.released.send_replace(true);
+    }
+
+    /// Queue a response to a specific path including its query string.
+    ///
+    /// # Panics
+    /// If the local fixture lock is poisoned.
+    pub fn script_route(&self, path: &str, answer: Scripted) {
+        self.routes
+            .lock()
+            .unwrap()
+            .push_back((path.to_owned(), answer));
     }
 
     /// Queue the response for the next call to the GitHub token route.
@@ -479,6 +499,14 @@ async fn handle(State(shared): State<Shared>, req: Request) -> Response {
             headers: parts.headers.clone(),
             body: body.clone(),
         });
+    let scripted = shared
+        .routes
+        .lock()
+        .unwrap()
+        .pop_front_if(|(name, _)| *name == path_and_query);
+    if let Some((_, reply)) = scripted {
+        return answer_scripted(reply).await;
+    }
     if let Some(response) = shared
         .github_release
         .route(&parts.method, &path_and_query, &parts.headers, &body)
@@ -605,7 +633,9 @@ pub(super) async fn answer_scripted(scripted: Scripted) -> Response {
         // The sender lives in the gate this response holds, so this cannot fail.
         let _ = gate.subscribe().wait_for(|open| *open).await;
     }
-    let body = if scripted.chunked {
+    let body = if scripted.stall_body {
+        Body::from_stream(tokio_stream::pending::<std::io::Result<axum::body::Bytes>>())
+    } else if scripted.chunked {
         in_chunks(scripted.body)
     } else {
         Body::from(scripted.body)

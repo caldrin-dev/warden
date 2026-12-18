@@ -94,6 +94,12 @@ and secure by construction.
 
 ## 5. Actors and trust
 
+A [native controller](native-controller.md) can also act as a limited
+approver. Its operations are independent of ordinary agent grants. The
+broker consumes one immutable request before dispatch and retains the
+authority to stop delivery. The controller must supervise the local caller
+and close an obsolete generation even after a crash.
+
 | Actor | Trust |
 |---|---|
 | Owner (phone, workstation) | Root of trust. Holds the passkey. Edits 1Password. |

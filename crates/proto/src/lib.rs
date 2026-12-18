@@ -74,7 +74,7 @@ mod words;
 pub use self::grant::{
     ApiGrant, GrantAccess, GrantView, ProxyRequest, ProxyResponse, RelayGrant, SshGrant,
 };
-pub use self::names::{AgentName, Goal, SecretName, TargetName, UnixUser};
+pub use self::names::{AgentName, DelegateName, Goal, SecretName, TargetName, UnixUser};
 pub use self::session::{SessionLabel, SessionLink};
 pub use self::window::Window;
 pub use commit_signing::CommitSigningGrant;

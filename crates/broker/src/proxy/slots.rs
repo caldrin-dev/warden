@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
-use warden_broker_proto::{AgentName, Id};
+use warden_broker_proto::{AgentName, DelegateName, Id};
 
 /// Why a call got no slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -147,6 +147,7 @@ impl LiveCall {
 struct Counts {
     total: usize,
     per_agent: HashMap<AgentName, usize>,
+    controllers: HashMap<DelegateName, usize>,
     calls: BTreeMap<u64, LiveCall>,
     next: u64,
 }
@@ -159,7 +160,46 @@ pub struct CallSlots {
     counts: Mutex<Counts>,
 }
 
+/// Uses the same global count as a regular agent without creating a
+/// synthetic agent or a reusable grant. Revocation uses the native nonce.
+pub(crate) struct ControllerSlot {
+    slots: Arc<CallSlots>,
+    name: DelegateName,
+}
+
+impl Drop for ControllerSlot {
+    fn drop(&mut self) {
+        let mut counts = self.slots.lock();
+        counts.total = counts.total.saturating_sub(1);
+        if let Entry::Occupied(mut held) = counts.controllers.entry(self.name.clone()) {
+            if *held.get() <= 1 {
+                held.remove();
+            } else {
+                *held.get_mut() -= 1;
+            }
+        }
+    }
+}
+
 impl CallSlots {
+    pub(crate) fn try_controller(
+        self: &Arc<Self>,
+        name: &DelegateName,
+    ) -> Result<ControllerSlot, TooManyCalls> {
+        let mut counts = self.lock();
+        if counts.total >= self.max_total
+            || counts.controllers.get(name).copied().unwrap_or_default() >= self.max_per_agent
+        {
+            return Err(TooManyCalls);
+        }
+        counts.total += 1;
+        *counts.controllers.entry(name.clone()).or_default() += 1;
+        Ok(ControllerSlot {
+            slots: self.clone(),
+            name: name.clone(),
+        })
+    }
+
     /// Limits of `max_per_agent` calls for one agent and `max_total` overall.
     #[must_use]
     pub fn new(max_per_agent: usize, max_total: usize) -> Arc<Self> {

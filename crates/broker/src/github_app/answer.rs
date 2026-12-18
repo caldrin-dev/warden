@@ -42,6 +42,10 @@ pub(super) struct Answer {
 }
 
 impl Answer {
+    pub(super) fn names_only(&self, repo: &RepoName) -> bool {
+        matches!(self.repositories.as_slice(),[only] if only.full_name.eq_ignore_ascii_case(repo.as_str()))
+    }
+
     /// The answer in `raw`, whose token must expire after `now` and within two
     /// hours.
     pub(super) fn parse(raw: &[u8], now: i64) -> Result<Self, MintError> {

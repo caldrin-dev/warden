@@ -35,6 +35,20 @@ warden-broker = { path = "../crates/broker", version = "0.25.0", features = ["fu
 warden-broker-proto = { path = "../crates/proto", version = "0.25.0" }
 
 [[bin]]
+name = "controller_transport"
+path = "fuzz_targets/controller_transport.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "controller_envelope"
+path = "fuzz_targets/controller_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "signed_headers"
 path = "fuzz_targets/signed_headers.rs"
 test = false

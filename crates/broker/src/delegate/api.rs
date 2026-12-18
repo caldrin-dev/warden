@@ -1,0 +1,188 @@
+//! The delegate API, `/v1/delegate/…`: for delegates only (see
+//! [`super::auth::AuthedDelegate`]), on the agent API listener.
+
+use axum::routing::{get, post};
+use axum::{
+    Extension, Json, Router,
+    body::Bytes,
+    extract::{Path, Request, State},
+};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+use super::{Failure, auth::AuthedDelegate, dispatch, intent::Intent, requests};
+use crate::{
+    AppState,
+    load::{BodyBudget, BodyReservation},
+};
+
+/// The delegate routes use separate body budgets. [`crate::api::router`]
+/// supplies state and the shared ingress checks.
+pub fn routes() -> Router<AppState> {
+    // Long Git, SSH and API operations cannot reserve memory needed by
+    // ordinary agent authentication or the controller's revocation path.
+    let control = Router::new()
+        .route("/v1/delegate/native/{nonce}/decision", post(decide))
+        .layer(Extension(BodyBudget::new(128 * 1024)));
+    let uses = Router::new()
+        .route("/v1/delegate/native/{nonce}/use", post(execute))
+        .layer(Extension(BodyBudget::new(32 * 1024 * 1024)));
+    Router::new()
+        .route("/v1/delegate/requests", get(pending))
+        .route("/v1/delegate/native", post(create))
+        .route("/v1/delegate/classify", post(classify))
+        .route("/v1/delegate/native/{nonce}", get(status))
+        .route("/v1/delegate/native/close/{generation}", post(close))
+        .layer(Extension(BodyBudget::new(8 * 1024 * 1024)))
+        .merge(control)
+        .merge(uses)
+}
+
+async fn body(
+    budget: &BodyBudget,
+    request: Request,
+    limit: usize,
+) -> Result<(Bytes, BodyReservation), Failure> {
+    let permit = budget.try_reserve(limit).ok_or(Failure::Busy)?;
+    let bytes = tokio::time::timeout(
+        Duration::from_secs(15),
+        axum::body::to_bytes(request.into_body(), limit),
+    )
+    .await
+    .map_err(|_| Failure::Invalid)?
+    .map_err(|_| Failure::Invalid)?;
+    Ok((bytes, permit))
+}
+
+/// Only typed controller envelopes are visible. No ordinary agent requests
+/// can be approved through these endpoints.
+async fn pending(
+    AuthedDelegate(name): AuthedDelegate,
+    State(s): State<AppState>,
+) -> Result<Json<Value>, Failure> {
+    Ok(Json(json!({"requests":requests::pending(&s,&name).await?})))
+}
+
+async fn classify(
+    AuthedDelegate(_): AuthedDelegate,
+    Extension(b): Extension<BodyBudget>,
+    request: Request,
+) -> Result<Json<Value>, Failure> {
+    let (data, _permit) = body(&b, request, 2 * 1024 * 1024).await?;
+    Ok(Json(dispatch::classify(&data)?))
+}
+
+async fn create(
+    AuthedDelegate(name): AuthedDelegate,
+    State(s): State<AppState>,
+    Extension(b): Extension<BodyBudget>,
+    request: Request,
+) -> Result<Json<requests::Entry>, Failure> {
+    let (data, _permit) = body(&b, request, 16384).await?;
+    let intent = Intent::parse(&data).ok_or(Failure::Invalid)?;
+    match requests::create(&s, &name, &intent).await {
+        Ok(entry) => Ok(Json(entry)),
+        Err(e) => {
+            s.requests
+                .native_refusal(&name, intent.event(&name, "request_refused"))
+                .await;
+            Err(e)
+        }
+    }
+}
+
+async fn status(
+    AuthedDelegate(name): AuthedDelegate,
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<requests::Entry>, Failure> {
+    Ok(Json(requests::get(&s, &name, &id).await?))
+}
+
+async fn decide(
+    AuthedDelegate(name): AuthedDelegate,
+    State(s): State<AppState>,
+    Extension(b): Extension<BodyBudget>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Json<requests::Entry>, Failure> {
+    let (data, _permit) = body(&b, request, 1024).await?;
+    let choice = serde_json::from_slice(&data).map_err(|_| Failure::Invalid)?;
+    Ok(Json(requests::decide(&s, &name, &id, choice).await?))
+}
+
+async fn close(
+    AuthedDelegate(name): AuthedDelegate,
+    State(s): State<AppState>,
+    Path(generation): Path<String>,
+) -> Result<Json<Value>, Failure> {
+    requests::close(&s, &name, &generation).await?;
+    Ok(Json(json!({"closed":generation})))
+}
+
+async fn execute(
+    AuthedDelegate(name): AuthedDelegate,
+    State(s): State<AppState>,
+    Extension(b): Extension<BodyBudget>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<axum::response::Response, Failure> {
+    use axum::response::IntoResponse as _;
+    let e = requests::get(&s, &name, &id).await?;
+    let claims = [
+        ("x-controller-session", &e.intent.session),
+        ("x-controller-generation", &e.intent.generation),
+        ("x-operation", &e.fingerprint),
+    ];
+    for (header, expected) in claims {
+        let mut values = request.headers().get_all(header).iter();
+        if values
+            .next()
+            .is_none_or(|v| v.as_bytes() != expected.as_bytes())
+            || values.next().is_some()
+        {
+            s.requests
+                .native_refusal(&name, e.intent.event(&name, "mismatched_use"))
+                .await;
+            return Err(Failure::Denied);
+        }
+    }
+    let (data, permit) = body(&b, request, dispatch::body_limit(&e.intent.action)).await?;
+    let response = match tokio::time::timeout_at(e.deadline, dispatch::run(&s, &name, &e, data))
+        .await
+        .unwrap_or(Err(Failure::Expired))
+    {
+        Ok(response) => response,
+        Err(error) => {
+            s.requests
+                .native_refusal(&name, e.intent.event(&name, "use_refused_or_failed"))
+                .await;
+            return Err(error);
+        }
+    };
+    let outcome = match &response {
+        dispatch::Reply::Git(_) => "stream_started".to_owned(),
+        dispatch::Reply::Data(data) => match data["status"].as_u64() {
+            Some(status) if matches!(e.intent.action, super::intent::Action::Ssh { .. }) => {
+                format!("ssh_exit_{status}")
+            }
+            Some(status) => format!("http_{status}"),
+            None => "completed".to_owned(),
+        },
+    };
+    s.audit.append(e.intent.event(&name, &outcome)).await?;
+    if !matches!(
+        tokio::time::timeout_at(e.deadline, requests::live(&s, &name, &e)).await,
+        Ok(Ok(()))
+    ) || tokio::time::Instant::now() >= e.deadline
+    {
+        s.audit
+            .append(e.intent.event(&name, "response_withheld"))
+            .await?;
+        return Err(Failure::Expired);
+    }
+    Ok(match response {
+        dispatch::Reply::Data(v) => Json(v).into_response(),
+        dispatch::Reply::Git(stream) => stream.relay(s, name, e, permit),
+    })
+}

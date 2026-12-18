@@ -319,6 +319,11 @@ after authenticating the machine.
 
 ## What warden offers here
 
+A [managed native session](native-controller.md) may instead receive one
+operation through its launcher. These decisions never appear as an ordinary
+agent grant. If the controller refuses, keep the operation stopped.
+The usual owner passkey workflow still applies to broader permissions.
+
 `warden list` shows what this agent may ask the broker for: the SSH targets
 and their users, the API secrets and their methods, and whether GitHub tokens,
 commit signing and releases are available. It asks no one and changes nothing.

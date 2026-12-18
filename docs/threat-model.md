@@ -75,6 +75,16 @@ from, not that it is safe for real use.
 
 ## Actors and trust
 
+An optional [native controller](native-controller.md) is a trusted approver
+for its explicit operator ceiling. It attests to the process, generation,
+logical session, working tree and owner decision. The broker independently
+binds a nonce and payload hash to the selected target, operation and rights.
+A compromised controller with the owner's Serve identity can fabricate
+these attestations and exercise its full ceiling. An ordinary agent must
+never receive this credential. The controller cannot authorize another
+agent's request or retrieve upstream keys. The target user's effective SSH
+privileges include any elevation granted by the remote host.
+
 | Actor | Trust |
 |---|---|
 | Owner (phone, workstation) | Root of trust. Holds the passkey. Edits the 1Password vault. |

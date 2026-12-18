@@ -195,23 +195,13 @@ pub enum AgentError {
 pub struct AgentKey(SecretString);
 
 impl AgentKey {
-    /// A fresh key. Every intermediate buffer holding key material is
-    /// zeroized, and the key text is built in a `String` of exactly its final
-    /// length, so turning it into a [`SecretString`] does not reallocate and
-    /// leave a copy behind.
+    /// A fresh key, made by [`random_token`].
     fn generate() -> Result<Self, AgentError> {
-        let mut bytes = Zeroizing::new([0_u8; KEY_BYTES]);
-        getrandom::fill(bytes.as_mut_slice()).map_err(AgentError::Random)?;
-        let mut encoded = Zeroizing::new([0_u8; KEY_ENCODED_LEN]);
-        let written = URL_SAFE_NO_PAD
-            .encode_slice(bytes.as_slice(), encoded.as_mut_slice())
-            .map_err(AgentError::Encoding)?;
-        let mut key = String::with_capacity(KEY_PREFIX.len() + KEY_ENCODED_LEN);
-        key.push_str(KEY_PREFIX);
-        // base64url output is ASCII; each byte is pushed as its own char so no
-        // temporary `str` copy is made.
-        key.extend(encoded[..written].iter().copied().map(char::from));
-        Ok(Self(SecretString::from(key)))
+        match random_token(KEY_PREFIX) {
+            Ok(key) => Ok(Self(key)),
+            Err(TokenError::Random(e)) => Err(AgentError::Random(e)),
+            Err(TokenError::Encoding(e)) => Err(AgentError::Encoding(e)),
+        }
     }
 
     /// The key text; handle with care.
@@ -242,7 +232,38 @@ pub struct AgentInfo {
     pub fingerprint: Option<String>,
 }
 
-fn key_hash(key: &str) -> String {
+/// Why a fresh bearer token could not be made.
+#[derive(Debug, thiserror::Error)]
+pub enum TokenError {
+    /// The operating system could not provide randomness.
+    #[error("OS random number generator unavailable: {0}")]
+    Random(#[source] getrandom::Error),
+    /// Encoding the token failed.
+    #[error("token encoding failed: {0}")]
+    Encoding(#[source] base64::EncodeSliceError),
+}
+
+/// A fresh bearer token: `prefix` + base64url(32 random bytes). Every
+/// intermediate buffer holding token material is zeroized, and the text is
+/// built in a `String` of exactly its final length, so turning it into a
+/// [`SecretString`] does not reallocate and leave a copy behind.
+pub(crate) fn random_token(prefix: &str) -> Result<SecretString, TokenError> {
+    let mut bytes = Zeroizing::new([0_u8; KEY_BYTES]);
+    getrandom::fill(bytes.as_mut_slice()).map_err(TokenError::Random)?;
+    let mut encoded = Zeroizing::new([0_u8; KEY_ENCODED_LEN]);
+    let written = URL_SAFE_NO_PAD
+        .encode_slice(bytes.as_slice(), encoded.as_mut_slice())
+        .map_err(TokenError::Encoding)?;
+    let mut token = String::with_capacity(prefix.len() + KEY_ENCODED_LEN);
+    token.push_str(prefix);
+    // base64url output is ASCII; each byte is pushed as its own char so no
+    // temporary `str` copy is made.
+    token.extend(encoded[..written].iter().copied().map(char::from));
+    Ok(SecretString::from(token))
+}
+
+/// Lowercase hex SHA-256 of a bearer token, the only form stored.
+pub(crate) fn key_hash(key: &str) -> String {
     hex::encode(Sha256::digest(key.as_bytes()))
 }
 

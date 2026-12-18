@@ -15,6 +15,14 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## Upgrade the server
 
+Migration 0017 adds [native controllers](native-controller.md) with empty
+authorization tables. The ordinary client requires no change. Stop new
+controller launches, close outstanding generations and revoke the
+controller before a downgrade. Verify queued audit entries have drained.
+Restore the matched database and server backup using the normal recovery
+procedure. A restored database predating a revocation can restore access,
+so isolate it from clients and reapply any subsequent cuts before reopening.
+
 **Scheduled GitHub reads.** Upgrade the broker and CLI before switching a
 worker. No existing rule becomes a scheduled rule. Enroll separate read rules
 and verify the repository IDs. Remove scheduled rules and let issued tokens

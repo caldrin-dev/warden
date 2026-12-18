@@ -849,6 +849,12 @@ secret, so make it long and random. Details and the automation are in
 
 ## 8. First start
 
+Optional [native controllers](native-controller.md) need the owner login
+from private Serve ingress on the agent listener. Keep that listener
+unreachable directly. Provision the controller credential separately from
+any enrolled agent. Leave the controller unconfigured until its launcher,
+repository IDs, restricted target accounts and shutdown paths are verified.
+
 Run these on the warden host, in `/srv/warden`.
 
 Check the setup at any step with

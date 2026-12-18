@@ -299,13 +299,14 @@ impl RelayServer {
             }),
         );
         let login_refusals = login_refusal_throttle(requests.audit_throttles());
+        let slots = requests.relay_slots(limits.max_sessions, limits.max_sessions_per_grant);
         Ok(Self {
             shared: Arc::new(Shared {
                 requests,
                 backend,
                 audit,
                 limits,
-                slots: SessionSlots::new(limits.max_sessions, limits.max_sessions_per_grant),
+                slots,
                 preauth: PreAuthLimiter::new(
                     limits.max_unauthenticated,
                     limits.max_unauthenticated_per_ip,

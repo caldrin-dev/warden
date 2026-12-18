@@ -162,6 +162,11 @@ refused at startup, with the name of the replacement.
 
 ## Server commands
 
+The [controller commands](native-controller.md#operator-setup) add, list,
+configure and revoke a separate principal. The operator supplies the
+whole permission ceiling on standard input. Clearing it stops existing
+operations, including when the audit volume is unavailable.
+
 Run them in the container, for example
 `docker compose exec warden /warden-server <command>`. They use the same
 environment as the server. The image's default command is `serve`. For the
