@@ -1,5 +1,14 @@
 # Security assessment
 
+**2026-12-18, native controllers.** A controller can exercise all operations
+inside its operator ceiling without an additional passkey. The narrowest
+safe starting point is one repository, metadata reads and no standing
+rules in the controller. Git branch policy remains subject to changes at
+the remote between validation and dispatch. Remote branch protections
+must apply to the App. Revocation stops new use and interrupts streams.
+An accepted write or a detached remote process may survive. A compromised
+controller host can misrepresent the requesting process.
+
 **2026-12-16, release 0.25.0.** A file writer can interrupt
 installation approvals and propose changes. Observed reductions persist
 across restarts and revoke the rule's grants. Passkey review binds increases

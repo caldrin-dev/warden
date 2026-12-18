@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
-use warden_broker_proto::{AgentName, Fingerprint, Id, TargetName, UnixUser};
+use warden_broker_proto::{AgentName, DelegateName, Fingerprint, Id, TargetName, UnixUser};
 
 use crate::proxy::CallEnd;
 
@@ -613,6 +613,68 @@ pub enum AuditEvent {
     AgentRevoked {
         /// Agent name.
         agent: AgentName,
+    },
+    /// A delegate approver was added. Its token is not recorded.
+    DelegateAdded {
+        /// Delegate name.
+        delegate: DelegateName,
+    },
+    /// A delegate approver was revoked: its token no longer works.
+    DelegateRevoked {
+        /// Delegate name.
+        delegate: DelegateName,
+    },
+    /// The operator replaced a controller's explicit ceiling.
+    DelegatePolicy {
+        /// Controller identifier.
+        delegate: DelegateName,
+        /// Digest of the new policy document.
+        digest: String,
+        /// Number of permitted scopes.
+        scopes: usize,
+    },
+    /// A one-shot native operation. No credentials, queries, commands or bodies.
+    NativeOperation {
+        /// Authenticated controller.
+        delegate: DelegateName,
+        /// Trusted logical session.
+        session: String,
+        /// Controller's launch generation.
+        generation: String,
+        /// Unique operation identifier.
+        nonce: String,
+        /// Repository at the time the operation was requested.
+        repository: String,
+        /// Target and right without free text.
+        resource: String,
+        /// State change or outcome code.
+        outcome: String,
+    },
+    /// Evidence for the exact commit bytes signed, independent of the
+    /// short-lived operation record. No author or commit message.
+    NativeCommitSigned {
+        /// Authenticated controller.
+        delegate: DelegateName,
+        /// Operation nonce.
+        nonce: String,
+        /// Lowercase SHA-256 of the Git payload.
+        payload_sha256: String,
+        /// Signing key's public fingerprint.
+        key_fingerprint: String,
+    },
+    /// Controller refusals held by the per-principal audit limiter.
+    NativeRefusalsHeld {
+        /// Authenticated controller.
+        delegate: DelegateName,
+        /// Number of additional refused operations.
+        count: u64,
+    },
+    /// A controller fenced a terminated launch.
+    NativeClosed {
+        /// Controller identifier.
+        delegate: DelegateName,
+        /// Closed launch generation.
+        generation: String,
     },
     /// A one-time passkey enrollment code was made on the host. Neither the
     /// code nor its hash is recorded.

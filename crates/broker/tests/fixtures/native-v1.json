@@ -1,0 +1,186 @@
+{
+  "time": 1700000001,
+  "base": {
+    "version": 1,
+    "session": "11111111-1111-4111-8111-111111111111",
+    "generation": "22222222-2222-4222-8222-222222222222",
+    "project": "33333333-3333-4333-8333-333333333333",
+    "provider": "codex",
+    "nonce": "44444444-4444-4444-8444-444444444444",
+    "issued": 1700000000,
+    "expires": 1700000300,
+    "repository": "example/service",
+    "action": {
+      "kind": "github",
+      "method": "GET",
+      "path": "/repos/example/service",
+      "right": "metadata:read"
+    },
+    "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "valid": [
+    {},
+    {"action":{"kind":"ssh","target":"build-2","user":"_service"}},
+    {"issued":1700000001},
+    {"action":{"kind":"github","method":"POST","path":"/graphql","right":"pull_requests:read"}},
+    {"action":{"kind":"github","method":"POST","path":"/graphql","right":"checks:read,pull_requests:read,statuses:read"}},
+    {"action":{"kind":"github","method":"POST","path":"/graphql","right":"contents:write,pull_requests:read"}},
+    {
+      "provider": "claude",
+      "action": {
+        "kind": "api",
+        "method": "GET",
+        "path": "/v1/status",
+        "secret": "monitor"
+      }
+    },
+    {
+      "action": {
+        "kind": "ssh",
+        "target": "build",
+        "user": "builder"
+      }
+    },
+    {
+      "action": {
+        "kind": "commit"
+      }
+    },
+    {
+      "action": {
+        "kind": "fetch"
+      }
+    },
+    {
+      "action": {
+        "kind": "push"
+      }
+    },
+    {
+      "action": {
+        "kind": "github",
+        "method": "POST",
+        "path": "/repos/example/service/pulls",
+        "right": "pull_requests:write"
+      }
+    }
+  ],
+  "invalid": [
+    {"action":{"kind":"github","method":"POST","path":"/graphql","right":"pull_requests:read,checks:read"}},
+    {"action":{"kind":"github","method":"POST","path":"/graphql","right":"issues:read,issues:read"}},
+    {"action":{"kind":"github","method":"POST","path":"/graphql","right":"checks:read,workflows:write"}},
+    {"action":{"kind":"github","method":"GET","path":"/repos/example/service","right":"contents:write"}},
+    {"action":{"kind":"ssh","target":"-server","user":"builder"}},
+    {"action":{"kind":"ssh","target":"abcdefghijklmnopqrstuvwxyz1234567","user":"builder"}},
+    {"action":{"kind":"ssh","target":"..","user":"builder"}},
+    {"action":{"kind":"ssh","target":"build","user":"9user"}},
+    {"action":{"kind":"api","method":"GET","secret":"A_B","path":"/v1"}},
+    {"action":{"kind":"fetch"},"repository":"-owner/repo"},
+    {"digest":"z3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+    {"issued":0},
+    {"action":{"kind":"github","method":"GET","path":"/graphql","right":"issues:read"}},
+    {"action":{"kind":"github","method":"POST","path":"/repos/example/service/../x","right":"issues:write"}},
+    {"action":{"kind":"github","method":"GET","path":"/repos/example/service/issues","right":"issues:write"}},
+    {"action":{"kind":"api","method":"CONNECT","secret":"monitor","path":"/v1"}},
+    {"action":{"kind":"api","method":"GET","secret":"*","path":"/v1"}},
+    {"action":{"kind":"push","force":true}},
+    {"action":{"kind":"fetch","url":"example"}},
+    {
+      "version": 2
+    },
+    {
+      "session": "copied"
+    },
+    {
+      "nonce": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "provider": "shared"
+    },
+    {
+      "generation": null
+    },
+    {
+      "issued": 1700000002
+    },
+    {
+      "expires": 1700000001
+    },
+    {
+      "expires": 1700000301
+    },
+    {
+      "repository": "Example/Service"
+    },
+    {
+      "repository": "example/.."
+    },
+    {
+      "repository": "example/other"
+    },
+    {
+      "digest": "aa"
+    },
+    {
+      "dir": "/work"
+    },
+    {
+      "action": {
+        "kind": "ssh",
+        "target": "build",
+        "user": "-a"
+      }
+    },
+    {
+      "action": {
+        "kind": "api",
+        "method": "GET",
+        "path": "/v1/%252f",
+        "secret": "monitor"
+      }
+    },
+    {
+      "action": {
+        "kind": "api",
+        "method": "GET",
+        "path": "/v1/status?token=x",
+        "secret": "monitor"
+      }
+    },
+    {
+      "action": {
+        "kind": "commit",
+        "tag": true
+      }
+    },
+    {
+      "action": {
+        "kind": "release"
+      }
+    },
+    {
+      "action": {
+        "kind": "github",
+        "method": "GET",
+        "path": "/repos/example/service-two",
+        "right": "metadata:read"
+      }
+    },
+    {
+      "action": {
+        "kind": "github",
+        "method": "PUT",
+        "path": "/repos/example/service",
+        "right": "metadata:read"
+      }
+    },
+    {
+      "action": {
+        "kind": "github",
+        "method": "POST",
+        "path": "/repos/example/service",
+        "right": "administration:write"
+      }
+    }
+  ]
+}

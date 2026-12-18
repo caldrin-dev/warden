@@ -1,5 +1,12 @@
 # Security assurance case
 
+For [native controllers](native-controller.md), separate credentials,
+tables and routes keep authorizations out of the agent grant pool.
+[Authentication tests](../crates/broker/tests/delegate_auth.rs) cover the
+two principal types. [Operation tests](../crates/broker/tests/native/main.rs)
+exercise concurrent consumption, expiry, revocation and recovery against
+the broker. The controller must separately demonstrate local caller identity.
+
 For a [file-managed installation](github-app.md#file-managed-approvals), a
 passkey approves the ceiling. Migration 0016 records reductions. The
 [integration tests](../crates/broker/tests/github_token/automatic/file.rs)

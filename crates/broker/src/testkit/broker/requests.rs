@@ -18,14 +18,14 @@ use warden_broker_proto::signing::{
     TIMESTAMP_HEADER, canonical_message,
 };
 use warden_broker_proto::{
-    Access, AgentName, CreateRequest, CreatedResponse, GithubTokenAccess, Goal, SecretName,
-    TargetName, UnixUser, Window,
+    Access, AgentName, CreateRequest, CreatedResponse, DelegateName, GithubTokenAccess, Goal,
+    SecretName, TargetName, UnixUser, Window,
 };
 
 use super::{TestBroker, TestResponse};
-use crate::agents;
 use crate::requests::Clock;
 use crate::testkit::{CapturingNotifier, TEST_ORIGIN, TEST_OWNER};
+use crate::{agents, delegate};
 
 impl TestBroker {
     /// Add an agent and return its key.
@@ -39,6 +39,34 @@ impl TestBroker {
             .expect("add agent")
             .expose()
             .to_owned()
+    }
+
+    /// Add a delegate approver, audited, and return its token.
+    ///
+    /// # Panics
+    /// If the delegate cannot be added.
+    pub async fn add_delegate(&self, name: &str) -> String {
+        use secrecy::ExposeSecret as _;
+        let name = DelegateName::try_from(name.to_owned()).expect("valid delegate name");
+        let now = self.state.clock.now();
+        let token = agents::random_token("wdd_").expect("test token");
+        let digest = agents::key_hash(token.expose_secret());
+        delegate::add_audited(&self.state.pool, &self.state.audit, &name, &digest, now)
+            .await
+            .expect("add delegate");
+        token.expose_secret().to_owned()
+    }
+
+    /// Revoke a delegate approver.
+    ///
+    /// # Panics
+    /// If the delegate cannot be revoked.
+    pub async fn revoke_delegate(&self, name: &str) {
+        let name = DelegateName::try_from(name.to_owned()).expect("valid delegate name");
+        let now = self.state.clock.now();
+        delegate::revoke(&self.state.pool, &name, now)
+            .await
+            .expect("revoke delegate");
     }
 
     /// Add a key-signed agent with a fresh signing key of `algorithm`
@@ -325,14 +353,20 @@ impl TestBroker {
     /// # Panics
     /// If the router or body fails.
     pub async fn api_send(&self, req: Request<Body>) -> TestResponse {
-        read(
-            self.api_router
-                .clone()
-                .oneshot(req)
-                .await
-                .expect("router is infallible"),
-        )
-        .await
+        read(self.api_stream(req).await).await
+    }
+
+    /// Return the HTTP response with its body still unread to exercise
+    /// disconnects, partial delivery and backpressure.
+    ///
+    /// # Panics
+    /// If the infallible router fails.
+    pub async fn api_stream(&self, req: Request<Body>) -> axum::response::Response {
+        self.api_router
+            .clone()
+            .oneshot(req)
+            .await
+            .expect("router is infallible")
     }
 
     /// `GET path` on the agent API as the owner, authenticated as the agent

@@ -15,6 +15,8 @@ mod onward;
 mod read_ahead;
 mod server;
 mod session;
+pub(crate) use onward::{Login, connect_with};
+pub(crate) use session::{Program, SessionSlots};
 
 pub use server::{RelayLimits, RelayServer};
 pub(crate) use session::{LiveSessionInfo, LiveSessions};

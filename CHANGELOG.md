@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Optional native controllers can request a single repository operation
+  under an operator-defined ceiling. Warden holds the credentials and can
+  stop active calls. Migration 0017 creates empty controller tables.
+  Existing agent grants and passkey rules are unchanged.
+
 ## [0.25.0] - 2026-12-16
 
 ### Added

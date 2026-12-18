@@ -1232,6 +1232,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphql-parser"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a818c0d883d7c0801df27be910917750932be279c7bc82dc541b8769425f409"
+dependencies = [
+ "combine",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "group"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4033,12 +4043,14 @@ dependencies = [
  "clap",
  "ed25519-dalek",
  "getrandom 0.4.4",
+ "graphql-parser",
  "hex",
  "http",
  "hyper",
  "hyper-util",
  "jiff 1.1.1",
  "maud",
+ "memchr",
  "p256",
  "reqwest",
  "russh",
@@ -4055,6 +4067,7 @@ dependencies = [
  "ssh-key",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-stream",
  "toml",
  "tracing",
  "tracing-subscriber",

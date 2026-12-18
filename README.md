@@ -378,6 +378,10 @@ token. See [Agent usage](docs/agent-usage.md#releases),
 
 ## Documentation
 
+An operator can authorize a [native controller](docs/native-controller.md)
+to approve individual operations for verified local sessions. This is a
+separate trust decision. No controller or permissions exist on upgrade.
+
 | Document | For |
 |----------|-----|
 | [Local demo](docs/demo.md) | Trying the flow on one machine, and what that leaves out. |

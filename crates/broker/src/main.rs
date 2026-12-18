@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use sqlx::SqlitePool;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind};
 use tokio::sync::watch;
@@ -20,6 +19,7 @@ use warden_broker::audit_throttle::FlushHeld;
 use warden_broker::config::{
     BackendSettings, Config, DEFAULT_AUDIENCE_PATH, UrlTransport, parse_public_url,
 };
+use warden_broker::delegate::{self, cli::DelegateCommand};
 use warden_broker::github_app::GithubApi;
 use warden_broker::identity::TailscaleServeIdentity;
 use warden_broker::notify::{ChannelSettings, Fallback, Notifier};
@@ -29,10 +29,10 @@ use warden_broker::policy::{LocalBackend, OnePasswordConnect, SecretBackend};
 use warden_broker::private_files::{self, DirectoryState};
 use warden_broker::relay::host_key::RelayHostKey;
 use warden_broker::relay::{RelayEndpoint, RelayLimits, RelayServer, host_key};
-use warden_broker::requests::{self, AuditOutcome, Clock, Requests, SystemClock};
+use warden_broker::requests::{self, Clock, Requests, SystemClock};
 use warden_broker::serve::{self as listen, ServeLimits};
 use warden_broker::{AppState, agents, audience, audit, build_routers, enrollment, store};
-use warden_broker::{doctor, health};
+use warden_broker::{doctor, health, server_cli};
 use warden_broker_proto::AgentName;
 
 #[derive(Parser)]
@@ -53,6 +53,9 @@ enum Command {
     /// Manage agent API keys.
     #[command(subcommand)]
     Agent(AgentCommand),
+    /// Manage delegate approvers, apps that may decide some requests.
+    #[command(subcommand)]
+    Delegate(DelegateCommand),
     /// Inspect the audit log.
     #[command(subcommand)]
     Audit(AuditCommand),
@@ -169,20 +172,18 @@ fn public_url() -> Result<Url> {
     }
 }
 
-/// Longest `agent revoke` waits to open the audit log, which verifies all of it.
-const AUDIT_OPEN_WAIT: Duration = Duration::from_secs(30);
-
 async fn open_audit() -> Result<AuditLog> {
-    let path = audit_path()?;
-    AuditLog::open(&path)
-        .await
-        .with_context(|| format!("opening audit log {}", path.display()))
+    server_cli::open_audit(&audit_path()?).await
 }
 
 #[tokio::main]
 async fn main() -> Result<ExitCode> {
     match Cli::parse().command {
         Command::Agent(command) => agent(command).await?,
+        Command::Delegate(command) => {
+            let pool = store::open(&db_path()?).await?;
+            delegate::cli::run(command, &pool, audit_path()).await?;
+        }
         Command::Audit(AuditCommand::Verify) => {
             let path = audit_path()?;
             let count =
@@ -322,7 +323,7 @@ async fn agent(command: AgentCommand) -> Result<()> {
                 .await
                 .with_context(|| format!("revoking agent {name}"))?;
             eprintln!("agent {name} revoked; {} request(s) ended", affected.len());
-            record_revocation(&pool, &name).await;
+            server_cli::record_revocation(&pool, audit_path(), &format!("agent {name}")).await;
         }
     }
     Ok(())
@@ -343,42 +344,6 @@ async fn report_waiting_entries() {
         ),
         Err(reason) => eprintln!("could not check for entries waiting in the database: {reason}"),
     }
-}
-
-/// Write the entries of a revocation that has taken effect to the audit log. If
-/// that fails, print what is missing, as this command has no server log, and exit
-/// with an error. A running server writes those entries once the log works.
-async fn record_revocation(pool: &SqlitePool, name: &AgentName) {
-    let cause = match tokio::time::timeout(AUDIT_OPEN_WAIT, open_audit()).await {
-        Ok(Ok(audit)) => {
-            let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-            let written = requests::write_entries(pool, &Arc::new(audit), &clock).await;
-            if written.outcome == AuditOutcome::Recorded {
-                return;
-            }
-            written
-                .cause
-                .unwrap_or_else(|| "entries are still waiting".to_owned())
-        }
-        Ok(Err(e)) => format!("{e:#}"),
-        Err(_) => format!("opening it took over {} s", AUDIT_OPEN_WAIT.as_secs()),
-    };
-    eprintln!("error: agent {name} is revoked, but this is NOT in the audit log: {cause}");
-    match requests::unwritten_entries(pool).await {
-        Ok(entries) => {
-            eprintln!("these entries are waiting in the database for the log to work:");
-            for entry in entries {
-                match serde_json::to_string(&entry) {
-                    Ok(line) => eprintln!("{line}"),
-                    Err(e) => eprintln!("(an entry cannot be shown: {e})"),
-                }
-            }
-        }
-        Err(e) => eprintln!("the waiting entries cannot be read: {e}"),
-    }
-    // Not by returning: the runtime waits for blocking work when it shuts down,
-    // so an audit volume that has stalled would keep this process from ending.
-    std::process::exit(1);
 }
 
 async fn enroll() -> Result<()> {

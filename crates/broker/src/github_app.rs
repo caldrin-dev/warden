@@ -211,12 +211,49 @@ pub async fn mint(
     permissions: &PermissionSet,
     now: i64,
 ) -> Result<Minted, MintError> {
+    mint_scoped(api, key, repository_id, owner, None, permissions, now).await
+}
+
+/// Native requests pin the operator's repository ID and name. A rename
+/// or transfer requires new enrollment even within the same installation.
+pub(crate) async fn mint_native(
+    api: &GithubApi,
+    key: &GithubAppKey,
+    repository_id: u64,
+    repo: &RepoName,
+    permissions: &PermissionSet,
+    now: i64,
+) -> Result<Minted, MintError> {
+    mint_scoped(
+        api,
+        key,
+        repository_id,
+        repo.owner(),
+        Some(repo),
+        permissions,
+        now,
+    )
+    .await
+}
+
+async fn mint_scoped(
+    api: &GithubApi,
+    key: &GithubAppKey,
+    repository_id: u64,
+    owner: &str,
+    repo: Option<&RepoName>,
+    permissions: &PermissionSet,
+    now: i64,
+) -> Result<Minted, MintError> {
     let body = json!({
         "permissions": permissions_body(permissions),
         "repository_ids": [repository_id],
     });
     let answer = request(api, key, &body, now).await?;
     let granted = answer.check_minted(repository_id, owner, permissions)?;
+    if repo.is_some_and(|r| !answer.names_only(r)) {
+        return Err(MintError::WrongScope);
+    }
     Ok(Minted {
         token: answer.token,
         granted,

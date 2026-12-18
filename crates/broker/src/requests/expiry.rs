@@ -28,17 +28,29 @@ impl Requests {
     /// # Errors
     /// Storage or audit failures.
     pub async fn sweep_expired(&self) -> Result<u64, RequestError> {
+        crate::delegate::expire(&self.pool, self.clock.now()).await?;
         let expired = self.expire_due(Scope::All).await?;
         u64::try_from(expired.len()).map_err(|_| RequestError::Internal("count out of range"))
     }
 
     /// Forget the nonces of signed requests whose retention has ended (see
-    /// [`crate::signed::NONCE_RETENTION_SECS`]).
+    /// [`crate::signed::NONCE_RETENTION_SECS`]). Sweep closed controller
+    /// operations after the longest budget window. Return the number of
+    /// signed nonces removed. Closed launch tombstones stay in place.
     ///
     /// # Errors
     /// Storage failures.
     pub async fn sweep_nonces(&self) -> Result<u64, RequestError> {
-        Ok(crate::signed::sweep_nonces(&self.pool, self.clock.now()).await?)
+        let now = self.clock.now();
+        sqlx::query(
+            "DELETE FROM native_requests WHERE expires <= ? AND EXISTS
+            (SELECT 1 FROM native_closed c WHERE c.delegate=native_requests.delegate
+            AND c.generation=native_requests.generation)",
+        )
+        .bind(now.saturating_sub(86_400))
+        .execute(&self.pool)
+        .await?;
+        Ok(crate::signed::sweep_nonces(&self.pool, now).await?)
     }
 
     pub(super) async fn expire_due(&self, scope: Scope) -> Result<Vec<Id>, RequestError> {

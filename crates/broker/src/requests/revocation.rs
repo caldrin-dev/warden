@@ -57,7 +57,7 @@ pub struct EntriesWritten {
 ///
 /// # Errors
 /// Storage failures, which mean the change did not happen.
-pub(super) async fn commit_with_entries(
+pub(crate) async fn commit_with_entries(
     mut tx: Transaction<'static, Sqlite>,
     events: Vec<AuditEvent>,
     now: i64,

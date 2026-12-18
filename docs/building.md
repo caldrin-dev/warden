@@ -1,5 +1,11 @@
 # Building and dependencies
 
+Use `cargo nextest run -p warden-broker --all-features --locked --test native --test delegate_auth --test delegate_cli`
+for the [native controller](native-controller.md). The integration tests use
+disposable TLS and SSH endpoints. Fuzz targets `controller_envelope` and
+`controller_transport` check the time and identity fields, Git packet
+directions and GraphQL operation classification without a network.
+
 Use the nextest filter `test(automatic::file)` to exercise installation
 file changes during passkey verification and token issuance.
 

@@ -2,6 +2,10 @@
 
 **Protocol version warden-request-v1**
 
+The [native controller protocol](native-controller.md#wire-protocol) uses
+the same listener under `/v1/delegate`, with a distinct identity and
+one-use request records. Agent authentication and grants do not work there.
+
 This document is the complete client side of the warden agent API: enough
 to write a client in any language, on any machine, without reading warden's
 code. The `warden` CLI is one such client; everything it does is described
