@@ -588,6 +588,21 @@ fn file_settings() -> Markup {
     super::automatic::page(&[], &[], None, NOW, Some(&[entry]))
 }
 
+fn picked_review(mut picked: crate::requests::automatic::RulePlan) -> Markup {
+    if let crate::requests::automatic::RuleTarget::Github(target) = &mut picked.scopes[0].target {
+        use warden_broker_proto::github_permissions::PermissionSet;
+
+        target.repositories[0].name = "orchard/harvest".parse().unwrap();
+        let extras =
+            PermissionSet::parse("new_permission_2027:read,organization_projects:admin").unwrap();
+        target.permissions = PermissionSet::parse("contents:write,pull_requests:read")
+            .unwrap()
+            .union(&extras);
+        target.extras = Some(extras);
+    }
+    super::automatic::review(&picked, "reviewed", "{}", None)
+}
+
 fn automatic_pages() -> Vec<(&'static str, Markup)> {
     use crate::requests::history::AutomaticDecision;
 
@@ -674,6 +689,7 @@ fn automatic_pages() -> Vec<(&'static str, Markup)> {
             super::automatic::review(&scheduled, "reviewed", "{}", None),
         ),
         ("automatic-review", reviewed),
+        ("automatic-picked", picked_review(plan)),
         ("automatic-combined", combined),
         (
             "access-saved-only",

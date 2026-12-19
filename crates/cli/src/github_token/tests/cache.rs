@@ -5,7 +5,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use warden_broker_proto::Id;
-use warden_broker_proto::github_permissions::{PermissionSet, known_names};
+use warden_broker_proto::github_permissions::{MAX_PERMISSIONS, NAME_MAX, PermissionSet};
 
 use super::super::cache::{AskedSet, Cache, Entry, MAX_CACHE_BYTES, MAX_ENTRIES};
 use super::{
@@ -154,7 +154,7 @@ fn bad_asked_key_makes_file_unreadable() {
         "full",
         "checks:read",
         "metadata:read,checks:read",
-        "checks:admin,metadata:read",
+        "checks:owner,metadata:read",
         "nonsense",
     ] {
         let d = dir();
@@ -182,20 +182,10 @@ fn bad_asked_key_makes_file_unreadable() {
     );
 }
 
-/// The longest `asked` there is: every permission name proto knows at `write`
-/// (or `read` where the documented levels stop there), as long as
-/// `PermissionSet` allows.
+/// Exercise the bounded wire maximum, independent of GitHub's current names.
 fn longest_set() -> AskedSet {
-    let text = known_names()
-        .filter(|n| *n != "metadata")
-        .map(|n| {
-            let write = format!("{n}:write");
-            if PermissionSet::parse(&write).is_ok() {
-                write
-            } else {
-                format!("{n}:read")
-            }
-        })
+    let text = (1..MAX_PERMISSIONS)
+        .map(|n| format!("p{n:0width$}:write", width = NAME_MAX - 1))
         .collect::<Vec<_>>()
         .join(",");
     AskedSet::Exactly(PermissionSet::parse(&text).unwrap())
@@ -223,8 +213,7 @@ fn full_cache_with_the_longest_asked_still_fits() {
         cache
     };
     // How many entries the caps let in: what is left of the byte cap after the
-    // file's own bytes, divided by one entry's bound, and at most the entry cap. A name added to proto's list only
-    // moves this number.
+    // file's own bytes, divided by one entry's bound, and at most the entry cap.
     let d = dir();
     let one = write_with(1, &token, &d);
     let overhead = one.size_bound() - one.entries[0].size_bound();

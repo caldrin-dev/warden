@@ -472,10 +472,32 @@ mod tests {
             &["warden", "github", "token", "--repo", "bad"][..],
             &["warden", "github", "token", "--", "pr", "view"],
             &["warden", "github", "token", "--repo", "o/r", "--gh-args"],
-            &["warden", "github", "token", "--permissions", "bogus:read"],
-            &["warden", "github", "token", "--permissions", "checks:admin"],
+            &[
+                "warden",
+                "github",
+                "token",
+                "--permissions",
+                "bad-name:read",
+            ],
+            &[
+                "warden",
+                "github",
+                "token",
+                "--permissions",
+                "checks:manage",
+            ],
         ] {
             assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
         }
+        assert!(
+            Cli::try_parse_from([
+                "warden",
+                "github",
+                "token",
+                "--permissions",
+                "new_thing:read,organization_projects:admin"
+            ])
+            .is_ok()
+        );
     }
 }

@@ -178,11 +178,11 @@ pub(super) async fn end_overlapping(
     expected: &[Id],
     now: i64,
 ) -> Result<Vec<Id>, RequestError> {
-    let rows = sqlx::query(
-        "SELECT id, request_id, view, (SELECT dedupe_key FROM requests WHERE id = grants.request_id) AS request_slot FROM grants \
+    let rows = sqlx::query(concat!(super::github_permissions::snapshot!(),
+        "id, request_id, view, (SELECT dedupe_key FROM requests WHERE id = grants.request_id) AS request_slot FROM grants \
          WHERE agent = ?1 AND id != ?2 AND revoked_at IS NULL AND not_after > ?3 \
-         AND json_extract(view, '$.access.kind') = 'github_token'",
-    )
+         AND json_extract(view, '$.access.kind') = 'github_token'"
+    ))
     .bind(agent.as_str())
     .bind(kept.as_str())
     .bind(now)
@@ -190,6 +190,7 @@ pub(super) async fn end_overlapping(
     .await?;
     let mut grants: Vec<(Id, Id)> = Vec::new();
     for row in &rows {
+        super::github_permissions::validate_snapshot(row)?;
         if row
             .try_get::<String, _>("request_slot")?
             .starts_with(&format!("{agent}|installation|"))

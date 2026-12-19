@@ -531,8 +531,9 @@ async fn secret_backend(
                     connect.vault.clone(),
                 )
                 .with_requestable_permissions(
-                    std::env::var_os("WARDEN_GITHUB_REQUEST_ALL").as_deref()
-                        == Some(std::ffi::OsStr::new("1")),
+                    (std::env::var_os("WARDEN_GITHUB_REQUEST_ALL").as_deref()
+                        == Some(std::ffi::OsStr::new("1")))
+                    .then(GithubApi::public),
                 ),
             ),
             None,

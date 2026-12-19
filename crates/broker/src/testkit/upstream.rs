@@ -26,6 +26,7 @@ use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs
 use url::Url;
 
 use super::github_release::GithubReleaseFake;
+mod github_reference;
 use crate::policy::{ApiSecretPolicy, Listing, ValueFormat};
 
 /// Body length served by `/huge` and `/huge-chunked`: twice the default
@@ -507,6 +508,14 @@ async fn handle(State(shared): State<Shared>, req: Request) -> Response {
     if let Some((_, reply)) = scripted {
         return answer_scripted(reply).await;
     }
+    // The release fake takes every /repos path. Route this specific public
+    // reference first, after any scenario's own scripted answer.
+    if parts.method == http::Method::GET
+        && parts.uri.path()
+            == "/repos/github/rest-api-description/contents/descriptions/api.github.com/api.github.com.json"
+    {
+        return github_reference::schema();
+    }
     if let Some(response) = shared
         .github_release
         .route(&parts.method, &path_and_query, &parts.headers, &body)
@@ -521,6 +530,7 @@ async fn handle(State(shared): State<Shared>, req: Request) -> Response {
         return github_installation(&shared).await;
     }
     match parts.uri.path() {
+        "/app" if parts.method == http::Method::GET => github_reference::registration(&shared),
         "/echo" => echo(&parts.headers, &body),
         "/name-echo" => name_echo(&parts.headers),
         "/redirect" => redirect(&parts.headers),
@@ -588,8 +598,12 @@ pub fn installation_json(permissions: &[(&str, &str)]) -> Vec<u8> {
         .iter()
         .map(|(name, level)| ((*name).to_owned(), serde_json::json!(level)))
         .collect();
-    serde_json::to_vec(&serde_json::json!({ "permissions": permissions }))
-        .expect("a JSON value serialises")
+    serde_json::to_vec(&serde_json::json!({
+        "id":super::github_app::INSTALLATION_ID, "app_id":123_456,
+        "account":{"login":"example-owner"}, "suspended_at":null,
+        "permissions":permissions
+    }))
+    .expect("a JSON value serialises")
 }
 
 /// The next scripted installation response, else the standing one; `500` when

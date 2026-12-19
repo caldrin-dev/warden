@@ -437,11 +437,16 @@ fn render_shows_the_default_and_the_extras_with_sensitive_ones_marked() {
         default_permissions: Some(
             GrantedPermissions::parse("contents:write,metadata:read").unwrap(),
         ),
-        extra_permissions: Some(GrantedPermissions::parse("actions:read,workflows:write").unwrap()),
+        extra_permissions: Some(
+            GrantedPermissions::parse("actions:read,repository_projects:admin,workflows:write")
+                .unwrap(),
+        ),
     };
     let text = render(&offers, None);
     assert!(text.contains("  Default permissions: contents:write,metadata:read\n"));
-    assert!(text.contains("actions:read, workflows:write (sensitive)\n"));
+    assert!(text.contains(
+        "actions:read, repository_projects:admin (sensitive), workflows:write (sensitive)\n"
+    ));
     assert!(!text.contains("actions:read (sensitive)"));
     assert!(text.contains("15m, 30m or 1h only"));
 }

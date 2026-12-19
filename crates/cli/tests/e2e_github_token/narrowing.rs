@@ -121,7 +121,7 @@ async fn git_credential_with_an_invalid_variable_gives_git_nothing() {
     let s = setup().await;
     get_grant(&s).await;
     let before = s.upstream.received().len();
-    for bad in ["", "contents:admin", "contents:read,"] {
+    for bad in ["", "metadata:admin", "contents:read,"] {
         let out = credential_naming(&s, bad);
         assert_eq!(
             out.status.code(),
@@ -175,7 +175,7 @@ fn permissions_flag_against_old_broker_says_upgrade() {
 fn bad_permissions_flag_is_usage_error() {
     let machine = offline();
     for bad in [
-        "contents:admin",
+        "contents:owner",
         "nonsense",
         "checks:read,",
         "checks:read,checks:write",
@@ -199,8 +199,8 @@ async fn permissions_outside_grant_prints_refusal() {
     assert_eq!(text(&out.stdout), "");
     let said = text(&out.stderr);
     assert!(
-        said.contains(&format!("{PERMISSIONS_NOT_IN_GRANT}checks:read")),
-        "the refusal and the name it carries are printed"
+        said.contains(PERMISSIONS_NOT_IN_GRANT) && !said.contains("checks:read"),
+        "a permission outside the grant is refused without echoing an unapproved name"
     );
     assert!(!s.machine.cache().exists(), "nothing was cached");
 }

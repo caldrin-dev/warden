@@ -598,12 +598,13 @@ default `contents`, `pull_requests` and `issues` write). When the task needs mor
 warden request github example-owner/example-repo --extra-permissions checks:read,actions:read --goal "Read the failing CI run of PR 42 to fix the test"
 ```
 
-Ask only for what the task needs, and say why in the goal: the owner sees each extra, marked,
-and decides from the goal. You may name only the extras the owner allows, at the level
-listed: `warden list` shows them, and the broker refuses another with `this broker does not
-allow that extra GitHub permission: <name>`. A set is `name:level` pairs joined with commas,
-each `read` or `write`; a bad one is a usage error (exit 64). The permissions are held by the
-grant, so it is for that task: renewing it keeps them. A request for the same repositories
+Ask only for what the task needs and explain why. The owner sees each
+extra. Check `warden list` for the current limits. Use comma-separated
+`name:level` pairs with `read`, `write` or `admin` where offered. Malformed
+input is a usage error (exit 64). The broker checks both App and
+installation. A new name receives a sensitive warning. Admin still
+requires an explicit extra in the App item. Renewing a grant keeps its
+extras. A request for the same repositories
 with other extras waits beside the others: an agent has one pending request per repositories
 and set of extras, and asking again with the same extras returns the pending one. The
 automatic request of `git` and `gh` never has extras. After the owner approves, `warden

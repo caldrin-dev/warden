@@ -8,6 +8,7 @@
 
 pub mod api;
 pub mod auth;
+mod catalogue;
 pub mod cli;
 mod dispatch;
 mod failure;

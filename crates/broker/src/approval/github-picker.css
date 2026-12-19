@@ -1,0 +1,60 @@
+/* The choice is reversible. Only the following server-rendered review
+   starts a passkey ceremony. Keep the exit and review controls in reach. */
+body:has(.github-picker[open]){overflow:hidden}
+.github-picker{
+  padding:0;border:0;background:var(--ground);color:var(--ink);overflow:hidden;
+  width:min(100%,39rem);max-width:100%;height:min(100dvh,52rem);max-height:100dvh;
+  border-radius:22px;overflow-wrap:anywhere
+}
+.github-picker::backdrop{background:rgb(11 21 48 / 55%)}
+.picker-layout{display:grid;grid-template-rows:auto minmax(0,1fr) auto;height:100%;min-height:0}
+.picker-top,.picker-foot,.picker-list{padding:14px 20px;min-width:0}
+.picker-top{display:grid;gap:8px;max-height:46dvh;overflow:auto}
+.picker-line{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.picker-line>div{min-width:0}
+.picker-layout :is(h2,h3,p){margin:0}
+.picker-layout h2{font-size:clamp(20px,5vw,26px);letter-spacing:-.025em;line-height:1.2}
+.picker-layout h3:not(.label){font-size:16px;line-height:1.3}
+.picker-layout button:not(.btn){font:inherit;font-size:15px;font-weight:650;color:var(--soft-ink);
+  background:var(--soft);border:0;border-radius:12px;cursor:pointer;padding:4px 10px;min-height:44px}
+.picker-layout button[aria-pressed=true]{background:var(--primary);color:var(--on-primary)}
+.picker-layout button:disabled{opacity:.58;cursor:default}
+.picker-layout :focus-visible{outline:2px solid var(--primary);outline-offset:1px}
+.picker-layout :is(.picker-close,.picker-refresh){flex:none;white-space:nowrap}
+.picker-layout .picker-search{min-width:0;width:100%;font-size:16px}
+.picker-layout .picker-search::placeholder{color:var(--muted);opacity:1}
+.picker-filters,.picker-levels{display:flex;flex-wrap:wrap;gap:5px}
+.picker-layout .picker-levels button{flex:1 0 60px;white-space:nowrap;padding-inline:6px}
+.picker-filters button:not(.btn){flex:1 0 auto;padding:3px 6px;background:transparent}
+.picker-filters button[aria-pressed=true]{background:var(--soft);color:var(--soft-ink);box-shadow:inset 0 0 0 2px var(--primary)}
+.picker-list{overflow:auto;overscroll-behavior:contain;padding-block:4px 12px;scroll-padding:10px}
+.picker-list .label{margin:8px 0}
+.picker-rows{border-radius:18px;background:var(--surface);border:1px solid var(--line);overflow:hidden;margin-bottom:14px}
+.picker-item{display:grid;gap:6px;padding:14px 16px}
+.picker-item+.picker-item{border-top:1px solid var(--line)}
+.picker-item .detail{white-space:pre-wrap}
+.picker-foot{background:var(--ground);border-top:1px solid var(--line)}
+.picker-foot .btn{width:auto;height:auto;min-height:44px;padding:8px 16px;font-size:16px}
+@media (max-width:639px),(max-height:570px){
+  .github-picker{width:100%;height:100dvh;border-radius:0}
+  .picker-layout{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+  .picker-top,.picker-list,.picker-foot{padding-inline:16px}
+}
+@media (max-width:365px){
+  .picker-top,.picker-list,.picker-foot{padding-inline:10px}
+  .picker-filters button:not(.btn){font-size:14px;padding-inline:3px}
+  .picker-layout .picker-levels button{padding-inline:3px}
+}
+@media (min-width:600px) and (max-height:570px){
+  .picker-layout{grid-template-columns:minmax(15rem,38%) 1fr;grid-template-rows:1fr auto}
+  .picker-top{grid-column:1;max-height:none;display:flex;flex-direction:column}
+  .picker-top .picker-filters{display:grid;grid-template-columns:1fr 1fr}
+  .picker-top h2{font-size:21px}
+  .picker-list{grid-row:1 / 3;grid-column:2;padding-left:2px}
+  .picker-foot{grid-column:1;flex-wrap:wrap;padding-block:8px}
+}
+@media (prefers-reduced-motion:no-preference){
+  .picker-layout button{transition:background-color .15s,color .15s}
+  .github-picker[open]{animation:picker-enter .18s ease-out}
+  @keyframes picker-enter{from{transform:translateY(8px);opacity:0}to{transform:translateY(0);opacity:1}}
+}

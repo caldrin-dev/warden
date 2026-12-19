@@ -214,16 +214,14 @@ async fn authorize(
         return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
     }
     let owner = request.repository.owner();
-    if let Some(read) = &scheduled {
-        if active.repository.id != read.repository_id.get()
+    if let Some(read) = &scheduled
+        && (active.repository.id != read.repository_id.get()
             || !active.repository.name.matches(&read.repository)
             || Some(&active.permissions) != wanted
             || active.grant.repositories.list().len() != 1
-            || !state.requests.scheduled_current(&active.grant_id).await?
-        {
-            return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
-        }
-        check_read_policy(state, owner, &active.permissions).await?;
+            || !state.requests.scheduled_current(&active.grant_id).await?)
+    {
+        return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
     }
     check_grant_scope(&active, owner)?;
     Ok((request, active))
@@ -270,6 +268,14 @@ async fn attempt(
     let minted = if let Some(Lookup::Hit(token)) = &lookup {
         token.clone()
     } else {
+        // Request-all can contact GitHub while loading the App or its policy.
+        // Charge before either lookup, after ruling out a device cache hit.
+        if !state.requests.take_mint(agent).await? {
+            return Err(refused(StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT));
+        }
+        if active.grant.scheduled.is_some() {
+            check_read_policy(state, owner, &permissions).await?;
+        }
         let key = checked_app(state, owner, &active.grant.digest, default).await?;
         Arc::new(mint_and_record(state, agent, &active, &key, &permissions).await?)
     };
@@ -360,10 +366,27 @@ async fn mint_and_record(
     permissions: &PermissionSet,
 ) -> Result<github_app::Minted, Failure> {
     let repository = &active.repository;
-    // Taken before GitHub is asked, so that refused calls cost GitHub nothing. A call
-    // GitHub then refuses as unreachable still counts against the hour.
-    if !state.requests.take_mint(agent).await? {
-        return Err(refused(StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT));
+    // Removing a name is always a reduction. Requesting a different level
+    // also requires evidence GitHub accepts that level for this name.
+    if permissions
+        .iter()
+        .any(|p| !active.permissions.iter().any(|held| held == p))
+    {
+        let inventory = state
+            .github
+            .catalogue(key, repository.name.owner(), state.clock.now())
+            .await
+            .map_err(|_| RequestError::GithubUnavailable)?;
+        if !inventory
+            .missing(permissions)
+            .map_err(|_| RequestError::GithubUnavailable)?
+            .is_empty()
+        {
+            return Err(refused(
+                StatusCode::FORBIDDEN,
+                "GitHub does not offer the requested permission level",
+            ));
+        }
     }
     let minted = github_app::mint(
         &state.github,
@@ -482,18 +505,25 @@ async fn still_the_grant(
     }
 }
 
-/// The permissions to mint with: `mint`, what the lookup found for the request, or
-/// the narrower set the agent asks for. One the grant does not hold is refused before
-/// GitHub or the key is touched, naming the first known permission it lacks.
+/// Missing names that were never approved are untrusted input. Keep them out
+/// of both the response and audit log. A higher rank on an approved name
+/// can be identified without echoing untrusted text.
 fn narrowed(wanted: Option<&PermissionSet>, mint: PermissionSet) -> Result<PermissionSet, Failure> {
     let Some(wanted) = wanted else {
         return Ok(mint);
     };
     match wanted.missing_from(&mint).first() {
-        Some(missing) => Err(refused(
-            StatusCode::FORBIDDEN,
-            format!("{PERMISSIONS_NOT_IN_GRANT}{missing}"),
-        )),
+        Some(missing) => {
+            let detail = if mint.iter().any(|held| held.name() == missing.name()) {
+                missing.to_string()
+            } else {
+                "unapproved name".to_owned()
+            };
+            Err(refused(
+                StatusCode::FORBIDDEN,
+                format!("{PERMISSIONS_NOT_IN_GRANT}{detail}"),
+            ))
+        }
         None => Ok(wanted.clone()),
     }
 }

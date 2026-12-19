@@ -611,10 +611,26 @@ async fn hourly_limit_is_per_agent_across_grants() {
     assert_eq!(mint_for(&broker, &key, REPO_A).await.status, StatusCode::OK);
     upstream.script_github_token(created_for(&broker, TOKEN, 1002, REPO_B));
     assert_eq!(mint_for(&broker, &key, REPO_B).await.status, StatusCode::OK);
+    let paid = upstream.received().len();
     for repository in [REPO_A, REPO_B] {
         let resp = mint_for(&broker, &key, repository).await;
         assert_refused(&broker, &resp, StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT);
     }
+    // warden-47s. A narrower rank normally needs an extra GitHub lookup.
+    let narrowed = broker
+        .api_post_json(
+            &key,
+            "/v1/github-token",
+            &json!({"repository": REPO_A, "permissions": "contents:read"}),
+        )
+        .await;
+    assert_refused(
+        &broker,
+        &narrowed,
+        StatusCode::TOO_MANY_REQUESTS,
+        HOURLY_LIMIT,
+    );
+    assert_eq!(upstream.received().len(), paid);
     assert_eq!(mint_calls(&upstream).len(), 2);
 }
 
@@ -763,7 +779,15 @@ async fn adding_an_account_keeps_the_old_grant_and_routes_the_same_repo_name() {
             GithubAppKey::new("987654".into(), second_id, RSA2048_PKCS8).unwrap(),
         ),
     ]);
+    // Approval also reads this second App and its own installation.
+    let mut second: Value =
+        serde_json::from_slice(&super::installation_json(super::INSTALLATION)).unwrap();
+    second["id"] = json!(second_id);
+    second["app_id"] = json!(987_654);
+    second["account"]["login"] = json!("example-org");
+    upstream.answer_github_installation(Some(Scripted::with_body(200, second.to_string())));
     let new = approve_repositories(&broker, &upstream, "bot", Window::D30, &[(2001, other)]).await;
+    upstream.answer_github_installation(Some(super::installation(super::INSTALLATION)));
     for (repo, id, installation, grant) in [
         (REPO_A, 1001, INSTALLATION_ID, old),
         (other, 2001, second_id, new),

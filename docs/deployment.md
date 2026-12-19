@@ -950,9 +950,13 @@ readable by the broker user. Mounting the directory lets atomic file
 replacements reach the running container.
 
 Keep `WARDEN_GITHUB_REQUEST_ALL` unset to retain existing agent App limits.
-Set it to `1` only when agents may ask for every supported GitHub permission.
-Review the [installation rule risks](github-app.md#installation-rules) before
-authorizing any broad rule.
+Set it to `1` only when agents may ask for all read and write levels held
+by the App and installation, including new ones. Admin requires an
+explicit item extra. Review the [installation rule risks](github-app.md#installation-rules)
+before authorizing any broad rule. The picker uses the same
+`api.github.com` destination for its public references. Allow room for
+a 2 MiB permission matrix and a 32 MiB schema. Incomplete public data
+limits which levels the broker can verify.
 
 Back up and restore automatic approval rules together with the broker database.
 After a restore, review **Access** before reconnecting agents. An older

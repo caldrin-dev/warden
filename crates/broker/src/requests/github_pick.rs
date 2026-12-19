@@ -126,11 +126,11 @@ impl Requests {
         if wanted.is_some() {
             return Ok(picked.permissions.clone());
         }
-        let policy = self
+        let default = self
             .backend
-            .github_permissions(Some(picked.repository.name.owner()))
+            .github_default(picked.repository.name.owner())
             .await?;
-        Ok(policy.default.intersection(&picked.permissions))
+        Ok(default.intersection(&picked.permissions))
     }
 }
 

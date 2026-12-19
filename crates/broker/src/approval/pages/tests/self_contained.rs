@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use super::super::super::STYLESHEET;
+use super::super::super::{SCRIPT, STYLESHEET};
 use super::pages;
 
 /// The text of every tag (`<...>`) in `html`. Maud escapes `<` and `>` in
@@ -59,6 +59,7 @@ fn every_page_renders_self_contained() {
     if let Some(dir) = &out {
         std::fs::create_dir_all(dir.join("static")).unwrap();
         std::fs::write(dir.join("static/warden.css"), STYLESHEET).unwrap();
+        std::fs::write(dir.join("static/warden.js"), SCRIPT).unwrap();
     }
     for (name, page) in pages() {
         let html = page.into_string();

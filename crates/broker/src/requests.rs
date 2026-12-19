@@ -695,10 +695,21 @@ fn stored_view(text: &str) -> Result<GrantView, RequestError> {
 pub(crate) fn github_permissions_of(
     grant: &GithubTokenGrant,
 ) -> Result<PermissionSet, RequestError> {
-    grant
+    let full = grant
         .permissions
         .known()
-        .map_err(|e| RequestError::Corrupt(format!("GitHub token grant permissions: {e}")))
+        .map_err(|e| RequestError::Corrupt(format!("GitHub token grant permissions: {e}")))?;
+    let extras = github_extras_of(grant)?;
+    if extras.as_ref().is_some_and(|set| !full.covers_all(set))
+        || full
+            .sensitive()
+            .any(|p| extras.as_ref().is_none_or(|set| !set.covers(&p)))
+    {
+        return Err(RequestError::Corrupt(
+            "unapproved sensitive GitHub permission".into(),
+        ));
+    }
+    Ok(full)
 }
 
 /// The extra permissions a stored GitHub token grant was approved with, read

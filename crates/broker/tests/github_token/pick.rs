@@ -93,6 +93,50 @@ fn asked(upstream: &HttpsUpstream) -> Value {
 }
 
 #[tokio::test]
+async fn warden_47s_mint_only_narrows_to_a_supported_level() {
+    let (broker, key, upstream) = configured_on_fake().await;
+    let rights = "checks:write,workflows:write";
+    allow(&broker, DEFAULT, rights);
+    approve_with_extras(
+        &broker,
+        &upstream,
+        Window::H1,
+        rights,
+        &[("checks", "write"), ("workflows", "write")],
+    )
+    .await;
+    let refused = mint(&broker, &key, Some("workflows:read")).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(mint_calls(&upstream), [] as [Value; 0]);
+    upstream.script_github_token(answer(&broker, &[("checks", "read"), ("metadata", "read")]));
+    let accepted = mint(&broker, &key, Some("checks:read")).await;
+    assert_eq!(accepted.status, StatusCode::OK);
+    assert_eq!(asked(&upstream), json!({"checks":"read","metadata":"read"}));
+}
+
+#[tokio::test]
+async fn new_permission_reaches_only_the_exact_approved_mint() {
+    for (name, level) in [
+        ("project_data_v2", "write"),
+        ("repository_projects", "admin"),
+    ] {
+        let (broker, key, upstream) = configured_on_fake().await;
+        let right = format!("{name}:{level}");
+        allow(&broker, DEFAULT, &right);
+        let grant =
+            approve_with_extras(&broker, &upstream, Window::H1, &right, &[(name, level)]).await;
+        upstream.script_github_token(answer(&broker, &[(name, level), ("metadata", "read")]));
+        let resp = mint(&broker, &key, Some(&right)).await;
+        assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
+        assert_eq!(resp.json()["grant_id"], grant);
+        assert_eq!(asked(&upstream), json!({(name):level,"metadata":"read"}));
+        let denied = mint(&broker, &key, Some("other_name:write")).await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN);
+        assert_eq!(mint_calls(&upstream).len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn plain_request_gets_the_default_set() {
     let (broker, key, upstream, grant) = with_actions().await;
     let default = [
@@ -350,6 +394,50 @@ async fn mint_rechecks_the_app_without_another_separate_permissions_lookup() {
     let resp = call.await.unwrap();
     assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
     assert_eq!(resp.json()["grant_id"], grant);
+}
+
+#[tokio::test]
+async fn warden_47s_a_valid_permission_cannot_be_reclassified_after_approval() {
+    let (broker, key, upstream, grant) = with_actions().await;
+    // The full set still covers this value. Only the original request tells
+    // us that actions:write, not contents:write, was an extra.
+    for mutation in [
+        "UPDATE grants SET view = json_set(view,'$.access.extra_permissions','contents:write,metadata:read') WHERE id = ?",
+        "DELETE FROM github_permissions WHERE request_id = (SELECT request_id FROM grants WHERE id = ?)",
+    ] {
+        let original: String = sqlx::query_scalar("SELECT view FROM grants WHERE id = ?")
+            .bind(&grant)
+            .fetch_one(&broker.state().pool)
+            .await
+            .unwrap();
+        sqlx::query(mutation)
+            .bind(&grant)
+            .execute(&broker.state().pool)
+            .await
+            .unwrap();
+        let before = upstream.received().len();
+        let response = mint(&broker, &key, Some("actions:write")).await;
+        assert_eq!(
+            response.status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{mutation}"
+        );
+        let renewed = broker
+            .post_json(&format!("/grants/{grant}/renew"), &json!({}))
+            .await;
+        assert_eq!(
+            renewed.status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{mutation}"
+        );
+        assert_eq!(upstream.received().len(), before);
+        sqlx::query("UPDATE grants SET view = ? WHERE id = ?")
+            .bind(original)
+            .bind(&grant)
+            .execute(&broker.state().pool)
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]

@@ -1051,10 +1051,11 @@ a token only when the body names it.**
 {"repository":"example-owner/example-repo","permissions":"contents:read,metadata:read"}
 ```
 
-`permissions` is a set in the written form of the token's (`name:level` pairs joined with
-commas, each a known name, `read` or `write`). The token then holds that set and the
-grant must cover each pair, `write` covering `read`. Sent only when the broker's
-`/v1/info` says `github_token_permissions` is `true`: an older broker refuses the body.
+`permissions` takes comma-separated `name:level` pairs. See the
+[permission grammar](github-app.md#permissions). The grant must cover
+each pair and GitHub must offer each requested level. Send this field
+only when `/v1/info` reports `github_token_permissions: true`. Older
+brokers refuse the body.
 
 Which grant a token comes from, when several cover the repository (one per set of extras):
 
@@ -1062,8 +1063,8 @@ Which grant a token comes from, when several cover the repository (one per set o
   permission first, then the one with the fewest permissions, then the one ending soonest,
   then the smallest grant id. The token is narrowed to `permissions`, so the choice decides
   only which grant `grant_id` and the audit log name, and which revoke stops it. When no grant
-  holds them all, the same order picks among every covering grant, and the `403` below names
-  the first permission it lacks.
+  holds them all, the same order picks among every covering grant. The
+  broker reports the missing level or withholds an unapproved name.
 - Without `permissions`, the least privileged covering grant in the same order, and the token
   gets the owner's current `default_permissions`, limited to what that grant holds (per name,
   the lower level). A default narrowed since the approval narrows the token; a widened one
@@ -1093,11 +1094,16 @@ Which grant a token comes from, when several cover the repository (one per set o
   (`{"error":"GitHub tokens are not configured on this broker"}`).
 - `400` `{"error":"this warden CLI predates repository-scoped GitHub grants; upgrade it"}`
   (`OLD_CLIENT`): the body is `{}`, which is what clients sent before grants were scoped.
-- `400`: `permissions` is not a valid set, or names a permission the broker does not know. The
-  answer is fixed and does not quote the value. Audited as `github_token_refused`.
+- `400` for malformed `permissions`. The response omits the submitted
+  value. The audit records `github_token_refused`.
 - `403` `{"error":"the grant does not hold this GitHub permission: contents:write"}`
-  (`PERMISSIONS_NOT_IN_GRANT`, followed by the first permission asked for that the grant does
-  not cover): checked before GitHub or the key is used. Audited as `github_token_refused`.
+  (`PERMISSIONS_NOT_IN_GRANT`). The broker checks an existing grant
+  before minting. An installation rule can separately require a live
+  lookup to establish a new grant.
+  The suffix is `unapproved name` for a name outside the selected grant.
+  The audit records `github_token_refused`.
+- `403` if the grant covers the requested rank but GitHub does not offer
+  that level. A temporary inability to verify a level returns `503`.
 - `403` `{"error":"no active GitHub token grant for this agent and repository"}`
   (`NO_ACTIVE_GRANT`): no grant covering the repository was ever approved, or it ended or
   was revoked. Names are matched ignoring case.
@@ -1122,8 +1128,11 @@ Which grant a token comes from, when several cover the repository (one per set o
   approved meanwhile. The first grant is still live. The token is not given out; asking again
   mints under the grant that applies now.
 - `429` `{"error":"this agent has reached its limit of GitHub tokens for this hour; it starts
-  again at the top of the hour"}`: the agent has spent 60 mint attempts since the top
-  of the hour (UTC) across all its grants. Reuse does not spend this budget.
+  again at the top of the hour"}`: the agent has spent 60 mint attempts
+  since the top of the hour (UTC) across all its grants. Reuse does not
+  spend this budget. Once a new mint is needed under a grant, the
+  broker charges the attempt before live App and permission checks,
+  even if verification later fails.
 - `503` `{"error":"GitHub could not issue a token; try again later"}`, or `{"error":"secret
   backend unavailable"}`. Nothing GitHub said is passed on.
 - `500`: no token, as with an entry that cannot be written to the audit log.
@@ -1445,13 +1454,15 @@ broker before 0.15 leaves it out and means those four. A grant approved with ext
 `permissions`, and let a client tell which were asked for. A client reads it leniently, as
 text for a name it does not know.
 
-**Extra permissions.** A request may add `"extra_permissions":"checks:read,actions:read"` to the
-`access`: a set of `name:level` pairs, in the written form of a grant's (sorted, each name once, with
-`metadata:read` as every set has, and more than that) and strict, so that a malformed or unknown name is a `400`. It cannot be combined with
-`automatic`. Only the owner's `extra_permissions` allowlist may be named, at the level
-listed or lower. The broker checks it when the request is made and again each time the approval page is
-shown, begun or finished, and the grant holds the owner's default plus these. Texts, all `400`
-unless noted, and fixed apart from the name:
+**Extra permissions.** An agent may send
+`"extra_permissions":"checks:read,actions:read"` inside `access`.
+The [set](github-app.md#permissions) must contain a permission beyond
+`metadata:read` and cannot accompany `automatic`. Malformed names return
+`400`. Only a level within the owner's current policy may be requested.
+The broker checks the policy at request time and during approval. It
+verifies live App and installation support before approval. The grant
+contains the defaults and the approved extras. For an extra outside policy
+the broker returns `400` with the following detail.
 
 - `this broker does not allow that extra GitHub permission: ` and the permission
   (`EXTRA_NOT_ALLOWED`), or `<name>:<level> (only <level> is allowed)` when a lower level
@@ -1461,8 +1472,9 @@ An agent has one pending request per repositories and set of extras (the owner's
 is not part of it): asking with other extras creates another request, and asking again with the
 same extras returns the pending one, as before.
 
-An extra outside the owner's allowlist is written to the audit log as `github_token_refused`, with no grant, the fixed text and a known
-permission name, never the request's own words.
+A refusal outside the owner's policy is recorded as
+`github_token_refused` with no grant. Only validated permission
+identifiers and levels can appear in the refusal.
 
 A renewal starts with the previous approved duration and keeps the extras. If the allowlist no
 longer holds an extra, the renewal is made and the approval page says which, and cannot be approved.

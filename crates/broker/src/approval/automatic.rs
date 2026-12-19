@@ -26,6 +26,7 @@ pub(super) struct Settings {
 
 #[derive(Deserialize)]
 pub(super) struct RuleForm {
+    catalogue_revision: Option<String>,
     #[serde(default)]
     installation: Option<String>,
     #[serde(default)]
@@ -55,6 +56,8 @@ struct RequestApproval {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ReviewInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    catalogue_revision: Option<String>,
     rule: RuleInput,
     approval: Option<RequestApproval>,
 }
@@ -92,6 +95,7 @@ pub(super) async fn page(State(state): State<AppState>, Query(form): Query<Setti
         return render_review(
             &state,
             ReviewInput {
+                catalogue_revision: None,
                 rule: entry.input(),
                 approval: None,
             },
@@ -166,6 +170,7 @@ fn parse_form(form: RuleForm) -> Result<ReviewInput, RequestError> {
         ));
     }
     Ok(ReviewInput {
+        catalogue_revision: form.catalogue_revision.filter(|r| !r.is_empty()),
         rule: RuleInput {
             installation: form.installation.clone(),
             scheduled: match form.scheduled.as_str() {
@@ -200,6 +205,7 @@ pub(super) async fn for_request(
     render_review(
         &state,
         ReviewInput {
+            catalogue_revision: None,
             rule,
             approval: Some(RequestApproval { token, window }),
         },
@@ -241,7 +247,67 @@ async fn render_review(state: &AppState, input: ReviewInput) -> Response {
     pages::automatic::review(&reviewed.plan, &reviewed.digest, &json, approval).into_response()
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PermissionQuery {
+    owner: String,
+}
+
+async fn discover(
+    state: &AppState,
+    owner: &str,
+) -> Result<(String, crate::github_app::catalogue::Catalogue), RequestError> {
+    let sample = format!("{owner}/example")
+        .parse::<RepoName>()
+        .map_err(|_| RequestError::Rejected("invalid GitHub account".into()))?;
+    let app = state.backend.github_app(sample.owner()).await?;
+    let catalogue = state
+        .github
+        .catalogue(&app, sample.owner(), state.clock.now())
+        .await
+        .map_err(|_| RequestError::GithubUnavailable)?;
+    let revision = sha256_hex(&serde_json::to_string(&(
+        app.policy().destination_digest(),
+        &catalogue.permissions,
+        catalogue.reference_complete,
+    ))?);
+    Ok((revision, catalogue))
+}
+
+pub(super) async fn permissions(
+    State(state): State<AppState>,
+    Query(query): Query<PermissionQuery>,
+) -> Response {
+    match discover(&state, &query.owner).await {
+        Ok((revision, catalogue)) => {
+            Json(serde_json::json!({"version":1,"revision":revision,"catalogue":catalogue}))
+                .into_response()
+        }
+        Err(error) => request_error(&error),
+    }
+}
+
 async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, RequestError> {
+    if let Some(expected) = &input.catalogue_revision {
+        let owner = input
+            .rule
+            .installation
+            .as_deref()
+            .or_else(|| input.rule.repositories.first().map(RepoName::owner))
+            .ok_or_else(|| RequestError::Rejected(DESTINATION_CHANGED.to_owned()))?;
+        let (revision, catalogue) = discover(state, owner).await?;
+        if &revision != expected
+            || input
+                .rule
+                .extras
+                .as_ref()
+                .is_some_and(|set| !catalogue.accepts(set, input.rule.installation.is_none()))
+        {
+            return Err(RequestError::Rejected(
+                "GitHub permissions changed. Refresh and review the rule again.".into(),
+            ));
+        }
+    }
     let pending = if let Some(approval) = &input.approval {
         let view = state.requests.pending_for_token(&approval.token).await?;
         let expected = rule_from_request(&view, input.rule.cap, input.rule.expires_at);
@@ -257,7 +323,10 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
         .requests
         .prepare_rule(&input.rule, pending.as_ref())
         .await?;
-    let plan_digest = plan.digest()?;
+    let mut plan_digest = plan.digest()?;
+    if let Some(revision) = &input.catalogue_revision {
+        plan_digest = sha256_hex(&serde_json::to_string(&(plan_digest, revision))?);
+    }
     let digest = if let Some((approval, view)) = input.approval.as_ref().zip(pending.as_ref()) {
         sha256_hex(&serde_json::to_string(&(
             plan_digest,

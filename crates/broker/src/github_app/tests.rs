@@ -32,10 +32,12 @@ const REPO_ID: u64 = 1001;
 const REPO: &str = "example-owner/example-repo";
 
 fn asked_permissions() -> Vec<(&'static str, &'static str)> {
-    PermissionSet::legacy()
-        .iter()
-        .map(|p| (p.name(), p.level().as_str()))
-        .collect()
+    vec![
+        ("contents", "write"),
+        ("issues", "write"),
+        ("metadata", "read"),
+        ("pull_requests", "write"),
+    ]
 }
 
 /// A good answer for [`REPO_ID`], expiring at `expires_at` (Unix seconds).

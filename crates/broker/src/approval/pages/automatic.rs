@@ -50,14 +50,13 @@ pub(in crate::approval) fn page(
                         input #installation name="installation" required spellcheck="false" autocapitalize="off";
                         label.label for="installation-mode" { "Automatic approvals" }
                         select #installation-mode name="scheduled" {
-                            option value="selected" { "Selected permissions only" }
-                            option value="all" { "Allow all current and future permissions" }
+                            option value="selected" { "Selected only" }
+                            option value="all" { "Allow all, now and later" }
                         }
-                        label.label for="installation-permissions" { "Selected permissions · leave blank for Allow all" }
-                        input #installation-permissions name="extras" placeholder="pull_requests:write" spellcheck="false" autocapitalize="off";
-                        p.detail { "Allow all includes administration and workflow changes within broker and App limits. Selected rules stay active when you turn off Allow all." }
+                        (picker(true))
+                        p.detail { "Allow all covers current and future permissions, including administration and workflow changes within broker and App limits. Selected rules stay active when you turn off Allow all." }
                         input type="hidden" name="cap" value="15m";
-                        button.btn.ghost type="submit" { "Review GitHub approvals" }
+                        button.btn.ghost.all-review type="submit" { "Review all permissions" }
                     }
                 }
             }
@@ -82,16 +81,17 @@ pub(in crate::approval) fn page(
                         p.detail { "One rule per repository, up to ten." }
                         label.label for="rule-mode" { "GitHub access" }
                         select #rule-mode name="scheduled" {
-                            option value="" { "Default permissions" }
+                            option value="" { "Defaults and extras" }
                             option value="reviews" { "Read · PRs and checks" }
                             option value="issues" { "Read · PRs, checks, issues" }
                         }
                         p.detail.read-help { "Scheduled reads stop when the rule ends. No write access." }
-                        label.label for="rule-extras" { "Extra GitHub permissions" }
-                        input #rule-extras name="extras" type="text" placeholder="checks:read,actions:read" spellcheck="false" autocapitalize="off";
                     }
                     (limits(scope.map_or(Window::M15, |scope| scope.cap), scope.and_then(|scope| scope.expires_at)))
-                    button.btn.ghost type="submit" { "Review rule" }
+                    @if edit.is_none() { (picker(false)) }
+                    button.btn.ghost type="submit" {
+                        @if edit.is_none() { "Review without extras" } @else { "Review rule" }
+                    }
                 }
             }
             @if edit.is_none() { (cards(rules, now)) }
@@ -99,6 +99,48 @@ pub(in crate::approval) fn page(
         }
     };
     layout("Automatic approvals", Some(Nav::Automatic), true, &content)
+}
+
+fn picker(installation: bool) -> Markup {
+    let id = if installation {
+        "install-picker"
+    } else {
+        "repository-picker"
+    };
+    html! {
+        input type="hidden" name="extras" value="" autocomplete="off";
+        input type="hidden" name="catalogue_revision" value="" autocomplete="off";
+        button.btn.ghost.picker-open type="button" aria-haspopup="dialog" aria-controls=(id) {
+            @if installation { "Choose GitHub permissions" } @else { "Add GitHub permissions" }
+        }
+        noscript { p.detail { "The live permission list needs JavaScript." } }
+        dialog.github-picker id=(id) aria-labelledby=(format!("{id}-title")) {
+            div.picker-layout {
+                div.picker-top {
+                    div.picker-line {
+                        h2 id=(format!("{id}-title")) { "GitHub approval" }
+                        button.picker-close type="button" { "Cancel" }
+                    }
+                    div.picker-line {
+                        div { strong.picker-target {} p.detail.picker-agent {} }
+                        button.picker-refresh type="button" { "Refresh" }
+                    }
+                    p.detail.picker-status role="status" {}
+                    input.picker-search type="search" placeholder="Search permissions" aria-label="Search permissions" autocomplete="off";
+                    div.picker-filters role="group" aria-label="Filter permissions" {
+                        @for label in ["All","Available","Missing","Selected"] {
+                            button type="button" aria-pressed=[(label=="All").then_some("true")] { (label) }
+                        }
+                    }
+                }
+                div.picker-list tabindex="0" role="region" aria-label="GitHub permissions" {}
+                div.picker-line.picker-foot {
+                    strong.picker-count aria-live="polite" { "0 selected" }
+                    button.btn.approve.picker-review type="submit" disabled { "Review rule" }
+                }
+            }
+        }
+    }
 }
 
 pub(in crate::approval) fn saved(rules: &[Rule], now: i64) -> Markup {

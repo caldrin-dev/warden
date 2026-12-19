@@ -234,13 +234,13 @@ fn listing(repos: &[Named], headline: bool) -> Markup {
 fn reach_of(repos: &[Named], set: &PermissionSet) -> Markup {
     let writes: Vec<_> = set
         .iter()
-        .filter(|p| p.level() == Level::Write)
-        .map(|p| p.name())
+        .filter(|p| p.level() >= Level::Write)
+        .map(|p| p.name().to_owned())
         .collect();
     if writes.is_empty() {
         return super::read_only_badge();
     }
-    if !writes.contains(&"contents") || !writes.contains(&"pull_requests") {
+    if !writes.iter().any(|n| n == "contents") || !writes.iter().any(|n| n == "pull_requests") {
         return super::can_modify_badge(&writes.join(", "));
     }
     html! {

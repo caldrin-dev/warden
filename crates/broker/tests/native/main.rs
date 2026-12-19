@@ -16,6 +16,7 @@ use warden_broker::{
 use warden_broker_proto::DelegateName;
 
 const CREATE: &str = "/v1/delegate/native";
+mod catalogue;
 mod git;
 mod github;
 mod ssh;

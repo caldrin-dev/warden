@@ -132,9 +132,10 @@ without an owner serves every account it can reach.
 - **Allow all** includes future permissions as GitHub enables them, including
   administration and workflow writes. Any process with the agent identity
   can use them. Keep the App limited to repositories you trust that agent with.
-- **Selected permissions** accepts a comma-separated set such as
-  `pull_requests:write,checks:read`. Each request must fit entirely within
-  the set. Pull request write includes editing as well as creation.
+- **Selected only** opens **Choose GitHub permissions**. Search or filter by
+  **Available**, **Missing** or **Selected**. Pick a level on each row and
+  review the set. A request must fit entirely within the set. Pull request
+  write includes editing as well as creation.
   Ask for a narrow token with `--permissions pull_requests:write` to avoid
   requesting the broader default set. A default grant still requires every
   default permission. An existing grant can also authorize a token.
@@ -144,11 +145,22 @@ to return to the separate selected rule. Pause or remove that rule too to
 stop both. Repository rules, unrelated grants and scheduled reads remain
 separate. Issued tokens can last up to an hour.
 
-By default the App item's permission limits still apply. With
-`WARDEN_GITHUB_REQUEST_ALL=1` on the broker, every supported permission
-is requestable for every configured agent App. GitHub must hold the
-requested rights before approval. The setting changes no App installation
-and enables no automatic rule by itself.
+For one repository use **Repository-specific rules → Defaults and extras →
+Add GitHub permissions**. The default set stays in place. Choose only the
+levels to add. Scheduled reads and **Allow all** are separate choices.
+
+The picker checks the App and installation when opened, when you return
+to the page, every minute while visible and when you press **Refresh**.
+Check the owner and repository before saving. A refresh can remove an
+unavailable selection. A change between review and either passkey step
+requires another review. A failed lookup cannot approve a selection.
+
+By default the App item's limits still apply. With 1Password Connect,
+`WARDEN_GITHUB_REQUEST_ALL=1` lets agents request the supported read and
+write levels held by both the App and the installation, including new
+permissions. An admin level still requires an explicit `extra_permissions`
+entry. This setting leaves defaults, installations, automatic rules and
+the release App alone.
 
 ## File-managed approvals
 
@@ -215,10 +227,12 @@ identity can use that rule.
 
 ## Permissions
 
-A grant holds a set of permissions, fixed when the request is made. Each is `name:level`,
-with `level` `read` or `write` (`write` includes `read`); `admin` is refused, and the set
-always holds `metadata:read`. The owner sets what a request gets in two optional fields of
-the `warden:github-app` item ([1Password items](1password-items.md#github-app)):
+A grant holds a fixed set of up to 128 distinct `name:level` entries,
+including mandatory `metadata:read`. A name starts with a lowercase ASCII
+letter and uses up to 64 lowercase letters, digits and underscores. Each
+level is `read`, `write` or `admin` where GitHub offers it. Two optional
+fields of the `warden:github-app` item set the limits
+([1Password items](1password-items.md#github-app)).
 
 - `default_permissions`: the set every request gets. Missing means `contents:write`,
   `issues:write`, `metadata:read` and `pull_requests:write`, which is what warden granted
@@ -226,7 +240,7 @@ the `warden:github-app` item ([1Password items](1password-items.md#github-app)):
 - `extra_permissions`: the permissions an agent may ask for on top of the default, with
   `warden request github --extra-permissions <set>`. A request that names one outside this
   list, or at a higher level than listed, is refused before you are asked. The approval page
-  marks each extra, read or write, and a sensitive one in red. `warden list` shows the agent
+  marks each extra, and a sensitive one in red. `warden list` shows the agent
   the default set and the extras it may ask for.
 
 A set is written as `name:level` pairs separated by commas, such as
@@ -235,10 +249,10 @@ before you approve.
 
 ### Sensitive permissions
 
-These reach past a repository's code, or outlive the grant: `administration`, `workflows`,
-`secrets`, `environments`, `dependabot_secrets`, `repository_hooks`, `actions_variables` and the `organization_*`
-permissions GitHub documents for installation tokens (read from GitHub's REST documentation on
-2026-11-15). Repository secrets, environments and workflow files let whoever holds a token
+Examples include `administration`, `workflows`, `secrets`, `environments`,
+`dependabot_secrets`, `repository_hooks`, `actions_variables` and the
+`organization_*` permissions. Repository secrets, environments and
+workflow files let whoever holds a token
 change what runs with the repository's own credentials. A webhook keeps sending the
 repository's events to whoever created it after the token has expired and the grant is revoked,
 so `repository_hooks` gives access that outlives the grant. `actions_variables` is sensitive although a
@@ -248,18 +262,22 @@ workflow expands as `${{ vars.* }}` in a `run:` step (which runs with the reposi
 after the grant ends. Reading variables needs collaborator access to the repository. On GitHub the
 App holds it as the repository permission Variables, which GitHub's API names `actions_variables`.
 
-warden does not refuse them by itself: you decide. They are allowed in `extra_permissions` only,
-so a sensitive permission reaches a grant only when an agent names it and you approve it. In
-`default_permissions` one makes GitHub tokens unusable, because every grant, including the
-30-day automatic ones of the git helper and `gh` wrapper, would hold it. Agents can ask for
-extras. The approval page marks sensitive permissions and shows what they let the
-holder do. The CLI asks for 15 minutes by default. A token minted near the end of
-the grant can last up to an hour past expiry. A name that GitHub does not document,
-such as an `organization_*` one missing from its page, stays unknown and is refused, as is
-a level GitHub does not document for a name: `workflows` has only `write`, and
-`organization_copilot_requests`, `organization_events` and `organization_plan` have only
-`read`. Such an entry in `extra_permissions` makes GitHub tokens unusable, and
-`warden-server doctor` names the field.
+Sensitive permissions, every admin level and names new to warden are
+allowed only as explicit extras. They cannot join the default set or be
+delegated to a controller. Check the warning and scope before approving
+one. The CLI asks for 15 minutes by default. A token minted near the end
+of the grant can last up to an hour past expiry.
+
+The picker combines the live registration and installation with GitHub's
+[permission matrix](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)
+and [REST schema](https://github.com/github/rest-api-description). The
+public sources supply missing names and supported levels. The broker
+caches them for an hour and retries incomplete reads after two minutes.
+New rights reported by GitHub can appear before the public lists catch
+up. A partial list is labeled. The broker can still check exact levels
+reported by GitHub. If a lower level cannot be verified during an outage,
+retry later. A higher rank alone never proves a lower rank is offered.
+For example, `workflows:write` does not create a `workflows:read` option.
 
 A token carries an extra permission only when the request names it: the mint endpoint takes
 a `permissions` field, which `warden github token --permissions <set>` and, for git,
@@ -269,9 +287,9 @@ narrows the plain tokens of grants already approved. When an agent holds several
 repository, the broker mints from the least privileged one holding what is named. Nothing can
 mint more than the grant.
 
-**The App must hold what you set.** The approval page reads the installation's permissions
-each time it is shown, begun or finished, and refuses a request whose set the installation
-does not hold, naming what is missing. Give the App those permissions on GitHub first
+**The App and installation must both hold what you set.** The approval
+page checks both on display and at the beginning and end of approval.
+Give the App those permissions on GitHub first
 (step 4 below) and accept the change on the installation. A grant keeps the set it was
 approved with, so its tokens never hold more than that set. Narrowing the default narrows
 the plain tokens of grants that exist at once; widening it never widens them, and reaches a

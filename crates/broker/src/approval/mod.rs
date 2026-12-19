@@ -39,10 +39,18 @@ mod release;
 mod renew;
 
 /// The browser glue, served as `/static/warden.js`.
-const SCRIPT: &str = include_str!("warden.js");
+const SCRIPT: &str = concat!(
+    include_str!("warden.js"),
+    "\n",
+    include_str!("github-picker.js")
+);
 
 /// The stylesheet, served as `/static/warden.css`.
-const STYLESHEET: &str = include_str!("warden.css");
+const STYLESHEET: &str = concat!(
+    include_str!("warden.css"),
+    "\n",
+    include_str!("github-picker.css")
+);
 
 /// Content Security Policy of every response.
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
@@ -98,6 +106,7 @@ pub fn router(state: AppState) -> Router {
         .route("/grants/{id}/renew", post(renew::renew))
         .route("/history", get(history_page))
         .route("/automatic", get(automatic::page))
+        .route("/automatic/github-permissions", get(automatic::permissions))
         .route("/automatic/review", get(automatic::review))
         .route("/automatic/begin", post(automatic::begin))
         .route("/automatic/finish", post(automatic::finish))

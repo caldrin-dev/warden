@@ -1069,10 +1069,13 @@ Allow all inherits future rights, including rights that can change code,
 workflows and repository settings. The holder of the agent key can request
 them without a second prompt. Selected mode checks the whole requested set.
 Each grant still binds resolved repository IDs, the App and the agent key.
-The operator can replace item-level extra permission limits with all
-supported levels using `WARDEN_GITHUB_REQUEST_ALL=1`. References below to
-the extras list then mean that expanded set. GitHub installation checks
-still apply. Pausing a rule cannot recall tokens already issued.
+With `WARDEN_GITHUB_REQUEST_ALL=1`, operators opt into read and write
+levels held by both the App and its installation, including future names.
+Admin requires an explicit item entry. Public GitHub documentation can
+affect which levels appear, but cannot increase either live ceiling.
+The broker fetches public data from fixed paths without credentials.
+Partial data can delay approval. Pausing a rule cannot recall tokens
+already issued.
 
 **Multiple accounts share one broker and vault.** Every enrolled agent can
 ask about any configured repository. A compromise of the host or vault
@@ -1141,9 +1144,9 @@ What an attacker gets, and what stops it:
   (see below). The token and the audit entry carry what GitHub granted.
   What moves: an owner can now configure a default wider than the four (for example `checks`
   or `actions`), and every agent's token then holds it from the next request on. The sensitive
-  permissions (`administration`, `workflows`, `secrets`, `environments`, `dependabot_secrets`,
-  `repository_hooks`, `actions_variables` and every `organization_*` one) are out of the default: a `default_permissions` that
-  names one makes the App unusable and is refused as a field, not clipped, so no automatic
+  permissions (including `administration`, `workflows`, `secrets`,
+  `organization_*`, new names and admin levels) are excluded from the
+  default. A sensitive default makes the App unusable. No default-only
   grant holds one, and GitHub still refuses a push that changes a workflow file, a token cannot read or
   write repository secrets, and it cannot create a webhook that would keep sending events after the grant
   ends. The risk moves to the owner's `extra_permissions`: a name listed there is a permission an agent
@@ -1178,12 +1181,14 @@ What an attacker gets, and what stops it:
   Approval is
   refused when the installation does not hold the set, which the broker reads at each view,
   begin and finish of the page; a read it cannot make refuses too.
-- **Within a grant, the agent gets tokens with no prompt**, up to 60 mint attempts
-  an hour (UTC) per agent across its grants. Reuse costs no mint. A looping
-  agent cannot use up the App's rate limit at GitHub, which every agent shares, or fill the
-  audit log through mints. The repository question of `warden list` and `warden prime` is
-  outside this limit, an open gap described under
-  [What an agent can learn about what warden covers](#what-an-agent-can-learn-about-what-warden-covers). A refused mint does not reach GitHub and is audited as `github_token_refused`.
+- **Within a grant, the agent gets tokens with no prompt**, up to 60
+  mint attempts an hour (UTC) per agent across its grants. Cache reuse
+  costs no mint. The broker reserves a slot before live App and level
+  checks for a new mint. Failed checks spend the slot. A refusal is
+  audited as `github_token_refused`. Separate grant issuance, checking
+  current policy for cache reuse and the repository questions in
+  `warden list` and `warden prime` can contact GitHub outside that limit.
+  See [what an agent can learn](#what-an-agent-can-learn-about-what-warden-covers).
   A prompt-injected agent gets tokens too, and what a token can do includes pushing branches,
   opening pull requests and editing issues. Pushes to a protected default branch are stopped
   by the repository's rules on GitHub, and not by warden. A repository whose content runs as
