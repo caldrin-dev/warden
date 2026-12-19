@@ -214,16 +214,14 @@ async fn authorize(
         return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
     }
     let owner = request.repository.owner();
-    if let Some(read) = &scheduled {
-        if active.repository.id != read.repository_id.get()
+    if let Some(read) = &scheduled
+        && (active.repository.id != read.repository_id.get()
             || !active.repository.name.matches(&read.repository)
             || Some(&active.permissions) != wanted
             || active.grant.repositories.list().len() != 1
-            || !state.requests.scheduled_current(&active.grant_id).await?
-        {
-            return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
-        }
-        check_read_policy(state, owner, &active.permissions).await?;
+            || !state.requests.scheduled_current(&active.grant_id).await?)
+    {
+        return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
     }
     check_grant_scope(&active, owner)?;
     Ok((request, active))
@@ -270,6 +268,14 @@ async fn attempt(
     let minted = if let Some(Lookup::Hit(token)) = &lookup {
         token.clone()
     } else {
+        // Request-all can contact GitHub while loading the App or its policy.
+        // Charge before either lookup, after ruling out a device cache hit.
+        if !state.requests.take_mint(agent).await? {
+            return Err(refused(StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT));
+        }
+        if active.grant.scheduled.is_some() {
+            check_read_policy(state, owner, &permissions).await?;
+        }
         let key = checked_app(state, owner, &active.grant.digest, default).await?;
         Arc::new(mint_and_record(state, agent, &active, &key, &permissions).await?)
     };
@@ -381,11 +387,6 @@ async fn mint_and_record(
                 "GitHub does not offer the requested permission level",
             ));
         }
-    }
-    // Taken before GitHub is asked, so that refused calls cost GitHub nothing. A call
-    // GitHub then refuses as unreachable still counts against the hour.
-    if !state.requests.take_mint(agent).await? {
-        return Err(refused(StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT));
     }
     let minted = github_app::mint(
         &state.github,

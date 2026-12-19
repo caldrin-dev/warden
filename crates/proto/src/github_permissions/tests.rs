@@ -34,11 +34,13 @@ fn future_names_round_trip_with_conservative_risk_and_exact_levels() {
     ] {
         assert!(PermissionSet::parse(bad).is_err());
     }
-    let too_many = (0..128)
+    let boundary = (0..127)
         .map(|i| format!("right_{i}:read"))
         .collect::<Vec<_>>()
         .join(",");
-    assert!(PermissionSet::parse(&too_many).is_err());
+    assert_eq!(set(&boundary).iter().count(), 128);
+    assert_eq!(set(&format!("metadata:read,{boundary}")), set(&boundary));
+    assert!(PermissionSet::parse(&format!("{boundary},right_127:read")).is_err());
 }
 
 #[test]

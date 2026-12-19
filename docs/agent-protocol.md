@@ -1097,7 +1097,9 @@ Which grant a token comes from, when several cover the repository (one per set o
 - `400` for malformed `permissions`. The response omits the submitted
   value. The audit records `github_token_refused`.
 - `403` `{"error":"the grant does not hold this GitHub permission: contents:write"}`
-  (`PERMISSIONS_NOT_IN_GRANT`). This check precedes any call to GitHub.
+  (`PERMISSIONS_NOT_IN_GRANT`). The broker checks an existing grant
+  before minting. An installation rule can separately require a live
+  lookup to establish a new grant.
   The suffix is `unapproved name` for a name outside the selected grant.
   The audit records `github_token_refused`.
 - `403` if the grant covers the requested rank but GitHub does not offer
@@ -1126,8 +1128,11 @@ Which grant a token comes from, when several cover the repository (one per set o
   approved meanwhile. The first grant is still live. The token is not given out; asking again
   mints under the grant that applies now.
 - `429` `{"error":"this agent has reached its limit of GitHub tokens for this hour; it starts
-  again at the top of the hour"}`: the agent has spent 60 mint attempts since the top
-  of the hour (UTC) across all its grants. Reuse does not spend this budget.
+  again at the top of the hour"}`: the agent has spent 60 mint attempts
+  since the top of the hour (UTC) across all its grants. Reuse does not
+  spend this budget. Once a new mint is needed under a grant, the
+  broker charges the attempt before live App and permission checks,
+  even if verification later fails.
 - `503` `{"error":"GitHub could not issue a token; try again later"}`, or `{"error":"secret
   backend unavailable"}`. Nothing GitHub said is passed on.
 - `500`: no token, as with an entry that cannot be written to the audit log.

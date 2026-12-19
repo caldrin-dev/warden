@@ -331,8 +331,8 @@ pub trait SecretBackend: Send + Sync + 'static {
     /// [`PolicyError::GithubApp`] or [`PolicyError::Unavailable`].
     async fn github_app(&self, owner: &str) -> Result<GithubAppKey, PolicyError>;
 
-    /// Read defaults and allowed extras without parsing private keys. With no
-    /// owner, report only a global policy (legacy configuration).
+    /// Read defaults and requestable extras. With no owner, report only
+    /// a global policy. A request-all policy needs live GitHub verification.
     ///
     /// # Errors
     /// [`PolicyError::NoGithubApp`] if none is configured,
@@ -342,6 +342,17 @@ pub trait SecretBackend: Send + Sync + 'static {
         &self,
         owner: Option<&str>,
     ) -> Result<GithubPermissionPolicy, PolicyError>;
+
+    /// Read the current default for a cache lookup without contacting GitHub.
+    ///
+    /// # Errors
+    /// Returns the same errors as an unreadable GitHub policy.
+    async fn github_default(
+        &self,
+        owner: &str,
+    ) -> Result<warden_broker_proto::github_permissions::PermissionSet, PolicyError> {
+        Ok(self.github_permissions(Some(owner)).await?.default)
+    }
 
     /// Whether a GitHub App is configured, without reading it: what an agent with no
     /// grant can cause.

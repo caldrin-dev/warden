@@ -381,6 +381,20 @@ impl OnePasswordConnect {
             .collect()
     }
 
+    async fn configured_permissions(
+        &self,
+        owner: Option<&str>,
+    ) -> Result<GithubPermissionPolicy, PolicyError> {
+        let mut selected = None;
+        for (account, title, item) in self.github_items().await? {
+            let permissions = parse_permission_fields(&title, &item.fields)?;
+            if account.is_none_or(|name| owner.is_some_and(|o| name.eq_ignore_ascii_case(o))) {
+                selected = Some(permissions);
+            }
+        }
+        selected.ok_or(PolicyError::NoGithubApp)
+    }
+
     async fn selected_app(&self, owner: Option<&str>) -> Result<GithubAppKey, PolicyError> {
         let app = self
             .github_apps()
@@ -649,14 +663,14 @@ impl SecretBackend for OnePasswordConnect {
         if self.request_all.is_some() {
             return Ok(self.selected_app(owner).await?.permissions().clone());
         }
-        let mut selected = None;
-        for (account, title, item) in self.github_items().await? {
-            let permissions = parse_permission_fields(&title, &item.fields)?;
-            if account.is_none_or(|name| owner.is_some_and(|o| name.eq_ignore_ascii_case(o))) {
-                selected = Some(permissions);
-            }
-        }
-        selected.ok_or(PolicyError::NoGithubApp)
+        self.configured_permissions(owner).await
+    }
+
+    async fn github_default(
+        &self,
+        owner: &str,
+    ) -> Result<warden_broker_proto::github_permissions::PermissionSet, PolicyError> {
+        Ok(self.configured_permissions(Some(owner)).await?.default)
     }
 
     async fn has_github_app(&self) -> Result<bool, PolicyError> {

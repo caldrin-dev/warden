@@ -277,11 +277,13 @@ async fn request_all_expands_only_the_requestable_set_on_both_policy_paths() {
     ))
     .await;
     let upstream = HttpsUpstream::start().await;
-    let api = GithubApi::pinned(
-        upstream.origin().parse().unwrap(),
-        upstream.origin().parse().unwrap(),
-        upstream.ca_pem().as_bytes().to_vec(),
-    );
+    let fresh_api = || {
+        GithubApi::pinned(
+            upstream.origin().parse().unwrap(),
+            upstream.origin().parse().unwrap(),
+            upstream.ca_pem().as_bytes().to_vec(),
+        )
+    };
     upstream.answer_github_installation(Some(Scripted::with_body(
         200,
         installation_json(&[
@@ -304,19 +306,25 @@ async fn request_all_expands_only_the_requestable_set_on_both_policy_paths() {
         "/repos/github/rest-api-description/contents/descriptions/api.github.com/api.github.com.json",
         Scripted::with_body(429, ""),
     );
-    let offline = GithubApi::pinned(
-        upstream.origin().parse().unwrap(),
-        upstream.origin().parse().unwrap(),
-        upstream.ca_pem().as_bytes().to_vec(),
-    );
     assert!(
         backend(&server)
-            .with_requestable_permissions(Some(offline))
+            .with_requestable_permissions(Some(fresh_api()))
             .github_permissions(Some("example-org"))
             .await
             .is_err()
     );
-    let source = backend(&server).with_requestable_permissions(Some(api));
+    let source = backend(&server).with_requestable_permissions(Some(fresh_api()));
+    // The cache lookup precedes the hourly mint allowance. It needs only
+    // the configured default even when live request-all discovery is on.
+    let before = upstream.received().len();
+    assert!(
+        source
+            .github_default("example-org")
+            .await
+            .unwrap()
+            .is_only_metadata()
+    );
+    assert_eq!(upstream.received().len(), before);
     let policy = source
         .github_permissions(Some("example-org"))
         .await

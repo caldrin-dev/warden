@@ -1181,12 +1181,14 @@ What an attacker gets, and what stops it:
   Approval is
   refused when the installation does not hold the set, which the broker reads at each view,
   begin and finish of the page; a read it cannot make refuses too.
-- **Within a grant, the agent gets tokens with no prompt**, up to 60 mint attempts
-  an hour (UTC) per agent across its grants. Reuse costs no mint. A looping
-  agent cannot use up the App's rate limit at GitHub, which every agent shares, or fill the
-  audit log through mints. The repository question of `warden list` and `warden prime` is
-  outside this limit, an open gap described under
-  [What an agent can learn about what warden covers](#what-an-agent-can-learn-about-what-warden-covers). A refused mint does not reach GitHub and is audited as `github_token_refused`.
+- **Within a grant, the agent gets tokens with no prompt**, up to 60
+  mint attempts an hour (UTC) per agent across its grants. Cache reuse
+  costs no mint. The broker reserves a slot before live App and level
+  checks for a new mint. Failed checks spend the slot. A refusal is
+  audited as `github_token_refused`. Separate grant issuance, checking
+  current policy for cache reuse and the repository questions in
+  `warden list` and `warden prime` can contact GitHub outside that limit.
+  See [what an agent can learn](#what-an-agent-can-learn-about-what-warden-covers).
   A prompt-injected agent gets tokens too, and what a token can do includes pushing branches,
   opening pull requests and editing issues. Pushes to a protected default branch are stopped
   by the repository's rules on GitHub, and not by warden. A repository whose content runs as

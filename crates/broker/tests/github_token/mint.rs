@@ -611,10 +611,26 @@ async fn hourly_limit_is_per_agent_across_grants() {
     assert_eq!(mint_for(&broker, &key, REPO_A).await.status, StatusCode::OK);
     upstream.script_github_token(created_for(&broker, TOKEN, 1002, REPO_B));
     assert_eq!(mint_for(&broker, &key, REPO_B).await.status, StatusCode::OK);
+    let paid = upstream.received().len();
     for repository in [REPO_A, REPO_B] {
         let resp = mint_for(&broker, &key, repository).await;
         assert_refused(&broker, &resp, StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT);
     }
+    // warden-47s. A narrower rank normally needs an extra GitHub lookup.
+    let narrowed = broker
+        .api_post_json(
+            &key,
+            "/v1/github-token",
+            &json!({"repository": REPO_A, "permissions": "contents:read"}),
+        )
+        .await;
+    assert_refused(
+        &broker,
+        &narrowed,
+        StatusCode::TOO_MANY_REQUESTS,
+        HOURLY_LIMIT,
+    );
+    assert_eq!(upstream.received().len(), paid);
     assert_eq!(mint_calls(&upstream).len(), 2);
 }
 
