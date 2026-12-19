@@ -166,7 +166,7 @@ fn extra_permissions_against_old_broker_says_upgrade() {
 fn bad_extra_permissions_is_usage_error() {
     let machine = offline();
     for bad in [
-        "contents:admin",
+        "contents:manage",
         "nonsense",
         "checks:read,",
         "checks:read,checks:write",

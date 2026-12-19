@@ -68,29 +68,29 @@ pub(super) fn path(p: &str) -> bool {
 pub(super) fn method(m: &str) -> bool {
     matches!(m, "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE")
 }
-pub(super) fn read_right(r: &str) -> bool {
-    matches!(
-        r,
-        "metadata:read"
-            | "contents:read"
-            | "pull_requests:read"
-            | "issues:read"
-            | "checks:read"
-            | "actions:read"
-            | "statuses:read"
-    )
+/// Parse rights independently of the operation classifier. Only operator
+/// ceilings can offer a right. Sensitive ones still require a passkey.
+pub(super) fn level(right: &str) -> Option<warden_broker_proto::github_permissions::Level> {
+    let permission = right
+        .parse::<warden_broker_proto::github_permissions::Permission>()
+        .ok()?;
+    (!permission.is_sensitive()).then_some(permission.level())
 }
-pub(super) fn write_right(r: &str) -> bool {
-    matches!(r, "pull_requests:write" | "issues:write" | "contents:write")
-}
+
 fn rights(r: &str, method: &str, graph: bool) -> bool {
     let mut previous = "";
     let mut writes = false;
+    if r.len() > 1024 {
+        return false;
+    }
     for right in r.split(',') {
-        if previous >= right || !(read_right(right) || write_right(right)) {
+        let Some(rank) = level(right) else {
+            return false;
+        };
+        if previous >= right {
             return false;
         }
-        writes |= write_right(right);
+        writes |= rank == warden_broker_proto::github_permissions::Level::Write;
         previous = right;
     }
     if writes {

@@ -4,7 +4,7 @@ use super::{
     AMBIGUOUS_GRANT, AutomaticCaller, AutomaticRequest, GithubTokenAccess, GithubTokenGrant,
     GithubTokenRequest, GrantRepository, GrantScope, MAX_REPOSITORIES,
 };
-use crate::github_permissions::{GrantedPermissions, PermissionError, PermissionSet};
+use crate::github_permissions::{GrantedPermissions, PermissionSet};
 use crate::release::RepoName;
 use crate::{
     Access, AgentName, CreateRequest, Goal, GrantAccess, InfoResponse, Window, fingerprint,
@@ -327,8 +327,16 @@ fn a_mint_request_carries_permissions_only_when_it_narrows() {
         narrowed.permissions.unwrap().to_string(),
         "contents:read,metadata:read"
     );
-    // The strict set: a name this version does not know, or admin, is refused.
-    for bad in ["new_thing:read", "contents:admin", ""] {
+    // Only a broker can decide if a well-formed right exists on this installation.
+    let dynamic: GithubTokenRequest = serde_json::from_value(
+        json!({"repository": "example-owner/a", "permissions": "new_thing:read"}),
+    )
+    .unwrap();
+    assert_eq!(
+        dynamic.permissions.unwrap().to_string(),
+        "metadata:read,new_thing:read"
+    );
+    for bad in ["new-thing:read", "contents:owner", ""] {
         assert!(
             serde_json::from_value::<GithubTokenRequest>(
                 json!({"repository": "example-owner/a", "permissions": bad})
@@ -378,7 +386,14 @@ fn grant_and_response_keep_an_unknown_permission_name() {
         grant.permissions.as_str(),
         "contents:read,metadata:read,new_thing:write"
     );
-    assert_eq!(grant.permissions.known(), Err(PermissionError::Unknown));
+    assert!(
+        grant
+            .permissions
+            .known()
+            .unwrap()
+            .sensitive()
+            .any(|p| p.name() == "new_thing")
+    );
 
     let response: super::GithubTokenResponse = serde_json::from_value(json!({
         "token": "t",
@@ -396,7 +411,7 @@ fn grant_and_response_keep_an_unknown_permission_name() {
 fn grant_and_response_refuse_malformed_permissions() {
     for bad in [
         "contents:wirte",
-        "contents:admin",
+        "contents:owner",
         "Contents:read",
         "contents",
         "contents:read,contents:write",
@@ -503,8 +518,8 @@ fn extras_refuse_nothing_but_metadata_and_bad_names() {
         .is_err()
     );
     for bad in [
-        "checks:admin",
-        "nonsense:read",
+        "checks:owner",
+        "non-sense:read",
         "checks:read,",
         "metadata:write",
         "",

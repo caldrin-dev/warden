@@ -1,6 +1,6 @@
 use super::{
     GrantedPermissions, Level, MEANINGS, Permission, PermissionError, PermissionSet, SENSITIVE,
-    is_sensitive, known_names, sensitive_meaning,
+    is_sensitive, sensitive_meaning,
 };
 
 fn set(text: &str) -> PermissionSet {
@@ -9,6 +9,36 @@ fn set(text: &str) -> PermissionSet {
 
 fn permission(text: &str) -> Permission {
     text.parse().unwrap()
+}
+
+// warden-47s: names first reported by GitHub require explicit approval, even
+// when this CLI predates them. The wire carries names, never implied rights.
+#[test]
+fn future_names_round_trip_with_conservative_risk_and_exact_levels() {
+    let rights = set("new_repository_feature:read,team_settings:write,projects_v3:admin");
+    assert_eq!(
+        rights.to_string(),
+        "metadata:read,new_repository_feature:read,projects_v3:admin,team_settings:write"
+    );
+    assert!(!rights.covers(&permission("new_repository_feature:write")));
+    assert!(!rights.covers(&permission("team_settings:admin")));
+    assert!(rights.covers(&permission("projects_v3:write")));
+    assert_eq!(rights.sensitive().count(), 3);
+    assert_eq!(GrantedPermissions::from(&rights).known().unwrap(), rights);
+    for bad in [
+        "NEW:read",
+        "a:b:read",
+        "name:owner",
+        "_:write",
+        "read\nme:read",
+    ] {
+        assert!(PermissionSet::parse(bad).is_err());
+    }
+    let too_many = (0..128)
+        .map(|i| format!("right_{i}:read"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(PermissionSet::parse(&too_many).is_err());
 }
 
 #[test]
@@ -26,20 +56,16 @@ fn refuses_typos() {
         "checks:read,",
         "",
         "checks",
-        "checks:admin",
+        "checks:owner",
         "checks:read,checks:write",
         "metadata:write",
-        "no_such:read",
+        "no-such:read",
     ] {
         assert!(PermissionSet::parse(text).is_err(), "{text:?}");
     }
-    let err = PermissionSet::parse("no_such:read").unwrap_err();
-    assert!(!err.to_string().contains("no_such"));
-    assert_eq!(err, PermissionError::Unknown);
-    assert_eq!(
-        PermissionSet::parse("checks:admin").unwrap_err(),
-        PermissionError::Admin("checks")
-    );
+    let err = PermissionSet::parse("no-such:read").unwrap_err();
+    assert!(!err.to_string().contains("no-such"));
+    assert_eq!(err, PermissionError::Malformed);
 }
 
 #[test]
@@ -73,93 +99,41 @@ fn actions_variables_is_known_and_sensitive() {
         assert!(permission.is_sensitive());
     }
     assert!(is_sensitive("actions_variables"));
-    assert!(known_names().any(|name| name == "actions_variables"));
     assert_eq!(
         set("actions_variables:write, actions:write").to_string(),
         "actions:write,actions_variables:write,metadata:read"
     );
     assert_eq!(set("actions_variables:write").sensitive().count(), 1);
     assert!(set("actions_variables:write").covers(&permission("actions_variables:read")));
-    assert_eq!(
-        "actions_variables:admin".parse::<Permission>(),
-        Err(PermissionError::Admin("actions_variables"))
-    );
+    assert!(permission("actions_variables:admin").is_sensitive());
 }
 
 #[test]
-fn the_old_name_variables_is_unknown() {
-    for text in ["variables:read", "variables:write"] {
-        assert_eq!(text.parse::<Permission>(), Err(PermissionError::Unknown));
-    }
-    assert!(!is_sensitive("variables"));
-    assert!(!known_names().any(|name| name == "variables"));
-}
-
-#[test]
-fn every_sensitive_name_parses_and_is_flagged() {
-    for (name, read, write) in MEANINGS {
-        assert!(is_sensitive(name));
-        for (level, documented) in [("read", read), ("write", write)] {
-            assert_eq!(
-                format!("{name}:{level}").parse::<Permission>().is_ok(),
-                documented.is_some(),
-                "{name}:{level}"
-            );
-        }
+fn syntax_acceptance_never_aliases_an_old_name_or_implies_approval() {
+    let granted = set("actions_variables:write");
+    assert!(!granted.covers(&permission("variables:read")));
+    for text in [
+        "variables:read",
+        "organization_anything:read",
+        "checks:admin",
+    ] {
+        assert!(permission(text).is_sensitive(), "{text}");
     }
     assert!(!is_sensitive("checks"));
-    assert!(!is_sensitive("organization_anything"));
 }
 
 #[test]
-fn levels_github_does_not_document_are_refused() {
-    for (text, name, level) in [
-        ("workflows:read", "workflows", Level::Read),
-        (
-            "organization_copilot_requests:write",
-            "organization_copilot_requests",
-            Level::Write,
-        ),
-        (
-            "organization_events:write",
-            "organization_events",
-            Level::Write,
-        ),
-        ("organization_plan:write", "organization_plan", Level::Write),
-    ] {
-        let err = PermissionSet::parse(text).unwrap_err();
-        assert_eq!(
-            err,
-            PermissionError::LevelNotDocumented(name, level),
-            "{text}"
-        );
-        assert!(err.to_string().contains(name), "{text}");
-        assert!(text.parse::<Permission>().is_err(), "{text}");
-    }
-    // The levels it does document still parse.
+fn levels_are_not_inferred_from_explanatory_copy() {
+    // Levels are checked at the current installation, not in the CLI.
     for text in [
-        "workflows:write",
-        "organization_copilot_requests:read",
-        "organization_events:read",
-        "organization_plan:read",
+        "workflows:read",
+        "organization_copilot_requests:write",
+        "organization_events:write",
+        "organization_plan:write",
+        "workflows:admin",
     ] {
-        assert!(text.parse::<Permission>().is_ok(), "{text}");
+        assert!(permission(text).is_sensitive(), "{text}");
     }
-}
-
-#[test]
-fn undocumented_organization_name_is_unknown() {
-    let err = PermissionSet::parse("organization_secret_thing:read").unwrap_err();
-    assert_eq!(err, PermissionError::Unknown);
-    assert!(!err.to_string().contains("secret_thing"));
-}
-
-#[test]
-fn admin_level_still_refused_on_sensitive() {
-    assert_eq!(
-        PermissionSet::parse("workflows:admin").unwrap_err(),
-        PermissionError::Admin("workflows")
-    );
 }
 
 #[test]
@@ -267,10 +241,10 @@ fn granted_permissions_write_the_same_canonical_form() {
 }
 
 #[test]
-fn granted_permissions_keep_unknown_names_but_act_on_none() {
+fn granted_permissions_preserve_explicit_future_names() {
     let set = GrantedPermissions::parse("zeta_9:read,contents:write").unwrap();
     assert_eq!(set.as_str(), "contents:write,metadata:read,zeta_9:read");
-    assert_eq!(set.known(), Err(PermissionError::Unknown));
+    assert_eq!(set.known().unwrap().to_string(), set.as_str());
     let json = serde_json::to_string(&set).unwrap();
     assert_eq!(
         serde_json::from_str::<GrantedPermissions>(&json).unwrap(),
@@ -295,7 +269,7 @@ fn granted_permissions_refuse_malformed_entries() {
         "contents",
         "contents:",
         ":read",
-        "contents:admin",
+        "contents:owner",
         "contents:Write",
         "Contents:read",
         "con tents:read",
@@ -319,14 +293,17 @@ fn every_sensitive_name_has_its_own_meaning() {
     let names: Vec<_> = MEANINGS.iter().map(|(name, _, _)| *name).collect();
     assert_eq!(names, SENSITIVE);
     let checks: Permission = "checks:read".parse().unwrap();
-    for name in SENSITIVE {
-        for level in ["read", "write"] {
-            let Ok(permission) = format!("{name}:{level}").parse::<Permission>() else {
-                continue;
-            };
+    for (name, read, write) in MEANINGS {
+        assert!(is_sensitive(name));
+        for (level, explanation) in [("read", read), ("write", write)] {
+            let permission = permission(&format!("{name}:{level}"));
             let meaning = sensitive_meaning(&permission);
             assert!(!meaning.is_empty(), "{permission}");
-            assert_ne!(meaning, sensitive_meaning(&checks), "{permission}");
+            assert_eq!(
+                meaning != sensitive_meaning(&checks),
+                explanation.is_some(),
+                "{permission}"
+            );
         }
     }
     let workflows: Permission = "workflows:write".parse().unwrap();

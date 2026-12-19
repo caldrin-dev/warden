@@ -18,6 +18,7 @@ use crate::policy::GithubAppKey;
 /// Where GitHub's API and its uploads host are, and whom to trust there.
 #[derive(Debug, Clone)]
 pub struct GithubApi {
+    reference: std::sync::Arc<tokio::sync::Mutex<reference::Cache>>,
     base: Url,
     uploads: Url,
     ca_pem: Option<Vec<u8>>,
@@ -32,6 +33,7 @@ impl GithubApi {
     #[must_use]
     pub fn public() -> Self {
         Self {
+            reference: std::sync::Arc::default(),
             base: Url::parse("https://api.github.com").expect("constant URL"),
             uploads: Url::parse("https://uploads.github.com").expect("constant URL"),
             ca_pem: None,
@@ -40,8 +42,9 @@ impl GithubApi {
 
     /// `base` and `uploads`, trusting only the CAs in `ca_pem`. For tests.
     #[must_use]
-    pub const fn pinned(base: Url, uploads: Url, ca_pem: Vec<u8>) -> Self {
+    pub fn pinned(base: Url, uploads: Url, ca_pem: Vec<u8>) -> Self {
         Self {
+            reference: std::sync::Arc::default(),
             base,
             uploads,
             ca_pem: Some(ca_pem),
@@ -66,7 +69,9 @@ impl GithubApi {
 }
 
 mod answer;
+pub(crate) mod catalogue;
 mod installation;
+mod reference;
 
 pub use self::installation::{InstallationPermissions, installation_permissions};
 pub use crate::github_http::InstallationToken;

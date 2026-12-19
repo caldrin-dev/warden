@@ -227,13 +227,6 @@
     const enable = document.getElementById('enable-rule');
     const inputs = document.querySelectorAll('.rule-form input, .rule-form button');
     for (const form of document.querySelectorAll('.rule-form')) {
-      const mode = form.querySelector('#rule-mode');
-      const extras = form.querySelector('#rule-extras');
-      if (mode && extras) {
-        const sync = () => { if (mode.value) extras.value = ''; };
-        mode.addEventListener('change', sync);
-        sync();
-      }
       // The passkey signs the last server-rendered review. Never let an
       // unsubmitted duration or end date appear to be part of that review.
       if (enable) form.addEventListener('input', () => {
@@ -242,6 +235,7 @@
       });
       const date = form.querySelector('#rule-end');
       const seconds = form.querySelector('[name="expires_at"]');
+      if (!date || !seconds) continue;
       if (date.dataset.end) {
         const end = new Date(Number(date.dataset.end) * 1000);
         end.setMinutes(end.getMinutes() - end.getTimezoneOffset());

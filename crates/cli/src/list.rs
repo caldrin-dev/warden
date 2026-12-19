@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::Result;
 use serde_json::json;
 use warden_broker_proto::doctor::sanitize;
-use warden_broker_proto::github_permissions::{GrantedPermissions, is_sensitive};
+use warden_broker_proto::github_permissions::{GrantedPermissions, Permission};
 use warden_broker_proto::offers::{
     ApiSecretOffer, GithubTokenStatus, OfferPart, Offers, ReleaseStatus, RepositoryOffer,
     SshModeName, SshTargetOffer,
@@ -224,7 +224,9 @@ pub fn render(offers: &Offers, repo: Option<&Repository>) -> String {
 
 /// Whether `entry`, a `name:level` of a set, names a sensitive permission.
 fn is_sensitive_entry(entry: &str) -> bool {
-    is_sensitive(entry.split(':').next().unwrap_or(entry))
+    entry
+        .parse::<Permission>()
+        .map_or(true, |right| right.is_sensitive())
 }
 
 /// The extra permissions `extras` (`name:level` joined with `,`) as a line, each

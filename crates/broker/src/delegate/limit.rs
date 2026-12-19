@@ -62,9 +62,7 @@ impl Scope {
                 .bytes()
                 .any(|b| b.is_ascii_uppercase())
             && match &self.permission {
-                Permission::Github { right } => {
-                    intent::read_right(right) || intent::write_right(right)
-                }
+                Permission::Github { right } => intent::level(right).is_some(),
                 Permission::Api { method, prefix, .. } => {
                     intent::method(method) && intent::path(prefix)
                 }
@@ -239,6 +237,39 @@ pub(super) async fn authorized(
         id = scope.repository_id;
     }
     Ok((revision, id))
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct GithubScope {
+    pub revision: i64,
+    pub id: u64,
+    pub rights: std::collections::BTreeSet<String>,
+}
+
+pub(super) async fn github_scope(
+    state: &AppState,
+    name: &DelegateName,
+    project: &str,
+    repo: &RepoName,
+) -> Result<GithubScope, Failure> {
+    let (revision, raw):(i64,String) = sqlx::query_as(
+        "SELECT revision,policy FROM delegate_limits l JOIN delegates d ON d.name=l.delegate WHERE l.delegate=? AND d.revoked IS NULL")
+        .bind(name.as_str()).fetch_optional(&state.pool).await?.ok_or(Failure::Denied)?;
+    let mut rights = std::collections::BTreeSet::new();
+    let mut id = None;
+    for entry in parse(raw.as_bytes()).ok_or(Failure::Unavailable)? {
+        if entry.project == project && entry.repository == *repo && entry.repository_id.is_some() {
+            id = entry.repository_id;
+            if let Permission::Github { right } = entry.permission {
+                rights.insert(right);
+            }
+        }
+    }
+    Ok(GithubScope {
+        revision,
+        id: id.ok_or(Failure::Denied)?,
+        rights,
+    })
 }
 
 pub(super) fn github_right(action: &Action) -> Option<&str> {

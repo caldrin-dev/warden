@@ -119,6 +119,66 @@ async fn unreadable_stored_permissions_refuse_the_page() {
 }
 
 #[tokio::test]
+async fn maximum_counts_defaults_and_extras_together_once() {
+    let (broker, key, _) = configured_on_fake().await;
+    let rights = |n: usize| {
+        (0..n)
+            .map(|i| format!("right_{i}:read"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    allow(&broker, LEGACY, &rights(125));
+    for (n, expected) in [(124, StatusCode::CREATED), (125, StatusCode::BAD_REQUEST)] {
+        let body = json!(with_extras(Window::M15, &rights(n)));
+        let created = broker.api_post_json(&key, "/v1/requests", &body).await;
+        assert_eq!(created.status, expected, "{n}");
+    }
+    assert_eq!(
+        broker
+            .state()
+            .requests
+            .pending_requests()
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn warden_47s_registration_and_exact_level_are_both_required() {
+    for wanted in ["workflows:read", "workflows:write"] {
+        let (broker, _, upstream) = configured_on_fake().await;
+        allow(&broker, LEGACY, "workflows:write");
+        let (_, token) = broker
+            .create_request("bot", with_extras(Window::H1, wanted))
+            .await;
+        upstream.answer_github_installation(Some(installation_with(&[("workflows", "write")])));
+        if wanted == "workflows:write" {
+            // The installation has not yet caught up with the registration.
+            let registration=json!({
+                "id":123_456,"permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read"}
+            }).to_string();
+            // The page and the passkey challenge must both see the removal.
+            for _ in 0..2 {
+                upstream.script_route(
+                    "/app",
+                    warden_broker::testkit::upstream::Scripted::with_body(
+                        200,
+                        registration.clone(),
+                    ),
+                );
+            }
+        }
+        upstream.script_github_token(resolved(&broker, &[(1001, REPO)]));
+        let begin = broker.begin_approval(&token, Window::H1).await;
+        assert_eq!(begin.status, StatusCode::BAD_REQUEST, "{wanted}");
+        assert!(begin.body.contains(INSTALLATION_LACKS), "{wanted}");
+        assert!(active_for(&broker, "bot", REPO).await.is_none());
+    }
+}
+
+#[tokio::test]
 async fn approval_refused_when_installation_lacks_a_permission() {
     let (broker, _key, upstream) = configured_on_fake().await;
     set_default(&broker, WITH_CHECKS);

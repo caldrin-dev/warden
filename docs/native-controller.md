@@ -89,6 +89,25 @@ Serve login is mandatory. Do not mix in device or signed-agent headers.
 The [conformance cases](../crates/broker/tests/fixtures/native-v1.json)
 show the version 1 envelope and negative examples.
 
+### Inspect GitHub permissions
+
+Send `POST /v1/delegate/github/permissions` with a project UUID and the
+lowercase repository name, for example
+`{"project":"82eb38cc-01a6-48b0-94b4-d627ab8b63b7","repository":"example/service"}`.
+The broker checks controller scope and the repository's numeric identity
+before returning version 1, `project`, `repository`, an opaque `revision`
+and `catalogue`. The catalogue includes `checkedAt`, `referenceComplete`
+and a list of `permissions`. Each row carries its name, scope, levels,
+App and installation levels, broker policy and the subset in `delegated`.
+An incomplete public list can still describe confirmed App rights.
+
+Show only implemented operations within `delegated` as choices. Recheck
+the revision before saving a selection. The timestamp does not change
+the revision. Discovery confers no grant. Execution always verifies the
+operation separately.
+
+### Request an operation
+
 1. Prepare the exact operation bytes. For GitHub, send these to
    `POST /classify` first. It returns the inferred `action`, `repository`
    and lowercase SHA-256 `digest`. Classification makes no upstream call

@@ -122,8 +122,7 @@ async fn narrowing_outside_grant_is_403_and_audited() {
     .await;
     assert_eq!(resp.status, StatusCode::FORBIDDEN, "{}", resp.body);
     assert!(
-        resp.body
-            .contains(&format!("{PERMISSIONS_NOT_IN_GRANT}actions:read")),
+        resp.body.contains(PERMISSIONS_NOT_IN_GRANT) && !resp.body.contains("actions:read"),
         "{}",
         resp.body
     );
@@ -148,24 +147,25 @@ async fn narrowing_outside_grant_is_403_and_audited() {
 }
 
 #[tokio::test]
-async fn an_unknown_or_malformed_set_is_refused_without_echo() {
+async fn missing_permissions_are_forbidden_and_malformed_sets_are_bad_requests() {
     let (broker, key, _upstream) = granted().await;
-    for wanted in ["new_thing:write", "contents:admin", ""] {
+    for (wanted, status) in [
+        ("new_thing:write", StatusCode::FORBIDDEN),
+        ("contents:admin", StatusCode::FORBIDDEN),
+        ("", StatusCode::BAD_REQUEST),
+    ] {
         let resp = mint_with(
             &broker,
             &key,
             json!({"repository": REPO, "permissions": wanted}),
         )
         .await;
-        assert_eq!(
-            resp.status,
-            StatusCode::BAD_REQUEST,
-            "{wanted}: {}",
-            resp.body
-        );
+        assert_eq!(resp.status, status, "{wanted}: {}", resp.body);
         assert!(!resp.body.contains("new_thing"), "{}", resp.body);
     }
-    assert_eq!(entries(&broker, "github_token_refused").len(), 3);
+    let audit = entries(&broker, "github_token_refused");
+    assert_eq!(audit.len(), 3);
+    assert!(!json!(audit).to_string().contains("new_thing"));
 }
 
 #[tokio::test]

@@ -1069,10 +1069,13 @@ Allow all inherits future rights, including rights that can change code,
 workflows and repository settings. The holder of the agent key can request
 them without a second prompt. Selected mode checks the whole requested set.
 Each grant still binds resolved repository IDs, the App and the agent key.
-The operator can replace item-level extra permission limits with all
-supported levels using `WARDEN_GITHUB_REQUEST_ALL=1`. References below to
-the extras list then mean that expanded set. GitHub installation checks
-still apply. Pausing a rule cannot recall tokens already issued.
+With `WARDEN_GITHUB_REQUEST_ALL=1`, operators opt into read and write
+levels held by both the App and its installation, including future names.
+Admin requires an explicit item entry. Public GitHub documentation can
+affect which levels appear, but cannot increase either live ceiling.
+The broker fetches public data from fixed paths without credentials.
+Partial data can delay approval. Pausing a rule cannot recall tokens
+already issued.
 
 **Multiple accounts share one broker and vault.** Every enrolled agent can
 ask about any configured repository. A compromise of the host or vault
@@ -1141,9 +1144,9 @@ What an attacker gets, and what stops it:
   (see below). The token and the audit entry carry what GitHub granted.
   What moves: an owner can now configure a default wider than the four (for example `checks`
   or `actions`), and every agent's token then holds it from the next request on. The sensitive
-  permissions (`administration`, `workflows`, `secrets`, `environments`, `dependabot_secrets`,
-  `repository_hooks`, `actions_variables` and every `organization_*` one) are out of the default: a `default_permissions` that
-  names one makes the App unusable and is refused as a field, not clipped, so no automatic
+  permissions (including `administration`, `workflows`, `secrets`,
+  `organization_*`, new names and admin levels) are excluded from the
+  default. A sensitive default makes the App unusable. No default-only
   grant holds one, and GitHub still refuses a push that changes a workflow file, a token cannot read or
   write repository secrets, and it cannot create a webhook that would keep sending events after the grant
   ends. The risk moves to the owner's `extra_permissions`: a name listed there is a permission an agent

@@ -1,6 +1,5 @@
-//! GitHub repository permissions as warden handles them: a permission is
-//! `name:level`, a set holds each name once, and a fixed list names the
-//! sensitive ones, which only the owner's allowlist of extras may hold.
+//! Bounded GitHub permission sets for installation tokens. The wire validates
+//! shape. Installation membership, levels and approval belong to the broker.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -8,11 +7,11 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-/// The repository permissions GitHub accepts when creating an installation
-/// access token, minus the [`SENSITIVE`] ones. Read from
-/// <https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app>
-/// on 2026-11-14. Names are as the REST API spells them.
-const KNOWN: &[&str] = &[
+/// Names eligible for ordinary treatment under existing grants. This is a
+/// compatibility boundary for defaults and prompting, never a catalogue.
+/// All other names are requestable as sensitive extras. Never add a name
+/// here just to support a new GitHub permission.
+const ORDINARY_RISK: &[&str] = &[
     "actions",
     "artifact_metadata",
     "attestations",
@@ -37,22 +36,8 @@ const KNOWN: &[&str] = &[
     "vulnerability_alerts",
 ];
 
-/// The sensitive permissions: GitHub documents them for installation tokens,
-/// and each reaches past the repository's code or outlives the grant. They are
-/// allowed only as extras the owner lists in `extra_permissions`, never in the
-/// default. `dependabot_secrets` is a repository secret under another name.
-/// `repository_hooks` lets a token create a webhook, which keeps sending the
-/// repository's events to whoever set it up after the token has expired and the
-/// grant is revoked: access that outlives the grant. `actions_variables` is sensitive
-/// although a variable is not a secret: `actions_variables:write` lets a token set a
-/// repository Actions variable that a workflow expands as `${{ vars.* }}` in a
-/// `run:` step, which injects shell into a job that runs with the repository's
-/// secrets, or in `runs-on`, which picks the runner, all without a pull request
-/// review, and the value stays after the grant ends. It is the family of
-/// `environments`. Reading variables needs collaborator access to the repository, not
-/// just the right to read it. The `organization_*` ones
-/// are the organization permissions GitHub documents on the page the other
-/// permissions are read from, on 2026-11-15; one GitHub does not document there stays unknown.
+/// Permissions for which the approval page has specific warnings. A new
+/// name still gets sensitive treatment and a generic warning.
 pub const SENSITIVE: &[&str] = &[
     "actions_variables",
     "administration",
@@ -82,24 +67,13 @@ pub const SENSITIVE: &[&str] = &[
     "workflows",
 ];
 
-/// Every permission name the list knows, sensitive ones included, each once.
-/// Callers that need to cover every name, such as a test of the longest set,
-/// read it from here instead of copying the list.
-pub fn known_names() -> impl Iterator<Item = &'static str> {
-    KNOWN.iter().chain(SENSITIVE).copied()
-}
-
-/// Whether `name` is one of the [`SENSITIVE`] permissions.
+/// Is separate, explicit approval needed outside the default set?
 #[must_use]
 pub fn is_sensitive(name: &str) -> bool {
-    SENSITIVE.contains(&name)
+    !ORDINARY_RISK.contains(&name)
 }
 
-/// What each [`SENSITIVE`] permission allows at each level, as phrases that
-/// complete "can ...", in the order of [`SENSITIVE`]: name, read, write. Worded after
-/// GitHub's documentation of fine-grained permissions, and no stronger than it. A
-/// level GitHub does not document for a name is `None`: [`Permission`] refuses it, so
-/// [`sensitive_meaning`] never meets it. A test holds the names to [`SENSITIVE`].
+/// Descriptions shown during review. These are explanatory only.
 const MEANINGS: &[(&str, Option<&str>, Option<&str>)] = &[
     (
         "actions_variables",
@@ -257,6 +231,9 @@ const MEANINGS: &[(&str, Option<&str>, Option<&str>)] = &[
 #[must_use]
 pub fn sensitive_meaning(permission: &Permission) -> &'static str {
     const GENERAL: &str = "reach beyond the repository's code";
+    if permission.level == Level::Admin {
+        return "administer the named resource, including changing its settings";
+    }
     MEANINGS
         .iter()
         .find(|(known, _, _)| *known == permission.name)
@@ -264,29 +241,22 @@ pub fn sensitive_meaning(permission: &Permission) -> &'static str {
             match permission.level {
                 Level::Read => read,
                 Level::Write => write,
+                Level::Admin => &None,
             }
             .unwrap_or(GENERAL)
         })
 }
 
-/// Whether GitHub documents `name` at `level`. A name that is not sensitive has both.
-fn level_documented(name: &str, level: Level) -> bool {
-    MEANINGS
-        .iter()
-        .find(|(known, _, _)| *known == name)
-        .is_none_or(|(_, read, write)| match level {
-            Level::Read => read.is_some(),
-            Level::Write => write.is_some(),
-        })
-}
-
-/// How much a permission allows. `write` covers `read`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// GitHub installation levels, in ascending order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Level {
     /// Read only.
     Read,
     /// Read and write.
     Write,
+    /// Administrative access always requires sensitive treatment.
+    Admin,
 }
 
 impl Level {
@@ -296,6 +266,19 @@ impl Level {
         match self {
             Self::Read => "read",
             Self::Write => "write",
+            Self::Admin => "admin",
+        }
+    }
+}
+
+impl FromStr for Level {
+    type Err = PermissionError;
+    fn from_str(text: &str) -> Result<Self, PermissionError> {
+        match text {
+            "read" => Ok(Self::Read),
+            "write" => Ok(Self::Write),
+            "admin" => Ok(Self::Admin),
+            _ => Err(PermissionError::Malformed),
         }
     }
 }
@@ -306,59 +289,44 @@ impl fmt::Display for Level {
     }
 }
 
-/// Why a permission or a set of them was refused. Each text is fixed and names
-/// a permission only when it is one the list knows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Fixed errors never quote untrusted policy or request fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PermissionError {
-    /// Not a permission GitHub documents for installation tokens.
-    Unknown,
     /// A sensitive permission in the default set, where none is allowed.
+    #[error("sensitive permissions are allowed only as explicit extras, never in the default")]
     SensitiveInDefault,
-    /// The `admin` level, which warden never grants, on a known permission.
-    Admin(&'static str),
-    /// A level GitHub does not document for a known permission, such as
-    /// `workflows:read`.
-    LevelNotDocumented(&'static str, Level),
-    /// Not `name:level` entries, or an empty or repeated one, or
-    /// `metadata:write`.
+    /// Invalid format, size, duplicate or metadata level.
+    #[error("expected unique name:level permissions joined with commas, with metadata read-only")]
     Malformed,
 }
 
-impl fmt::Display for PermissionError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unknown => f.write_str("a permission name is not one GitHub documents"),
-            Self::SensitiveInDefault => f.write_str(
-                "a sensitive permission (administration, workflows, secrets, environments, \
-                 dependabot_secrets, repository_hooks, actions_variables, organization_*) is only allowed in the \
-                 extras, never in the default",
-            ),
-            Self::Admin(name) => write!(f, "the admin level of {name} is never granted"),
-            Self::LevelNotDocumented(name, level) => {
-                write!(f, "GitHub documents no {level} level for {name}")
-            }
-            Self::Malformed => f.write_str(
-                "permissions are name:level entries (level read or write) joined with commas, \
-                 each name once, and metadata only read",
-            ),
-        }
-    }
+/// Inclusive of the mandatory metadata entry. Limits wire and cache keys.
+pub const MAX_PERMISSIONS: usize = 128;
+/// Maximum length of a GitHub permission identifier.
+pub const NAME_MAX: usize = 64;
+
+/// Validate a single ASCII identifier, without implying GitHub offers it.
+#[must_use]
+pub fn valid_name(name: &str) -> bool {
+    name.len() <= NAME_MAX
+        && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-impl std::error::Error for PermissionError {}
-
-/// One permission: a known name at a level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A permission and the exact level requested.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Permission {
-    name: &'static str,
+    name: String,
     level: Level,
 }
 
 impl Permission {
     /// GitHub's name for it.
     #[must_use]
-    pub fn name(&self) -> &'static str {
-        self.name
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// The level.
@@ -367,10 +335,10 @@ impl Permission {
         self.level
     }
 
-    /// Whether the permission is one of the [`SENSITIVE`] ones.
+    /// Sensitive extras never enter default or delegated access.
     #[must_use]
     pub fn is_sensitive(&self) -> bool {
-        is_sensitive(self.name)
+        self.level == Level::Admin || is_sensitive(&self.name)
     }
 }
 
@@ -379,21 +347,14 @@ impl FromStr for Permission {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let (name, level) = text.split_once(':').ok_or(PermissionError::Malformed)?;
-        let name = KNOWN
-            .iter()
-            .chain(SENSITIVE)
-            .find(|known| **known == name)
-            .ok_or(PermissionError::Unknown)?;
-        let level = match level {
-            "read" => Level::Read,
-            "write" => Level::Write,
-            "admin" => return Err(PermissionError::Admin(name)),
-            _ => return Err(PermissionError::Malformed),
-        };
-        if !level_documented(name, level) {
-            return Err(PermissionError::LevelNotDocumented(name, level));
+        let level = level.parse()?;
+        if !valid_name(name) || (name == "metadata" && level != Level::Read) {
+            return Err(PermissionError::Malformed);
         }
-        Ok(Self { name, level })
+        Ok(Self {
+            name: name.into(),
+            level,
+        })
     }
 }
 
@@ -406,63 +367,44 @@ impl fmt::Display for Permission {
 /// Permissions by name, each once, always with `metadata:read`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct PermissionSet(BTreeMap<&'static str, Level>);
+pub struct PermissionSet(BTreeMap<String, Level>);
 
 impl PermissionSet {
-    /// Highest documented installation token level for each known permission.
-    #[must_use]
-    pub fn all_supported() -> Self {
-        Self(
-            known_names()
-                .map(|name| {
-                    let level = if name != "metadata" && level_documented(name, Level::Write) {
-                        Level::Write
-                    } else {
-                        Level::Read
-                    };
-                    (name, level)
-                })
-                .chain([("metadata", Level::Read)])
-                .collect(),
-        )
-    }
-
     /// What every token had before permissions were configurable.
     #[must_use]
     pub fn legacy() -> Self {
         Self(BTreeMap::from([
-            ("contents", Level::Write),
-            ("issues", Level::Write),
-            ("metadata", Level::Read),
-            ("pull_requests", Level::Write),
+            ("contents".into(), Level::Write),
+            ("issues".into(), Level::Write),
+            ("metadata".into(), Level::Read),
+            ("pull_requests".into(), Level::Write),
         ]))
     }
 
-    /// Only `metadata:read`, what a token that just looks repositories up has.
+    /// The mandatory, read-only metadata permission.
     #[must_use]
     pub fn metadata_only() -> Self {
-        Self(BTreeMap::from([("metadata", Level::Read)]))
+        Self(BTreeMap::from([("metadata".into(), Level::Read)]))
     }
 
-    /// Parses the written form: entries split on `,` and trimmed, none empty or
-    /// repeated. `metadata:read` is added; `metadata:write` is refused.
+    /// Parse comma-separated entries without assigning authority to a name.
     ///
     /// # Errors
-    ///
-    /// A [`PermissionError`] for the first entry that fails, or `Malformed` for
-    /// an empty or repeated one.
+    /// Returns an error for invalid, duplicate or excessive entries.
     pub fn parse(text: &str) -> Result<Self, PermissionError> {
         let mut map = BTreeMap::new();
         for entry in text.split(',') {
             let permission: Permission = entry.trim().parse()?;
-            if permission.name == "metadata" && permission.level != Level::Read {
-                return Err(PermissionError::Malformed);
-            }
-            if map.insert(permission.name, permission.level).is_some() {
+            if map.len() >= MAX_PERMISSIONS
+                || map.insert(permission.name, permission.level).is_some()
+            {
                 return Err(PermissionError::Malformed);
             }
         }
-        map.insert("metadata", Level::Read);
+        map.insert("metadata".into(), Level::Read);
+        if map.len() > MAX_PERMISSIONS {
+            return Err(PermissionError::Malformed);
+        }
         Ok(Self(map))
     }
 
@@ -470,7 +412,7 @@ impl PermissionSet {
     #[must_use]
     pub fn covers(&self, permission: &Permission) -> bool {
         self.0
-            .get(permission.name)
+            .get(&permission.name)
             .is_some_and(|have| *have >= permission.level)
     }
 
@@ -485,7 +427,7 @@ impl PermissionSet {
     pub fn union(&self, other: &Self) -> Self {
         let mut map = self.0.clone();
         for (name, level) in &other.0 {
-            map.entry(name)
+            map.entry(name.clone())
                 .and_modify(|have| *have = (*have).max(*level))
                 .or_insert(*level);
         }
@@ -503,7 +445,7 @@ impl PermissionSet {
                     other
                         .0
                         .get(name)
-                        .map(|theirs| (*name, (*level).min(*theirs)))
+                        .map(|theirs| (name.clone(), (*level).min(*theirs)))
                 })
                 .collect(),
         )
@@ -518,7 +460,7 @@ impl PermissionSet {
     /// The entries in name order.
     pub fn iter(&self) -> impl Iterator<Item = Permission> + '_ {
         self.0.iter().map(|(name, level)| Permission {
-            name,
+            name: name.clone(),
             level: *level,
         })
     }
@@ -573,20 +515,8 @@ impl From<PermissionSet> for String {
     }
 }
 
-/// The longest permission name a [`GrantedPermissions`] accepts.
-const NAME_MAX: usize = 64;
-
-/// A permission set as the broker reports it to agents, in a grant or with a
-/// token. Unlike [`PermissionSet`], a name this version does not know is kept as
-/// text, so that a newer broker whose list knows more names does not break an
-/// older CLI. Each entry must still be a well-formed `name:level`: a name of
-/// lowercase ASCII letters, digits and `_`, a level `read` or `write`, each name
-/// once and `metadata` only read. The written form is canonical, as
-/// [`PermissionSet`] writes it: sorted by name, with `metadata:read` added, so
-/// two values are equal exactly when their written forms are.
-///
-/// It grants nothing: the broker reads every set it acts on as a
-/// [`PermissionSet`], with [`GrantedPermissions::known`].
+/// Canonical permission text carried in a grant or returned by the broker.
+/// The stored set conveys no authority without a matching grant and policy.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct GrantedPermissions(String);
@@ -598,45 +528,12 @@ impl GrantedPermissions {
         Self::from(&PermissionSet::legacy())
     }
 
-    /// Parses the written form, accepting names this version does not know.
+    /// Parse an explicitly scoped grant with the same bounds as a request.
     ///
     /// # Errors
-    ///
-    /// [`PermissionError::Malformed`] for an entry that is not a well-formed
-    /// `name:level`, a repeated name or `metadata` at another level than `read`.
+    /// Returns an error for any invalid permission set.
     pub fn parse(text: &str) -> Result<Self, PermissionError> {
-        let mut map: BTreeMap<&str, Level> = BTreeMap::new();
-        for entry in text.split(',') {
-            let (name, level) = entry
-                .trim()
-                .split_once(':')
-                .ok_or(PermissionError::Malformed)?;
-            let well_formed = !name.is_empty()
-                && name.len() <= NAME_MAX
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-            if !well_formed {
-                return Err(PermissionError::Malformed);
-            }
-            let level = match level {
-                "read" => Level::Read,
-                "write" => Level::Write,
-                _ => return Err(PermissionError::Malformed),
-            };
-            if name == "metadata" && level != Level::Read {
-                return Err(PermissionError::Malformed);
-            }
-            if map.insert(name, level).is_some() {
-                return Err(PermissionError::Malformed);
-            }
-        }
-        map.insert("metadata", Level::Read);
-        let written: Vec<String> = map
-            .iter()
-            .map(|(name, level)| format!("{name}:{level}"))
-            .collect();
-        Ok(Self(written.join(",")))
+        PermissionSet::parse(text).map(Into::into)
     }
 
     /// The canonical written form.
@@ -657,7 +554,7 @@ impl GrantedPermissions {
         (!rest.is_empty()).then(|| rest.join(","))
     }
 
-    /// The set, read strictly: every name known, sensitive ones included.
+    /// The set, checked for valid names, levels and size.
     ///
     /// # Errors
     ///

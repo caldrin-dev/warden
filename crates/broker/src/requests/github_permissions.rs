@@ -11,7 +11,6 @@ use warden_broker_proto::github_token::{
 use warden_broker_proto::{Access, GrantAccess, Id};
 
 use super::{RequestError, Requests};
-use crate::github_app;
 use crate::policy::GithubPermissionPolicy;
 
 /// The permissions a GitHub token request was created with.
@@ -81,14 +80,48 @@ pub(super) fn not_allowed_text(refused: &Permission, policy: &GithubPermissionPo
     }
 }
 
-/// The extras the GitHub token grant in `row` (its `view` column) was approved with,
-/// for its renewal. They are read strictly, so a stored name this version no longer
-/// knows refuses the renewal instead of dropping the extra.
+/// Columns for binding a grant to the independent records of its approval.
+macro_rules! snapshot {
+    () => {
+        "SELECT (SELECT permissions FROM github_permissions WHERE request_id = grants.request_id) AS approved_github, \
+         (SELECT json_extract(body, '$.access.extra_permissions') FROM requests WHERE id = grants.request_id) AS approved_extras, "
+    };
+}
+pub(super) use snapshot;
+
+/// New syntax must never make a changed grant usable. Only grants predating
+/// configurable permissions have no snapshot, and those have no extras.
+pub(super) fn validate_snapshot(row: &SqliteRow) -> Result<(), RequestError> {
+    let view: String = row.try_get("view")?;
+    let GrantAccess::GithubToken(grant) = super::stored_view(&view)?.access else {
+        return Err(RequestError::Corrupt(
+            "GitHub token grant changed kind".into(),
+        ));
+    };
+    let full = super::github_permissions_of(&grant)?;
+    let extras = super::github_extras_of(&grant)?;
+    let approved = row.try_get::<Option<String>, _>("approved_github")?;
+    let requested = row.try_get::<Option<String>, _>("approved_extras")?;
+    let matches = match approved {
+        Some(text) => text == grant.permissions.as_str(),
+        None => full == PermissionSet::legacy() && extras.is_none(),
+    };
+    if !matches || requested != extras.as_ref().map(ToString::to_string) {
+        return Err(RequestError::Corrupt(
+            "GitHub grant differs from its approval".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The original GitHub extras for renewal, read only after verifying the
+/// full approved set and the independently stored request.
 ///
 /// # Errors
 /// [`RequestError::Corrupt`] for a view that does not parse, is not a GitHub token
 /// grant, or holds extras that do not parse as a permission set.
 pub(super) fn grant_extras(row: &SqliteRow) -> Result<Option<PermissionSet>, RequestError> {
+    validate_snapshot(row)?;
     let view: String = row.try_get("view")?;
     let GrantAccess::GithubToken(grant) = super::stored_view(&view)?.access else {
         return Err(RequestError::Corrupt(
@@ -110,19 +143,24 @@ pub(super) fn extras_slot(extras: Option<&PermissionSet>) -> String {
 pub(super) fn full_set(
     default: &PermissionSet,
     extras: Option<&PermissionSet>,
-) -> StoredPermissions {
+) -> Result<StoredPermissions, RequestError> {
     let Some(extras) = extras else {
-        return StoredPermissions {
+        return Ok(StoredPermissions {
             full: default.clone(),
             beyond_default: Vec::new(),
-        };
+        });
     };
     let full = default.union(extras);
+    if full.iter().count() > warden_broker_proto::github_permissions::MAX_PERMISSIONS {
+        return Err(RequestError::Rejected(
+            "too many combined GitHub permissions".into(),
+        ));
+    }
     let beyond_default = full.extras_beyond(default).iter().collect();
-    StoredPermissions {
+    Ok(StoredPermissions {
         full,
         beyond_default,
-    }
+    })
 }
 
 /// Whether the App's installation holds every permission of a request, read from
@@ -186,6 +224,9 @@ fn parse_stored(id: &Id, full: &str, beyond: &str) -> Result<StoredPermissions, 
         .windows(2)
         .all(|pair| pair[0].name() < pair[1].name());
     if !ordered
+        || set
+            .sensitive()
+            .any(|permission| !beyond_default.contains(&permission))
         || written(&beyond_default) != beyond
         || beyond_default
             .iter()
@@ -259,7 +300,7 @@ impl Requests {
         {
             return Err(RequestError::Rejected(not_allowed_text(&refused, &policy)));
         }
-        Ok(full_set(&policy.default, extras))
+        full_set(&policy.default, extras)
     }
 
     /// The permissions a renewal of a grant to `access` gets: the owner's current
@@ -286,7 +327,7 @@ impl Requests {
                 Ok(Some(full_set(
                     &policy.default,
                     github.extra_permissions.as_ref(),
-                )))
+                )?))
             }
             _ => Ok(None),
         }
@@ -303,9 +344,15 @@ impl Requests {
         key: &crate::policy::GithubAppKey,
         wanted: &PermissionSet,
     ) -> Result<InstallationCheck, RequestError> {
-        match github_app::installation_permissions(&self.github, key, self.clock.now()).await {
+        match self
+            .github
+            .live_permissions(key, key.owner.as_deref(), self.clock.now())
+            .await
+        {
             Ok(held) => {
-                let missing = held.missing(wanted);
+                let Ok(missing) = held.missing(wanted) else {
+                    return Ok(InstallationCheck::Unreadable);
+                };
                 Ok(if missing.is_empty() {
                     InstallationCheck::Holds
                 } else {
@@ -423,16 +470,16 @@ mod tests {
     #[test]
     fn full_set_is_the_default_with_the_extras_it_lacks_marked() {
         let default = extras("contents:write,issues:read");
-        let none = full_set(&default, None);
+        let none = full_set(&default, None).unwrap();
         assert_eq!(none.full, default);
         assert_eq!(none.beyond_default, Vec::<Permission>::new());
-        let stored = full_set(&default, Some(&extras("checks:read,issues:read")));
+        let stored = full_set(&default, Some(&extras("checks:read,issues:read"))).unwrap();
         assert_eq!(
             stored.full.to_string(),
             "checks:read,contents:write,issues:read,metadata:read"
         );
         assert_eq!(written(&stored.beyond_default), "checks:read");
-        let raised = full_set(&default, Some(&extras("issues:write")));
+        let raised = full_set(&default, Some(&extras("issues:write"))).unwrap();
         assert_eq!(written(&raised.beyond_default), "issues:write");
         assert_eq!(
             raised.full.to_string(),

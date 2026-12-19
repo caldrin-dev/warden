@@ -6,6 +6,24 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Choose GitHub permissions from a searchable list of App, installation
+  and missing rights in automatic approvals. The list refreshes while
+  open and approval verifies the reviewed selection again.
+- Native controllers can inspect the live permissions for one enrolled
+  project and repository without receiving a token.
+
+### Changed
+
+- GitHub determines the available permission names and levels. New names
+  are sensitive and require explicit selection. With request-all enabled,
+  future read and write levels can become requestable. Admin requires an
+  explicit extra. Review installation-wide Allow all rules before upgrading.
+- Older clients can reject new names and admin levels. A well-formed
+  permission outside a token grant now returns a refusal with status 403.
+  No migration, new rule or new grant is required.
+
 ## [0.26.0] - 2026-12-18
 
 Back up the broker database before upgrading. From 0.24.0 the broker applies

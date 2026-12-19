@@ -360,6 +360,28 @@ async fn mint_and_record(
     permissions: &PermissionSet,
 ) -> Result<github_app::Minted, Failure> {
     let repository = &active.repository;
+    // Removing a name is always a reduction. Requesting a different level
+    // also requires evidence GitHub accepts that level for this name.
+    if permissions
+        .iter()
+        .any(|p| !active.permissions.iter().any(|held| held == p))
+    {
+        let inventory = state
+            .github
+            .catalogue(key, repository.name.owner(), state.clock.now())
+            .await
+            .map_err(|_| RequestError::GithubUnavailable)?;
+        if !inventory
+            .missing(permissions)
+            .map_err(|_| RequestError::GithubUnavailable)?
+            .is_empty()
+        {
+            return Err(refused(
+                StatusCode::FORBIDDEN,
+                "GitHub does not offer the requested permission level",
+            ));
+        }
+    }
     // Taken before GitHub is asked, so that refused calls cost GitHub nothing. A call
     // GitHub then refuses as unreachable still counts against the hour.
     if !state.requests.take_mint(agent).await? {
@@ -482,18 +504,25 @@ async fn still_the_grant(
     }
 }
 
-/// The permissions to mint with: `mint`, what the lookup found for the request, or
-/// the narrower set the agent asks for. One the grant does not hold is refused before
-/// GitHub or the key is touched, naming the first known permission it lacks.
+/// Missing names that were never approved are untrusted input. Keep them out
+/// of both the response and audit log. A higher rank on an approved name
+/// can be identified without echoing untrusted text.
 fn narrowed(wanted: Option<&PermissionSet>, mint: PermissionSet) -> Result<PermissionSet, Failure> {
     let Some(wanted) = wanted else {
         return Ok(mint);
     };
     match wanted.missing_from(&mint).first() {
-        Some(missing) => Err(refused(
-            StatusCode::FORBIDDEN,
-            format!("{PERMISSIONS_NOT_IN_GRANT}{missing}"),
-        )),
+        Some(missing) => {
+            let detail = if mint.iter().any(|held| held.name() == missing.name()) {
+                missing.to_string()
+            } else {
+                "unapproved name".to_owned()
+            };
+            Err(refused(
+                StatusCode::FORBIDDEN,
+                format!("{PERMISSIONS_NOT_IN_GRANT}{detail}"),
+            ))
+        }
         None => Ok(wanted.clone()),
     }
 }

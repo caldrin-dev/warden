@@ -4,9 +4,10 @@
 [file-managed installation rules](github-app.md#file-managed-approvals).
 It is independent of which permissions agents can request.
 
-For 1Password Connect, `WARDEN_GITHUB_REQUEST_ALL=1` replaces the
-`extra_permissions` limit on all agent Apps with every level this broker
-supports. Leave it unset to use the item limits. Existing fields must still
+For 1Password Connect, `WARDEN_GITHUB_REQUEST_ALL=1` makes live read and
+write levels held by both the App and its installation requestable for
+every agent App. Admin still requires an explicit `extra_permissions`
+entry. Leave it unset to use the item limits. Existing fields must still
 parse. The default token set and release App are unchanged. See
 [installation rules](github-app.md#installation-rules).
 
@@ -229,7 +230,7 @@ deployment exits 7 with `--strict`.
 | `connect.token-read-only` | Never. | Always: Connect does not report a token's permissions, and doctor will not attempt a write. Check how the token was created. |
 | `ssh-ca` | The CA key loads, or there is no CA item and no certificate target needs one. | Connect or the vault is not usable, or a target item cannot be read. |
 | `commit-signing` | The commit signing key loads, or none is configured, which leaves signing off. A key that cannot be used, or that is also the SSH CA key, is a failure. | Connect or the vault is not usable, or the key cannot be read. |
-| `github-app` | The GitHub App loads, or none is configured, which leaves GitHub tokens off. An item that cannot be used is a failure: duplicate owners or installation IDs, missing owners with multiple `warden:github-app` items, a missing or empty field, an `installation_id` that is not a positive number, a `default_permissions` or `extra_permissions` that is repeated, empty, malformed, names a level GitHub does not document for the name (such as `workflows:read`), or a `default_permissions` that holds a sensitive permission (named, never quoted), an encrypted, non-RSA or short key, or a body Connect sent that cannot be read. It cannot tell whether GitHub still accepts the App. | Connect or the vault is not usable, or Connect could not answer for the item. |
+| `github-app` | The GitHub App loads, or none is configured, which leaves GitHub tokens off. An item that cannot be used is a failure: duplicate owners or installation IDs, missing owners with multiple `warden:github-app` items, a missing or empty field, an `installation_id` that is not a positive number, a `default_permissions` or `extra_permissions` that is repeated, empty, or malformed, or a `default_permissions` that holds a sensitive permission (named, never quoted), an encrypted, non-RSA or short key, or a body Connect sent that cannot be read. The live broker checks GitHub’s level support, App and installation separately. | Connect or the vault is not usable, or Connect could not answer for the item. |
 | `release-signing` | The release signing keys load and differ from one another, the commit signing key and the SSH CA key, or none is configured. It names each repository, never a key. An item that cannot be used is a failure, and so is a key shared with another item, with the commit signing key or with the CA, or, once there is at least one release item, a commit signing key or CA that exists but cannot be read. It cannot tell whether GitHub trusts a key. | Connect or the vault is not usable, or Connect could not answer for an item. |
 | `release-app` | The release GitHub App loads, or none is configured. An item that cannot be used is a failure: duplicate owners or missing owners among multiple `warden:github-release-app` items, a missing or empty field, or an encrypted, non-RSA or short key. It cannot tell whether GitHub still accepts the App. | Connect or the vault is not usable, or Connect could not answer for the item. |
 | `local.policy`, `local.entries`, `local.host-boundary` | Instead of `connect.*`, with `WARDEN_SECRET_BACKEND=local`. See [Checking it](local-backend.md#checking-it). | |

@@ -1,5 +1,14 @@
 # Upgrading
 
+Upgrade the broker before clients that use live GitHub permission
+discovery. Older CLIs can reject newer permission names and admin
+levels. No rule or grant is added on upgrade. Before upgrading, review
+`WARDEN_GITHUB_REQUEST_ALL` and installation-wide Allow all rules. They
+can cover future read and write permissions reported by GitHub. Leave
+request-all off for fixed item limits. Admin requires explicit inclusion
+in `extra_permissions`. The broker needs outbound HTTPS to
+`api.github.com` for live checks and the public permission reference.
+
 GitHub installation rules start disabled. Existing permission lists still
 apply unless the operator sets `WARDEN_GITHUB_REQUEST_ALL=1`. Before a
 downgrade restore the pre-upgrade backup, since older brokers cannot

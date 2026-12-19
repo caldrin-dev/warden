@@ -60,7 +60,11 @@ docker buildx build -t warden:dev --load .
 
 For approval changes, run `scripts/screenshot-pages.sh <out-dir>` and
 `scripts/playwright-run.sh scripts/check-grants-live.py <out-dir>`.
-Include the saved rules and passkey review in the mobile layout checks.
+Include the saved rules and passkey review in the mobile layout checks. Run
+`scripts/playwright-run.sh scripts/check-permissions.py <out-dir>/warden-pages`
+on the rendered pages. It exercises both GitHub pickers with a local
+fixture, including live changes, unavailable data and the exact set sent
+for review. It does not send a grant to GitHub.
 
 CI runs the tests with [cargo-nextest](https://nexte.st/), which
 `.config/nextest.toml` configures to list every failure, and the doctests

@@ -7,6 +7,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use warden_broker_proto::github_permissions::Permission;
 use warden_broker_proto::github_token::MAX_REPOSITORIES;
 use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
 use warden_broker_proto::signing::{Audience, Nonce};
@@ -245,6 +246,26 @@ fn check_request(data: &[u8]) {
     }
 }
 
+/// Compare the accepted wire format with the GitHub permission grammar.
+fn check_permission(text: &str) {
+    let valid = text.split_once(':').is_some_and(|(name, level)| {
+        (1..=64).contains(&name.len())
+            && name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name
+                .chars()
+                .all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_'))
+            && matches!(level, "read" | "write" | "admin")
+            && (name != "metadata" || level == "read")
+    });
+    match text.parse::<Permission>() {
+        Ok(right) => {
+            assert!(valid);
+            assert_eq!(right.to_string(), text);
+        }
+        Err(_) => assert!(!valid),
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     check_request(data);
     let Ok(text) = std::str::from_utf8(data) else {
@@ -255,6 +276,7 @@ fuzz_target!(|data: &[u8]| {
     check_exact!(SecretName, is_resource_name, text);
     check_exact!(UnixUser, is_unix_user, text);
     check_exact!(RepoName, is_repo_name, text);
+    check_permission(text);
     check_exact!(ReleaseTag, is_release_tag, text);
     check_exact!(CommitId, is_hex40, text);
     check_exact!(Id, is_hex32, text);

@@ -69,14 +69,18 @@ async fn fake_github() -> HttpsUpstream {
     upstream
 }
 
-/// The calls `upstream` received, but for the reads of the installation, which the
-/// broker makes at each render of an approval page.
+/// Calls other than read-only permission discovery, which now includes the
+/// App and both public references. The native catalogue tests check those
+/// requests independently, including that credentials stay off public reads.
 fn github_calls(upstream: &HttpsUpstream) -> Vec<Received> {
     let read = format!("/app/installations/{INSTALLATION_ID}");
     upstream
         .received()
         .into_iter()
-        .filter(|call| !(call.method == "GET" && call.path_and_query == read))
+        .filter(|call| !(call.method == "GET" && (call.path_and_query==read ||
+            matches!(call.path_and_query.as_str(),"/app" |
+                "/repos/github/docs/contents/src/github-apps/data/fpt-2022-11-28/server-to-server-permissions.json" |
+                "/repos/github/rest-api-description/contents/descriptions/api.github.com/api.github.com.json"))))
         .collect()
 }
 

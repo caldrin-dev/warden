@@ -763,7 +763,15 @@ async fn adding_an_account_keeps_the_old_grant_and_routes_the_same_repo_name() {
             GithubAppKey::new("987654".into(), second_id, RSA2048_PKCS8).unwrap(),
         ),
     ]);
+    // Approval also reads this second App and its own installation.
+    let mut second: Value =
+        serde_json::from_slice(&super::installation_json(super::INSTALLATION)).unwrap();
+    second["id"] = json!(second_id);
+    second["app_id"] = json!(987_654);
+    second["account"]["login"] = json!("example-org");
+    upstream.answer_github_installation(Some(Scripted::with_body(200, second.to_string())));
     let new = approve_repositories(&broker, &upstream, "bot", Window::D30, &[(2001, other)]).await;
+    upstream.answer_github_installation(Some(super::installation(super::INSTALLATION)));
     for (repo, id, installation, grant) in [
         (REPO_A, 1001, INSTALLATION_ID, old),
         (other, 2001, second_id, new),

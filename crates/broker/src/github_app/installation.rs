@@ -13,7 +13,9 @@ use crate::policy::GithubAppKey;
 
 #[derive(Deserialize)]
 struct Wire {
-    permissions: HashMap<String, String>,
+    permissions: super::catalogue::Rights,
+    id: Option<u64>,
+    suspended_at: Option<String>,
 }
 
 /// The permissions an installation holds, as ranks by GitHub's names. The names
@@ -43,6 +45,7 @@ fn wanted_rank(level: Level) -> u8 {
     match level {
         Level::Read => 1,
         Level::Write => 2,
+        Level::Admin => 3,
     }
 }
 
@@ -100,8 +103,12 @@ pub async fn installation_permissions(
     }
     let raw = github_http::read_body(response, github_http::MAX_RESPONSE_BYTES).await?;
     let wire: Wire = serde_json::from_slice(&raw).map_err(|_| MintError::Malformed)?;
+    if wire.id.is_some_and(|id| id != key.installation_id()) || wire.suspended_at.is_some() {
+        return Err(MintError::WrongScope);
+    }
     Ok(InstallationPermissions(
         wire.permissions
+            .0
             .into_iter()
             .map(|(name, level)| (name, rank(&level)))
             .collect(),

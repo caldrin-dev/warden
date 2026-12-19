@@ -439,8 +439,8 @@ mod tests {
             "",
             "  ",
             "\t\n",
-            "bogus:read",
-            "checks:admin",
+            "bad-name:read",
+            "checks:manage",
             "contents:write,",
         ] {
             assert!(asked_env(bad).is_err(), "{bad:?}");
@@ -454,7 +454,7 @@ mod tests {
 
     #[test]
     fn invalid_variable_is_a_usage_failure() {
-        for bad in ["", "  ", "bogus:read", "checks:admin"] {
+        for bad in ["", "  ", "bad-name:read", "checks:manage"] {
             let e = permissions_asked(Some(std::ffi::OsStr::new(bad))).unwrap_err();
             assert_eq!(e.code, EXIT_USAGE, "{bad:?}");
             assert!(
@@ -464,5 +464,6 @@ mod tests {
             );
         }
         assert!(permissions_asked(None).is_ok());
+        assert!(permissions_asked(Some(std::ffi::OsStr::new("new_permission:read"))).is_ok());
     }
 }

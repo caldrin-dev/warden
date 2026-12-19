@@ -368,7 +368,7 @@ impl Requests {
             }
             reads
         } else {
-            full_set(&app.permissions().default, extras.as_ref()).full
+            full_set(&app.permissions().default, extras.as_ref())?.full
         };
         let app_digest = app.policy().destination_digest();
         let resolution = resolution_of(
@@ -545,10 +545,16 @@ async fn require_installation(
     permissions: &PermissionSet,
     now: i64,
 ) -> Result<(), RequestError> {
-    let held = github_app::installation_permissions(&requests.github, app, now)
+    let held = requests
+        .github
+        .live_permissions(app, app.owner.as_deref(), now)
         .await
         .map_err(|_| RequestError::GithubUnavailable)?;
-    if held.missing(permissions).is_empty() {
+    if held
+        .missing(permissions)
+        .map_err(|_| RequestError::GithubUnavailable)?
+        .is_empty()
+    {
         Ok(())
     } else {
         Err(refused(

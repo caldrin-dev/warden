@@ -513,8 +513,8 @@ fn checks_changed(snapshot: &GithubScope, app: &crate::policy::GithubAppKey) -> 
         .extras
         .as_ref()
         .is_some_and(|set| github_permissions::check_extras(set, app.permissions()).is_err())
-        || full_set(&app.permissions().default, snapshot.extras.as_ref()).full
-            != snapshot.permissions
+        || !full_set(&app.permissions().default, snapshot.extras.as_ref())
+            .is_ok_and(|checked| checked.full == snapshot.permissions)
 }
 
 fn same_repositories(scope: &GrantScope, snapshot: &GithubScope) -> bool {
@@ -573,10 +573,10 @@ impl Candidate {
             GrantAccess::Release(_) => "release",
             GrantAccess::GithubToken(_) => "github_token",
         };
-        let rows = sqlx::query(
-            "SELECT view, (SELECT dedupe_key FROM requests WHERE id = grants.request_id) AS request_slot FROM grants WHERE agent = ? AND revoked_at IS NULL AND not_after > ?
-             AND json_extract(view, '$.access.kind') = ?",
-        )
+        let rows = sqlx::query(concat!(github_permissions::snapshot!(),
+            "view, (SELECT dedupe_key FROM requests WHERE id = grants.request_id) AS request_slot FROM grants WHERE agent = ? AND revoked_at IS NULL AND not_after > ?
+             AND json_extract(view, '$.access.kind') = ?"
+        ))
         .bind(self.rule.scope.agent.as_str())
         .bind(now)
         .bind(kind)
@@ -588,6 +588,7 @@ impl Candidate {
             let view = stored_view(&view)?;
             match (&view.access, &self.grant.access) {
                 (GrantAccess::GithubToken(grant), GrantAccess::GithubToken(new)) => {
+                    github_permissions::validate_snapshot(&row)?;
                     if row
                         .try_get::<String, _>("request_slot")?
                         .starts_with(&format!("{}|installation|", self.rule.scope.agent))

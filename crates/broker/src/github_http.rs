@@ -34,7 +34,7 @@ pub(crate) const JSON: &str = "application/vnd.github+json";
 /// The media type that asks for a file's bytes.
 pub(crate) const RAW: &str = "application/vnd.github.raw";
 /// The API version the requests and the answers' shapes are written for.
-const API_VERSION: &str = "2022-11-28";
+pub(crate) const API_VERSION: &str = "2022-11-28";
 
 /// An installation token and when GitHub says it stops working.
 pub struct InstallationToken {

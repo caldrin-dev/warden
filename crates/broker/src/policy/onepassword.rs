@@ -108,7 +108,7 @@ fn app_owner(fields: &[SecretField], multiple: bool) -> Result<Option<String>, S
 /// call; only the vault id is cached, and it is resolved again when Connect
 /// stops knowing it (the vault was recreated).
 pub struct OnePasswordConnect {
-    request_all: bool,
+    request_all: Option<Box<crate::github_app::GithubApi>>,
     client: reqwest::Client,
     base: Url,
     token: SecretString,
@@ -136,7 +136,7 @@ impl OnePasswordConnect {
             .build()
             .expect("reqwest client with static configuration");
         Self {
-            request_all: false,
+            request_all: None,
             client,
             base: url,
             token,
@@ -358,33 +358,53 @@ impl OnePasswordConnect {
         Ok(items)
     }
 
-    /// Let agents request any supported permission. Approval and issuance
-    /// still require the installation to hold the full requested set.
+    /// Opt in to installation-backed requests. Approval and issuance still
+    /// check the current installation separately. Contact just the selected App.
     #[must_use]
-    pub fn with_requestable_permissions(mut self, all: bool) -> Self {
-        self.request_all = all;
+    pub fn with_requestable_permissions(
+        mut self,
+        api: Option<crate::github_app::GithubApi>,
+    ) -> Self {
+        self.request_all = api.map(Box::new);
         self
-    }
-
-    fn requestable(&self, mut policy: GithubPermissionPolicy) -> GithubPermissionPolicy {
-        if self.request_all {
-            policy.allowed_extras =
-                warden_broker_proto::github_permissions::PermissionSet::all_supported();
-        }
-        policy
     }
 
     async fn github_apps(&self) -> Result<Vec<GithubAppKey>, PolicyError> {
         self.github_items()
             .await?
             .into_iter()
-            .map(|(owner, title, item)| {
+            .map(|(account, title, item)| {
                 let mut app = parse_github_app(&title, &item.fields)?;
-                app.owner = owner;
-                let policy = self.requestable(app.permissions().clone());
-                Ok(app.with_permissions(policy))
+                app.owner = account;
+                Ok(app)
             })
             .collect()
+    }
+
+    async fn selected_app(&self, owner: Option<&str>) -> Result<GithubAppKey, PolicyError> {
+        let app = self
+            .github_apps()
+            .await?
+            .into_iter()
+            .find(|app| {
+                app.owner
+                    .as_ref()
+                    .is_none_or(|name| owner.is_some_and(|o| name.eq_ignore_ascii_case(o)))
+            })
+            .ok_or(PolicyError::NoGithubApp)?;
+        let Some(api) = &self.request_all else {
+            return Ok(app);
+        };
+        let mut policy = app.permissions().clone();
+        let now = crate::requests::Clock::now(&crate::requests::SystemClock);
+        policy.allowed_extras = api
+            .live_permissions(&app, app.owner.as_deref(), now)
+            .await
+            .and_then(|held| held.requestable(&policy.allowed_extras))
+            .map_err(|_| {
+                PolicyError::GithubApp("cannot verify the GitHub installation permissions".into())
+            })?;
+        Ok(app.with_permissions(policy))
     }
 
     /// The title and decoded body of the one item tagged `tag`; `what` names the
@@ -619,26 +639,21 @@ impl SecretBackend for OnePasswordConnect {
     }
 
     async fn github_app(&self, owner: &str) -> Result<GithubAppKey, PolicyError> {
-        self.github_apps()
-            .await?
-            .into_iter()
-            .find(|app| {
-                app.owner
-                    .as_ref()
-                    .is_none_or(|name| name.eq_ignore_ascii_case(owner))
-            })
-            .ok_or(PolicyError::NoGithubApp)
+        self.selected_app(Some(owner)).await
     }
 
     async fn github_permissions(
         &self,
         owner: Option<&str>,
     ) -> Result<GithubPermissionPolicy, PolicyError> {
+        if self.request_all.is_some() {
+            return Ok(self.selected_app(owner).await?.permissions().clone());
+        }
         let mut selected = None;
         for (account, title, item) in self.github_items().await? {
             let permissions = parse_permission_fields(&title, &item.fields)?;
             if account.is_none_or(|name| owner.is_some_and(|o| name.eq_ignore_ascii_case(o))) {
-                selected = Some(self.requestable(permissions));
+                selected = Some(permissions);
             }
         }
         selected.ok_or(PolicyError::NoGithubApp)

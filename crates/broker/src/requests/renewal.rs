@@ -17,7 +17,7 @@ use warden_broker_proto::{
 };
 
 use super::create::Attached;
-use super::github_permissions::{extras_slot, grant_extras};
+use super::github_permissions::{extras_slot, grant_extras, snapshot, validate_snapshot};
 use super::github_scope::{Resolution, resolution_of};
 use super::transition::detached;
 use super::{RequestError, Requests, Scope, approval_token, begin, parse};
@@ -208,18 +208,24 @@ impl Requests {
         agent: &AgentName,
         kind: &str,
     ) -> Result<Vec<SqliteRow>, RequestError> {
-        Ok(sqlx::query(
-            "SELECT id, not_before, not_after, window_secs, view, \
+        let rows = sqlx::query(concat!(snapshot!(),
+            "id, not_before, not_after, window_secs, view, \
              (SELECT dedupe_key FROM requests WHERE requests.id = grants.request_id) AS request_slot FROM grants \
              WHERE agent = ?1 AND revoked_at IS NULL AND not_after > ?2 \
              AND json_extract(view, '$.access.kind') = ?3 \
-             ORDER BY not_after DESC, id",
-        )
+             ORDER BY not_after DESC, id"
+        ))
         .bind(agent.as_str())
         .bind(self.clock.now())
         .bind(kind)
         .fetch_all(&self.pool)
-        .await?)
+        .await?;
+        if kind == "github_token" {
+            for row in &rows {
+                validate_snapshot(row)?;
+            }
+        }
+        Ok(rows)
     }
 
     /// The entries for ending the active grants of `kind` that a new grant of
@@ -256,12 +262,13 @@ impl Requests {
     /// key or App it needs, what [`Requests::create`] returns when a request cannot be
     /// made.
     pub async fn renew_grant(&self, grant_id: &Id) -> Result<(Id, Url), RequestError> {
-        let row = sqlx::query(
-            "SELECT agent, window_secs, view, json_extract(view, '$.access.kind') AS kind \
+        let row = sqlx::query(concat!(
+            snapshot!(),
+            "agent, window_secs, view, json_extract(view, '$.access.kind') AS kind \
              FROM grants WHERE id = ?1 AND revoked_at IS NULL AND not_after > ?2 \
              AND (json_extract(view, '$.access.kind') != 'github_token' \
-                  OR json_array_length(view, '$.access.repositories') > 0)",
-        )
+                  OR json_array_length(view, '$.access.repositories') > 0)"
+        ))
         .bind(grant_id.as_str())
         .bind(self.clock.now())
         .fetch_optional(&self.pool)

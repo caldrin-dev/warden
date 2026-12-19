@@ -1,3 +1,4 @@
+mod catalogue;
 mod file;
 
 use axum::http::StatusCode;

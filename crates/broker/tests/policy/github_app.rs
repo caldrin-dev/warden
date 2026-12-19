@@ -269,12 +269,54 @@ async fn permission_fields_missing_mean_legacy_and_no_extras() {
 
 #[tokio::test]
 async fn request_all_expands_only_the_requestable_set_on_both_policy_paths() {
+    use warden_broker::github_app::GithubApi;
+    use warden_broker::testkit::upstream::{HttpsUpstream, Scripted, installation_json};
     let server = with_item(with_permissions(
         Some("metadata:read"),
-        Some("actions:read"),
+        Some("actions:read,organization_projects:admin"),
     ))
     .await;
-    let source = backend(&server).with_requestable_permissions(true);
+    let upstream = HttpsUpstream::start().await;
+    let api = GithubApi::pinned(
+        upstream.origin().parse().unwrap(),
+        upstream.origin().parse().unwrap(),
+        upstream.ca_pem().as_bytes().to_vec(),
+    );
+    upstream.answer_github_installation(Some(Scripted::with_body(
+        200,
+        installation_json(&[
+            ("metadata", "read"),
+            ("actions", "write"),
+            ("workflows", "write"),
+            ("pull_requests", "write"),
+            ("administration", "write"),
+            ("future_repository_permission", "write"),
+            ("repository_projects", "admin"),
+            ("organization_projects", "admin"),
+            ("new_level", "unrecognized"),
+        ]),
+    )));
+    // warden-47s. The installation has repository_projects:admin, but
+    // only the public schema establishes the lower requestable rank.
+    // After a temporary outage, a fresh reference fetch must recover
+    // without promoting that permission to admin.
+    upstream.script_route(
+        "/repos/github/rest-api-description/contents/descriptions/api.github.com/api.github.com.json",
+        Scripted::with_body(429, ""),
+    );
+    let offline = GithubApi::pinned(
+        upstream.origin().parse().unwrap(),
+        upstream.origin().parse().unwrap(),
+        upstream.ca_pem().as_bytes().to_vec(),
+    );
+    assert!(
+        backend(&server)
+            .with_requestable_permissions(Some(offline))
+            .github_permissions(Some("example-org"))
+            .await
+            .is_err()
+    );
+    let source = backend(&server).with_requestable_permissions(Some(api));
     let policy = source
         .github_permissions(Some("example-org"))
         .await
@@ -289,8 +331,8 @@ async fn request_all_expands_only_the_requestable_set_on_both_policy_paths() {
         )
     );
     assert_eq!(
-        PermissionSet::parse(&policy.allowed_extras.to_string()).unwrap(),
-        policy.allowed_extras
+        policy.allowed_extras.to_string(),
+        "actions:write,administration:write,future_repository_permission:write,metadata:read,organization_projects:admin,pull_requests:write,repository_projects:write,workflows:write"
     );
     assert_eq!(
         source
@@ -299,6 +341,29 @@ async fn request_all_expands_only_the_requestable_set_on_both_policy_paths() {
             .unwrap()
             .permissions(),
         &policy
+    );
+    upstream.script_github_installation(Scripted::with_body(
+        200,
+        installation_json(&[
+            ("metadata", "read"),
+            ("future_repository_permission", "read"),
+        ]),
+    ));
+    let refreshed = source
+        .github_permissions(Some("example-org"))
+        .await
+        .unwrap();
+    assert_eq!(
+        refreshed.allowed_extras.to_string(),
+        "future_repository_permission:read,metadata:read"
+    );
+    upstream.answer_github_installation(None);
+    assert!(source.github_app("example-org").await.is_err());
+    assert!(
+        source
+            .github_permissions(Some("example-org"))
+            .await
+            .is_err()
     );
 }
 
@@ -338,17 +403,12 @@ async fn bad_permission_field_makes_the_app_unusable() {
     // quoted back, and the field's label must be named.
     let bad = [
         "contents:wirte",
-        "contnets:read",
+        "cont-nets:read",
         "contents",
         "contents:read,,issues:read",
         "contents:read,contents:write",
         "metadata:write",
-        "contents:admin",
-        // Levels GitHub does not document for these names.
-        "workflows:read",
-        "organization_copilot_requests:write",
-        "organization_events:write",
-        "organization_plan:write",
+        "contents:owner",
         "  ",
         "",
     ];
