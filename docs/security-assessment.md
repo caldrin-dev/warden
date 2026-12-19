@@ -1,6 +1,6 @@
 # Security assessment
 
-**2026-12-19, live GitHub permissions.** The broker compares the App
+**2026-12-19, release 0.27.0.** The broker compares the App
 registration and installation and rechecks the selected permissions on
 approval. The public references add names and levels to display. They
 cannot supply missing App or installation authority. Unavailability may
@@ -9,6 +9,8 @@ under an existing request-all policy and can fall under an existing
 installation-wide Allow all rule. Admin requires an explicit extra.
 A new name is treated as sensitive and excluded from defaults and
 controller use. An issued token can outlive a change to GitHub settings.
+This release changes no database schema. Check the live account,
+installation and agent policy before relying on an existing rule.
 
 **2026-12-18, release 0.26.0.** Reviewed both migrations since 0.24.0.
 An upgrade enrolls no controller. The operator must provision the controller

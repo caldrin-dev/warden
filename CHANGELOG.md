@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-19
+
+Back up the broker before upgrading. This release has no database
+migration. Review any installation-wide **Allow all** rules first.
+With request-all enabled, those rules can cover new GitHub permissions.
+Upgrade the broker before clients that use the live picker.
+
 ### Added
 
 - Choose GitHub permissions from a searchable list of App, installation
@@ -19,10 +26,10 @@ All notable changes to this project are recorded here. The format follows
 - GitHub determines the available permission names and levels. New names
   are sensitive and require explicit selection. With request-all enabled,
   future read and write levels can become requestable. Admin requires an
-  explicit extra. Review installation-wide Allow all rules before upgrading.
+  explicit extra.
 - Older clients can reject new names and admin levels. A well-formed
   permission outside a token grant now returns a refusal with status 403.
-  No migration, new rule or new grant is required.
+  The upgrade creates no rules or grants.
 
 ## [0.26.0] - 2026-12-18
 
