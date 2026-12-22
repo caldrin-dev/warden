@@ -6,6 +6,7 @@
 use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -21,6 +22,7 @@ use warden_broker::load::{
     MAX_UNVERIFIED_BODIES_PER_KEY, MAX_WAITS_PER_AGENT, PRE_SIGNATURE_BODY_BUDGET,
 };
 use warden_broker::serve::{HEADER_READ_TIMEOUT, ServeLimits, serve};
+use warden_broker::signed::BodyReadTimeout;
 use warden_broker::testkit::wait::HANG;
 use warden_broker::testkit::{FakeBackend, TestBroker};
 use warden_broker_proto::{AgentName, Window};
@@ -263,7 +265,12 @@ async fn send_head(broker: &TestBroker, key: &PrivateKey, addr: &str) -> (TcpStr
 /// connection closed, and a client that hangs up gives its place back.
 #[tokio::test]
 async fn a_body_beyond_the_keys_number_does_not_keep_its_connection() {
-    let broker = broker().await;
+    // No body times out during the test, so only the hang-up can free a place.
+    let broker = TestBroker::with_body_read_timeout(BodyReadTimeout {
+        floor: Duration::from_hours(1),
+        ..BodyReadTimeout::default()
+    })
+    .await;
     let key = broker.add_signing_agent("bot", Algorithm::Ed25519).await;
     let api = broker.spawn().await.api;
     let addr = format!("127.0.0.1:{}", api.port().unwrap());
@@ -277,8 +284,11 @@ async fn a_body_beyond_the_keys_number_does_not_keep_its_connection() {
 
     let (mut refused, line) = send_head(&broker, &key, &addr).await;
     assert_eq!(line, "HTTP/1.1 503 Service Unavailable\r\n");
-    // The rest of the answer, then the end of the connection.
-    read_all(&mut refused).await;
+    // The rest of the answer, then the end of the connection, long before the timeout
+    // that ends an idle one.
+    tokio::time::timeout(HEADER_READ_TIMEOUT / 4, read_all(&mut refused))
+        .await
+        .expect("the refused connection stayed open");
 
     drop(held.pop());
     // The broker sees the hang-up in its own time: ask until it has.

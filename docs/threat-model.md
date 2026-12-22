@@ -485,8 +485,8 @@ change.
     naming an agent takes nothing from its share, and made-up names have
     none. The broker also reads at most 32 bodies at once with one agent's
     key before their signatures are verified (503 beyond that), so that small
-    slow bodies, which barely touch the byte share, cannot hold the
-    listener's connections. A body has its place until it is read, fails,
+    slow bodies, which barely touch the byte share, cannot hold all
+    of the listener's connections. A body has its place until it is read, fails,
     times out or its client goes away; a request without a body takes none,
     nor does a verified request while it is handled or waits. An agent may
     have at most 16 status long-polls waiting at once (429 beyond that).
@@ -504,7 +504,7 @@ change.
       four public keys, or four compromised agents, to do that to every agent.
     - The connection cap itself has no share per agent or per address. The
       limits above count bodies and long-polls, not connections, so a
-      compromised agent, peers that have several agents' public keys, or a
+      compromised agent, peers that have eight agents' public keys, or a
       peer that reaches the listener without Serve can still fill it, and
       other agents get 502s meanwhile. warden sets no limit per source
       address: behind Tailscale Serve or a reverse proxy every connection

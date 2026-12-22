@@ -2,7 +2,7 @@
 
 **2026-12-22, number of unverified bodies.** The broker now reads at most 32
 bodies at once with one agent's key before their signatures are verified, so
-that small slow bodies sent with one key cannot hold the agent API's
+that small slow bodies sent with one key cannot hold all of the agent API's
 connections. The connection cap still has no share per agent or address; what
 remains is in [the threat model](threat-model.md#authentication-of-callers).
 Risk 13 is updated and its rating stays: the change bounds one way to take up
