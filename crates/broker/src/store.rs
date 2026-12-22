@@ -37,6 +37,35 @@ pub async fn open(path: &Path) -> Result<SqlitePool> {
     Ok(pool)
 }
 
+/// Open the existing database at `path` without changing it: no migration runs.
+///
+/// # Errors
+/// The database cannot be opened.
+pub(crate) async fn open_read_only(path: &Path) -> Result<SqlitePool, sqlx::Error> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(false)
+        .read_only(true);
+    SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+}
+
+/// Whether the database has the table `name`, which one opened with
+/// [`open_read_only`] may predate.
+///
+/// # Errors
+/// The database cannot be read.
+pub(crate) async fn has_table(pool: &SqlitePool, name: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)",
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;

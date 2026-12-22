@@ -108,25 +108,31 @@ its attestation is refused. That does not cover earlier in the run: see
 | `warden-server-<version>-<platform>.tar.gz` | `warden-server`, for [running without Docker](deployment-systemd.md) | `linux-amd64`, `linux-arm64` | v0.10.0 onward |
 | `warden-demo-<version>-<platform>.tar.gz` | [The local demo](demo.md). **Not secure for real use**: verifying it shows where it came from, not that it is safe to rely on. | `linux-amd64`, `linux-arm64`, `macos-arm64` | v0.10.0 onward |
 
+Set `version` to the release you picked. `platform` is `linux-amd64`, `linux-arm64` or `macos-arm64`; releases up to 0.22.0
+need `publisher=pecheriere`. `file` can be any
+file in the table above.
+
+The `ssh-keygen` step must print a Good "warden-release" signature: the release key
+signed this list of hashes (for a release signed by the maintainer's own key, use
+`-I pecheriere@users.noreply.github.com`). The `shasum` step must print
+`<file>: OK`: the archive is the one on the list. The `gh` step checks that
+warden's release workflow built it from that tag.
+
 ```sh
-version=x.y.z         # the release you picked
-publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
-platform=linux-amd64  # or linux-arm64, macos-arm64
-file="warden-$version-$platform.tar.gz"   # or any file in the table above
+version=0.27.0
+publisher=caldrin-dev
+platform=linux-amd64
+file="warden-$version-$platform.tar.gz"
 base="https://github.com/caldrin-dev/warden/releases/download/v$version"
 curl -fLO "$base/$file"
 curl -fLO "$base/warden-$version-SHA256SUMS"
 curl -fLO "$base/warden-$version-SHA256SUMS.sig"
 
-# The release key signed this list of hashes. Expect: Good "warden-release" signature
-# (for a release signed by the maintainer's own key, use -I pecheriere@users.noreply.github.com)
 ssh-keygen -Y verify -f release-signers -I warden-release \
   -n warden-release -s "warden-$version-SHA256SUMS.sig" < "warden-$version-SHA256SUMS"
 
-# The archive is the one on the list. Expect: <file>: OK
 grep -F "  $file" "warden-$version-SHA256SUMS" | shasum -a 256 -c -
 
-# warden's release workflow built it from that tag.
 gh attestation verify "$file" --owner "$publisher" \
   --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
   --source-ref "refs/tags/v$version"
@@ -147,13 +153,16 @@ For a checkout that kept its old local tap name, use that name in the cache comm
 The tap's CI checks those checksums against the signed manifest, with its own copy
 of `release-signers`, before a bump merges. To check
 the archive yourself, verify the manifest's signature as above, then check the file
-Homebrew kept. Its name in the cache differs, so compare the hash by hand:
+Homebrew kept. Its name in the cache differs, so compare the hash by hand: it
+must equal the manifest's line for `warden-<version>-<platform>.tar.gz`. Set
+`version` to what `brew list --versions warden` prints; releases up to 0.22.0 need
+`publisher=pecheriere`.
 
 ```sh
-version=x.y.z           # the version Homebrew installed: brew list --versions warden
-publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
+version=0.27.0
+publisher=caldrin-dev
 file=$(brew --cache caldrin-dev/tap/warden)
-shasum -a 256 "$file"   # must equal the manifest's line for warden-<version>-<platform>.tar.gz
+shasum -a 256 "$file"
 gh attestation verify "$file" --owner "$publisher" \
   --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
   --source-ref "refs/tags/v$version"
@@ -162,12 +171,12 @@ gh attestation verify "$file" --owner "$publisher" \
 ## 3. Verify the image
 
 The manifest lists the digest of the multi-arch image. Run warden by that digest,
-not by its tag: a registry can move a tag.
+not by its tag: a registry can move a tag. Stop if `echo` prints an empty line.
 
 ```sh
 digest=$(awk -v ref="ghcr.io/$publisher/warden:$version" '$2 == ref { print "sha256:" $1 }' \
   "warden-$version-SHA256SUMS")
-echo "$digest"   # stop if this is empty
+echo "$digest"
 gh attestation verify "oci://ghcr.io/$publisher/warden@$digest" --owner "$publisher" \
   --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
   --source-ref "refs/tags/v$version"
@@ -179,16 +188,17 @@ Verify the manifest's signature first, as in step 2. Then pin
 ## 4. Verify the source
 
 Release tags are signed with the same key (the broker's, from the first release made through warden's release steps). This checks a tag in a clone, whatever
-your git configuration says:
+your git configuration says. The last command checks the name it was signed under
+and must print one line.
 
 ```sh
-tag=vx.y.z
+tag=v0.27.0
 git cat-file tag "$tag" > tag.txt
 sed -n '/^-----BEGIN SSH SIGNATURE-----$/,$p' tag.txt > tag.sig
 sed '/^-----BEGIN SSH SIGNATURE-----$/,$d' tag.txt > tag.payload
 ssh-keygen -Y verify -f release-signers -I warden-release \
   -n git -s tag.sig < tag.payload
-grep -x "tag $tag" tag.payload   # the name it was signed under; expect one line
+grep -x "tag $tag" tag.payload
 ```
 
 ## What older releases have

@@ -83,10 +83,13 @@ attestation needs a logged-in [`gh`](https://cli.github.com/).
 signature. That also holds if GitHub is compromised later, but only if you got the
 maintainer's public key before then; there is no source for it off GitHub yet:
 
+Set `version` to the release you picked. `platform` is `linux-amd64`, `linux-arm64` or `macos-arm64`; releases up to 0.22.0
+need `publisher=pecheriere`.
+
 ```sh
-version=x.y.z         # the release you picked
-publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
-platform=linux-amd64  # or linux-arm64, macos-arm64
+version=0.27.0
+publisher=caldrin-dev
+platform=linux-amd64
 file="warden-$version-$platform.tar.gz"
 curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
 gh attestation verify "$file" --owner "$publisher" \
@@ -104,18 +107,21 @@ that a browser downloaded.
 On Debian, Ubuntu, Fedora or RHEL, releases after v0.9.0 also attach `.deb` and `.rpm`
 packages of the same binary, which bring in what it needs. Download one, check it the
 same way, and install it. Nothing updates it for you, because there is no package
-repository, so install the next release's package yourself:
+repository, so install the next release's package yourself. The file is
+`warden_${version}_amd64.deb` or `..._arm64.deb`; on Fedora or RHEL it is
+`warden-$version-1.x86_64.rpm` or `...aarch64.rpm`, and the last command is
+`sudo dnf install "./$file"`. If the check fails, install nothing.
+Releases up to 0.22.0 need `publisher=pecheriere`.
 
 ```sh
-version=x.y.z
-publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
-file="warden_${version}_amd64.deb"      # or arm64
-# file="warden-$version-1.x86_64.rpm"   # or aarch64
+version=0.27.0
+publisher=caldrin-dev
+file="warden_${version}_amd64.deb"
 curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
 gh attestation verify "$file" --owner "$publisher" \
   --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
   --source-ref "refs/tags/v$version"
-sudo apt install "./$file"              # or: sudo dnf install "./$file"
+sudo apt install "./$file"
 ```
 
 The packages hold only the CLI. They are not signed with a package key, so
@@ -189,8 +195,10 @@ Whatever you pick, lock the screen once and check that signing still works
        --touch-policy NEVER 9a build-agent.pem
      ykman piv certificates generate --subject "CN=build-agent" 9a build-agent.pem
      ssh-add -s <path to libykcs11>
-     ssh-add -L > ~/.ssh/build-agent.pub   # keep only the slot's line
+     ssh-add -L > ~/.ssh/build-agent.pub
      ```
+
+     Keep only the slot's line in the `.pub` file.
 
    - **A key file:** `ssh-keygen -t ed25519 -f ~/.ssh/build-agent`, used for
      nothing else, loaded with `ssh-add ~/.ssh/build-agent`.
@@ -352,9 +360,10 @@ this CLI does not know is printed as `unknown` (an SSH mode) or `could not be
 read`.
 
 A target or secret the owner lists as `name` shows no host or origin; one
-listed as `hidden` does not show at all, but can still be requested. What the
-list shows is what the broker says today, and a request is still decided by
-the owner. Exit 0 on success, also when only the repository answer fails (its
+listed as `hidden` does not show at all, but can still be requested. The list
+can be up to a minute old, so an item the owner just changed may take that long
+to show, or to go. A request always uses the current policy and is still decided
+by the owner. Exit 0 on success, also when only the repository answer fails (its
 section says `could not be read`); 1 when the broker cannot be reached, refuses
 the login, fails or is too old to answer `GET /v1/offers` (it says to upgrade
 it), and 64 for a `--repo`
@@ -711,15 +720,18 @@ broker's fixed message and a non-zero exit. With no active grant the message say
 
 ```sh
 warden release tag example-owner/example-repo v1.2.3
-# tag v1.2.3 object 0f1e2d3c4b5a69788796a5b4c3d2e1f001122334
-
 warden release sign-manifest example-owner/example-repo v1.2.3 warden-1.2.3-SHA256SUMS
-# manifest warden-1.2.3-SHA256SUMS
-# signature warden-1.2.3-SHA256SUMS.sig
-# sha256 <digest of the manifest>
-
 warden release publish example-owner/example-repo v1.2.3
-# published v1.2.3
+```
+
+In order, they print:
+
+```text
+tag v1.2.3 object 0f1e2d3c4b5a69788796a5b4c3d2e1f001122334
+manifest warden-1.2.3-SHA256SUMS
+signature warden-1.2.3-SHA256SUMS.sig
+sha256 <digest of the manifest>
+published v1.2.3
 ```
 
 - **`tag`** signs the tag with the repository's release key and creates it at the approved
@@ -743,12 +755,12 @@ warden release publish example-owner/example-repo v1.2.3
   release stays public: do not call again, tell the owner.
 
 An example session for a repository that only needs a signed tag (no `manifest` in its release
-item, and its own workflow publishes):
+item, and its own workflow publishes), where the approved step is to create the
+tag:
 
 ```sh
 warden request release example-owner/example-repo v1.2.3 \
   --commit 0123456789abcdef0123456789abcdef01234567 --goal "Release 1.2.3"
-# approved steps: create the tag
 warden release tag example-owner/example-repo v1.2.3
 ```
 
@@ -878,9 +890,12 @@ not in a real session.
 
 ### SSH
 
+With no command, `warden ssh` opens an interactive shell; after `--`, it runs one
+command:
+
 ```sh
-warden ssh web-01                        # interactive shell
-warden ssh web-01 -- systemctl status x  # one command
+warden ssh web-01
+warden ssh web-01 -- systemctl status x
 ```
 
 `warden ssh` uses the active grant for the target that stays valid longest.
@@ -1003,19 +1018,21 @@ The broker refuses, with a message that names the rule (exit 1):
 
 - a URL that is not on the secret's origin, not `https`, or whose path is
   outside the allowed prefix or has dot segments, `//`, `;`, `\` or encoded
-  separators;
+  separators, a `%` without two hex digits, or escapes of control characters or that are not UTF-8;
 - a method or path the policy, narrowed to the grant, does not allow;
 - more than 100 headers;
 - headers you may not set: `Host`, `Content-Length`, `Connection` and other
   hop-by-hop headers, the secret's own header, `Accept-Encoding`, `Range`,
-  `If-Range`, method or URL override headers, and forwarding or
+  `If-Range`, `Accept-Charset` (and a `charset` other than `utf-8` in `Accept` or
+  `Content-Type`), method or URL override headers, and forwarding or
   host-override headers (`Forwarded`, `Via`, `X-Forwarded-*`, `X-Original-*`,
   `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`, `X-Real-IP`, `X-Host`) and
   client-address headers (`X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`,
-  `*-Client-IP`).
+  `*-Client-IP`). Punctuation does not matter: `X_Real_IP` is `X-Real-IP`.
 
 Redirects are not followed; a 3xx comes back to you as is. Responses over
-the broker's size limit (1 MiB by default) or compressed are an error, and
+the broker's size limit (1 MiB by default), compressed or in a charset it cannot check are an error (the API did answer, so the call
+may have taken effect: find out before repeating one that changes something), and
 the secret is replaced by `[REDACTED]` wherever it shows up in a response. A
 call takes at most 30 seconds. If the owner changes the secret's policy
 after you were approved, or revokes the grant, or the grant expires, the
@@ -1247,13 +1264,14 @@ Do not turn the helper off, give git another credential or ask for a token anoth
 past this. `warden doctor` checks the setup (the `github.token` check), and the owner sees
 every token minted in the audit log.
 
-**Revoking and tokens.** A grant that is revoked or ends stops new tokens at once, but a
-token already minted works until GitHub ends it, at most an hour later. Revocation
-stops broker reuse immediately. A token cached locally by a key or bearer login is
-served for the rest of its hour even after the owner revokes in the approval UI. `warden
+**Revoking, expiry and tokens.** A grant that is revoked or expires stops new tokens at
+once, but a token already minted works until GitHub ends it, an hour after it was minted:
+up to an hour past the grant's end. The broker stops reusing tokens immediately. A token
+cached locally by a key or bearer login is served while it has 5 minutes left, also after
+the grant expired or the owner revoked it in the approval UI. `warden
 revoke <grant>` on this machine deletes it. The owner is told a few days before a GitHub
 token grant ends and can renew it from the approval UI with a passkey; otherwise the next
-call after it ends asks the owner again, and approving a new grant ends the old one.
+call after it ends that needs a new token asks the owner again, and approving a new grant ends the old one.
 
 ## Ending a grant
 
@@ -1328,7 +1346,10 @@ is reported once on stderr and never stops the command.
 
 A broker error includes being over the [request limits](configuration.md#request-limits):
 an agent can have 5 requests pending and make 10 new ones per 10 minutes by
-default. The message says how long to wait. Do not retry sooner: reuse a grant
+default. Requests that were cancelled, that the policy refused or that failed count
+too. GitHub token calls under an automatic approval have a limit of their own, also 10
+per 10 minutes, refused and failed ones included. The message says which limit it is and
+how long to wait. Do not retry sooner: reuse a grant
 or a pending request where you can.
 
 An API grant has a daily limit of calls, 10000 by default. Past it, `warden http`
@@ -1362,8 +1383,9 @@ never try to get around warden by any other route.
 - **Revoking a proxied call in flight cannot undo it.** The call stops, but the API
   may already have acted on it.
 - **Revoking commit signing does not undo a signature.** It stops new ones.
-- **Revoking a GitHub token grant does not recall a token already minted.** It stops new
-  ones. A token already out works for up to an hour, for its repository, and can still open new
+- **Revoking a GitHub token grant, or letting it expire, does not recall a token already
+  minted.** It stops new ones. A token already out works for up to an hour after the grant's
+  end, for its repository, and can still open new
   issues (and, to be assumed, comment) on public repositories, installed or not.
 - **Revoking does not invalidate an issued certificate** on the target
   ([issue #35][i35]).

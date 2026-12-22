@@ -110,7 +110,9 @@ The signing key must be one of:
 The broker refuses at enrollment RSA keys, ECDSA keys on other curves,
 security keys (`sk-ssh-ed25519@openssh.com`,
 `sk-ecdsa-sha2-nistp256@openssh.com`: they need a touch for every signature,
-and every API call is signed) and certificates. See
+and every API call is signed) and certificates. A P-256 key's point must be in
+uncompressed form, the one OpenSSH writes, so that each key has one
+fingerprint. See
 [section 9](#9-where-to-keep-the-signing-key) for how to create a key.
 
 ### Registering the key
@@ -147,7 +149,10 @@ same key is enrolled. Fetch it once, when you set the client up:
 
 ```sh
 curl -sS https://warden.example.ts.net/v1/info
-# {"protocols":["warden-request-v1"],"audience":"40ad20029e94984d193159667b296d8a"}
+```
+
+```json
+{"protocols":["warden-request-v1"],"audience":"40ad20029e94984d193159667b296d8a"}
 ```
 
 Store the audience in the client's configuration with the broker URL, the
@@ -314,7 +319,8 @@ except a busy broker or one whose own clock is unusable (503), an oversized body
 1. The four `Warden-*` headers are present, each once, and well formed;
    `Warden-Signature` is at most 4096 characters; no other `Warden-*` header
    and no `Authorization` header is present.
-2. The agent exists, is not revoked and has a registered signing key.
+2. The public key in the signature is registered to an agent that is not
+   revoked. Whether the name in `Warden-Agent` exists is not looked at here.
 3. The timestamp is within 60 seconds of the broker's clock.
 4. The body is read, if the broker has room for it now (503 if not, see
    [section 5](#5-api-conventions)), within the endpoint's size limit and
@@ -323,8 +329,9 @@ except a busy broker or one whose own clock is unusable (503), an oversized body
    and a body still incomplete when the time is up with 408, at this step,
    before the signature is checked.
 5. The signature verifies: namespace `warden-request-v1`, hash `sha512` or
-   `sha256`, made by exactly the agent's registered key, over the canonical
-   message rebuilt from the request as received.
+   `sha256`, made by exactly that registered key, over the canonical
+   message rebuilt from the request as received; and `Warden-Agent` names the
+   agent the key is registered to.
 6. The pair (agent, nonce) has not been seen before. It is remembered for 10
    minutes, which covers the whole 60-second window on either side. Only a
    request whose signature verified is remembered.
@@ -468,9 +475,13 @@ U1NIU0lHAAAAAQAAAGgAAAATZWNkc2Etc2hhMi1uaXN0cDI1NgAAAAhuaXN0cDI1NgAAAEEEL5Co4/15
 
 ```sh
 printf 'warden-request-v1\naudience:40ad20029e94984d193159667b296d8a\nagent:build-bot\nmethod:GET\ntarget:/v1/requests/0b8f4c1e9d2a47f3a5c6e7d8f9a0b1c2?wait=30\ntimestamp:1793091600\nnonce:4a445d4dbb87ff887c7ee560e015dadb\nbody-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n' > message
-openssl dgst -sha256 -r message      # 2303c5f7…50a2568 *message
+openssl dgst -sha256 -r message
+```
 
-# Re-armor a Warden-Signature value ($SIG) and verify it against the key.
+The hash is `2303c5f7…50a2568`. Then re-armor a `Warden-Signature` value
+(`$SIG`) and verify it against the key:
+
+```sh
 { echo '-----BEGIN SSH SIGNATURE-----'; printf '%s' "$SIG" | fold -w 70; echo
   echo '-----END SSH SIGNATURE-----'; } > message.sig
 echo 'build-bot ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFtEYSaZPFM5lYU6qb0mU18GImVC77EbHBHD9eXvkSjX' > allowed_signers
@@ -492,19 +503,24 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 - **JSON.** Request and response bodies are JSON (UTF-8). Send
   `Content-Type: application/json` with every JSON body; without it the
   broker answers 415. Unknown fields in a request body are ignored.
-- **Size limits.** A request body is at most 16 KiB, except
-  `POST /v1/grants/{id}/http` which accepts 2 MiB. Over the limit is 413
-  `{"error":"request body rejected"}`. This is checked before the signature,
-  so an oversized signed request gets a 413, not a 401.
+- **Size limits.** A request body is at most 16 KiB, except on
+  `POST /v1/grants/{id}/http` and `POST /v1/commit-signing/sign`, which accept
+  2 MiB, and `POST /v1/release/manifest`, which accepts 128 KiB (a manifest of
+  at most 64 KiB, as base64 in JSON). Over the limit is 413
+  `{"error":"request body rejected"}`. This is checked before the signature
+  is verified, so an oversized request signed with an enrolled key gets a 413,
+  not a 401. With a key that is not enrolled, or whose agent is revoked, it
+  gets a 401.
 - **Time limit.** The body of a signed request must arrive within a time
   that scales with the endpoint's size limit: the larger of 10 seconds and
   the limit at 128 KiB per second, counted from when the broker starts
-  reading it. That is 10 seconds for the 16 KiB endpoints and 16 seconds for
-  `POST /v1/grants/{id}/http` (2 MiB). A body still incomplete then is
+  reading it. That is 10 seconds for the 16 KiB and 128 KiB endpoints and 16
+  seconds for the two 2 MiB ones. A body still incomplete then is
   `408 {"error":"request body timed out"}`, also before the signature is
   checked. Send the body at once: sign it buffered, not streamed slowly.
 - **Load limits.** The broker reads at most 32 MiB of signed request bodies
-  at once before their signatures are checked, over all callers. A body is
+  at once before their signatures are checked, over all callers, and at most
+  8 MiB of them sent with one agent's key. A body is
   counted at its `Content-Length`, or at the endpoint's size limit without
   one; a request with no body is not counted. A body that does not fit is
   `503 {"error":"broker busy; try again"}` before it is read: retry after a
@@ -661,16 +677,20 @@ Responses:
 - `404`: `unknown target <name>` or `unknown API secret <name>`.
 - `409`: `{"error":"this public key is already bound to another request or grant"}`.
 - `429`: the agent is over a limit: by default 5 requests pending at once and
-  10 new requests per 10 minutes, cancelled ones included. The `Retry-After`
+  10 new requests per 10 minutes, cancelled, refused and failed ones included. The `Retry-After`
   header gives the wait in seconds, and the message says which limit it is. Wait
   that long or, for the pending limit, cancel a request. Nothing is stored and
   the owner is not asked about this request. A duplicate of a pending request
-  (below) is never refused this way.
+  (below) is never refused this way, if an API request gives the same `methods` and
+  `path_prefix` as the pending one, or leaves out the same ones.
 - `401`, `413`, `415`, `500`, `503`: see section 5.
 
 **Only one pending request per agent and target (or secret and scope).**
 If one is already pending, the broker answers `201` with *that* request's
-id and fingerprint instead of making a new one. To tell, compute the
+id and fingerprint instead of making a new one. For SSH this goes by the target
+alone: the answer is the pending request even if yours names another account, also
+one the target does not allow, and approving it gives access only to the account
+the pending request names. To tell, compute the
 fingerprint of your own request and compare: it is the first 6 bytes of
 the SHA-256 of the JSON array `[<agent name>, <request body>]`, as lowercase
 hex in groups of four (`xxxx-xxxx-xxxx`). The broker hashes its own compact
@@ -684,8 +704,9 @@ can hash what you sent:
 
 ```sh
 printf '["build-bot",%s]' "$(cat body.json)" | openssl dgst -sha256 -r | cut -c1-12
-# 42d5403cc2f0  ->  fingerprint 42d5-403c-c2f0
 ```
+
+This prints `42d5403cc2f0`, the fingerprint `42d5-403c-c2f0`.
 
 On a mismatch, do not wait on the other request: it is not yours to use.
 Compare the hex: the API never carries the words.
@@ -861,6 +882,13 @@ What this agent may ask for. Signed; no body. It decides no access, asks no one,
 notifies no one and creates no request, and the audit log does not record it: the log
 holds decisions and grants. The broker's own log notes that an agent listed offers.
 
+The answer is the same for every agent and can be up to a minute old: an item the owner
+adds, changes, hides or removes shows as such within 60 seconds, or 5 seconds after the
+broker's read ended if that read took longer than 55. An answer with something
+in `unavailable`, and the `503`, are given again for 5 seconds before the broker reads
+again. This is only the list: a request, an approval and a use each read the policy as it
+is. There is no limit on how often an agent asks, so this call is never answered `429`.
+
 `200`:
 
 ```json
@@ -1014,7 +1042,9 @@ Have a commit signed under the agent's active commit signing grant; see
   `signature` is what `ssh-keygen -Y sign` would write, and `commit` is the id git gives
   the commit with that signature in it.
 - `400`: not the `git` namespace, or not a commit, with the reason: a tag object and
-  anything else are refused.
+  anything else are refused. Also when the broker's commit signing key is one of its release
+  signing keys, or a release signing key cannot be read to tell: the owner has to fix
+  the item, and asking for a new grant does not help.
 - `403` `{"error":"no active commit signing grant for this agent"}`: none was ever
   granted, or it ended or was revoked.
 - `409` `{"error":"the commit signing key changed; request a new grant"}`.
@@ -1159,6 +1189,10 @@ Which grant a token comes from, when several cover the repository (one per set o
   spend this budget. Once a new mint is needed under a grant, the
   broker charges the attempt before live App and permission checks,
   even if verification later fails.
+- `429` `{"error":"too many GitHub token calls under an automatic approval: …"}` with a
+  `Retry-After` header: no live grant covers the call, and the agent has made 10 such
+  calls (by default) in the last 10 minutes that checked an automatic approval, refused
+  and failed ones included. This limit is apart from the one on new requests.
 - `503` `{"error":"GitHub could not issue a token; try again later"}`, or `{"error":"secret
   backend unavailable"}`. Nothing GitHub said is passed on.
 - `500`: no token, as with an entry that cannot be written to the audit log.
@@ -1268,8 +1302,8 @@ grant covers; pick the grant whose scope covers the call.
 | Field | Type | Meaning |
 |-------|------|---------|
 | `method` | string | HTTP method, one of the grant's `methods`. |
-| `url` | string | Absolute URL: `https`, exactly the grant's `origin`, a path under `path_prefix` on a segment boundary. Printable ASCII, no spaces, no user info, no fragment; the path has no `.` or `..` segments, `//`, `;`, `\` or encoded separators (`%2e`, `%2f`, `%5c`, `%3b`, `%25`, `%c0`, `%c1`, `%u`, any case). The query is free. |
-| `headers` | array | Request headers, as `[name, value]` pairs: `[["Content-Type","application/json"]]`, at most 100. Not allowed: `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`, the grant's `header`, `Accept-Encoding`, `Range`, `If-Range`, method and URL override headers, forwarding, host-override and client-address headers (`Forwarded`, `Via`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`, `X-Real-IP`, `X-Host`, `X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `*-Client-IP`, `*-Connecting-IP`), and any name or value with CR, LF or NUL. |
+| `url` | string | Absolute URL: `https`, exactly the grant's `origin`, a path under `path_prefix` on a segment boundary. Printable ASCII, no spaces, no user info, no fragment; the path has no `.` or `..` segments, `//`, `;`, `\` or encoded separators (`%2e`, `%2f`, `%5c`, `%3b`, `%25`, any case), no `%` without two hex digits and no escapes that decode to a control character or to other than UTF-8. The query is free. |
+| `headers` | array | Request headers, as `[name, value]` pairs: `[["Content-Type","application/json"]]`, at most 100. Not allowed: `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`, the grant's `header`, `Accept-Encoding`, `Range`, `If-Range`, `Accept-Charset`, a `charset` other than `utf-8`, `utf8` or `us-ascii` in `Accept` or `Content-Type`, method and URL override headers, forwarding, host-override and client-address headers (`Forwarded`, `Via`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`, `X-Real-IP`, `X-Host`, `X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `*-Client-IP`, `*-Connecting-IP`), and any name or value with CR, LF or NUL. Names are compared with every character but letters and digits read as `-`. |
 | `body_b64` | string or null | The request body, **standard base64** (RFC 4648 alphabet with `+` and `/`, `=` padding, no line breaks, no whitespace), at most 1 MiB once decoded. Absent or `null` for no body. |
 
 ```json
@@ -1302,7 +1336,9 @@ Errors:
 - `404` `{"error":"not found"}`: unknown id, or another agent's grant.
 - `409`: the grant cannot be used: `grant revoked`, `grant expired`,
   `grant is not for API access`, `policy changed; request access again` (the
-  owner changed the secret's policy after approval), or, when this happens
+  owner changed the secret's policy after approval; for a device's standing read it is
+  `policy changed; revoke this grant, then request access again`, as asking again gives
+  the same grant until it is revoked or ends), or, when this happens
   while the call is out, `grant revoked during the call` / `grant expired
   during the call` (the call is stopped and nothing of its response is returned).
   Its outcome upstream is unknown: the upstream may have acted on it, so do not
@@ -1317,8 +1353,12 @@ Errors:
   are not affected. Only calls that were sent count; a call refused before it started (a
   400, a 409 before it started, or the concurrent-call 429 above) does not use the budget.
 - `502`, `504`: the upstream failed, timed out (30 s per call), sent a
-  compressed or oversized (over 1 MiB by default) response; the message is
-  fixed and never quotes the upstream.
+  compressed or oversized (over 1 MiB by default) response, or one in a charset the
+  broker cannot check for the secret; the message is
+  fixed and never quotes the upstream. **The call may have taken effect**: a refused
+  answer means the upstream did answer, and one that timed out or broke off may have
+  been acted on. Do not repeat a call that changes something without finding out. The
+  messages for a compressed answer and for an unsupported charset say so.
 - `503` `grant state unavailable during the call`: the broker could not read the
   grant for 10 s while the call was out, so it stopped the call. Its outcome
   upstream is unknown, as above. The grant may still be good, so a client that
@@ -1530,7 +1570,8 @@ the App is installed on, though GitHub still lets it open a new issue on a publi
 the App is installed on, and to be assumed, open issues and comment on any public repository,
 installed or not. A client chooses the repository, and gets an extra permission only by naming it
 in `permissions`; it can never widen the grant's. Unlike the other kinds, this grant gives the agent a credential that outlives
-the grant: tokens last an hour, and revoking does not recall one. A client should keep the
+the grant: tokens last an hour, and neither revoking the grant nor its expiry recalls one,
+so a token can work for up to an hour past the grant's end. A client should keep the
 token only in memory or in a file only its user can read, mint another when less than 5
 minutes of it remain, and never log it. `warden` is a client of this:
 [GitHub tokens](agent-usage.md#github-tokens). Git runs it as `warden git-credential get`.
@@ -1592,31 +1633,31 @@ change the hash), `--path-as-is` stops curl from normalising the path, and
 `--globoff` keeps `[]{}` literal. warden's tests run this script, exactly as
 shown here, against a broker with Ed25519 and P-256 keys in an `ssh-agent`.
 
-A session with it (`jq` only for reading the answers):
+A session with it (`jq` only for reading the answers). Read the audience once, at
+setup, store it and check it is unchanged from then on. `warden-call GET /v1/grants`
+confirms enrollment with `[]`, the loop long-polls until the request is decided
+(each call is signed anew), and the last call ends the grant:
 
 ```sh
 export WARDEN_URL=https://warden.example.ts.net WARDEN_AGENT=build-bot
 export WARDEN_PUBKEY="$HOME/.ssh/warden-build-bot.pub"
-# Once, at setup; store it and check it is unchanged from then on:
 export WARDEN_AUDIENCE=$(curl -sS "$WARDEN_URL/v1/info" | jq -r .audience)
 
-warden-call GET /v1/grants                  # confirms enrollment: []
+warden-call GET /v1/grants
 
 printf '%s' '{"goal":"list open pull requests to triage issue 42","access":{"kind":"api","secret":"github"},"window":"15m"}' > req.json
 id=$(warden-call POST /v1/requests req.json | jq -r .id)
 
-# Long-poll until decided (each call is signed anew).
 while :; do
   state=$(warden-call GET "/v1/requests/$id?wait=30")
   [ "$(printf '%s' "$state" | jq -r .status)" = pending ] || break
 done
 grant=$(printf '%s' "$state" | jq -r .grant_id)
 
-# One API call through the grant.
 printf '%s' '{"method":"GET","url":"https://api.github.com/repos/alice/widgets/pulls","headers":[["Accept","application/vnd.github+json"]],"body_b64":null}' > call.json
 warden-call POST "/v1/grants/$grant/http" call.json | jq -r .body_b64 | openssl base64 -d -A
 
-warden-call POST "/v1/grants/$grant/revoke"  # done: end the grant
+warden-call POST "/v1/grants/$grant/revoke"
 ```
 
 A real client also handles `denied`, `expired`, `cancelled` and `error`

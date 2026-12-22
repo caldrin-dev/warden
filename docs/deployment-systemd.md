@@ -161,12 +161,13 @@ did not have, and they did nothing without it, with no error. Install it, then r
 Use a release binary where there is one, which is every release after v0.9.0. It is
 static, so it does not depend on the host's libc. Verify it before installing, using
 the [full steps](verifying-releases.md#2-verify-an-archive), which also check the
-maintainer's signature:
+maintainer's signature. Set `version` to the release you picked and `platform` to
+`linux-amd64` or `linux-arm64`; releases up to 0.22.0 need `publisher=pecheriere`:
 
 ```sh
-version=x.y.z         # the release you picked
-publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
-platform=linux-amd64  # or linux-arm64
+version=0.27.0
+publisher=caldrin-dev
+platform=linux-amd64
 file="warden-server-$version-$platform.tar.gz"
 curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
 gh attestation verify "$file" --owner "$publisher" \
@@ -194,10 +195,12 @@ older glibc than the host, so that the host needs no compiler. The repository's
 `rust-toolchain.toml` selects the toolchain if you have
 [rustup](https://rustup.rs/). The build also needs a C toolchain.
 
+Record the commit that `git rev-parse` prints: it is the one you built.
+
 ```sh
 git clone --depth 1 --branch <version tag> https://github.com/caldrin-dev/warden
 cd warden
-git rev-parse HEAD   # record the commit you built
+git rev-parse HEAD
 cargo build --release --locked -p warden-broker
 ```
 
@@ -207,7 +210,8 @@ The binary is `target/release/warden-server`.
 
 Install each version under its own name and point a symlink at it, so that a rollback
 only moves the link. The unit allows execution in `/usr/local/lib/warden` and nowhere
-else in `/usr/local`, so the binary must be there.
+else in `/usr/local`, so the binary must be there. `warden.service` is in
+`deploy/systemd/` in a clone.
 
 ```sh
 sudo useradd --system --user-group --home-dir /var/lib/warden --no-create-home \
@@ -215,7 +219,7 @@ sudo useradd --system --user-group --home-dir /var/lib/warden --no-create-home \
 sudo install -d -m 0755 /usr/local/lib/warden
 sudo install -m 0755 warden-server /usr/local/lib/warden/warden-server-<version>
 sudo ln -sfn /usr/local/lib/warden/warden-server-<version> /usr/local/bin/warden-server
-sudo install -m 0644 warden.service /etc/systemd/system/warden.service   # deploy/systemd/ in a clone
+sudo install -m 0644 warden.service /etc/systemd/system/warden.service
 sudo install -d -m 0755 /etc/warden /etc/systemd/system/warden.service.d
 sudo install -d -m 0700 /etc/warden/credentials
 ```
@@ -284,8 +288,10 @@ sudo systemd-analyze verify /etc/systemd/system/warden.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now warden.service
 systemctl status warden.service
-sudo systemd-analyze security warden.service   # the hardening as systemd sees it
+sudo systemd-analyze security warden.service
 ```
+
+The last command shows the hardening as systemd sees it.
 
 warden logs to the journal. That includes every audit entry (goals, agents, targets,
 no secrets), so anyone in the `adm` or `systemd-journal` group can read them, where
@@ -316,11 +322,12 @@ older versions let another LAN machine route to a container's address. Loopback 
 its own protection, from the kernel: it drops packets for `127.0.0.0/8` that arrive on
 any other interface. That needs `route_localnet` to stay 0. Some software turns it on,
 such as Docker with `userland-proxy` off (on its bridges) and kube-proxy, so check all
-of them. Then check that warden is on loopback only:
+of them. Then check that warden is on loopback only: every `sysctl` line must end
+in 0, and `ss` must show only `127.0.0.1:8080` and `127.0.0.1:8081`.
 
 ```sh
-sysctl -a 2>/dev/null | grep route_localnet    # every line must end in 0
-sudo ss -tlnp | grep warden-server             # only 127.0.0.1:8080 and 127.0.0.1:8081
+sysctl -a 2>/dev/null | grep route_localnet
+sudo ss -tlnp | grep warden-server
 ```
 
 The unit's `IPAddressDeny` also drops traffic from addresses it does not allow, so
@@ -539,7 +546,11 @@ updater should replace the binary, as it would migrate without a backup.
    sudo install -m 0755 warden-server /usr/local/lib/warden/warden-server-<new version>
    ```
 
-3. Stop warden and back up its data under the old version's name:
+3. While warden still runs, run the new version's `doctor`: the
+   [`warden_doctor` function](#doctor) with its `/usr/local/bin/warden-server` replaced
+   by the new binary's path. It shows the 1Password items that the new version would
+   refuse, as [the upgrade notes](upgrading.md#1password-items-and-signing-keys) explain.
+4. Stop warden and back up its data under the old version's name:
 
    ```sh
    sudo systemctl stop warden.service
@@ -547,7 +558,7 @@ updater should replace the binary, as it would migrate without a backup.
    sudo rsync -a /var/lib/warden/ /var/backups/warden/before-<new version>/
    ```
 
-4. Move the link, take any changes to the unit from the new tag, and start:
+5. Move the link, take any changes to the unit from the new tag, and start:
 
    ```sh
    sudo ln -sfn /usr/local/lib/warden/warden-server-<new version> /usr/local/bin/warden-server

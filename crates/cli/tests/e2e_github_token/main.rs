@@ -324,6 +324,30 @@ async fn revoke_reaches_the_broker_when_local_git_cache_is_unusable_warden_uyy()
     );
 }
 
+/// The agent is told that one approval covers every repository it named.
+#[tokio::test(flavor = "multi_thread")]
+async fn request_github_for_several_repositories_says_so() {
+    let s = setup().await;
+    let child = s
+        .machine
+        .warden()
+        .args(["request", "github", REPO, OTHER, "--goal", "push the fix"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let token = CapturingNotifier::token(&s.broker.capture.next().await);
+    let repositories = [(REPO_ID, REPO), (OTHER_ID, OTHER)];
+    approve_for(&s, &token, Window::D30, &repositories, &[]).await;
+    let out = wait(child).await;
+    let said = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("this request covers 2 repositories, and the owner sees it as such"),
+        "{said}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn e2e_request_github_then_git_credential() {
     let s = setup().await;

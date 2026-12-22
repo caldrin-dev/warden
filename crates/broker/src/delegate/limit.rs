@@ -12,8 +12,8 @@ use warden_broker_proto::{
 use super::Failure;
 use super::intent::{self, Action, Intent};
 use crate::audit::{AuditEvent, AuditLog};
-use crate::requests::{begin, revocation::commit_with_entries};
-use crate::{AppState, policy::check_separate_from_ca};
+use crate::requests::{StoredEntries, begin, revocation::commit_with_entries};
+use crate::{AppState, policy::check_separate_from_other_keys};
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -144,7 +144,8 @@ pub async fn configure(
     now: i64,
 ) -> anyhow::Result<()> {
     let scopes = parse(input).ok_or_else(|| anyhow::anyhow!("invalid delegate policy"))?;
-    replace(pool, Some(audit), name, &scopes, now).await
+    replace(pool, Some(audit), name, &scopes, now).await?;
+    Ok(())
 }
 
 pub(super) async fn configure_local(
@@ -156,27 +157,29 @@ pub(super) async fn configure_local(
 ) -> anyhow::Result<()> {
     let scopes = parse(input).ok_or_else(|| anyhow::anyhow!("invalid delegate policy"))?;
     if scopes.is_empty() {
-        replace(pool, None, name, &scopes, now).await?;
+        let entries = replace(pool, None, name, &scopes, now).await?;
         crate::server_cli::record_revocation(
             pool,
             audit_path,
+            &entries,
             &format!("access for delegate {name}"),
         )
         .await;
-        Ok(())
     } else {
-        let audit = crate::server_cli::open_audit(&audit_path?).await?;
-        replace(pool, Some(&audit), name, &scopes, now).await
+        let audit = crate::server_cli::open_audit(&audit_path?, pool).await?;
+        replace(pool, Some(&audit), name, &scopes, now).await?;
     }
+    Ok(())
 }
 
+/// Returns the entries left waiting in the database, which only an empty list has.
 async fn replace(
     pool: &SqlitePool,
     audit: Option<&AuditLog>,
     name: &DelegateName,
     scopes: &[Scope],
     now: i64,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<StoredEntries> {
     let policy = serde_json::to_string(&scopes)?;
     anyhow::ensure!(policy.len() <= MAX_POLICY, "oversized delegate policy");
     let event = AuditEvent::DelegatePolicy {
@@ -205,11 +208,11 @@ async fn replace(
     sqlx::query("UPDATE native_requests SET state='revoked',changed=? WHERE delegate=? AND state IN ('pending','approved','consumed')")
         .bind(now).bind(name.as_str()).execute(&mut *tx).await?;
     if scopes.is_empty() {
-        commit_with_entries(tx, vec![event], now).await?;
+        Ok(commit_with_entries(tx, vec![event], now).await?)
     } else {
         tx.commit().await?;
+        Ok(StoredEntries::default())
     }
-    Ok(())
 }
 
 pub(super) async fn check(
@@ -334,7 +337,7 @@ pub(super) async fn destination(state: &AppState, intent: &Intent) -> Result<Str
         }
         Action::Commit {} => {
             let key = backend.commit_signing_key().await?;
-            check_separate_from_ca(backend, &key).await?;
+            check_separate_from_other_keys(backend, &key).await?;
             Ok(key.policy()?.destination_digest())
         }
         github => {

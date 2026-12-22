@@ -21,15 +21,17 @@ use cases and how to start.
 
 ## Try the demo
 
-The fastest way to see warden work is a local demo. **It is a demo and is not
-secure for real use**: everyone on the machine counts as the owner, and all its
-data is throwaway. It shows the whole flow on one machine, with no Tailscale,
-1Password, Docker or phone.
+A local demo shows the whole flow on one machine, with no Tailscale, 1Password,
+Docker or phone. **It is a demo and is not secure for real use**: everyone on the
+machine counts as the owner. You need a browser on that machine that can create a
+passkey.
 
-Releases after v0.9.0 attach it as its own attested binary, labelled as a demo,
-so you do not need Rust: [download it](docs/demo.md#with-the-release-binaries).
-Otherwise build it from source, with [Rust](https://rustup.rs). You also need a
-browser that can create a passkey. In a first terminal:
+The quickest way needs no Rust:
+[download the release binaries](docs/demo.md#with-the-release-binaries) and follow
+the steps there.
+
+To build from source instead, you need [Rust](https://rustup.rs) and a C
+toolchain (`build-essential` on Debian or Ubuntu):
 
 ```sh
 git clone https://github.com/caldrin-dev/warden && cd warden
@@ -37,10 +39,7 @@ cargo build --locked -p warden-demo -p warden-broker-cli
 target/debug/warden-demo
 ```
 
-It prints the exact next steps: enroll a passkey in your browser, request
-access from a second terminal, approve, call a local API through the broker and
-read the audit log. The demo is never in the server image, and it covers API
-calls only.
+It covers API calls only.
 [What it does and does not show](docs/demo.md).
 
 For a real setup, go on to the [recommended setup](#recommended-setup) and the
@@ -149,7 +148,7 @@ What warden can grant:
 | **SSH, certificate mode** | A certificate signed by warden's SSH CA, for a key that exists only in memory. It is valid for new logins during the window. A session already open keeps running after it, and warden cannot end it. | A reusable key for the target. |
 | **SSH, relay mode** (appliances, password-only hosts) | A session through warden's SSH relay; warden logs in to the target. warden closes the session when the window ends or the grant is revoked. | The target's key or password. |
 | **HTTP API calls** | warden makes each call, adds the secret, and returns the answer with the secret redacted. Calls are refused once the window ends or the grant is revoked. | The API secret. |
-| **GitHub** | A token from a [GitHub App](docs/github-app.md) you create for your agents, minted by warden for each hour of use under an approved grant, for `git` and `gh`. | The App's private key. **The token itself is the exception:** the agent holds it for an hour, it covers one repository of its grant (and can still open issues, and to be assumed comment, on public repositories, installed or not), and revoking a grant does not recall one already minted. |
+| **GitHub** | A token from a [GitHub App](docs/github-app.md) you create for your agents, minted by warden for each hour of use under an approved grant, for `git` and `gh`. | The App's private key. **The token itself is the exception:** the agent holds it for an hour, it covers one repository of its grant (and can still open issues, and to be assumed comment, on public repositories, installed or not), and neither revoking a grant nor its expiry recalls one already minted, which can work for up to an hour past the grant's end. |
 
 ## Recommended setup
 
@@ -268,14 +267,18 @@ it; follow it for a real setup.
    the CA for that target only. [SSH targets](docs/ssh-targets.md),
    [API secrets](docs/1password-items.md#api-secret).
 
-7. **Enroll an agent** and log in from its machine. With a signing key:
+7. **Enroll an agent** and log in from its machine. With a signing key, on the
+   server, with the agent's public key line:
 
    ```sh
-   # on the server, with the agent's public key line
    docker compose exec warden /warden-server agent add build-agent \
      --public-key "ssh-ed25519 AAAA… build-agent"
-   # on the agent machine, with Homebrew (binaries, .deb, .rpm and building
-   # from source are in Agent usage)
+   ```
+
+   Then on the agent machine, with Homebrew (binaries, `.deb`, `.rpm` and
+   building from source are in Agent usage):
+
+   ```sh
    brew install caldrin-dev/tap/warden
    warden login --server https://warden-api.example.ts.net --agent build-agent \
      --ssh-key ~/.ssh/build-agent.pub
@@ -304,12 +307,14 @@ it; follow it for a real setup.
 ## Signing commits
 
 warden can hold the key that signs an agent's commits, so that a branch requiring
-signed commits does not need a signing key on the agent's machine:
+signed commits does not need a signing key on the agent's machine. You approve
+the request with your passkey, for 30 days by default. After `warden setup git`,
+git signs through warden with no prompt:
 
 ```sh
-warden request signing --goal "Sign build-agent's commits"   # 30 days, after your passkey
-warden setup git                                       # git signs through warden
-git commit -m "..."                                    # signed, with no prompt
+warden request signing --goal "Sign build-agent's commits"
+warden setup git
+git commit -m "..."
 ```
 
 The goal is modest and worth stating exactly. warden keeps the key from being copied,
@@ -335,12 +340,14 @@ Each request covers repositories from one account.
 
 warden can give an agent a token for GitHub, from a GitHub App you create and install only
 on the repositories the agent may reach, so that no personal access token or deploy key lives
-on its machine:
+on its machine. You approve the request with your passkey, for 30 days by default.
+After `warden setup github`, `git` and `gh` take tokens from warden, and a push gets a
+token for the next hour with no prompt:
 
 ```sh
-warden request github example-owner/example-repo --goal "Push branches and open PRs for build-agent's fixes"   # 30 days, after your passkey
-warden setup github                                    # git and gh take tokens from warden
-git push                                               # a token for the next hour, with no prompt
+warden request github example-owner/example-repo --goal "Push branches and open PRs for build-agent's fixes"
+warden setup github
+git push
 ```
 
 `warden setup github --undo` and `warden setup git --undo` take the setup out again, and leave
@@ -350,8 +357,8 @@ back after a setup by 0.27 or older.
 
 The token is the one credential in warden that the agent holds and can use on its own: it
 lasts an hour, covers one repository of its grant, with the permissions you set
-(by default `contents`, `pull_requests` and `issues` write), can still open issues and, to be assumed, comment on public repositories, installed or not, and **revoking a grant does not recall a token already
-minted**. What an agent can do with it is decided on GitHub, by where you install the App
+(by default `contents`, `pull_requests` and `issues` write), can still open issues and, to be assumed, comment on public repositories, installed or not, and **neither revoking a grant nor its expiry recalls a
+token already minted**, which can work for up to an hour past the grant's end. What an agent can do with it is decided on GitHub, by where you install the App
 and the rules you set there. Use **Choose GitHub permissions** in
 [automatic approvals](docs/github-app.md#installation-rules) to see what
 the App requests, what its installation has and which levels your policy
@@ -369,13 +376,14 @@ still needs its own signing key.
 An agent can ask you to approve one release: one tag, at one commit, of one repository. You read
 the commit, its date and the changelog section on your phone, which the broker fetched from
 GitHub and not from the agent, and approve with your passkey. The request defaults to one day. The grant can end sooner when its last step is used. The broker then takes the steps itself, each once, with a signing key and a GitHub
-App it holds and the agent never sees:
+App it holds and the agent never sees. `tag` signs the tag and creates it, and
+`publish` makes the draft public:
 
 ```sh
 warden request release example-owner/example-repo v1.2.3 --commit <sha> --goal "Release 1.2.3"
-warden release tag example-owner/example-repo v1.2.3          # signs the tag and creates it
+warden release tag example-owner/example-repo v1.2.3
 warden release sign-manifest example-owner/example-repo v1.2.3 warden-1.2.3-SHA256SUMS
-warden release publish example-owner/example-repo v1.2.3      # makes the draft public
+warden release publish example-owner/example-repo v1.2.3
 ```
 
 The release key lives only in the broker. Two risks stay: the agent's routine GitHub token can still

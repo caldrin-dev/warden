@@ -21,15 +21,16 @@ mod release_app;
 mod release_signing;
 
 pub use api::{ApiScope, ApiSecretPolicy, ValueFormat, is_reserved_header};
-pub(crate) use api::{check_path_prefix, is_header_text, parse_method};
+pub(crate) use api::{check_path_prefix, folded_header_name, is_header_text, parse_method};
+pub(crate) use commit_signing_key::compare_with_release_keys;
 pub use commit_signing_key::{
-    CA_UNREADABLE, CommitSigningKey, CommitSigningPolicy, CommitSigningProbe, SAME_AS_CA,
-    check_separate_from_ca,
+    CA_UNREADABLE, CommitSigningKey, CommitSigningPolicy, CommitSigningProbe, RELEASE_UNREADABLE,
+    SAME_AS_CA, SAME_AS_RELEASE, check_separate_from_other_keys,
 };
 pub use github_app::{GithubAppKey, GithubAppProbe, GithubPermissionPolicy, GithubTokenPolicy};
 pub use listing::Listing;
 pub use local::{LocalBackend, LocalProbe};
-pub use onepassword::{CaProbe, OnePasswordConnect, VaultProbe};
+pub use onepassword::{CaProbe, ItemsProbe, OnePasswordConnect, VaultProbe};
 pub use release_app::{ReleaseAppKey, ReleaseAppProbe};
 pub(crate) use release_signing::TAG_NAMESPACE;
 pub use release_signing::{ManifestSpec, ReleaseSigningKey, ReleaseSigningProbe, check_distinct};
@@ -373,6 +374,30 @@ pub trait SecretBackend: Send + Sync + 'static {
         &self,
         repository: &RepoName,
     ) -> Result<ReleaseSigningKey, PolicyError>;
+
+    /// The public halves of every release signing key, to compare another key with.
+    /// Unlike [`SecretBackend::release_signing`], it reads nothing else of the items
+    /// and does not check the keys against one another.
+    ///
+    /// # Errors
+    /// [`PolicyError::ReleaseKey`] if an item's key cannot be read, or
+    /// [`PolicyError::Unavailable`].
+    async fn release_signing_public_keys(&self) -> Result<Vec<PublicKey>, PolicyError>;
+
+    /// What one commit signature needs: the commit signing key, and what
+    /// [`SecretBackend::release_signing_public_keys`] gives to compare it with. A
+    /// backend that reads over a network can read both together.
+    ///
+    /// # Errors
+    /// As [`SecretBackend::commit_signing_key`]. A failure to read the release keys
+    /// is in the second value.
+    async fn commit_signing_key_and_release_keys(
+        &self,
+    ) -> Result<(CommitSigningKey, Result<Vec<PublicKey>, PolicyError>), PolicyError> {
+        let key = self.commit_signing_key().await?;
+        let release_keys = self.release_signing_public_keys().await;
+        Ok((key, release_keys))
+    }
 
     /// Load the release App selected by the repository owner. Only the
     /// 1Password backend can hold release Apps.

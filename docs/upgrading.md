@@ -22,6 +22,38 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Stricter proxy checks
+
+From 0.28.0, the proxy refuses some calls and items it accepted before:
+
+- A path or `path_prefix` with a `%` not followed by two hex digits, or with
+  escapes that decode to a control character (`%00` to `%1F`, `%7F`) or do not
+  decode to UTF-8. Latin-1 escapes such as `%E9` are refused: an API that needs
+  them in the path cannot be called through the proxy. An item whose
+  `path_prefix` holds one is invalid, so fix it, writing `%C3%A9` rather than
+  `%E9` where the API reads UTF-8.
+- An item whose `header` reads as a reserved one once punctuation is `-`, such
+  as `Proxy_Token`. Rename the header.
+- A request header that differs from a refused one only in punctuation, such
+  as `X_Real_IP`, and `Accept-Charset` or a `charset` other than `utf-8` (or
+  `utf8`, `us-ascii`) in `Accept` or `Content-Type`.
+- A response whose `Content-Type` declares a charset redaction cannot read, such
+  as UTF-7, an EBCDIC code page or an unknown name. The agent gets a 502 that says
+  the call may have taken effect, and the audit entry has the upstream's status.
+  UTF-8, UTF-16, UTF-32 and the usual charsets that extend ASCII (ISO 8859, Windows
+  125x, Shift_JIS, GB 18030, ...) still pass, as does an answer that declares none.
+
+**Check your items before switching.**
+
+- **Local backend:** one entry that is now invalid stops the whole broker, not only
+  that entry: the server refuses to start, and the error names the entry and the
+  field. Run the new version's `warden-server doctor` while the old version still
+  serves, and fix every entry it names.
+- **1Password:** the server starts, and only that item is refused and missing from
+  `warden list`. Run the new version's `warden-server doctor` first here too: it reads
+  the API secret items and names each invalid one, the field and the reason, never a
+  value. The server's log says the same with the warning `item left out of the listing`.
+
 ## Upgrade the server
 
 **Free text.** New requests refuse more characters. A 0.27 or earlier CLI whose
@@ -86,6 +118,42 @@ Then follow the steps for your setup, which include how to roll back:
 
 Do not let an automatic updater upgrade warden, because it would migrate the
 database without a backup.
+
+## 1Password items and signing keys
+
+From 0.28.0, warden refuses some vault contents that it may have served before:
+
+- **Two vaults with the configured name** that the Connect token can see: every
+  request is refused.
+- **A commit signing key that is also a release signing key**, or a release
+  signing key that cannot be read to tell: no commit signing grant is approved
+  and nothing is signed.
+- **An SSH Key release signing item whose own key differs from a `private_key`
+  field added to it**: all release signing is refused, and commit signing with
+  it.
+- **An item in a state that Connect does not document**: every request that
+  reads items with its tag is refused.
+
+Run the new version's `doctor` before you switch to it:
+
+- **Docker:** stop warden, pin the new image in your Compose file and run
+  `docker compose run --rm warden doctor`. The listener checks fail because
+  warden is stopped, as under [Private files](#private-files).
+- **systemd:** install the new binary next to the old one, and leave warden
+  running, as `doctor` reads the unit's credentials. Run the
+  [`warden_doctor` function](deployment-systemd.md#doctor) with its
+  `/usr/local/bin/warden-server` replaced by the new binary's versioned path.
+
+Read the `connect.vault`, `connect.items`, `ssh-ca`, `github-app`, `commit-signing`
+and `release-signing` lines. A check that could not run is not a pass, even though
+`doctor` exits 0. The new `doctor` also reads
+every API secret item, so it shows the invalid ones before the switch.
+
+If warden refuses after the switch, fix the item or the vault name in 1Password:
+the next request reads it. A vault renamed or replaced while warden is serving it
+can take up to a minute to be noticed, or five while Connect cannot answer. This
+change has no database migration. Other changes in the same release may have one, so
+follow the usual rollback for your setup.
 
 ## Audit entries
 
@@ -248,7 +316,7 @@ grant holds, and GitHub refuses whatever needs an extra. An agent that relied on
 extras by default names them on the command that needs them:
 
 ```sh
-WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push    # a workflow change
+WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push
 token=$(warden github token --repo owner/name --permissions actions:write) && GH_TOKEN=$token gh run rerun …
 ```
 
@@ -332,6 +400,24 @@ tag of that CLI's version, which runs `warden hook session-start` and `warden ho
 ([The Claude Code plugin](agent-usage.md#the-claude-code-plugin)). A `SessionStart` hook you
 wrote yourself to run `warden prime --brief` can go once the plugin is installed, since the
 plugin prints the same brief. The broker needs no change.
+
+## The audit log's last entry
+
+After 0.27.0, the database keeps the last entry of the audit log, and warden refuses a log
+that was moved, emptied, cut or replaced: access stops, and the server does not start,
+until the log is put back or you accept another one.
+
+- Migration 0018 adds the table, empty. The first start, or the first `warden-server`
+  command that writes to the log, verifies the log as before and stores its last entry. It
+  cannot tell if the log was cut earlier, so run `warden-server audit verify` before the
+  upgrade and compare the number of entries with your off-host copy.
+- If a tool such as `logrotate` handles `audit.jsonl`, turn that off before upgrading and
+  [archive the log](deployment.md#archive-the-audit-log) with warden stopped. That now takes
+  one more step, `warden-server audit accept`.
+- To go back to an older version, restore the backup of the database made before the upgrade,
+  as for any release with a migration. Keep the current audit log only if it has no
+  `audit_log_accepted` entry and none of the new fields under
+  [Audit entries](#audit-entries), which older versions cannot read.
 
 ## Private files
 

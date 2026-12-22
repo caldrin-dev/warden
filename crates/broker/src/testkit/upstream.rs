@@ -165,6 +165,7 @@ impl Default for Gate {
 /// - the routes of [`GithubReleaseFake`], which [`HttpsUpstream::github_release`]
 ///   scripts and records;
 /// - `/gzip`: a body labelled `Content-Encoding: gzip`;
+/// - `/ebcdic`: a body labelled `charset=ibm037`;
 /// - `/status/<code>`: that status, body `status <code>`;
 /// - `/binary`: [`BINARY_BODY`], which is not UTF-8;
 /// - anything else: `200` with `hello from upstream`.
@@ -568,6 +569,11 @@ async fn handle(State(shared): State<Shared>, req: Request) -> Response {
             StatusCode::OK,
             &[("content-encoding", "gzip".to_owned())],
             Body::from(b"\x1f\x8b\x08\x00 not really gzip".to_vec()),
+        ),
+        "/ebcdic" => respond(
+            StatusCode::OK,
+            &[("content-type", "text/plain; charset=ibm037".to_owned())],
+            Body::from(b"\x88\x85\x93\x93\x96".to_vec()),
         ),
         _ => respond(
             StatusCode::OK,

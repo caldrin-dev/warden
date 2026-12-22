@@ -7,6 +7,7 @@ mod audit;
 mod backend;
 mod broker;
 mod clock;
+mod closed_port;
 pub mod github_app;
 pub mod github_release;
 mod notify;
@@ -19,6 +20,7 @@ pub use audit::{audit_entries, audit_events, audit_text, wait_for_audit, wait_fo
 pub use backend::{CaState, FakeBackend};
 pub use broker::{BaseUrls, LiveHold, TestBroker, TestResponse, request_signature};
 pub use clock::ManualClock;
+pub use closed_port::ClosedPort;
 pub use github_app::github_app_key;
 pub use notify::{CapturingNotifier, FailingNotifier, LongErrorNotifier};
 pub use upstream::{HttpsUpstream, Received};

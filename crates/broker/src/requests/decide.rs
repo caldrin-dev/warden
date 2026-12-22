@@ -175,8 +175,8 @@ impl Requests {
         now: i64,
     ) -> Result<AuditOutcome, RequestError> {
         let denied = AuditEvent::Denied { id: id.clone() };
-        commit_with_entries(tx, vec![denied], now).await?;
-        let outcome = self.settle_entries().await;
+        let entries = commit_with_entries(tx, vec![denied], now).await?;
+        let outcome = self.settle_entries(&entries).await;
         self.bus.publish(id);
         Ok(outcome)
     }
@@ -221,8 +221,8 @@ impl Requests {
             id: id.clone(),
             agent: agent.clone(),
         };
-        commit_with_entries(tx, vec![event], now).await?;
-        self.settle_entries().await;
+        let entries = commit_with_entries(tx, vec![event], now).await?;
+        self.settle_entries(&entries).await;
         self.bus.publish(id);
         Ok(())
     }

@@ -2,12 +2,24 @@
 
 warden reads its policy from a 1Password vault through a
 [1Password Connect](https://developer.1password.com/docs/connect/) server.
-Nothing is cached: every request reads the items afresh, so an edit in
-1Password takes effect on the next request.
+Every request, approval and use reads the items afresh, so an edit in
+1Password takes effect on the next request. Only what `warden list` and
+`warden prime` show, `list` included, and the public half of the
+[commit signing key](#commit-signing-key) as agents see it can be up to a minute
+old; signing always reads the item. The vault's id is also kept,
+for up to a minute, so renaming or replacing the vault takes that long. While Connect
+cannot answer the lookup (no connection, a cut answer or a server error), the id
+is used for up to five minutes after Connect last gave it. Any other failed
+lookup, such as a missing or ambiguous name or a refused token, drops it at once.
 
 - The vault is named by `WARDEN_OP_VAULT` (default `Warden`). Keep it for
-  warden's items only.
-- Items are matched by **tag**.
+  warden's items only. Exactly one vault the token can see may have that name:
+  with several, warden refuses every request.
+- Items are matched by **tag**. An item that Connect reports as archived or
+  deleted counts as absent. A state that Connect does not document refuses every
+  request that reads items with that item's tag. The `connect.items` check of
+  `warden-server doctor` says how many archived or deleted items with a warden tag
+  were ignored.
 - Fields are matched by **label** (case-sensitive).
 - The Connect token needs read access to this vault only, and nothing more.
 
@@ -17,6 +29,8 @@ How to create the vault, the Connect server and its token is in
 
 A missing or malformed field makes the request fail with an error naming the
 item and the field. A required field never falls back to a default.
+`warden-server doctor` finds such items before an agent does: its `connect.items`
+check validates every SSH target and API secret item.
 
 ## SSH target
 
@@ -104,10 +118,10 @@ without a website is unusable. Only someone who can edit the item in
 |---------------|----------|-------|
 | `credential`  | yes      | The secret, at least 12 printable ASCII characters. Leading and trailing whitespace is ignored. |
 | `max_window`  | no       | Optional legacy field for older clients, with values `15m`, `30m`, `1h` or `4h`. |
-| `header`      | no       | Header that carries the secret. Default `Authorization`. Connection and framing headers (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`) are refused. |
+| `header`      | no       | Header that carries the secret. Default `Authorization`. Connection and framing headers (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`) are refused, whatever punctuation they are spelled with (`Proxy_Token`). |
 | `format`      | no       | Header value, with `{{secret}}` exactly once where the secret goes. Default `Bearer {{secret}}`. The rest must be printable ASCII. |
 | `methods`     | no       | Comma-separated HTTP methods, uppercase (`GET, POST`). Default `GET`. The most any request can be granted. |
-| `path_prefix` | no       | Only paths under this prefix may be called. The widest any request can be granted. Must start with `/`; no `?`, `#`, `\`, spaces, `//`, `.` or `..` segments. Default `/`. |
+| `path_prefix` | no       | Only paths under this prefix may be called. The widest any request can be granted. Must start with `/`; no `?`, `#`, `\`, spaces, `//`, `.` or `..` segments, encoded dots, slashes, backslashes, `;` or `%`; other `%XX` escapes must decode to UTF-8 without control characters. Default `/`. |
 | `ca_pem`      | no       | One or more PEM CA certificates (`-----BEGIN CERTIFICATE-----`). When set, the server certificate must chain to one of them and the system roots are not used. |
 | `list`        | no       | `full` (the default), `name` or `hidden`. `list` decides what `warden list` shows and nothing else: an item with any value, `hidden` included, can still be requested. `full` shows the item, what may be requested (methods and path prefix) and where it points (the origin), `name` shows the same without where it points, `hidden` shows nothing. Absent or blank means `full`. Values are lower case; anything else is listed as `hidden`. |
 
@@ -146,7 +160,9 @@ whether each request can modify.
 
 Tag: `warden:commit-signing`. Optional: with no such item, commit signing is off. More
 than one is an error. An SSH Key item holding an unencrypted `ssh-ed25519` key in the
-field with id `private_key`, used for nothing else: warden refuses the SSH CA key here.
+field with id `private_key`, used for nothing else: warden refuses the SSH CA key and any
+[release signing key](#release-signing-key) here, and refuses to sign while a release signing
+key cannot be read to compare.
 warden reads it for each signature and approval page, and never gives it out. Replacing it ends every grant made
 for the old key: see [rotating the key](threat-model.md#rotating-the-commit-signing-key).
 
@@ -184,13 +200,14 @@ does not.
 Tag: `warden:release-signing`. Optional: with no such item, there are no release keys. One
 item per repository; the local backend cannot hold one. warden loads these items to sign the
 tags and manifests of [releases](agent-usage.md#releases) that you approve, and uses them for
-nothing else. Fields are
-matched by label (case-sensitive, each label once); add them in 1Password as custom fields,
-concealed for the key, text for the rest. The item's category does not matter.
+nothing else, except to check that the commit signing key is a different key. Fields are
+matched by label (case-sensitive, each label once); add them in 1Password as custom text
+fields. The item's category does not matter, but an SSH Key item is the simplest: it already has
+a field for the key, which 1Password can generate.
 
 | Field | Rule |
 |---|---|
-| `private_key` | Required. An unencrypted `ssh-ed25519` key, as OpenSSH or PKCS#8 PEM. It must be a key of its own: warden refuses one that is also the commit signing key, the SSH CA key or another repository's release key. |
+| `private_key` | Required. An unencrypted `ssh-ed25519` key, as OpenSSH or PKCS#8 PEM: the SSH Key item's own private key field (its id is `private_key`), or a custom concealed field with this label. An item may have both if they hold the same key; with two different keys, or one that cannot be read, it is refused. It must be a key of its own: warden refuses one that is also the commit signing key, the SSH CA key or another repository's release key. |
 | `repository` | Required. `owner/name`: the owner is letters, digits and dashes (at most 39 characters, starting with a letter or digit), the name is letters, digits, dots, underscores and dashes (at most 100, not `.` or `..`). Compared ignoring case. Two items for the same repository are an error. |
 | `tagger_name` | Required. The name on the tags this key signs: 1 to 100 characters on one line, without `<` or `>`, control characters, or leading or trailing whitespace. |
 | `tagger_email` | Required. The email on those tags: an address that contains an `@`, with no whitespace, `<`, `>` or control characters, no leading or trailing whitespace, and at most 254 characters. |
