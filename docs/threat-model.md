@@ -386,11 +386,14 @@ change.
   notification, and another each day while it lasts. One that no channel took is tried again
   each hour, and two refusals are never told less than an hour apart, also across a restart:
   the database keeps when the owner was last told. A server that does not start on such a log
-  sends the same before it exits, once a day however often it is restarted. It tries only once
-  per start: a notice that no channel took is tried again only after an hour, and only if
-  something restarts the server. If the database cannot store that the owner was told, the
-  server stays up for an hour before it exits, or until it is stopped, so that a supervisor
-  that restarts it cannot make it flood the owner.
+  sends the same before it exits, once a day however often it is restarted. A notice that no
+  channel took is tried again only after an hour, and only if something restarts the server.
+  If the database cannot store that the owner was told, the server stays up for up to an hour
+  instead of exiting, so that a supervisor that restarts it when it exits cannot make it flood
+  the owner. It tries the log again every 15 s meanwhile and starts if it opens; nothing
+  listens before that. This limit does not hold against something that stops the server during
+  that hour and starts it again, such as a monitor that acts on the health check, which a
+  waiting server does not answer: each start can then tell the owner again.
   The text is fixed: it holds nothing from the log or from an agent, and no agent can cause it.
   A running server remembers by itself when it last told the owner, so changing the database
   does not silence it. What it reads there when it starts can hold a notice back for an hour
@@ -402,9 +405,12 @@ change.
   that no longer answers. The notice is another one, with the same limits, and each kind has
   its own. A full disk shows only when an entry is written: the server remembers that a write
   failed, and writes nothing to find out. A server that does not start counts the 5 minutes
-  from its first failed start, so it must be restarted to tell. Not covered: a data directory
-  or a database that cannot be used, which stops the server before it looks at the log, and a
-  wrong clock, which also stops new entries.
+  from its first failed start, so it must be restarted to tell, unless the database cannot
+  store when that was: it then stays up and counts by itself. A start whose log neither opens
+  nor fails, as on a disk that no longer answers, tells after 5 minutes and goes on waiting.
+  Not covered: a data directory or a database that cannot be opened, or that does not answer
+  at that point, which stops or holds the server before it looks at the log, and a wrong clock,
+  which also stops new entries.
 - **These cuts are still accepted**, and only a copy of the log off the host shows them:
   - One made with a matching change to the database: an older copy of both, or an edit of the
     stored entry. Whoever controls the host can do that.

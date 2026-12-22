@@ -7,12 +7,13 @@ use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use sqlx::SqlitePool;
 use url::Url;
 use warden_broker::audit::{AuditEvent, AuditLog, verify};
-use warden_broker::notify::Doorbell;
-use warden_broker::requests::Teller;
-use warden_broker::server_cli::open_audit_or_tell;
+use warden_broker::notify::{Doorbell, Notifier, NotifyError};
+use warden_broker::requests::{Clock as _, Teller};
+use warden_broker::server_cli::{Wait, open_audit_or_tell};
 use warden_broker::testkit::{CapturingNotifier, ManualClock, TestBroker};
 use warden_broker::{store, test_wait};
 use warden_broker_proto::Id;
@@ -268,12 +269,40 @@ async fn a_whole_log_ends_what_the_database_holds() {
     assert_eq!(left, [(None, Some(6), false), (None, Some(8), false)]);
 }
 
+/// Takes each notice, and changes the database when the first arrives.
+struct Owner {
+    capture: CapturingNotifier,
+    pool: SqlitePool,
+    change: Mutex<Option<&'static str>>,
+}
+
+#[async_trait]
+impl Notifier for Owner {
+    fn name(&self) -> &'static str {
+        "owner"
+    }
+
+    async fn ring(&self, bell: &Doorbell) -> Result<&'static str, NotifyError> {
+        let change = self.change.lock().unwrap().take();
+        if let Some(sql) = change {
+            sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
+        }
+        self.capture.ring(bell).await
+    }
+}
+
+/// Without this table, no notice can be stored.
+const DROP_TABLE: &str = "DROP TABLE audit_notices";
+const CREATE_TABLE: &str = include_str!("../migrations/0019_audit_notices.sql");
+
 /// The start of a server, with a clock that the waits move.
 struct Start {
     dir: tempfile::TempDir,
     pool: SqlitePool,
     clock: ManualClock,
-    owner: CapturingNotifier,
+    owner: Owner,
+    /// Whether opening the log, or failing to, takes no time on that clock.
+    opens_at_once: bool,
 }
 
 impl Start {
@@ -282,9 +311,14 @@ impl Start {
         let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
         Self {
             dir,
+            owner: Owner {
+                capture: CapturingNotifier::new(),
+                pool: pool.clone(),
+                change: Mutex::new(None),
+            },
             pool,
             clock: ManualClock::new(1_800_000_000),
-            owner: CapturingNotifier::new(),
+            opens_at_once: true,
         }
     }
 
@@ -298,35 +332,48 @@ impl Start {
         std::fs::write(self.place(), "").unwrap();
     }
 
-    async fn drop_table(&self) {
-        sqlx::query("DROP TABLE audit_notices")
-            .execute(&self.pool)
-            .await
-            .unwrap();
+    /// Repair what [`Self::make_unavailable`] did.
+    fn make_available(&self) {
+        std::fs::remove_file(self.place()).unwrap();
+        std::fs::create_dir(self.place()).unwrap();
     }
 
-    /// Start, calling `meanwhile` at each wait. Returns whether the log was opened and
-    /// how long each wait was, in seconds.
-    async fn run(&self, meanwhile: impl Fn()) -> (bool, Vec<u64>) {
+    /// Put a directory in place of the log, which is refused.
+    fn make_refused(&self) {
+        std::fs::create_dir_all(self.place().join("audit.jsonl")).unwrap();
+    }
+
+    async fn change_database(&self, sql: &'static str) {
+        sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
+    }
+
+    /// Start, calling `meanwhile` at each wait with the seconds waited so far. Returns
+    /// whether the log was opened and how long that took, in seconds. The log is looked
+    /// at again at least every 15 s.
+    async fn run(&self, meanwhile: impl AsyncFn(i64)) -> (bool, i64) {
         let url = Url::parse("https://warden.example.ts.net").unwrap();
         let teller = Teller {
             notifier: &self.owner,
             public_url: &url,
             clock: &self.clock,
         };
-        let waits = Mutex::new(Vec::new());
+        let began = self.clock.now();
         let log = self.place().join("audit.jsonl");
-        let opened = open_audit_or_tell(&log, &self.pool, teller, async |wait: Duration| {
-            waits.lock().unwrap().push(wait.as_secs());
-            self.clock.advance(i64::try_from(wait.as_secs()).unwrap());
-            meanwhile();
+        let opened = open_audit_or_tell(&log, &self.pool, teller, async |wait: Wait| {
+            if self.opens_at_once && matches!(wait, Wait::ForOpening(_)) {
+                return std::future::pending().await;
+            }
+            let wait = i64::try_from(wait.duration().as_secs()).unwrap();
+            assert!((1..=15).contains(&wait), "{wait}");
+            self.clock.advance(wait);
+            meanwhile(self.clock.now() - began).await;
         })
         .await;
-        (opened.is_ok(), waits.into_inner().unwrap())
+        (opened.is_ok(), self.clock.now() - began)
     }
 
     fn told(&self) -> usize {
-        self.owner.rung().len()
+        self.owner.capture.rung().len()
     }
 }
 
@@ -343,41 +390,133 @@ async fn a_server_restarted_on_an_unavailable_log_tells_after_some_minutes_and_t
         (1, 2),
     ] {
         start.clock.advance(later);
-        assert_eq!(start.run(|| ()).await, (false, vec![]));
+        assert_eq!(start.run(async |_| ()).await, (false, 0));
         assert_eq!(start.told(), told, "{later} s later");
     }
-    let bell = &start.owner.rung()[0];
+    let bell = &start.owner.capture.rung()[0];
     let title = "not started, audit log unavailable";
     assert_says(bell, title, &["disk may be full"]);
+    // It may have worked meanwhile: a start that failed days ago can have been the last.
+    let since = "This began at least 5 minutes ago";
+    assert!(bell.message.contains(since), "{bell:?}");
 }
 
 /// With nothing stored, the next start tells the owner again, so it has to be later.
 #[tokio::test]
 async fn a_notice_that_cannot_be_stored_holds_the_exit() {
     let start = Start::new().await;
-    start.drop_table().await;
-    std::fs::create_dir_all(start.place().join("audit.jsonl")).unwrap();
+    start.change_database(DROP_TABLE).await;
+    start.make_refused();
     for told in 1..=2 {
-        assert_eq!(start.run(|| ()).await, (false, vec![3600]));
+        assert_eq!(start.run(async |_| ()).await, (false, HOUR));
         assert_eq!(start.told(), told);
+    }
+}
+
+/// The next start then knows when the owner was told.
+#[tokio::test]
+async fn a_notice_that_is_stored_before_or_after_it_is_sent_does_not_hold_the_exit() {
+    for (before, meanwhile) in [(DROP_TABLE, CREATE_TABLE), ("", DROP_TABLE)] {
+        let start = Start::new().await;
+        start.change_database(before).await;
+        *start.owner.change.lock().unwrap() = Some(meanwhile);
+        start.make_refused();
+        assert_eq!(start.run(async |_| ()).await, (false, 0), "{meanwhile}");
+        assert_eq!(start.told(), 1);
     }
 }
 
 #[tokio::test]
 async fn an_unavailable_log_and_database_are_waited_for_before_the_owner_is_told() {
     let start = Start::new().await;
-    start.drop_table().await;
+    start.change_database(DROP_TABLE).await;
     start.make_unavailable();
-    assert_eq!(start.run(|| ()).await, (false, vec![300, 3600]));
-    assert_eq!(start.told(), 1);
-
-    // A hiccup: the server starts, and nobody is told.
-    let repair = || {
-        std::fs::remove_file(start.place()).unwrap();
-        std::fs::create_dir(start.place()).unwrap();
+    let told_in_time = async |waited| {
+        assert_eq!(start.told(), usize::from(waited > PATIENCE), "{waited}");
     };
-    assert_eq!(start.run(repair).await, (true, vec![300]));
+    let waited = PATIENCE + HOUR;
+    assert_eq!(start.run(told_in_time).await, (false, waited));
     assert_eq!(start.told(), 1);
+}
+
+/// Such as a database that a backup locked, or a disk that was full.
+#[tokio::test]
+async fn a_log_that_opens_during_a_wait_starts_the_server_at_once() {
+    for (repaired_at, told) in [(15, 0), (PATIENCE + 600, 1)] {
+        let start = Start::new().await;
+        start.change_database(DROP_TABLE).await;
+        start.make_unavailable();
+        let repair = async |waited| {
+            if waited == repaired_at {
+                start.make_available();
+            }
+        };
+        assert_eq!(start.run(repair).await, (true, repaired_at));
+        assert_eq!(start.told(), told);
+    }
+}
+
+/// The database remembers for the next start, which then need not be later.
+#[tokio::test]
+async fn a_hold_ends_once_the_notice_is_stored() {
+    let start = Start::new().await;
+    start.change_database(DROP_TABLE).await;
+    start.make_refused();
+    let repair = async |waited| {
+        if waited == 60 {
+            start.change_database(CREATE_TABLE).await;
+        }
+    };
+    assert_eq!(start.run(repair).await, (false, 60));
+    assert_eq!(start.run(async |_| ()).await, (false, 0));
+    start.clock.advance(HOUR);
+    assert_eq!(start.run(async |_| ()).await, (false, 0));
+    assert_eq!(start.told(), 1);
+}
+
+/// Opening gives no error on a disk that no longer answers. Here the database does not
+/// answer either, as all its connections are taken, which does not keep the notice back.
+#[tokio::test]
+async fn a_log_that_never_finishes_opening_is_told_and_still_waited_for() {
+    let mut start = Start::new().await;
+    start.opens_at_once = false;
+    std::fs::create_dir(start.place()).unwrap();
+    let mut taken = Vec::new();
+    for _ in 0..start.pool.options().get_max_connections() {
+        taken.push(start.pool.acquire().await.unwrap());
+    }
+    let taken = Mutex::new(taken);
+    let answer = async |waited| {
+        assert_eq!(start.told(), usize::from(waited > PATIENCE), "{waited}");
+        if waited > PATIENCE {
+            taken.lock().unwrap().clear();
+            std::future::pending::<()>().await;
+        }
+    };
+    assert_eq!(start.run(answer).await, (true, PATIENCE + 15));
+    let title = "not started, audit log unavailable";
+    assert_says(&start.owner.capture.rung()[0], title, &[]);
+}
+
+/// The hour counts from the last notice, whatever it said.
+#[tokio::test]
+async fn a_log_found_to_be_refused_during_a_hold_is_told_at_once() {
+    let start = Start::new().await;
+    start.change_database(DROP_TABLE).await;
+    start.make_unavailable();
+    let change = async |waited| {
+        if waited == PATIENCE + 600 {
+            start.make_available();
+            start.make_refused();
+        }
+    };
+    let waited = PATIENCE + 600 + HOUR;
+    assert_eq!(start.run(change).await, (false, waited));
+    let told = start.owner.capture.rung().into_iter();
+    let titles: Vec<_> = told.map(|bell| bell.title).collect();
+    let expected =
+        ["unavailable", "refused"].map(|t| format!("warden: not started, audit log {t}"));
+    assert_eq!(titles, expected);
 }
 
 /// A server's files in a directory, with a log that was cut.

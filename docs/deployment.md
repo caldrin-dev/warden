@@ -1046,10 +1046,17 @@ only when it has something to write.
    was cut short by the failure, records that, and writes the entries that waited in the
    database.
 
-If the database cannot be written either, a server that does not start cannot remember that it
-told you. It then stays up for an hour before it exits, and its log says so, so that restarts do
-not notify you each time. Restart it once the cause is repaired: stopping it takes effect at
-once.
+If the database cannot be written either, a server that does not start cannot remember since when
+the trouble lasts, or that it told you. It then stays up, for 5 minutes until it tells you and up
+to an hour after that, so that its own exits do not notify you each time. Its log says so. It
+tries the log again every 15 s and starts by itself once the log opens, so you need not restart
+it. If you do stop it, that takes effect at once.
+
+A server that waits for its log serves nothing, and answers no health check. `docker ps` shows
+the container as running and then unhealthy, and systemd shows the service as `active`, although
+warden has not started. Docker and systemd leave it alone. A tool that restarts whatever fails
+its health check cuts the wait short, and each start can then notify you again: have it wait
+longer than an hour, or only alert you.
 
 ### Restoring an older backup
 

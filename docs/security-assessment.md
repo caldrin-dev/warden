@@ -4,8 +4,12 @@
 warden refuses an audit log that was cut, replaced or changed, and when it could not check or
 write the log for 5 minutes, as with a full disk: when it begins and daily while it lasts, also
 by a server that does not start because of it. Before, both showed only as failing requests and
-in the server's log. Restarting the server, even over and over with a database that cannot be
-written, does not make it send either more than once an hour. Risk 15 keeps its rating: the notice makes such a change harder to miss, but
+in the server's log. Neither is sent more than once an hour while the database can store when
+the owner was last told, however often the server is restarted. If it cannot, a server that does
+not start stays up for up to an hour after a notice, so that its own exits do not repeat it. That
+limit does not hold against something that stops the server during that hour and starts it again,
+such as a monitor that restarts it because its health check fails: each start can then send the
+notice again. Risk 15 keeps its rating: the notice makes such a change harder to miss, but
 whoever controls the host can still
 [stop the server or change the database too](threat-model.md#what-the-audit-log-can-miss).
 

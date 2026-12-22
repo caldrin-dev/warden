@@ -635,10 +635,9 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
         public_url: &config.public_url,
         clock: &SystemClock,
     };
-    let audit = Arc::new(
-        server_cli::open_audit_or_tell(&config.audit_path, &pool, teller, tokio::time::sleep)
-            .await?,
-    );
+    let pause = |wait: server_cli::Wait| tokio::time::sleep(wait.duration());
+    let audit =
+        Arc::new(server_cli::open_audit_or_tell(&config.audit_path, &pool, teller, pause).await?);
     let (backend, backend_throttle) = secret_backend(config, &audit).await?;
     let audience = audience::load_or_create(config.audience_path.clone())
         .await

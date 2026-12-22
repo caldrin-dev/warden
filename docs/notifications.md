@@ -41,7 +41,10 @@ A different notification says that the log could not be checked or written for 5
 whatever the reason, such as a full disk or a file that another program keeps locked. It too
 comes once a day while it lasts. See
 [what to do then](deployment.md#if-the-audit-log-cannot-be-written). Each of the two is sent at
-most once an hour, however often the trouble or the server comes and goes.
+most once an hour, however often the trouble or the server comes and goes. The one exception is
+a server that cannot start, whose database cannot store that you were told: it stays up for up
+to an hour so as not to repeat itself, but if something else stops and restarts it meanwhile,
+each start can notify you again.
 
 If you let a GitHub token grant end instead, the agent's next `git` or `gh` call to GitHub
 asks you for a new one, which arrives as a request like any other and ends the old grant

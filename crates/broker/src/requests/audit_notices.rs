@@ -10,8 +10,8 @@
 //! A running server keeps in memory when it last told the owner, so changing the
 //! database does not silence it. The database has a copy, read when a server starts, so
 //! that one restarted over and over does not tell the owner each time, and for
-//! `warden-server doctor`. A server that does not start and cannot store that copy
-//! stays up for [`HOLD`] instead: see [`NotStarted`].
+//! `warden-server doctor`. A server that cannot open its log and cannot store that copy
+//! stays up for [`HOLD_SECS`] at most instead: see [`NotStarted`].
 
 use std::path::Path;
 use std::time::Duration;
@@ -21,7 +21,7 @@ use url::Url;
 
 use super::limits::due;
 use super::{Clock, Requests};
-use crate::audit::AuditError;
+use crate::audit::{AuditError, DATABASE_LATE, DATABASE_WAIT};
 use crate::notify::{Doorbell, Notifier};
 use crate::store;
 
@@ -37,8 +37,12 @@ const RETRY_SECS: i64 = 3_600;
 const PATIENCE_SECS: i64 = 300;
 
 /// How long a server that does not start stays up after a notice it could not store, so
-/// that being restarted cannot make it tell the owner more often than it otherwise would.
-const HOLD: Duration = Duration::from_secs(3_600);
+/// that what restarts it when it exits cannot make it tell the owner more often than that.
+const HOLD_SECS: i64 = RETRY_SECS;
+
+/// How long a server that stays up without its log waits before it opens it again, and
+/// how often one that is still opening it looks at how long that takes.
+pub(crate) const TRY_AGAIN: Duration = Duration::from_secs(15);
 
 /// Longest a check of the log may take before it counts as one that failed: a disk that
 /// no longer answers returns no error.
@@ -81,10 +85,10 @@ impl Trouble {
                  another log."
             }
             Self::Unavailable => {
-                "For 5 minutes or more, warden could not check or write its audit log. Whatever \
-                 must be recorded first has stopped: requests, approvals, API calls, relay \
-                 sessions, signatures and tokens. Revoking still works. The disk may be full, or \
-                 the file may be locked or unreadable. Look at the server's log, run \
+                "warden cannot check or write its audit log. This began at least 5 minutes ago. \
+                 Whatever must be recorded first has stopped: requests, approvals, API calls, \
+                 relay sessions, signatures and tokens. Revoking still works. The disk may be \
+                 full, or the file may be locked or unreadable. Look at the server's log, run \
                  warden-server doctor on the host, and follow \"If the audit log cannot be \
                  written\" in docs/deployment.md."
             }
@@ -155,12 +159,8 @@ impl Notice {
         .bind(self.began_at)
         .bind(self.tried_at)
         .bind(self.delivered)
-        .execute(pool)
-        .await;
-        if let Err(e) = &stored {
-            tracing::error!(error = %e, "could not store what the owner knows of the audit log");
-        }
-        stored.is_ok()
+        .execute(pool);
+        in_time(stored, "store").await.is_some()
     }
 
     /// What the database has of `trouble`: nothing yet reads as the default.
@@ -182,6 +182,22 @@ impl Notice {
     }
 }
 
+/// The result of `query`, or `None` and an error in the server's log if it failed or the
+/// database did not answer in time: the owner is told all the same. `what` is what the
+/// query does with the notices.
+async fn in_time<T>(
+    query: impl Future<Output = Result<T, sqlx::Error>>,
+    what: &'static str,
+) -> Option<T> {
+    let e = match tokio::time::timeout(DATABASE_WAIT, query).await {
+        Ok(Ok(done)) => return Some(done),
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => DATABASE_LATE.to_owned(),
+    };
+    tracing::error!(error = %e, "could not {what} what the owner knows of the audit log");
+    None
+}
+
 /// How the owner is told.
 #[derive(Clone, Copy)]
 pub struct Teller<'a> {
@@ -194,20 +210,13 @@ pub struct Teller<'a> {
 }
 
 impl Teller<'_> {
-    /// Tell the owner of `trouble` under `title`, note that in `notice`, and return
-    /// whether the database has it. It is stored before it is sent, so that a server
-    /// killed meanwhile does not repeat it at once. A database that does not take it
-    /// does not keep the owner from being told.
-    async fn tell(
-        &self,
-        pool: &SqlitePool,
-        trouble: Trouble,
-        title: String,
-        notice: &mut Notice,
-    ) -> bool {
-        notice.tried_at = Some(self.clock.now());
-        notice.delivered = false;
-        let is_stored = notice.store(pool, trouble).await;
+    /// Tell the owner of `trouble` under `title`, and note that in `kept`. It is stored
+    /// before it is sent, so that a server killed meanwhile does not repeat it at once.
+    /// A database that does not take it does not keep the owner from being told.
+    async fn tell(&self, pool: &SqlitePool, trouble: Trouble, title: String, kept: &mut Kept) {
+        kept.notice.tried_at = Some(self.clock.now());
+        kept.notice.delivered = false;
+        kept.store(pool, trouble).await;
         let mut url = self.public_url.clone();
         if let Ok(mut path) = url.path_segments_mut() {
             path.pop_if_empty().push("grants");
@@ -224,101 +233,120 @@ impl Teller<'_> {
                     trouble = trouble.name(),
                     "told the owner of the audit log"
                 );
-                notice.delivered = true;
-                notice.store(pool, trouble).await && is_stored
+                kept.notice.delivered = true;
+                kept.store(pool, trouble).await;
             }
-            Err(e) => {
-                tracing::error!(
-                    error = %e,
-                    trouble = trouble.name(),
-                    "could not tell the owner of the audit log"
-                );
-                is_stored
-            }
+            Err(e) => tracing::error!(
+                error = %e,
+                trouble = trouble.name(),
+                "could not tell the owner of the audit log"
+            ),
         }
     }
-}
-
-/// What a server that could not open its log does next.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Next {
-    /// Exit. The database has what the next start needs to know.
-    Exit,
-    /// Exit after this long: the owner was told, and the next start would not know.
-    ExitAfter(Duration),
-    /// Open the log again after this long. It may be a hiccup, and the next start would
-    /// not know since when it lasts.
-    RetryAfter(Duration),
 }
 
 /// Telling the owner that the server does not start because of its log.
 ///
 /// A supervisor starts such a server again within seconds, so what limits the notices
 /// has to outlast the process: the database, or if that takes nothing, as on a full
-/// disk, the process itself, which then stays.
+/// disk, the process itself, which then stays and tries again.
 pub(crate) struct NotStarted<'a> {
     pool: &'a SqlitePool,
     teller: Teller<'a>,
-    /// Since when this process could not check or write the log.
-    unavailable_since: Option<i64>,
+    refused: Kept,
+    unavailable: Kept,
+    /// Whether what an earlier process stored was read.
+    is_loaded: bool,
+    /// When this process last told the owner.
+    told_at: Option<i64>,
 }
 
 impl<'a> NotStarted<'a> {
-    pub(crate) const fn new(pool: &'a SqlitePool, teller: Teller<'a>) -> Self {
+    pub(crate) fn new(pool: &'a SqlitePool, teller: Teller<'a>) -> Self {
         Self {
             pool,
             teller,
-            unavailable_since: None,
+            refused: Kept::default(),
+            unavailable: Kept::default(),
+            is_loaded: false,
+            told_at: None,
         }
     }
 
-    async fn load(&self, trouble: Trouble) -> Notice {
-        Notice::load(self.pool, trouble).await.unwrap_or_else(|e| {
-            tracing::error!(error = %e, "could not read when the owner was last told");
-            Notice::default()
-        })
+    async fn load(&mut self) {
+        if self.is_loaded {
+            return;
+        }
+        let loaded = async {
+            self.refused.resume(self.pool, Trouble::Refused).await?;
+            let unavailable = &mut self.unavailable;
+            unavailable.resume(self.pool, Trouble::Unavailable).await
+        };
+        self.is_loaded = in_time(loaded, "read").await.is_some();
     }
 
-    /// The log could not be opened because of `trouble`: tell the owner if they are due
-    /// a notice.
-    pub(crate) async fn note(&mut self, trouble: Trouble) -> Next {
+    /// Opening the log failed because of `trouble`, after it began at `began`: tell the
+    /// owner if they are due a notice, and return after how long to open it again, or
+    /// `None` to exit. That is once the next start would know what this one does, or an
+    /// hour after this process told the owner.
+    pub(crate) async fn failed(&mut self, trouble: Trouble, began: i64) -> Option<Duration> {
         let now = self.teller.clock.now();
-        let mut notice = self.load(trouble).await;
+        if self.told_at.is_some() && due(self.told_at, now, HOLD_SECS) {
+            return None;
+        }
+        self.note(trouble, began).await;
+        if self.refused.is_known_to_next() && self.unavailable.is_known_to_next() {
+            return None;
+        }
+        let now = self.teller.clock.now();
+        let left = match self.told_at {
+            Some(told) => HOLD_SECS - now.saturating_sub(told),
+            // Without any, the owner was told lately, which the database could still say.
+            None => trouble.patience() - self.kept(trouble).notice.lasted(now),
+        };
+        let left = u64::try_from(left).ok().filter(|left| *left > 0)?;
+        Some(TRY_AGAIN.min(Duration::from_secs(left)))
+    }
+
+    /// The log has been opening since `began`. That returns no error on a disk that no
+    /// longer answers, so tell the owner once it lasts.
+    pub(crate) async fn still_opening(&mut self, began: i64) {
+        let lasted = self.teller.clock.now().saturating_sub(began);
+        if lasted < Trouble::Unavailable.patience() {
+            return;
+        }
+        tracing::error!(seconds = lasted, "the audit log is still being opened");
+        self.note(Trouble::Unavailable, began).await;
+    }
+
+    const fn kept(&mut self, trouble: Trouble) -> &mut Kept {
         match trouble {
-            Trouble::Unavailable => notice.began_at = notice.began_at.or(self.unavailable_since),
-            Trouble::Refused => {
-                // It could be read, so that is over.
-                let mut other = self.load(Trouble::Unavailable).await;
-                if other.began_at.is_some() {
-                    other.end();
-                    other.store(self.pool, Trouble::Unavailable).await;
-                }
-            }
+            Trouble::Refused => &mut self.refused,
+            Trouble::Unavailable => &mut self.unavailable,
         }
-        notice.begin(now);
-        if notice.is_due(trouble, now) {
+    }
+
+    /// There has been `trouble` since `began`: tell the owner if they are due a notice.
+    async fn note(&mut self, trouble: Trouble, began: i64) {
+        self.load().await;
+        if trouble == Trouble::Refused {
+            // It could be read.
+            self.unavailable.notice.end();
+        }
+        let (pool, teller) = (self.pool, self.teller);
+        let now = teller.clock.now();
+        let kept = self.kept(trouble);
+        kept.notice.begin(began.min(now));
+        if kept.notice.is_due(trouble, now) {
             let title = format!("warden: not started, audit log {}", trouble.name());
-            return if self
-                .teller
-                .tell(self.pool, trouble, title, &mut notice)
-                .await
-            {
-                Next::Exit
-            } else {
-                Next::ExitAfter(HOLD)
-            };
+            teller.tell(pool, trouble, title, kept).await;
+            self.told_at = self.kept(trouble).notice.tried_at;
         }
-        if notice.store(self.pool, trouble).await {
-            return Next::Exit;
-        }
-        let left = trouble.patience() - notice.lasted(now);
-        match u64::try_from(left) {
-            Ok(left @ 1..) => {
-                self.unavailable_since = notice.began_at;
-                Next::RetryAfter(Duration::from_secs(left))
+        // What the database has must be known before it is replaced.
+        if self.is_loaded {
+            for trouble in [Trouble::Refused, Trouble::Unavailable] {
+                self.kept(trouble).store_changes(pool, trouble).await;
             }
-            // The owner was told lately, which the database could still say.
-            _ => Next::Exit,
         }
     }
 }
@@ -349,12 +377,12 @@ async fn lasting(pool: &SqlitePool) -> Result<Option<Trouble>, sqlx::Error> {
     Ok(None)
 }
 
-/// A [`Notice`] that a running server keeps.
+/// A [`Notice`] that a server keeps, and what the database has of it.
 #[derive(Debug, Default)]
 struct Kept {
     notice: Notice,
-    /// Whether the database says the same.
-    is_stored: bool,
+    /// What the database says, as far as this process knows.
+    stored: Option<Notice>,
 }
 
 impl Kept {
@@ -364,8 +392,43 @@ impl Kept {
     async fn load(&mut self, pool: &SqlitePool, trouble: Trouble) -> Result<(), sqlx::Error> {
         let stored = Notice::load(pool, trouble).await?;
         self.notice.tried_at = self.notice.tried_at.or(stored.tried_at);
-        self.is_stored = self.notice == stored;
+        self.stored = Some(stored);
         Ok(())
+    }
+
+    /// Go on from what the database has, for a server that does not start: the trouble
+    /// of the start before is the same one.
+    async fn resume(&mut self, pool: &SqlitePool, trouble: Trouble) -> Result<(), sqlx::Error> {
+        let stored = Notice::load(pool, trouble).await?;
+        if let Some(began) = stored.began_at {
+            self.notice.begin(began);
+        }
+        if self.notice.tried_at.is_none() {
+            self.notice.tried_at = stored.tried_at;
+            self.notice.delivered = stored.delivered;
+        }
+        self.stored = Some(stored);
+        Ok(())
+    }
+
+    async fn store(&mut self, pool: &SqlitePool, trouble: Trouble) {
+        if self.notice.store(pool, trouble).await {
+            self.stored = Some(self.notice);
+        }
+    }
+
+    /// Store it unless the database says the same.
+    async fn store_changes(&mut self, pool: &SqlitePool, trouble: Trouble) {
+        if self.stored != Some(self.notice) {
+            self.store(pool, trouble).await;
+        }
+    }
+
+    /// Whether another process would know from the database what limits its notices:
+    /// since when the trouble lasts and when the owner was last told.
+    fn is_known_to_next(&self) -> bool {
+        let stored = self.stored.unwrap_or_default();
+        stored.began_at == self.notice.began_at && stored.tried_at == self.notice.tried_at
     }
 }
 
@@ -400,10 +463,7 @@ impl LogWatch {
             self.refused.load(pool, Trouble::Refused).await?;
             self.unavailable.load(pool, Trouble::Unavailable).await
         };
-        match loaded.await {
-            Ok(()) => self.is_loaded = true,
-            Err(e) => tracing::error!(error = %e, "could not read when the owner was last told"),
-        }
+        self.is_loaded = in_time(loaded, "read").await.is_some();
     }
 }
 
@@ -448,20 +508,12 @@ impl Requests {
     }
 
     async fn note_over(&self, kept: &mut Kept, trouble: Trouble) {
-        if kept.notice.began_at.is_some() {
-            kept.notice.end();
-            kept.is_stored = false;
-        }
-        if !kept.is_stored {
-            kept.is_stored = kept.notice.store(&self.pool, trouble).await;
-        }
+        kept.notice.end();
+        kept.store_changes(&self.pool, trouble).await;
     }
 
     async fn note_trouble(&self, kept: &mut Kept, trouble: Trouble) {
         let now = self.clock.now();
-        if kept.notice.began_at.is_none() {
-            kept.is_stored = false;
-        }
         kept.notice.begin(now);
         if kept.notice.is_due(trouble, now) {
             let teller = Teller {
@@ -470,11 +522,9 @@ impl Requests {
                 clock: self.clock.as_ref(),
             };
             let title = format!("warden: audit log {}", trouble.name());
-            kept.is_stored = teller
-                .tell(&self.pool, trouble, title, &mut kept.notice)
-                .await;
-        } else if !kept.is_stored {
-            kept.is_stored = kept.notice.store(&self.pool, trouble).await;
+            teller.tell(&self.pool, trouble, title, kept).await;
+        } else {
+            kept.store_changes(&self.pool, trouble).await;
         }
     }
 

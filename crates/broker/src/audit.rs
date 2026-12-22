@@ -211,10 +211,10 @@ const LOCK_BACKOFF_MAX: Duration = Duration::from_millis(50);
 /// database that hangs must not hold up the log: refusals and the ends of sessions
 /// are recorded while it does. Waiting for a connection alone could otherwise take
 /// 30 s.
-const DATABASE_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const DATABASE_WAIT: Duration = Duration::from_secs(2);
 
 /// Why an entry could not be read or stored within [`DATABASE_WAIT`].
-const DATABASE_LATE: &str = "the database did not answer in time";
+pub(crate) const DATABASE_LATE: &str = "the database did not answer in time";
 
 /// Bytes read from the end of the file per step when looking for the last line.
 const TAIL_WINDOW: u64 = 4096;

@@ -13,10 +13,13 @@ All notable changes to this project are recorded here. The format follows
   5 minutes, as with a full disk or a lock that is never released: when it begins and once
   a day while it lasts, also from a server that does not start because of it. Migration
   0019 stores when each was last sent. If the database cannot store that, a server that
-  does not start stays up for an hour after the notification, so that restarts do not
-  repeat it; a stop signal ends it at once.
+  cannot open its log stays up for up to an hour after the notification, so that its own
+  exits do not repeat it. It tries the log again every 15 s and starts once it opens. A stop
+  signal ends it at once, and something that stops and restarts it meanwhile, such as a
+  monitor that acts on the health check, can still repeat the notification at each start.
 - `warden-server doctor` has a new check, `audit.log`, which fails when warden refuses the
-  audit log, could not check or write it, or has no disk space for it, and says what to do.
+  audit log, could not check, write or create it, or has no disk space for it, and says what
+  to do.
 - A running server now also refuses a symbolic link put in place of its audit log, as it
   already did when it starts.
 - `warden status` shows the goal and session label of each of the agent's live

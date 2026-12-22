@@ -69,7 +69,7 @@ mod release_version;
 mod renewal;
 
 pub use self::audit_notices::Teller;
-pub(crate) use self::audit_notices::{Next, NotStarted, Trouble, trouble_read_only};
+pub(crate) use self::audit_notices::{NotStarted, TRY_AGAIN, Trouble, trouble_read_only};
 pub use self::bus::StatusBus;
 pub(crate) use self::clock::CLOCK_WRONG;
 use self::clock::over_by;

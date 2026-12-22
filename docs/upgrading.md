@@ -397,6 +397,10 @@ until the log is put back or you accept another one.
   upgrade and compare the number of entries with your off-host copy.
 - Migration 0019 adds a table, empty, that remembers when you were told that the log was
   refused, or could not be checked or written.
+- If the audit log has a directory of its own, warden now checks that others cannot write to
+  it after it opened and migrated the database, no longer before, so that it can tell you. A
+  start that stops there has already migrated the database: correct the directory and start
+  the new version again, or restore the backup to go back.
 - If a tool such as `logrotate` handles `audit.jsonl`, turn that off before upgrading and
   [archive the log](deployment.md#archive-the-audit-log) with warden stopped. That now takes
   one more step, `warden-server audit accept`.

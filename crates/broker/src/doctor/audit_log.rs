@@ -16,6 +16,8 @@ pub enum AuditLogProbe {
     Whole,
     /// There is no log, and the database knows no entry.
     NoLog,
+    /// As [`Self::NoLog`], but the server could not open or create one when it last tried.
+    NotCreated,
     /// It ends with part of an entry: one being written, or cut short by a crash.
     Unfinished,
     /// Warden refuses it. Holds the reason.
@@ -103,7 +105,12 @@ pub(super) async fn probe(db: &Path, audit: &Path) -> AuditLogProbe {
             Some(KnownEntry { seq, .. }) if seq > 0 => AuditLogProbe::Refused(format!(
                 "there is no audit log, and the last entry warden's database knows is {seq}"
             )),
-            _ => AuditLogProbe::NoLog,
+            _ if !has_database => AuditLogProbe::NoLog,
+            _ => match trouble_read_only(db).await {
+                Ok(None) => AuditLogProbe::NoLog,
+                Ok(Some(_)) => AuditLogProbe::NotCreated,
+                Err(e) => AuditLogProbe::Unreadable(e),
+            },
         },
         // Its reason can quote the line.
         (AuditError::Malformed { line, .. }, _) => {
@@ -123,6 +130,13 @@ pub(super) fn check(probe: AuditLogProbe) -> Check {
             "The audit log verifies and holds the last entry the database knows.",
         ),
         AuditLogProbe::NoLog => Check::pass(NAME, "There is no audit log yet."),
+        AuditLogProbe::NotCreated => Check::fail(
+            NAME,
+            "There is no audit log, and the server could not open or create one when it last \
+             tried.",
+            "The server's log has the reason, such as a full disk, or a directory that is \
+             missing, not warden's or open to others. Repair that, then restart the server.",
+        ),
         AuditLogProbe::Unfinished => Check::could_not_check(
             NAME,
             "The audit log ends with part of an entry: one being written, or cut short by a crash.",
@@ -292,6 +306,25 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(probe(&files.db, &files.log).await, AuditLogProbe::Whole);
+    }
+
+    /// A first start that failed on the log leaves none.
+    #[tokio::test]
+    async fn no_log_after_a_start_that_failed_on_it_fails() {
+        for trouble in ["unavailable", "refused"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (db, log) = (dir.path().join("warden.db"), dir.path().join("audit.jsonl"));
+            let pool = store::open(&db).await.unwrap();
+            sqlx::query(
+                "INSERT INTO audit_notices (trouble, began_at, delivered) VALUES (?, 5, 0)",
+            )
+            .bind(trouble)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let check = check(probe(&db, &log).await);
+            assert_eq!(check.status, Status::Fail, "{trouble}");
+        }
     }
 
     #[tokio::test]
