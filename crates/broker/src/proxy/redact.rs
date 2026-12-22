@@ -300,7 +300,8 @@ fn match_len(needle: &[u8], data: &[u8], scratch: &mut Scratch) -> Option<usize>
 ///
 /// Not caught: an occurrence written half in one of those charsets and half in
 /// another or in plain bytes. Each reading of the data sees only its own half. A
-/// server that converts whole texts does not write one.
+/// server that converts whole texts does not write one. Nor is one converted
+/// twice, such as percent-encoded UTF-16 bytes written in UTF-16 again.
 ///
 /// Every byte covered by any occurrence of any needle is removed: occurrences
 /// that overlap (a needle inside a longer one, or a periodic secret

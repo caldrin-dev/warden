@@ -533,8 +533,8 @@ byte order and from any offset, whatever charset the response declares, and ever
 form above is replaced there too. Percent-encoded UTF-16 and UTF-32 bytes of the
 values themselves are matched as well; base64 of such bytes is not, and neither is
 an occurrence written half in one of these charsets and half in another or in plain
-bytes. The marker is
-always ASCII, so wide text after one can be unreadable. Overlapping matches merge into one marker. A header whose name
+bytes, or one converted to these charsets twice. The marker is always ASCII, so wide
+text after one can be unreadable. Overlapping matches merge into one marker. A header whose name
 contains the secret is dropped (the name cannot be redacted into a valid one)
 and counted; names are matched ASCII-case-insensitively, because the HTTP
 stack lowercases them. Hop-by-hop response headers and `Content-Length` are
