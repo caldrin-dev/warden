@@ -88,8 +88,8 @@ pub fn ssh_agent_gone(target: &TargetName, grants: &[Id]) -> String {
     format!(
         "no active grant for {target} can be used here: one was approved and has not expired, \
          but the ssh-agent that held its key no longer answers, as after a reboot or a logout, \
-         and the key had no other copy. End what is left of it with: {}. Then, if the task \
-         still needs it, ask the owner again with: warden request ssh {target} --user <user> \
+         and the key had no other copy. End what is left of it, adding the `--session` its \
+         request was given, if any, with: {}. Then, if the task still needs it, ask the owner again with: warden request ssh {target} --user <user> \
          --for <window> --goal <goal> (user: the least privileged account; \
          {REQUEST_PLACEHOLDERS})",
         revoke.join(" && ")

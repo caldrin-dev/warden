@@ -5,13 +5,13 @@ use std::path::Path;
 
 use anyhow::Result;
 use serde_json::json;
-use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::github_permissions::{GrantedPermissions, Permission};
 use warden_broker_proto::offers::{
     ApiSecretOffer, GithubTokenStatus, OfferPart, Offers, ReleaseStatus, RepositoryOffer,
     SshModeName, SshTargetOffer,
 };
 use warden_broker_proto::release::RepoName;
+use warden_broker_proto::{doctor::sanitize, is_hidden_char};
 
 use crate::client::{Client, OffersError, read_offer};
 use crate::github_repo;
@@ -40,7 +40,7 @@ pub async fn run(as_json: bool, repo: Option<String>) -> Result<()> {
         eprintln!("warden: warning: the answer about this repository could not be read: {e}");
     }
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&json_output(&fetched))?);
+        println!("{}", json_text(&json_output(&fetched))?);
     } else {
         let offers: Offers = read_offer(&fetched.offers).map_err(|e| failed(&e))?;
         let repository = match (repo, fetched.repository) {
@@ -82,6 +82,23 @@ fn json_output(fetched: &Fetched) -> serde_json::Value {
         Some(Err(_)) | None => serde_json::Value::Null,
     };
     json!({ "offers": fetched.offers, "repository": repository })
+}
+
+/// `value` as indented JSON that is safe on a terminal: a character that does not
+/// show as itself is written as its `\u` escape, which a parser reads back as the
+/// same character. In JSON such a character can only stand inside a string.
+fn json_text(value: &serde_json::Value) -> serde_json::Result<String> {
+    let mut out = String::new();
+    for c in serde_json::to_string_pretty(value)?.chars() {
+        if c != '\n' && is_hidden_char(c) {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                let _ = write!(out, "\\u{unit:04x}");
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Ok(out)
 }
 
 /// What the broker offers, and what it offers for `repo`. A broker without the

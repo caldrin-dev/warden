@@ -22,8 +22,8 @@ use warden_broker_proto::commit_signing::{
 };
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::{
-    ApiError, CreateRequest, CreatedResponse, GrantView, Id, InfoResponse, PendingRequest,
-    ProxyRequest, ProxyResponse, RequestStatus,
+    ApiError, CreateRequest, CreatedResponse, GrantView, Id, InfoResponse, ListedGrant,
+    PendingRequest, ProxyRequest, ProxyResponse, RequestStatus,
 };
 use zeroize::Zeroizing;
 
@@ -294,6 +294,20 @@ impl Client {
     /// # Errors
     /// If the server is unreachable or refuses.
     pub async fn grants(&self) -> Result<Vec<GrantView>, CallError> {
+        self.get_grants().await
+    }
+
+    /// The agent's live grants, each with what its request said, for a person or
+    /// an agent to read.
+    ///
+    /// # Errors
+    /// If the server is unreachable or refuses.
+    pub async fn listed_grants(&self) -> Result<Vec<ListedGrant>, CallError> {
+        self.get_grants().await
+    }
+
+    /// The agent's live grants, reading of each only what a `T` holds.
+    async fn get_grants<T: DeserializeOwned>(&self) -> Result<Vec<T>, CallError> {
         let resp = self.call(Method::GET, self.url("v1/grants")?, None).await?;
         json(resp, StatusCode::OK).await
     }

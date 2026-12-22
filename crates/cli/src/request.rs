@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use ssh_key::PrivateKey;
 use ssh_key::private::Ed25519Keypair;
-use tokio::signal::unix::{Signal, SignalKind, signal};
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
 use warden_broker_proto::{
@@ -19,11 +18,13 @@ use zeroize::Zeroizing;
 use crate::client::{CallError, Client, MAX_WAIT_SECS};
 use crate::config::Config;
 use crate::install::install_grant;
+use crate::interruption::Interruption;
 use crate::release;
 use crate::request_context::{self, Answered, RequestContext, compare};
 use crate::{
     EXIT_CANCELLED, EXIT_DENIED, EXIT_ERROR, EXIT_EXPIRED, EXIT_INTERRUPTED, EXIT_NO_GRANT,
-    EXIT_REVOKED, EXIT_USAGE, Exit, agent, client, guidance, http, local_time, unix_now,
+    EXIT_REVOKED, EXIT_USAGE, Exit, agent, client, guidance, http, local_time, revoke, tell,
+    unix_now,
 };
 
 /// How long Ctrl-C waits for the broker to confirm the cancellation of the
@@ -113,16 +114,23 @@ pub(crate) async fn request_ssh(
     )
     .await?;
     if let Err(e) = install_grant(&target, &user, &key, &grant).await {
-        return Err(revoke_uninstalled(&client, &grant.grant_id, &e).await);
+        let session = req.session.as_ref();
+        return Err(revoke_uninstalled(&client, &grant.grant_id, session, &e).await);
     }
     announce(&grant);
     Ok(())
 }
 
-/// Revoke grant `id`, which could not be installed here for the reason `failure`:
-/// its key goes with this process, so nobody can use it. Returns the error for
-/// the command, which says whether the grant is gone, within [`CANCEL_TIMEOUT`].
-async fn revoke_uninstalled(client: &Client, id: &Id, failure: &anyhow::Error) -> anyhow::Error {
+/// Revoke grant `id`, whose request had the label `session` and which could not be
+/// installed here for the reason `failure`: its key goes with this process, so
+/// nobody can use it. Returns the error for the command, which says whether the
+/// grant is gone, within [`CANCEL_TIMEOUT`].
+async fn revoke_uninstalled(
+    client: &Client,
+    id: &Id,
+    session: Option<&SessionLabel>,
+    failure: &anyhow::Error,
+) -> anyhow::Error {
     let problem = match tokio::time::timeout(CANCEL_TIMEOUT, client.revoke(id)).await {
         Ok(Ok(())) => {
             return anyhow!("{failure:#}; grant {id} could not be used here and was revoked");
@@ -132,7 +140,8 @@ async fn revoke_uninstalled(client: &Client, id: &Id, failure: &anyhow::Error) -
     };
     anyhow!(
         "{failure:#}; grant {id} cannot be used here and may still be live, as revoking it \
-         failed ({problem}): revoke it with `warden revoke {id}`"
+         failed ({problem}): revoke it with `{}`",
+        revoke::command(id, session)
     )
 }
 
@@ -182,9 +191,9 @@ pub(crate) async fn request_api(
     if let Err(problem) = check_scope_not_wider(api, methods.as_deref(), path.as_deref()) {
         bail!(
             "the broker granted a wider scope than requested ({problem}); upgrade the broker \
-             to 0.4 or later. Grant {} was not recorded here; revoke it with `warden revoke {}`",
+             to 0.4 or later. Grant {} was not recorded here; revoke it with `{}`",
             grant.grant_id,
-            grant.grant_id
+            revoke::command(&grant.grant_id, req.session.as_ref())
         );
     }
     http::save(&http::ApiRecord::new(
@@ -347,7 +356,8 @@ enum Pending {
 /// codes. Ctrl-C while waiting cancels the request (best effort, for at most
 /// [`CANCEL_TIMEOUT`]) and exits 130; a second Ctrl-C during that, or a
 /// Ctrl-C once the grant is returned (while the caller installs it), exits
-/// 130 at once.
+/// 130 at once. "Ctrl-C" stands for either signal of [`Interruption::listen`]
+/// in this module.
 ///
 /// `pending` says whether a request already pending in this one's place, with
 /// another fingerprint, is waited on instead. Ctrl-C withdraws only a request
@@ -374,7 +384,7 @@ async fn request_grant(
             "interrupted again; the request may have been made: check `warden status` and revoke any grant it shows"
                 .to_owned(),
         );
-        eprintln!("warden: interrupted; withdrawing the request (Ctrl-C again to stop at once)…");
+        tell("warden: interrupted; withdrawing the request (Ctrl-C again to stop at once)…");
         // The request may be made already: give the broker's answer a
         // moment, then withdraw what it made.
         let exit = match tokio::time::timeout(CANCEL_TIMEOUT, &mut create).await {
@@ -422,10 +432,10 @@ async fn request_grant(
                 created.id
             ),
         );
-        eprintln!(
+        tell(&format!(
             "warden: interrupted; withdrawing request {} (Ctrl-C again to stop at once)…",
             created.id
-        );
+        ));
         return Err(withdraw_after_interrupt(client, &created.id).await.into());
     };
     let status = match waited {
@@ -445,9 +455,10 @@ async fn request_grant(
             exit_on_interrupt(
                 interrupt,
                 format!(
-                    "interrupted while installing grant {0}; revoke it with `warden revoke {0}` \
-                     if it is not wanted",
-                    grant.grant_id
+                    "interrupted while installing grant {}; revoke it with `{}` if it is not \
+                     wanted",
+                    grant.grant_id,
+                    revoke::command(&grant.grant_id, req.session.as_ref())
                 ),
             );
             Ok(grant)
@@ -538,33 +549,6 @@ fn left_pending(id: &Id) -> String {
     format!("interrupted; request {id} was made elsewhere and is left pending")
 }
 
-/// The signals that interrupt a request: SIGINT, which Ctrl-C sends, and
-/// SIGTERM, with which a harness ends a command. Both are handled alike, and
-/// "Ctrl-C" stands for either in this module.
-struct Interruption {
-    interrupt: Signal,
-    terminate: Signal,
-}
-
-impl Interruption {
-    /// Listen from now on, in place of the signals' default, which is to end
-    /// the process.
-    fn listen() -> Result<Self> {
-        Ok(Self {
-            interrupt: signal(SignalKind::interrupt()).context("cannot listen for Ctrl-C")?,
-            terminate: signal(SignalKind::terminate()).context("cannot listen for SIGTERM")?,
-        })
-    }
-
-    /// Wait for the next of either.
-    async fn recv(&mut self) {
-        tokio::select! {
-            _ = self.interrupt.recv() => {}
-            _ = self.terminate.recv() => {}
-        }
-    }
-}
-
 /// From now on, end the process at once on Ctrl-C: print `message` and exit
 /// 130. Used once Ctrl-C has started a withdrawal (a second one skips the
 /// wait) and once a grant is being installed (nothing is left to withdraw).
@@ -573,7 +557,7 @@ impl Interruption {
 fn exit_on_interrupt(mut interrupt: Interruption, message: String) {
     tokio::spawn(async move {
         interrupt.recv().await;
-        eprintln!("warden: {message}");
+        tell(&format!("warden: {message}"));
         std::process::exit(i32::from(EXIT_INTERRUPTED));
     });
 }
