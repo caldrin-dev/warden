@@ -83,10 +83,13 @@ attestation needs a logged-in [`gh`](https://cli.github.com/).
 signature. That also holds if GitHub is compromised later, but only if you got the
 maintainer's public key before then; there is no source for it off GitHub yet:
 
+Set `version` to the release you picked. `platform` is `linux-amd64`, `linux-arm64` or `macos-arm64`; releases up to 0.22.0
+need `publisher=pecheriere`.
+
 ```sh
-version=x.y.z         # the release you picked
-publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
-platform=linux-amd64  # or linux-arm64, macos-arm64
+version=0.27.0
+publisher=caldrin-dev
+platform=linux-amd64
 file="warden-$version-$platform.tar.gz"
 curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
 gh attestation verify "$file" --owner "$publisher" \
@@ -104,18 +107,20 @@ that a browser downloaded.
 On Debian, Ubuntu, Fedora or RHEL, releases after v0.9.0 also attach `.deb` and `.rpm`
 packages of the same binary, which bring in what it needs. Download one, check it the
 same way, and install it. Nothing updates it for you, because there is no package
-repository, so install the next release's package yourself:
+repository, so install the next release's package yourself. The file is
+`warden_${version}_amd64.deb` or `..._arm64.deb`; on Fedora or RHEL it is
+`warden-$version-1.x86_64.rpm` or `...aarch64.rpm`, installed with `dnf install`.
+Releases up to 0.22.0 need `publisher=pecheriere`.
 
 ```sh
-version=x.y.z
-publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
-file="warden_${version}_amd64.deb"      # or arm64
-# file="warden-$version-1.x86_64.rpm"   # or aarch64
+version=0.27.0
+publisher=caldrin-dev
+file="warden_${version}_amd64.deb"
 curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
 gh attestation verify "$file" --owner "$publisher" \
   --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
   --source-ref "refs/tags/v$version"
-sudo apt install "./$file"              # or: sudo dnf install "./$file"
+sudo apt install "./$file"
 ```
 
 The packages hold only the CLI. They are not signed with a package key, so
@@ -189,8 +194,10 @@ Whatever you pick, lock the screen once and check that signing still works
        --touch-policy NEVER 9a build-agent.pem
      ykman piv certificates generate --subject "CN=build-agent" 9a build-agent.pem
      ssh-add -s <path to libykcs11>
-     ssh-add -L > ~/.ssh/build-agent.pub   # keep only the slot's line
+     ssh-add -L > ~/.ssh/build-agent.pub
      ```
+
+     Keep only the slot's line in the `.pub` file.
 
    - **A key file:** `ssh-keygen -t ed25519 -f ~/.ssh/build-agent`, used for
      nothing else, loaded with `ssh-add ~/.ssh/build-agent`.
@@ -704,15 +711,18 @@ broker's fixed message and a non-zero exit. With no active grant the message say
 
 ```sh
 warden release tag example-owner/example-repo v1.2.3
-# tag v1.2.3 object 0f1e2d3c4b5a69788796a5b4c3d2e1f001122334
-
 warden release sign-manifest example-owner/example-repo v1.2.3 warden-1.2.3-SHA256SUMS
-# manifest warden-1.2.3-SHA256SUMS
-# signature warden-1.2.3-SHA256SUMS.sig
-# sha256 <digest of the manifest>
-
 warden release publish example-owner/example-repo v1.2.3
-# published v1.2.3
+```
+
+In order, they print:
+
+```text
+tag v1.2.3 object 0f1e2d3c4b5a69788796a5b4c3d2e1f001122334
+manifest warden-1.2.3-SHA256SUMS
+signature warden-1.2.3-SHA256SUMS.sig
+sha256 <digest of the manifest>
+published v1.2.3
 ```
 
 - **`tag`** signs the tag with the repository's release key and creates it at the approved
@@ -736,12 +746,12 @@ warden release publish example-owner/example-repo v1.2.3
   release stays public: do not call again, tell the owner.
 
 An example session for a repository that only needs a signed tag (no `manifest` in its release
-item, and its own workflow publishes):
+item, and its own workflow publishes), where the approved step is to create the
+tag:
 
 ```sh
 warden request release example-owner/example-repo v1.2.3 \
   --commit 0123456789abcdef0123456789abcdef01234567 --goal "Release 1.2.3"
-# approved steps: create the tag
 warden release tag example-owner/example-repo v1.2.3
 ```
 
@@ -846,9 +856,12 @@ not in a real session.
 
 ### SSH
 
+With no command, `warden ssh` opens an interactive shell; after `--`, it runs one
+command:
+
 ```sh
-warden ssh web-01                        # interactive shell
-warden ssh web-01 -- systemctl status x  # one command
+warden ssh web-01
+warden ssh web-01 -- systemctl status x
 ```
 
 `warden ssh` uses the active grant for the target that stays valid longest.

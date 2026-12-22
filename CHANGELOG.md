@@ -8,6 +8,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- The passkey enrollment page says to enter the code from your terminal, which
+  holds for the local demo as well as for `warden-server enroll`.
+- The local demo guide and the README are shorter, and the commands in the
+  documentation carry no shell comments, which broke them when pasted into zsh.
 - On Linux, the sockets of per-grant agents move from the shared temporary
   directory to `sockets` in the CLI's state directory, or to
   `$XDG_RUNTIME_DIR/warden` when that path is too long for a socket. Grants

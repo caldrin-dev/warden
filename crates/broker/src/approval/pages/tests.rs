@@ -866,3 +866,18 @@ fn badges_say_read_only_or_what_can_modify() {
         "{modify}"
     );
 }
+
+/// The page must also be true where the code was printed by something other than
+/// `warden-server enroll`.
+#[test]
+fn enrollment_page_covers_a_code_already_shown_in_a_terminal() {
+    let html = enroll().into_string();
+    assert!(
+        html.contains("Enter the enrollment code from your terminal."),
+        "{html}"
+    );
+    assert!(
+        html.contains("On a server, <code>warden-server enroll</code> prints one."),
+        "{html}"
+    );
+}
