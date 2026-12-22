@@ -21,7 +21,7 @@ the release signature, because that key is never on GitHub. The signature only
 helps, though, if you got the public key before the compromise: see step 1. And the
 signature alone is not enough either: it says the key signed that list, not how the
 files were built, and from the first release made through warden's release steps the
-signer signs whatever list the agent sends it. Before it signs,
+signer signs whatever list the agent sends it. Before it asks for the signature,
 `scripts/sign-release.sh` checks the attestation of every file and of the image under
 its own name, and that check is the only one that ties the list to the workflow's
 build. You can repeat it yourself, as steps 2 and 3 show, which is why the attestation
@@ -227,13 +227,13 @@ tests every workspace crate, so each dependency's build script runs in the same
 workflow run before anything is attested. That has to come first, so that no image or
 attestation exists until the tests pass. A build script that stole that job's runner
 token could try to replace an artifact from another job in the run, such as a CLI
-archive or an image digest, before it is attested. That file would then be attested
+archive, before it is attested. That file would then be attested
 as genuine. Whether such a token still works after its job ends has not been tested.
 The risk applies to every crate in the workspace, and the server's and the demo's extra
 crates add to it. The order of the release's jobs protects only what happens after attestation. The
-image digests are not pinned between the jobs that record and use them: a replaced one
-could only name an image already in the registry, but that image would get the tag and
-the attestation.
+image's digests do not travel as artifacts: each build job hands its digest on as a job
+output, which another job's artifact token cannot change. Through 0.27.0 they were
+artifacts.
 
 **The checks on the `.deb` and `.rpm` share a job with what they check.** The `packages`
 job runs nfpm and the checks on the same runner, where it also has passwordless `sudo`
