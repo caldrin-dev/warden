@@ -7,6 +7,7 @@
 
 mod accessibility;
 mod approve_page;
+mod automatic_fixtures;
 mod format;
 mod github_extras_page;
 mod github_fixtures;
@@ -17,7 +18,11 @@ mod layout;
 mod release_fixtures;
 mod release_page;
 mod self_contained;
+mod stacked_text;
 mod wrong_clock_page;
+
+use automatic_fixtures::{automatic_pages, remembered_ssh_pages};
+use stacked_text::stacked_pages;
 
 use http::{HeaderName, Method};
 use maud::Html;
@@ -528,184 +533,6 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(wrong_clock_page::wrong_clock_pages())
 }
 
-fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
-    use crate::requests::automatic::{ExactDetails, ExactScope, RuleTarget, page_fixture};
-    let (mut rule, mut plan) = page_fixture();
-    let mut grant = active_grants().pop().unwrap();
-    grant.auto_approved = true;
-    grant.automatic_rule = Some(rule.id.clone());
-    grant.not_before = NOW - 180;
-    grant.not_after = NOW + 720;
-    let view = pending(
-        grant.agent.clone(),
-        grant.request.clone(),
-        ssh_destination(SshMode::Relay),
-    );
-    rule.scope.target = RuleTarget::Exact(ExactScope {
-        access: view.request.access.clone(),
-        destination_digest: view.destination_digest(),
-        details: ExactDetails::Ssh {
-            relay: true,
-            host: "switch-01.lan".to_owned(),
-            port: 22,
-        },
-    });
-    plan.scopes = vec![rule.scope.clone()];
-    let saved = super::automatic::saved(&[rule], NOW);
-    vec![
-        (
-            "automatic-ssh",
-            super::automatic::review(
-                &plan,
-                "reviewed",
-                "{}",
-                Some((Window::M15, &view, "fixture")),
-            ),
-        ),
-        (
-            "access-ssh",
-            super::access(&[grant], &[], &LinkHosts::default(), NOW, 0, &saved),
-        ),
-    ]
-}
-
-fn installation_review() -> Html {
-    let (_, mut plan) = crate::requests::automatic::page_fixture();
-    plan.scopes[0].target = crate::requests::automatic::RuleTarget::Installation {
-        file_owner: Some("example-owner".to_owned()),
-        installation_id: 1234,
-        app_digest: "example".to_owned(),
-        permissions: crate::requests::automatic::InstallationPermissions::Selected(
-            warden_broker_proto::github_permissions::PermissionSet::parse("pull_requests:write")
-                .unwrap(),
-        ),
-    };
-    super::automatic::review(&plan, "reviewed", "{}", None)
-}
-
-fn file_settings() -> Html {
-    let entry: crate::requests::automatic::FileEntry = toml::from_str(
-        "agent='build-agent'\nowner='example-owner'\nmode='selected'\npermissions='pull_requests:write'"
-    ).unwrap();
-    super::automatic::page(&[], &[], None, NOW, Some(&[entry]))
-}
-
-fn picked_review(mut picked: crate::requests::automatic::RulePlan) -> Html {
-    if let crate::requests::automatic::RuleTarget::Github(target) = &mut picked.scopes[0].target {
-        use warden_broker_proto::github_permissions::PermissionSet;
-
-        target.repositories[0].name = "orchard/harvest".parse().unwrap();
-        let extras =
-            PermissionSet::parse("new_permission_2027:read,organization_projects:admin").unwrap();
-        target.permissions = PermissionSet::parse("contents:write,pull_requests:read")
-            .unwrap()
-            .union(&extras);
-        target.extras = Some(extras);
-    }
-    super::automatic::review(&picked, "reviewed", "{}", None)
-}
-
-fn automatic_pages() -> Vec<(&'static str, Html)> {
-    use crate::requests::history::AutomaticDecision;
-
-    let (rule, plan) = crate::requests::automatic::page_fixture();
-    let agent = crate::agents::AgentInfo {
-        name: rule.scope.agent.clone(),
-        created_at: NOW - 86_400,
-        revoked_at: None,
-        auth: crate::agents::AuthKind::SshKey,
-        fingerprint: Some(rule.scope.key_fingerprint.clone()),
-    };
-    let settings = super::automatic::page(
-        std::slice::from_ref(&rule),
-        std::slice::from_ref(&agent),
-        None,
-        NOW,
-        None,
-    );
-    let reviewed = super::automatic::review(&plan, "reviewed", "{}", None);
-    let mut scheduled = plan.clone();
-    if let crate::requests::automatic::RuleTarget::Github(target) = &mut scheduled.scopes[0].target
-    {
-        let profile = warden_broker_proto::github_token::ReadProfile::Reviews;
-        target.scheduled = Some(profile);
-        target.permissions = profile.permissions().unwrap();
-        target.extras = None;
-    }
-    let version = super::automatic::version(&rule.id, rule.revision, &rule.scope);
-    let saved = super::automatic::saved(std::slice::from_ref(&rule), NOW);
-    let crate::requests::automatic::RuleTarget::Github(github) = &rule.scope.target else {
-        unreachable!()
-    };
-    let request = github_fixtures::extras_view("checks:read");
-    let combined = super::automatic::review(
-        &plan,
-        "reviewed",
-        "{}",
-        Some((Window::M15, &request, "fixture")),
-    );
-    let mut grant = github_fixtures::github_grant(
-        12,
-        warden_broker_proto::github_token::GrantScope::repositories(vec![
-            github.repositories[0].clone(),
-        ])
-        .unwrap(),
-    );
-    grant.automatic_rule = Some(rule.id.clone());
-    grant.auto_approved = true;
-    grant.not_before = NOW - 120;
-    grant.not_after = NOW + 780;
-    let mut past = history_entries();
-    past.insert(
-        0,
-        HistoryEntry {
-            id: id(12),
-            agent: grant.agent.clone(),
-            fingerprint: grant.fingerprint.clone(),
-            request: grant.request.clone(),
-            status: "approved".to_owned(),
-            created_at: NOW - 120,
-            granted_secs: Some(900),
-            details: crate::requests::history::Details {
-                automatic: Some(AutomaticDecision {
-                    rule: rule.id,
-                    revision: 1,
-                    reused: false,
-                }),
-                grant: Some(grant.grant_id.clone()),
-                grant_expires: Some(NOW + 780),
-                ..Default::default()
-            },
-        },
-    );
-    vec![
-        ("automatic-settings", settings),
-        ("automatic-installation", installation_review()),
-        ("automatic-file", file_settings()),
-        (
-            "automatic-read-settings",
-            super::automatic::page(&[], std::slice::from_ref(&agent), None, NOW, None),
-        ),
-        (
-            "automatic-read-review",
-            super::automatic::review(&scheduled, "reviewed", "{}", None),
-        ),
-        ("automatic-review", reviewed),
-        ("automatic-picked", picked_review(plan)),
-        ("automatic-combined", combined),
-        (
-            "access-saved-only",
-            super::access(&[], &[], &LinkHosts::default(), NOW, 0, &saved),
-        ),
-        ("automatic-version", version),
-        (
-            "grants-automatic",
-            super::access(&[grant], &[], &LinkHosts::default(), NOW, 0, &saved),
-        ),
-        ("history-automatic", history(&past, &LinkHosts::default())),
-    ]
-}
-
 /// Every page with fixture data, named for the screenshot script.
 fn pages() -> Vec<(&'static str, Html)> {
     let long = long_goal();
@@ -809,87 +636,6 @@ fn pages() -> Vec<(&'static str, Html)> {
     .chain(kind_pages())
     .chain(stacked_pages())
     .collect()
-}
-
-/// Towers of combining marks above and below, as a request stored before they
-/// were refused may hold them: `marks` of each.
-fn stacked<T: serde::de::DeserializeOwned>(before: &str, marks: usize, after: &str) -> T {
-    let text = format!(
-        "{before}{}{}{after}",
-        "\u{30d}".repeat(marks),
-        "\u{329}".repeat(marks)
-    );
-    serde_json::from_value(text.into()).unwrap()
-}
-
-fn stacked_request() -> CreateRequest {
-    let mut request = ssh_request(goal("replaced below"), Window::M30);
-    request.goal = stacked("Deploy the Z", 40, " nightly build");
-    request.session = Some(stacked("release Z", 20, " work"));
-    request
-}
-
-/// The pages that show an agent's free text, with text that would draw over its
-/// neighbours if it were not clipped.
-fn stacked_pages() -> Vec<(&'static str, Html)> {
-    let hosts = stated_hosts();
-    let view = pending(
-        agent("build-agent"),
-        stacked_request(),
-        ssh_destination(SshMode::Cert),
-    );
-    let mut entries = pending_entries();
-    entries.truncate(2);
-    for entry in &mut entries {
-        entry.request = stacked_request();
-    }
-    let mut grant = active_grants().remove(0);
-    grant.request = stacked_request();
-    let mut history_entry = history_entries().remove(1);
-    history_entry.request = stacked_request();
-    vec![
-        ("approve-stacked-marks", approve(&view, &hosts, NOW)),
-        (
-            "pending-stacked-marks",
-            super::pending(&entries, &hosts, NOW),
-        ),
-        (
-            "grants-stacked-marks",
-            grants(std::slice::from_ref(&grant), &[], &hosts, NOW, 0),
-        ),
-        ("history-stacked-marks", history(&[history_entry], &hosts)),
-    ]
-}
-
-/// The class the stylesheet clips at, so that marks stay inside the text's own box.
-#[test]
-fn free_text_from_an_agent_is_in_a_clipped_box() {
-    let request = stacked_request();
-    let goal = format!("<bdi class=\"said\">{}</bdi>", request.goal);
-    let session = format!("<bdi class=\"said\">{}</bdi>", request.session.unwrap());
-    for (name, page) in stacked_pages() {
-        let html = page.into_string();
-        assert!(html.contains(&goal), "{name}: {html}");
-        assert!(html.contains(&session), "{name}: {html}");
-    }
-}
-
-/// What makes the class clip, and the script's rows that carry it.
-#[test]
-fn the_stylesheet_clips_free_text_and_the_script_uses_its_class() {
-    let css = include_str!("../warden.css");
-    let (_, rest) = css.split_once("\n.said{").unwrap();
-    let (rule, _) = rest.split_once('}').unwrap();
-    let declared: Vec<&str> = rule.split(';').collect();
-    // `overflow` does nothing on an inline box.
-    for declaration in ["display:inline-block", "max-width:100%", "overflow:clip"] {
-        assert!(declared.contains(&declaration), "{declaration}: {rule}");
-    }
-    let script = include_str!("../warden.js");
-    assert!(
-        script.contains("el('bdi', 'said', `${call.method} ${call.path}`)"),
-        "a call in flight is shown without the class"
-    );
 }
 
 /// The class that gives a link its colour in both schemes and a full-height target.

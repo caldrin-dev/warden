@@ -115,6 +115,13 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- Pausing or deleting an automatic approval rule while warden applies a reduced GitHub
+  permission file to it no longer fails the page or agent request in progress with
+  "request already decided". A missing rule version or GitHub file entry is named as
+  such, not as a request that is no longer pending.
+- The approval and Access pages for GitHub tokens say that a token already issued also
+  expires on its own, at most an hour after it was issued, and that an expired grant,
+  like a revoked one, issues no new token.
 - While the server's clock is wrong, the Pending, Access, History and Automatic
   approvals pages say so and what still works. Pending and Access list everything that
   has not been ended, Access the 100 grants that end last at most, so that it can be
