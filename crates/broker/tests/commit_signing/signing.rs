@@ -276,7 +276,7 @@ async fn an_entry_that_cannot_be_written_keeps_the_signature_back() {
     broker
         .state()
         .requests
-        .revoke_grant(&grants[0].grant_id, "owner")
+        .revoke_grant(&grants.readable[0].grant_id, "owner")
         .await
         .unwrap();
     drop(stall);

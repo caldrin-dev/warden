@@ -208,7 +208,7 @@ there.
 | `doctor [--send-test-notification] [--strict]` | Checks the configuration and says what to fix. See [Checking a setup](#checking-a-setup). | The same environment as `serve`. |
 | `enroll` | Prints a one-time code (single use, valid 10 minutes) and the URL of the enrollment page, where the owner creates a passkey. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH`, `WARDEN_PUBLIC_URL` |
 | `passkey list` | Lists enrolled passkeys: id, label, creation time. | `WARDEN_DB_PATH` |
-| `passkey remove <id>` | Removes a passkey. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` |
+| `passkey remove <id>` | Removes a passkey. Refused, with the reason, while the audit log cannot be written or the server's clock is wrong. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` |
 | `agent add <name>` | Creates a bearer-key agent and prints its key once, alone on stdout. On stderr, what to run on the agent's machine; `--server <url>` gives the agent API's URL to use there. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` |
 | `agent add-device <name> [--allow-get SECRET=HTTPS_URL]…` | Enrol one [trusted device](trusted-devices.md). Optional exact GETs are standing authorizations. Revoke the device to remove them. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` |
 | `agent add <name> --public-key '<line>'` | Creates a key-signed agent, with the public key line of its signing key (`ssh-ed25519` or `ecdsa-sha2-nistp256`). No bearer key is made. On stderr, the `warden login` command for the agent's machine, with `--server <url>` as above (`https`, or `http` on loopback; the root of the origin) and the audience from `WARDEN_AUDIENCE_PATH` once the server has created it. | same, and `WARDEN_AUDIENCE_PATH` (optional) |

@@ -83,7 +83,7 @@ pub(super) async fn mint(
     // Fixed text, as it goes in the audit log: a parser's message can quote the body.
     let body = body.map_err(|failure| match failure {
         Failure::Client(status, _) => refused(status, "the request body is not valid"),
-        other @ Failure::Request(_) => other,
+        other @ (Failure::Request(_) | Failure::Ended(_)) => other,
     });
     let body = body.and_then(|ApiJson(value)| {
         // An empty object is what a CLI sent before grants were scoped.

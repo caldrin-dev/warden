@@ -564,7 +564,7 @@ async fn revoke_with_a_damaged_record_finds_the_agent() {
     assert!(said.contains("holds no key"), "{said}");
     assert!(!socket.exists() && !dir.join(&grant).exists(), "{said}");
     let live = s.broker.state().requests.active_grants().await.unwrap();
-    assert!(live.is_empty(), "the grant is still live");
+    assert_eq!(live.ids().count(), 0, "the grant is still live");
 }
 
 /// A grant that cannot be installed once approved is of no use to anyone, as its
@@ -597,7 +597,7 @@ async fn grant_that_cannot_be_installed_is_revoked() {
     let (grant, rest) = rest.split_once(' ').unwrap();
     assert!(rest.contains("was revoked"), "{said}");
     let live = s.broker.state().requests.active_grants().await.unwrap();
-    assert!(live.is_empty(), "a grant is still live");
+    assert_eq!(live.ids().count(), 0, "a grant is still live");
     // The id named is the grant's: the broker knows it, as no longer live.
     let again = s.cli.run(&["request", "collect", grant]);
     assert_eq!(again.status.code(), Some(5));

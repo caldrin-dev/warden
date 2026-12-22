@@ -134,6 +134,38 @@ async fn proxy_refused_when_audit_unwritable() {
     assert_eq!(proxied.status, 200);
 }
 
+/// The log stops working while a call is out: its answer is withheld, and the agent
+/// is told that the call may have taken effect all the same.
+#[tokio::test]
+async fn an_answer_withheld_for_the_log_says_the_call_may_have_taken_effect() {
+    let s = setup().await;
+    s.broker
+        .state()
+        .audit
+        .set_lock_wait(Duration::from_millis(100))
+        .await;
+    let holder = std::fs::File::open(s.broker.audit_path()).unwrap();
+    let (resp, ()) = tokio::join!(get(&s, "/held"), async {
+        wait::until("the upstream receiving the call", || {
+            !s.upstream.received().is_empty()
+        })
+        .await;
+        holder.lock().unwrap();
+        s.upstream.release_held();
+    });
+    holder.unlock().unwrap();
+    assert_eq!(
+        resp.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        resp.body
+    );
+    assert_eq!(
+        resp.body,
+        r#"{"error":"internal error; the call may have taken effect: find out before repeating it"}"#
+    );
+}
+
 /// A revocation that has reported access stopped holds for a call still waiting
 /// to record its start: it must not go out once the log answers.
 #[tokio::test]

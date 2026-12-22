@@ -206,6 +206,67 @@ async fn a_proxied_call_over_the_daily_limit_is_refused_not_retried() {
     );
 }
 
+/// The broker can have made the call when its own answer is lost or unusable, and
+/// cannot have when it was never reached. Its own errors say which it is, so nothing is
+/// added to them.
+#[tokio::test]
+async fn a_proxied_call_whose_answer_is_lost_says_it_may_have_taken_effect() {
+    use tokio::io::AsyncReadExt as _;
+    const WARNING: &str = "; the call may have taken effect: find out before repeating it";
+    let call = warden_broker_proto::ProxyRequest {
+        method: "POST".to_owned(),
+        url: "https://api.example.com/".to_owned(),
+        headers: Vec::new(),
+        body_b64: None,
+    };
+    let id = Id::random();
+
+    // Reads the request, then closes the connection without an answer.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dropping = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut conn, _)) = listener.accept().await {
+            let _ = conn.read(&mut [0_u8; 4096]).await;
+        }
+    });
+    for (what, broker) in [
+        ("no answer", dropping),
+        ("a garbled answer", answering(200, "garbage").await),
+        ("a gateway's error page", answering(504, "<html>").await),
+        ("a gateway's conflict page", answering(409, "<html>").await),
+        (
+            "a truncated conflict",
+            answering(409, r#"{"error":"grant rev"#).await,
+        ),
+    ] {
+        let lost = client(&broker).proxy(&id, &call).await.unwrap_err();
+        assert!(lost.to_string().ends_with(WARNING), "{what}: {lost}");
+    }
+
+    let closed = warden_broker::testkit::ClosedPort::hold();
+    for (what, broker) in [
+        ("never reached", closed.url()),
+        (
+            "refused by the broker",
+            answering(502, r#"{"error":"upstream unreachable"}"#).await,
+        ),
+    ] {
+        let unsent = client(&broker).proxy(&id, &call).await.unwrap_err();
+        assert!(
+            !unsent.to_string().contains("taken effect"),
+            "{what}: {unsent}"
+        );
+    }
+
+    let body = r#"{"error":"upstream timed out; the call may have taken effect: find out before repeating it"}"#;
+    let told = client(&answering(504, body).await)
+        .proxy(&id, &call)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(told.matches("taken effect").count(), 1, "{told}");
+}
+
 /// The broker's words reach the terminal only with control, format and
 /// separator characters replaced.
 #[tokio::test]

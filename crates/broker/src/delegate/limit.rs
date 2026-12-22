@@ -11,9 +11,9 @@ use warden_broker_proto::{
 
 use super::Failure;
 use super::intent::{self, Action, Intent};
+use crate::AppState;
 use crate::audit::{AuditEvent, AuditLog};
 use crate::requests::{StoredEntries, begin, revocation::commit_with_entries};
-use crate::{AppState, policy::check_separate_from_other_keys};
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -336,8 +336,7 @@ pub(super) async fn destination(state: &AppState, intent: &Intent) -> Result<Str
             Ok(policy.destination_digest())
         }
         Action::Commit {} => {
-            let key = backend.commit_signing_key().await?;
-            check_separate_from_other_keys(backend, &key).await?;
+            let key = backend.commit_signing_key_of_its_own().await?;
             Ok(key.policy()?.destination_digest())
         }
         github => {
