@@ -125,8 +125,11 @@ defends against it.
   stores only its configuration (server URL, agent name, the signing key's
   public half, the `ssh-agent` socket and the pinned audience), grant
   records, sockets and `known_hosts` files, in 0700 directories with 0600
-  files. The cost is that an SSH request cannot outlive the `warden request ssh`
-  that made it: if that run dies, the owner can still approve the request, and the
+  files. On Linux the sockets are not in the shared `/tmp`, where another
+  user could take the name first. An agent whose socket is gone is stopped by its
+  pid only if that process shows the command line warden started it with, so that a
+  process that got the pid since is not signalled. The cost is that an SSH request
+  cannot outlive the `warden request ssh` that made it: if that run dies, the owner can still approve the request, and the
   resulting grant is unusable, as nothing holds its key. See "A client dies with a
   request pending" below.
 - **warden becomes the easiest way into the network.** It runs as a non-root
@@ -512,6 +515,10 @@ These were recorded during implementation and are accepted for this release.
   each new request still needs a passkey approval that shows the agent name and
   goal. Neither can use a live SSH grant, which needs that grant's ephemeral key. A
   leaked key is revoked with `warden-server agent revoke`, which ends all of this.
+  The CLI accepts plain `http` to a loopback address, where nothing proves that
+  the listener is the broker: another local user who holds the port while the
+  broker is down would receive a bearer key. On a shared machine, use a signing
+  key or the `https` address, as the [agent usage](agent-usage.md#either-way) says.
 - **Certificates cannot be revoked before they expire, and open logins outlive
   them.** Revoking a grant stops new issuance and the CLI's use of it, but a
   certificate already issued stays valid on target hosts until it expires. The
@@ -1531,11 +1538,15 @@ What it must not do, and how it is kept from it:
 
 - **Leak a command.** Commands carry tokens. Its messages name only the host, origin or
   tool a case is about, never the rest of the command, and it logs nothing.
-- **Slow every command or fail the session.** It makes no network call, reads only the
-  offers cache, and exits 0 whatever happens. A missing `warden`, or one from 0.9.0 to 0.15.0 that
+- **Slow every command or fail the session.** It makes no network call, reads only small
+  local files, a bounded number of them, and exits 0 whatever happens. A missing `warden`, or one from 0.9.0 to 0.15.0 that
   does not know `hook`, makes the hook command fail, which Claude Code shows as a hook error
   without stopping the session or the tool call. A `warden` older than 0.9.0 exits 2, which
   Claude Code reads as a block, so it refuses every Bash call until it is upgraded.
+- **Refuse warden's own access.** An SSH config that uses a grant's agent passes when the
+  socket is in the directory the CLI uses now, or is exactly one that the record of a grant
+  still valid names, such as a grant made before an upgrade. Records are read only from a
+  directory that belongs to the user and that no other user can write to.
 - **Teach a way around a denial.** Every answer points to `warden request` with an honest
   goal, or to the owner.
 

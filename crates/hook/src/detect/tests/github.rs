@@ -54,6 +54,7 @@ fn context(setup: &Setup) -> Context {
         aliases: SshAliases::default(),
         warden_socket_dir: PathBuf::from("/tmp/warden-501"),
         warden_socket_dir_real: None,
+        is_recorded_socket: Box::new(|_: &str| false),
         read_small_file: Box::new(|_: &Path| None),
         git,
         gh_wrapped: setup.wrapped,
