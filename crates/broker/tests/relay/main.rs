@@ -38,6 +38,7 @@ mod limits;
 mod serve;
 mod session;
 mod start;
+mod stuck_target;
 mod target_checks;
 mod teardown;
 
@@ -80,7 +81,7 @@ struct Setup {
 }
 
 async fn key_target() -> Setup {
-    key_target_with(RelayLimits::default()).await
+    key_target_with(&RelayLimits::default()).await
 }
 
 /// The default limits without the pause before answering each refused
@@ -98,12 +99,12 @@ fn without_refusal_pause() -> RelayLimits {
     }
 }
 
-async fn key_target_with(limits: RelayLimits) -> Setup {
+async fn key_target_with(limits: &RelayLimits) -> Setup {
     key_target_on(TestBroker::new().await, limits).await
 }
 
 /// Like [`key_target`], with at most `sessions` sessions per grant per day.
-async fn key_target_daily(sessions: u32, limits: RelayLimits) -> Setup {
+async fn key_target_daily(sessions: u32, limits: &RelayLimits) -> Setup {
     key_target_on(
         TestBroker::with_relay_sessions_per_day(sessions).await,
         limits,
@@ -117,10 +118,10 @@ async fn key_target_daily(sessions: u32, limits: RelayLimits) -> Setup {
 /// connections are cut; no test here depends on the wait itself.
 const FORCED_CLOSE_WAIT: Duration = Duration::from_millis(100);
 
-async fn key_target_on(broker: TestBroker, limits: RelayLimits) -> Setup {
+async fn key_target_on(broker: TestBroker, limits: &RelayLimits) -> Setup {
     let limits = RelayLimits {
         forced_close_wait: FORCED_CLOSE_WAIT,
-        ..limits
+        ..*limits
     };
     let onward = random_key();
     let sshd = Sshd::start(&SshdLogin::Key(onward.public_key().clone()));

@@ -326,7 +326,16 @@ holds the precise reason.
 (`WARDEN_RELAY_MAX_SESSIONS`, 1 to 1024). Before login, at most 10 connections
 overall and 5 per source address. Behind Tailscale Serve every peer arrives
 from `127.0.0.1`, so the per-address limit acts as a global limit of 5
-connections logging in at once.
+connections logging in at once. Connections that end without a login are also
+paced: 100 at once and then 5 a second per address, 200 at once and then 10 a
+second overall. Beyond that a new connection waits for its turn, in order,
+before the SSH library reads from it, and its 10 s to log in start then. It is
+not refused, because one client in a loop would otherwise take every turn from
+the agents that share its address. At most 20 connections per address and 40
+overall wait at once, counted apart from those logging in, so clients in a
+loop do not hold the login places. With those numbers the longest wait is
+about 4 s. At its turn a connection takes a login place, or is refused if none
+is free. A login gives its turn back.
 
 **Flow control.** warden pulls data out of both SSH connections continuously
 and holds it in byte-bounded queues (2 MiB towards the target, 8 MiB towards
@@ -344,10 +353,11 @@ input to the target not drained` (stall).
 The relay reads each agent's connection ahead of the SSH library, so that
 an agent that disconnects is seen even while the library is held up by a
 target that does not read its input. What is read ahead is bounded: the
-bytes it counts are capped at 64 KiB before the agent has logged in and
+bytes it counts are capped at 4 KiB while the connection waits for its turn,
+64 KiB until the agent has logged in and
 4 MiB after (each chunk counts for at least 128 bytes, covering its
 bookkeeping), so its heap use stays within a small constant factor of that,
-plus a 16 KiB read buffer and at most one partly read 16 KiB chunk per
+plus a read buffer of at most 16 KiB and at most one partly read 16 KiB chunk per
 connection; memory is freed as the library reads it. These bounds are per
 session: with its two queues a session counts for at most 4 + 2 + 8 =
 14 MiB, so the total scales with `WARDEN_RELAY_MAX_SESSIONS` (224 MiB at the
@@ -392,7 +402,8 @@ session start refuses the session too. Session setup is bounded and never
 holds up teardown: the grant lookup at session start is bounded to 1.5 s
 (`grant lookup failed`) and the target item read to 10 s (`target lookup
 failed`), and a stop, revocation or expiry during setup refuses the session
-at once. A session is either refused (one `relay_session_refused`) or
+at once. A setup that fails or is stopped always cuts its connection to the
+target. A session is either refused (one `relay_session_refused`) or
 started and ended (one `relay_session_started`, one
 `relay_session_ended`).
 
@@ -401,13 +412,14 @@ command truncated to 200 characters) is written before any byte reaches the
 target; if it cannot be written the session does not start.
 `relay_session_ended` carries the reason, the bytes moved in each direction
 and the exit status. `relay_session_refused` records a start refused after a
-successful login (the grant or the policy changed), and `relay_login_refused`
+successful login (the grant or the policy changed, or a limit on sessions was reached), and `relay_login_refused`
 a connection that tried to log in and was turned away. Neither holds key
 material. Both are limited per minute: refused sessions to 30 per grant, refused
 logins to 5 per address (per /64 network for IPv6) and 10 overall; the rest are counted in
 `relay_sessions_refused_held` and `relay_logins_refused_held`, one entry a minute.
 Past its daily limit of sessions (1000 by default) a grant's new sessions are
-refused until 00:00 UTC.
+refused until 00:00 UTC. A session is counted once it passed the checks, just before
+`relay_session_started` is written, and is not given back if it then does not open.
 
 **Configuration.** `WARDEN_RELAY_PUBLIC_ADDR` (`host:port`, required for relay
 targets; when unset, requests for relay targets are refused) is the address
@@ -476,7 +488,7 @@ stands now (see "Changes during approval and use" below):
 - *Request headers:* the agent may not set hop-by-hop or framing headers
   (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`,
   `TE`, `Trailer`, `Upgrade`, `Proxy-*`), the header that carries the secret,
-  `Accept-Encoding`, `Range`, `If-Range` (they could make the answer carry the
+  `Accept-Encoding`, `Range`, `If-Range`, `Request-Range`, `A-IM` (they could make the answer carry the
   secret compressed or in fragments), `Accept-Charset` and any `charset` but
   `utf-8` (also `utf8`, `us-ascii`) in `Accept` or `Content-Type` (another encoding of it), the method and URL override headers
   (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`,
@@ -495,7 +507,13 @@ A refusal is a 400 whose message names the rule, never the secret.
 **The outbound call.** warden sends `Accept-Encoding: identity` and refuses a
 response with any other `Content-Encoding` or a `Transfer-Encoding` other than
 `chunked` or `identity` (502), because redaction cannot see inside compressed
-data. It also refuses (502) a response whose `Content-Type` declares a charset
+data. A partial answer is refused (502) too, as a secret could be split between two of
+them: status 206 or 226, an `IM` header, a `Content-Type` of
+`multipart/byteranges` or `multipart/x-byteranges`, or a `Content-Range`, unless each one
+names a unit other than `bytes` (`id a..b`) or has PostgREST's form without a unit
+(`0-14/*`, `*/0`): some APIs page with those on ordinary answers. Status 206 is refused
+whatever the unit, because nothing makes a unit the proxy does not know end between two
+values, and a range without a unit can be one of bytes. It also refuses (502) a response whose `Content-Type` declares a charset
 redaction cannot read: anything but UTF-8, a list of charsets that write ASCII as
 ASCII bytes, UTF-16 and UTF-32. Names are compared without punctuation. A response
 that declares none passes, and so does an empty charset, `none`, `null` or
@@ -591,7 +609,10 @@ cannot undo what the upstream has already done with it.
 (`WARDEN_PROXY_MAX_CALLS_PER_DAY`), counted in the database after `proxy::check` passes
 and just before `proxy_call_started` is written. Past it the call is a 429 until
 00:00 UTC, with a `proxy_call_limit_reached` entry and one notification a day per grant
-(`proxy_call_limit_notified`). Calls refused before they start use none of it.
+(`proxy_call_limit_notified`). Calls refused by the checks before that point use none of
+it. A call counted and then not sent (its start could not be recorded, its grant ended
+meanwhile, the API could not be reached) is not given back: the limit bounds the entries
+in the log, and this call may have written them.
 
 **Audit.** `proxy_call_started` is written **before** the request is sent; if
 it cannot be written, the call is refused and nothing is sent. `proxy_call` is

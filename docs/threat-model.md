@@ -344,7 +344,7 @@ change.
   |---|---|---|---|
   | Proxied calls sent, per API grant | 10000 calls, 2 entries each (`proxy_call_started` and `proxy_call`) | about 7 MB (10000 × 680 bytes) | about 30 MB (20000 × 1.5 KB) |
   | Proxied calls refused before they start, per agent | 30 entries a minute, plus 1 `proxy_calls_refused_held` summary a minute | about 18 MB (44640 × 410 bytes) | about 67 MB (44640 × 1.5 KB) |
-  | Relay sessions started, per grant | 1000 sessions a UTC day (`WARDEN_RELAY_MAX_SESSIONS_PER_DAY`), 2 entries each (`relay_session_started` and `relay_session_ended`) | about 1 MB (1000 × 940 bytes) | about 2 MB (1000 × 1.95 KB) |
+  | Relay sessions started, per grant | 1000 sessions a UTC day (`WARDEN_RELAY_MAX_SESSIONS_PER_DAY`), counted before the start is recorded and not given back if the session then does not open, 2 entries each (`relay_session_started` and `relay_session_ended`) | about 1 MB (1000 × 940 bytes) | about 2 MB (1000 × 1.95 KB) |
   | Relay sessions refused after login, per grant | 30 entries a minute, plus 1 `relay_sessions_refused_held` summary a minute | about 13 MB (44640 × 290 bytes) | about 13 MB (44640 × 300 bytes) |
   | Relay logins refused, overall | 5 entries a minute per address (per /64 network for IPv6) and 10 overall, plus 1 `relay_logins_refused_held` summary a minute (its `peers` field at most 1025) | about 5 MB (15840 × 317 bytes) | about 5 MB (15840 × 330 bytes) |
 
@@ -801,6 +801,19 @@ These were recorded during implementation and are accepted for this release.
     that fail while GitHub is down do not stop the agent's requests, which several
     sessions can share. These calls ring nobody. After a downgrade to 0.27.0 or earlier,
     the broker drops the places of these calls, so this allowance starts afresh once.
+  - **Token calls under a live grant are counted before the App is read.** A token is
+    given out only under the policy as it is then, one from the
+    [device cache](trusted-devices.md) included, so every such call reads the App's item
+    in 1Password. The policy is not kept to save those reads: a kept one would let a token
+    out after the App was removed or its permissions changed. Instead, a call the
+    cache may answer, or that names no permissions, takes one of 600 a minute per agent
+    before the first read, and any other takes one of the 60 mints an hour before it. Both
+    bound the reads one agent can cause, at a few for each call. A call that names no
+    permissions reads the App's default first and takes its mint after that, so while
+    1Password is down such calls use up at most the minute's 600, not the hour's mints. The 600 are counted in memory, so a restart of the
+    broker resets them, and a fixed minute lets an agent make up to twice as many around
+    the end of one. The refusal says when to try again and is audited as
+    `github_token_refused`, written one by one up to 30 a minute and counted beyond that.
   - **Refused requests are not free.** The limits are checked before the policy, so
     a request over them does not read 1Password Connect. It still reads the shared
     database and, for a signed request, verifies a signature and stores a nonce,
@@ -907,8 +920,8 @@ These were recorded during implementation and are accepted for this release.
   and the injected header value from responses in the raw, UTF-16, UTF-32,
   base64, percent-encoded, JSON and HTML forms listed in the design, so a
   service that echoes its input does not hand the secret to the agent. The
-  agent may not send the headers that ask for a compressed answer or another
-  charset (`Accept-Encoding`, `Accept-Charset`, a `charset` in `Accept` or
+  agent may not send the headers that ask for a compressed answer, a part of one or another
+  charset (`Accept-Encoding`, `Range`, `If-Range`, `Request-Range`, `A-IM`, `Accept-Charset`, a `charset` in `Accept` or
   `Content-Type`), but a service can offer other ways, such as a query
   parameter. So answers are also read as UTF-16 and UTF-32, declared or not, and
   one that declares a charset redaction cannot read is refused. An answer in such
@@ -920,7 +933,10 @@ These were recorded during implementation and are accepted for this release.
   every transformation (encryption, hashing, other encodings, a secret split
   across calls) and, inside a larger base64 blob, at most 4 bits of the secret
   per side can remain at the boundary. Compressed responses are refused
-  because they cannot be inspected. The real control is the destination rule.
+  because they cannot be inspected, and so are answers that say they are partial, because
+  the secret could be split between two. An answer cut by a query parameter, such as a page
+  of a listing, passes, also when it has a `Content-Range` that does not count bytes and a
+  status other than 206. The real control is the destination rule.
 - **Revoking stops a call in flight, but cannot undo it.** A revoke refuses new
   calls and stops those already out: the connection to the upstream closes and the
   agent gets a 409, including while a response is still arriving. A revocation does
@@ -956,15 +972,18 @@ These were recorded during implementation and are accepted for this release.
     secret, is dropped unread. The agent gets the fixed message, and the audit entry
     holds only the counts.
 - **An API grant has a daily limit of calls**, 10000 per UTC day by default
-  (`WARDEN_PROXY_MAX_CALLS_PER_DAY`), because each call that is sent writes two entries
+  (`WARDEN_PROXY_MAX_CALLS_PER_DAY`), because each call that starts writes two entries
   (`proxy_call_started` and `proxy_call`) and a looping agent could otherwise fill the disk
   that holds the audit log. It is counted per grant in the database, so a restart does not
   reset it. Past it, calls fail with a 429 until 00:00 UTC and the owner is notified once a
   day per grant, with `proxy_call_limit_reached` (the grant, the limit) and
-  `proxy_call_limit_notified` entries; other grants go on. A call refused before it
-  starts (by `proxy::check`, a changed secret, the calls in flight or an outage of the
-  backend) does not use the budget, and
-  its entry is limited instead: at most 30 `proxy_call` entries a minute per agent, with the
+  `proxy_call_limit_notified` entries; other grants go on. A call refused before it is
+  counted (by `proxy::check`, a changed secret, the calls in flight or an outage of the
+  backend) does not use the budget. It is counted just before `proxy_call_started` is
+  written, and not given back if it then is not sent: that entry could not be written, the
+  grant ended meanwhile, or the origin could not be reached. An outage of the log or of the
+  origin can so use up a day's calls, which fails closed. The entry of a call that did not
+  start is limited instead: at most 30 `proxy_call` entries a minute per agent, with the
   rest counted in one `proxy_calls_refused_held` entry per agent per minute, once the minute
   is over. A call that was sent always keeps both its entries. The limit bounds the log and
   does not limit what a grant may do: within it, an agent can make any call the grant allows.
@@ -1084,11 +1103,13 @@ These were recorded during implementation and are accepted for this release.
   failure, and the session ends. An agent that disconnects meanwhile is
   still seen, through a read-ahead on its connection, and its session ends
   about 2 s later (`client closed`); its input still held is dropped. The
-  read-ahead is bounded: the bytes it counts are capped at 64 KiB before
-  login (640 KiB across 10 unauthenticated connections) and 4 MiB per
-  session after; heap use stays within a small constant factor of that
-  (each chunk counts for at least 128 bytes), plus a 16 KiB read buffer and
-  at most one partly read 16 KiB chunk per connection. With the session's
+  read-ahead is bounded: the bytes it counts are capped at 4 KiB while a
+  connection waits for its turn to log in (160 KiB across 40), 64 KiB while
+  it logs in (640 KiB across 10), so 800 KiB in all before login, and 4 MiB
+  per session after; heap use stays within a small constant factor of that
+  (each chunk counts for at least 128 bytes), plus a read buffer (4 KiB
+  while waiting, then 16 KiB) and at most one partly read 16 KiB chunk per
+  connection. With the session's
   queues (2 MiB towards the target, 8 MiB towards the agent) a session
   counts for at most 14 MiB, so the total scales with
   `WARDEN_RELAY_MAX_SESSIONS`: 224 MiB at the default of 16 sessions, 64 MiB
@@ -1097,13 +1118,40 @@ These were recorded during implementation and are accepted for this release.
   packets (no client does), only fills the read-ahead; its session ends by
   the 60 s stall rule.
 - **The per-address pre-login limit is global behind Tailscale Serve.** The
-  relay allows 5 connections per source address and 10 overall that have not
-  logged in. Serve forwards every TCP stream from one address (the node's
+  relay lets 5 connections per source address and 10 overall log in at
+  once. Serve forwards every TCP stream from one address (the node's
   loopback in the sidecar layout), so every peer has the same address and the
   per-address limit acts as a global one: a peer that can reach the relay port
   can fill the login slots for a few seconds at a time (10 s login timeout, 3
   attempts). It does not let anyone in. The tailnet policy decides who can
   reach the port; grant it to the agent machines only.
+- **Reconnecting without logging in is paced.** Connections that end without a login may
+  come 100 at once and then 5 a second from one address, and 200 at once and then 10 a
+  second overall. Beyond that a new connection waits for its turn, and the SSH library
+  reads nothing from it until then. This bounds how much input a peer without a grant can
+  have parsed. It does not stop a flaw that one connection is enough for. A connection
+  that logs in gives its turn back, so agents that open many sessions, such as `scp` or
+  Ansible runs, do not use up the pace.
+  At most 20 connections of one address and 40 overall wait at once, apart from the 5
+  and 10 that log in. At its turn a connection takes a place among those, or is
+  refused if there is none. So a connection is refused only while 5 others of its
+  address, or 10 overall, are logging in, or while the waiting room is full. Both can
+  still be done on purpose by a peer that reaches the port, and behind Tailscale Serve
+  one peer's connections then count against every agent.
+  Turns go to the connection that came first of those whose address may have one, so the
+  longest wait is about 4 s, with a full waiting room. The 10 s to log in start after it.
+  Measured with OpenSSH from one address, against clients in a loop whose `ssh` refuses
+  the relay's host key: with one such client, 100 of 100 logins made 5 at a time worked,
+  each within 0.9 s; with five, 20 of 20 logins made one at a time worked, each within
+  1.3 s.
+  A peer that leaves while it waits frees its place, and takes no turn. One that filled
+  the 4 KiB read ahead of its turn is seen to leave only at its turn. A waiting
+  connection holds two open files, so 80 in all. The broker logs one warning when the pace
+  starts to hold connections back, and the next only after the burst was whole again.
+  IPv6 addresses are paced one by one, not per /64 network: all
+  nodes of a tailnet can share one, so that one node could use up the pace of the others.
+  A peer that has many addresses still meets the overall pace, which also keeps
+  the addresses held in memory to a few hundred.
 - **Fail closed when state cannot be read.** The relay checks the grants of
   its live sessions every second, each check bounded to 1.5 s. If none
   succeeds for 10 s, every relayed session ends (reason

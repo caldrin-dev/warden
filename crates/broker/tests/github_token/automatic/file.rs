@@ -1,13 +1,217 @@
 use super::{AGENT, REPO, create, enable_review, granted, input, parsed, resolved, start, status};
 use axum::http::StatusCode;
 use serde_json::json;
-use warden_broker::requests::Clock as _;
-use warden_broker::testkit::TestBroker;
-use warden_broker::testkit::{upstream::Gate, wait};
+use std::path::PathBuf;
+use std::time::Duration;
+use warden_broker::audit::AuditEvent;
+use warden_broker::requests::{Clock as _, sweep_loop};
+use warden_broker::testkit::{FakeBackend, TestBroker};
+use warden_broker::testkit::{
+    upstream::{Gate, HttpsUpstream},
+    wait,
+};
 use warden_broker_proto::{AutomaticApproval, RequestStatus, Window};
 
 const ALL: &str = "[[github]]\nagent='build-agent'\nowner='example-owner'\nmode='all'\n";
 const SELECTED: &str = "[[github]]\nagent='build-agent'\nowner='example-owner'\nmode='selected'\npermissions='pull_requests:write'\n";
+
+/// Wait until `query`, which counts rows, finds `count`.
+async fn until_rows(broker: &TestBroker, what: &str, query: &'static str, count: i64) {
+    wait::within_hang(what, async {
+        while sqlx::query_scalar::<_, i64>(query)
+            .fetch_one(&broker.state().pool)
+            .await
+            .unwrap()
+            != count
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+/// An approval holds the lock on changes that give access while its audit entry waits
+/// for the log. The sweep takes no such lock: an entry removed from the file still ends
+/// its grants, and a request past its deadline still expires.
+#[tokio::test]
+async fn the_sweep_applies_the_file_and_expires_while_an_approval_waits_for_the_log() {
+    let (broker, upstream, key) = start().await;
+    broker
+        .backend
+        .set_api_secret(FakeBackend::example_api_secret(), "not-a-real-secret");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rules.toml");
+    std::fs::write(&path, ALL).unwrap();
+    let requests = broker.state().requests.clone();
+    requests
+        .configure_github_file(Some(path.clone()))
+        .await
+        .unwrap();
+    let review = broker.get("/automatic?review=0").await;
+    let mut form = input();
+    form["rule"]["repositories"] = json!([]);
+    form["rule"]["installation"] = json!("example-owner");
+    enable_review(&broker, None, form, &review).await;
+    // It is still pending at its deadline.
+    broker
+        .create_request(
+            AGENT,
+            TestBroker::api_request("github", "list issues", Window::M15),
+        )
+        .await;
+    broker.clock.advance(300);
+    let request = TestBroker::github_token_request("Write code", Window::M15, &[REPO]);
+    resolved(&broker, &upstream, 1001);
+    let automatic = parsed(&create(&broker, &key, &request).await);
+    granted(&broker, &automatic.id).await;
+    let (_, token) = broker
+        .create_request(AGENT, TestBroker::pi_request("restart", Window::M15))
+        .await;
+
+    let stall = broker
+        .state()
+        .audit
+        .stall_appends(|event| matches!(event, AuditEvent::Approved { .. }));
+    let (approved, ()) = tokio::join!(broker.approve(&token, Window::M15), async {
+        stall.until_holding(1).await;
+        std::fs::write(&path, ALL.replace("all", "off")).unwrap();
+        broker.clock.advance(300);
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let sweeper = tokio::spawn(sweep_loop(requests, Duration::from_millis(10), stopped));
+        until_rows(
+            &broker,
+            "the grant of the removed entry ending",
+            "SELECT COUNT(*) FROM grants WHERE revoked_at IS NOT NULL",
+            1,
+        )
+        .await;
+        until_rows(
+            &broker,
+            "the request expiring",
+            "SELECT COUNT(*) FROM requests WHERE status = 'expired'",
+            1,
+        )
+        .await;
+        assert_eq!(stall.holding(), 1);
+        stop.send(true).unwrap();
+        wait::within_hang("the sweep stopping", sweeper)
+            .await
+            .unwrap();
+        drop(stall);
+    });
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    assert_eq!(status(&broker, &automatic.id).await, RequestStatus::Revoked);
+}
+
+/// `entry`, and the same one for `other-agent`.
+fn both(entry: &str) -> String {
+    format!("{entry}{}", entry.replace(AGENT, "other-agent"))
+}
+
+/// A broker with a rule from the file for each of two agents, and the file. `AGENT`'s
+/// rule is reconciled first. The upstream and the directory last as long as they are held.
+async fn two_rules() -> (TestBroker, HttpsUpstream, tempfile::TempDir, PathBuf) {
+    let (broker, upstream, _) = start().await;
+    upstream
+        .answer_github_installation(Some(super::super::installation(super::super::INSTALLATION)));
+    broker
+        .add_signing_agent("other-agent", ssh_key::Algorithm::Ed25519)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rules.toml");
+    std::fs::write(&path, both(ALL)).unwrap();
+    broker
+        .state()
+        .requests
+        .configure_github_file(Some(path.clone()))
+        .await
+        .unwrap();
+    for (index, agent) in [AGENT, "other-agent"].into_iter().enumerate() {
+        let review = broker.get(&format!("/automatic?review={index}")).await;
+        let mut form = input();
+        form["rule"]["agent"] = json!(agent);
+        form["rule"]["repositories"] = json!([]);
+        form["rule"]["installation"] = json!("example-owner");
+        enable_review(&broker, None, form, &review).await;
+    }
+    (broker, upstream, dir, path)
+}
+
+/// Make the database refuse any change to the rule of `other-agent`.
+async fn refuse_the_second_rule(broker: &TestBroker) {
+    sqlx::query(
+        "CREATE TRIGGER refuse_the_second BEFORE UPDATE ON automatic_rules
+         WHEN NEW.agent = 'other-agent' BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    )
+    .execute(&broker.state().pool)
+    .await
+    .unwrap();
+}
+
+/// The first rule is cut and the second cannot be: the entry of the first is written
+/// at once all the same, and the pass still fails.
+#[tokio::test]
+async fn a_rule_cut_before_a_failure_is_recorded_at_once() {
+    for (file, entry) in [
+        ("github = []".to_owned(), "automatic_rule_stopped"),
+        (both(SELECTED), "github_rule_reduced"),
+    ] {
+        let (broker, _upstream, _dir, path) = two_rules().await;
+        refuse_the_second_rule(&broker).await;
+        std::fs::write(&path, file).unwrap();
+        let page = broker.get("/automatic").await;
+        assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{entry}");
+        assert_eq!(broker.audit_events(entry).len(), 1, "{entry}");
+    }
+}
+
+/// As above, with a log that takes no entry: the owner is told of the stopped rule.
+#[tokio::test]
+async fn the_owner_is_told_of_an_unaudited_stop_before_a_failure() {
+    let (broker, _upstream, _dir, path) = two_rules().await;
+    refuse_the_second_rule(&broker).await;
+    broker
+        .state()
+        .requests
+        .set_audit_write_wait(Duration::from_millis(50))
+        .await;
+    let _stall = broker.state().audit.stall_appends(|_| true);
+    std::fs::write(&path, "github = []").unwrap();
+    let page = broker.get("/automatic").await;
+    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR);
+    let bell = broker.capture.next().await;
+    assert!(bell.title.contains("audit log failed"), "{bell:?}");
+    assert!(
+        bell.message.contains("Stopping automatic approval rule"),
+        "{bell:?}"
+    );
+}
+
+/// Every rule the file no longer allows is stopped before anything waits for the log.
+#[tokio::test]
+async fn a_stalled_log_does_not_delay_the_next_rule_the_file_stops() {
+    let (broker, _upstream, _dir, path) = two_rules().await;
+    // Far longer than the test waits, so that a stop that waited would show.
+    broker
+        .state()
+        .requests
+        .set_audit_write_wait(wait::HANG.saturating_mul(2))
+        .await;
+    let stall = broker.state().audit.stall_appends(|_| true);
+    std::fs::write(&path, "github = []").unwrap();
+    let (page, ()) = tokio::join!(broker.get("/automatic"), async {
+        until_rows(
+            &broker,
+            "both rules stopping",
+            "SELECT COUNT(*) FROM automatic_rules WHERE state = 'needs_review'",
+            2,
+        )
+        .await;
+        drop(stall);
+    });
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(broker.audit_events("automatic_rule_stopped").len(), 2);
+}
 
 #[tokio::test]
 async fn file_reduction_revokes_and_rollback_requires_a_new_passkey_after_restart() {
@@ -84,34 +288,7 @@ async fn file_reduction_revokes_and_rollback_requires_a_new_passkey_after_restar
 #[tokio::test]
 async fn a_rule_stopped_while_the_file_is_reconciled_needs_no_reduction() {
     for state in ["paused", "deleted"] {
-        let (broker, upstream, _) = start().await;
-        upstream.answer_github_installation(Some(super::super::installation(
-            super::super::INSTALLATION,
-        )));
-        broker
-            .add_signing_agent("other-agent", ssh_key::Algorithm::Ed25519)
-            .await;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("rules.toml");
-        let both = |entry: &str| {
-            let other = entry.replace(AGENT, "other-agent");
-            format!("{entry}{other}")
-        };
-        std::fs::write(&path, both(ALL)).unwrap();
-        broker
-            .state()
-            .requests
-            .configure_github_file(Some(path.clone()))
-            .await
-            .unwrap();
-        for (index, agent) in [AGENT, "other-agent"].into_iter().enumerate() {
-            let review = broker.get(&format!("/automatic?review={index}")).await;
-            let mut form = input();
-            form["rule"]["agent"] = json!(agent);
-            form["rule"]["repositories"] = json!([]);
-            form["rule"]["installation"] = json!("example-owner");
-            enable_review(&broker, None, form, &review).await;
-        }
+        let (broker, _upstream, _dir, path) = two_rules().await;
         let stop = format!(
             "CREATE TRIGGER stop_the_other BEFORE UPDATE OF file_limit ON automatic_rules
              BEGIN UPDATE automatic_rules SET state = '{state}', generation = generation + 1

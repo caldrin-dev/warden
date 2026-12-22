@@ -261,7 +261,7 @@ impl TestBroker {
             .expect("bind relay listener");
         let addr = listener.local_addr().expect("relay listener address");
         let broker = Self::fresh(Limits::default(), Some(addr.to_string())).await;
-        broker.serve_relay(listener, RelayLimits::default()).await;
+        broker.serve_relay(listener, &RelayLimits::default()).await;
         (broker, addr)
     }
 

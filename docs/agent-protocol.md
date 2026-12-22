@@ -1190,11 +1190,16 @@ Which grant a token comes from, when several cover the repository (one per set o
   since the top of the hour (UTC) across all its grants. Reuse does not
   spend this budget. Once a new mint is needed under a grant, the
   broker charges the attempt before live App and permission checks,
-  even if verification later fails.
+  even if verification later fails. Only the App's default permissions, for a call that
+  names none, are read before that: if they cannot be read, nothing is charged.
 - `429` `{"error":"too many GitHub token calls under an automatic approval: …"}` with a
   `Retry-After` header: no live grant covers the call, and the agent has made 10 such
   calls (by default) in the last 10 minutes that checked an automatic approval, refused
   and failed ones included. This limit is apart from the one on new requests.
+- `429` `{"error":"too many GitHub token calls: …"}` with a `Retry-After` header: the agent
+  has made 600 calls that the device cache may answer (`?cache=reuse`, `?cache=refresh` or
+  `POST /v1/github-read-token`) or that name no permissions within a minute, over all its
+  sessions.
 - `503` `{"error":"GitHub could not issue a token; try again later"}`, or `{"error":"secret
   backend unavailable"}`. Nothing GitHub said is passed on.
 - `500`: no token, as with an entry that cannot be written to the audit log.
@@ -1305,7 +1310,7 @@ grant covers; pick the grant whose scope covers the call.
 |-------|------|---------|
 | `method` | string | HTTP method, one of the grant's `methods`. |
 | `url` | string | Absolute URL: `https`, exactly the grant's `origin`, a path under `path_prefix` on a segment boundary. Printable ASCII, no spaces, no user info, no fragment; the path has no `.` or `..` segments, `//`, `;`, `\` or encoded separators (`%2e`, `%2f`, `%5c`, `%3b`, `%25`, any case), no `%` without two hex digits and no escapes that decode to a control character or to other than UTF-8. The query is free. |
-| `headers` | array | Request headers, as `[name, value]` pairs: `[["Content-Type","application/json"]]`, at most 100. Not allowed: `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`, the grant's `header`, `Accept-Encoding`, `Range`, `If-Range`, `Accept-Charset`, a `charset` other than `utf-8`, `utf8` or `us-ascii` in `Accept` or `Content-Type`, method and URL override headers, forwarding, host-override and client-address headers (`Forwarded`, `Via`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`, `X-Real-IP`, `X-Host`, `X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `*-Client-IP`, `*-Connecting-IP`), and any name or value with CR, LF or NUL. Names are compared with every character but letters and digits read as `-`. |
+| `headers` | array | Request headers, as `[name, value]` pairs: `[["Content-Type","application/json"]]`, at most 100. Not allowed: `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`, the grant's `header`, `Accept-Encoding`, `Range`, `If-Range`, `Request-Range`, `A-IM`, `Accept-Charset`, a `charset` other than `utf-8`, `utf8` or `us-ascii` in `Accept` or `Content-Type`, method and URL override headers, forwarding, host-override and client-address headers (`Forwarded`, `Via`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`, `X-Real-IP`, `X-Host`, `X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `*-Client-IP`, `*-Connecting-IP`), and any name or value with CR, LF or NUL. Names are compared with every character but letters and digits read as `-`. |
 | `body_b64` | string or null | The request body, **standard base64** (RFC 4648 alphabet with `+` and `/`, `=` padding, no line breaks, no whitespace), at most 1 MiB once decoded. Absent or `null` for no body. |
 
 ```json
@@ -1352,10 +1357,14 @@ Errors:
   owner was told`: the grant has used its calls for this UTC day (10000 by default, set by
   the owner with `WARDEN_PROXY_MAX_CALLS_PER_DAY`). Every further call on it fails the same
   way until 00:00 UTC, so do not retry before then. Stop and tell the person. Other grants
-  are not affected. Only calls that were sent count; a call refused before it started (a
-  400, a 409 before it started, or the concurrent-call 429 above) does not use the budget.
+  are not affected. A call is counted once it has passed every check, just before its start
+  is recorded. One refused before that uses none of the budget: a 400, a changed secret, a
+  grant already over, a device's GET that is not the exact one approved (403), the secret
+  backend unavailable (503), or the concurrent-call 429 above. A counted call stays counted
+  even if it then fails before it reaches the API: its start could not be recorded, the
+  grant ended meanwhile, or the API could not be reached.
 - `502`, `504`: the upstream failed, timed out (30 s per call), sent a
-  compressed or oversized (over 1 MiB by default) response, or one in a charset the
+  compressed, partial or oversized (over 1 MiB by default) response, or one in a charset the
   broker cannot check for the secret; the message is
   fixed and never quotes the upstream.
 - `503` `grant state unavailable during the call`: the broker could not read the
