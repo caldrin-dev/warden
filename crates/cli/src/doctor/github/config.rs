@@ -269,22 +269,26 @@ pub fn signing_entries(kind: &[&str]) -> Result<Vec<Entry>, String> {
     Ok(found)
 }
 
-/// Every setting that chooses what git signs with, in any format, and every include with
-/// its path, whether or not its condition holds: those of `file`, with `~` in a path
-/// resolved, or as written in each file that git starts from. No include is followed.
+/// The settings of `file` that say what git signs with, in any format, and whether. None of
+/// a file that it includes.
+pub fn signer_entries(file: &str) -> Result<Vec<Entry>, String> {
+    entries(
+        &|_: &mut Command| {},
+        &["--no-includes", "--file", file],
+        r"^(gpg\.format|gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand|user\.signingkey|commit\.gpgsign)$",
+    )
+}
+
+/// The includes of `file` with their paths, `~` resolved, whether or not a condition holds.
 ///
 /// Git runs in the C locale: in another, a key whose condition is not valid text there
 /// matches no pattern.
-pub fn signer_entries(file: Option<&str>) -> Result<Vec<Entry>, String> {
-    let mut kind = vec!["--no-includes"];
-    if let Some(file) = file {
-        kind.extend(["--type=path", "--file", file]);
-    }
+pub fn includes(file: &str) -> Result<Vec<Entry>, String> {
     entries(
         &|cmd: &mut Command| {
             cmd.env("LC_ALL", "C");
         },
-        &kind,
-        r"^(include(if\..*)?\.path|gpg\.format|gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand|user\.signingkey)$",
+        &["--no-includes", "--type=path", "--file", file],
+        r"^include(if\..*)?\.path$",
     )
 }

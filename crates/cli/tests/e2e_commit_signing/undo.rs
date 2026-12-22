@@ -234,8 +234,8 @@ async fn undo_puts_back_exactly_what_setup_replaced() {
     }
 }
 
-/// What was changed stays. With another program, so do the format and `commit.gpgsign`:
-/// they are what has git sign with it. With another format, `commit.gpgsign` does.
+/// What was changed stays. With another program or key, so do the format and
+/// `commit.gpgsign`: they are what has git sign with it.
 #[tokio::test(flavor = "multi_thread")]
 async fn undo_leaves_what_was_changed_since() {
     let s = with_grant().await;
@@ -251,7 +251,7 @@ async fn undo_leaves_what_was_changed_since() {
         machine.git_ok(&["config", "--global", name, value]);
         let said = succeeded(&run(machine, &["--undo"]));
         assert!(said.contains(&format!("{name}: left")), "{said}");
-        let moved = name == "gpg.ssh.program";
+        let moved = ["gpg.ssh.program", "user.signingkey"].contains(&name);
         for other in NAMES {
             let now = machine.git(&["config", "--global", "--get", other]);
             let expected = match other {
@@ -259,7 +259,7 @@ async fn undo_leaves_what_was_changed_since() {
                 "user.signingkey" => "ABCDEF",
                 "gpg.format" if moved => "ssh",
                 "gpg.format" => "openpgp",
-                "commit.gpgsign" if moved || name == "gpg.format" => "true",
+                "commit.gpgsign" if moved => "true",
                 "commit.gpgsign" => "false",
                 _ => "",
             };
@@ -302,10 +302,8 @@ async fn undo_never_turns_off_signing_with_a_signer_chosen_since() {
                 for name in ["gpg.format", "commit.gpgsign"] {
                     assert!(said.contains(&format!("{name}: left as ")), "{said}");
                 }
-                assert!(
-                    said.contains("gpg.ssh.program is no longer warden's"),
-                    "{said}"
-                );
+                let chosen = "for the signer in user.signingkey and gpg.ssh.program,";
+                assert!(said.contains(chosen), "{said}");
             }
             let said = succeeded(&run(machine, &["--undo"]));
             assert!(said.contains("nothing to undo"), "{said}");

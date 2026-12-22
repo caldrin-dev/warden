@@ -273,9 +273,10 @@ pub(crate) enum SetupWhat {
         local: bool,
         /// Remove what this command wrote to the global configuration, or with --local
         /// to this repository's, and put back what it replaced. Leaves what was changed
-        /// since and, naming its file, what a signer chosen since may need. Other
-        /// repositories may rely on the global settings: it says how to check them. What
-        /// warden 0.27 or older replaced was not recorded: it says so. Needs no grant.
+        /// since and, if you set a signer of your own there since, gpg.format and
+        /// commit.gpgsign. Names the files included from there that choose a signer, but
+        /// does not go by them. What warden 0.27 or older replaced was not recorded: it
+        /// says so. Needs no grant.
         #[arg(long)]
         undo: bool,
     },

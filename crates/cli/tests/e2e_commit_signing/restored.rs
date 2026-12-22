@@ -1,13 +1,13 @@
-//! `warden setup git` and then `--undo`, with real commits after it: with nothing changed in
-//! between, everyone signs, or does not, as before setup; and a signer chosen since goes on
-//! signing.
+//! `warden setup git` and then `--undo`, by the rule: undo goes by the file setup wrote and
+//! by its record there, puts back what is still warden's, and leaves the format and
+//! `commit.gpgsign` only for a signer set in that file since. With real commits after it.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::undo::{all_in, append, file, run, succeeded, with_grant};
+use super::undo::{OLDER, all_in, append, file, run, succeeded, with_grant};
 use super::{Machine, text};
 
 const NAME: &str = "[user]\n\tname = someone\n";
@@ -83,11 +83,10 @@ impl<'a> Home<'a> {
         }
     }
 
-    fn ssh_signer(&self) -> String {
-        format!(
-            "[gpg \"ssh\"]\n\tprogram = {}\n[user]\n\tsigningkey = WORKKEY\n",
-            self.signer.display()
-        )
+    /// What the global configuration has for `name`.
+    fn get(&self, name: &str) -> String {
+        let out = self.machine.git(&["config", "--global", "--get-all", name]);
+        text(&out.stdout).trim().to_owned()
     }
 }
 
@@ -98,9 +97,8 @@ async fn setup_and_undo_leave_signers_from_before_as_they_were() {
     let s = with_grant().await;
     let home = Home::new(&s.machine);
     let on = "[commit]\n\tgpgsign = true\n";
-    let format = "[gpg]\n\tformat = ssh\n";
     let work_key = "[user]\n\tsigningkey = WORKKEY\n";
-    let program = format!("[gpg]\n\tprogram = {}\n", home.signer.display());
+    let signer = home.signer.display();
     for (own, work, here, there) in [
         (
             format!("[user]\n\tsigningkey = HOMEKEY\n{on}"),
@@ -108,19 +106,22 @@ async fn setup_and_undo_leave_signers_from_before_as_they_were() {
             Some("HOMEKEY"),
             Some("WORKKEY"),
         ),
+        // Two that setup does not write: they were there before.
         (
-            NAME.to_owned(),
+            format!(
+                "[user]\n\tsigningkey = HOMEKEY\n[gpg]\n\tprogram = {signer}\n[gpg \"ssh\"]\n\
+                 \tdefaultKeyCommand = ssh-add -L\n"
+            ),
             format!("{work_key}{on}"),
             None,
             Some("WORKKEY"),
         ),
         (
             NAME.to_owned(),
-            format!("{format}{on}{}", home.ssh_signer()),
+            format!("[gpg]\n\tformat = ssh\n{on}{work_key}[gpg \"ssh\"]\n\tprogram = {signer}\n"),
             None,
             Some("WORKKEY"),
         ),
-        (NAME.to_owned(), program, None, None),
     ] {
         for times in [1, 2] {
             fs::write(&home.global, format!("{own}{INCLUDE}")).unwrap();
@@ -132,27 +133,18 @@ async fn setup_and_undo_leave_signers_from_before_as_they_were() {
             let said = succeeded(&run(home.machine, &["--undo"]));
             let after = [&home.global, &home.work].map(|config| all_in(home.machine, config));
             assert_eq!(after, before, "{said}");
-            assert!(!said.contains(": left as "), "{said}");
-            assert!(!said.contains("may need it"), "{said}");
+            assert!(!said.contains("since warden was set up"), "{said}");
             home.assert_signed(&home.machine.repo(), here, &said);
             home.assert_signed(&home.repo(), there, &said);
         }
     }
 }
 
-/// When a signer is chosen, for one that relies on what warden wrote.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Chosen {
-    /// In a file that was included already.
-    InAFile,
-    /// By including a file that was there already.
-    ByAnInclude,
-    /// Between two setups.
-    BetweenSetups,
-}
-
+/// Each of the four settings by which someone can set a signer in the file since setup, and
+/// what signs afterwards, also where setup ran over it. The commands that undo prints then
+/// reset what it left.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_signer_chosen_after_setup_goes_on_signing_after_undo() {
+async fn a_signer_set_in_the_same_file_since_goes_on_signing_after_undo() {
     let s = with_grant().await;
     let home = Home::new(&s.machine);
     let key = home.work.with_file_name("id");
@@ -161,105 +153,261 @@ async fn a_signer_chosen_after_setup_goes_on_signing_after_undo() {
         .arg(&key)
         .status();
     assert!(made.unwrap().success());
-    let signer = home.signer.display();
-    for (work, signed) in [
-        (home.ssh_signer(), "WORKKEY"),
-        (
-            "[gpg]\n\tformat = openpgp\n[user]\n\tsigningkey = WORKKEY\n".to_owned(),
-            "WORKKEY",
-        ),
-        (
-            format!(
-                "[gpg]\n\tformat = x509\n[gpg \"x509\"]\n\tprogram = {signer}\n[user]\n\
-                 \tsigningkey = WORKKEY\n"
-            ),
-            "WORKKEY",
-        ),
+    let key = key.to_str().unwrap();
+    let signer = home.signer.to_str().unwrap();
+    for (own, since, named, signed) in [
         // Signed by the real ssh-keygen.
         (
-            format!("[user]\n\tsigningkey = {}\n", key.display()),
+            format!("{NAME}[gpg]\n\tformat = openpgp\n[commit]\n\tgpgsign = false\n"),
+            &[("user.signingkey", key)][..],
+            "user.signingkey",
             "BEGIN SSH SIGNATURE",
         ),
+        (
+            NAME.to_owned(),
+            &[("gpg.ssh.program", signer), ("user.signingkey", "MINE")],
+            "user.signingkey and gpg.ssh.program",
+            "MINE",
+        ),
+        (
+            format!("{NAME}[gpg \"ssh\"]\n\tprogram = {signer}\n"),
+            &[(
+                "gpg.ssh.defaultKeyCommand",
+                "echo key::ssh-ed25519 AAAA && true",
+            )],
+            "gpg.ssh.defaultkeycommand",
+            "BEGIN SSH SIGNATURE",
+        ),
+        // A program beside another format.
+        (
+            NAME.to_owned(),
+            &[("gpg.program", signer), ("gpg.format", "openpgp")],
+            "gpg.program",
+            "BEGIN PGP SIGNATURE",
+        ),
     ] {
-        for chosen in [Chosen::InAFile, Chosen::ByAnInclude, Chosen::BetweenSetups] {
-            let context = format!("{chosen:?}: {work}");
-            // Someone's own from before, of the same kind, does not hide it.
-            fs::write(&home.work, "[user]\n\tsigningkey = OLDKEY\n").unwrap();
-            fs::write(&home.global, format!("{NAME}{INCLUDE}")).unwrap();
-            if chosen == Chosen::ByAnInclude {
-                fs::write(&home.global, NAME).unwrap();
-                fs::write(&home.work, &work).unwrap();
-            }
+        for again in [false, true] {
+            fs::write(&home.global, &own).unwrap();
+            let format = home.get("gpg.format");
+            let sign_commits = home.get("commit.gpgsign");
             succeeded(&run(home.machine, &[]));
-            match chosen {
-                Chosen::ByAnInclude => append(&home.global, INCLUDE),
-                Chosen::InAFile | Chosen::BetweenSetups => fs::write(&home.work, &work).unwrap(),
+            for (name, value) in since {
+                home.machine.git_ok(&["config", "--global", name, value]);
             }
-            if chosen == Chosen::BetweenSetups {
+            if again {
                 succeeded(&run(home.machine, &[]));
             }
             let said = succeeded(&run(home.machine, &["--undo"]));
+            home.assert_signed(&home.machine.repo(), Some(signed), &said);
+            let resets = said.lines().find(|line| line.starts_with("To reset "));
+            // What a second setup replaced is what the signer needs, and is back.
+            assert_eq!(resets.is_some(), !again, "{said}");
+            let Some(resets) = resets else { continue };
             assert!(
-                said.contains(home.work.to_str().unwrap()),
-                "{context}{said}"
+                said.contains(&format!("for the signer in {named},")),
+                "{said}"
             );
-            home.assert_signed(&home.repo(), Some(signed), &format!("{context}{said}"));
-            // What is said of the rest is true: nothing signs elsewhere, so commits fail there,
-            // until signing is turned off as undo says.
-            assert!(!said.contains("Git still signs"), "{said}");
-            let turn_off = "git config --global --replace-all commit.gpgsign false";
-            assert!(said.lines().last().unwrap().contains(turn_off), "{said}");
-            let args: Vec<&str> = turn_off.split(' ').skip(1).collect();
-            home.machine.git_ok(&args);
-            home.assert_signed(&home.machine.repo(), None, &said);
+            let (_, commands) = resets.split_once("before warden: ").unwrap();
+            let mut shell = Command::new("sh");
+            home.machine.env(&mut shell);
+            assert!(shell.args(["-c", commands]).status().unwrap().success());
+            assert_eq!(home.get("commit.gpgsign"), sign_commits, "{said}");
+            // That one was changed since, and is no longer warden's.
+            if named != "gpg.program" {
+                assert_eq!(home.get("gpg.format"), format, "{said}");
+            }
         }
     }
 }
 
-/// A file that git cannot read under some condition is nothing new to undo, and nor is one
-/// that has too many files behind it, but undo says that it did not look.
+/// A file that the configuration includes has no say, whatever was done to it since setup:
+/// undo puts everything back, and names the file and its setting, or says that it could not
+/// look.
 #[tokio::test(flavor = "multi_thread")]
-async fn what_could_not_be_looked_at_before_setup_either_is_no_reason_to_keep() {
+async fn undo_names_the_signers_in_included_files_and_does_not_go_by_them() {
     let s = with_grant().await;
     let home = Home::new(&s.machine);
-    let own = format!("{NAME}{INCLUDE}");
-    let check = |because: &str| {
-        fs::write(&home.global, &own).unwrap();
-        let before = all_in(home.machine, &home.global);
+    let start = format!("{NAME}[gpg]\n\tformat = openpgp\n{INCLUDE}");
+    let named = home.work.to_str().unwrap();
+    let check = |change: &dyn Fn(), says: &[&str]| {
+        fs::write(&home.global, &start).unwrap();
+        fs::write(&home.work, "[user]\n\tsigningkey = A\n\tsigningkey = B\n").unwrap();
         succeeded(&run(home.machine, &[]));
+        change();
         let said = succeeded(&run(home.machine, &["--undo"]));
-        assert_eq!(all_in(home.machine, &home.global), before, "{said}");
-        assert!(said.contains(because), "{said}");
-        assert!(said.contains("Not looked at"), "{said}");
+        assert_eq!(fs::read_to_string(&home.global).unwrap(), start, "{said}");
+        for part in says {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        said
     };
-    fs::write(&home.work, "[not a section\n").unwrap();
-    check(home.work.to_str().unwrap());
-    fs::write(&home.work, NAME).unwrap();
-    fs::set_permissions(&home.work, fs::Permissions::from_mode(0o000)).unwrap();
-    check(home.work.to_str().unwrap());
-    fs::remove_file(&home.work).unwrap();
-    for n in 0..120 {
-        let name = |n: usize| match n {
-            0 => "work.inc".to_owned(),
-            n => format!("n{n}"),
-        };
-        let next = format!("[include]\n\tpath = {}\n", name(n + 1));
-        fs::write(home.work.with_file_name(name(n)), next).unwrap();
+    let write = |contents: &str| fs::write(&home.work, contents).unwrap();
+    let key = format!("user.signingkey in {named}");
+    let now = "now has gpg.format \"openpgp\" and commit.gpgsign unset";
+    for (contents, says) in [
+        // Untouched, reordered, and one of two removed.
+        ("[user]\n\tsigningkey = A\n\tsigningkey = B\n", &key[..]),
+        ("[user]\n\tsigningkey = B\n\tsigningkey = A\n", &key),
+        ("[user]\n\tsigningkey = B\n", &key),
+        ("[gpg]\n\tformat = ssh\n", "gpg.format in "),
+        (
+            "[gpg]\n\tformat = openpgp\n[gpg \"ssh\"]\n\tprogram = /opt/bin/my-signer\n",
+            "gpg.ssh.program in ",
+        ),
+        ("[commit]\n\tgpgsign\n", "commit.gpgsign in "),
+    ] {
+        check(&|| write(contents), &[says, named, now]);
     }
-    check("more than 100 files");
+    // Without a signer there is nothing to say.
+    let said = check(&|| write(NAME), &[]);
+    assert!(!said.contains(named), "{said}");
+
+    // What cannot be looked at: a path git cannot expand hides nothing beside it.
+    let nowhere = "[user]\n\tsigningkey = A\n[include]\n\tpath = ~no-such-user/x\n";
+    let unread = format!("Could not look at {named}");
+    check(&|| write(nowhere), &[&key, "Could not look at what "]);
+    check(&|| write("[not a section\n"), &[&unread]);
+    let directory = || {
+        fs::remove_file(&home.work).unwrap();
+        fs::create_dir(&home.work).unwrap();
+    };
+    check(&directory, &[&unread]);
+    fs::remove_dir(&home.work).unwrap();
+    let many = || {
+        for n in 0..120 {
+            let name = |n: usize| match n {
+                0 => "work.inc".to_owned(),
+                n => format!("n{n}"),
+            };
+            let next = format!("[include]\n\tpath = {}\n", name(n + 1));
+            fs::write(home.work.with_file_name(name(n)), next).unwrap();
+        }
+    };
+    check(&many, &["more than 100 files"]);
+
+    // Commits there by the settings that went are unsigned, and the way back is as said.
+    let signer = format!(
+        "[user]\n\tsigningkey = WORKKEY\n[gpg \"ssh\"]\n\tprogram = {}\n",
+        home.signer.display()
+    );
+    let said = check(&|| write(&signer), &[]);
+    home.assert_signed(&home.repo(), None, &said);
+    for (name, value) in [("commit.gpgsign", "true"), ("gpg.format", "ssh")] {
+        let command = format!("git config --file <that file> {name} {value}");
+        assert!(said.contains(&command), "{said}");
+        home.machine
+            .git_ok(&["config", "--file", named, name, value]);
+    }
+    home.assert_signed(&home.repo(), Some("WORKKEY"), &said);
 }
 
-/// The record is in a file that people share, so it holds nothing of what it is about.
+/// An included value that git runs with but cannot make sense of does not stop an undo.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_record_of_signers_from_before_names_none() {
+async fn undo_does_its_work_where_git_cannot_say_what_it_goes_by() {
+    let s = with_grant().await;
+    let machine = &s.machine;
+    let global = file(machine, "--global");
+    let start = format!("{NAME}[include]\n\tpath = more\n");
+    fs::write(&global, &start).unwrap();
+    succeeded(&run(machine, &[]));
+    let included = machine.root.path().join("home/more");
+    fs::write(included, "[commit]\n\tgpgsign = banana\n").unwrap();
+    let said = succeeded(&run(machine, &["--undo"]));
+    assert_eq!(fs::read_to_string(&global).unwrap(), start, "{said}");
+    assert!(said.contains("Could not check what git goes by"), "{said}");
+}
+
+/// A global setup and a repository's own, undone in either order, also where each file
+/// includes the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_setups_are_undone_in_either_order() {
+    let s = with_grant().await;
+    let machine = &s.machine;
+    let global = file(machine, "--global");
+    let local = file(machine, "--local");
+    let start = fs::read_to_string(&local).unwrap();
+    let own = "[user]\n\tsigningkey = ABCDEF\n[gpg]\n\tformat = openpgp\n";
+    // Under conditions that do not hold here, as git refuses a cycle.
+    let include = |condition: &str, path: &Path| {
+        let path = path.display();
+        format!("[includeIf \"{condition}\"]\n\tpath = {path}\n")
+    };
+    for (more_global, more_local) in [
+        (String::new(), String::new()),
+        (
+            include("gitdir:~/work/", &local),
+            include("onbranch:release/", &global),
+        ),
+    ] {
+        let before = [
+            format!("{NAME}{own}{more_global}"),
+            format!("{start}{own}{more_local}"),
+        ];
+        for undos in [
+            [&["--undo"][..], &["--local", "--undo"]],
+            [&["--local", "--undo"], &["--undo"]],
+        ] {
+            fs::write(&global, &before[0]).unwrap();
+            fs::write(&local, &before[1]).unwrap();
+            succeeded(&run(machine, &[]));
+            succeeded(&run(machine, &["--local"]));
+            for undo in undos {
+                succeeded(&run(machine, undo));
+            }
+            let after = [&global, &local].map(|config| fs::read_to_string(config).unwrap());
+            assert_eq!(after, before, "{undos:?}");
+        }
+    }
+}
+
+/// What a development version recorded beside the settings, as digests, goes too. It did
+/// not record a program for other formats, so one that is there counts as set since.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setup_by_a_development_version_is_undone() {
+    const RECORDED: &str = "[user]\n\tname = someone\n[gpg]\n\tformat = ssh\n\
+        [commit]\n\tgpgsign = true\n[gpg \"ssh\"]\n\tprogram = /opt/bin/warden\n\
+        [warden \"signers\"]\n\tbefore = WL8qkmoCVzQiPxZN0gYzXw\n\
+        [warden \"gpg.format\"]\n\treplaced = openpgp\n\twrote = ssh\n\
+        [warden \"commit.gpgsign\"]\n\twrote = true\n\
+        [warden \"gpg.ssh.program\"]\n\twrote = /opt/bin/warden\n\tfinished = true\n";
+    let s = with_grant().await;
+    let machine = &s.machine;
+    let global = file(machine, "--global");
+    fs::write(&global, RECORDED).unwrap();
+    let said = succeeded(&run(machine, &["--undo"]));
+    let restored = ["gpg.format=openpgp", "user.name=someone"];
+    assert_eq!(all_in(machine, &global), restored, "{said}");
+
+    // Nor did 0.27, or anything else.
+    for contents in [RECORDED, OLDER] {
+        fs::write(&global, contents).unwrap();
+        append(&global, "[gpg]\n\tprogram = /opt/bin/gpg2\n");
+        let said = succeeded(&run(machine, &["--undo"]));
+        let mut left = all_in(machine, &global);
+        left.retain(|line| !line.starts_with("user."));
+        let kept = [
+            "commit.gpgsign",
+            "gpg.format=ssh",
+            "gpg.program=/opt/bin/gpg2",
+        ];
+        assert_eq!(left, kept, "{said}");
+        assert!(said.contains("for the signer in gpg.program,"), "{said}");
+    }
+}
+
+/// A condition is any text, also where git runs in a locale in which it is none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_condition_that_is_not_valid_utf_8_is_followed() {
     let s = with_grant().await;
     let home = Home::new(&s.machine);
-    fs::write(&home.global, format!("{NAME}{INCLUDE}")).unwrap();
-    fs::write(&home.work, home.ssh_signer()).unwrap();
+    let include = b"[includeIf \"gitdir:~/w\xffrk/\"]\n\tpath = work.inc\n";
+    fs::write(&home.global, include).unwrap();
+    fs::write(&home.work, "[user]\n\tsigningkey = WORKKEY\n").unwrap();
     succeeded(&run(home.machine, &[]));
-    let written = fs::read_to_string(&home.global).unwrap();
-    assert!(written.contains("[warden \"signers\"]"), "{written}");
-    for part in ["WORKKEY", home.signer.to_str().unwrap()] {
-        assert!(!written.contains(part), "{written}");
-    }
+    let mut cmd = home.machine.warden();
+    // One that every system has.
+    cmd.args(["setup", "git", "--undo"])
+        .env("LC_ALL", "C.UTF-8");
+    let said = succeeded(&cmd.output().unwrap());
+    assert!(said.contains(home.work.to_str().unwrap()), "{said}");
 }

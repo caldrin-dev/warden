@@ -8,6 +8,8 @@
 //! [warden "gpg.ssh.program"]
 //!     wrote = /opt/bin/warden
 //!     finished = true
+//! [warden "gpg.program"]
+//!     before = /opt/bin/gpg2
 //! ```
 //!
 //! Git ignores the section. The values replaced cannot stay in the setting itself, as
@@ -21,28 +23,37 @@
 //! `unknown = true` is there instead of `replaced` where warden's value was already there
 //! without a record, from an older version: what that one replaced is lost.
 //!
-//! `finished = true` is on the program alone, the last setting written. With it, a program
-//! that is the one replaced is one that somebody chose again since, and not one that setup
-//! had yet to replace when it was killed.
+//! `finished = true` is on the program alone, the last setting written: a setup got to its
+//! end here. `before` is what setup found in a setting that chooses a signer and that it
+//! does not write.
+//!
+//! An undo removes `wrote` from each setting once that is put back, so that it is not
+//! touched again, and the rest once all are. Where it has several values to put back, which
+//! takes git several writes, it first records them all in one: `undoing = ["false","true"]`.
 
 use anyhow::Result;
 
 use crate::git_settings::{Scope, add_value, set_values};
 
-/// The record of one setting. Without a value written, it says nothing: a command killed
-/// while it wrote or removed the record can leave the rest.
+/// Where a development version recorded digests of other signers.
+pub(super) const BEFORE_SIGNERS: &str = "warden.signers.before";
+
+/// The record of one setting. Without a value written, it does not say that the setting is
+/// warden's.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Record {
     /// The values setup wrote.
     pub(super) wrote: Vec<String>,
     /// What was there before.
     pub(super) replaced: Replaced,
-    /// Whether a setup got to its end since this record was begun.
+    /// Whether a setup got to its end.
     pub(super) finished: bool,
+    /// The values that an undo has begun to put back one by one.
+    pub(super) undoing: Option<Vec<String>>,
 }
 
 /// What a value of warden's took the place of.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Replaced {
     /// The values, in order.
     pub(super) values: Vec<String>,
@@ -63,9 +74,18 @@ fn unknown_key(name: &str) -> String {
     format!("warden.{name}.unknown")
 }
 
+fn undoing_key(name: &str) -> String {
+    format!("warden.{name}.undoing")
+}
+
 /// The key that says that a setup got to its end, for the program `name`.
 pub fn finished_key(name: &str) -> String {
     format!("warden.{name}.finished")
+}
+
+/// The key that holds what setup found in the setting `name`, which it does not write.
+pub(super) fn before_key(name: &str) -> String {
+    format!("warden.{name}.before")
 }
 
 /// Set `key`, now there or not as `old` says, to `true`, or remove it.
@@ -91,10 +111,14 @@ impl Record {
                 unknown: !values(&unknown_key(name)).is_empty(),
             },
             finished: !values(&finished_key(name)).is_empty(),
+            // One that somebody edited so that it cannot be read is as none.
+            undoing: values(&undoing_key(name))
+                .last()
+                .map(|undoing| serde_json::from_str(undoing).unwrap_or_default()),
         }
     }
 
-    /// Whether it says nothing about the setting.
+    /// Whether it does not say that the setting is warden's.
     pub(super) const fn is_none(&self) -> bool {
         self.wrote.is_empty()
     }
@@ -105,22 +129,25 @@ impl Record {
             && self.replaced.values.is_empty()
             && !self.replaced.unknown
             && !self.finished
+            && self.undoing.is_none()
     }
 
-    /// Record that setup is about to write `value` over `replaced`.
+    /// Record that setup is about to write `value` over `values`, where an older version
+    /// may have replaced something `unknown` before.
     pub(super) fn before_writing(
         &mut self,
         scope: Scope,
         name: &str,
         value: &str,
-        replaced: Replaced,
+        values: Vec<String>,
+        unknown: bool,
     ) -> Result<()> {
+        let replaced = Replaced { values, unknown };
         if self.is_none() || self.replaced != replaced {
             // Nothing is taken for warden's while what it replaced is being written.
-            set_values(scope, &wrote_key(name), &self.wrote, &[])?;
-            self.wrote.clear();
+            self.set_undone(scope, name)?;
             let old = &self.replaced;
-            set_flag(scope, &unknown_key(name), old.unknown, replaced.unknown)?;
+            set_flag(scope, &unknown_key(name), old.unknown, unknown)?;
             set_values(scope, &replaced_key(name), &old.values, &replaced.values)?;
             self.replaced = replaced;
         }
@@ -136,17 +163,44 @@ impl Record {
         set_values(scope, &wrote_key(name), &self.wrote, &[value.to_owned()])
     }
 
-    /// Record whether setup got to its end.
-    pub(super) fn set_finished(&mut self, scope: Scope, name: &str, finished: bool) -> Result<()> {
-        set_flag(scope, &finished_key(name), self.finished, finished)?;
-        self.finished = finished;
+    /// Record that setup got to its end.
+    pub(super) fn set_finished(&self, scope: Scope, name: &str) -> Result<()> {
+        set_flag(scope, &finished_key(name), self.finished, true)
+    }
+
+    /// Put `wanted` in the place of `old`, all the values of `name`.
+    pub(super) fn put_back(
+        &mut self,
+        scope: Scope,
+        name: &str,
+        old: &[String],
+        wanted: &[String],
+    ) -> Result<()> {
+        if old != wanted && wanted.len() > 1 {
+            let undoing = serde_json::to_string(wanted)?;
+            set_values(scope, &undoing_key(name), &[], &[undoing])?;
+            self.undoing = Some(wanted.to_vec());
+        }
+        set_values(scope, name, old, wanted)
+    }
+
+    /// Record that nothing in the setting is warden's any more.
+    pub(super) fn set_undone(&mut self, scope: Scope, name: &str) -> Result<()> {
+        set_values(scope, &wrote_key(name), &self.wrote, &[])?;
+        self.wrote.clear();
         Ok(())
     }
 
-    /// Remove the record, now that the setting is undone. Without `wrote` it counts for
-    /// nothing, so that goes first.
-    pub(super) fn remove(&self, scope: Scope, name: &str) -> Result<()> {
-        set_values(scope, &wrote_key(name), &self.wrote, &[])?;
+    pub(super) fn clear_undoing(&mut self, scope: Scope, name: &str) -> Result<()> {
+        set_flag(scope, &undoing_key(name), self.undoing.is_some(), false)?;
+        self.undoing = None;
+        Ok(())
+    }
+
+    /// Remove the record.
+    pub(super) fn remove(&mut self, scope: Scope, name: &str) -> Result<()> {
+        self.set_undone(scope, name)?;
+        self.clear_undoing(scope, name)?;
         set_flag(scope, &unknown_key(name), self.replaced.unknown, false)?;
         set_values(scope, &replaced_key(name), &self.replaced.values, &[])?;
         set_flag(scope, &finished_key(name), self.finished, false)

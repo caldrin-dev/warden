@@ -19,7 +19,7 @@ use std::process::Command;
 use warden_broker_proto::doctor::Check;
 use warden_broker_proto::{GrantAccess, GrantView};
 
-pub use self::config::{Entry, Source, signer_entries, signing_entries};
+pub use self::config::{Entry, Source, includes, signer_entries, signing_entries};
 use super::FIX_EARLIER;
 use crate::client::CallError;
 use crate::exe_path::{self, Problem};
