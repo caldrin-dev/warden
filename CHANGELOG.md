@@ -11,6 +11,13 @@ All notable changes to this project are recorded here. The format follows
 - `warden status` shows the goal and session label of each of the agent's live
   grants, and the methods and path of an API grant. `GET /v1/grants` returns the
   `goal` and `session` for it; an older broker or CLI works without them.
+- `warden setup github --local` has git take GitHub tokens from warden in the current
+  repository only. It leaves git's global configuration and `gh` alone, and
+  `--local --undo` removes it. `warden doctor` reports such a setup as one, and
+  `warden hook check` now suggests this command (#204).
+- `warden doctor` fails when git's signing program, its GitHub credential helper or the
+  `gh` wrapper names a program that no longer exists, or a versioned path that running
+  setup again would replace, and names the command to run (#205).
 
 ### Changed
 
@@ -112,6 +119,24 @@ All notable changes to this project are recorded here. The format follows
   most 4 combining marks in a row, like a goal. Tabs and every kind of line
   break in it become spaces, so words stay apart, and the page says
   "(no title)" when nothing visible is left.
+- `warden setup git` and `warden setup github` record Homebrew's stable link, such as
+  `/opt/homebrew/bin/warden`, on a default installation, whose directories are writable by
+  the group that manages it. They recorded the versioned path there, which stopped working at
+  the next upgrade. A link is now accepted when only those who can replace the binary itself
+  could repoint it, and is found on `PATH` when warden was started by the versioned path. The
+  directories behind each link on the way are now checked too, with their access control lists,
+  and a sticky directory that a group can write, such as a shared Nix store, no longer rules a
+  link out. A macOS volume mounted without ownership does. Run setup again to correct an earlier one (#205).
+- `warden setup github` checks which credential helpers git will use once it is done, and that
+  git sends the repository for every GitHub URL. When git reads another entry after warden's,
+  setup moves its own settings to the end of the file, so that logins to other hosts keep
+  working. Where that cannot help, it names the entry and its file and exits 1. `warden doctor`
+  sees such entries too, in included files and `config.worktree` as well, and those for one
+  owner or repository. Both need git 2.26 or later.
+- `warden setup github` says which `useHttpPath` it replaces, and changes nothing when git
+  cannot read the value that is there.
+- `warden hook check` and the documentation suggest `token=$(warden github token …) &&
+  GH_TOKEN=$token gh …`, so that `gh` does not run with its own login when warden refuses.
 - The Back to Access and View rule history links on the automatic approvals
   pages are readable in dark appearance and are full-height touch targets.
 
