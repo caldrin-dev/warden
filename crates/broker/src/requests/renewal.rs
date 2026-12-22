@@ -368,14 +368,14 @@ impl Requests {
                     release: None,
                     resolution: resolution.as_ref(),
                     permissions: permissions.as_ref(),
+                    place: None,
                     by_owner: true,
                 },
             )
             .await;
         drop(change);
-        if let Err(RequestError::Limited(refusal)) = &created {
-            self.record_refusal(agent, *refusal).await;
-        }
+        // Not recorded if a limit refuses it: the owner asked, not the agent, and is told
+        // on the page.
         let created = created?;
         Ok((created.id, link))
     }

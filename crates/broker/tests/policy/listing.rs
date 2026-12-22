@@ -249,6 +249,80 @@ async fn listing_reads_the_item_list_once() {
 }
 
 #[tokio::test]
+async fn doctor_names_every_unusable_item_and_never_a_value() {
+    let server = with_target_summaries(vec![
+        target_summary("pi00000000000000000000000a", "pi"),
+        target_summary("nousers000000000000000000c", "nousers"),
+        target_summary("badmode00000000000000000d0", "badmode"),
+        target_summary("bad0000000000000000000000e", "Not\nA Name"),
+        target_summary("dup0000000000000000000000f", "dup"),
+        target_summary("dup0000000000000000000000g", "dup"),
+        target_summary("gone000000000000000000000h", "gone"),
+        api_summary("api00000000000000000000g00", "github"),
+        api_summary("api00000000000000000000g01", "badlist"),
+        api_summary("api00000000000000000000g02", "short"),
+    ])
+    .await;
+    let good = fill(ITEM_API, "{{CREDENTIAL}}", CREDENTIAL);
+    let mut bad_list = good.clone();
+    set_field(&mut bad_list, "list", Some("SENTINEL-list"));
+    let short = fill(ITEM_API, "{{CREDENTIAL}}", "SENTINEL");
+    mount_item(&server, "api00000000000000000000g00", &good).await;
+    mount_item(&server, "api00000000000000000000g01", &bad_list).await;
+    mount_item(&server, "api00000000000000000000g02", &short).await;
+
+    let probe = backend(&server).probe_items().await;
+
+    assert_eq!((probe.targets, probe.api_secrets), (1, 1));
+    let problems = probe.problems.join("\n");
+    for (item, field) in [
+        ("nousers", "users"),
+        ("badmode", "mode"),
+        ("Not\\nA Name", "title"),
+        ("dup", "title"),
+        ("badlist", "list"),
+        ("short", "credential"),
+    ] {
+        let named = format!("item \"{item}\": field \"{field}\"");
+        assert!(problems.contains(&named), "{named}: {problems}");
+    }
+    assert_eq!(probe.problems.len(), 6, "{problems}");
+    assert_eq!(probe.unread.len(), 1, "{:?}", probe.unread);
+    assert!(probe.unread[0].contains("gone"), "{:?}", probe.unread);
+    let shown = format!("{probe:?}");
+    for value in [CREDENTIAL, "SENTINEL"] {
+        assert!(!shown.contains(value), "{shown}");
+    }
+}
+
+#[tokio::test]
+async fn doctor_counts_withdrawn_items_and_fails_on_an_unknown_state() {
+    let in_state = |id: &str, tag: &str, state: &str| {
+        let mut item = summary(id, id, tag);
+        item["state"] = json!(state);
+        item
+    };
+    let server = with_target_summaries(vec![
+        target_summary("pi00000000000000000000000a", "pi"),
+        in_state("old1", "warden:ssh-target", "ARCHIVED"),
+        in_state("old2", "warden:release-signing", "DELETED"),
+        in_state("other", "personal", "ARCHIVED"),
+        in_state("odd", "warden:api-secret", "SOMETHING"),
+    ])
+    .await;
+    let probe = backend(&server).probe_items().await;
+    assert_eq!((probe.targets, probe.api_secrets), (1, 0));
+    assert_eq!(probe.withdrawn, 2, "only those with a warden tag");
+    assert_eq!(probe.problems.len(), 1, "{:?}", probe.problems);
+    assert!(
+        probe.problems[0].contains("unknown state for item \"odd\""),
+        "{:?}",
+        probe.problems
+    );
+    assert_eq!(probe.unread, [] as [String; 0]);
+}
+
+#[tokio::test]
 async fn offers_name_no_vault_or_item_id() {
     let server = with_target_summaries(vec![
         target_summary("pi00000000000000000000000a", "pi"),

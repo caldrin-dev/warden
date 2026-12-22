@@ -148,6 +148,24 @@ async fn item_deleted_after_approval_is_refused() {
     assert_eq!(proxied.status, 200);
 }
 
+/// `GET /v1/offers` may list an item for a minute after it is gone. A call reads the
+/// item itself, so it is refused at once.
+#[tokio::test]
+async fn an_item_still_listed_after_its_deletion_cannot_be_used() {
+    let s = setup().await;
+    let listed = async || {
+        let offers = s.broker.api_get(&s.key, "/v1/offers").await.json();
+        offers["api_secrets"][0]["name"].clone()
+    };
+    assert_eq!(listed().await, "svc");
+    s.broker.backend.remove_api_secret("svc");
+    let resp = get(&s, "/v1/hello").await;
+    assert_eq!(resp.status, StatusCode::CONFLICT, "{}", resp.body);
+    assert_eq!(resp.body, POLICY_CHANGED);
+    assert!(s.upstream.received().is_empty());
+    assert_eq!(listed().await, "svc");
+}
+
 /// A secret backend that is down at call time gives a fixed 503 that does
 /// not carry the backend's own words; the call is audited and never sent.
 #[tokio::test]

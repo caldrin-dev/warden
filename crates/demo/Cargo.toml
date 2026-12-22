@@ -33,6 +33,7 @@ hyper-util.workspace = true
 rcgen.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
+ssh-key.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true

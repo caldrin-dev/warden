@@ -560,6 +560,17 @@ fn key_parsing_normalises_and_fingerprints() {
     assert!(p256.fingerprint().starts_with("SHA256:"));
 }
 
+/// Enrollment refuses the second encoding of a P-256 key, which would have
+/// its own fingerprint and so could be registered to a second agent.
+#[test]
+fn add_key_agent_refuses_a_compressed_p256_point() {
+    // `P256` with its point in compressed form.
+    let compressed = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAAAhAyWJQpSZmFxJPPeU/PDoB2NnjgwLS2wmaVYl88TcOy3g bot@host";
+    let refused = parse(compressed).unwrap_err();
+    assert_eq!(refused, PublicKeyError::CompressedPoint);
+    assert!(refused.to_string().contains("uncompressed"), "{refused}");
+}
+
 #[test]
 fn add_key_agent_refuses_disallowed_types() {
     for (line, expected) in [

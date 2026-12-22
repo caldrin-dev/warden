@@ -113,18 +113,31 @@ it. The [threat model](threat-model.md) says what is checked.
 
 ### Request limits
 
-Automatic approvals and reuse of an active grant count as new requests.
+A request that is approved automatically or gets an active grant back counts as a new
+request like any other. GitHub token calls are counted apart, as described below.
 Configure rules and review decisions in the owner UI. See
 [Automatic approvals](github-app.md#automatic-approvals).
 
 Each agent has its own allowance, so that it cannot flood the owner with
-notifications or grow the database. With the defaults, one agent can have 5
-requests waiting and make 10 new ones every 10 minutes. Every request stored
-counts towards the 10, whatever became of it, including cancelled ones. A
-duplicate of a request already pending is answered with that request and does
-not count, and neither does a request that the policy refuses. A request over the
-limits is refused before the secret backend is read for it, unless it may repeat a
-pending API request, as only the policy tells.
+notifications, grow the database or keep the secret backend busy. With the
+defaults, one agent can have 5 requests waiting and make 10 new ones every 10
+minutes. A request counts from the moment the broker looks up its policy, once,
+whatever becomes of it: cancelled, refused by the policy, or failed because the
+backend or GitHub could not be reached. A request that repeats a pending one is
+answered with that one, without reading the backend, and does not count. An API
+request does so only when it asks in the same words, with the same methods and path:
+otherwise only the policy tells that it is the same, so it counts, although it is
+still answered with the pending one.
+
+`POST /v1/github-token` calls that check an automatic approval rule because no live
+grant covers them have an allowance of their own, as large as the one for new
+requests and over the same window: 10 every 10 minutes by default. Each counts,
+whether it gets a grant, is not covered by the rule or fails, so calls that
+keep failing do not hold back the agent's requests, and requests, pending ones
+included, do not hold back these calls. A grant made this way does not
+count as a new request. A call over this limit is recorded as `github_token_refused`
+like any refused token call, without the `request_limited` entry and the notification
+described below.
 
 An agent over a limit gets `429` with a `Retry-After` header and a message
 saying how long to wait. A request held back by the limit on new requests waits
@@ -133,9 +146,10 @@ setting. One held back by the pending limit waits 10 minutes at most, when a
 pending request expires, and less if the owner decides one or the agent cancels
 one. An agent's refusals do not use up another agent's allowance or stop the
 owner from deciding. The limits are checked before the policy, so a refused
-request does not read 1Password Connect, which is shared with everyone else. The
-exception is an API request for a secret the agent already has a request pending
-or a live device read for: only the policy tells whether it repeats that one.
+request does not read 1Password Connect, which is shared with everyone else. A
+renewal the owner starts is held to the agent's stored requests only, not to those
+that failed or were refused, and when a limit refuses it, the page says so and
+nothing is recorded against the agent.
 
 The first refusal is recorded in the audit log as `request_limited`. Further
 ones are counted and written at most once a minute. The owner gets one
@@ -200,7 +214,9 @@ there.
 | `healthcheck` | Requests `/healthz` on `WARDEN_API_LISTEN` (loopback when it is `0.0.0.0`); exits 0 when healthy, 1 otherwise. For container health checks. | `WARDEN_API_LISTEN` (optional) |
 
 Agent names match `^[a-z0-9][a-z0-9-]{0,31}$`. A key belongs to one agent,
-and a revoked agent keeps its key: make a new key after a revocation.
+and a revoked agent keeps its key: make a new key after a revocation. A P-256
+public key line must hold its point in uncompressed form, as OpenSSH writes it,
+so that one key cannot be registered twice under two encodings.
 
 ### Checking a setup
 
@@ -236,10 +252,11 @@ deployment exits 7 with `--strict`.
 | `plain-http` | Every service URL is `https`, or goes to a host that is clearly local or private; the detail names those that use plain `http`. | A variable in `WARDEN_ALLOW_PLAIN_HTTP` sends plain `http` to any other host: warden cannot see whether that path is safe. |
 | `connect.reachable` | Connect answers. | The vault name is unusable. |
 | `connect.token` | Connect accepts the token. | Connect gave no useful answer. |
-| `connect.vault` | The token can see `WARDEN_OP_VAULT`. | Connect gave no useful answer, or refused the token. |
+| `connect.vault` | The token can see exactly one vault named `WARDEN_OP_VAULT`. | Connect gave no useful answer, or refused the token. |
 | `connect.token-read-only` | Never. | Always: Connect does not report a token's permissions, and doctor will not attempt a write. Check how the token was created. |
+| `connect.items` | Every item tagged `warden:ssh-target` or `warden:api-secret` is valid, by the rules a request applies, or there is none. A failure names each unusable item and field, never a value: a missing or malformed field, a title that is not a valid name or that two items share, or a `list` value that is not `full`, `name` or `hidden`. An item of these two kinds in a state Connect does not document is a failure too. The detail counts the archived and deleted items with any warden tag, which are ignored. | Connect or the vault is not usable, or Connect could not answer for an item. |
 | `ssh-ca` | The CA key loads, or there is no CA item and no certificate target needs one. | Connect or the vault is not usable, or a target item cannot be read. |
-| `commit-signing` | The commit signing key loads, or none is configured, which leaves signing off. A key that cannot be used, or that is also the SSH CA key, is a failure. | Connect or the vault is not usable, or the key cannot be read. |
+| `commit-signing` | The commit signing key loads, or none is configured, which leaves signing off. A key that cannot be used, or that is also the SSH CA key or a release signing key, is a failure, and so is a CA or release signing key that cannot be read to compare. | Connect or the vault is not usable, or the key cannot be read. |
 | `github-app` | The GitHub App loads, or none is configured, which leaves GitHub tokens off. An item that cannot be used is a failure: duplicate owners or installation IDs, missing owners with multiple `warden:github-app` items, a missing or empty field, an `installation_id` that is not a positive number, a `default_permissions` or `extra_permissions` that is repeated, empty, or malformed, or a `default_permissions` that holds a sensitive permission (named, never quoted), an encrypted, non-RSA or short key, or a body Connect sent that cannot be read. The live broker checks GitHub’s level support, App and installation separately. | Connect or the vault is not usable, or Connect could not answer for the item. |
 | `release-signing` | The release signing keys load and differ from one another, the commit signing key and the SSH CA key, or none is configured. It names each repository, never a key. An item that cannot be used is a failure, and so is a key shared with another item, with the commit signing key or with the CA, or, once there is at least one release item, a commit signing key or CA that exists but cannot be read. It cannot tell whether GitHub trusts a key. | Connect or the vault is not usable, or Connect could not answer for an item. |
 | `release-app` | The release GitHub App loads, or none is configured. An item that cannot be used is a failure: duplicate owners or missing owners among multiple `warden:github-release-app` items, a missing or empty field, or an encrypted, non-RSA or short key. It cannot tell whether GitHub still accepts the App. | Connect or the vault is not usable, or Connect could not answer for the item. |

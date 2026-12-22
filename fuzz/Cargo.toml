@@ -1,4 +1,4 @@
-# Fuzz targets, run with cargo-fuzz: see "Fuzzing" in AGENTS.md. The empty
+# Fuzz targets, run with cargo-fuzz: see AGENTS.md here. The empty
 # [workspace] keeps this crate out of the main workspace, so workspace builds,
 # tests and the image never compile it. It has its own Cargo.lock, which the
 # crate-age check and `cargo deny` cover as well.

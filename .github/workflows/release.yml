@@ -17,7 +17,7 @@ name: release
 # the failed jobs, never all of them: the image would be rebuilt, and its tag, once set,
 # never moves (scripts/tag-image.sh). The workflow never publishes that draft:
 # the owner signs its manifest with scripts/sign-release.sh, using a key that is
-# not on GitHub, and then publishes it (see "Releases" in AGENTS.md). This
+# not on GitHub, and then publishes it (see docs/releasing.md). This
 # repository has immutable releases, so a published release cannot gain files,
 # and they must be on the draft first.
 
@@ -595,7 +595,7 @@ jobs:
             echo 'Do not publish anything from this run. Without a draft there is nothing to'
             echo 'sign. Rerun the failed jobs, not all of them: rebuilt images differ, and the'
             echo 'image tag never moves. If this run was refused for that reason, no rerun can'
-            echo 'finish it: AGENTS.md (Releases) says what to do. If it says the archives are'
+            echo 'finish it: docs/releasing.md says what to do. If it says the archives are'
             echo 'not the ones that were attested, treat that as a possible compromise and'
             echo 'investigate first.'
           } >> "$GITHUB_STEP_SUMMARY"
