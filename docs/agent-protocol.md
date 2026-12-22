@@ -1352,10 +1352,12 @@ Errors:
   owner was told`: the grant has used its calls for this UTC day (10000 by default, set by
   the owner with `WARDEN_PROXY_MAX_CALLS_PER_DAY`). Every further call on it fails the same
   way until 00:00 UTC, so do not retry before then. Stop and tell the person. Other grants
-  are not affected. A call refused by the checks before it started (a 400, a changed
-  secret, a grant already over, or the concurrent-call 429 above) does not use the budget.
-  Any other call counts, even if it then fails before it reaches the API: its start could
-  not be recorded, the grant ended meanwhile, or the API could not be reached.
+  are not affected. A call is counted once it has passed every check, just before its start
+  is recorded. One refused before that uses none of the budget: a 400, a changed secret, a
+  grant already over, a device's GET that is not the exact one approved (403), the secret
+  backend unavailable (503), or the concurrent-call 429 above. A counted call stays counted
+  even if it then fails before it reaches the API: its start could not be recorded, the
+  grant ended meanwhile, or the API could not be reached.
 - `502`, `504`: the upstream failed, timed out (30 s per call), sent a
   compressed, partial or oversized (over 1 MiB by default) response, or one in a charset the
   broker cannot check for the secret; the message is

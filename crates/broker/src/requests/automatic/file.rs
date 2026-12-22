@@ -1,6 +1,6 @@
 //! File changes may cut an approved scope. Only the passkey path may reset it.
 use super::{
-    AgentName, AuditEvent, AuditOutcome, InstallationPermissions, PermissionSet, RepoName,
+    AgentName, AuditEvent, AuditOutcome, Id, InstallationPermissions, PermissionSet, RepoName,
     RequestError, Requests, Rule, RuleInput, RuleScope, RuleTarget, StoredEntries, Window, begin,
     commit_with_entries, detached, end_rule_grants, refused,
 };
@@ -186,47 +186,9 @@ impl Requests {
     async fn reconcile_file(&self, path: &Path) -> Result<Vec<FileEntry>, RequestError> {
         let mut stopped = Vec::new();
         let mut stored = Vec::new();
-        let entries = {
-            let _pass = self.file_pass.lock().await;
-            // The rules first: one approved from a newer file than the one read here
-            // then has another generation, and is left alone.
-            let rules = self.automatic_rules().await?;
-            let entries = read(path).await;
-            for rule in rules {
-                let RuleTarget::Installation { permissions, .. } = &rule.scope.target else {
-                    continue;
-                };
-                if rule.state != "enabled" {
-                    continue;
-                }
-                let reduced = entries
-                    .iter()
-                    .flatten()
-                    .find(|entry| entry.matches(&rule.scope))
-                    .map(|entry| intersect(permissions, &entry.desired()))
-                    .filter(|reduced| {
-                        !matches!(reduced, InstallationPermissions::Selected(set)
-                            if set.is_only_metadata())
-                    });
-                match reduced {
-                    Some(reduced) if reduced == *permissions => {}
-                    Some(reduced) => stored.extend(self.reduce_rule(&rule, &reduced).await?),
-                    None => match self
-                        .stop_rule(&rule.id, "needs_review", Some(rule.generation))
-                        .await
-                    {
-                        Ok(entries) => {
-                            stopped.push(rule.id);
-                            stored.push(entries);
-                        }
-                        Err(RequestError::NotFound) => {}
-                        Err(error) => return Err(error),
-                    },
-                }
-            }
-            entries
-        };
-        // Only now, so that the log delays neither the next rule nor the next pass.
+        let pass = self.cut_rules(path, &mut stopped, &mut stored).await;
+        // Only now, so that the log delays neither the next rule nor the next pass, and
+        // before a failed pass returns: the rules cut before it failed stay cut.
         if !stored.is_empty()
             && self.settle_entries(&StoredEntries::all(stored)).await == AuditOutcome::Missing
         {
@@ -234,12 +196,63 @@ impl Requests {
                 self.tell_owner_unaudited(format!("Stopping automatic approval rule {id}"));
             }
         }
+        let entries = pass?;
         if entries.is_none() {
             tracing::error!(
                 "GitHub permission file missing or invalid. Installation rules disabled"
             );
         }
         Ok(entries.unwrap_or_default())
+    }
+
+    /// Cut the enabled rules to what the file at `path` allows, up to the first error.
+    /// Returns the file's entries, or `None` if it is missing or invalid. Adds the rules
+    /// it stopped to `stopped` and the audit entries it stored to `stored`, which the
+    /// caller settles even after an error.
+    async fn cut_rules(
+        &self,
+        path: &Path,
+        stopped: &mut Vec<Id>,
+        stored: &mut Vec<StoredEntries>,
+    ) -> Result<Option<Vec<FileEntry>>, RequestError> {
+        let _pass = self.file_pass.lock().await;
+        // The rules first: one approved from a newer file than the one read here
+        // then has another generation, and is left alone.
+        let rules = self.automatic_rules().await?;
+        let entries = read(path).await;
+        for rule in rules {
+            let RuleTarget::Installation { permissions, .. } = &rule.scope.target else {
+                continue;
+            };
+            if rule.state != "enabled" {
+                continue;
+            }
+            let reduced = entries
+                .iter()
+                .flatten()
+                .find(|entry| entry.matches(&rule.scope))
+                .map(|entry| intersect(permissions, &entry.desired()))
+                .filter(|reduced| {
+                    !matches!(reduced, InstallationPermissions::Selected(set)
+                        if set.is_only_metadata())
+                });
+            match reduced {
+                Some(reduced) if reduced == *permissions => {}
+                Some(reduced) => stored.extend(self.reduce_rule(&rule, &reduced).await?),
+                None => match self
+                    .stop_rule(&rule.id, "needs_review", Some(rule.generation))
+                    .await
+                {
+                    Ok(entries) => {
+                        stopped.push(rule.id);
+                        stored.push(entries);
+                    }
+                    Err(RequestError::NotFound) => {}
+                    Err(error) => return Err(error),
+                },
+            }
+        }
+        Ok(entries)
     }
 
     pub(crate) async fn sync_github_file(&self) -> Result<(), RequestError> {

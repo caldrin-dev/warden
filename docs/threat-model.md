@@ -922,7 +922,8 @@ These were recorded during implementation and are accepted for this release.
   per side can remain at the boundary. Compressed responses are refused
   because they cannot be inspected, and so are answers that say they are partial, because
   the secret could be split between two. An answer cut by a query parameter, such as a page
-  of a listing, does not say so and passes. The real control is the destination rule.
+  of a listing, passes, also when it has a `Content-Range` that does not count bytes and a
+  status other than 206. The real control is the destination rule.
 - **Revoking stops a call in flight, but cannot undo it.** A revoke refuses new
   calls and stops those already out: the connection to the upstream closes and the
   agent gets a 409, including while a response is still arriving. A revocation does

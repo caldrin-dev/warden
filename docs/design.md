@@ -498,8 +498,12 @@ A refusal is a 400 whose message names the rule, never the secret.
 response with any other `Content-Encoding` or a `Transfer-Encoding` other than
 `chunked` or `identity` (502), because redaction cannot see inside compressed
 data. A partial answer is refused (502) too, as a secret could be split between two of
-them: status 206 or 226, any `Content-Range` or `IM` header, or a `Content-Type` of
-`multipart/byteranges` or `multipart/x-byteranges`. It also refuses (502) a response whose `Content-Type` declares a charset
+them: status 206 or 226, an `IM` header, a `Content-Type` of
+`multipart/byteranges` or `multipart/x-byteranges`, or a `Content-Range`, unless each one
+names a unit other than `bytes` (`id a..b`) or has PostgREST's form without a unit
+(`0-14/*`, `*/0`): some APIs page with those on ordinary answers. Status 206 is refused
+whatever the unit, because nothing makes a unit the proxy does not know end between two
+values, and a range without a unit can be one of bytes. It also refuses (502) a response whose `Content-Type` declares a charset
 redaction cannot read: anything but UTF-8, a list of charsets that write ASCII as
 ASCII bytes, UTF-16 and UTF-32. Names are compared without punctuation. A response
 that declares none passes, and so does an empty charset, `none`, `null` or

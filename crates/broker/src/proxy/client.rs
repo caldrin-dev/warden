@@ -283,8 +283,12 @@ fn refuse_encoded(headers: &HeaderMap) -> Result<(), ProxyError> {
 }
 
 /// Refuse a response that says it is a part of one, or a difference from an earlier
-/// one, whatever was asked: status 206 or 226, a `Content-Range` or `IM` header, or
-/// one of the types made of byte ranges.
+/// one, whatever was asked: status 206 or 226, an `IM` header, one of the types made of
+/// byte ranges, or a `Content-Range` that [`is_page_range`] does not accept.
+///
+/// Status 206 is refused whatever its `Content-Range` says. RFC 9110 lets a server define
+/// range units of its own, and nothing makes them end between two values of a body. A
+/// range without a unit can as well be one of bytes from a server that left the unit out.
 fn refuse_partial(status: StatusCode, headers: &HeaderMap) -> Result<(), ProxyError> {
     let of_ranges = headers.get_all(CONTENT_TYPE).iter().any(|value| {
         value.as_bytes().split(|b| b",;".contains(b)).any(|part| {
@@ -294,7 +298,7 @@ fn refuse_partial(status: StatusCode, headers: &HeaderMap) -> Result<(), ProxyEr
         })
     });
     if matches!(status, StatusCode::PARTIAL_CONTENT | StatusCode::IM_USED)
-        || headers.contains_key(CONTENT_RANGE)
+        || !headers.get_all(CONTENT_RANGE).iter().all(is_page_range)
         || headers.contains_key("im")
         || of_ranges
     {
@@ -302,6 +306,43 @@ fn refuse_partial(status: StatusCode, headers: &HeaderMap) -> Result<(), ProxyEr
     } else {
         Ok(())
     }
+}
+
+/// Whether a `Content-Range` is one that APIs page with on ordinary answers: a range in
+/// a named unit other than bytes (Heroku: `id a..b`), or the form of `PostgREST`, which
+/// names no unit (`0-14/*`). Anything else may count bytes, so it is not.
+fn is_page_range(value: &HeaderValue) -> bool {
+    let is_token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+    let Ok(value) = value.to_str() else {
+        return false;
+    };
+    // At every comma, as several headers can have been joined into one.
+    let counts_bytes = value.split(',').any(|part| {
+        part.trim()
+            .split(|c| !is_token(c))
+            .next()
+            .is_some_and(|unit| unit.eq_ignore_ascii_case("bytes"))
+    });
+    let names_unit = value.split_once(' ').is_some_and(|(unit, range)| {
+        // A digit or `*` first is a range without its unit, not a unit.
+        unit.starts_with(|c: char| c.is_ascii_alphabetic())
+            && unit.chars().all(is_token)
+            && !range.trim().is_empty()
+    });
+    !counts_bytes && (names_unit || is_postgrest_range(value))
+}
+
+/// Whether `value` is `<first>-<last>` or, for no rows, `*`, then `/` and the number of
+/// rows or, when it was not counted, `*`.
+fn is_postgrest_range(value: &str) -> bool {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    value.split_once('/').is_some_and(|(range, size)| {
+        let range_ok = range == "*"
+            || range
+                .split_once('-')
+                .is_some_and(|(first, last)| is_number(first) && is_number(last));
+        range_ok && (size == "*" || is_number(size))
+    })
 }
 
 /// Response headers that describe the connection or the body's framing, not
@@ -436,11 +477,74 @@ mod tests {
             );
         }
         for status in [StatusCode::PARTIAL_CONTENT, StatusCode::IM_USED] {
+            for any in [
+                headers(&[]),
+                headers(&[("content-range", "id a..b")]),
+                headers(&[("content-range", "0-24/321")]),
+            ] {
+                assert_eq!(
+                    refuse_partial(status, &any),
+                    Err(ProxyError::Partial),
+                    "{status} {any:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_content_range_passes_only_when_it_does_not_count_bytes() {
+        for ok in [
+            // PostgREST names no unit, and sends the last two for an empty result.
+            "0-14/*",
+            "0-24/3573458",
+            "*/0",
+            "*/*",
+            "id a..b",
+            "items 0-14/100",
+            "name bytes..words",
+        ] {
+            let ok = headers(&[("content-range", ok)]);
+            assert_eq!(refuse_partial(StatusCode::OK, &ok), Ok(()), "{ok:?}");
+        }
+        for bad in [
+            "bytes 0-9/40",
+            "Bytes 0-9/40",
+            "bytes */40",
+            "bytes  0-9/40",
+            "bytes\t0-9/40",
+            "bytes=0-9/40",
+            "bytes",
+            // Several headers joined into one.
+            "items 0-1/2, bytes 0-9/40",
+            "0-14/*,BYTES 0-9/40",
+            // No unit, and not PostgREST's form.
+            "",
+            "items",
+            "0-9",
+            "0-/40",
+            "-9/40",
+            "0-9/",
+            "0-9/4x",
+            "0-9 /40",
+            "* /40",
+            "\"bytes\" 0-9/40",
+            "it(ems 0-9/40",
+        ] {
+            let bad = headers(&[("content-range", bad)]);
             assert_eq!(
-                refuse_partial(status, &headers(&[])),
-                Err(ProxyError::Partial)
+                refuse_partial(StatusCode::OK, &bad),
+                Err(ProxyError::Partial),
+                "{bad:?}"
             );
         }
+        let mixed = headers(&[
+            ("content-range", "items 0-1/2"),
+            ("content-range", "bytes 0-9/40"),
+        ]);
+        assert_eq!(
+            refuse_partial(StatusCode::OK, &mixed),
+            Err(ProxyError::Partial)
+        );
     }
 
     #[test]

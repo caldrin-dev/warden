@@ -234,8 +234,9 @@ All notable changes to this project are recorded here. The format follows
   a rule ends its grants even while the audit log is stalled, and no longer holds up the
   expiry of requests.
 - Proxied calls refuse an answer that says it is partial (status 206 or 226, a
-  `Content-Range` or `IM` header, `multipart/byteranges`) with a 502, and the request
-  headers `Request-Range` and `A-IM`, so that redaction sees whole answers.
+  `Content-Range` in bytes or an unknown form, an `IM` header, `multipart/byteranges`)
+  with a 502, and the request headers `Request-Range` and `A-IM`, so that redaction sees
+  whole answers. See [Upgrading](docs/upgrading.md#stricter-proxy-checks).
 - A relay session that is revoked, stopped or fails while it is being set up always cuts
   its connection to the target. It could stay open until its keepalives failed.
 - A relay login refused by the limit on sessions writes a `relay_session_refused` audit

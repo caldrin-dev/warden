@@ -12,12 +12,11 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use warden_broker::policy::RelayCredential;
-use warden_broker::relay::RelayLimits;
 use warden_broker::testkit::wait;
 
 use super::{
-    Setup, TARGET, approved_agent, await_events, key_target, key_target_with, login, nas_pinned,
-    openssh_private, random_key,
+    Setup, TARGET, approved_agent, await_events, key_target, login, nas_pinned, openssh_private,
+    random_key,
 };
 
 /// Well before the 90 s and more that the relay's keepalives take to give up on a
@@ -148,11 +147,7 @@ async fn revoking_while_the_target_starts_the_session_cuts_its_connection() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_target_that_does_not_start_the_session_in_time_is_cut_off() {
-    let s = key_target_with(RelayLimits {
-        onward_timeout: Duration::from_secs(5),
-        ..RelayLimits::default()
-    })
-    .await;
+    let s = key_target().await;
     let (in_exchange, closed) = stuck_target(&s).await;
     let agent = approved_agent(&s.broker, "bot").await;
     let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
