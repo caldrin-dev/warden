@@ -2,8 +2,9 @@
 
 warden reads its policy from a 1Password vault through a
 [1Password Connect](https://developer.1password.com/docs/connect/) server.
-Nothing is cached: every request reads the items afresh, so an edit in
-1Password takes effect on the next request.
+Every request, approval and use reads the items afresh, so an edit in
+1Password takes effect on the next request. Only what `warden list` and
+`warden prime` show can be up to a minute old, `list` included.
 
 - The vault is named by `WARDEN_OP_VAULT` (default `Warden`). Keep it for
   warden's items only.

@@ -677,16 +677,20 @@ Responses:
 - `404`: `unknown target <name>` or `unknown API secret <name>`.
 - `409`: `{"error":"this public key is already bound to another request or grant"}`.
 - `429`: the agent is over a limit: by default 5 requests pending at once and
-  10 new requests per 10 minutes, cancelled ones included. The `Retry-After`
+  10 new requests per 10 minutes, cancelled, refused and failed ones included. The `Retry-After`
   header gives the wait in seconds, and the message says which limit it is. Wait
   that long or, for the pending limit, cancel a request. Nothing is stored and
   the owner is not asked about this request. A duplicate of a pending request
-  (below) is never refused this way.
+  (below) is never refused this way, if an API request gives the same `methods` and
+  `path_prefix` as the pending one, or leaves out the same ones.
 - `401`, `413`, `415`, `500`, `503`: see section 5.
 
 **Only one pending request per agent and target (or secret and scope).**
 If one is already pending, the broker answers `201` with *that* request's
-id and fingerprint instead of making a new one. To tell, compute the
+id and fingerprint instead of making a new one. For SSH this goes by the target
+alone: the answer is the pending request even if yours names another account, also
+one the target does not allow, and approving it gives access only to the account
+the pending request names. To tell, compute the
 fingerprint of your own request and compare: it is the first 6 bytes of
 the SHA-256 of the JSON array `[<agent name>, <request body>]`, as lowercase
 hex in groups of four (`xxxx-xxxx-xxxx`). The broker hashes its own compact
@@ -877,6 +881,13 @@ the `session` label of the request it was approved for:
 What this agent may ask for. Signed; no body. It decides no access, asks no one,
 notifies no one and creates no request, and the audit log does not record it: the log
 holds decisions and grants. The broker's own log notes that an agent listed offers.
+
+The answer is the same for every agent and can be up to a minute old: an item the owner
+adds, changes, hides or removes shows as such within 60 seconds, or 5 seconds after the
+broker's read ended if that read took longer than 55. An answer with something
+in `unavailable`, and the `503`, are given again for 5 seconds before the broker reads
+again. This is only the list: a request, an approval and a use each read the policy as it
+is. There is no limit on how often an agent asks, so this call is never answered `429`.
 
 `200`:
 
@@ -1176,6 +1187,10 @@ Which grant a token comes from, when several cover the repository (one per set o
   spend this budget. Once a new mint is needed under a grant, the
   broker charges the attempt before live App and permission checks,
   even if verification later fails.
+- `429` `{"error":"too many GitHub token calls under an automatic approval: …"}` with a
+  `Retry-After` header: no live grant covers the call, and the agent has made 10 such
+  calls (by default) in the last 10 minutes that checked an automatic approval, refused
+  and failed ones included. This limit is apart from the one on new requests.
 - `503` `{"error":"GitHub could not issue a token; try again later"}`, or `{"error":"secret
   backend unavailable"}`. Nothing GitHub said is passed on.
 - `500`: no token, as with an entry that cannot be written to the audit log.
@@ -1319,7 +1334,9 @@ Errors:
 - `404` `{"error":"not found"}`: unknown id, or another agent's grant.
 - `409`: the grant cannot be used: `grant revoked`, `grant expired`,
   `grant is not for API access`, `policy changed; request access again` (the
-  owner changed the secret's policy after approval), or, when this happens
+  owner changed the secret's policy after approval; for a device's standing read it is
+  `policy changed; revoke this grant, then request access again`, as asking again gives
+  the same grant until it is revoked or ends), or, when this happens
   while the call is out, `grant revoked during the call` / `grant expired
   during the call` (the call is stopped and nothing of its response is returned).
   Its outcome upstream is unknown: the upstream may have acted on it, so do not

@@ -50,6 +50,10 @@ const PROXY_BODY_LIMIT: usize = 2 * 1024 * 1024;
 /// grant (or the secret is gone).
 const POLICY_CHANGED: &str = "policy changed; request access again";
 
+/// [`POLICY_CHANGED`] for a device's standing read: asking again would give the same
+/// grant for as long as it lives.
+const READ_POLICY_CHANGED: &str = "policy changed; revoke this grant, then request access again";
+
 /// Longest a status request may wait for a change, in seconds.
 const MAX_WAIT_SECS: u64 = 30;
 

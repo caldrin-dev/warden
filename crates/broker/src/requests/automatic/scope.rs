@@ -225,6 +225,17 @@ fn read_slot(repo: &RepoName, permissions: &PermissionSet) -> (String, String) {
 }
 
 impl Requests {
+    /// Whether `agent` has an enabled installation rule, for any owner. Reads storage only.
+    pub(super) async fn has_installation_rule(
+        &self,
+        agent: &AgentName,
+    ) -> Result<bool, RequestError> {
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM automatic_rules WHERE agent = ? AND state = 'enabled' AND repository LIKE 'installation:%')")
+            .bind(agent.as_str()).fetch_one(&self.pool).await?)
+    }
+
+    /// The installation rule of `agent` for `owner`. Can read the owner's App, so the
+    /// caller holds a [`Place`](crate::requests::limits::Place).
     pub(super) async fn installation_rule(
         &self,
         agent: &AgentName,
@@ -243,9 +254,7 @@ impl Requests {
                 )
                 .await;
         }
-        let enabled: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM automatic_rules WHERE agent = ? AND state = 'enabled' AND repository LIKE 'installation:%')")
-            .bind(agent.as_str()).fetch_one(&self.pool).await?;
-        if !enabled {
+        if !self.has_installation_rule(agent).await? {
             return Ok(None);
         }
         let digest = self
