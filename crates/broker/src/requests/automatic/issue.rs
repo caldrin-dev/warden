@@ -313,7 +313,7 @@ impl Requests {
         at: i64,
     ) -> Result<Live, RequestError> {
         if candidate.file_managed {
-            self.reconcile_locked().await?;
+            self.sync_github_file().await?;
         }
         let mut conn = self.pool.acquire().await?;
         if !candidate.current(&mut conn, requested, checked, at).await? {
@@ -381,7 +381,7 @@ impl Requests {
         record(&self.audit, events, &transition).await?;
         let applied = async {
             if candidate.file_managed {
-                self.reconcile_locked().await?;
+                self.sync_github_file().await?;
             }
             let mut tx = begin(&self.pool).await?;
             let now = self.clock.now();
