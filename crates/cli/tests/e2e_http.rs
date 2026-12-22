@@ -16,6 +16,8 @@ use warden_broker::testkit::upstream::BINARY_BODY;
 use warden_broker::testkit::{CapturingNotifier, HttpsUpstream, TestBroker};
 use warden_broker_proto::Window;
 
+#[path = "e2e_http/closed_output.rs"]
+mod closed_output;
 #[path = "e2e_http/local_failures.rs"]
 mod local_failures;
 

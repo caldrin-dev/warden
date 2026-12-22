@@ -3,6 +3,8 @@
 //! `e2e_http.rs`), and help and version output is a success. `warden prime`
 //! informs, so it is a success even before `warden login`.
 
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixDatagram;
 use std::process::{Command, Output, Stdio};
 
 use tempfile::TempDir;
@@ -11,6 +13,10 @@ const EXIT_USAGE: i32 = 64;
 
 /// Runs `warden <args>` with nothing to read: none of these reach a command.
 fn warden(args: &[&str]) -> Output {
+    warden_writing_to(args, Stdio::piped(), Stdio::piped())
+}
+
+fn warden_writing_to(args: &[&str], stdout: Stdio, stderr: Stdio) -> Output {
     let home = TempDir::new().unwrap();
     Command::new(env!("CARGO_BIN_EXE_warden"))
         .args(args)
@@ -18,8 +24,35 @@ fn warden(args: &[&str]) -> Output {
         .env("XDG_STATE_HOME", home.path().join("state"))
         .env_remove("WARDEN_AGENT_KEY")
         .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
         .output()
         .unwrap()
+}
+
+/// An output that refuses every write, as on a full disk: a socket with no peer.
+fn unwritable() -> Stdio {
+    OwnedFd::from(UnixDatagram::unbound().unwrap()).into()
+}
+
+/// The commands a session hook runs: one that failed would stop the session, or
+/// hide the rules.
+#[test]
+fn prime_and_the_hooks_exit_0_when_nothing_can_be_written() {
+    for args in [
+        &["prime"][..],
+        &["prime", "--brief"],
+        &["hook", "session-start"],
+        &["hook", "check"],
+    ] {
+        let out = warden_writing_to(args, unwritable(), Stdio::piped());
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+        let out = warden_writing_to(args, unwritable(), unwritable());
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+    }
+    // Any other command fails.
+    let out = warden_writing_to(&["--version"], unwritable(), Stdio::piped());
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
 }
 
 fn stderr(out: &Output) -> String {

@@ -3,6 +3,7 @@
 
 use std::io::{BufRead as _, IsTerminal as _};
 use std::path::PathBuf;
+use warden_broker_proto::output::{eprint, eprintln};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use url::Url;

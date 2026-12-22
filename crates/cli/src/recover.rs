@@ -9,6 +9,7 @@
 use anyhow::Result;
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::github_permissions::GrantedPermissions;
+use warden_broker_proto::output::println;
 use warden_broker_proto::{
     Access, GrantAccess, GrantView, Id, ListedGrant, PendingRequest, SessionLabel,
 };
@@ -278,11 +279,11 @@ pub async fn collect(grant_id: &Id) -> Result<()> {
         }
         Err(message) => return Err(Exit::new(EXIT_NO_GRANT, message).into()),
     };
-    announce(&grant);
-    if let GrantAccess::Api(api) = &grant.access {
-        println!("{}", api_scope(api));
-    }
-    Ok(())
+    let scope = match &grant.access {
+        GrantAccess::Api(api) => Some(api_scope(api)),
+        _ => None,
+    };
+    announce(&grant, scope.as_deref())
 }
 
 #[cfg(test)]

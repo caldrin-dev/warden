@@ -16,6 +16,7 @@
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::Path;
+use warden_broker_proto::output::eprintln;
 
 use anyhow::{Context as _, Result, anyhow};
 use serde::{Deserialize, Serialize};
