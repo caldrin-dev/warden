@@ -1,11 +1,17 @@
 //! `GET /v1/offers`: what this agent may ask for.
 //!
 //! It decides no access, asks no one, creates no request and is not an audited
-//! request: the audit log records decisions and grants. Every source is read fresh
-//! from the backend, all of them at once. A source that cannot be read is named in
-//! `unavailable` and the rest of the answer stands; only when the targets, the API
-//! secrets and commit signing, the parts every backend reads from its store, all
-//! fail is the answer the `BACKEND_UNAVAILABLE` error the other agent calls give.
+//! request: the audit log records decisions and grants. A source that cannot be read
+//! is named in `unavailable` and the rest of the answer stands; only when the
+//! targets, the API secrets and commit signing, the parts every backend reads from
+//! its store, all fail is the answer the `BACKEND_UNAVAILABLE` error the other agent
+//! calls give.
+//!
+//! Reading the sources reads every target and API secret item, so the answer, which
+//! is the same for every agent, is [`Kept`](crate::kept::Kept) in memory: a whole one
+//! for a minute, any other for a few seconds. No call is refused for asking too
+//! often. An item the owner hides or removes can so be listed for up to a minute
+//! more, but only listed: a request, an approval and a use each read the policy.
 //!
 //! The listing view of a target or secret has no field for a host key, a relay
 //! credential or a secret value, so none of them can reach the response.
@@ -21,14 +27,35 @@ use warden_broker_proto::offers::{
 use super::Failure;
 use crate::AppState;
 use crate::identity::AuthedAgent;
-use crate::policy::{ApiSecretPolicy, GithubPermissionPolicy, PolicyError, SshMode, SshTarget};
-use crate::requests::RequestError;
+use crate::policy::{
+    ApiSecretPolicy, GithubPermissionPolicy, PolicyError, SecretBackend, SshMode, SshTarget,
+};
+use crate::requests::{RequestError, detached};
 
 pub(super) async fn list(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
 ) -> Result<Json<Offers>, Failure> {
-    let backend = &state.backend;
+    let offers = detached(async move {
+        let whole = |found: &Result<Offers, String>| {
+            found
+                .as_ref()
+                .is_ok_and(|offers| offers.unavailable.is_empty())
+        };
+        state
+            .repository_offers
+            .listing
+            .get_or_read(state.clock.as_ref(), whole, read(state.backend.as_ref()))
+            .await
+            .map_err(RequestError::Unavailable)
+    })
+    .await?;
+    tracing::info!(agent = %agent, "offers listed");
+    Ok(Json(offers))
+}
+
+/// What `backend` holds now, or why it cannot be read at all.
+async fn read(backend: &dyn SecretBackend) -> Result<Offers, String> {
     // The sources are independent: read them at once, so the answer takes as long
     // as the slowest one rather than their sum.
     let (targets, secrets, github, github_permissions, signing, release_signing, release_app) = tokio::join!(
@@ -67,9 +94,7 @@ pub(super) async fn list(
     .iter()
     .all(|part| read.unavailable.contains(part))
     {
-        return Err(Failure::Request(RequestError::Unavailable(
-            read.details.join("; "),
-        )));
+        return Err(read.details.join("; "));
     }
     for detail in &read.details {
         tracing::warn!(error = %detail, "an offers source could not be read");
@@ -77,8 +102,7 @@ pub(super) async fn list(
     let unavailable = read.unavailable;
 
     let configured = github.unwrap_or(false);
-    tracing::info!(agent = %agent, "offers listed");
-    Ok(Json(Offers {
+    Ok(Offers {
         grant_window_max: Some(warden_broker_proto::Window::MAX),
         ssh_targets: ssh_targets.unwrap_or_default(),
         api_secrets: api_secrets.unwrap_or_default(),
@@ -97,7 +121,7 @@ pub(super) async fn list(
             available: releases.unwrap_or(false),
         },
         unavailable,
-    }))
+    })
 }
 
 /// The parts that could not be read, and why.

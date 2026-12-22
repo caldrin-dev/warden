@@ -321,6 +321,61 @@ async fn device_reads_require_exact_url_and_never_authorize_writes() {
     );
 }
 
+/// Asking again gives the same grant while it lives, so the refusal must say what gets
+/// the device out of that.
+#[tokio::test]
+async fn a_device_whose_policy_changed_is_told_to_revoke_its_read() {
+    let broker = TestBroker::new().await;
+    let upstream = HttpsUpstream::start().await;
+    let state = broker.state();
+    let agent = "build-agent".parse().unwrap();
+    let url = upstream.url("/v1/hello");
+    let mut policy = upstream.policy("svc");
+    broker.backend.set_api_secret(policy.clone(), SECRET);
+    warden_broker::agents::add_device_with_reads(
+        &state.pool,
+        &state.audit,
+        &agent,
+        &[format!("svc={url}").parse().unwrap()],
+    )
+    .await
+    .unwrap();
+    let mut request =
+        serde_json::to_value(TestBroker::api_request("svc", "Check status", Window::M15)).unwrap();
+    request["access"]["path_prefix"] = json!("/v1/hello");
+    request["access"]["methods"] = json!(["GET"]);
+    let ask = async || {
+        let asked = device_post(&broker, "/v1/requests", &request).await;
+        assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
+        let id = serde_json::from_value(asked.json()["id"].clone()).unwrap();
+        let status = state.requests.status(&agent, &id, Duration::ZERO).await;
+        let RequestStatus::Approved(view) = status.unwrap() else {
+            panic!("expected a read grant");
+        };
+        view.grant_id
+    };
+    let call = async |grant: &warden_broker_proto::Id| {
+        let body = json!({"url":url,"method":"GET","headers":[],"body_b64":null});
+        device_post(&broker, &format!("/v1/grants/{grant}/http"), &body).await
+    };
+    let old = ask().await;
+    policy.header = "x-api-key".parse().unwrap();
+    broker.backend.set_api_secret(policy, SECRET);
+    assert_eq!(ask().await, old);
+    let refused = call(&old).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(
+        refused.json()["error"],
+        "policy changed; revoke this grant, then request access again"
+    );
+
+    let revoked = device_post(&broker, &format!("/v1/grants/{old}/revoke"), &json!({})).await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT, "{}", revoked.body);
+    let new = ask().await;
+    assert_ne!(new, old);
+    assert_eq!(proxied(&call(&new).await).1, b"hello from upstream");
+}
+
 async fn save_device_rule(broker: &TestBroker, token: &str) {
     let mut authenticator = broker.enroll_soft_passkey().await;
     let page = broker.get(&format!("/approve/{token}/automatic")).await;

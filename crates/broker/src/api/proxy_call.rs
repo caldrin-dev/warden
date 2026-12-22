@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use url::Url;
 use warden_broker_proto::{AgentName, ApiGrant, GrantAccess, Id, ProxyRequest, ProxyResponse};
 
-use super::{ApiJson, Failure, POLICY_CHANGED, off_runtime, parse_id};
+use super::{ApiJson, Failure, POLICY_CHANGED, READ_POLICY_CHANGED, off_runtime, parse_id};
 use crate::AppState;
 use crate::audit::{AuditEvent, bounded_text};
 use crate::identity::AuthedAgent;
@@ -267,9 +267,9 @@ async fn call(
         .backend
         .api_secret_with_value(&grant.secret)
         .await
-        .map_err(policy_failure)?;
+        .map_err(|e| policy_failure(e, exact))?;
     if policy.destination_digest() != grant.digest {
-        return Err(policy_changed());
+        return Err(policy_changed(exact));
     }
     // The grant's scope comes from the broker's own record; every rule of
     // the item then applies to the narrowed policy.
@@ -390,18 +390,23 @@ async fn call_ended(
 /// A failed policy or secret lookup at call time: an outage is a 503 with
 /// the fixed message; a secret that is gone or no longer valid means the
 /// approved policy no longer holds.
-fn policy_failure(e: PolicyError) -> Failure {
+fn policy_failure(e: PolicyError, device_read: bool) -> Failure {
     match e {
         PolicyError::Unavailable(detail) => Failure::Request(RequestError::Unavailable(detail)),
         other => {
             tracing::warn!(error = %other, "API secret unusable at call time");
-            policy_changed()
+            policy_changed(device_read)
         }
     }
 }
 
-fn policy_changed() -> Failure {
-    Failure::Client(StatusCode::CONFLICT, POLICY_CHANGED.to_owned())
+fn policy_changed(device_read: bool) -> Failure {
+    let message = if device_read {
+        READ_POLICY_CHANGED
+    } else {
+        POLICY_CHANGED
+    };
+    Failure::Client(StatusCode::CONFLICT, message.to_owned())
 }
 
 #[cfg(test)]

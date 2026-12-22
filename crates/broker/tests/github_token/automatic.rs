@@ -1,5 +1,6 @@
 mod catalogue;
 mod file;
+mod mint_limit;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};

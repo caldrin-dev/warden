@@ -60,18 +60,25 @@ impl Requests {
         repo: &warden_broker_proto::release::RepoName,
         wanted: &warden_broker_proto::github_permissions::PermissionSet,
     ) -> Result<bool, RequestError> {
+        if wanted.is_only_metadata() || !self.has_installation_rule(agent).await? {
+            return Ok(false);
+        }
+        // Finding the rule for this owner can read the App, so it counts whatever the
+        // rule turns out to cover.
+        let place = self.reserve_mint(agent).await?;
         let Some(rule) = self.installation_rule(agent, key, repo.owner()).await? else {
             return Ok(false);
         };
         let RuleTarget::Installation { permissions, .. } = &rule.scope.target else {
             return Ok(false);
         };
-        if !permissions.permits(wanted) || wanted.is_only_metadata() {
+        if !permissions.permits(wanted) {
             return Ok(false);
         }
         let access = GithubTokenAccess::new(vec![repo.clone()], None, Some(wanted.clone()))
             .map_err(|_| RequestError::Internal("invalid installation token request"))?;
-        let checked = Self::narrow_token_check(agent, &access, wanted);
+        let mut checked = Self::narrow_token_check(agent, &access, wanted);
+        checked.place = Some(place);
         let request = CreateRequest {
             goal: warden_broker_proto::Goal::try_from(format!("GitHub token for {repo}"))
                 .map_err(|_| RequestError::Internal("invalid token goal"))?,
@@ -132,7 +139,11 @@ impl Requests {
         let Some(window) = snapshot.window_at(request.window, now) else {
             return Ok(None);
         };
-        self.reserve_automatic_check(agent).await?;
+        // A scheduled read has none yet: its rule is found without reading the App.
+        let mut checked = checked.clone();
+        if checked.place.is_none() {
+            checked.place = Some(self.reserve_mint(agent).await?);
+        }
         let installation = matches!(snapshot.target, RuleTarget::Installation { .. });
         let file_managed = matches!(
             snapshot.target,
@@ -206,7 +217,7 @@ impl Requests {
             grant,
             resolution,
         };
-        let (this, request, checked) = (self.clone(), request.clone(), checked.clone());
+        let (this, request) = (self.clone(), request.clone());
         detached(async move {
             this.issue_automatic(id, &request, &checked, &candidate)
                 .await
@@ -385,10 +396,12 @@ impl Requests {
                 &mut tx,
                 &self.limits,
                 &snapshot.agent,
+                limits::Asker::Agent(checked.place),
                 &checked.dedupe_key,
                 now,
             )
             .await?;
+            limits::give_up(&mut tx, &snapshot.agent, checked.place).await?;
             let decision = Decision {
                 response: CreatedResponse {
                     id,
