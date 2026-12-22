@@ -710,6 +710,17 @@ impl SecretBackend for FakeBackend {
             .ok_or(PolicyError::NoReleaseKey)
     }
 
+    async fn release_signing_public_keys(&self) -> Result<Vec<PublicKey>, PolicyError> {
+        Self::outage(&self.release_signing_outage)?;
+        Ok(self
+            .release_keys
+            .lock()
+            .map_err(|_| PolicyError::Unavailable("fake backend lock poisoned".to_owned()))?
+            .iter()
+            .map(|key| key.private_key().public_key().clone())
+            .collect())
+    }
+
     async fn release_app(&self, repository: &RepoName) -> Result<ReleaseAppKey, PolicyError> {
         Self::outage(&self.release_app_outage)?;
         self.release_app

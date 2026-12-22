@@ -2,12 +2,15 @@
 
 warden reads its policy from a 1Password vault through a
 [1Password Connect](https://developer.1password.com/docs/connect/) server.
-Nothing is cached: every request reads the items afresh, so an edit in
-1Password takes effect on the next request.
+No item is cached: every request reads the items afresh, so an edit in
+1Password takes effect on the next request. Only the vault's id is kept, for
+up to a minute, so renaming or replacing the vault takes that long.
 
 - The vault is named by `WARDEN_OP_VAULT` (default `Warden`). Keep it for
-  warden's items only.
-- Items are matched by **tag**.
+  warden's items only. Exactly one vault the token can see may have that name:
+  with several, warden refuses every request.
+- Items are matched by **tag**. An item that Connect reports as archived or
+  deleted counts as absent.
 - Fields are matched by **label** (case-sensitive).
 - The Connect token needs read access to this vault only, and nothing more.
 
@@ -17,6 +20,8 @@ How to create the vault, the Connect server and its token is in
 
 A missing or malformed field makes the request fail with an error naming the
 item and the field. A required field never falls back to a default.
+`warden-server doctor` finds such items before an agent does: its `connect.items`
+check validates every SSH target and API secret item.
 
 ## SSH target
 
@@ -146,7 +151,9 @@ whether each request can modify.
 
 Tag: `warden:commit-signing`. Optional: with no such item, commit signing is off. More
 than one is an error. An SSH Key item holding an unencrypted `ssh-ed25519` key in the
-field with id `private_key`, used for nothing else: warden refuses the SSH CA key here.
+field with id `private_key`, used for nothing else: warden refuses the SSH CA key and any
+[release signing key](#release-signing-key) here, and refuses to sign while a release signing
+key cannot be read to compare.
 warden reads it for each signature and approval page, and never gives it out. Replacing it ends every grant made
 for the old key: see [rotating the key](threat-model.md#rotating-the-commit-signing-key).
 
@@ -184,13 +191,14 @@ does not.
 Tag: `warden:release-signing`. Optional: with no such item, there are no release keys. One
 item per repository; the local backend cannot hold one. warden loads these items to sign the
 tags and manifests of [releases](agent-usage.md#releases) that you approve, and uses them for
-nothing else. Fields are
-matched by label (case-sensitive, each label once); add them in 1Password as custom fields,
-concealed for the key, text for the rest. The item's category does not matter.
+nothing else, except to check that the commit signing key is a different key. Fields are
+matched by label (case-sensitive, each label once); add them in 1Password as custom text
+fields. The item's category does not matter, but an SSH Key item is the simplest: it already has
+a field for the key, which 1Password can generate.
 
 | Field | Rule |
 |---|---|
-| `private_key` | Required. An unencrypted `ssh-ed25519` key, as OpenSSH or PKCS#8 PEM. It must be a key of its own: warden refuses one that is also the commit signing key, the SSH CA key or another repository's release key. |
+| `private_key` | Required. An unencrypted `ssh-ed25519` key, as OpenSSH or PKCS#8 PEM: the SSH Key item's own private key field (its id is `private_key`), or a custom concealed field with this label. An item may have both if they hold the same key; with two different keys, or one that cannot be read, it is refused. It must be a key of its own: warden refuses one that is also the commit signing key, the SSH CA key or another repository's release key. |
 | `repository` | Required. `owner/name`: the owner is letters, digits and dashes (at most 39 characters, starting with a letter or digit), the name is letters, digits, dots, underscores and dashes (at most 100, not `.` or `..`). Compared ignoring case. Two items for the same repository are an error. |
 | `tagger_name` | Required. The name on the tags this key signs: 1 to 100 characters on one line, without `<` or `>`, control characters, or leading or trailing whitespace. |
 | `tagger_email` | Required. The email on those tags: an address that contains an `@`, with no whitespace, `<`, `>` or control characters, no leading or trailing whitespace, and at most 254 characters. |

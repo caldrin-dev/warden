@@ -8,10 +8,11 @@ use ssh_key::HashAlg;
 use warden_broker_proto::TargetName;
 use zeroize::Zeroizing;
 
-use super::{CA_TAG, OnePasswordConnect, TARGET_TAG, Vault};
+use super::vault::{NamedVault, Vault};
+use super::{CA_TAG, OnePasswordConnect, TARGET_TAG};
 use crate::policy::{
     CommitSigningProbe, GithubAppProbe, PolicyError, ReleaseAppProbe, ReleaseSigningProbe,
-    SecretBackend, SshMode, check_separate_from_ca,
+    SecretBackend, SshMode, check_separate_from_other_keys,
 };
 
 /// What Connect says about the configured token and vault.
@@ -21,6 +22,8 @@ pub enum VaultProbe {
     Found,
     /// The token was accepted, but it sees no vault of that name.
     Missing,
+    /// The token was accepted, but it sees several vaults of that name.
+    Ambiguous,
     /// Connect answered and refused the token.
     TokenRefused {
         /// The HTTP status.
@@ -98,8 +101,11 @@ impl OnePasswordConnect {
             }
         };
         match serde_json::from_slice::<Vec<Vault>>(&body) {
-            Ok(vaults) if vaults.iter().any(|v| v.name == self.vault) => VaultProbe::Found,
-            Ok(_) => VaultProbe::Missing,
+            Ok(vaults) => match self.named_vault(vaults) {
+                NamedVault::One(_) => VaultProbe::Found,
+                NamedVault::Missing => VaultProbe::Missing,
+                NamedVault::Ambiguous => VaultProbe::Ambiguous,
+            },
             // Never the serde error's text: it can quote a value.
             Err(e) => {
                 VaultProbe::Unhealthy(format!("an unreadable response ({:?} error)", e.classify()))
@@ -129,10 +135,13 @@ impl OnePasswordConnect {
         }
     }
 
-    /// Load the commit signing key, check that it is not the CA key, and drop both.
+    /// Load the commit signing key, check that it is neither the CA key nor a release
+    /// signing key, and drop them all.
     pub async fn probe_commit_signing(&self) -> CommitSigningProbe {
         let read = match self.commit_signing_key().await {
-            Ok(key) => check_separate_from_ca(self, &key).await.map(|()| key),
+            Ok(key) => check_separate_from_other_keys(self, &key)
+                .await
+                .map(|()| key),
             Err(e) => Err(e),
         };
         CommitSigningProbe::of(read)
@@ -255,6 +264,14 @@ mod tests {
         )
         .await;
         assert_eq!(connect(&server).probe_vault().await, VaultProbe::Missing);
+    }
+
+    #[tokio::test]
+    async fn two_vaults_of_the_name_are_ambiguous() {
+        let server = MockServer::start().await;
+        let two = json!([{"id": VAULT_ID, "name": "Warden"}, {"id": "b2", "name": "Warden"}]);
+        answer(&server, "/v1/vaults", 200, two).await;
+        assert_eq!(connect(&server).probe_vault().await, VaultProbe::Ambiguous);
     }
 
     #[tokio::test]

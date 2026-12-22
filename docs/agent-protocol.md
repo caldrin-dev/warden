@@ -993,7 +993,9 @@ Have a commit signed under the agent's active commit signing grant; see
   `signature` is what `ssh-keygen -Y sign` would write, and `commit` is the id git gives
   the commit with that signature in it.
 - `400`: not the `git` namespace, or not a commit, with the reason: a tag object and
-  anything else are refused.
+  anything else are refused. Also when the broker's commit signing key is one of its release
+  signing keys, or a release signing key cannot be read to tell: the owner has to fix
+  the item, and asking for a new grant does not help.
 - `403` `{"error":"no active commit signing grant for this agent"}`: none was ever
   granted, or it ended or was revoked.
 - `409` `{"error":"the commit signing key changed; request a new grant"}`.

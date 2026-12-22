@@ -1,7 +1,10 @@
 //! The release signing and release App items, against a wiremock Connect server.
 
 use serde_json::{Value, json};
-use warden_broker::policy::{PolicyError, ReleaseAppProbe, ReleaseSigningProbe, SecretBackend};
+use warden_broker::policy::{
+    CommitSigningProbe, PolicyError, RELEASE_UNREADABLE, ReleaseAppProbe, ReleaseSigningProbe,
+    SAME_AS_RELEASE, SecretBackend,
+};
 use warden_broker::testkit::github_app::{APP_ID, RSA2048_PKCS8};
 use warden_broker_proto::release::RepoName;
 use wiremock::MockServer;
@@ -358,6 +361,22 @@ async fn the_probe_fails_on_the_commit_signing_key() {
         panic!("{probe:?}");
     };
     assert!(reason.contains("commit signing key"), "{reason}");
+}
+
+#[tokio::test]
+async fn the_commit_signing_probe_fails_on_a_shared_or_unreadable_release_key() {
+    let commit = ed25519_openssh();
+    for (release, reason) in [
+        (commit.as_str(), SAME_AS_RELEASE),
+        ("not a key", RELEASE_UNREADABLE),
+    ] {
+        let items = [("rs1", "example-owner/one", release.to_owned())];
+        let server = with_signing_items_and_commit_key(&items, &commit).await;
+        assert_eq!(
+            backend(&server).probe_commit_signing().await,
+            CommitSigningProbe::Invalid(reason.to_owned())
+        );
+    }
 }
 
 #[tokio::test]

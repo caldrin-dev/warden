@@ -25,7 +25,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
-use ssh_key::HashAlg;
+use ssh_key::{HashAlg, PublicKey};
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{SecretName, TargetName};
 use zeroize::Zeroizing;
@@ -725,6 +725,10 @@ impl SecretBackend for LocalBackend {
         _repository: &RepoName,
     ) -> Result<ReleaseSigningKey, PolicyError> {
         Err(PolicyError::NoReleaseKey)
+    }
+
+    async fn release_signing_public_keys(&self) -> Result<Vec<PublicKey>, PolicyError> {
+        Ok(Vec::new())
     }
 
     async fn release_app(&self, _repository: &RepoName) -> Result<ReleaseAppKey, PolicyError> {

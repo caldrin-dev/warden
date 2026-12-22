@@ -17,6 +17,15 @@ pub const CA_UNREADABLE: &str = "the SSH CA cannot be read, so nothing says the 
 pub const SAME_AS_CA: &str = "the commit signing key is also the SSH CA key; it must be a key of \
                               its own";
 
+/// Why a commit signing key is refused while a release signing key cannot be read. The
+/// release item's own problem is in doctor's report, and is not repeated here.
+pub const RELEASE_UNREADABLE: &str = "a release signing key cannot be read, so nothing says the \
+                                      commit signing key is a different key; fix that item first";
+
+/// Why a key that is also a release signing key is refused.
+pub const SAME_AS_RELEASE: &str = "the commit signing key is also a release signing key; it must \
+                                   be a key of its own";
+
 /// The commit signing private key: `ssh-ed25519` only, never printed.
 ///
 /// Zeroization is best effort, as for [`super::CaKey`]: the parsed key is wiped by
@@ -89,7 +98,7 @@ impl fmt::Debug for CommitSigningKey {
 /// # Errors
 /// [`PolicyError::CommitSigningKey`] with [`SAME_AS_CA`] or [`CA_UNREADABLE`], or
 /// [`PolicyError::Unavailable`] if the backend cannot answer.
-pub async fn check_separate_from_ca<B: SecretBackend + ?Sized>(
+async fn check_separate_from_ca<B: SecretBackend + ?Sized>(
     backend: &B,
     key: &CommitSigningKey,
 ) -> Result<(), PolicyError> {
@@ -115,6 +124,44 @@ pub(super) fn compare_with_ca(
         Err(PolicyError::Ca(_)) => Err(PolicyError::CommitSigningKey(CA_UNREADABLE.to_owned())),
         Err(e) => Err(e),
     }
+}
+
+/// Refuse `key` if it is also one of `backend`'s release signing keys: a release
+/// verifier trusts that key, and commits and tags share the `git` namespace. A release
+/// key that cannot be read could be this key, so it refuses too.
+///
+/// # Errors
+/// [`PolicyError::CommitSigningKey`] with [`SAME_AS_RELEASE`] or
+/// [`RELEASE_UNREADABLE`], or [`PolicyError::Unavailable`] if the backend cannot
+/// answer.
+pub async fn check_separate_from_release_keys<B: SecretBackend + ?Sized>(
+    backend: &B,
+    key: &CommitSigningKey,
+) -> Result<(), PolicyError> {
+    match backend.release_signing_public_keys().await {
+        Ok(keys) if keys.iter().any(|release| key.is_same_key_as(release)) => {
+            Err(PolicyError::CommitSigningKey(SAME_AS_RELEASE.to_owned()))
+        }
+        Ok(_) => Ok(()),
+        Err(PolicyError::ReleaseKey(_)) => {
+            Err(PolicyError::CommitSigningKey(RELEASE_UNREADABLE.to_owned()))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Refuse `key` unless it is a key of its own: neither the SSH CA key nor a release
+/// signing key.
+///
+/// # Errors
+/// [`PolicyError::CommitSigningKey`] with [`SAME_AS_CA`] or [`CA_UNREADABLE`], and as
+/// [`check_separate_from_release_keys`].
+pub async fn check_separate_from_other_keys<B: SecretBackend + ?Sized>(
+    backend: &B,
+    key: &CommitSigningKey,
+) -> Result<(), PolicyError> {
+    check_separate_from_ca(backend, key).await?;
+    check_separate_from_release_keys(backend, key).await
 }
 
 /// The public half of the broker's commit signing key.

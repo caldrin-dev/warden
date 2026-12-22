@@ -17,8 +17,8 @@ use crate::config::{BackendSettings, Config};
 use crate::health::probe_target;
 use crate::notify::{ChannelSettings, Doorbell, NotifyError};
 use crate::policy::{
-    CaProbe, CommitSigningProbe, GithubAppProbe, LocalBackend, LocalProbe, OnePasswordConnect,
-    ReleaseAppProbe, ReleaseSigningProbe, VaultProbe,
+    CaProbe, CommitSigningProbe, GithubAppProbe, ItemsProbe, LocalBackend, LocalProbe,
+    OnePasswordConnect, ReleaseAppProbe, ReleaseSigningProbe, VaultProbe,
 };
 use crate::requests::revocation::count_waiting_read_only;
 
@@ -89,6 +89,16 @@ impl Environment for Live {
         match self {
             Self::OnePassword(connect) => connect.probe_vault().await,
             Self::Local(_) => VaultProbe::Unhealthy(NOT_CONFIGURED.to_owned()),
+        }
+    }
+
+    async fn items(&self) -> ItemsProbe {
+        match self {
+            Self::OnePassword(connect) => connect.probe_items().await,
+            Self::Local(_) => ItemsProbe {
+                unread: vec![NOT_CONFIGURED.to_owned()],
+                ..ItemsProbe::default()
+            },
         }
     }
 

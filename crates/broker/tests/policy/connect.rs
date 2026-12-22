@@ -225,3 +225,99 @@ async fn missing_item_in_an_existing_vault_is_not_retried() {
         "lookup, list, item (404), one probe lookup"
     );
 }
+
+#[tokio::test]
+async fn two_vaults_of_one_name_are_refused() {
+    let server = MockServer::start().await;
+    let named = |id: &str| json!({"id": id, "name": "Warden"});
+    Mock::given(method("GET"))
+        .and(path("/v1/vaults"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!([named(VAULT_ID), named(NEW_VAULT_ID)])),
+        )
+        .mount(&server)
+        .await;
+    mount_items(&server, &list()).await;
+    let b = backend(&server);
+    let err = b.ssh_target(&target("pi")).await.unwrap_err();
+    assert!(
+        matches!(&err, PolicyError::Unavailable(m) if m.contains("more than one vault")),
+        "{err:?}"
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1, "neither vault is read");
+}
+
+#[tokio::test]
+async fn a_vault_that_lost_its_name_stops_serving() {
+    let server = with_targets().await;
+    let b = backend(&server);
+    b.ssh_target(&target("pi")).await.unwrap();
+
+    // The owner renames the vault: its id and items still answer.
+    server.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/vaults"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    mount_items(&server, &list()).await;
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(61)).await;
+    tokio::time::resume();
+    // This reads the item list only, so no 404 makes it look the vault up again.
+    let err = b.has_ssh_ca().await.unwrap_err();
+    assert!(
+        matches!(&err, PolicyError::Unavailable(m) if m.contains("not found")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn callers_waiting_for_a_failing_lookup_share_its_failure() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let b = backend(&server);
+    let pi = target("pi");
+    // `join!` polls each of them once before any answer can arrive.
+    let (one, two, three, four) = tokio::join!(
+        b.ssh_target(&pi),
+        b.ssh_target(&pi),
+        b.ssh_target(&pi),
+        b.ssh_target(&pi)
+    );
+    for result in [one, two, three, four] {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(&err, PolicyError::Unavailable(m) if m.contains("500")),
+            "{err:?}"
+        );
+    }
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1, "one lookup for all four");
+
+    // A later caller asks again.
+    b.ssh_target(&pi).await.unwrap_err();
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn archived_and_deleted_items_are_absent() {
+    for state in ["ARCHIVED", "DELETED"] {
+        let server = with_targets().await;
+        let b = backend(&server);
+        b.ssh_target(&target("pi")).await.unwrap();
+        server.reset().await;
+        let mut items = list();
+        for item in items.as_array_mut().unwrap() {
+            item["state"] = json!(state);
+        }
+        mount_items(&server, &items).await;
+        let err = b.ssh_target(&target("pi")).await.unwrap_err();
+        assert!(matches!(err, PolicyError::NotFound(_)), "{state}: {err:?}");
+        assert!(!b.has_ssh_ca().await.unwrap(), "{state}");
+    }
+}

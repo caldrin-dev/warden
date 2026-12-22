@@ -1,12 +1,16 @@
 //! Release signing items and the release App items, read from 1Password Connect.
 
+use ssh_key::PublicKey;
 use warden_broker_proto::release::RepoName;
 
 use super::{
-    KeyItem, OnePasswordConnect, RELEASE_APP_TAG, RELEASE_SIGNING_TAG, app_owner, check_id,
+    KeyItem, OnePasswordConnect, RELEASE_APP_TAG, RELEASE_SIGNING_TAG, SecretField, app_owner,
+    check_id,
 };
 use crate::policy::release_app::parse_item as parse_release_app;
-use crate::policy::release_signing::parse_item as parse_release_signing;
+use crate::policy::release_signing::{
+    parse_item as parse_release_signing, parse_key as parse_release_key,
+};
 use crate::policy::{PolicyError, ReleaseAppKey, ReleaseSigningKey, SecretBackend, check_distinct};
 
 impl OnePasswordConnect {
@@ -19,23 +23,9 @@ impl OnePasswordConnect {
     /// [`PolicyError::ReleaseKey`] naming the item or repositories at fault, or
     /// [`PolicyError::Unavailable`].
     pub async fn release_signing_keys(&self) -> Result<Vec<ReleaseSigningKey>, PolicyError> {
-        let mut keys = Vec::new();
-        for summary in self.tagged(RELEASE_SIGNING_TAG).await? {
-            check_id(&summary.id)?;
-            let body = self.vault_bytes(&["items", &summary.id]).await?;
-            // Never interpolate the serde error: it can quote a field value.
-            let item: KeyItem = serde_json::from_slice(&body).map_err(|_| {
-                PolicyError::ReleaseKey(format!(
-                    "item \"{}\": unreadable release signing item",
-                    summary.title
-                ))
-            })?;
-            drop(body);
-            keys.push(
-                parse_release_signing(&summary.title, &item.fields)
-                    .map_err(PolicyError::ReleaseKey)?,
-            );
-        }
+        let keys = self
+            .each_release_signing_item(parse_release_signing)
+            .await?;
         // No release key, nothing that could collide with another key: the commit
         // signing key and the CA have their own checks.
         if keys.is_empty() {
@@ -71,6 +61,37 @@ impl OnePasswordConnect {
         )
         .map_err(PolicyError::ReleaseKey)?;
         Ok(keys)
+    }
+
+    /// The public half of every release signing item's key.
+    pub(super) async fn release_public_keys(&self) -> Result<Vec<PublicKey>, PolicyError> {
+        self.each_release_signing_item(|title, fields| {
+            parse_release_key(title, fields).map(|key| key.public_key().clone())
+        })
+        .await
+    }
+
+    /// What `parse` makes of the title and fields of every release signing item. One
+    /// it refuses fails the lot.
+    async fn each_release_signing_item<T>(
+        &self,
+        parse: impl Fn(&str, &[SecretField]) -> Result<T, String>,
+    ) -> Result<Vec<T>, PolicyError> {
+        let mut parsed = Vec::new();
+        for summary in self.tagged(RELEASE_SIGNING_TAG).await? {
+            check_id(&summary.id)?;
+            let body = self.vault_bytes(&["items", &summary.id]).await?;
+            // Never interpolate the serde error: it can quote a field value.
+            let item: KeyItem = serde_json::from_slice(&body).map_err(|_| {
+                PolicyError::ReleaseKey(format!(
+                    "item \"{}\": unreadable release signing item",
+                    summary.title
+                ))
+            })?;
+            drop(body);
+            parsed.push(parse(&summary.title, &item.fields).map_err(PolicyError::ReleaseKey)?);
+        }
+        Ok(parsed)
     }
 
     /// The release signing key of `repository`, once every item has been checked.

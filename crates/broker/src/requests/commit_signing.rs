@@ -12,7 +12,7 @@ use warden_broker_proto::{AgentName, CommitSigningGrant, GrantAccess, Id};
 use super::{RequestError, Requests, parse};
 use crate::audit::{AuditEvent, bounded_text};
 use crate::notify::Doorbell;
-use crate::policy::{CommitSigningPolicy, PolicyError, check_separate_from_ca};
+use crate::policy::{CommitSigningPolicy, PolicyError, check_separate_from_other_keys};
 
 /// Signatures per grant per UTC day, unless the server says otherwise. Far more than
 /// rebases need, and small enough that a looping agent cannot fill the audit log's
@@ -137,17 +137,18 @@ impl Requests {
     }
 
     /// The commit signing policy, if a grant may be approved under it: not if the key
-    /// is also the SSH CA key. A grant is bound to the key it was approved for, so
-    /// this is checked for as long as any grant can come to use a key.
+    /// is also the SSH CA key or a release signing key. A grant is bound to the key it
+    /// was approved for, so it cannot come to use another one. A release item can still
+    /// gain this key later, which each signature checks.
     ///
     /// # Errors
-    /// [`RequestError::Rejected`] if there is no key or it is the CA key, and
-    /// [`RequestError::Unavailable`] if either key cannot be read.
+    /// [`RequestError::Rejected`] if there is no key, or it is not known to be a key of
+    /// its own, and [`RequestError::Unavailable`] if the backend cannot answer.
     pub(super) async fn approvable_commit_signing_policy(
         &self,
     ) -> Result<CommitSigningPolicy, RequestError> {
         let key = self.backend.commit_signing_key().await?;
-        match check_separate_from_ca(self.backend.as_ref(), &key).await {
+        match check_separate_from_other_keys(self.backend.as_ref(), &key).await {
             Err(PolicyError::CommitSigningKey(reason)) => Err(RequestError::Rejected(reason)),
             Err(e) => Err(e.into()),
             Ok(()) => Ok(key.policy()?),

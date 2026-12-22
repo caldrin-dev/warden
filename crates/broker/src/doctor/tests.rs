@@ -16,8 +16,8 @@ use super::{Environment, ListenerProbe, PasskeyProbe, PathFacts, examine, invali
 use crate::config::{Config, ConfigError};
 use crate::notify::{ChannelSettings, Doorbell, NotifyError};
 use crate::policy::{
-    CaProbe, CommitSigningProbe, GithubAppProbe, LocalProbe, ReleaseAppProbe, ReleaseSigningProbe,
-    VaultProbe,
+    CaProbe, CommitSigningProbe, GithubAppProbe, ItemsProbe, LocalProbe, ReleaseAppProbe,
+    ReleaseSigningProbe, VaultProbe,
 };
 
 const TOKEN: &str = "connect-token-do-not-leak-0123456789";
@@ -52,6 +52,7 @@ fn config(extra: &[(&str, &str)]) -> Config {
 /// Everything fine, unless a test changes a field.
 struct Fake {
     vault: VaultProbe,
+    items: ItemsProbe,
     ca: CaProbe,
     local: LocalProbe,
     release_signing: ReleaseSigningProbe,
@@ -69,6 +70,7 @@ impl Fake {
     fn healthy() -> Self {
         Self {
             vault: VaultProbe::Found,
+            items: ItemsProbe::default(),
             ca: CaProbe::Loaded {
                 fingerprint: "SHA256:abc".to_owned(),
             },
@@ -95,6 +97,10 @@ impl Fake {
 impl Environment for Fake {
     async fn vault(&self) -> VaultProbe {
         self.vault.clone()
+    }
+
+    async fn items(&self) -> ItemsProbe {
+        self.items.clone()
     }
 
     async fn commit_signing(&self) -> CommitSigningProbe {
@@ -212,6 +218,19 @@ async fn a_healthy_setup_passes_all_but_what_cannot_be_seen() {
 }
 
 #[tokio::test]
+async fn the_items_are_checked_once_the_vault_is_found() {
+    let mut fake = Fake::healthy();
+    fake.items.problems = vec!["item \"nas\": field \"users\": missing".to_owned()];
+    let report = run(&fake).await;
+    assert_eq!(status(&report, "connect.items"), Status::Fail);
+    assert_eq!(report.exit_code(false), EXIT_FAILED);
+
+    fake.vault = VaultProbe::Ambiguous;
+    let report = run(&fake).await;
+    assert_eq!(status(&report, "connect.items"), Status::CouldNotCheck);
+}
+
+#[tokio::test]
 async fn the_release_checks_run_after_the_vault_is_found() {
     let report = run(&Fake::healthy()).await;
     for name in ["release-signing", "release-app"] {
@@ -306,6 +325,7 @@ async fn connect_answers_map_to_the_right_checks() {
     let cases = [
         (VaultProbe::Found, Pass, Pass, Pass),
         (VaultProbe::Missing, Pass, Pass, Fail),
+        (VaultProbe::Ambiguous, Pass, Pass, Fail),
         (
             VaultProbe::TokenRefused { status: 401 },
             Pass,

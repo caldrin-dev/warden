@@ -335,7 +335,7 @@ publishes it as a Serve TCP forward, if you have relay targets.
 cost: a compromised host gets every secret. 1Password stays the recommendation.
 
 warden reads its policy (targets, API secrets, the SSH CA key) from a
-1Password vault through a [1Password Connect][connect] server. Nothing is
+1Password vault through a [1Password Connect][connect] server. No item is
 cached: an edit in 1Password takes effect on the next request.
 
 [connect]: https://developer.1password.com/docs/connect/
@@ -401,7 +401,7 @@ cached: an edit in 1Password takes effect on the next request.
 
 6. **Optional: create a commit signing key**, for
    [signing commits](threat-model.md#commit-signing). Its own key, used for nothing
-   else (warden refuses the SSH CA key here), in an SSH Key item tagged `warden:commit-signing` (exactly one such item):
+   else (warden refuses the SSH CA key and any release signing key here), in an SSH Key item tagged `warden:commit-signing` (exactly one such item):
 
    ```sh
    op item create --vault Warden --category "SSH Key" \

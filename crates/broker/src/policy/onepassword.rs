@@ -8,7 +8,6 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use ssh_key::PrivateKey;
-use tokio::sync::Mutex;
 use url::Url;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{SecretName, TargetName};
@@ -38,12 +37,15 @@ const MIN_CREDENTIAL_CHARS: usize = 12;
 const CA_FIELD_ID: &str = "private_key";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+mod item_probe;
 mod items;
 mod listing;
 mod probe;
 mod release;
+mod vault;
 
 use super::github_app::{parse_item as parse_github_app, parse_permission_fields};
+pub use item_probe::ItemsProbe;
 use items::invalid;
 pub(crate) use items::parse_host_port;
 pub(super) use items::{
@@ -51,12 +53,7 @@ pub(super) use items::{
     required_field, values_by_label,
 };
 pub use probe::{CaProbe, VaultProbe};
-
-#[derive(Deserialize)]
-struct Vault {
-    id: String,
-    name: String,
-}
+use vault::VaultId;
 
 #[derive(Deserialize)]
 struct ItemSummary {
@@ -64,6 +61,8 @@ struct ItemSummary {
     title: String,
     #[serde(default)]
     tags: Vec<String>,
+    /// `ARCHIVED` or `DELETED`; an item in use has none.
+    state: Option<String>,
 }
 
 /// Why [`OnePasswordConnect::tagged_key`] found no key.
@@ -105,17 +104,15 @@ fn app_owner(fields: &[SecretField], multiple: bool) -> Result<Option<String>, S
 }
 
 /// Reads policy from a 1Password Connect server. Items are fetched on every
-/// call; only the vault id is cached, and it is resolved again when Connect
-/// stops knowing it (the vault was recreated).
+/// call; only the vault id is cached, for a minute, and it is resolved again
+/// sooner when Connect stops knowing it (the vault was recreated).
 pub struct OnePasswordConnect {
     request_all: Option<Box<crate::github_app::GithubApi>>,
     client: reqwest::Client,
     base: Url,
     token: SecretString,
     vault: String,
-    /// The resolved vault id. The lock is held while resolving, so concurrent
-    /// callers share one lookup (single flight).
-    vault_id: Mutex<Option<String>>,
+    vault_id: VaultId,
 }
 
 impl OnePasswordConnect {
@@ -141,7 +138,7 @@ impl OnePasswordConnect {
             base: url,
             token,
             vault,
-            vault_id: Mutex::new(None),
+            vault_id: VaultId::default(),
         }
     }
 
@@ -222,61 +219,6 @@ impl OnePasswordConnect {
             body.extend_from_slice(&chunk);
         }
         Ok(Some(body))
-    }
-
-    /// The cached vault id, resolved by name on first use.
-    async fn vault_id(&self) -> Result<String, PolicyError> {
-        let mut cached = self.vault_id.lock().await;
-        if let Some(id) = cached.as_ref() {
-            return Ok(id.clone());
-        }
-        let id = self.resolve_vault().await?;
-        *cached = Some(id.clone());
-        Ok(id)
-    }
-
-    /// Resolve the vault again after Connect answered 404 for `stale`.
-    /// Returns the current id, which equals `stale` when the vault still has
-    /// it (the 404 was for something else). Callers that saw the same stale
-    /// id queue on the lock; the first one resolves and the rest find the
-    /// new id already cached. A vault that no longer resolves clears the
-    /// cache and fails.
-    async fn refresh_vault_id(&self, stale: &str) -> Result<String, PolicyError> {
-        let mut cached = self.vault_id.lock().await;
-        if let Some(id) = cached.as_ref().filter(|id| id.as_str() != stale) {
-            return Ok(id.clone());
-        }
-        *cached = None;
-        let id = self.resolve_vault().await?;
-        *cached = Some(id.clone());
-        Ok(id)
-    }
-
-    /// A name with a quote or backslash cannot go into a Connect filter.
-    fn vault_name_is_usable(&self) -> bool {
-        !self.vault.contains(['"', '\\'])
-    }
-
-    fn vault_filter(&self) -> String {
-        format!("name eq \"{}\"", self.vault)
-    }
-
-    async fn resolve_vault(&self) -> Result<String, PolicyError> {
-        if !self.vault_name_is_usable() {
-            return Err(PolicyError::Unavailable(
-                "vault name contains unsupported characters".into(),
-            ));
-        }
-        let filter = self.vault_filter();
-        let vaults: Vec<Vault> = self.get(&["v1", "vaults"], &[("filter", &filter)]).await?;
-        let vault = vaults
-            .into_iter()
-            .find(|v| v.name == self.vault)
-            .ok_or_else(|| {
-                PolicyError::Unavailable(format!("vault \"{}\" not found", self.vault))
-            })?;
-        check_id(&vault.id)?;
-        Ok(vault.id)
     }
 
     /// GET `/v1/vaults/{vault}/{tail…}`. On a 404 the vault id is resolved
@@ -470,12 +412,13 @@ impl OnePasswordConnect {
         Ok((title, key))
     }
 
-    /// Summaries of all items in the vault carrying `tag`.
+    /// Summaries of all items in the vault carrying `tag`. An item the owner archived
+    /// or deleted was withdrawn, so it counts as absent.
     async fn tagged(&self, tag: &str) -> Result<Vec<ItemSummary>, PolicyError> {
         let items: Vec<ItemSummary> = self.vault_get(&["items"]).await?;
         Ok(items
             .into_iter()
-            .filter(|i| i.tags.iter().any(|t| t == tag))
+            .filter(|i| i.state.is_none() && i.tags.iter().any(|t| t == tag))
             .collect())
     }
 
@@ -682,6 +625,10 @@ impl SecretBackend for OnePasswordConnect {
         repository: &RepoName,
     ) -> Result<ReleaseSigningKey, PolicyError> {
         self.release_signing_for(repository).await
+    }
+
+    async fn release_signing_public_keys(&self) -> Result<Vec<ssh_key::PublicKey>, PolicyError> {
+        self.release_public_keys().await
     }
 
     async fn release_app(&self, repository: &RepoName) -> Result<ReleaseAppKey, PolicyError> {
