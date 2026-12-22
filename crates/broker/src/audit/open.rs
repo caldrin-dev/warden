@@ -210,8 +210,10 @@ pub(super) fn open_blocking(
     known: Option<&KnownEntry>,
 ) -> Result<(File, Head), AuditError> {
     let mut search = Search::new(known);
-    if !path.try_exists()? {
-        search.finish(0)?;
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => search.finish(0)?,
+        // Whatever is there, opening it says more.
+        _ => {}
     }
     let file = crate::private_files::open_private_log(path)?;
     let verified = verify_prefix(&file, &mut search)?;

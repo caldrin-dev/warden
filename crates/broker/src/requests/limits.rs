@@ -478,8 +478,8 @@ struct Steps {
 /// Whether an action last taken at `last` is due again at `now`, `every`
 /// seconds later. A clock set back counts as due: nothing here is worth
 /// staying silent for until it catches up.
-fn due(last: Option<i64>, now: i64, every: i64) -> bool {
-    last.is_none_or(|last| now < last || now - last >= every)
+pub(super) fn due(last: Option<i64>, now: i64, every: i64) -> bool {
+    last.is_none_or(|last| now < last || now.saturating_sub(last) >= every)
 }
 
 /// The refusals of every agent. Enrolled agents are the only callers that get

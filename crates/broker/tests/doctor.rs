@@ -10,7 +10,9 @@ use std::process::{Command, Output, Stdio};
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use serde_json::json;
 use ssh_key::{Algorithm, LineEnding, PrivateKey};
+use warden_broker::audit::{AuditEvent, AuditLog};
 use warden_broker::store;
+use warden_broker_proto::Id;
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -195,6 +197,33 @@ async fn a_failure_exits_1_with_or_without_strict() {
         assert!(line_of(&text, "passkey").starts_with("FAIL"), "{text}");
         assert!(text.contains("Exit code 1."), "{text}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_audit_log_fails_and_the_output_says_the_way_out() {
+    let deployment = Deployment::new().await;
+    deployment.enroll_a_passkey().await;
+    let (dir, log) = (deployment.dir.path(), deployment.path("audit.jsonl"));
+    let pool = store::open(&dir.join("warden.db")).await.unwrap();
+    let audit = AuditLog::open_with_database(Path::new(&log), &pool)
+        .await
+        .unwrap();
+    let entry = AuditEvent::Denied { id: Id::random() };
+    audit.append(entry).await.unwrap();
+    pool.close().await;
+    let output = deployment.command().arg("doctor").output().unwrap();
+    let text = stdout(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(line_of(&text, "audit.log").starts_with("pass"), "{text}");
+
+    fs::write(&log, "").unwrap();
+    let output = deployment.command().arg("doctor").output().unwrap();
+    let text = stdout(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(line_of(&text, "audit.log").starts_with("FAIL"), "{text}");
+    assert!(text.contains("does not hold entry 1"), "{text}");
+    assert!(text.contains("warden-server audit accept"), "{text}");
+    assert_eq!(content(dir, "audit.jsonl"), b"");
 }
 
 #[tokio::test(flavor = "multi_thread")]

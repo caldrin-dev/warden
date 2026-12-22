@@ -1,0 +1,187 @@
+//! The pages of automatic approval rules and of the grants they made.
+
+use maud::Html;
+use warden_broker_proto::Window;
+
+use super::super::{access, automatic, history};
+use super::{NOW, active_grants, github_fixtures, history_entries, id, pending, ssh_destination};
+use crate::policy::SshMode;
+use crate::requests::{HistoryEntry, LinkHosts};
+
+pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
+    use crate::requests::automatic::{ExactDetails, ExactScope, RuleTarget, page_fixture};
+    let (mut rule, mut plan) = page_fixture();
+    let mut grant = active_grants().pop().unwrap();
+    grant.auto_approved = true;
+    grant.automatic_rule = Some(rule.id.clone());
+    grant.not_before = NOW - 180;
+    grant.not_after = NOW + 720;
+    let view = pending(
+        grant.agent.clone(),
+        grant.request.clone(),
+        ssh_destination(SshMode::Relay),
+    );
+    rule.scope.target = RuleTarget::Exact(ExactScope {
+        access: view.request.access.clone(),
+        destination_digest: view.destination_digest(),
+        details: ExactDetails::Ssh {
+            relay: true,
+            host: "switch-01.lan".to_owned(),
+            port: 22,
+        },
+    });
+    plan.scopes = vec![rule.scope.clone()];
+    let saved = automatic::saved(&[rule], NOW);
+    vec![
+        (
+            "automatic-ssh",
+            automatic::review(
+                &plan,
+                "reviewed",
+                "{}",
+                Some((Window::M15, &view, "fixture")),
+            ),
+        ),
+        (
+            "access-ssh",
+            access(&[grant], &[], &LinkHosts::default(), NOW, 0, &saved),
+        ),
+    ]
+}
+
+fn installation_review() -> Html {
+    let (_, mut plan) = crate::requests::automatic::page_fixture();
+    plan.scopes[0].target = crate::requests::automatic::RuleTarget::Installation {
+        file_owner: Some("example-owner".to_owned()),
+        installation_id: 1234,
+        app_digest: "example".to_owned(),
+        permissions: crate::requests::automatic::InstallationPermissions::Selected(
+            warden_broker_proto::github_permissions::PermissionSet::parse("pull_requests:write")
+                .unwrap(),
+        ),
+    };
+    automatic::review(&plan, "reviewed", "{}", None)
+}
+
+fn file_settings() -> Html {
+    let entry: crate::requests::automatic::FileEntry = toml::from_str(
+        "agent='build-agent'\nowner='example-owner'\nmode='selected'\npermissions='pull_requests:write'"
+    ).unwrap();
+    automatic::page(&[], &[], None, NOW, Some(&[entry]))
+}
+
+fn picked_review(mut picked: crate::requests::automatic::RulePlan) -> Html {
+    if let crate::requests::automatic::RuleTarget::Github(target) = &mut picked.scopes[0].target {
+        use warden_broker_proto::github_permissions::PermissionSet;
+
+        target.repositories[0].name = "orchard/harvest".parse().unwrap();
+        let extras =
+            PermissionSet::parse("new_permission_2027:read,organization_projects:admin").unwrap();
+        target.permissions = PermissionSet::parse("contents:write,pull_requests:read")
+            .unwrap()
+            .union(&extras);
+        target.extras = Some(extras);
+    }
+    automatic::review(&picked, "reviewed", "{}", None)
+}
+
+pub(super) fn automatic_pages() -> Vec<(&'static str, Html)> {
+    use crate::requests::history::AutomaticDecision;
+
+    let (rule, plan) = crate::requests::automatic::page_fixture();
+    let agent = crate::agents::AgentInfo {
+        name: rule.scope.agent.clone(),
+        created_at: NOW - 86_400,
+        revoked_at: None,
+        auth: crate::agents::AuthKind::SshKey,
+        fingerprint: Some(rule.scope.key_fingerprint.clone()),
+    };
+    let settings = automatic::page(
+        std::slice::from_ref(&rule),
+        std::slice::from_ref(&agent),
+        None,
+        NOW,
+        None,
+    );
+    let reviewed = automatic::review(&plan, "reviewed", "{}", None);
+    let mut scheduled = plan.clone();
+    if let crate::requests::automatic::RuleTarget::Github(target) = &mut scheduled.scopes[0].target
+    {
+        let profile = warden_broker_proto::github_token::ReadProfile::Reviews;
+        target.scheduled = Some(profile);
+        target.permissions = profile.permissions().unwrap();
+        target.extras = None;
+    }
+    let version = automatic::version(&rule.id, rule.revision, &rule.scope);
+    let saved = automatic::saved(std::slice::from_ref(&rule), NOW);
+    let crate::requests::automatic::RuleTarget::Github(github) = &rule.scope.target else {
+        unreachable!()
+    };
+    let request = github_fixtures::extras_view("checks:read");
+    let combined = automatic::review(
+        &plan,
+        "reviewed",
+        "{}",
+        Some((Window::M15, &request, "fixture")),
+    );
+    let mut grant = github_fixtures::github_grant(
+        12,
+        warden_broker_proto::github_token::GrantScope::repositories(vec![
+            github.repositories[0].clone(),
+        ])
+        .unwrap(),
+    );
+    grant.automatic_rule = Some(rule.id.clone());
+    grant.auto_approved = true;
+    grant.not_before = NOW - 120;
+    grant.not_after = NOW + 780;
+    let mut past = history_entries();
+    past.insert(
+        0,
+        HistoryEntry {
+            id: id(12),
+            agent: grant.agent.clone(),
+            fingerprint: grant.fingerprint.clone(),
+            request: grant.request.clone(),
+            status: "approved".to_owned(),
+            created_at: NOW - 120,
+            granted_secs: Some(900),
+            details: crate::requests::history::Details {
+                automatic: Some(AutomaticDecision {
+                    rule: rule.id,
+                    revision: 1,
+                    reused: false,
+                }),
+                grant: Some(grant.grant_id.clone()),
+                grant_expires: Some(NOW + 780),
+                ..Default::default()
+            },
+        },
+    );
+    vec![
+        ("automatic-settings", settings),
+        ("automatic-installation", installation_review()),
+        ("automatic-file", file_settings()),
+        (
+            "automatic-read-settings",
+            automatic::page(&[], std::slice::from_ref(&agent), None, NOW, None),
+        ),
+        (
+            "automatic-read-review",
+            automatic::review(&scheduled, "reviewed", "{}", None),
+        ),
+        ("automatic-review", reviewed),
+        ("automatic-picked", picked_review(plan)),
+        ("automatic-combined", combined),
+        (
+            "access-saved-only",
+            access(&[], &[], &LinkHosts::default(), NOW, 0, &saved),
+        ),
+        ("automatic-version", version),
+        (
+            "grants-automatic",
+            access(&[grant], &[], &LinkHosts::default(), NOW, 0, &saved),
+        ),
+        ("history-automatic", history(&past, &LinkHosts::default())),
+    ]
+}
