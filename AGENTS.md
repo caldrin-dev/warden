@@ -38,8 +38,6 @@ the main checkout's database.
 - **Secrets never leak.** Never log, print, format into errors or store a
   secret in clear. Keep secrets in `secrecy`/`zeroize` types, and redact
   anything an upstream might echo back (see `proxy/redact.rs`).
-- **No silenced lints.** No `#[allow(...)]` or `#[expect(...)]` without a
-  comment saying why it is right. Fix the code instead where you can.
 - **No dead code.** If something is unused, delete it.
 
 ## This is a public repository
@@ -76,27 +74,19 @@ is not one: see [Sign-off](#sign-off-dco).
 
 ## Before you push
 
-CI (`.github/workflows/ci.yml`, `dco.yml` and `zizmor.yml`) runs exactly
-these, and every one must pass:
-
 ```sh
-python3 -I .github/scripts/dco.py pull-request --base origin/main --head HEAD
-cargo fmt --check
-scripts/check-no-reqwest-decompression.sh
-scripts/check-demo-not-shipped.sh
-scripts/check-plugin-version.sh
-scripts/test-sign-release.sh
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo nextest run --workspace --all-features --locked
-cargo test --doc --workspace --all-features --locked
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
-cargo deny check
-cargo deny --manifest-path fuzz/Cargo.toml check
-cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null
-python3 -I .github/scripts/crate_age.py --base main
-uvx zizmor@1.31.1 .   # when a workflow or the Dependabot config changes
+scripts/gate.sh            # every check, stopping at the first that fails
+scripts/gate.sh lint deny  # only some: the script's header names them all
 ```
 
+Every check must pass. `ci.yml` calls the same script, so the list is there
+only, and a check added to one of its groups runs in CI too. `dco` and `zizmor`
+run in workflows of their own.
+
+- The script needs `cargo-nextest`, `cargo-deny` and
+  [uv](https://docs.astral.sh/uv/). `dco` and `crate-age` compare with
+  `origin/main`, so fetch it first, or name another revision with `--base`.
+  `dco` reads the commits, so commit before you run it.
 - The tests run with `cargo nextest run` (`cargo install cargo-nextest
   --locked`), locally and in CI, which `.config/nextest.toml` configures: no
   fail-fast, so one run lists every failure, no retries, and a test that runs
@@ -106,7 +96,8 @@ uvx zizmor@1.31.1 .   # when a workflow or the Dependabot config changes
   nextest`, shown in the run's summary with the lcov file as an artifact. It
   fails below 80% of lines (#97), but is not a required check.
 - The toolchain is pinned in `rust-toolchain.toml`. Clippy `all` and
-  `pedantic` are denied workspace-wide and `unsafe_code` is forbidden.
+  `pedantic` are denied workspace-wide and `unsafe_code` is forbidden. Clippy
+  also refuses `#[allow]`, and an `#[expect]` without its `reason`.
 - On Linux, the relay's password-target tests need
   `WARDEN_TEST_LOGIN_PASSWORD` (the current user's login password) and an
   OpenSSH server binary at `/usr/sbin/sshd`; they fail rather than skip
@@ -120,7 +111,7 @@ uvx zizmor@1.31.1 .   # when a workflow or the Dependabot config changes
 - Tests must not depend on timing. Wait on a condition, not a sleep.
 - Dependencies: add them to `[workspace.dependencies]` with a comment when
   the reason is not obvious, keep default features off where practical,
-  and make sure `cargo deny check` passes. reqwest must never gain a
+  and make sure `scripts/gate.sh deny` passes. reqwest must never gain a
   decompression feature (a CI script enforces it). A crate version must
   have been published at least 3 days before it lands in `Cargo.lock`,
   except the oldest release that fixes a security advisory (RUSTSEC or GHSA), listed in

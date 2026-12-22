@@ -80,7 +80,7 @@ nextest, more slowly.
 
 On Linux, the password-target tests of the relay also need
 `WARDEN_TEST_LOGIN_PASSWORD`. [`AGENTS.md`](../AGENTS.md#before-you-push) has
-this detail and the full list of checks, which CI runs and which must all pass.
+this detail, and [`scripts/gate.sh`](../scripts/gate.sh) runs every check, as CI does.
 
 ## Dependencies
 

@@ -24,12 +24,16 @@ echo "This host's systemd, for the record:"
 systemctl --version 2> /dev/null | head -n 2 || echo "none"
 
 trap 'docker rm -f "$name" > /dev/null 2>&1 || true' EXIT
+# On a host, systemd makes the root mount shared, and needs that to put a service's
+# credentials in place. In a container it leaves the mounts as Docker made them, private,
+# and the service finds no credentials, so they are made shared before it starts.
 # shellcheck disable=SC2016 # Expanded by the container's shell, not this one.
 docker run -d --name "$name" --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock \
   -v "$PWD:/repo:ro" -v "$binary:/warden-server-under-test:ro" "$image" bash -c '
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
-    apt-get install -y -qq systemd systemd-sysv dbus ca-certificates openssh-client libbpf1 python3
+    apt-get install -y -qq systemd systemd-sysv dbus ca-certificates openssh-client openssl libbpf1 python3
+    mount --make-rshared /
     exec /sbin/init' > /dev/null
 
 # Waits on the condition, with a limit: installing the packages takes a while.
