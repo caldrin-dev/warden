@@ -1,7 +1,7 @@
 //! How many relayed sessions may run, how many connections may be logging in
 //! at once, and how often ones that do not log in may come.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -107,18 +107,16 @@ impl Drop for SessionSlot {
     }
 }
 
-/// The connections of one address that have not logged in.
-#[derive(Debug, Default)]
-struct FromAddress {
-    places: usize,
-    /// Held by the one whose turn is next, so that they get theirs in order.
-    next: Arc<tokio::sync::Mutex<()>>,
-}
-
 #[derive(Debug, Default)]
 struct PreAuthCounts {
+    /// Connections logging in.
     total: usize,
-    per_ip: HashMap<IpAddr, FromAddress>,
+    per_ip: HashMap<IpAddr, usize>,
+    /// The address of each connection that waits for its turn, by [`Waiting::number`],
+    /// so in the order they came.
+    waiting: BTreeMap<u64, IpAddr>,
+    /// The number of the next one that has to wait.
+    next_number: u64,
     /// What is spent of the overall pace.
     spent: Spent,
     /// The same for each address whose burst is not whole. Each address here got a turn
@@ -131,13 +129,22 @@ struct PreAuthCounts {
 /// that unauthenticated peers can neither exhaust the relay nor feed its SSH library
 /// input as fast as they can reconnect.
 ///
-/// - How many there are at once: one more is refused.
-/// - How often one gets its turn to use the SSH library: one that comes too soon keeps
-///   its place and waits ([`PreAuthPermit::turn`]). It is not refused, since agents can
-///   share an address, and one client that reconnects in a loop without logging in would
-///   then get every turn that comes free before they do. Turns are given in order, so
-///   such a client delays the others by one turn at a time. A connection that logs in
-///   gives its turn back, so agents opening many sessions do not reach the pace.
+/// - How many log in at once: one more is refused.
+/// - How often one gets its turn to use the SSH library: one that comes too soon waits
+///   ([`Waiting::turn`]). It is not refused, since agents can share an address, and one
+///   client that reconnects in a loop without logging in would then get every turn that
+///   comes free before they do. Turns are given in order, so such a client delays the
+///   others by one turn at a time. A connection that logs in gives its turn back, so
+///   agents opening many sessions do not reach the pace.
+/// - How many wait at once: one more is refused. They are counted apart from those
+///   logging in, so that clients in a loop, which mostly wait, do not take the places of
+///   agents that log in.
+///
+/// In order means that a turn goes to the connection that came first of those whose
+/// address may have one, and the turns an address cannot take while others go first are
+/// not lost to it. So neither pace adds to the wait of the other, and with the default
+/// limits both let a full waiting room through in 4 s: 20 of one address at 5 a second,
+/// and 40 at 10 a second.
 ///
 /// Addresses are not grouped into /64 networks as in the audit log's limits: all nodes
 /// of a tailnet can share one, and one node could then use up the pace of the others.
@@ -145,20 +152,47 @@ struct PreAuthCounts {
 pub(crate) struct PreAuthLimiter {
     max_total: usize,
     max_per_ip: usize,
+    max_waiting: usize,
+    max_waiting_per_ip: usize,
     pace_total: Pace,
     pace_per_ip: Pace,
     counts: Mutex<PreAuthCounts>,
-    /// Held by the connection, first of its address, whose turn is next overall.
-    next: tokio::sync::Mutex<()>,
-    /// Tells those waiting that a turn was given back.
-    given_back: Notify,
+    /// Tells those waiting that one of them had its turn or left, or that a turn was
+    /// given back.
+    changed: Notify,
 }
 
-/// A pre-login place, given back when dropped (at login or disconnect).
+/// What a new connection gets.
+#[derive(Debug)]
+pub(crate) enum Admission {
+    /// Its turn, and a place to log in.
+    LogIn(PreAuthPermit),
+    /// A place to wait for its turn.
+    Wait(Waiting),
+}
+
+/// A place to log in, given back when dropped (at login or disconnect).
 #[derive(Debug)]
 pub(crate) struct PreAuthPermit {
     limiter: Arc<PreAuthLimiter>,
     ip: IpAddr,
+}
+
+/// A place among the connections that wait for their turn, given back when dropped.
+#[derive(Debug)]
+pub(crate) struct Waiting {
+    limiter: Arc<PreAuthLimiter>,
+    number: u64,
+    ip: IpAddr,
+}
+
+/// Why a connection cannot have its turn now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotYet {
+    /// The pace allows it after this long.
+    Pace(Duration),
+    /// One that came before may have the turn, and is about to take it.
+    Behind,
 }
 
 impl PreAuthLimiter {
@@ -166,27 +200,37 @@ impl PreAuthLimiter {
         Arc::new(Self {
             max_total: limits.max_unauthenticated,
             max_per_ip: limits.max_unauthenticated_per_ip,
+            max_waiting: limits.max_waiting,
+            max_waiting_per_ip: limits.max_waiting_per_ip,
             pace_total: limits.unauthenticated_pace,
             pace_per_ip: limits.unauthenticated_pace_per_ip,
             counts: Mutex::default(),
-            next: tokio::sync::Mutex::default(),
-            given_back: Notify::new(),
+            changed: Notify::new(),
         })
     }
 
-    /// Give a new connection from `ip` a place, if there is one.
-    pub(crate) fn try_admit(self: &Arc<Self>, ip: IpAddr) -> Option<PreAuthPermit> {
+    /// Let a new connection from `ip` log in if it may have its turn at once, else wait
+    /// for it. `None` if there is no place for that: it is refused, and takes no turn.
+    pub(crate) fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<Admission> {
+        let now = Instant::now();
         let mut counts = self.counts();
-        let from_ip = counts.per_ip.get(&ip).map_or(0, |from| from.places);
-        if from_ip >= self.max_per_ip || counts.total >= self.max_total {
+        if self.turn_of(&mut counts, ip, u64::MAX, now).is_ok() {
+            let permit = self.place(&mut counts, ip)?;
+            self.spend_turn(&mut counts, ip, now);
+            return Some(Admission::LogIn(permit));
+        }
+        let from_ip = counts.waiting.values().filter(|from| **from == ip).count();
+        if from_ip >= self.max_waiting_per_ip || counts.waiting.len() >= self.max_waiting {
             return None;
         }
-        counts.total += 1;
-        counts.per_ip.entry(ip).or_default().places += 1;
-        Some(PreAuthPermit {
+        let number = counts.next_number;
+        counts.next_number += 1;
+        counts.waiting.insert(number, ip);
+        Some(Admission::Wait(Waiting {
             limiter: Arc::clone(self),
+            number,
             ip,
-        })
+        }))
     }
 
     fn counts(&self) -> MutexGuard<'_, PreAuthCounts> {
@@ -194,79 +238,109 @@ impl PreAuthLimiter {
         self.counts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// How long until `ip` may have one more turn: zero if it may now.
-    fn wait_of_address(&self, ip: IpAddr) -> Duration {
-        let mut counts = self.counts();
-        let Some(spent) = counts.ip_spent.get_mut(&ip) else {
-            return Duration::ZERO;
-        };
-        let wait = spent.wait(self.pace_per_ip, Instant::now());
-        if !wait.is_zero() && spent.first_held() {
-            tracing::warn!(peer = %ip, "relay: connections from this address keep coming without a login; delaying them");
+    /// A place to log in for a connection from `ip`, if there is one.
+    fn place(self: &Arc<Self>, counts: &mut PreAuthCounts, ip: IpAddr) -> Option<PreAuthPermit> {
+        let from_ip = counts.per_ip.get(&ip).copied().unwrap_or(0);
+        if from_ip >= self.max_per_ip || counts.total >= self.max_total {
+            return None;
         }
-        wait
+        counts.total += 1;
+        *counts.per_ip.entry(ip).or_default() += 1;
+        Some(PreAuthPermit {
+            limiter: Arc::clone(self),
+            ip,
+        })
     }
 
-    /// Take a turn for `ip`, which may have one, if the overall pace allows it now. If
-    /// not, how long until it does.
-    fn take_turn(&self, ip: IpAddr) -> Duration {
-        let now = Instant::now();
-        let mut counts = self.counts();
-        let wait = counts.spent.wait(self.pace_total, now);
-        if wait.is_zero() {
-            counts.spent.spend(self.pace_total, now);
-            counts.ip_spent.retain(|_, spent| !spent.is_whole(now));
-            let spent = counts.ip_spent.entry(ip).or_default();
-            spent.spend(self.pace_per_ip, now);
-        } else if counts.spent.first_held() {
-            tracing::warn!("relay: connections keep coming without a login; delaying new ones");
-        }
-        wait
-    }
-
-    /// Resolves once `wait` returns zero, asked again after the time it returns and
-    /// when a turn is given back.
-    async fn until_zero(&self, wait: impl Fn() -> Duration) {
-        loop {
-            // Made before asking, so that no turn given back after it is missed.
-            let given_back = self.given_back.notified();
-            let left = wait();
-            if left.is_zero() {
-                return;
+    /// Whether a connection from `ip` may have its turn at `now`, those waiting with a
+    /// number below `number` having come before it.
+    fn turn_of(
+        &self,
+        counts: &mut PreAuthCounts,
+        ip: IpAddr,
+        number: u64,
+        now: Instant,
+    ) -> Result<(), NotYet> {
+        if let Some(spent) = counts.ip_spent.get_mut(&ip) {
+            let wait = spent.wait(self.pace_per_ip, now);
+            if !wait.is_zero() {
+                if spent.first_held() {
+                    tracing::warn!(peer = %ip, "relay: connections from this address keep coming without a login; delaying them");
+                }
+                return Err(NotYet::Pace(wait));
             }
-            tokio::select! {
-                () = tokio::time::sleep(left) => {}
-                () = given_back => {}
+        }
+        let wait = counts.spent.wait(self.pace_total, now);
+        if !wait.is_zero() {
+            if counts.spent.first_held() {
+                tracing::warn!("relay: connections keep coming without a login; delaying new ones");
+            }
+            return Err(NotYet::Pace(wait));
+        }
+        // One whose address has to wait for its own pace holds up no other.
+        let may_have_one = |from: &IpAddr| {
+            let spent = counts.ip_spent.get(from);
+            spent.is_none_or(|spent| spent.wait(self.pace_per_ip, now).is_zero())
+        };
+        if counts
+            .waiting
+            .range(..number)
+            .any(|(_, from)| may_have_one(from))
+        {
+            return Err(NotYet::Behind);
+        }
+        Ok(())
+    }
+
+    fn spend_turn(&self, counts: &mut PreAuthCounts, ip: IpAddr, now: Instant) {
+        counts.spent.spend(self.pace_total, now);
+        counts.ip_spent.retain(|_, spent| !spent.is_whole(now));
+        let spent = counts.ip_spent.entry(ip).or_default();
+        spent.spend(self.pace_per_ip, now);
+    }
+}
+
+impl Waiting {
+    /// Wait for this connection's turn, which it takes: only then may the SSH library
+    /// read from it. `None` if there is no place to log in then, and it is refused: the
+    /// turn is spent all the same, so that those behind are not all refused with it.
+    ///
+    /// Dropped before its turn, it takes none.
+    pub(crate) async fn turn(self) -> Option<PreAuthPermit> {
+        let limiter = &self.limiter;
+        loop {
+            // Made before asking, so that no change after it is missed.
+            let changed = limiter.changed.notified();
+            let not_yet = {
+                let now = Instant::now();
+                let mut counts = limiter.counts();
+                match limiter.turn_of(&mut counts, self.ip, self.number, now) {
+                    Ok(()) => {
+                        limiter.spend_turn(&mut counts, self.ip, now);
+                        return limiter.place(&mut counts, self.ip);
+                    }
+                    Err(not_yet) => not_yet,
+                }
+            };
+            match not_yet {
+                NotYet::Behind => changed.await,
+                NotYet::Pace(wait) => tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    () = changed => {}
+                },
             }
         }
     }
 }
 
-impl PreAuthPermit {
-    /// Wait for this connection's turn, which it takes: only then may the SSH library
-    /// read from it. Dropped before that, it takes none.
-    ///
-    /// Each connection of the same address that came before and is still waiting delays
-    /// it by one turn at most: by [`RelayLimits::unauthenticated_pace_per_ip`], or, if
-    /// that takes longer, until each other address that waits has had a turn overall.
-    pub(crate) async fn turn(&self) {
-        let limiter = &self.limiter;
-        let address = limiter
-            .counts()
-            .per_ip
-            .get(&self.ip)
-            .map(|from| Arc::clone(&from.next))
-            .unwrap_or_default();
-        let _next_of_address = address.lock().await;
-        limiter
-            .until_zero(|| limiter.wait_of_address(self.ip))
-            .await;
-        // Only now, so that an address waiting for its own pace holds up no other. Its
-        // turn stays free meanwhile: only the first of its connections can take it.
-        let _next = limiter.next.lock().await;
-        limiter.until_zero(|| limiter.take_turn(self.ip)).await;
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.limiter.counts().waiting.remove(&self.number);
+        self.limiter.changed.notify_waiters();
     }
+}
 
+impl PreAuthPermit {
     /// The connection had its turn and logged in: free its place and give the turn back.
     pub(crate) fn logged_in(self) {
         let limiter = Arc::clone(&self.limiter);
@@ -277,7 +351,7 @@ impl PreAuthPermit {
                 spent.give_back(limiter.pace_per_ip);
             }
         }
-        limiter.given_back.notify_waiters();
+        limiter.changed.notify_waiters();
     }
 }
 
@@ -285,9 +359,9 @@ impl Drop for PreAuthPermit {
     fn drop(&mut self) {
         let mut counts = self.limiter.counts();
         counts.total = counts.total.saturating_sub(1);
-        if let Some(from) = counts.per_ip.get_mut(&self.ip) {
-            from.places = from.places.saturating_sub(1);
-            if from.places == 0 {
+        if let Some(places) = counts.per_ip.get_mut(&self.ip) {
+            *places = places.saturating_sub(1);
+            if *places == 0 {
                 counts.per_ip.remove(&self.ip);
             }
         }
@@ -304,11 +378,11 @@ mod tests {
     use std::task::Poll;
     use std::time::Duration;
 
-    use tokio::task::{JoinSet, unconstrained};
+    use tokio::task::JoinSet;
     use tokio::time::Instant;
     use warden_broker_proto::Id;
 
-    use super::{Pace, PreAuthLimiter, PreAuthPermit, SessionSlots, SlotRefusal};
+    use super::{Admission, Pace, PreAuthLimiter, PreAuthPermit, SessionSlots, SlotRefusal};
     use crate::relay::RelayLimits;
 
     #[test]
@@ -336,15 +410,17 @@ mod tests {
             ..RelayLimits::default()
         });
         let ip = |n| IpAddr::V4(Ipv4Addr::new(192, 0, 2, n));
-        let first = limiter.try_admit(ip(1)).unwrap();
-        let _second = limiter.try_admit(ip(1)).unwrap();
-        assert!(limiter.try_admit(ip(1)).is_none());
-        let _third = limiter.try_admit(ip(2)).unwrap();
-        assert!(limiter.try_admit(ip(3)).is_none());
+        let first = at_once(&limiter, ip(1)).unwrap();
+        let _second = at_once(&limiter, ip(1)).unwrap();
+        // Refused and not made to wait, and without spending a turn.
+        for _ in 0..1000 {
+            assert!(limiter.admit(ip(1)).is_none());
+        }
+        let _third = at_once(&limiter, ip(2)).unwrap();
+        assert!(limiter.admit(ip(3)).is_none());
         drop(first);
-        assert!(limiter.try_admit(ip(3)).is_some());
-        let again = limiter.try_admit(ip(1));
-        assert!(again.is_some());
+        assert!(at_once(&limiter, ip(3)).is_some());
+        assert!(at_once(&limiter, ip(1)).is_some());
     }
 
     fn default_limiter() -> Arc<PreAuthLimiter> {
@@ -355,51 +431,50 @@ mod tests {
         IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, n))
     }
 
-    /// Whether `permit` gets its turn without waiting.
-    async fn at_once(permit: &PreAuthPermit) -> bool {
-        // Unconstrained: tokio otherwise makes a task that never waits pause now and then.
-        let mut turn = pin!(unconstrained(permit.turn()));
-        poll_fn(|cx| Poll::Ready(turn.as_mut().poll(cx).is_ready())).await
+    /// A connection from `ip` that logs in without waiting; `None` if it has to wait or
+    /// is refused.
+    fn at_once(limiter: &Arc<PreAuthLimiter>, ip: IpAddr) -> Option<PreAuthPermit> {
+        match limiter.admit(ip)? {
+            Admission::LogIn(permit) => Some(permit),
+            Admission::Wait(_) => None,
+        }
     }
 
     /// How many of `tries` connections from `ip`, each ending before the next and none
     /// waiting, get a turn.
-    async fn turns(limiter: &Arc<PreAuthLimiter>, ip: IpAddr, tries: usize) -> usize {
-        let mut had = 0;
-        for _ in 0..tries {
-            had += usize::from(at_once(&limiter.try_admit(ip).unwrap()).await);
-        }
-        had
+    fn turns(limiter: &Arc<PreAuthLimiter>, ip: IpAddr, tries: usize) -> usize {
+        (0..tries)
+            .filter(|_| at_once(limiter, ip).is_some())
+            .count()
     }
 
     #[tokio::test(start_paused = true)]
     async fn reconnecting_without_a_login_is_paced_per_address_and_overall() {
         let limiter = default_limiter();
-        assert_eq!(turns(&limiter, peer(1), 1000).await, 100);
+        assert_eq!(turns(&limiter, peer(1), 1000), 100);
         // Another address has a pace of its own, also in the same /64 network, and two
         // of them use up the overall one.
-        assert_eq!(turns(&limiter, peer(2), 1000).await, 100);
-        assert_eq!(turns(&limiter, peer(3), 1000).await, 0);
+        assert_eq!(turns(&limiter, peer(2), 1000), 100);
+        assert_eq!(turns(&limiter, peer(3), 1000), 0);
         // Connections that leave before their turn do not put the next one off.
         tokio::time::advance(Duration::from_secs(1)).await;
-        assert_eq!(turns(&limiter, peer(1), 1000).await, 5);
-        assert_eq!(turns(&limiter, peer(3), 1000).await, 5);
+        assert_eq!(turns(&limiter, peer(1), 1000), 5);
+        assert_eq!(turns(&limiter, peer(3), 1000), 5);
         // A quiet while gives the whole burst back, and no more.
         tokio::time::advance(Duration::from_hours(1)).await;
-        assert_eq!(turns(&limiter, peer(1), 1000).await, 100);
+        assert_eq!(turns(&limiter, peer(1), 1000), 100);
     }
 
     #[tokio::test(start_paused = true)]
     async fn connections_that_log_in_do_not_count_towards_the_pace() {
         let limiter = default_limiter();
         for n in 0..1000 {
-            let permit = limiter.try_admit(peer(1)).unwrap();
-            assert!(at_once(&permit).await, "{n}");
-            permit.logged_in();
+            let permit = at_once(&limiter, peer(1));
+            permit.unwrap_or_else(|| panic!("{n}")).logged_in();
         }
         // Their places are free, and the whole burst is left.
         assert_eq!(limiter.counts().total, 0);
-        assert_eq!(turns(&limiter, peer(1), 1000).await, 100);
+        assert_eq!(turns(&limiter, peer(1), 1000), 100);
     }
 
     #[tokio::test(start_paused = true)]
@@ -417,20 +492,29 @@ mod tests {
                 ..RelayLimits::default()
             });
             let began = Instant::now();
-            let first = limiter.try_admit(peer(1)).unwrap();
-            assert!(at_once(&first).await);
-            let second = limiter.try_admit(peer(1)).unwrap();
-            let mut turn = pin!(second.turn());
-            let waits = poll_fn(|cx| Poll::Ready(turn.as_mut().poll(cx).is_pending())).await;
+            let first = at_once(&limiter, peer(1)).unwrap();
+            let mut second = pin!(admitted(&limiter, peer(1)));
+            let waits = poll_fn(|cx| Poll::Ready(second.as_mut().poll(cx).is_pending())).await;
             assert!(waits);
             first.logged_in();
-            turn.await;
+            assert!(second.await.is_some());
             assert_eq!(began.elapsed(), Duration::ZERO);
         }
     }
 
     /// How long a client takes to come back after its connection ended.
     const RESTART: Duration = Duration::from_millis(10);
+
+    /// How long a connection takes from its turn until it logs in or is over.
+    const EXCHANGE: Duration = Duration::from_millis(100);
+
+    /// A connection from `ip` once it had its turn; `None` if it was refused.
+    async fn admitted(limiter: &Arc<PreAuthLimiter>, ip: IpAddr) -> Option<PreAuthPermit> {
+        match limiter.admit(ip)? {
+            Admission::LogIn(permit) => Some(permit),
+            Admission::Wait(waiting) => waiting.turn().await,
+        }
+    }
 
     /// Clients that connect from `ip` one after the other and never log in, `clients` of
     /// them at a time. Counts their turns in `had`.
@@ -445,9 +529,10 @@ mod tests {
             let (limiter, had) = (Arc::clone(limiter), Arc::clone(had));
             tasks.spawn(async move {
                 loop {
-                    if let Some(permit) = limiter.try_admit(ip) {
-                        permit.turn().await;
+                    if let Some(permit) = admitted(&limiter, ip).await {
                         had.fetch_add(1, Ordering::Relaxed);
+                        tokio::time::sleep(EXCHANGE).await;
+                        drop(permit);
                     }
                     tokio::time::sleep(RESTART).await;
                 }
@@ -455,31 +540,79 @@ mod tests {
         }
     }
 
-    /// Behind Tailscale Serve every agent has the same address, so a client in a loop
-    /// must not keep the others out, nor make them wait for long.
-    #[tokio::test(start_paused = true)]
-    async fn clients_in_a_loop_only_delay_the_logins_of_their_address() {
-        for (clients, at_most) in [(1, 400), (4, 1000)] {
-            let limiter = default_limiter();
-            let had = Arc::new(AtomicU32::new(0));
-            let mut tasks = JoinSet::new();
-            looping(&mut tasks, &limiter, peer(1), clients, &had);
-            // Until the burst is gone.
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            assert!(had.load(Ordering::Relaxed) > 100);
-            for n in 0..200 {
-                let began = Instant::now();
-                let permit = limiter.try_admit(peer(1));
-                assert!(permit.is_some(), "{clients} in a loop, login {n}");
-                let permit = permit.unwrap();
-                permit.turn().await;
-                let waited = began.elapsed().as_millis();
-                assert!(waited <= at_most, "{clients} in a loop: {waited} ms");
-                permit.logged_in();
-                // At another moment of the loop's each time.
-                tokio::time::sleep(Duration::from_millis(37)).await;
+    /// While `clients` connect in a loop, `logins` at once are all admitted, 100 times
+    /// over. Each waits for at most one turn of every client and login, 0.2 s apart.
+    async fn logins_beside_a_loop_only_wait(clients: usize, logins: usize) {
+        let at_most = Duration::from_millis(200) * u32::try_from(clients + logins).unwrap();
+        let limiter = default_limiter();
+        let had = Arc::new(AtomicU32::new(0));
+        let mut loops = JoinSet::new();
+        looping(&mut loops, &limiter, peer(1), clients, &had);
+        // Until the burst is gone.
+        tokio::time::sleep(Duration::from_secs(25)).await;
+        assert!(had.load(Ordering::Relaxed) > 100);
+        for round in 0..100 {
+            let mut together = JoinSet::new();
+            for _ in 0..logins {
+                let limiter = Arc::clone(&limiter);
+                together.spawn(async move {
+                    let began = Instant::now();
+                    let permit = admitted(&limiter, peer(1)).await?;
+                    let waited = began.elapsed();
+                    tokio::time::sleep(EXCHANGE).await;
+                    permit.logged_in();
+                    Some(waited)
+                });
             }
+            for waited in together.join_all().await {
+                let waited = waited.unwrap_or_else(|| panic!("refused in round {round}"));
+                assert!(waited <= at_most, "round {round}: {waited:?}");
+            }
+            // At another moment of the loop's each time.
+            tokio::time::sleep(Duration::from_millis(37)).await;
         }
+    }
+
+    /// Behind Tailscale Serve every agent has the same address: clients in a loop must
+    /// neither keep the others out nor make them wait for long.
+    #[tokio::test(start_paused = true)]
+    async fn a_login_beside_five_clients_in_a_loop_only_waits() {
+        logins_beside_a_loop_only_wait(5, 1).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn five_logins_beside_a_client_in_a_loop_only_wait() {
+        logins_beside_a_loop_only_wait(1, 5).await;
+    }
+
+    /// Uses up the overall burst, with the bursts of two addresses.
+    fn use_up_the_burst(limiter: &Arc<PreAuthLimiter>) {
+        for n in [1, 2] {
+            assert_eq!(turns(limiter, peer(n), 100), 100);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_full_waiting_room_refuses_connections_that_come_too_soon() {
+        let limiter = default_limiter();
+        use_up_the_burst(&limiter);
+        let began = Instant::now();
+        let mut waiting = JoinSet::new();
+        let mut wait = |ip| {
+            let limiter = Arc::clone(&limiter);
+            waiting.spawn(async move { admitted(&limiter, ip).await.is_some() });
+        };
+        // The most of one address, then the most overall.
+        (0..20).for_each(|_| wait(peer(1)));
+        tokio::task::yield_now().await;
+        assert!(admitted(&limiter, peer(1)).await.is_none());
+        (3..23).for_each(|n| wait(peer(n)));
+        tokio::task::yield_now().await;
+        assert!(admitted(&limiter, peer(23)).await.is_none());
+        assert_eq!(began.elapsed(), Duration::ZERO);
+        // Refused at once, and those that wait all get their turn.
+        assert_eq!(waiting.join_all().await, [true; 40]);
+        assert!(began.elapsed() <= Duration::from_millis(4100));
     }
 
     /// The most turns that peers which never log in get, however many places they hold.
@@ -502,28 +635,58 @@ mod tests {
         }
     }
 
-    /// With every place taken, by peers of different addresses that never log in, the
-    /// wait stays well inside the 10 s that clients commonly allow.
+    /// With the waiting room full, however its places are spread over addresses, the wait
+    /// stays well inside the 10 s that clients commonly allow.
     #[tokio::test(start_paused = true)]
-    async fn the_longest_wait_is_three_seconds() {
+    async fn the_longest_wait_is_four_seconds() {
+        for (addresses, each) in [(20, 1), (4, 5), (2, 10), (1, 20)] {
+            let limiter = default_limiter();
+            use_up_the_burst(&limiter);
+            let had = Arc::new(AtomicU32::new(0));
+            let mut tasks = JoinSet::new();
+            // These come first.
+            for n in 2..2 + addresses {
+                looping(&mut tasks, &limiter, peer(n), each, &had);
+            }
+            tokio::task::yield_now().await;
+            looping(&mut tasks, &limiter, peer(1), 19, &had);
+            tokio::task::yield_now().await;
+            let mut longest = Duration::ZERO;
+            for n in 0..20 {
+                let began = Instant::now();
+                let permit = admitted(&limiter, peer(1)).await;
+                assert!(permit.is_some(), "{addresses} addresses, login {n}");
+                longest = longest.max(began.elapsed());
+            }
+            // As long as the documentation says.
+            assert!(
+                (3900..=4100).contains(&longest.as_millis()),
+                "{addresses} addresses: {longest:?}"
+            );
+        }
+    }
+
+    /// Those waiting when every place to log in is taken are refused one turn at a time,
+    /// so that the ones behind can have the places that come free.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_without_a_place_to_log_in_refuses_one_connection() {
         let limiter = default_limiter();
-        turns(&limiter, peer(1), 100).await;
-        turns(&limiter, peer(2), 100).await;
-        let had = Arc::new(AtomicU32::new(0));
-        let mut tasks = JoinSet::new();
-        // Each of these spends nothing of its own pace.
-        for n in 3..8 {
-            looping(&mut tasks, &limiter, peer(n), 1, &had);
+        let logging_in: Vec<_> = (0..5).map(|_| at_once(&limiter, peer(1))).collect();
+        assert!(logging_in.iter().all(Option::is_some));
+        // The rest of the burst; none of these has a place to log in either.
+        {
+            let now = Instant::now();
+            let mut counts = limiter.counts();
+            (5..100).for_each(|_| limiter.spend_turn(&mut counts, peer(1), now));
         }
-        looping(&mut tasks, &limiter, peer(1), 4, &had);
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        for _ in 0..20 {
-            let permit = limiter.try_admit(peer(1)).unwrap();
-            let began = Instant::now();
-            permit.turn().await;
-            assert!(began.elapsed() <= Duration::from_millis(3100));
-            drop(permit);
+        let mut waiting = JoinSet::new();
+        for _ in 0..2 {
+            let limiter = Arc::clone(&limiter);
+            waiting.spawn(async move { admitted(&limiter, peer(1)).await.is_some() });
         }
+        assert!(!waiting.join_next().await.unwrap().unwrap());
+        drop(logging_in);
+        assert!(waiting.join_next().await.unwrap().unwrap());
     }
 
     #[tokio::test(start_paused = true)]
@@ -531,14 +694,15 @@ mod tests {
         let limiter = default_limiter();
         let mut most = 0;
         for n in 0..5000 {
-            turns(&limiter, peer(n), 1).await;
+            turns(&limiter, peer(n), 1);
             most = most.max(limiter.counts().ip_spent.len());
             tokio::time::advance(Duration::from_micros(100)).await;
         }
         assert!((100..=210).contains(&most), "{most}");
         tokio::time::advance(Duration::from_mins(1)).await;
-        turns(&limiter, peer(1), 1).await;
+        turns(&limiter, peer(1), 1);
         assert_eq!(limiter.counts().ip_spent.len(), 1);
         assert!(limiter.counts().per_ip.is_empty());
+        assert!(limiter.counts().waiting.is_empty());
     }
 }

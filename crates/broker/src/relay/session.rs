@@ -12,7 +12,9 @@ mod pump;
 
 pub use pace::Pace;
 
-pub(crate) use limits::{PreAuthLimiter, PreAuthPermit, SessionSlot, SessionSlots};
+pub(crate) use limits::{
+    Admission, PreAuthLimiter, PreAuthPermit, SessionSlot, SessionSlots, Waiting,
+};
 pub(crate) use live::{LiveSessionInfo, LiveSessions, Registration};
 pub(crate) use pump::{Cutoff, Ends, Watch, relay, with_cutoff};
 

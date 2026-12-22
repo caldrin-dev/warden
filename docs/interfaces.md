@@ -120,7 +120,7 @@ set. The code is in [`relay/`](../crates/broker/src/relay/mod.rs), and the
 | Session | `shell`, or `exec`. |
 | Refused, with a message on stderr | Port forwarding (both ways), agent forwarding, X11, subsystems such as `sftp`, a second session. |
 | Failure | Exit status 255, with a message starting `warden relay:`. The audit log holds the reason. |
-| Limits | 4 sessions per grant and 16 overall (`WARDEN_RELAY_MAX_SESSIONS`); 10 connections before login, 5 per address, [paced](design.md#82-ssh-relay-mode) if they do not log in; 15 minutes without bytes; [flow control](design.md#82-ssh-relay-mode) on data no one reads. |
+| Limits | 4 sessions per grant and 16 overall (`WARDEN_RELAY_MAX_SESSIONS`); 10 connections logging in at once, 5 per address, [paced](design.md#82-ssh-relay-mode) if they do not log in, with 40 more waiting for their turn, 20 per address; 15 minutes without bytes; [flow control](design.md#82-ssh-relay-mode) on data no one reads. |
 | End | The grant's end or revocation, the limits above, or a broker that cannot read grant state. |
 
 ## Stability

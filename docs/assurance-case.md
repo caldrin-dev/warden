@@ -265,9 +265,9 @@ What limits an attacker here:
   ([one shared limit behind Tailscale Serve](threat-model.md#relay-mode-residual-risks));
 - connections that end without a login may come 100 at once and then 5 a second per
   address, and 200 at once and then 10 a second overall: beyond that a new one waits, and
-  `russh` reads nothing from it before its turn;
+  `russh` reads nothing from it before its turn; at most 40 wait at once, 20 per address;
 - 10 seconds to log in from its turn, version exchange included, and 3 refused attempts;
-- 64 KiB read ahead of `russh` per connection, and `russh`'s own packet size cap;
+- 64 KiB read ahead of `russh` per connection, 4 KiB before its turn, and `russh`'s own packet size cap;
 - `russh` pinned to an exact version, checked for advisories by `cargo deny` in
   CI and nightly;
 - the tailnet policy in front of the port, and the relay being optional.

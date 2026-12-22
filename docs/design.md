@@ -331,7 +331,11 @@ paced: 100 at once and then 5 a second per address, 200 at once and then 10 a
 second overall. Beyond that a new connection waits for its turn, in order,
 before the SSH library reads from it, and its 10 s to log in start then. It is
 not refused, because one client in a loop would otherwise take every turn from
-the agents that share its address. A login gives its turn back.
+the agents that share its address. At most 20 connections per address and 40
+overall wait at once, counted apart from those logging in, so clients in a
+loop do not hold the login places. With those numbers the longest wait is
+about 4 s. At its turn a connection takes a login place, or is refused if none
+is free. A login gives its turn back.
 
 **Flow control.** warden pulls data out of both SSH connections continuously
 and holds it in byte-bounded queues (2 MiB towards the target, 8 MiB towards
@@ -349,10 +353,11 @@ input to the target not drained` (stall).
 The relay reads each agent's connection ahead of the SSH library, so that
 an agent that disconnects is seen even while the library is held up by a
 target that does not read its input. What is read ahead is bounded: the
-bytes it counts are capped at 64 KiB before the agent has logged in and
+bytes it counts are capped at 4 KiB while the connection waits for its turn,
+64 KiB until the agent has logged in and
 4 MiB after (each chunk counts for at least 128 bytes, covering its
 bookkeeping), so its heap use stays within a small constant factor of that,
-plus a 16 KiB read buffer and at most one partly read 16 KiB chunk per
+plus a read buffer of at most 16 KiB and at most one partly read 16 KiB chunk per
 connection; memory is freed as the library reads it. These bounds are per
 session: with its two queues a session counts for at most 4 + 2 + 8 =
 14 MiB, so the total scales with `WARDEN_RELAY_MAX_SESSIONS` (224 MiB at the

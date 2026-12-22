@@ -8,8 +8,12 @@
 //!   logging in at once. When ones that do not log in come faster than
 //!   [`RelayLimits::unauthenticated_pace`] and
 //!   [`RelayLimits::unauthenticated_pace_per_ip`], new ones wait for their
-//!   turn before the SSH library reads from them; a peer that leaves while
-//!   waiting frees its place. From its turn, each has
+//!   turn before the SSH library reads from them, at most
+//!   [`RelayLimits::max_waiting`] at once (and
+//!   [`RelayLimits::max_waiting_per_ip`] per address), counted apart from
+//!   those logging in; a peer that leaves while waiting frees its place. At
+//!   its turn a connection takes a place among those logging in, or is
+//!   refused if there is none. From then, each has
 //!   [`RelayLimits::auth_timeout`] and
 //!   [`RelayLimits::max_auth_attempts`] public-key attempts. Only public-key
 //!   login exists. An unknown target, a key nobody approved and an inactive
@@ -147,18 +151,21 @@ pub struct RelayLimits {
     pub max_sessions: usize,
     /// Sessions open at once per grant (4).
     pub max_sessions_per_grant: usize,
-    /// Connections not logged in yet, across all peers (10).
+    /// Connections logging in at once, across all peers (10).
     pub max_unauthenticated: usize,
-    /// Connections not logged in yet from one IP address (5).
+    /// Connections logging in at once from one IP address (5).
     pub max_unauthenticated_per_ip: usize,
+    /// Connections waiting for their turn to log in, across all peers (40). With
+    /// this and the limit per address, none waits for longer than about 4 s, well
+    /// inside the 10 s that clients commonly allow.
+    pub max_waiting: usize,
+    /// The same from one IP address (20).
+    pub max_waiting_per_ip: usize,
     /// How often connections that end without a login may come across all peers
     /// before new ones wait for their turn (200 at once, then 10 a second). Twice
     /// that of one address, so that one address alone never uses it up.
     pub unauthenticated_pace: Pace,
-    /// The same for one IP address (100 at once, then 5 a second). With the 5 places
-    /// of an address, a connection waits 1 s at most behind others of its address,
-    /// and 3 s (5 turns of 0.6 s) if 5 other addresses hold the places left and wait
-    /// for the overall pace too.
+    /// The same for one IP address (100 at once, then 5 a second).
     pub unauthenticated_pace_per_ip: Pace,
     /// Login attempts per connection (3).
     pub max_auth_attempts: usize,
@@ -217,6 +224,8 @@ impl Default for RelayLimits {
             max_sessions_per_grant: 4,
             max_unauthenticated: 10,
             max_unauthenticated_per_ip: 5,
+            max_waiting: 40,
+            max_waiting_per_ip: 20,
             unauthenticated_pace: Pace {
                 burst: 200,
                 every: Duration::from_millis(100),
@@ -352,8 +361,8 @@ impl RelayServer {
                 () = &mut checking => {}
                 accepted = listener.accept() => match accepted {
                     Ok((socket, peer)) => {
-                        let Some(permit) = self.shared.preauth.try_admit(peer.ip()) else {
-                            tracing::debug!(peer = %peer.ip(), "relay: too many connections logging in; closing");
+                        let Some(admission) = self.shared.preauth.admit(peer.ip()) else {
+                            tracing::debug!(peer = %peer.ip(), "relay: too many connections logging in or waiting to; closing");
                             continue;
                         };
                         connections.spawn(connection(
@@ -361,7 +370,7 @@ impl RelayServer {
                             Arc::clone(&self.config),
                             socket,
                             peer,
-                            permit,
+                            admission,
                             stop.clone(),
                         ));
                     }
