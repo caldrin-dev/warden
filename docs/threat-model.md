@@ -685,8 +685,19 @@ These were recorded during implementation and are accepted for this release.
     it if it is refused or fails. A repeat of a pending request, or of a live device
     read, is answered from the database. That answer can be older than the policy, but
     it gives nothing new: approving a request and using a grant both check the policy
-    as it is then. The cost is that an outage of the backend, or an agent's own
-    mistakes, can use up its allowance for one window.
+    as it is then. A device whose policy changed is so given its old read until it
+    revokes it, as the refusal at use says, or it ends, within 15 minutes. The cost is
+    that an outage of the backend, or an agent's own mistakes, can use up its allowance
+    for one window.
+  - **Token calls under an automatic approval count apart.** A `POST /v1/github-token`
+    call that no live grant covers, by an agent with an installation rule, takes a place
+    before the broker reads the App to find the rule, and keeps it whatever comes of it.
+    A scheduled read takes one before its App is read. These places are an allowance of
+    the same size as the one for requests, in the same database, so an agent can cause
+    at most twice as many reads and stored rows as one allowance gives. In return, calls
+    that fail while GitHub is down do not stop the agent's requests, which several
+    sessions can share. These calls ring nobody. After a downgrade to 0.27.0 or earlier,
+    the broker drops the places of these calls, so this allowance starts afresh once.
   - **Refused requests are not free.** The limits are checked before the policy, so
     a request over them does not read 1Password Connect. It still reads the shared
     database and, for a signed request, verifies a signature and stores a nonce,
@@ -1530,7 +1541,8 @@ What it costs:
   `GET /v1/offers` lists the vault's items once and reads the body of each target and API
   secret item, its secret value or relay credential included, which the broker drops unused.
   The answer is the same for every agent, so the broker keeps it in memory: for a minute from
-  the start of the read, or 5 seconds from its end when a part or all of it could not be read.
+  the start of the read, or until 5 seconds after its end if that is later, and only for those
+  5 seconds when a part or all of it could not be read.
   Calls at the same time share one read, and an agent that hangs up does not cause another. So
   however many agents ask, and however often, about one read a minute reaches Connect, or one
   every 5 seconds while something cannot be read. No call is refused for asking too often.

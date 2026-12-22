@@ -125,7 +125,7 @@ async fn cancelling_frees_a_pending_slot_but_still_counts_as_a_new_request() {
     assert_eq!(refused.header("retry-after"), "200");
     assert_eq!(
         refused.json()["error"],
-        "too many new requests: at most 3 every 300 s, cancelled and refused ones included. Try again in 200 s"
+        "too many new requests: at most 3 every 300 s, cancelled, refused and failed ones included. Try again in 200 s"
     );
     assert_eq!(limited_entries(&broker), [("build-agent".to_owned(), 0, 1)]);
 
@@ -447,20 +447,32 @@ async fn a_renewal_refused_by_the_limit_is_not_put_on_the_agent() {
 
 #[tokio::test]
 async fn an_agents_refused_requests_do_not_hold_back_the_owners_renewal() {
-    let broker = broker().await;
-    let (grant, key) = signing_grant(&broker).await;
-    for request in refused_by_policy() {
-        let resp = broker.api_post_json(&key, "/v1/requests", &request).await;
-        assert!(resp.status.is_client_error(), "{}", resp.body);
+    // With no App, one for a GitHub token is refused too, and kept in the history.
+    let github = serde_json::to_value(TestBroker::github_token_request(
+        "push a fix",
+        Window::H1,
+        &["example-owner/repo"],
+    ))
+    .unwrap();
+    for requests in [
+        refused_by_policy(),
+        [github.clone(), github.clone(), github],
+    ] {
+        let broker = broker().await;
+        let (grant, key) = signing_grant(&broker).await;
+        for request in requests {
+            let resp = broker.api_post_json(&key, "/v1/requests", &request).await;
+            assert!(resp.status.is_client_error(), "{}", resp.body);
+        }
+        assert_eq!(
+            create(&broker, &key, 0).await.status,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        let renewed = broker
+            .post_json(&format!("/grants/{grant}/renew"), &json!({}))
+            .await;
+        assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
     }
-    assert_eq!(
-        create(&broker, &key, 0).await.status,
-        StatusCode::TOO_MANY_REQUESTS
-    );
-    let renewed = broker
-        .post_json(&format!("/grants/{grant}/renew"), &json!({}))
-        .await;
-    assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
 }
 
 /// The reuse stores nothing and reads nothing, so it has no limit to hit.

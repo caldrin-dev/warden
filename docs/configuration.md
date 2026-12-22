@@ -113,7 +113,8 @@ it. The [threat model](threat-model.md) says what is checked.
 
 ### Request limits
 
-Automatic approvals and reuse of an active grant count as new requests.
+A request that is approved automatically or gets an active grant back counts as a new
+request like any other. GitHub token calls are counted apart, as described below.
 Configure rules and review decisions in the owner UI. See
 [Automatic approvals](github-app.md#automatic-approvals).
 
@@ -122,12 +123,21 @@ notifications, grow the database or keep the secret backend busy. With the
 defaults, one agent can have 5 requests waiting and make 10 new ones every 10
 minutes. A request counts from the moment the broker looks up its policy, once,
 whatever becomes of it: cancelled, refused by the policy, or failed because the
-backend or GitHub could not be reached. So does a GitHub token call that checks an
-automatic approval rule and gets no grant. A request that repeats a pending one is
+backend or GitHub could not be reached. A request that repeats a pending one is
 answered with that one, without reading the backend, and does not count. An API
 request does so only when it asks in the same words, with the same methods and path:
 otherwise only the policy tells that it is the same, so it counts, although it is
 still answered with the pending one.
+
+`POST /v1/github-token` calls that check an automatic approval rule because no live
+grant covers them have an allowance of their own, as large as the one for new
+requests and over the same window: 10 every 10 minutes by default. Each counts,
+whether it gets a grant, is not covered by the rule or fails, so calls that
+keep failing do not hold back the agent's requests, and requests, pending ones
+included, do not hold back these calls. A grant made this way does not
+count as a new request. A call over this limit is recorded as `github_token_refused`
+like any refused token call, without the `request_limited` entry and the notification
+described below.
 
 An agent over a limit gets `429` with a `Retry-After` header and a message
 saying how long to wait. A request held back by the limit on new requests waits

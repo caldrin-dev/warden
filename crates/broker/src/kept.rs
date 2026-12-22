@@ -8,11 +8,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::requests::Clock;
 
-/// How long a whole answer is given again, in seconds.
+/// How long a whole answer is given again, in seconds from the start of its read.
 const WHOLE_SECS: i64 = 60;
 
-/// How long an answer that is missing something is given again, in seconds.
-const INCOMPLETE_SECS: i64 = 5;
+/// How long any answer is given again at least, in seconds from the end of its read.
+const AFTER_READ_SECS: i64 = 5;
 
 /// The last answer read, the same for whoever asks.
 pub(crate) struct Kept<T> {
@@ -48,10 +48,10 @@ impl<T> fmt::Debug for Kept<T> {
 }
 
 impl<T: Clone> Kept<T> {
-    /// The answer kept, or what `read` finds: kept for [`WHOLE_SECS`] from the start of
-    /// the read if `whole` says that nothing is missing, and otherwise for
-    /// [`INCOMPLETE_SECS`] from its end, since failing can take longer than that.
-    /// Nothing is kept by an unusable clock, which may stand still.
+    /// The answer kept, or what `read` finds: kept for [`AFTER_READ_SECS`] from the end of
+    /// the read, so that the calls that waited for a slow one get what it found, and, if
+    /// `whole` says that nothing is missing, for [`WHOLE_SECS`] from its start if that
+    /// ends later. Nothing is kept by an unusable clock, which may stand still.
     ///
     /// Run it on a task of its own, so that a caller that hangs up does not lose what
     /// the read finds and cause another.
@@ -73,14 +73,19 @@ impl<T: Clone> Kept<T> {
             last.forgotten
         };
         let answer = read.await;
-        let (from, secs) = if whole(&answer) {
-            (began, WHOLE_SECS)
+        let after_read = clock
+            .usable_now()
+            .map(|ended| ended..ended.saturating_add(AFTER_READ_SECS));
+        let given = if whole(&answer) {
+            began.zip(after_read).map(|(began, after_read)| {
+                began..after_read.end.max(began.saturating_add(WHOLE_SECS))
+            })
         } else {
-            (clock.usable_now(), INCOMPLETE_SECS)
+            after_read
         };
         let mut last = self.last();
         if last.forgotten == forgotten {
-            last.answer = from.map(|from| (from..from.saturating_add(secs), answer.clone()));
+            last.answer = given.map(|given| (given, answer.clone()));
         }
         drop(last);
         answer
@@ -161,6 +166,20 @@ mod tests {
         // Nor is it given after the clock went back.
         source.clock.set(NOW);
         assert_eq!(source.ask(true, 0).await, 3);
+    }
+
+    /// Else each caller that waited for a read of a minute would read again, in turn.
+    #[tokio::test]
+    async fn a_whole_answer_that_took_long_is_kept_five_seconds_after_its_read() {
+        for takes in [56, 60, 90] {
+            let source = Source::new();
+            let answers = tokio::join!(source.ask(true, takes), source.ask(true, takes));
+            assert_eq!(answers, (1, 1), "{takes}");
+            source.clock.set(NOW + takes + 4);
+            assert_eq!(source.ask(true, 0).await, 1, "{takes}");
+            source.clock.set(NOW + takes + 5);
+            assert_eq!(source.ask(true, 0).await, 2, "{takes}");
+        }
     }
 
     #[tokio::test]

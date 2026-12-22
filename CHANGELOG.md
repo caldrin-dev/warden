@@ -107,10 +107,17 @@ All notable changes to this project are recorded here. The format follows
   fails. A repeat of a pending request, or of a live device read, is answered
   without reading the backend and does not count; an API request must ask for the
   same methods and path in the same words. A device that repeats a read after its
-  policy changed learns so when it uses the grant.
+  policy changed learns so when it uses the grant, and is told to revoke it and ask
+  again.
+- `POST /v1/github-token` calls that check an automatic approval rule have a limit
+  of their own, as large as the one on new requests and apart from it: calls that
+  fail do not hold back requests, nor requests such calls. A call counts before the
+  broker reads the GitHub App, also when the rule does not cover it, and one that
+  names no permission but `metadata:read` is refused without reading it. The `429`
+  says which limit it is.
 - A renewal the owner starts that a limit refuses is no longer recorded in the
-  audit log as a refused request of the agent, and an agent's refused requests do
-  not hold a renewal back.
+  audit log as a refused request of the agent, and an agent's refused requests,
+  those for a GitHub token included, do not hold a renewal back.
 - The broker answers `GET /v1/offers`, which `warden list`, `warden prime` and the
   session-start hook call, from memory for up to a minute instead of reading every
   target and API secret item for each call. When something could not be read, it

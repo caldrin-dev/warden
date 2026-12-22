@@ -265,7 +265,7 @@ impl FakeBackend {
     }
 
     /// Add or replace an API secret and its value right after the next API
-    /// secret read,as if the item were edited in 1Password between two
+    /// secret read, as if the item were edited in 1Password between two
     /// reads.
     ///
     /// # Panics

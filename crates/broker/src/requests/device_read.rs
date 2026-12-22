@@ -9,6 +9,7 @@ use super::{
     transition::detached,
 };
 use crate::audit::AuditEvent;
+use sqlx::sqlite::SqliteRow;
 use sqlx::{Row as _, SqliteConnection};
 use warden_broker_proto::{
     Access, AgentName, ApiGrant, AutomaticApproval, CreateRequest, CreatedResponse, GrantAccess,
@@ -26,21 +27,11 @@ struct Read {
 
 impl Read {
     fn url(&self) -> String {
-        format!("{}{}", self.scope.origin, self.scope.path_prefix)
+        url(&self.scope)
     }
 
     async fn allowed(&self, conn: &mut SqliteConnection) -> Result<bool, RequestError> {
-        Ok(sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM device_reads d JOIN agent_identities a ON a.name=d.agent
-             WHERE a.auth_kind='device' AND a.revoked_at IS NULL AND d.agent=? AND d.secret=? AND d.url=?)
-             AND NOT EXISTS(SELECT 1 FROM requests WHERE dedupe_key=? AND status='pending')"
-        )
-        .bind(self.agent.as_str())
-        .bind(self.scope.secret.as_str())
-        .bind(self.url())
-        .bind(&self.slot)
-        .fetch_one(conn)
-        .await?)
+        allowed(conn, &self.agent, &self.scope, &self.slot).await
     }
 
     async fn live(
@@ -64,20 +55,52 @@ impl Read {
                 "device GET policy changed; revoke the old grant".into(),
             ));
         }
-        Ok(Some(CreatedResponse {
-            id: parse(&row, "id")?,
-            fingerprint: parse(&row, "fingerprint")?,
-            created: Some(false),
-            automatic: Some(AutomaticApproval::Reused),
-        }))
+        Ok(Some(reused(&row)?))
     }
+}
+
+fn url(scope: &ApiGrant) -> String {
+    format!("{}{}", scope.origin, scope.path_prefix)
+}
+
+/// Whether the read `scope` is enrolled for the device `agent`, with no request pending
+/// in its `slot`.
+async fn allowed(
+    conn: &mut SqliteConnection,
+    agent: &AgentName,
+    scope: &ApiGrant,
+    slot: &str,
+) -> Result<bool, RequestError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM device_reads d JOIN agent_identities a ON a.name=d.agent
+         WHERE a.auth_kind='device' AND a.revoked_at IS NULL AND d.agent=? AND d.secret=? AND d.url=?)
+         AND NOT EXISTS(SELECT 1 FROM requests WHERE dedupe_key=? AND status='pending')"
+    )
+    .bind(agent.as_str())
+    .bind(scope.secret.as_str())
+    .bind(url(scope))
+    .bind(slot)
+    .fetch_one(conn)
+    .await?)
+}
+
+/// The answer that gives the live read whose request is in `row` (`id` and
+/// `fingerprint`).
+fn reused(row: &SqliteRow) -> Result<CreatedResponse, RequestError> {
+    Ok(CreatedResponse {
+        id: parse(row, "id")?,
+        fingerprint: parse(row, "fingerprint")?,
+        created: Some(false),
+        automatic: Some(AutomaticApproval::Reused),
+    })
 }
 
 impl Requests {
     /// The live read of the device `agent` that was asked for as exactly `access`, in the
     /// same words, while its URL is still enrolled. The backend is not read: this
     /// gives nothing the device does not hold, and each use of the grant checks the
-    /// policy.
+    /// policy. If that has changed, the refusal there says to revoke the grant, as until
+    /// then this keeps answering with it.
     pub(super) async fn live_device_read(
         &self,
         agent: &AgentName,
@@ -86,10 +109,13 @@ impl Requests {
         let now = self.clock.now();
         let mut conn = self.pool.acquire().await?;
         let rows = sqlx::query(
-            "SELECT r.dedupe_key, r.body, g.view FROM grants g JOIN requests r ON r.id=g.request_id
-            WHERE g.agent=? AND r.device_read=1 AND g.revoked_at IS NULL AND g.not_after>?",
+            "SELECT r.id, r.fingerprint, r.dedupe_key, r.body, g.view
+            FROM grants g JOIN requests r ON r.id=g.request_id
+            WHERE g.agent=? AND r.device_read=1 AND g.revoked_at IS NULL
+            AND g.not_before<=? AND g.not_after>?",
         )
         .bind(agent.as_str())
+        .bind(now)
         .bind(now)
         .fetch_all(&mut *conn)
         .await?;
@@ -103,15 +129,8 @@ impl Requests {
                     "device read without api access".to_owned(),
                 ));
             };
-            let read = Read {
-                agent: agent.clone(),
-                scope,
-                request,
-                slot: row.try_get("dedupe_key")?,
-                place: None,
-            };
-            if read.allowed(&mut conn).await? {
-                return read.live(&mut conn, now).await;
+            if allowed(&mut conn, agent, &scope, row.try_get("dedupe_key")?).await? {
+                return Ok(Some(reused(row)?));
             }
         }
         Ok(None)
