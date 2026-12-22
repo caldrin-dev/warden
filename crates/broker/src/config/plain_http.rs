@@ -105,20 +105,20 @@ fn url_variables() -> impl Iterator<Item = &'static str> {
 pub struct AllowedPlainHttp(Vec<&'static str>);
 
 impl AllowedPlainHttp {
-    /// Read [`ALLOW_PLAIN_HTTP`]. An entry that names no URL setting, or one
-    /// that is unset, is refused: it would not do what the owner believes.
-    /// A value is never echoed, in case a URL was pasted here.
+    /// Read `list`, the value of [`ALLOW_PLAIN_HTTP`]. An entry that names no
+    /// URL setting, or one for which `is_set` is false, is refused: it would not
+    /// do what the owner believes. A value is never echoed, in case a URL was
+    /// pasted here.
     ///
     /// # Errors
     ///
     /// [`ConfigError::Invalid`] naming [`ALLOW_PLAIN_HTTP`].
-    pub fn read(lookup: &impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+    pub fn read(list: Option<&str>, is_set: &impl Fn(&str) -> bool) -> Result<Self, ConfigError> {
         let invalid = |reason| ConfigError::Invalid {
             var: ALLOW_PLAIN_HTTP,
             reason,
         };
-        let is_set = |var: &str| lookup(var).is_some_and(|v| !v.trim().is_empty());
-        let Some(list) = lookup(ALLOW_PLAIN_HTTP).filter(|v| !v.trim().is_empty()) else {
+        let Some(list) = list.filter(|v| !v.trim().is_empty()) else {
             return Ok(Self::default());
         };
         let mut allowed = Vec::new();
@@ -207,11 +207,7 @@ mod tests {
 
     /// The Connect URL set to `REMOTE`, and the opt-in set to `list`.
     fn allowed(list: &str) -> Result<AllowedPlainHttp, ConfigError> {
-        AllowedPlainHttp::read(&|var: &str| match var {
-            ALLOW_PLAIN_HTTP => Some(list.to_owned()),
-            CONNECT_URL => Some(REMOTE.to_owned()),
-            _ => None,
-        })
+        AllowedPlainHttp::read(Some(list), &|var: &str| var == CONNECT_URL)
     }
 
     #[test]

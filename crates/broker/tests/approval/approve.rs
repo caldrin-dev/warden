@@ -38,7 +38,7 @@ async fn approve_page_shows_fingerprint_goal_target() {
     assert!(html.contains("<bdi>bot</bdi>"), "{html}");
     assert!(
         html.contains(
-            "<bdi>fix &lt;script&gt;alert(1)&lt;/script&gt; &amp; \u{5e9}\u{5dc}\u{5d5}\u{5dd}.exe</bdi>"
+            "<bdi class=\"said\">fix &lt;script&gt;alert(1)&lt;/script&gt; &amp; \u{5e9}\u{5dc}\u{5d5}\u{5dd}.exe</bdi>"
         ),
         "{html}"
     );

@@ -711,10 +711,15 @@ These were recorded during implementation and are accepted for this release.
   read through one open handle, once, at startup.
 - **Goals are free text.** The goal is a single line of at most 500 characters
   without control characters, line or paragraph separators or invisible characters
-  (bidi overrides, zero-width characters, blank fillers), checked when a request
-  arrives; requests stored by an earlier version are read with its rules, so that one
-  cannot stop the pages, the relay or the CLI's lists, and the status lines the
-  CLI prints replace such characters. The owner decides on
+  (bidi overrides, zero-width characters, blank, unassigned or private-use
+  characters), with no space but U+0020, combining marks and presentation
+  selectors only on a visible character, and no more than 4 stacked marks, checked
+  when a request arrives. It therefore always shows something, and its spaces
+  collapse, so it cannot lay itself out like several lines. A refusal names the code point and its position, never the
+  text. The pages also clip an agent's text at its own box, so that it cannot draw
+  over the lines around it. Requests stored by an earlier version are read with its
+  rules, so that one cannot stop the pages, the relay or the CLI's lists, and the
+  status lines the CLI prints replace invisible characters. The owner decides on
   the goal alone, and a prompt-injected agent can write a misleading goal. The
   fingerprint check, the narrow user and the short window limit the damage.
 
@@ -1347,7 +1352,9 @@ This section covers the request, the approval and the tag, manifest and publish 
 - **The owner approves what GitHub says, not what the agent says.** The broker asks GitHub for
   the commit, its place on the default branch, the tag and the changelog before the owner is
   asked, and again as the owner decides. The page shows those facts, with the agent's text
-  escaped, control characters as escapes and the changelog cut at 16 KiB with a note. A request
+  escaped, control characters as escapes and the changelog cut at 16 KiB with a note. The
+  commit's title is made to follow the rules for a goal: other spaces become plain ones, and
+  what a goal may not hold is left out. A request
   for a commit off the default branch, or a tag that exists on another commit or under another
   key, is refused before it is made. The default branch's head is read from its own ref
   (`refs/heads/<branch>`) and compared with the commit by commit id. Nothing GitHub said is quoted in an error, a log line or an
@@ -1657,8 +1664,10 @@ warden keeps its files private to its user. The database and its `-wal`, `-shm` 
 warden creates them that way, corrects a loose file when it opens it, and refuses to
 start if it cannot, or if a symbolic link is in the file's place. The relay's host key
 is refused rather than corrected. warden also refuses to start if others can write to
-the data directory and warden cannot call it its own, as they could replace the files
-in it. [The data directory](configuration.md#the-data-directory) has the rules.
+the data directory and warden cannot call it its own, or to another directory holding
+the audit log, the audience or the relay's host key, and if one of these directories
+belongs to a user other than warden's and root: they could replace the files in it.
+The directories above those are not checked. [The data directory](configuration.md#the-data-directory) has the rules.
 
 This does not cover:
 
@@ -1675,9 +1684,9 @@ This does not cover:
 - **Names and sizes in a directory warden leaves alone.** If others can read the data
   directory, warden warns and starts: they can see the files' names, sizes and times,
   not their contents.
-- **A file system that misreports modes.** warden relies on the mode the file system
-  reports. A network or shared file system that reports one mode and enforces another
-  is outside what warden can see.
+- **A file system that misreports modes or owners.** warden relies on the mode and
+  owner the file system reports. A network or shared file system that reports one and
+  enforces another is outside what warden can see.
 
 ## Deployment assumptions
 

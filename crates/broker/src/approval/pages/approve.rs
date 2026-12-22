@@ -55,7 +55,7 @@ pub(in crate::approval) fn for_identity(
                 }
                 div.field.reason {
                     span { "Reason from " bdi { (view.agent) } }
-                    bdi { (view.request.goal) }
+                    bdi.said { (view.request.goal) }
                 }
                 @if view.request.session.is_some() || view.request.link.is_some() {
                     details.disclosure {

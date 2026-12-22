@@ -60,6 +60,34 @@ fn approve_page_shows_release_facts() {
     assert!(!html.contains("<pre"), "{html}");
 }
 
+/// The page says so in its own muted style when a commit's title shows nothing,
+/// which no title can copy: a title is always shown as the commit's text.
+#[test]
+fn approve_page_marks_a_commit_without_a_title() {
+    let own = r#"<span class="detail">(no title)</span>"#;
+    for title in ["", "   "] {
+        let mut facts = release_facts(None);
+        facts.commit_title = title.to_owned();
+        let html = page(facts);
+        // Nothing of the commit's style in its field: the goal has that style too.
+        let field = html
+            .split_once("Commit · read from GitHub")
+            .and_then(|(_, rest)| rest.split_once("on the default branch"))
+            .unwrap()
+            .0;
+        assert!(field.contains(own), "{title:?}: {field}");
+        assert!(!field.contains(r#"class="said""#), "{title:?}: {field}");
+    }
+    let mut facts = release_facts(None);
+    facts.commit_title = "(no title)".to_owned();
+    let html = page(facts);
+    assert!(
+        html.contains(r#"<bdi class="said">(no title)</bdi>"#),
+        "{html}"
+    );
+    assert!(!html.contains(own), "{html}");
+}
+
 #[test]
 fn approve_page_escapes_changelog() {
     let hostile = "<script>alert(1)</script>\n\u{1b}[31mred & \"quoted\"\u{7}\tkept\r\u{202e}\u{200b}\u{e0041}\u{2062}\u{ad}\u{2028}\u{2029}\u{180e}\u{206a}\u{fff9}\u{3164}\u{2800}\u{fe0d}";

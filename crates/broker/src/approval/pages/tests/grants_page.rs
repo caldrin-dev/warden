@@ -62,7 +62,7 @@ fn grants_show_live_activity_under_each_grant() {
     );
     assert!(
         html.contains(&format!(
-            r#"<div class="live-area" data-grant="{api}" data-kind="api"><p class="live">1 call in flight</p><ul class="live-list" role="list"><li><code><bdi>POST /v1/devices/switch-01/interfaces/port-24/statistics/history/daily-summary</bdi></code><span>since <time datetime="2027-01-15T07:59:56Z">07:59 UTC</time></span></li></ul></div>"#
+            r#"<div class="live-area" data-grant="{api}" data-kind="api"><p class="live">1 call in flight</p><ul class="live-list" role="list"><li><code><bdi class="said">POST /v1/devices/switch-01/interfaces/port-24/statistics/history/daily-summary</bdi></code><span>since <time datetime="2027-01-15T07:59:56Z">07:59 UTC</time></span></li></ul></div>"#
         )),
         "{html}"
     );
@@ -132,7 +132,7 @@ fn live_activity_shows_both_counts_and_escapes_the_path() {
         "{html}"
     );
     assert!(
-        html.contains("<code><bdi>GET /v1/&lt;b&gt;\u{202e}x</bdi></code>"),
+        html.contains("<code><bdi class=\"said\">GET /v1/&lt;b&gt;\u{202e}x</bdi></code>"),
         "{html}"
     );
 }
