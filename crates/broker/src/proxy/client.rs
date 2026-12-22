@@ -2,6 +2,7 @@
 //! header to the policy's origin, and turning the answer into what the agent
 //! may see.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -11,6 +12,7 @@ use http::header::{
 };
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use reqwest::{Certificate, Client, redirect};
+use tower::util::MapResponseLayer;
 use warden_broker_proto::ProxyResponse;
 
 use super::redact::{Needles, redact, redact_name};
@@ -68,13 +70,18 @@ pub struct Upstream {
 }
 
 /// Why a call produced no response for the agent. The messages are fixed:
-/// none carries upstream text, which could quote the secret.
+/// none carries upstream text, which could quote the secret. Whether the call may
+/// have taken effect all the same is for [`CallProgress::sent`] to say, whatever
+/// the error.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ProxyError {
-    /// No connection or TLS session could be made, or it broke.
+    /// No connection or TLS session could be made.
     #[error("upstream unreachable")]
     Unreachable,
+    /// The connection was made, then broke or carried no valid HTTP answer.
+    #[error("upstream connection failed")]
+    Broken,
     /// The call did not finish within the time limit.
     #[error("upstream timed out")]
     Timeout,
@@ -82,16 +89,10 @@ pub enum ProxyError {
     #[error("response exceeds {0} bytes")]
     TooLarge(usize),
     /// The response is compressed, so redaction could not see into it.
-    #[error(
-        "compressed responses are not supported; the call may have taken effect: \
-         find out before repeating it"
-    )]
+    #[error("compressed responses are not supported")]
     Compressed,
     /// The response declares a charset redaction cannot read.
-    #[error(
-        "the response's charset is not supported, ask for utf-8; the call may have taken effect: \
-         find out before repeating it"
-    )]
+    #[error("the response's charset is not supported, ask for utf-8")]
     Charset,
     /// The policy's pinned CA could not be loaded.
     #[error("the pinned CA certificate is unusable")]
@@ -113,6 +114,7 @@ impl ProxyError {
             Self::Timeout => StatusCode::GATEWAY_TIMEOUT,
             Self::Credential | Self::Client => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Unreachable
+            | Self::Broken
             | Self::TooLarge(_)
             | Self::Compressed
             | Self::Charset
@@ -130,7 +132,8 @@ impl ProxyError {
 /// followed; no proxy is used; requests are never retried; the response
 /// must be uncompressed. The header value is marked sensitive.
 ///
-/// `progress` follows the answer as it arrives. Dropping the returned future
+/// `progress` follows the call: whether the request may have reached the
+/// upstream, then the answer as it arrives. Dropping the returned future
 /// stops the call: the client and its connection go with it, and what had
 /// arrived of the response is dropped unseen.
 ///
@@ -141,9 +144,9 @@ pub async fn forward(
     secret: &SecretValue,
     prepared: Prepared,
     limits: &ProxyLimits,
-    progress: &CallProgress,
+    progress: &Arc<CallProgress>,
 ) -> Result<Upstream, ProxyError> {
-    let client = client_for(policy, limits)?;
+    let client = client_for(policy, limits, progress)?;
     let rendered = policy.format.render(secret.expose());
     let mut value = HeaderValue::from_str(&rendered).map_err(|_| ProxyError::Credential)?;
     value.set_sensitive(true);
@@ -157,6 +160,7 @@ pub async fn forward(
         .request(prepared.method, prepared.url)
         .headers(headers)
         .body(prepared.body);
+    let failed = |e| failed(e, progress);
     let call = async {
         let mut response = request.send().await.map_err(failed)?;
         // First, so that the audit entry has the status of a refused answer too.
@@ -190,9 +194,22 @@ pub async fn forward(
         .map_err(|_| ProxyError::Timeout)?
 }
 
-/// A client for one call under `policy`.
-fn client_for(policy: &ApiSecretPolicy, limits: &ProxyLimits) -> Result<Client, ProxyError> {
+/// A client for one call under `policy`, which tells `progress` once it is
+/// connected.
+fn client_for(
+    policy: &ApiSecretPolicy,
+    limits: &ProxyLimits,
+    progress: &Arc<CallProgress>,
+) -> Result<Client, ProxyError> {
+    let progress = Arc::clone(progress);
     let mut builder = Client::builder()
+        // Runs when TCP and TLS are up, just before the request is written. The
+        // error of a failed call cannot say as much: a time limit that passes
+        // looks the same on either side of this point.
+        .connector_layer(MapResponseLayer::new(move |connection| {
+            progress.connected();
+            connection
+        }))
         .https_only(true)
         .redirect(redirect::Policy::none())
         .referer(false)
@@ -222,11 +239,13 @@ fn client_for(policy: &ApiSecretPolicy, limits: &ProxyLimits) -> Result<Client, 
 
 /// The fixed error for a failed send or body read. The detail goes to the
 /// server log without the URL (its query is the agent's business).
-fn failed(e: reqwest::Error) -> ProxyError {
+fn failed(e: reqwest::Error, progress: &CallProgress) -> ProxyError {
     let timed_out = e.is_timeout();
     tracing::warn!(error = %e.without_url(), "proxied call failed");
     if timed_out {
         ProxyError::Timeout
+    } else if progress.sent() {
+        ProxyError::Broken
     } else {
         ProxyError::Unreachable
     }
@@ -504,8 +523,7 @@ mod tests {
         );
         assert_eq!(
             ProxyError::Compressed.to_string(),
-            "compressed responses are not supported; the call may have taken effect: \
-             find out before repeating it"
+            "compressed responses are not supported"
         );
     }
 }

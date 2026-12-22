@@ -116,7 +116,7 @@ pub(super) async fn prepare(
     // Fixed text, as it goes in the audit log: a parser's message can quote the body.
     let target = target.map_err(|failure| match failure {
         Failure::Client(status, _) => refused(status, BAD_BODY),
-        other @ Failure::Request(_) => other,
+        other @ (Failure::Request(_) | Failure::Ended(_)) => other,
     })?;
     // Unreadable state refuses here: `?` on a storage failure, before anything else.
     let release = state
