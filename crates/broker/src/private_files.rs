@@ -218,6 +218,12 @@ pub fn directory_of(path: &Path) -> &Path {
     }
 }
 
+/// Make the name of a new file at `path` durable: syncing a file does not sync
+/// the directory entry that leads to it.
+pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
+    File::open(directory_of(path))?.sync_all()
+}
+
 /// Make the open `file`, found at `path`, private to warden's user.
 fn make_private(file: &File, path: &Path) -> Result<(), PrivateFileError> {
     make_private_with(file, path, |file| {
@@ -263,10 +269,17 @@ pub(crate) fn make_existing_private(path: &Path) -> Result<(), PrivateFileError>
 }
 
 /// Open the audit log at `path` for reading and appending, creating it if it is
-/// missing, and make it private.
+/// missing, and make it private. A new file's name is synced too.
 pub(crate) fn open_private_log(path: &Path) -> Result<File, PrivateFileError> {
-    let flags = OFlags::RDWR | OFlags::APPEND | OFlags::CREATE;
-    let file = open(path, flags, Mode::RUSR | Mode::WUSR)?;
+    let flags = OFlags::RDWR | OFlags::APPEND;
+    let file = match open(path, flags, Mode::empty()) {
+        Err(PrivateFileError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            let file = open(path, flags | OFlags::CREATE, Mode::RUSR | Mode::WUSR)?;
+            sync_parent(path).map_err(io_error(directory_of(path)))?;
+            file
+        }
+        other => other?,
+    };
     make_private(&file, path)?;
     Ok(file)
 }
@@ -732,6 +745,17 @@ mod tests {
         dir
     }
 
+    /// The non-root owner of `dir`, a directory these tests made: who warden
+    /// runs as in a test about its own directory. Root's are never warden's, so
+    /// tests run as root give this one away.
+    fn non_root_owner(dir: &Path) -> u32 {
+        if euid() != 0 {
+            return euid();
+        }
+        std::os::unix::fs::chown(dir, Some(65532), None).unwrap();
+        65532
+    }
+
     #[test]
     fn a_directory_holding_only_warden_s_files_is_tightened() {
         for files in [
@@ -739,15 +763,17 @@ mod tests {
             &["warden.db", "warden.db-wal", "audit.jsonl", "audience"][..],
         ] {
             let dir = directory_with_mode(0o755, files);
-            let state = tighten_directory(dir.path(), &own(), euid()).unwrap();
+            let warden = non_root_owner(dir.path());
+            let state = tighten_directory(dir.path(), &own(), warden).unwrap();
             assert_eq!(state, DirectoryState::Tightened, "{files:?}");
             assert_eq!(mode(dir.path()), 0o700);
-            let state = tighten_directory(dir.path(), &own(), euid()).unwrap();
+            let state = tighten_directory(dir.path(), &own(), warden).unwrap();
             assert_eq!(state, DirectoryState::Private);
         }
         // Writable by others is corrected too when it is warden's.
         let dir = directory_with_mode(0o777, &["warden.db"]);
-        let state = tighten_directory(dir.path(), &own(), euid()).unwrap();
+        let warden = non_root_owner(dir.path());
+        let state = tighten_directory(dir.path(), &own(), warden).unwrap();
         assert_eq!(state, DirectoryState::Tightened);
         assert_eq!(mode(dir.path()), 0o700);
     }
@@ -755,7 +781,8 @@ mod tests {
     #[test]
     fn a_shared_parent_directory_keeps_its_mode_and_is_reported() {
         let dir = directory_with_mode(0o755, &["warden.db", "notes.txt"]);
-        let state = tighten_directory(dir.path(), &own(), euid()).unwrap();
+        let warden = non_root_owner(dir.path());
+        let state = tighten_directory(dir.path(), &own(), warden).unwrap();
         assert!(
             matches!(&state, DirectoryState::Readable { reason } if reason.contains("not warden's")),
             "{state:?}"
@@ -808,14 +835,8 @@ mod tests {
     fn another_user_s_directory_stops_warden_and_keeps_its_mode() {
         for loose in [0o700, 0o755, 0o777] {
             let dir = directory_with_mode(loose, &[]);
-            // Root's directories are accepted, so tests run as root give this
-            // one away.
-            let owner = if euid() == 0 {
-                std::os::unix::fs::chown(dir.path(), Some(65532), None).unwrap();
-                65532
-            } else {
-                euid()
-            };
+            // Root's directories are accepted: this one must not be root's.
+            let owner = non_root_owner(dir.path());
             let error = tighten_directory(dir.path(), &own(), owner + 1).unwrap_err();
             let message = error.to_string();
             assert!(

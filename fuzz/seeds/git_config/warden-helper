@@ -1,0 +1,7 @@
+[remote "origin"]
+	url = https://github.com/example-owner/example-repo.git
+[url "git@github.com:"]
+	pushInsteadOf = https://github.com/
+[credential "https://*.com"]
+	helper =
+	helper = "!'/usr/local/bin/warden' git-credential"

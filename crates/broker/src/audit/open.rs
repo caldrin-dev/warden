@@ -26,10 +26,12 @@ use std::path::Path;
 
 use sha2::{Digest as _, Sha256};
 
+use super::known::{KnownEntry, Search};
 use super::{
-    AuditError, Body, FileLock, Head, MAX_LINE_BYTES, compute_hash, discard_tail, len_u64,
-    parse_canonical, read_last_link, repair_tail, write_event,
+    AuditError, Body, FileLock, Head, MAX_LINE_BYTES, compute_hash, discard_tail, entry_time,
+    len_u64, parse_canonical, read_last_link, repair_tail, write_event,
 };
+use crate::requests::SystemClock;
 
 #[cfg(test)]
 mod tests;
@@ -133,7 +135,8 @@ fn next_head(head: &Head, raw: &[u8]) -> Result<Head, AuditError> {
 
 /// Verify the complete lines of `reader`, which is positioned at `head.len`,
 /// as the continuation of `head`, advancing `head` past each line that
-/// verifies. Returns what follows the last complete line.
+/// verifies and showing each to `search`. Returns what follows the last complete
+/// line.
 ///
 /// # Errors
 /// [`AuditError::Malformed`], [`AuditError::SeqGap`] or
@@ -143,11 +146,15 @@ fn next_head(head: &Head, raw: &[u8]) -> Result<Head, AuditError> {
 pub(super) fn verify_lines<R: BufRead>(
     reader: &mut R,
     head: &mut Head,
+    search: &mut Search<'_>,
 ) -> Result<Rest, AuditError> {
     let mut buf = Vec::new();
     loop {
         match read_line(reader, &mut buf)? {
-            Step::Line => *head = next_head(head, &buf)?,
+            Step::Line => {
+                *head = next_head(head, &buf)?;
+                search.see(head);
+            }
             Step::LongLine => {
                 return Err(AuditError::Malformed {
                     line: head.seq + 1,
@@ -169,9 +176,20 @@ pub(super) fn verify_lines<R: BufRead>(
 /// final line without its newline terminator (a torn write) is reported as
 /// [`AuditError::UnterminatedTail`] once the preceding lines verify.
 pub fn verify(path: &Path) -> Result<u64, AuditError> {
+    verify_holding(path, None)
+}
+
+/// [`verify`], checking also that the log holds `known`, the last entry the database
+/// knows. Read it before calling this, or an entry added since could look missing.
+///
+/// # Errors
+/// As for [`verify`], and [`AuditError::KnownEntryMissing`].
+pub fn verify_holding(path: &Path, known: Option<&KnownEntry>) -> Result<u64, AuditError> {
     let mut reader = BufReader::new(File::open(path)?);
     let mut head = Head::genesis();
-    let rest = verify_lines(&mut reader, &mut head)?;
+    let mut search = Search::new(known);
+    let rest = verify_lines(&mut reader, &mut head, &mut search)?;
+    search.finish(head.seq)?;
     match rest {
         Rest::Nothing => Ok(head.seq),
         Rest::Tail(tail) => Err(AuditError::UnterminatedTail { bytes: tail.len() }),
@@ -183,10 +201,21 @@ pub fn verify(path: &Path) -> Result<u64, AuditError> {
 
 /// Open, verify and repair the log at `path`, holding the file lock only for
 /// what was appended after the unlocked first phase. Blocking.
-pub(super) fn open_blocking(path: &Path) -> Result<(File, Head), AuditError> {
+///
+/// # Errors
+/// As for [`finish_locked`]. If the log should hold `known`, a missing file is
+/// [`AuditError::KnownEntryMissing`] too, and none is created.
+pub(super) fn open_blocking(
+    path: &Path,
+    known: Option<&KnownEntry>,
+) -> Result<(File, Head), AuditError> {
+    let mut search = Search::new(known);
+    if !path.try_exists()? {
+        search.finish(0)?;
+    }
     let file = crate::private_files::open_private_log(path)?;
-    let verified = verify_prefix(&file)?;
-    let head = finish_locked(&file, verified)?;
+    let verified = verify_prefix(&file, &mut search)?;
+    let head = finish_locked(&file, verified, &mut search)?;
     Ok((file, head))
 }
 
@@ -200,11 +229,11 @@ pub(super) fn open_blocking(path: &Path) -> Result<(File, Head), AuditError> {
 ///
 /// # Errors
 /// An I/O error, or if an entry cannot be hashed.
-pub(super) fn verify_prefix(file: &File) -> Result<Head, AuditError> {
+pub(super) fn verify_prefix(file: &File, search: &mut Search<'_>) -> Result<Head, AuditError> {
     let mut reader = file;
     reader.seek(SeekFrom::Start(0))?;
     let mut head = Head::genesis();
-    match verify_lines(&mut BufReader::new(reader), &mut head) {
+    match verify_lines(&mut BufReader::new(reader), &mut head, search) {
         Ok(_)
         | Err(
             AuditError::Malformed { .. }
@@ -216,25 +245,62 @@ pub(super) fn verify_prefix(file: &File) -> Result<Head, AuditError> {
 }
 
 /// Phase two: under the file lock, check that the prefix `verified` in phase
-/// one is unchanged, verify what follows it and repair a torn tail. Blocking.
+/// one is unchanged, verify what follows it, check that `search`, which saw phase
+/// one, found its entry, and only then repair a torn tail. Blocking.
 ///
 /// # Errors
 /// [`AuditError::PrefixChanged`] if the file is now shorter than `verified`, or
-/// the line ending at `verified.len` is no longer the one verified; otherwise
-/// as for [`verify_lines`], or if the lock cannot be taken.
-pub(super) fn finish_locked(file: &File, verified: Head) -> Result<Head, AuditError> {
+/// the line ending at `verified.len` is no longer the one verified;
+/// [`AuditError::KnownEntryMissing`]; otherwise
+/// as for [`verify_lines`], or if the lock cannot be taken, or if there is a torn tail
+/// and the clock cannot date the record of its repair (nothing is then changed).
+pub(super) fn finish_locked(
+    file: &File,
+    verified: Head,
+    search: &mut Search<'_>,
+) -> Result<Head, AuditError> {
     let _lock = FileLock::acquire(file)?;
-    let len = file.metadata()?.len();
-    if len < verified.len {
+    let (head, rest) = read_on(file, verified, search)?;
+    search.finish(head.seq)?;
+    if let Rest::Nothing = rest {
+        return Ok(head);
+    }
+    repair(file, head, rest, entry_time(&SystemClock)?)
+}
+
+/// Check that `file` still holds `known`, the last entry this process verified or
+/// wrote, and verify what follows it. Returns the position after the last complete
+/// line and what comes after that. Changes nothing. Opening the log and every
+/// append use it. Blocking; call under the file lock.
+///
+/// # Errors
+/// [`AuditError::PrefixChanged`] if the file is now shorter than `known`, or the
+/// line ending at `known.len` is no longer that entry; otherwise as for
+/// [`verify_lines`].
+pub(super) fn read_on(
+    file: &File,
+    known: Head,
+    search: &mut Search<'_>,
+) -> Result<(Head, Rest), AuditError> {
+    if file.metadata()?.len() < known.len {
         return Err(AuditError::PrefixChanged {
-            verified: verified.len,
+            verified: known.len,
         });
     }
-    check_last_line(file, &verified)?;
+    check_last_line(file, &known)?;
     let mut reader = file;
-    reader.seek(SeekFrom::Start(verified.len))?;
-    let mut head = verified;
-    let rest = verify_lines(&mut BufReader::new(reader), &mut head)?;
+    reader.seek(SeekFrom::Start(known.len))?;
+    let mut head = known;
+    let rest = verify_lines(&mut BufReader::new(reader), &mut head, search)?;
+    Ok((head, rest))
+}
+
+/// Repair the torn tail `rest` after `head`, if there is one, recording on the chain
+/// what was discarded, at `ts`. Blocking; call under the file lock.
+///
+/// # Errors
+/// The file could not be written.
+pub(super) fn repair(file: &File, head: Head, rest: Rest, ts: i64) -> Result<Head, AuditError> {
     let (mut head, record) = match rest {
         Rest::Nothing => (head, None),
         Rest::Tail(tail) => repair_tail(file, head, &tail)?,
@@ -244,7 +310,7 @@ pub(super) fn finish_locked(file: &File, verified: Head) -> Result<Head, AuditEr
         }
     };
     if let Some(record) = record {
-        head = write_event(file, &head, &record)?;
+        head = write_event(file, &head, &record, ts)?;
     }
     Ok(head)
 }

@@ -6,6 +6,8 @@
 //! with other builds, so reaching it means the awaited thing never happens.
 
 use std::future::Future;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::time::Duration;
 
 /// Longest a test waits for something that must happen before it fails.
@@ -36,4 +38,41 @@ pub async fn within_hang<T>(what: &str, future: impl Future<Output = T>) -> T {
     tokio::time::timeout(HANG, future)
         .await
         .unwrap_or_else(|_elapsed| panic!("did not finish within {HANG:?}: {what}"))
+}
+
+/// Wait until a server accepts connections on the Unix socket at `path`. The
+/// path alone is not enough: it appears at `bind`, before `listen`, and a
+/// connection made in between is refused.
+///
+/// # Panics
+/// If none does within [`HANG`], with `what` in the message.
+pub async fn for_listener(what: &str, path: &Path) {
+    until(what, || UnixStream::connect(path).is_ok()).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::{Future as _, poll_fn};
+    use std::os::unix::net::UnixListener;
+    use std::pin::pin;
+    use std::task::Poll;
+
+    use super::for_listener;
+
+    /// The socket's path appears at `bind`, before anything listens on it, so
+    /// the path alone does not say that a connection will be taken.
+    #[tokio::test]
+    async fn a_socket_path_without_a_listener_is_not_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.sock");
+        // Dropping a listener leaves its path behind.
+        drop(UnixListener::bind(&path).unwrap());
+        let mut waiting = pin!(for_listener("a listener", &path));
+        let first = poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx))).await;
+        assert!(first.is_pending(), "ready with nothing listening");
+
+        std::fs::remove_file(&path).unwrap();
+        let _listener = UnixListener::bind(&path).unwrap();
+        waiting.await;
+    }
 }

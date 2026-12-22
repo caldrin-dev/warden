@@ -49,7 +49,8 @@ and secure by construction.
    short-lived certificates; relay and proxy credentials never leave the
    broker. Its own identity key (§9) is the one thing it keeps, with one
    exception: a GitHub token, which the agent holds for an hour and which
-   revoking does not recall ([threat model](threat-model.md#github-tokens)).
+   neither revoking nor expiry of the grant recalls
+   ([threat model](threat-model.md#github-tokens)).
 4. Every request, decision and grant, and every use that passes through warden,
    is recorded in an audit log. Certificate logins go straight to the target, so
    only the target's `sshd` logs them.
@@ -798,7 +799,13 @@ no longer resolves, or a second 404 is reported as unavailable: no retry loop.
   while the server runs, under a file lock, so there is one chain. Opening the
   log verifies it without the lock up to its last complete line, then takes the
   lock only to verify what was appended since and repair a torn tail; both read
-  one line at a time.
+  one line at a time. Each append checks the same way that the file still holds
+  the last entry this process knows, and refuses to add to one that was cut,
+  changed or replaced. The number and hash of the last entry are also stored in
+  the database after each append, and opening and appending check that the log
+  holds that entry, so a restart does not forget a cut. The log is written first
+  and may be ahead of the database, never behind. `warden-server audit accept`
+  takes another log on the owner's word.
 
 ## 12. State
 

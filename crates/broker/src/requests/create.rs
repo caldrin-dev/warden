@@ -714,8 +714,8 @@ impl Requests {
             channel,
             reason: bounded_text(reason),
         };
-        commit_with_entries(tx, vec![failed], now).await?;
-        self.settle_entries().await;
+        let entries = commit_with_entries(tx, vec![failed], now).await?;
+        self.settle_entries(&entries).await;
         Ok(())
     }
 }

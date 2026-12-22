@@ -7,15 +7,17 @@ use std::path::{Path, PathBuf};
 
 use super::files::{MAX_BYTES, is_regular_file};
 
-/// The most directory entries one listing looks at.
-const MAX_ENTRIES: usize = 10_000;
+/// The most directory entries and files one run looks at on the disk.
+const MAX_LOOKUPS: usize = 10_000;
 
 /// Resolves the `Include` arguments of one run. All of them share one budget
-/// of [`MAX_BYTES`] of text, so many lines cannot add up to more, and each
-/// directory is listed once.
+/// of [`MAX_BYTES`] of text and one of [`MAX_LOOKUPS`] directory entries
+/// listed and files read, so many lines or directories cannot add up to more,
+/// and each directory is listed once.
 pub struct Includes<'a> {
     home: &'a Path,
     remaining: Cell<u64>,
+    lookups: Cell<usize>,
     listings: RefCell<HashMap<PathBuf, Vec<String>>>,
 }
 
@@ -23,8 +25,13 @@ impl<'a> Includes<'a> {
     /// A resolver for the user whose home directory is `home`.
     #[must_use]
     pub fn new(home: &'a Path) -> Self {
+        Self::with_lookups(home, MAX_LOOKUPS)
+    }
+
+    fn with_lookups(home: &'a Path, lookups: usize) -> Self {
         Self {
             home,
+            lookups: Cell::new(lookups),
             remaining: Cell::new(MAX_BYTES),
             listings: RefCell::new(HashMap::new()),
         }
@@ -34,16 +41,17 @@ impl<'a> Includes<'a> {
     /// newlines: `~/` stands for the home directory, a relative path is
     /// relative to `<home>/.ssh`, and `*` and `?` match in the last path
     /// component only. Files come from `read` (which refuses what is not a
-    /// small regular file) in sorted order. Once the shared budget is spent
+    /// small regular file) in sorted order. Once a shared budget is spent
     /// nothing is listed or read any more. `None` when nothing was read.
     pub fn text(&self, argument: &str, read: &dyn Fn(&Path) -> Option<String>) -> Option<String> {
         let mut text = String::new();
         for word in argument.split_whitespace() {
             let word = word.trim_matches('"');
             for file in self.expand(word) {
-                if self.remaining.get() == 0 {
+                if self.spent() {
                     return (!text.is_empty()).then_some(text);
                 }
+                self.lookups.set(self.lookups.get() - 1);
                 let Some(body) = read(&file) else {
                     continue;
                 };
@@ -60,9 +68,14 @@ impl<'a> Includes<'a> {
         (!text.is_empty()).then_some(text)
     }
 
+    /// Whether nothing more may be read.
+    fn spent(&self) -> bool {
+        self.remaining.get() == 0 || self.lookups.get() == 0
+    }
+
     /// The paths a single `Include` pattern names, sorted.
     fn expand(&self, pattern: &str) -> Vec<PathBuf> {
-        if self.remaining.get() == 0 {
+        if self.spent() {
             return Vec::new();
         }
         let full = match pattern.strip_prefix("~/") {
@@ -82,7 +95,7 @@ impl<'a> Includes<'a> {
         let mut listings = self.listings.borrow_mut();
         let entries = listings
             .entry(dir.to_path_buf())
-            .or_insert_with_key(|dir| list(dir));
+            .or_insert_with_key(|dir| list(dir, &self.lookups));
         entries
             .iter()
             .filter(|entry| glob_matches(name, entry))
@@ -92,14 +105,16 @@ impl<'a> Includes<'a> {
 }
 
 /// The names of the regular files in `dir`, sorted; devices, pipes and
-/// directories are never candidates.
-fn list(dir: &Path) -> Vec<String> {
+/// directories are never candidates. Each entry looked at is taken from
+/// `lookups`, and none past it.
+fn list(dir: &Path, lookups: &Cell<usize>) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries
         .filter_map(Result::ok)
-        .take(MAX_ENTRIES)
+        .take(lookups.get())
+        .inspect(|_| lookups.set(lookups.get() - 1))
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
             is_regular_file(&entry.path()).then_some(name)

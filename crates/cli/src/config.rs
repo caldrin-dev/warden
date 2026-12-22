@@ -448,6 +448,20 @@ mod tests {
         assert_eq!(load_from(&path).unwrap(), no_socket);
     }
 
+    /// TOML writes every plain value before the first table, so a `hook` that
+    /// is not a table must not end up inside `[ssh_key]`.
+    #[test]
+    fn ssh_key_table_and_non_table_hook_roundtrip_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let config = Config {
+            hook: Some(toml::Value::String("off".into())),
+            ..signed_sample()
+        };
+        save_to(&path, &config).unwrap();
+        assert_eq!(load_from(&path).unwrap(), config);
+    }
+
     /// Only a missing configuration counts as none; a broken one (which may
     /// hold a pinned audience) stops the login, naming the file.
     #[test]

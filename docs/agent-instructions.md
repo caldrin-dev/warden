@@ -194,7 +194,9 @@ for you, not that anyone reviewed your change.
 
 If `warden setup github` was run here, `git` and `gh` get a token for GitHub from warden
 with no prompt. Use them as usual and never print the token, write it into a file or hand it
-to anything else. With no grant, the first call asks the person itself and waits. If it ends
+to anything else. If it was run with `--local`, that holds for `git` in this repository only:
+run `gh` as `token=$(warden github token) && GH_TOKEN=$token gh …`, with the `&&`, or `gh` uses
+the person's own login. With no grant, the first call asks the person itself and waits. If it ends
 with "do not retry … ask the owner" (exit 5), stop and tell the person what you needed and
 why: do not retry in a loop, and do not use another credential or turn the helper off. To ask
 ahead, with a goal of your own:
@@ -207,7 +209,7 @@ A grant has the owner's default permissions, enough to push, open pull requests 
 comment. Ask for more only when the task needs it, such as reading CI results, with
 `--extra-permissions name:level,…` (`warden list` shows which the owner allows), and say why
 in the goal. With a sensitive extra such as `workflows` or `secrets`, the request defaults to
-`15m`. A token minted during the grant lives for up to an hour. Do not ask for one
+`15m`. A token minted during the grant lives for up to an hour, even past the grant's end. Do not ask for one
 to get around a refusal. Ask once, with every extra the task needs: a request with other extras
 waits beside the first one as a separate request, and each needs its own approval.
 When a task needs less than the grant, such as a read-only check, mint a narrower token with
@@ -221,8 +223,10 @@ and narrows the same way, so a push that changes a workflow names `contents:writ
 
 ```sh
 WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push
-GH_TOKEN=$(warden github token --repo owner/name --permissions actions:write) gh run rerun …
+token=$(warden github token --repo owner/name --permissions actions:write) && GH_TOKEN=$token gh run rerun …
 ```
+
+Keep the `&&`: if warden refuses, an empty `GH_TOKEN` would leave `gh` with the person's own login.
 
 The second line, which reruns a workflow, works only if `warden list` offers `actions:write`
 and your grant was requested with it. If it is not offered, you cannot rerun workflows through

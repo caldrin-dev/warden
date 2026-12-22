@@ -67,7 +67,7 @@ its guarantees hold only under the
 | R1 | An agent can only ask. The owner's passkey authorizes individual approvals and permission rules. A broker operator can separately pre-authorize [exact device GETs](trusted-devices.md). | [`approve_finish`](../crates/broker/src/approval/mod.rs) and the [rule review](../crates/broker/src/approval/automatic.rs) require user verification through [passkeys](../crates/broker/src/approval/passkeys.rs). |
 | R2 | An approval applies to the request and window or the rule scope and limits the owner saw. | [`ApprovalBinding`](../crates/broker/src/approval/passkeys.rs) binds individual approvals. [The rule review](../crates/broker/src/approval/automatic.rs) binds the rule version and rechecks it before commit. [Rule scopes](../crates/broker/src/requests/automatic/scope.rs) bind the destination independently of the stated goal and the per-grant SSH key. |
 | R3 | Access is bounded in time and scope, and the agent cannot widen it. A GitHub token is scoped to one repository of an active grant that covers it, by the repository's id, and holds only the permissions of that grant, which a mint may narrow and never widen: the owner's configured set, with no sensitive permission in the default, plus extras allowed by policy and approved for that grant. The grant lasts for the approved window. Each issued token can last up to one hour ([`api/github_token.rs`](../crates/broker/src/api/github_token.rs), [`proto/src/github_permissions.rs`](../crates/proto/src/github_permissions.rs)). On a certificate target the time bound applies to new logins only: [an open login outlives the certificate](threat-model.md#accepted-residual-risks). | `check_policy` in [`approval/mod.rs`](../crates/broker/src/approval/mod.rs); [`ssh_ca::issue`](../crates/broker/src/ssh_ca.rs); [`proxy/rules.rs`](../crates/broker/src/proxy/rules.rs); `scope` in [`policy/api.rs`](../crates/broker/src/policy/api.rs). |
-| R4 | The agent never receives a reusable secret: no CA key, API secret, relay credential, signing key, release key or GitHub App key (the agent's or the release App's). It keeps only its own identity key, which can ask and use active grants, and [can be copied](security-assessment.md#ranked-risks) unless held in hardware. **The one exception is a GitHub token**: a bearer secret the agent holds for an hour, that revoking does not recall ([threat model](threat-model.md#github-tokens)). | Grant types in [`proto/src/grant.rs`](../crates/proto/src/grant.rs) carry no secret field. The token is returned only by `POST /v1/github-token` ([`api/github_token.rs`](../crates/broker/src/api/github_token.rs)), under an active grant. [`proxy/client.rs`](../crates/broker/src/proxy/client.rs) adds the secret itself and [`proxy/redact.rs`](../crates/broker/src/proxy/redact.rs) redacts answers. |
+| R4 | The agent never receives a reusable secret: no CA key, API secret, relay credential, signing key, release key or GitHub App key (the agent's or the release App's). It keeps only its own identity key, which can ask and use active grants, and [can be copied](security-assessment.md#ranked-risks) unless held in hardware. **The one exception is a GitHub token**: a bearer secret the agent holds for an hour, that neither revoking nor the grant's expiry recalls ([threat model](threat-model.md#github-tokens)). | Grant types in [`proto/src/grant.rs`](../crates/proto/src/grant.rs) carry no secret field. The token is returned only by `POST /v1/github-token` ([`api/github_token.rs`](../crates/broker/src/api/github_token.rs)), under an active grant. [`proxy/client.rs`](../crates/broker/src/proxy/client.rs) adds the secret itself and [`proxy/redact.rs`](../crates/broker/src/proxy/redact.rs) redacts answers. |
 | R5 | A secret reaches only the place the owner configured. | Exact origin match in `check_url` ([`proxy/rules.rs`](../crates/broker/src/proxy/rules.rs)); no redirects and no proxy in `client_for` ([`proxy/client.rs`](../crates/broker/src/proxy/client.rs)); pinned host keys in `check_server_key` ([`relay/onward.rs`](../crates/broker/src/relay/onward.rs)). |
 | R6 | Secrets are not logged, audited, sent to notifiers or put in errors. | `Debug` of secret types prints `<redacted>` ([`policy/mod.rs`](../crates/broker/src/policy/mod.rs), [`agents.rs`](../crates/broker/src/agents.rs), [`config.rs`](../crates/broker/src/config.rs)); fixed upstream errors in `ProxyError` ([`proxy/client.rs`](../crates/broker/src/proxy/client.rs)); the `Scrubber` in [`doctor/mod.rs`](../crates/broker/src/doctor/mod.rs). |
 | R7 | Every request, decision and grant is recorded, and every use that passes through warden: relay sessions and proxied calls. A change to the record can be detected unless the whole file is rewritten. **warden does not see certificate logins** (B9 below): it records the issue, and only the target's `sshd` logs the login. | [`audit.rs`](../crates/broker/src/audit.rs) (hash chain), `record` in [`requests/transition.rs`](../crates/broker/src/requests/transition.rs). Exceptions: finding [F15](security-assessment.md#findings-of-this-review), and revocation, which [does not wait for the log](threat-model.md#what-the-audit-log-can-miss) ([`requests/revocation.rs`](../crates/broker/src/requests/revocation.rs)). |
@@ -241,6 +241,39 @@ Two inputs are deliberately not restricted: the query string and the body of a
 proxied call belong to the agent, and the commands of a relay session or
 certificate login are not inspected. The
 [threat model](threat-model.md#proxy-mode-residual-risks) records both.
+
+### SSH input before login
+
+The relay's port takes SSH from peers who have not logged in. **`russh` parses
+that input, not warden**: the version line, packet framing and decryption, key
+exchange, and the login requests, including public keys and certificates (it
+verifies a certificate's signature before warden refuses the login) and the
+password and keyboard-interactive forms, which warden does not offer. Channels
+and session requests are handled only after login.
+
+warden's own code sees two values from such a peer. The user name must be a
+target name (`TargetName`, which the `validated_names` fuzz target covers), and
+warden records only that name, or a fixed placeholder for one that is not valid. The
+public key, as `russh` decoded it, must be Ed25519 and match an approved grant.
+**Decision: warden has no fuzz target of its own for the SSH wire format**, as it
+would test `russh`, not code of warden's.
+
+What limits an attacker here:
+
+- at most 10 connections logging in at once, and 5 per address
+  ([one shared limit behind Tailscale Serve](threat-model.md#relay-mode-residual-risks));
+- 10 seconds to log in, version exchange included, and 3 refused attempts;
+- 64 KiB read ahead of `russh` per connection, and `russh`'s own packet size cap;
+- `russh` pinned to an exact version, checked for advisories by `cargo deny` in
+  CI and nightly;
+- the tailnet policy in front of the port, and the relay being optional.
+
+**What this does not cover:** a flaw in `russh` or the libraries under it that no
+advisory reports yet. warden does not fuzz them. These limits bound how long
+one connection can try and how many can try at once. They do not bound how often a
+peer reconnects, or what a memory or CPU bug in the parser can use: a panic ends
+that connection's task, but a stack overflow or memory exhaustion would end the
+broker.
 
 ## 5. Common weaknesses
 
@@ -485,8 +518,10 @@ It too applies to new logins only.
   is bumped from the release's signed manifest, and the tap's required checks verify
   it against that manifest before it merges
   ([caldrin-dev/homebrew-tap](https://github.com/caldrin-dev/homebrew-tap)).
-- **Fuzzing and coverage**: a scheduled job fuzzes part of the code that parses
-  untrusted input ([#91](https://github.com/caldrin-dev/warden/issues/91)), and CI
+- **Fuzzing and coverage**: a scheduled job fuzzes the code of warden's own that
+  parses the input easiest to reach (the targets are in
+  [`fuzz/`](../fuzz/Cargo.toml)). The SSH wire format is
+  [`russh`'s to parse](#ssh-input-before-login). CI
   measures coverage and fails below 80% of lines
   ([#97](https://github.com/caldrin-dev/warden/issues/97)).
 - **Not yet in place**: an independent review.

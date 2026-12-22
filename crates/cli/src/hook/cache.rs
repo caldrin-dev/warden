@@ -6,14 +6,14 @@ use std::io::Read as _;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use serde_json::Value;
 use warden_broker_proto::offers::Offers;
 
 use super::files::open_regular;
-use crate::agent::{state_dir, state_dir_path};
+use crate::agent::{remove_stale_temps, state_dir, state_dir_path};
 use crate::client::read_offer;
 
 /// The file's name in the state directory.
@@ -52,8 +52,17 @@ pub fn read(now: SystemTime) -> Option<Offers> {
 }
 
 /// [`write()`] to `path`: a private temp file beside it, renamed over it.
+/// Temp files that a process left by dying mid-write are removed first.
 fn write_to(path: &Path, offers_json: &Value) -> Result<()> {
     let dir = path.parent().context("the cache path has no directory")?;
+    // A clock before 1970 makes nothing look old enough to remove.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        });
+    // Best effort: a leftover that cannot be removed must not stop the write.
+    let _ = remove_stale_temps(dir, now);
     let temp = dir.join(format!(
         ".{FILE_NAME}.{}.{}.tmp",
         std::process::id(),
