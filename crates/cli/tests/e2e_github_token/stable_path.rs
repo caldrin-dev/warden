@@ -1,0 +1,158 @@
+//! The path `warden setup github` records, in a layout like Homebrew's: a versioned
+//! directory, and a link to it from a `bin` directory, both writable by the group that
+//! manages the packages. And what `warden doctor` says of a path that went stale.
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use tempfile::TempDir;
+
+use super::{Machine, offline, setup, text};
+
+const HELPER: &str = "credential.https://github.com.helper";
+
+struct Prefix {
+    _dir: TempDir,
+    /// `<prefix>/Cellar/warden/9.9.9/bin/warden`.
+    versioned: PathBuf,
+    /// `<prefix>/bin/warden`.
+    link: PathBuf,
+}
+
+/// The built CLI installed as Homebrew would.
+fn installed() -> Prefix {
+    let base = fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("prefix")
+        .tempdir_in(base)
+        .unwrap();
+    let cellar = dir.path().join("Cellar");
+    let versioned = cellar.join("warden/9.9.9/bin/warden");
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(versioned.parent().unwrap()).unwrap();
+    fs::create_dir(&bin).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_warden"), &versioned).unwrap();
+    let link = bin.join("warden");
+    symlink("../Cellar/warden/9.9.9/bin/warden", &link).unwrap();
+    for shared in [&cellar, &bin] {
+        fs::set_permissions(shared, fs::Permissions::from_mode(0o775)).unwrap();
+    }
+    Prefix {
+        _dir: dir,
+        versioned,
+        link,
+    }
+}
+
+/// `program` run in `machine` with `args`, and `link`'s directory last on `PATH`.
+fn run(machine: &Machine, program: &Path, link: &Path, args: &[&str]) -> Output {
+    let mut cmd = Command::new(program);
+    machine.env(&mut cmd);
+    let bin = link.parent().unwrap();
+    cmd.env("PATH", format!("{}:{}", machine.path_var(), bin.display()));
+    cmd.args(args).output().unwrap()
+}
+
+fn recorded(machine: &Machine) -> Vec<String> {
+    let out = machine.git(&["config", "--global", "--get-all", HELPER], "");
+    text(&out.stdout).lines().map(ToOwned::to_owned).collect()
+}
+
+fn value(program: &Path) -> String {
+    format!("!'{}' git-credential", program.display())
+}
+
+/// Whoever can repoint the link can replace the versioned binary too, so recording the
+/// link gives nobody more than recording what is behind it would. Started by the
+/// versioned path, setup finds the link on `PATH`.
+#[test]
+fn the_link_is_recorded_however_warden_was_started() {
+    let prefix = installed();
+    for program in [&prefix.link, &prefix.versioned] {
+        let machine = offline();
+        let out = run(&machine, program, &prefix.link, &["setup", "github"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(
+            recorded(&machine),
+            [String::new(), value(&prefix.link)],
+            "started as {}",
+            program.display()
+        );
+        let wrapper = fs::read_to_string(machine.home().join(".local/bin/gh")).unwrap();
+        assert!(
+            wrapper.contains(&format!("'{}' github token", prefix.link.display())),
+            "{wrapper}"
+        );
+    }
+}
+
+fn set_global(machine: &Machine, program: &Path) {
+    let config = format!(
+        "[credential \"https://github.com\"]\n\thelper =\n\thelper = {}\n\tuseHttpPath = true\n",
+        value(program)
+    );
+    fs::write(machine.home().join("gitconfig"), config).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn doctor_reports_a_versioned_or_missing_path_and_setup_corrects_it() {
+    let s = setup().await;
+    let prefix = installed();
+    let doctor = || text(&run(&s.machine, &prefix.link, &prefix.link, &["doctor"]).stdout);
+    let gone = prefix.versioned.to_str().unwrap().replace("9.9.9", "9.9.8");
+
+    for (program, says) in [
+        (prefix.versioned.as_path(), "versioned"),
+        (Path::new(&gone), "no longer exists"),
+    ] {
+        set_global(&s.machine, program);
+        let said = doctor();
+        assert!(said.contains(says), "{said}");
+        assert!(said.contains(program.to_str().unwrap()), "{said}");
+        assert!(said.contains("Run `warden setup github`."), "{said}");
+
+        let setup_args = ["setup", "github"];
+        let out = run(&s.machine, &prefix.link, &prefix.link, &setup_args);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(recorded(&s.machine), [String::new(), value(&prefix.link)]);
+        let said = doctor();
+        assert!(
+            said.contains("Git takes GitHub tokens from warden"),
+            "{said}"
+        );
+    }
+
+    // The gh wrapper names warden on its own.
+    let wrapper = s.machine.home().join(".local/bin/gh");
+    let script = fs::read_to_string(&wrapper).unwrap();
+    let stale = script.replace(prefix.link.to_str().unwrap(), &gone);
+    fs::write(&wrapper, stale).unwrap();
+    let said = doctor();
+    assert!(said.contains("no longer exists"), "{said}");
+    assert!(said.contains(wrapper.to_str().unwrap()), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn doctor_reports_a_signing_program_that_is_gone() {
+    let s = setup().await;
+    let prefix = installed();
+    let doctor_with = |scope: &str| {
+        let gone = "/nowhere/Cellar/warden/0.0.1/bin/warden";
+        let set = s
+            .machine
+            .git(&["config", scope, "gpg.ssh.program", gone], "");
+        assert!(set.status.success(), "{}", text(&set.stderr));
+        text(&run(&s.machine, &prefix.link, &prefix.link, &["doctor"]).stdout)
+    };
+    let said = doctor_with("--global");
+    assert!(
+        said.contains("0.0.1/bin/warden, which no longer exists"),
+        "{said}"
+    );
+    assert!(said.contains("Run `warden setup git`."), "{said}");
+    assert!(s.machine.git(&["init", "-q"], "").status.success());
+    let said = doctor_with("--local");
+    assert!(said.contains("Run `warden setup git --local`"), "{said}");
+}

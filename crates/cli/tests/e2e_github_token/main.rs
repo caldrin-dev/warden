@@ -21,10 +21,12 @@ use warden_broker::testkit::{CapturingNotifier, TestBroker, github_app_key};
 use warden_broker_proto::Window;
 
 mod extras;
+mod local;
 mod narrowing;
 mod offline;
 mod old_broker;
 mod scheduled;
+mod stable_path;
 
 const AGENT: &str = "build-agent";
 const TOKEN: &str = "ghs_e2eToken0123456789";

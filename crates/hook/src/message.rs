@@ -57,21 +57,14 @@ fn owner_credentials(signal: Signal, subject: &str) -> String {
     )
 }
 
-/// The lines that point one checkout's git at warden for github.com, as
-/// `docs/agent-usage.md` gives them.
-const LOCAL_HELPER: &str = "  git config --local credential.https://github.com.helper \"\"\n  \
-     git config --local --add credential.https://github.com.helper \"!$(command -v warden) \
-     git-credential\"\n  git config --local credential.https://github.com.useHttpPath true";
-
 fn owner_github(tool: &str) -> String {
     if tool == "git" {
-        format!(
-            "owner-github: this `git push` to github.com would use the owner's own GitHub \
-             credential: git here does not ask warden for it. Run `warden status`, then point \
-             this checkout at warden, once, and push again:\n{LOCAL_HELPER}\nWith no grant \
-             active, the push asks the owner itself; to word the request, run `warden request \
-             github <owner/name> --goal \"<what and why>\"` first."
-        )
+        "owner-github: this `git push` to github.com would use the owner's own GitHub \
+         credential: git here does not ask warden for it. Run `warden status`, then point this \
+         repository at warden, once, with `warden setup github --local` in it, and push again. \
+         With no grant active, the push asks the owner itself; to word the request, run `warden \
+         request github <owner/name> --goal \"<what and why>\"` first."
+            .to_owned()
     } else {
         "owner-github: `gh` runs here with the owner's own GitHub login. Run `warden status`, \
          then give it a token from warden: `GH_TOKEN=$(warden github token --repo <owner/name>) \

@@ -6,6 +6,16 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `warden setup github --local` has git take GitHub tokens from warden in the current
+  repository only. It leaves git's global configuration and `gh` alone, and
+  `--local --undo` removes it. `warden doctor` reports such a setup as one, and
+  `warden hook check` now suggests this command (#204).
+- `warden doctor` fails when git's signing program, its GitHub credential helper or the
+  `gh` wrapper names a program that no longer exists, or a versioned path that running
+  setup again would replace, and names the command to run (#205).
+
 ### Changed
 
 - Each agent may ask what warden offers for a repository 60 times an hour, not
@@ -16,6 +26,13 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `warden setup git` and `warden setup github` record Homebrew's stable link, such as
+  `/opt/homebrew/bin/warden`, on a default installation, whose directories are writable by
+  the group that manages it. They recorded the versioned path there, which stopped working at
+  the next upgrade. A link is now accepted when only those who can replace the binary itself
+  could repoint it, and is found on `PATH` when warden was started by the versioned path. The
+  directories behind each link on the way are now checked too. Run setup again to correct an
+  earlier one (#205).
 - When GitHub refuses a token because the App's installation no longer holds
   permissions of the grant, the refusal names them instead of saying that the
   repository may be unreachable (#284).

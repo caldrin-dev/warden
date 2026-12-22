@@ -10,6 +10,7 @@
 //! repository or owner is asked too, and sent `store` with the token. Which entries
 //! apply is left to git itself; when git cannot say, the check could not run.
 
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -19,7 +20,10 @@ use warden_broker_proto::{GrantAccess, GrantView};
 
 use super::FIX_EARLIER;
 use crate::client::CallError;
-use crate::setup_github::{USE_HTTP_PATH_KEY, helper_program};
+use crate::exe_path::{self, Problem};
+use crate::setup_git::Scope;
+use crate::setup_github::local::GH_WITH_TOKEN;
+use crate::setup_github::{USE_HTTP_PATH_KEY, Wrapper, helper_program, installed_wrapper};
 
 /// The check's name.
 pub const NAME: &str = "github.token";
@@ -31,8 +35,15 @@ const GITHUB_HOST: &str = "github.com";
 const READ_GIT: &str = "Check that `git config --list` runs and reads the configuration, then \
                         run doctor again.";
 
-/// What the owner does when git's setup for warden is missing or wrong.
-const SETUP: &str = "Run `warden setup github`.";
+/// What the owner does when git's setup for warden is wrong: in the repository's own
+/// configuration when that is where it is set, as git reads it after the global one.
+const fn setup_action(local: bool) -> &'static str {
+    if local {
+        "Run `warden setup github --local` in this repository."
+    } else {
+        "Run `warden setup github`."
+    }
+}
 
 /// One credential helper entry of git's configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +64,41 @@ pub struct GithubSetup {
     /// Whether `credential.https://github.com.useHttpPath` is true, so that git sends
     /// the repository to the helper.
     pub use_http_path: bool,
+    /// Those of `helpers` that are in the current repository's own configuration.
+    pub local_helpers: Vec<Helper>,
+    /// Whether the current repository's own configuration sets `useHttpPath`.
+    pub local_use_http_path: bool,
+    /// What is wrong with the path of a warden that git asks, and whether the
+    /// repository's own configuration names it.
+    pub problem: Option<(Problem, bool)>,
+    /// Whether `~/.local/bin/gh` is the wrapper `warden setup github` writes.
+    pub wrapper: bool,
+    /// What that wrapper runs that is gone or, for warden, versioned.
+    pub wrapper_problem: Option<String>,
+}
+
+impl GithubSetup {
+    /// The helpers git asks: an empty value drops those before it, so what counts
+    /// follows the last.
+    fn used(&self) -> &[Helper] {
+        self.helpers
+            .iter()
+            .rposition(|helper| helper.value.is_empty())
+            .map_or(&self.helpers[..], |last| &self.helpers[last + 1..])
+    }
+
+    /// Whether the current repository's own configuration has a say.
+    fn is_local(&self) -> bool {
+        self.local_use_http_path || !self.local_helpers.is_empty()
+    }
+
+    /// Whether git asks warden in this repository and not in others.
+    fn local_only(&self) -> bool {
+        let this = self.this_program.as_deref();
+        // Git reads the global configuration first.
+        let elsewhere = self.helpers.len().saturating_sub(self.local_helpers.len());
+        names_warden(&self.local_helpers, this) && !names_warden(&self.helpers[..elsewhere], this)
+    }
 }
 
 /// Run `git` with `args`, set up by `configure`, with `stdin` as its input. `None`
@@ -89,15 +135,16 @@ fn unreadable(code: Option<i32>) -> String {
     }
 }
 
-/// Every `credential.*helper` entry of git's configuration, in the order git reads
-/// them. Only git's "nothing matches" (exit 1) means none.
-fn helper_entries(configure: &impl Fn(&mut Command)) -> Result<Vec<Helper>, String> {
-    let args = [
-        "config",
-        "--null",
-        "--get-regexp",
-        r"^credential\.(.*\.)?helper$",
-    ];
+/// Every `credential.*helper` entry of git's configuration, or with `scope`, an option
+/// of `git config`, of that file of it, in the order git reads them. Only git's "nothing
+/// matches" (exit 1) means none.
+fn helper_entries(
+    configure: &impl Fn(&mut Command),
+    scope: Option<&str>,
+) -> Result<Vec<Helper>, String> {
+    let mut args = vec!["config"];
+    args.extend(scope);
+    args.extend(["--null", "--get-regexp", r"^credential\.(.*\.)?helper$"]);
     let out = git(configure, &args, None).ok_or_else(|| "git could not be run".to_owned())?;
     match out.status.code() {
         Some(0) => {}
@@ -203,17 +250,60 @@ fn use_http_path(configure: &impl Fn(&mut Command)) -> Result<bool, String> {
 
 /// How git is set up here, as `configure` points it.
 fn setup_with(configure: impl Fn(&mut Command)) -> Result<GithubSetup, String> {
-    let entries = helper_entries(&configure)?;
+    let matches = |pattern: &str| pattern_matches(pattern, &configure);
+    let entries = helper_entries(&configure, None)?;
+    let local = Some(Scope::Local.flag());
+    // Git fails for the local file outside a repository, which then sets nothing. What
+    // it cannot read inside one has failed the line above already.
+    let local_entries = helper_entries(&configure, local).unwrap_or_default();
+    let local_path = [
+        "config",
+        Scope::Local.flag(),
+        "--get-all",
+        USE_HTTP_PATH_KEY,
+    ];
     Ok(GithubSetup {
-        helpers: github_helpers(entries, |pattern| pattern_matches(pattern, &configure))?,
+        helpers: github_helpers(entries, matches)?,
         this_program: crate::setup_github::this_program(),
         use_http_path: use_http_path(&configure)?,
+        local_helpers: github_helpers(local_entries, matches)?,
+        local_use_http_path: git(&configure, &local_path, None)
+            .is_some_and(|out| out.status.success()),
+        ..GithubSetup::default()
     })
 }
 
-/// How git is set up here, or why that could not be told.
+/// How git and `gh` are set up here, or why that could not be told.
 pub fn live_setup() -> Result<GithubSetup, String> {
-    setup_with(|_| {})
+    let mut setup = setup_with(|_| {})?;
+    let problem = setup.used().iter().find_map(|helper| {
+        let program = helper_program(&helper.value).filter(|program| is_warden(program))?;
+        Some((
+            exe_path::problem(&program)?,
+            setup.local_helpers.contains(helper),
+        ))
+    });
+    setup.problem = problem;
+    if let Some(wrapper) = installed_wrapper() {
+        setup.wrapper = true;
+        setup.wrapper_problem = wrapper_problem(&wrapper);
+    }
+    Ok(setup)
+}
+
+/// What is wrong with the programs `wrapper` runs, if running setup again corrects it.
+fn wrapper_problem(wrapper: &Wrapper) -> Option<String> {
+    let warden = wrapper
+        .warden
+        .as_deref()
+        .and_then(exe_path::problem)
+        .filter(|problem| problem.fixable)
+        .map(|problem| problem.detail);
+    let runs = warden.or_else(|| {
+        let gh = wrapper.gh.as_deref()?;
+        exe_path::is_gone(Path::new(gh)).then(|| format!("{gh}, which no longer exists"))
+    })?;
+    Some(format!("{} runs {runs}.", wrapper.path.display()))
 }
 
 /// Whether `grants` hold a GitHub token grant.
@@ -247,18 +337,19 @@ fn same_program(a: &str, b: &str) -> bool {
         )
 }
 
+/// Whether `program` is called `warden`.
+fn is_warden(program: &str) -> bool {
+    Path::new(program)
+        .file_name()
+        .is_some_and(|name| name == "warden")
+}
+
 fn kind(value: &str, this_program: Option<&str>) -> Kind {
     match helper_program(value) {
         Some(program) if this_program.is_some_and(|this| same_program(&program, this)) => {
             Kind::This
         }
-        Some(program)
-            if Path::new(&program)
-                .file_name()
-                .is_some_and(|n| n == "warden") =>
-        {
-            Kind::OtherWarden
-        }
+        Some(program) if is_warden(&program) => Kind::OtherWarden,
         None if value.contains("warden") => Kind::Unreadable,
         Some(_) | None => Kind::Other,
     }
@@ -266,24 +357,26 @@ fn kind(value: &str, this_program: Option<&str>) -> Kind {
 
 /// Whether git takes its GitHub credential from a warden, among others or not.
 pub fn through_warden(setup: &GithubSetup) -> bool {
-    setup.helpers.iter().any(|helper| {
-        matches!(
-            kind(&helper.value, setup.this_program.as_deref()),
-            Kind::This | Kind::OtherWarden
-        )
-    })
+    names_warden(&setup.helpers, setup.this_program.as_deref())
+}
+
+/// Whether one of `helpers` runs a warden.
+fn names_warden(helpers: &[Helper], this: Option<&str>) -> bool {
+    helpers
+        .iter()
+        .any(|helper| matches!(kind(&helper.value, this), Kind::This | Kind::OtherWarden))
 }
 
 /// The failure for `used`, the helpers that count, when they are not this warden
-/// alone.
-fn not_alone(used: &[Helper], this: Option<&str>) -> Check {
+/// alone, with `action` to correct it.
+fn not_alone(used: &[Helper], this: Option<&str>, action: &str) -> Check {
     if let [only] = used
         && kind(&only.value, this) == Kind::OtherWarden
     {
         return Check::fail(
             NAME,
             format!("{} runs another warden than this one.", only.key),
-            SETUP,
+            action,
         );
     }
     let others: Vec<&str> = used
@@ -302,7 +395,45 @@ fn not_alone(used: &[Helper], this: Option<&str>) -> Check {
             others.join(", ")
         )
     };
-    Check::fail(NAME, detail, SETUP)
+    Check::fail(NAME, detail, action)
+}
+
+/// What a passing check says besides: a path that the next upgrade breaks, and how to
+/// run `gh` where only this repository is set up.
+fn notes(setup: &GithubSetup) -> String {
+    let mut notes = String::new();
+    if let Some((problem, _)) = &setup.problem {
+        let _ = write!(
+            notes,
+            " The credential helper is {}: run setup again after each upgrade.",
+            problem.detail
+        );
+    }
+    if setup.local_only() {
+        notes.push_str(" That is set up for this repository only.");
+        if !setup.wrapper {
+            let _ = write!(notes, " Run gh here as `{GH_WITH_TOKEN}`.");
+        }
+    }
+    notes
+}
+
+/// The failure for a path recorded by an earlier setup that running it again corrects:
+/// git's credential helper first, then what the `gh` wrapper runs.
+fn stale_path(setup: &GithubSetup) -> Option<Check> {
+    if let Some((problem, local)) = setup.problem.as_ref().filter(|(p, _)| p.fixable) {
+        return Some(Check::fail(
+            NAME,
+            format!("Git's credential helper is {}.", problem.detail),
+            setup_action(*local),
+        ));
+    }
+    let problem = setup.wrapper_problem.as_deref()?;
+    Some(Check::fail(
+        NAME,
+        problem,
+        "Run `warden setup github`, or delete that file if you no longer want gh to use warden.",
+    ))
 }
 
 /// The check: `setup` is how git asks for GitHub credentials, or why that could not
@@ -319,8 +450,9 @@ pub fn check(
         Err(reason) => return Check::could_not_check(NAME, reason.clone(), READ_GIT),
     };
     let this = setup.this_program.as_deref();
-    if let Some(odd) = setup
-        .helpers
+    let used = setup.used();
+    let action = setup_action(setup.is_local());
+    if let Some(odd) = used
         .iter()
         .find(|helper| kind(&helper.value, this) == Kind::Unreadable)
     {
@@ -331,30 +463,27 @@ pub fn check(
                  helpers git asks.",
                 odd.key
             ),
-            "Run `warden setup github`.",
+            action,
         );
+    }
+    if let Some(stale) = stale_path(setup) {
+        return stale;
     }
     if !through_warden(setup) {
         return Check::pass(
             NAME,
             "Git does not take GitHub credentials from warden here; `warden setup github` would \
-             set that up.",
+             set that up, or `warden setup github --local` for this repository only.",
         );
     }
-    // An empty value drops the helpers before it, so what counts follows the last.
-    let helpers = &setup.helpers;
-    let used = helpers
-        .iter()
-        .rposition(|helper| helper.value.is_empty())
-        .map_or(&helpers[..], |last| &helpers[last + 1..]);
     if !matches!(used, [only] if kind(&only.value, this) == Kind::This) {
-        return not_alone(used, this);
+        return not_alone(used, this, action);
     }
     if !setup.use_http_path {
         return Check::fail(
             NAME,
             format!("git does not send the repository to warden ({USE_HTTP_PATH_KEY} is not true)"),
-            SETUP,
+            action,
         );
     }
     if scoped == Some(false) {
@@ -371,6 +500,7 @@ pub fn check(
     } else {
         ""
     };
+    let notes = notes(setup);
     match grant {
         None => Check::could_not_check(
             NAME,
@@ -393,14 +523,15 @@ pub fn check(
         Some(Ok(true)) => Check::pass(
             NAME,
             format!(
-                "Git takes GitHub tokens from warden{support}, and this agent has an active grant."
+                "Git takes GitHub tokens from warden{support}, and this agent has an active \
+                 grant.{notes}"
             ),
         ),
         Some(Ok(false)) => Check::pass(
             NAME,
             format!(
                 "Git takes GitHub tokens from warden{support}. This agent has no active grant \
-                 yet: the first git or gh call to a repository asks the owner for one and waits."
+                 yet: the first git or gh call to a repository asks the owner for one and waits.{notes}"
             ),
         ),
     }

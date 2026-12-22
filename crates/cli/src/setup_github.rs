@@ -9,6 +9,9 @@
 //! on `PATH` at setup that is not this script. A `~/.local/bin/gh` this command did
 //! not write is never replaced. Everything is checked before anything changes,
 //! and every change is printed.
+//!
+//! With `--local` only the two git settings are written, and only to the current
+//! repository's configuration: see [`local`].
 
 use std::ffi::OsStr;
 use std::fs;
@@ -21,6 +24,9 @@ use anyhow::{Context as _, Result, anyhow, bail, ensure};
 pub use warden_agent_hook::context::helper_program;
 
 use crate::agent;
+use crate::setup_git::Scope;
+
+pub mod local;
 
 /// The git setting this sets.
 const HELPER_KEY: &str = "credential.https://github.com.helper";
@@ -101,6 +107,51 @@ fn existing(path: &Path) -> Result<Existing> {
     })
 }
 
+/// A `gh` wrapper this command wrote, and the programs it runs, each `None` when the
+/// script does not name it as this command writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wrapper {
+    pub path: PathBuf,
+    pub warden: Option<String>,
+    pub gh: Option<String>,
+}
+
+/// Where the wrapper goes in `home`.
+fn wrapper_path(home: &Path) -> PathBuf {
+    home.join(".local/bin/gh")
+}
+
+/// The wrapper this command wrote on this machine, if there is one.
+pub fn installed_wrapper() -> Option<Wrapper> {
+    let path = wrapper_path(&dirs::home_dir()?);
+    if !matches!(existing(&path), Ok(Existing::Ours)) {
+        return None;
+    }
+    let mut script = String::new();
+    fs::File::open(&path)
+        .ok()?
+        .take(MAX_WRAPPER_BYTES)
+        .read_to_string(&mut script)
+        .ok()?;
+    let (warden, gh) = wrapper_programs(&script);
+    Some(Wrapper { path, warden, gh })
+}
+
+/// The warden and the `gh` that `script`, a wrapper of this or an older version, runs.
+fn wrapper_programs(script: &str) -> (Option<String>, Option<String>) {
+    let between = |start: &str, end: &str| {
+        script.lines().find_map(|line| {
+            let (quoted, _) = line.strip_prefix(start)?.split_once(end)?;
+            // Quoted as in a helper value.
+            helper_program(&format!("!{quoted} git-credential"))
+        })
+    };
+    (
+        between("GH_TOKEN=\"$(", " github token"),
+        between("exec ", " \"$@\""),
+    )
+}
+
 /// Whether `path` is an executable regular file, following symlinks.
 pub(crate) fn is_executable(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -130,16 +181,20 @@ fn position(path_var: &OsStr, dir: &Path) -> Option<usize> {
     })
 }
 
-fn git_config(args: &[&str]) -> Result<Output> {
-    git_config_with(&|_| {}, args)
+fn git_config(scope: Scope, args: &[&str]) -> Result<Output> {
+    git_config_with(&|_| {}, scope, args)
 }
 
 /// [`git_config`], with `configure` setting up the command first.
-fn git_config_with(configure: &impl Fn(&mut Command), args: &[&str]) -> Result<Output> {
+fn git_config_with(
+    configure: &impl Fn(&mut Command),
+    scope: Scope,
+    args: &[&str],
+) -> Result<Output> {
     let mut cmd = Command::new("git");
     configure(&mut cmd);
     cmd.arg("config")
-        .arg("--global")
+        .arg(scope.flag())
         .args(args)
         .output()
         .context("cannot run git")
@@ -154,56 +209,65 @@ fn check_git(out: &Output, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// The values of [`HELPER_KEY`] in git's global configuration, in order.
-fn global_helpers() -> Result<Vec<String>> {
-    let out = git_config(&["--get-all", HELPER_KEY])?;
+/// The values of `key` in git's configuration of `scope`, in order.
+fn values(scope: Scope, key: &str) -> Result<Vec<String>> {
+    let what = format!("--get-all {key}");
+    let out = git_config(scope, &["--null", "--get-all", key])?;
     // 1: the key is not set.
-    match out.status.code() {
-        Some(0) => Ok(String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(ToOwned::to_owned)
-            .collect()),
-        Some(1) => Ok(Vec::new()),
-        _ => {
-            check_git(&out, &format!("--get-all {HELPER_KEY}"))?;
-            Ok(Vec::new())
-        }
+    if out.status.code() == Some(1) {
+        return Ok(Vec::new());
     }
+    check_git(&out, &what)?;
+    let text = String::from_utf8(out.stdout)
+        .with_context(|| format!("git config {what}: a value is not valid UTF-8"))?;
+    Ok(text.split_terminator('\0').map(ToOwned::to_owned).collect())
 }
 
-/// Make [`HELPER_KEY`] exactly an empty value then `helper`, saying what changed.
-fn set_helper(helper: &str) -> Result<()> {
-    let wanted = [String::new(), helper.to_owned()];
-    let old = global_helpers()?;
+/// Replace `old`, the values of [`HELPER_KEY`] in `scope`, by `wanted`, printing `old`.
+fn replace_helpers(scope: Scope, old: &[String], wanted: &[String]) -> Result<()> {
+    if !old.is_empty() {
+        for value in old {
+            println!("{HELPER_KEY}: was {value:?}");
+        }
+        check_git(
+            &git_config(scope, &["--unset-all", HELPER_KEY])?,
+            &format!("--unset-all {HELPER_KEY}"),
+        )?;
+    }
+    for value in wanted {
+        check_git(
+            &git_config(scope, &["--add", HELPER_KEY, value])?,
+            &format!("--add {HELPER_KEY}"),
+        )?;
+    }
+    Ok(())
+}
+
+/// Make [`HELPER_KEY`] in `scope` exactly `before`, then an empty value, then `helper`,
+/// saying what changed. The empty value makes git ignore those of `before`.
+fn set_helper(scope: Scope, before: Vec<String>, helper: &str) -> Result<()> {
+    let mut wanted = before;
+    wanted.extend([String::new(), helper.to_owned()]);
+    let old = values(scope, HELPER_KEY)?;
     if old == wanted {
         println!("{HELPER_KEY}: already set");
         return Ok(());
     }
-    if !old.is_empty() {
-        for value in &old {
-            println!("{HELPER_KEY}: was {value:?}");
-        }
-        check_git(
-            &git_config(&["--unset-all", HELPER_KEY])?,
-            &format!("--unset-all {HELPER_KEY}"),
-        )?;
-    }
-    for value in &wanted {
-        check_git(
-            &git_config(&["--add", HELPER_KEY, value])?,
-            &format!("--add {HELPER_KEY}"),
-        )?;
-    }
+    replace_helpers(scope, &old, &wanted)?;
     println!("{HELPER_KEY} = \"\" (git consults no helper configured before it for GitHub)");
     println!("{HELPER_KEY} = {helper}");
     Ok(())
 }
 
-/// Make [`USE_HTTP_PATH_KEY`] `true` in git's global configuration, saying so. With
+/// Make [`USE_HTTP_PATH_KEY`] `true` in git's configuration of `scope`, saying so. With
 /// it git sends the repository path, which the helper needs to scope a token.
-fn set_use_http_path(configure: &impl Fn(&mut Command)) -> Result<()> {
+fn set_use_http_path(configure: &impl Fn(&mut Command), scope: Scope) -> Result<()> {
     check_git(
-        &git_config_with(configure, &["--replace-all", USE_HTTP_PATH_KEY, "true"])?,
+        &git_config_with(
+            configure,
+            scope,
+            &["--replace-all", USE_HTTP_PATH_KEY, "true"],
+        )?,
         &format!("--replace-all {USE_HTTP_PATH_KEY}"),
     )?;
     println!("{USE_HTTP_PATH_KEY} = true");
@@ -266,8 +330,8 @@ fn printable(path: &Path, what: &str) -> Result<String> {
 pub fn run() -> Result<()> {
     let (exe, notice) = this_exe()?;
     let home = dirs::home_dir().context("cannot determine the home directory")?;
+    let wrapper = wrapper_path(&home);
     let bin = home.join(".local/bin");
-    let wrapper = bin.join("gh");
     if existing(&wrapper)? == Existing::Foreign {
         bail!(
             "{} exists and was not written by warden, so nothing was changed. Move it away, \
@@ -280,8 +344,8 @@ pub fn run() -> Result<()> {
         .map(|(index, gh)| printable(&gh, "gh").map(|text| (index, text)))
         .transpose()?;
 
-    set_helper(&helper_value(&exe))?;
-    set_use_http_path(&|_| {})?;
+    set_helper(Scope::Global, Vec::new(), &helper_value(&exe))?;
+    set_use_http_path(&|_| {}, Scope::Global)?;
     if let Some(notice) = notice {
         println!("{notice}");
     }
@@ -320,8 +384,9 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::{
-        Existing, MARKER, USE_HTTP_PATH_KEY, existing, find_real_gh, helper_program, helper_value,
-        is_ours, position, set_use_http_path, shell_quote, wrapper_script, write_wrapper,
+        Existing, MARKER, Scope, USE_HTTP_PATH_KEY, existing, find_real_gh, helper_program,
+        helper_value, is_ours, position, set_use_http_path, shell_quote, wrapper_programs,
+        wrapper_script, write_wrapper,
     };
 
     #[test]
@@ -396,18 +461,40 @@ mod tests {
             String::from_utf8(out.stdout).unwrap()
         };
         assert_eq!(read(), "");
-        set_use_http_path(&isolated).unwrap();
+        set_use_http_path(&isolated, Scope::Global).unwrap();
         assert_eq!(read(), "true\n");
         // Again, and over a value of another kind.
-        set_use_http_path(&isolated).unwrap();
+        set_use_http_path(&isolated, Scope::Global).unwrap();
         assert_eq!(read(), "true\n");
         fs::write(
             &file,
             "[credential \"https://github.com\"]\n\tuseHttpPath = false\n",
         )
         .unwrap();
-        set_use_http_path(&isolated).unwrap();
+        set_use_http_path(&isolated, Scope::Global).unwrap();
         assert_eq!(read(), "true\n");
+    }
+
+    #[test]
+    fn a_wrapper_gives_back_the_programs_it_runs() {
+        let current = wrapper_script("/a b/it's/warden", "/usr/bin/gh");
+        // As written before the wrapper passed on gh's arguments.
+        let older = current.replace(" --gh-args -- \"$@\"", "");
+        assert_ne!(current, older);
+        for script in [current, older] {
+            assert_eq!(
+                wrapper_programs(&script),
+                (
+                    Some("/a b/it's/warden".to_owned()),
+                    Some("/usr/bin/gh".to_owned())
+                ),
+                "{script}"
+            );
+        }
+        assert_eq!(
+            wrapper_programs("#!/bin/sh\nexec gh \"$1\"\n"),
+            (None, None)
+        );
     }
 
     #[test]

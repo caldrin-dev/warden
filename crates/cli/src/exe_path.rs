@@ -5,55 +5,66 @@
 //! a package manager's versioned directory (Homebrew's `Cellar/warden/<version>`), which
 //! an upgrade removes. The path the program was started from (`argv[0]`, which is the
 //! only place Linux keeps it, as `/proc/self/exe` is already resolved) is kept instead,
-//! when, at the time of setup:
+//! or, when that is versioned too, a `warden` on `PATH`, when, at the time of setup:
 //!
-//! - it names the same file as the running binary, and
-//! - the symlink and every directory on the way to it, as written and not resolved, is
-//!   owned by the current user or root and is not writable by group or others.
+//! - it names the same file as the running binary,
+//! - nothing on the way to it, each symlink followed, is writable by everyone, and
+//! - nobody but the current user and root can repoint it, or only those who can replace
+//!   the running binary itself: the owners of the binary and of the directories it is
+//!   in, and the groups that can write there.
 //!
-//! The second condition keeps setup from recording a link that someone else could
-//! repoint. It says nothing about later: the recorded link is as safe afterwards as the
-//! directories it sits in, and warden does not watch them. Otherwise the resolved path
-//! is recorded.
+//! So recording a link never lets in anyone whom recording the resolved path, the only
+//! other choice, would keep out. Homebrew needs the last part: its `bin` and its `Cellar`
+//! are both writable by the group that manages packages. All of this says nothing about
+//! later: warden does not watch those directories. Otherwise the resolved path is
+//! recorded.
+//!
+//! [`problem`] is what `warden doctor` says of a path recorded earlier.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-/// The ownership and permissions of one file system entry.
-#[derive(Clone, Copy)]
+/// The most symlinks followed on the way to a file, as Linux limits them.
+const MAX_LINKS: usize = 40;
+
+/// The ownership and permissions of one file system entry, symlinks not followed.
+#[derive(Clone, Debug)]
 struct Entry {
     uid: u32,
+    gid: u32,
     mode: u32,
-    is_symlink: bool,
+    /// What a symlink points to, as written; `None` for anything else.
+    target: Option<PathBuf>,
 }
 
-/// Looks an entry up; the flag says whether to follow a symlink.
-type Lookup<'a> = &'a dyn Fn(&Path, bool) -> Option<Entry>;
+/// Looks an entry up, without following a symlink.
+type Lookup<'a> = &'a dyn Fn(&Path) -> Option<Entry>;
 
 /// Resolves a path to its real file, or `None` when it cannot.
 type Canonical<'a> = &'a dyn Fn(&Path) -> Option<PathBuf>;
 
-/// Why the path warden was started from was not recorded.
+/// Why a path that names this binary was not recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
-    /// Someone other than the user or root owns it or a directory on the way, or group or
-    /// others can write there.
+    /// Someone who cannot replace the binary itself could repoint the path.
     OthersCanWrite,
     /// An entry on the way could not be read, so it could not be checked.
     Unverified,
 }
 
-/// A path warden was started from that is this binary but was not recorded.
+/// A path that is this binary but was not recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fallback {
-    pub started: PathBuf,
+    pub refused: PathBuf,
     pub reason: Reason,
 }
 
-/// The path to record, and why it is not the one warden was started from, if it is not.
+/// The path to record, and why it is not a better one, if one was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StableExe {
     pub path: PathBuf,
@@ -62,25 +73,33 @@ pub struct StableExe {
 }
 
 impl StableExe {
-    /// One line telling the user that the resolved path was recorded, and why, when it
-    /// was recorded instead of the path warden was started from.
+    /// One line telling the user that the path recorded does not survive an upgrade, and
+    /// why it was recorded all the same.
     pub fn notice(&self) -> Option<String> {
-        let fallback = self.fallback.as_ref()?;
-        let why = match fallback.reason {
-            Reason::OthersCanWrite => "sits in a directory that others can write",
-            Reason::Unverified => "could not be verified",
+        let why = match &self.fallback {
+            Some(fallback) => format!(
+                "not {}, which {}",
+                fallback.refused.display(),
+                match fallback.reason {
+                    Reason::OthersCanWrite => "sits in a directory that others can write",
+                    Reason::Unverified => "could not be verified",
+                }
+            ),
+            None if is_versioned(&self.path) => {
+                "a versioned path, as nothing on PATH leads to this program".to_owned()
+            }
+            None => return None,
         };
         Some(format!(
-            "recorded {}, not {}, which {why}. That path stops working when warden is upgraded, \
-             so run this command again after upgrading.",
+            "recorded {}, {why}. That path stops working when warden is upgraded, so run this \
+             command again after upgrading.",
             self.path.display(),
-            fallback.started.display()
         ))
     }
 }
 
 /// This program's stable absolute path, verified to be this binary and not repointable
-/// by other users.
+/// by anyone who cannot replace the binary itself.
 ///
 /// # Errors
 /// If the operating system cannot say where this program is.
@@ -103,25 +122,27 @@ pub fn stable_exe() -> Result<StableExe> {
         &path_var,
         uid,
         &|p| std::fs::canonicalize(p).ok(),
-        &|p, follow| {
-            let meta = if follow {
-                std::fs::metadata(p)
+        &|p| {
+            let meta = std::fs::symlink_metadata(p).ok()?;
+            let target = if meta.is_symlink() {
+                Some(std::fs::read_link(p).ok()?)
             } else {
-                std::fs::symlink_metadata(p)
-            }
-            .ok()?;
+                None
+            };
             Some(Entry {
                 uid: meta.uid(),
+                gid: meta.gid(),
                 mode: meta.mode(),
-                is_symlink: meta.is_symlink(),
+                target,
             })
         },
     ))
 }
 
-/// The path to record: the first of `started` that, made absolute, is the same file as
-/// `real` and passes [`trusted`], otherwise `real`, with the reason when a candidate that
-/// is not `real` itself was refused.
+/// The path to record: the first of `started`, then, if `real` is versioned, of the
+/// programs of the same name on `path_var`, that is the same file as `real`, is not
+/// versioned and passes [`trusted`]. Otherwise `real`, with the reason when such a path
+/// was refused.
 fn choose(
     started: &[PathBuf],
     real: &Path,
@@ -131,16 +152,30 @@ fn choose(
     canonical: Canonical<'_>,
     lookup: Lookup<'_>,
 ) -> StableExe {
-    let mut refused = None;
-    for candidate in started
+    let mut candidates: Vec<PathBuf> = started
         .iter()
         .filter_map(|s| absolute_candidate(s, cwd, path_var, real, canonical))
+        .collect();
+    let versioned = is_versioned(real);
+    if versioned && let Some(name) = real.file_name() {
+        candidates.extend(
+            std::env::split_paths(path_var)
+                .filter(|dir| dir.is_absolute())
+                .filter_map(|dir| without_dots(&dir.join(name))),
+        );
+    }
+    let mut fallback = None;
+    for candidate in candidates
+        .into_iter()
         .filter(|c| canonical(c).as_deref() == Some(real))
     {
-        if candidate == real {
+        if candidate == real && !versioned {
             break;
         }
-        match trusted(&candidate, uid, lookup) {
+        if is_versioned(&candidate) {
+            continue;
+        }
+        match trusted(&candidate, real, uid, lookup) {
             Ok(()) => {
                 return StableExe {
                     path: candidate,
@@ -148,8 +183,8 @@ fn choose(
                 };
             }
             Err(reason) => {
-                refused.get_or_insert(Fallback {
-                    started: candidate,
+                fallback.get_or_insert(Fallback {
+                    refused: candidate,
                     reason,
                 });
             }
@@ -157,35 +192,92 @@ fn choose(
     }
     StableExe {
         path: real.to_path_buf(),
-        fallback: refused,
+        fallback,
     }
 }
 
-/// Whether `path` and each directory above it, as written, are owned by `uid` or root
-/// and not writable by group or others (a sticky bit does not make that safe). A
-/// symlink's own permission bits mean nothing to the system, so only its owner is read;
-/// what it points to is read as well, under the same rule.
-fn trusted(path: &Path, uid: u32, lookup: Lookup<'_>) -> Result<(), Reason> {
-    let sound = |e: Entry, own_bits_count: bool| {
-        (e.uid == uid || e.uid == 0) && (!own_bits_count || e.mode & 0o022 == 0)
-    };
-    for p in path.ancestors() {
-        let Some(link) = lookup(p, false) else {
-            return Err(Reason::Unverified);
+/// Everyone who can replace the file `real`, whatever path names it: by owning it or a
+/// directory above it, or by a group that can write one. A group's write access to a
+/// sticky directory does not count, as it does not reach the entries of others.
+struct Replacers {
+    uids: BTreeSet<u32>,
+    gids: BTreeSet<u32>,
+}
+
+impl Replacers {
+    fn of(real: &Path, lookup: Lookup<'_>) -> Option<Self> {
+        let mut found = Self {
+            uids: BTreeSet::new(),
+            gids: BTreeSet::new(),
         };
-        let ok = if link.is_symlink {
-            let Some(target) = lookup(p, true) else {
-                return Err(Reason::Unverified);
-            };
-            sound(link, false) && sound(target, true)
-        } else {
-            sound(link, true)
-        };
-        if !ok {
+        for path in real.ancestors() {
+            let entry = lookup(path)?;
+            found.uids.insert(entry.uid);
+            if entry.mode & 0o030 == 0o030 && entry.mode & 0o1000 == 0 {
+                found.gids.insert(entry.gid);
+            }
+        }
+        Some(found)
+    }
+}
+
+/// Whether everything on the way from `path` to `real`, each symlink followed, can be
+/// changed only by `uid`, by root or by those who can replace `real` anyway. What
+/// everyone can write is refused in any case, a sticky bit or not. A symlink's own
+/// permission bits mean nothing to the system, so only its owner is read.
+fn trusted(path: &Path, real: &Path, uid: u32, lookup: Lookup<'_>) -> Result<(), Reason> {
+    let replacers = Replacers::of(real, lookup).ok_or(Reason::Unverified)?;
+    for entry in visited(path, lookup).ok_or(Reason::Unverified)? {
+        let owner = entry.uid == uid || entry.uid == 0 || replacers.uids.contains(&entry.uid);
+        let writers = entry.target.is_some()
+            || (entry.mode & 0o002 == 0
+                && (entry.mode & 0o020 == 0 || replacers.gids.contains(&entry.gid)));
+        if !(owner && writers) {
             return Err(Reason::OthersCanWrite);
         }
     }
     Ok(())
+}
+
+/// Every entry the system reads to get from `/` to the file `path` names: directories,
+/// symlinks, and the directories and symlinks those lead through. `None` when one cannot
+/// be read or there are more than [`MAX_LINKS`] symlinks.
+fn visited(path: &Path, lookup: Lookup<'_>) -> Option<Vec<Entry>> {
+    let mut entries = Vec::new();
+    let mut links = 0;
+    let mut at = PathBuf::new();
+    // The parts still to walk, the next one last.
+    let mut rest = reversed(path);
+    while let Some(part) = rest.pop() {
+        if part == Path::new("..") {
+            at.pop();
+            continue;
+        }
+        // The root part of an absolute symlink target starts over from `/`.
+        let next = at.join(&part);
+        let entry = lookup(&next)?;
+        match &entry.target {
+            Some(target) => {
+                links += 1;
+                if links > MAX_LINKS {
+                    return None;
+                }
+                rest.extend(reversed(target));
+            }
+            None => at = next,
+        }
+        entries.push(entry);
+    }
+    Some(entries)
+}
+
+/// The parts of `path`, last first, without `.`.
+fn reversed(path: &Path) -> Vec<PathBuf> {
+    path.components()
+        .rev()
+        .filter(|part| !matches!(part, Component::CurDir))
+        .map(|part| PathBuf::from(part.as_os_str()))
+        .collect()
 }
 
 /// `started` as an absolute path without `.` or `..` parts, or `None` when there is no
@@ -208,8 +300,13 @@ fn absolute_candidate(
     } else {
         cwd?.join(started)
     };
+    without_dots(&joined)
+}
+
+/// `path` without its `.` parts, or `None` when it has a `..` part.
+fn without_dots(path: &Path) -> Option<PathBuf> {
     let mut clean = PathBuf::new();
-    for part in joined.components() {
+    for part in path.components() {
         match part {
             Component::CurDir => {}
             Component::ParentDir => return None,
@@ -219,291 +316,68 @@ fn absolute_candidate(
     Some(clean)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const ME: u32 = 501;
-
-    fn real() -> PathBuf {
-        PathBuf::from("/opt/homebrew/Cellar/warden/1.0.0/bin/warden")
-    }
-
-    /// Resolves the links of a fake file system.
-    fn fake(path: &Path) -> Option<PathBuf> {
-        match path.to_str()? {
-            "/opt/homebrew/bin/warden" | "/opt/homebrew/Cellar/warden/1.0.0/bin/warden" => {
-                Some(real())
-            }
-            "/tmp/evil/warden" => Some(PathBuf::from("/tmp/evil/warden")),
-            _ => None,
-        }
-    }
-
-    fn entry(uid: u32, mode: u32, is_symlink: bool) -> Entry {
-        Entry {
-            uid,
-            mode,
-            is_symlink,
-        }
-    }
-
-    /// A file system where everything is owned by `ME` and private to it.
-    fn base(path: &Path, follow: bool) -> Entry {
-        let is_symlink = !follow && path == Path::new("/opt/homebrew/bin/warden");
-        entry(
-            ME,
-            if is_symlink { 0o120_777 } else { 0o040_755 },
-            is_symlink,
-        )
-    }
-
-    /// The file system as a lookup.
-    fn private() -> impl Fn(&Path, bool) -> Option<Entry> {
-        |path, follow| Some(base(path, follow))
-    }
-
-    fn pick_full(
-        started: &[&str],
-        cwd: Option<&Path>,
-        path_var: &OsStr,
-        lookup: Lookup<'_>,
-    ) -> StableExe {
-        let started: Vec<PathBuf> = started.iter().map(PathBuf::from).collect();
-        choose(&started, &real(), cwd, path_var, ME, &fake, lookup)
-    }
-
-    fn pick(started: &[&str], cwd: Option<&Path>, path_var: &OsStr, lookup: Lookup<'_>) -> PathBuf {
-        pick_full(started, cwd, path_var, lookup).path
-    }
-
-    fn pick_one(started: &str) -> PathBuf {
-        pick(&[started], None, OsStr::new(""), &private())
-    }
-
-    #[test]
-    fn keeps_a_symlink_that_is_this_binary() {
-        assert_eq!(
-            pick_one("/opt/homebrew/bin/warden"),
-            Path::new("/opt/homebrew/bin/warden")
-        );
-    }
-
-    #[test]
-    fn falls_back_when_the_path_is_another_file() {
-        assert_eq!(pick_one("/tmp/evil/warden"), real());
-    }
-
-    #[test]
-    fn falls_back_when_the_path_does_not_resolve() {
-        assert_eq!(pick_one("/nowhere/warden"), real());
-    }
-
-    #[test]
-    fn falls_back_without_a_candidate() {
-        assert_eq!(pick(&[], None, OsStr::new(""), &private()), real());
-    }
-
-    #[test]
-    fn the_next_candidate_is_tried_when_the_first_is_not_this_binary() {
-        let got = pick(
-            &["/tmp/evil/warden", "/opt/homebrew/bin/warden"],
-            None,
-            OsStr::new(""),
-            &private(),
-        );
-        assert_eq!(got, Path::new("/opt/homebrew/bin/warden"));
-    }
-
-    #[test]
-    fn a_bare_name_takes_the_first_path_entry_that_is_this_binary() {
-        let path = std::env::join_paths(["/tmp/evil", "relative/bin", "/opt/homebrew/bin"])
-            .expect("paths join");
-        let got = pick(&["warden"], None, &path, &private());
-        assert_eq!(got, Path::new("/opt/homebrew/bin/warden"));
-    }
-
-    #[test]
-    fn a_bare_name_found_nowhere_falls_back() {
-        let got = pick(&["warden"], None, OsStr::new("/tmp/evil"), &private());
-        assert_eq!(got, real());
-    }
-
-    #[test]
-    fn a_relative_path_is_joined_to_the_working_directory() {
-        let got = pick(
-            &["./bin/warden"],
-            Some(Path::new("/opt/homebrew")),
-            OsStr::new(""),
-            &private(),
-        );
-        assert_eq!(got, Path::new("/opt/homebrew/bin/warden"));
-    }
-
-    #[test]
-    fn a_relative_path_without_a_working_directory_falls_back() {
-        assert_eq!(pick_one("bin/warden"), real());
-    }
-
-    #[test]
-    fn parent_components_fall_back() {
-        let got = choose(
-            &[PathBuf::from("/opt/homebrew/../homebrew/bin/warden")],
-            &real(),
-            None,
-            OsStr::new(""),
-            ME,
-            &|p| (p.file_name()? == "warden").then(real),
-            &private(),
-        );
-        assert_eq!(got.path, real());
-    }
-
-    /// `private`, except for the entries `f` replaces.
-    fn but(
-        f: impl Fn(&Path, bool) -> Option<Option<Entry>>,
-    ) -> impl Fn(&Path, bool) -> Option<Entry> {
-        move |p, follow| f(p, follow).unwrap_or_else(|| Some(base(p, follow)))
-    }
-
-    #[test]
-    fn a_directory_others_can_write_on_the_way_falls_back() {
-        for mode in [0o040_775, 0o040_757, 0o041_777] {
-            let lookup = but(|p, _| (p == Path::new("/opt")).then(|| Some(entry(ME, mode, false))));
-            let got = pick(&["/opt/homebrew/bin/warden"], None, OsStr::new(""), &lookup);
-            assert_eq!(got, real(), "{mode:o}");
-        }
-    }
-
-    #[test]
-    fn a_directory_owned_by_someone_else_falls_back() {
-        let lookup = but(|p, _| {
-            (p == Path::new("/opt/homebrew")).then(|| Some(entry(ME + 1, 0o040_755, false)))
-        });
-        let got = pick(&["/opt/homebrew/bin/warden"], None, OsStr::new(""), &lookup);
-        assert_eq!(got, real());
-    }
-
-    #[test]
-    fn a_root_owned_directory_is_trusted() {
-        let lookup = but(|p, _| (p == Path::new("/opt")).then(|| Some(entry(0, 0o040_755, false))));
-        let got = pick(&["/opt/homebrew/bin/warden"], None, OsStr::new(""), &lookup);
-        assert_eq!(got, Path::new("/opt/homebrew/bin/warden"));
-    }
-
-    #[test]
-    fn a_symlink_owned_by_someone_else_falls_back() {
-        let lookup = but(|p, follow| {
-            (p == Path::new("/opt/homebrew/bin/warden") && !follow)
-                .then(|| Some(entry(ME + 1, 0o120_777, true)))
-        });
-        let got = pick(&["/opt/homebrew/bin/warden"], None, OsStr::new(""), &lookup);
-        assert_eq!(got, real());
-    }
-
-    #[test]
-    fn a_symlink_whose_target_others_can_write_falls_back() {
-        let lookup = but(|p, follow| {
-            (p == Path::new("/opt/homebrew/bin/warden") && follow)
-                .then(|| Some(entry(ME, 0o100_777, false)))
-        });
-        let got = pick(&["/opt/homebrew/bin/warden"], None, OsStr::new(""), &lookup);
-        assert_eq!(got, real());
-    }
-
-    #[test]
-    fn an_entry_that_cannot_be_read_falls_back() {
-        let lookup = but(|p, _| (p == Path::new("/opt")).then_some(None));
-        let got = pick(&["/opt/homebrew/bin/warden"], None, OsStr::new(""), &lookup);
-        assert_eq!(got, real());
-    }
-
-    #[test]
-    fn a_refused_link_says_why() {
-        let writable =
-            but(|p, _| (p == Path::new("/opt")).then(|| Some(entry(ME, 0o040_775, false))));
-        let got = pick_full(
-            &["/opt/homebrew/bin/warden"],
-            None,
-            OsStr::new(""),
-            &writable,
-        );
-        assert_eq!(
-            got.fallback,
-            Some(Fallback {
-                started: PathBuf::from("/opt/homebrew/bin/warden"),
-                reason: Reason::OthersCanWrite,
-            })
-        );
-        let unreadable = but(|p, _| (p == Path::new("/opt")).then_some(None));
-        let got = pick_full(
-            &["/opt/homebrew/bin/warden"],
-            None,
-            OsStr::new(""),
-            &unreadable,
-        );
-        assert_eq!(got.fallback.map(|f| f.reason), Some(Reason::Unverified));
-    }
-
-    #[test]
-    fn nothing_is_said_when_the_started_path_is_the_recorded_one() {
-        let got = pick_full(
-            &["/opt/homebrew/Cellar/warden/1.0.0/bin/warden"],
-            None,
-            OsStr::new(""),
-            &but(|_, _| Some(None)),
-        );
-        assert_eq!(got.path, real());
-        assert_eq!(got.fallback, None);
-        assert_eq!(got.notice(), None);
-    }
-
-    #[test]
-    fn nothing_is_said_when_a_trusted_link_is_kept_or_none_names_this_binary() {
-        assert_eq!(
-            pick_full(
-                &["/opt/homebrew/bin/warden"],
-                None,
-                OsStr::new(""),
-                &private()
-            )
-            .notice(),
-            None
-        );
-        assert_eq!(
-            pick_full(&["/tmp/evil/warden"], None, OsStr::new(""), &private()).notice(),
-            None
-        );
-    }
-
-    #[test]
-    fn the_notice_names_both_paths_the_reason_and_the_rerun() {
-        let writable =
-            but(|p, _| (p == Path::new("/opt")).then(|| Some(entry(ME, 0o040_775, false))));
-        let notice = pick_full(
-            &["/opt/homebrew/bin/warden"],
-            None,
-            OsStr::new(""),
-            &writable,
-        )
-        .notice()
-        .expect("a notice");
-        assert!(
-            notice.contains("/opt/homebrew/Cellar/warden/1.0.0/bin/warden"),
-            "{notice}"
-        );
-        assert!(notice.contains("/opt/homebrew/bin/warden"), "{notice}");
-        assert!(notice.contains("others can write"), "{notice}");
-        assert!(notice.contains("again after upgrading"), "{notice}");
-        let unreadable = but(|p, _| (p == Path::new("/opt")).then_some(None));
-        let notice = pick_full(
-            &["/opt/homebrew/bin/warden"],
-            None,
-            OsStr::new(""),
-            &unreadable,
-        )
-        .notice()
-        .expect("a notice");
-        assert!(notice.contains("could not be verified"), "{notice}");
-    }
+/// Whether `path` goes through a package manager's directory for one version, which an
+/// upgrade removes: anything in a Homebrew `Cellar` or a Nix store, or a part named after
+/// a version, such as `0.27.0`, `v0.27.0` or `warden-0.27.0`.
+fn is_versioned(path: &Path) -> bool {
+    path.starts_with("/nix/store")
+        || path.components().any(|part| {
+            let Some(name) = part.as_os_str().to_str() else {
+                return false;
+            };
+            let version = name.rsplit_once("warden-").map_or(name, |(_, after)| after);
+            let version = version.strip_prefix('v').unwrap_or(version);
+            name == "Cellar"
+                || version.split_once('.').is_some_and(|(major, rest)| {
+                    !major.is_empty()
+                        && major.chars().all(|c| c.is_ascii_digit())
+                        && rest.starts_with(|c: char| c.is_ascii_digit())
+                })
+        })
 }
+
+/// What is wrong with a path that an earlier setup recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    /// The path, and what is wrong with it.
+    pub detail: String,
+    /// Whether running setup again now records a better path.
+    pub fixable: bool,
+}
+
+/// What is wrong with `recorded`, a program an earlier setup recorded, if anything: that
+/// it is gone, or that it is versioned. Only an absolute path is judged.
+pub fn problem(recorded: &str) -> Option<Problem> {
+    let stable = stable_exe().ok().map(|exe| exe.path);
+    problem_with(Path::new(recorded), stable.as_deref())
+}
+
+/// [`problem`], with `stable` the path setup would record now.
+fn problem_with(recorded: &Path, stable: Option<&Path>) -> Option<Problem> {
+    if !recorded.is_absolute() {
+        return None;
+    }
+    if is_gone(recorded) {
+        return Some(Problem {
+            detail: format!("{}, which no longer exists", recorded.display()),
+            fixable: true,
+        });
+    }
+    is_versioned(recorded).then(|| Problem {
+        detail: format!(
+            "{}, a versioned path that stops working when warden is upgraded",
+            recorded.display()
+        ),
+        fixable: stable.is_some_and(|stable| !is_versioned(stable)),
+    })
+}
+
+/// Whether nothing is at `path`, symlinks followed. A path that cannot be read is not
+/// said to be gone.
+pub fn is_gone(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory))
+}
+
+#[cfg(test)]
+mod tests;

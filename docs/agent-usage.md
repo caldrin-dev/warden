@@ -980,15 +980,19 @@ Once, on each machine, with a grant: `warden setup git`. It makes this program g
 sets `user.signingkey` to the broker's public key and turns on `commit.gpgsign`, so that
 `git commit`, `git rebase` and the rest work as usual. The key stays on the broker, which
 returns only the signature. Verifying goes to the real `ssh-keygen`. The program is recorded
-by the path it was started from (`argv[0]`, looked up in `PATH` for a bare name), such as
-Homebrew's `/opt/homebrew/bin/warden` on macOS or Linux, not the versioned directory behind
-that link, so the setting survives an upgrade. At setup the path must be this same binary,
-and the symlink and every directory leading to it must be owned by you or root and not
-writable by group or others (a sticky bit does not count); otherwise the resolved path is
-recorded. Warden checks this once, at setup, and does not watch those directories afterwards.
-When it records the resolved path instead of the one it was started from (a group-writable
-Linuxbrew prefix is a common case), the command says so in one line, with the reason, because
-that path breaks on upgrade: run the command again after upgrading.
+by a path that survives an upgrade, not by the versioned directory a package manager keeps it
+in: the path it was started from (`argv[0]`, looked up in `PATH` for a bare name), such as
+Homebrew's `/opt/homebrew/bin/warden` on macOS or Linux, or, when it was started by the
+versioned path itself, a `warden` on `PATH` that leads to it. At setup that path must be this
+same binary. Nothing on the way to it, every symlink followed, may be writable by everyone (a
+sticky bit does not make that safe), and nobody may be able to repoint it but you, root and
+those who could replace the binary itself: a Homebrew prefix whose `bin` and `Cellar` belong
+to the same group passes. Otherwise the resolved path is recorded. Warden checks this once, at
+setup, and does not watch those directories afterwards. When the path recorded is a versioned
+one, the command says so in one line, with the reason, because that path breaks on upgrade:
+run the command again after upgrading. `warden doctor` fails when the recorded path no longer
+exists, or is versioned and running setup again would record a better one, as after a setup by
+an older version, and names the command to run.
 
 A signature means warden signed the commit for this agent, not that anyone reviewed the
 change. A commit does not say which repository or branch it is for, so warden does not ask.
@@ -1039,18 +1043,29 @@ on macOS or Linux, not its versioned directory), under the same conditions as fo
 to another path. Run it again after upgrading from a version that did not set
 `useHttpPath`: `warden doctor` fails until you do.
 
-To set up one checkout only, leaving git's global configuration as it is, run these in
-it (what `warden hook check` suggests when a `git push` would use the owner's login):
+**One repository only.** Where git should use warden for one repository and keep the
+credentials it has for the others, such as on a machine you share with a person, run this in
+the repository instead (it is what `warden hook check` suggests when a `git push` would use
+the owner's login):
 
 ```sh
-git config --local credential.https://github.com.helper ""
-git config --local --add credential.https://github.com.helper "!$(command -v warden) git-credential"
-git config --local credential.https://github.com.useHttpPath true
+warden setup github --local
 ```
 
-The empty value drops the helpers configured before it, so git asks warden alone for
-`https://github.com` in this checkout. `gh` then still needs `GH_TOKEN` from
-`warden github token` on each command, or the wrapper above.
+It writes the same two git settings to that repository's configuration, which its worktrees
+share, and nothing else: git's global configuration stays as it is and no `gh` wrapper is
+written. A helper the repository already had is kept, but git ignores it. It replaces the
+warden helper of an older version, or one written by hand. `gh` still uses its own login
+there, so give it a token on each command, unless the wrapper above is installed too:
+
+```sh
+token=$(warden github token) && GH_TOKEN=$token gh pr list
+```
+
+Keep the `&&`: with an empty `GH_TOKEN`, `gh` falls back to its own login. To undo it, run
+`warden setup github --local --undo` in the repository. That removes warden's helper and
+`useHttpPath`, and git uses what is configured elsewhere again. `warden doctor`, run in the
+repository, checks the local setup.
 
 **Which repository.** A token is asked for one repository, and warden works it out. For git, it is
 the repository in the URL git is talking to. For `gh`, it is `-R`/`--repo` if given, else

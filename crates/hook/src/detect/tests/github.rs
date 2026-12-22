@@ -237,16 +237,8 @@ fn the_message_names_the_warden_route_and_never_the_command() {
         &context(&DEFAULT),
         &Settings::default(),
     );
-    for (i, line) in [
-        "git config --local credential.https://github.com.helper \"\"",
-        "git config --local --add credential.https://github.com.helper \"!$(command -v warden) git-credential\"",
-        "git config --local credential.https://github.com.useHttpPath true",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        assert!(push.message.contains(line), "line {i}");
-    }
+    // For this repository only: the command must not change git's global configuration.
+    assert!(push.message.contains("`warden setup github --local`"));
     assert!(push.message.contains("warden status"));
     for verdict in [&gh, &push] {
         assert!(verdict.message.starts_with("owner-github: "));

@@ -20,7 +20,8 @@ pub enum Scope {
 }
 
 impl Scope {
-    const fn flag(self) -> &'static str {
+    /// The option of `git config` that names this file.
+    pub const fn flag(self) -> &'static str {
         match self {
             Self::Global => "--global",
             Self::Local => "--local",
@@ -49,7 +50,17 @@ fn git_config(args: &[&str]) -> Result<Output> {
 
 /// The value of `name`, as git would use it.
 pub fn current_value(name: &str) -> Result<Option<String>> {
-    let out = git_config(&["--get", name])?;
+    read_value(&["--get", name])
+}
+
+/// The value of `name` in the current repository's own configuration, `None` outside a
+/// repository too.
+pub fn local_value(name: &str) -> Result<Option<String>> {
+    read_value(&[Scope::Local.flag(), "--get", name])
+}
+
+fn read_value(args: &[&str]) -> Result<Option<String>> {
+    let out = git_config(args)?;
     Ok(out
         .status
         .success()

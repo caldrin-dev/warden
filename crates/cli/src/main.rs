@@ -203,8 +203,12 @@ async fn run(cmd: Cmd) -> Result<()> {
             what: SetupWhat::Git { local },
         } => run_setup_git(local).await,
         Cmd::Setup {
-            what: SetupWhat::Github,
-        } => setup_github::run(),
+            what: SetupWhat::Github { local, undo },
+        } => match (local, undo) {
+            (_, true) => setup_github::local::undo(),
+            (true, false) => setup_github::local::run(),
+            (false, false) => setup_github::run(),
+        },
         Cmd::Setup {
             what: SetupWhat::Claude { dry_run },
         } => setup_claude::run(dry_run),

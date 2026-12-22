@@ -3,7 +3,10 @@ use std::process::Command;
 
 use warden_broker_proto::doctor::Status;
 
-use super::{GithubSetup, Helper, check, github_helpers, probe, setup_with};
+use super::{
+    GithubSetup, Helper, Problem, Wrapper, check, github_helpers, probe, setup_with,
+    wrapper_problem,
+};
 use crate::client::CallError;
 
 const THIS: &str = "/opt/bin/warden";
@@ -29,6 +32,78 @@ fn setup(list: &[&str]) -> GithubSetup {
             .collect(),
         this_program: Some(THIS.to_owned()),
         use_http_path: true,
+        ..GithubSetup::default()
+    }
+}
+
+#[test]
+fn a_repositorys_own_setup_is_said_and_corrected_there() {
+    let mut local = setup(&["osxkeychain", "", OURS]);
+    local.local_helpers = local.helpers[1..].to_vec();
+    local.local_use_http_path = true;
+    let detail = |setup: &GithubSetup| {
+        let result = check(&Ok(setup.clone()), Some(true), Some(Ok(true)));
+        assert_eq!(result.status, Status::Pass, "{result:?}");
+        result.detail
+    };
+    let said = detail(&local);
+    assert!(said.contains("this repository only"), "{said}");
+    assert!(said.contains("GH_TOKEN=$token gh"), "{said}");
+    // The global wrapper gives gh its token.
+    local.wrapper = true;
+    assert!(!detail(&local).contains("GH_TOKEN"));
+
+    let mut stale = local.clone();
+    stale.use_http_path = false;
+    let result = check(&Ok(stale), Some(true), Some(Ok(true)));
+    assert_eq!(result.status, Status::Fail);
+    assert!(result.action.unwrap().contains("setup github --local"));
+
+    // Set up globally as well, it is not for this repository only.
+    let mut both = setup(&["", OURS, "", OURS]);
+    both.local_helpers = both.helpers[2..].to_vec();
+    assert!(!detail(&both).contains("only"));
+}
+
+#[test]
+fn a_versioned_path_fails_only_if_setup_would_correct_it() {
+    let with = |fixable| {
+        let mut setup = setup(&["", OURS]);
+        let problem = Problem {
+            detail: "/opt/warden-1.0.0/warden, a versioned path".to_owned(),
+            fixable,
+        };
+        setup.problem = Some((problem, false));
+        check(&Ok(setup), Some(true), Some(Ok(true)))
+    };
+    assert_eq!(with(true).status, Status::Fail);
+    let kept = with(false);
+    assert_eq!(kept.status, Status::Pass);
+    assert!(kept.detail.contains("after each upgrade"), "{kept:?}");
+}
+
+#[test]
+fn a_wrapper_that_runs_a_missing_program_is_a_problem() {
+    let dir = tempfile::tempdir().unwrap();
+    let there = dir.path().join("there");
+    fs::write(&there, b"").unwrap();
+    let there = there.to_str().unwrap().to_owned();
+    let gone = dir.path().join("gone").to_str().unwrap().to_owned();
+    let of = |warden: &str, gh: &str| {
+        wrapper_problem(&Wrapper {
+            path: "/home/a/.local/bin/gh".into(),
+            warden: Some(warden.to_owned()),
+            gh: Some(gh.to_owned()),
+        })
+    };
+    assert_eq!(of(&there, &there), None);
+    for problem in [of(&gone, &there), of(&there, &gone)] {
+        let problem = problem.expect("a problem");
+        assert!(problem.contains(&gone), "{problem}");
+        // It fails the check even where git does not use warden.
+        let mut setup = setup(&["osxkeychain"]);
+        setup.wrapper_problem = Some(problem);
+        assert_eq!(check(&Ok(setup), None, None).status, Status::Fail);
     }
 }
 

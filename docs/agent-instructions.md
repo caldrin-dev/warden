@@ -189,7 +189,9 @@ for you, not that anyone reviewed your change.
 
 If `warden setup github` was run here, `git` and `gh` get a token for GitHub from warden
 with no prompt. Use them as usual and never print the token, write it into a file or hand it
-to anything else. With no grant, the first call asks the person itself and waits. If it ends
+to anything else. If it was run with `--local`, that holds for `git` in this repository only:
+run `gh` as `token=$(warden github token) && GH_TOKEN=$token gh …`, with the `&&`, or `gh` uses
+the person's own login. With no grant, the first call asks the person itself and waits. If it ends
 with "do not retry … ask the owner" (exit 5), stop and tell the person what you needed and
 why: do not retry in a loop, and do not use another credential or turn the helper off. To ask
 ahead, with a goal of your own:
