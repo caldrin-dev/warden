@@ -17,6 +17,9 @@ All notable changes to this project are recorded here. The format follows
 - An SSH request, or an agent's signing key, that carries a certificate under a
   plain key's type name is refused. The type check read the certificate as the
   Ed25519 key it is for.
+- The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
+  (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
+  change needs no database migration.
 
 ## [0.27.0] - 2026-12-19
 
