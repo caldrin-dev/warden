@@ -111,15 +111,15 @@ All notable changes to this project are recorded here. The format follows
 - A renewal the owner starts that a limit refuses is no longer recorded in the
   audit log as a refused request of the agent, and an agent's refused requests do
   not hold a renewal back.
-- The broker answers `GET /v1/commit-signing/key` from memory for up to a
-  minute instead of reading the signing key for each call. After a failed read
-  it waits 5 seconds before it tries again.
 - The broker answers `GET /v1/offers`, which `warden list`, `warden prime` and the
   session-start hook call, from memory for up to a minute instead of reading every
   target and API secret item for each call. When something could not be read, it
   tries again after 5 seconds. An item the owner adds, changes, hides or removes
   can take up to a minute to show in the list; requests, approvals and uses still
   read the policy each time.
+- The broker answers `GET /v1/commit-signing/key` from memory for up to a
+  minute instead of reading the signing key for each call. After a failed read
+  it waits 5 seconds before it tries again.
 - A system clock before 1970 now makes everything expired, instead of nothing.
   While it lasts, nothing is marked expired or deleted for good. Requests,
   approvals, enrollment and any use of a grant are refused with the reason.
@@ -139,7 +139,8 @@ All notable changes to this project are recorded here. The format follows
 - The documentation says not to use a bearer key with a loopback `http` URL on
   a shared machine.
 - The release workflow passes image digests between jobs as job outputs
-  and refuses to move the image tag of a published version.
+  and refuses to move the image tag of a version once it is set, whether or
+  not the release is published.
   `scripts/sign-release.sh` also requires GitHub to hold the same signed
   tag object and the image to be pullable without an account.
 - The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
