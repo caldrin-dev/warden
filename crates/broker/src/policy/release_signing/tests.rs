@@ -151,6 +151,45 @@ fn refuses_non_ed25519_key() {
     assert!(err.contains("private_key"), "{err}");
 }
 
+/// The fields of an SSH Key item: its own private key field, which has a fixed id and
+/// another label, then `custom` fields.
+fn ssh_key_item(built_in: &str, custom: &[(&str, &str)]) -> Vec<SecretField> {
+    let own = json!([{"id": "private_key", "label": "private key", "value": built_in}]);
+    let mut all: Vec<SecretField> = serde_json::from_value(own).unwrap();
+    all.extend(fields(&PAIRS));
+    all.extend(fields(custom));
+    all
+}
+
+#[test]
+fn reads_an_ssh_key_items_own_private_key_field() {
+    let private = key();
+    let pem = openssh(&private);
+    // Alone, beside a blank custom field, and beside a custom copy, which had to be
+    // there before the item's own field was read.
+    for custom in [
+        &[][..],
+        &[("private_key", " ")],
+        &[("private_key", pem.as_str())],
+    ] {
+        let item = parse_item("warden", &ssh_key_item(&pem, custom)).unwrap();
+        assert_eq!(item.private_key().public_key(), private.public_key());
+    }
+}
+
+#[test]
+fn refuses_an_ssh_key_item_with_two_different_private_keys() {
+    let (one, two) = (openssh(&key()), openssh(&key()));
+    let err = parse_item("warden", &ssh_key_item(&one, &[("private_key", &two)])).unwrap_err();
+    assert!(err.contains("two different keys"), "{err}");
+    for (built_in, custom) in [("SENTINEL-1", two.as_str()), (&one, "SENTINEL-2")] {
+        let item = ssh_key_item(built_in, &[("private_key", custom)]);
+        let err = parse_item("warden", &item).unwrap_err();
+        assert!(err.contains("is not a readable"), "{err}");
+        assert!(!err.contains("SENTINEL"), "{err}");
+    }
+}
+
 #[test]
 fn refuses_bad_publish_value() {
     let err = refused(&[("publish", "yes")]);

@@ -91,7 +91,7 @@ privileges include any elevation granted by the remote host.
 | Owner (phone, workstation) | Root of trust. Holds the passkey. Edits the 1Password vault. |
 | The warden host (its root, its container runtime) | Root of trust. Can read everything warden holds and act as warden. |
 | Agent (for example an AI coding agent on the owner's workstation) | Semi-trusted: well-intentioned but may be prompt-injected. Bounded by its stated goal, the approved window, and the targets and users the vault allows. It can request access and use what was granted, never approve it. |
-| warden server | Trusted. Holds a read-only 1Password Connect token in memory, and for short times what it reads with it: the SSH CA private key, from the read at an approval until the certificate is signed, the commit signing key while it signs, the GitHub App's private key while it mints a token, API secrets during a call, and relay login credentials (see below). Answering an agent's question about a repository, it also reads the GitHub App's private key to mint a token it drops, and the release signing items, keys included; and for a `GET /v1/offers` it holds no recent answer to, it reads every target and API secret item, so every API secret value and relay credential is read and dropped unused. Compromise of the server is compromise of everything it brokers, so it is hardened accordingly. |
+| warden server | Trusted. Holds a read-only 1Password Connect token in memory, and for short times what it reads with it: the SSH CA private key, from the read at an approval until the certificate is signed, the commit signing key while it signs (the release signing keys are read then too, to check that they are different keys, and dropped), the GitHub App's private key while it mints a token, API secrets during a call, and relay login credentials (see below). Answering an agent's question about a repository, it also reads the GitHub App's private key to mint a token it drops, and the release signing items, keys included; and for a `GET /v1/offers` it holds no recent answer to, it reads every target and API secret item, so every API secret value and relay credential is read and dropped unused. Compromise of the server is compromise of everything it brokers, so it is hardened accordingly. |
 | 1Password Connect | Trusted secret backend. Reachable only from warden, on its own network, and unable to reach warden's listeners. |
 | Notifiers (Home Assistant Companion, ntfy, push providers) | Untrusted doorbells. They receive the goal text, the session label the agent stated, agent, target and a link to the approval page, and nothing else. They cannot approve anything. Which channels are used is fixed at startup from a compile-time set (`WARDEN_NOTIFY`); agents cannot influence it. |
 | Tailscale | Transport and network-level identity. The tailnet policy is the outer access control. |
@@ -1125,12 +1125,19 @@ What holds:
   but more often than the CA key. The owner causes the first; an agent causes the others only
   with an active grant, and a signature only within its daily limit. An agent with no grant
   cannot make the broker read it: asking for a grant only checks that a key is configured.
-- **It must not be the SSH CA key.** warden compares the public keys and refuses to approve a
-  grant while they are the same, or while a configured CA cannot be read to tell: several
-  items, a malformed key or an outage. Only a broker with no CA at all has nothing to compare. Doctor fails on it, and
-  with the local backend so does the server's start. With 1Password nothing is read at
+- **It must not be the SSH CA key or a release signing key.** warden compares the public keys
+  and refuses to approve a
+  grant while they are the same, or while a configured CA or release signing key cannot be read to tell: several
+  CA items, a malformed key or an outage. Only a broker with neither has nothing to compare. Doctor fails on it, and
+  with the local backend, which holds no release keys, so does the server's start on the CA key. With 1Password nothing is read at
   start, so this is caught at approval and by doctor. A grant is bound to the key it was
-  approved for, so it cannot come to use the CA key later.
+  approved for, so it cannot come to use another key later. But a release signing item can be
+  given the commit signing key during a grant, so each signature also compares the
+  release keys, and a refusal is in the audit log. This has a cost: each approval page and
+  each signature reads every release signing item, private keys included, and drops them.
+  One release signing key that cannot be read stops commit signing until the item is fixed.
+  An archived or deleted release item is no longer compared, though verifiers may still trust
+  its key: remove the key from them before reusing it.
 - **A grant has a daily limit of signatures**, 5000 per UTC day by default
   (`WARDEN_COMMIT_SIGNING_MAX_PER_DAY`), far more than rebases need. Without it an agent with a
   grant could loop for the life of the grant, writing an entry of a few KB for each signature
@@ -1945,8 +1952,9 @@ warden's guarantees depend on its environment being set up as follows.
   the tap's workflows. A compromised maintainer account, or the maintainer's commit key, can
   change the tap, as it can a release.
 - **Operator commands run as the broker's user, with its secrets.**
-  `warden-server doctor` reads the vault with the Connect token, loads the CA key
-  and drops it, and prints no secret; with `--send-test-notification` it sends a
+  `warden-server doctor` reads the vault with the Connect token, loads the keys and
+  every SSH target and API secret item, relay credentials and secret values
+  included, drops them, and prints no secret; with `--send-test-notification` it sends a
   fixed text that holds no request data and no approval link. `warden-server agent
   add` prints a bearer key once, alone on stdout, and sends the instructions for
   the agent's machine to stderr, so that a pipe takes the key and a log of the

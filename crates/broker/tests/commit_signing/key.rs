@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use serde_json::Value;
 use ssh_key::LineEnding;
+use warden_broker::policy::ReleaseSigningKey;
 use warden_broker::testkit::wait::{until, within_hang};
 use warden_broker::testkit::{CaState, TestBroker};
 use warden_broker_proto::Window;
@@ -125,6 +126,106 @@ async fn the_ca_key_cannot_be_approved_for_signing() {
     broker.backend.set_ca_outage(None);
     let approved = broker.approve(&token, Window::D30).await;
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+}
+
+fn release_key(key: ssh_key::PrivateKey) -> ReleaseSigningKey {
+    ReleaseSigningKey::for_tests("example-owner/one", key, None, false)
+}
+
+#[tokio::test]
+async fn a_release_key_cannot_be_approved_for_signing() {
+    let broker = TestBroker::new().await;
+    broker.add_agent("bot").await;
+    let (_, token) = broker
+        .create_request(
+            "bot",
+            TestBroker::commit_signing_request("goal", Window::D30),
+        )
+        .await;
+    broker.enroll_soft_passkey().await;
+    let shared = release_key(broker.backend.commit_signing_private_key());
+    broker.backend.add_release_key(shared);
+    let page = broker.get(&format!("/approve/{token}")).await;
+    assert_eq!(
+        page.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains("also a release signing key"),
+        "{}",
+        page.body
+    );
+    let begin = broker.begin_approval(&token, Window::D30).await;
+    assert_eq!(begin.status, StatusCode::BAD_REQUEST, "{}", begin.body);
+    assert!(
+        begin.body.contains("also a release signing key"),
+        "{}",
+        begin.body
+    );
+    // A release key of its own is no obstacle.
+    let own =
+        ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), ssh_key::Algorithm::Ed25519).unwrap();
+    broker.backend.replace_release_keys(release_key(own));
+    let approved = broker.approve(&token, Window::D30).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+}
+
+#[tokio::test]
+async fn a_live_grant_stops_signing_once_its_key_is_also_a_release_key() {
+    let (broker, key, grant) = granted().await;
+    let shared = release_key(broker.backend.commit_signing_private_key());
+    broker.backend.add_release_key(shared);
+    let resp = sign(&broker, &key).await;
+    assert_refused(
+        &broker,
+        &resp,
+        StatusCode::BAD_REQUEST,
+        "also a release signing key",
+    );
+    assert_eq!(
+        entries(&broker, "commit_signing_refused")[0]["grant_id"],
+        grant
+    );
+    assert_eq!(entries(&broker, "commit_signed"), [] as [Value; 0]);
+}
+
+#[tokio::test]
+async fn release_keys_that_cannot_be_read_stop_signing() {
+    let (broker, key, _) = granted().await;
+    broker.backend.set_release_signing_outage(Some("out"));
+    let resp = sign(&broker, &key).await;
+    assert_refused(
+        &broker,
+        &resp,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "secret backend unavailable",
+    );
+    broker.backend.set_release_signing_outage(None);
+    assert_eq!(sign(&broker, &key).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_malformed_release_key_stops_signing_and_is_not_named() {
+    let (broker, key, grant) = granted().await;
+    broker
+        .backend
+        .set_release_key_problem(Some("item \"private-title\": unreadable"));
+    let resp = sign(&broker, &key).await;
+    assert_refused(
+        &broker,
+        &resp,
+        StatusCode::BAD_REQUEST,
+        "a release signing key cannot be read",
+    );
+    assert!(!resp.body.contains("private-title"), "{}", resp.body);
+    let refused = entries(&broker, "commit_signing_refused");
+    assert_eq!(refused[0]["grant_id"], grant);
+    assert!(!refused[0].to_string().contains("private-title"));
+    assert_eq!(entries(&broker, "commit_signed"), [] as [Value; 0]);
+    broker.backend.set_release_key_problem(None);
+    assert_eq!(sign(&broker, &key).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
