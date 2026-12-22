@@ -1,6 +1,5 @@
 //! `warden-server` binary.
 
-use std::io::IsTerminal as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -12,14 +11,11 @@ use sqlx::SqlitePool;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind};
 use tokio::sync::watch;
-use tracing_subscriber::EnvFilter;
 use url::Url;
 use warden_broker::approval::passkeys::{self, Passkeys};
 use warden_broker::audit::AuditLog;
 use warden_broker::audit_throttle::FlushHeld;
-use warden_broker::config::{
-    BackendSettings, Config, DEFAULT_AUDIENCE_PATH, UrlTransport, parse_public_url,
-};
+use warden_broker::config::{BackendSettings, Config, DEFAULT_AUDIENCE_PATH, parse_public_url};
 use warden_broker::delegate::{self, cli::DelegateCommand};
 use warden_broker::github_app::GithubApi;
 use warden_broker::identity::TailscaleServeIdentity;
@@ -35,7 +31,7 @@ use warden_broker::serve::{self as listen, ServeLimits};
 use warden_broker::{AppState, agents, audience, audit, build_routers, enrollment, store};
 use warden_broker::{doctor, health, server_cli};
 use warden_broker_proto::AgentName;
-use warden_broker_proto::output::{self, Stream, eprintln, print, println};
+use warden_broker_proto::output::{self, eprintln, print, println};
 
 #[derive(Parser)]
 #[command(
@@ -193,21 +189,10 @@ async fn open_audit(pool: &SqlitePool) -> Result<AuditLog> {
 async fn main() -> Result<ExitCode> {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(e) => return Ok(parse_failure_exit(&e)),
+        Err(e) => return Ok(server_cli::parse_failure_exit(&e)),
     };
     let code = run(cli.command).await?;
     Ok(ExitCode::from(output::exit_code(code)))
-}
-
-/// Prints what the parser has to say and gives its exit code.
-fn parse_failure_exit(e: &clap::Error) -> ExitCode {
-    let (stream, code) = if e.use_stderr() {
-        (Stream::Stderr, 2)
-    } else {
-        (Stream::Stdout, 0)
-    };
-    stream.check(e.print());
-    ExitCode::from(output::exit_code(code))
 }
 
 /// Runs `command` and gives the code to exit with.
@@ -288,7 +273,7 @@ async fn agent(command: AgentCommand) -> Result<()> {
             let key = agents::add_audited(&pool, &audit, &name)
                 .await
                 .with_context(|| format!("adding agent {name}"))?;
-            show_key(&name, key.expose())?;
+            server_cli::show_key(&name, key.expose())?;
             eprintln!("{}", enrollment::bearer_next_steps(&name, server.as_ref()));
         }
         AgentCommand::Add {
@@ -482,22 +467,6 @@ fn build_notifier(config: &Config) -> Result<Arc<dyn Notifier>> {
         .map(build)
         .collect::<Result<Vec<_>>>()?;
     Ok(Arc::new(Fallback::new(primary, fallbacks)))
-}
-
-/// Say at startup which service URLs send tokens and secrets without TLS. Only
-/// the variable, because a URL can hold a secret.
-fn log_plain_http(config: &Config) {
-    for (variable, transport) in config.plain_http_urls() {
-        if transport == UrlTransport::PlainRemote {
-            tracing::warn!(
-                variable,
-                "plain http to a host that is not clearly local or private: tokens and secrets \
-                 cross that path in clear"
-            );
-        } else {
-            tracing::info!(variable, "plain http to a local or private host");
-        }
-    }
 }
 
 /// Where agents reach the relay and the relay's host key (loaded, and
@@ -782,32 +751,8 @@ fn log_listening(config: &Config, api: &TcpListener, approval: &TcpListener) -> 
     Ok(())
 }
 
-/// Prints the bearer `key` of the new agent `name`, the only time it can be.
-fn show_key(name: &AgentName, key: &str) -> Result<()> {
-    eprintln!("warning: this key is shown once and cannot be recovered; store it now.");
-    output::result(format_args!("{key}")).with_context(|| {
-        format!(
-            "cannot write the key of agent {name}: the agent exists and its key cannot be shown \
-             again, so revoke it with `warden-server agent revoke {name}`"
-        )
-    })
-}
-
-fn start_logging() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        // Colour only for a person at a terminal: under Docker/systemd the
-        // lines go to a log pipeline, where escape codes are noise.
-        .with_ansi(std::io::stdout().is_terminal())
-        // A log reader that left must not end the server.
-        .with_writer(|| Stream::Stdout)
-        .init();
-}
-
 async fn serve() -> Result<()> {
-    start_logging();
+    server_cli::start_logging();
     // This reads secret files, so it does not run on the async workers.
     let config = tokio::task::spawn_blocking(Config::from_env)
         .await
@@ -832,7 +777,7 @@ async fn serve() -> Result<()> {
     let approval_listener = TcpListener::bind(config.approval_listen)
         .await
         .with_context(|| format!("binding the approval UI on {}", config.approval_listen))?;
-    log_plain_http(&config);
+    server_cli::log_plain_http(&config);
     log_listening(&config, &api_listener, &approval_listener)?;
 
     let (stop, stop_rx) = watch::channel(false);

@@ -7,6 +7,7 @@
 mod template;
 
 use std::collections::HashSet;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -72,8 +73,8 @@ pub async fn run(brief: bool) {
         let setup = setup_from(config::config_path());
         output(setup, dir.as_deref(), false, OFFERS_TIMEOUT).await.0
     };
-    // A closed stdout leaves no one to tell, and prime exits 0 whatever happens.
-    warden_broker_proto::output::print!("{text}");
+    // Not with `output::print`: prime exits 0 even when its output is lost.
+    let _ = std::io::stdout().lock().write_all(text.as_bytes());
 }
 
 /// The text `prime --brief` prints, and the offers body when the broker

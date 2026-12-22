@@ -25,7 +25,7 @@ use crate::request_context::{self, Answered, RequestContext, compare};
 use crate::{
     EXIT_CANCELLED, EXIT_DENIED, EXIT_ERROR, EXIT_EXPIRED, EXIT_INTERRUPTED, EXIT_NO_GRANT,
     EXIT_REVOKED, EXIT_USAGE, Exit, agent, client, guidance, http, local_time, revoke, tell,
-    unix_now,
+    tell_done, unix_now,
 };
 
 /// How long Ctrl-C waits for the broker to confirm the cancellation of the
@@ -118,8 +118,7 @@ pub(crate) async fn request_ssh(
         let session = req.session.as_ref();
         return Err(revoke_uninstalled(&client, &grant.grant_id, session, &e).await);
     }
-    announce(&grant);
-    Ok(())
+    announce(&grant, None)
 }
 
 /// Revoke grant `id`, whose request had the label `session` and which could not be
@@ -202,9 +201,7 @@ pub(crate) async fn request_api(
         api,
         grant.not_after,
     ))?;
-    announce(&grant);
-    println!("{}", api_scope(api));
-    Ok(())
+    announce(&grant, Some(&api_scope(api)))
 }
 
 pub(crate) async fn request_signing(
@@ -225,9 +222,7 @@ pub(crate) async fn request_signing(
     let GrantAccess::CommitSigning(signing) = &grant.access else {
         bail!("the broker returned another kind of grant for a commit signing request");
     };
-    announce(&grant);
-    println!("{}", signing_line(&signing.key_fingerprint));
-    Ok(())
+    announce(&grant, Some(&signing_line(&signing.key_fingerprint)))
 }
 
 /// What is said once commit signing is approved. The fingerprint comes from the
@@ -251,12 +246,8 @@ pub(crate) async fn request_release(
     let (config, client) = client()?;
     let req = release::release_request(repository, tag, commit, window, goal, session, link);
     let grant = request_grant(&config, &client, &req, release::SUBJECT, Pending::Same).await?;
-    release::check_release_grant(&grant)?;
-    announce(&grant);
-    if let GrantAccess::Release(release) = &grant.access {
-        println!("{}", release::steps_line(&release.steps));
-    }
-    Ok(())
+    let steps = release::approved_steps(&grant)?;
+    announce(&grant, Some(&release::steps_line(steps)))
 }
 
 /// The error for an automatic request that ended without a grant. A broker that
@@ -330,12 +321,21 @@ pub(crate) fn api_scope(api: &ApiGrant) -> String {
     ))
 }
 
-pub(crate) fn announce(grant: &GrantView) {
-    println!(
+/// Says that `grant` was approved and is ready to use, then `more` about it.
+///
+/// # Errors
+/// As [`tell_done`].
+pub(crate) fn announce(grant: &GrantView, more: Option<&str>) -> Result<()> {
+    let mut report = format!(
         "approved: grant {} until {}",
         grant.grant_id,
         local_time(grant.not_after)
     );
+    if let Some(more) = more {
+        report.push('\n');
+        report.push_str(more);
+    }
+    tell_done(&report, &grant.grant_id)
 }
 
 /// Which pending request, already in the broker's slot for this request, may be

@@ -1299,10 +1299,17 @@ is reported once on stderr and never stops the command.
 
 Closing a command's output early, as with `| head -1`, does not change its exit
 code: the command finishes its work and the rest of the output is dropped. Where
-the output is the result (`warden github token`, git's credential helper, `warden
-ssh-config` and `warden http`), output that cannot be delivered is exit 1 (22 for
-`warden http --fail` and a status of 400 or more). Any other failed write, as on a
-full disk, turns a success into exit 1.
+the output is the result (`warden github token`, `warden github read-token`, git's
+credential helper, `warden ssh-config` and `warden http`), output that cannot be
+delivered is exit 1 (22 for `warden http --fail` and a status of 400 or more). Any
+other failed write, as on a full disk, turns a success into exit 1. An approved
+`warden request`, `warden request collect` and the `warden release` steps then say on
+stderr what was done, and under which grant: do not repeat them or ask the owner again,
+and check `warden status`. `warden prime`, `warden hook check` and `warden hook
+session-start` are the exceptions: they exit 0 even when nothing can be written.
+
+A command started with its output closed (`>&-`) cannot tell that from `>/dev/null`:
+its output is dropped and it exits 0, even where the output is the result.
 
 A broker error includes being over the [request limits](configuration.md#request-limits):
 an agent can have 5 requests pending and make 10 new ones per 10 minutes by

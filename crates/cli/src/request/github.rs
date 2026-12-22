@@ -2,7 +2,7 @@
 //! owner approves GitHub tokens for the repositories named.
 
 use std::path::Path;
-use warden_broker_proto::output::{eprintln, println};
+use warden_broker_proto::output::eprintln;
 
 use anyhow::{Context as _, Result, bail};
 use warden_broker_proto::github_permissions::PermissionSet;
@@ -46,7 +46,6 @@ pub(crate) async fn request_github(
     let req = github_request(goal, window, access, session, link);
     let grant = request_grant(&config, &client, &req, SUBJECT, Pending::Same).await?;
     check_github_grant(&grant, &repositories)?;
-    announce(&grant);
     // Tokens minted before the approval were cut to the permissions the grant then
     // had: they are not served in place of one that may hold more now.
     if !config.device
@@ -54,11 +53,13 @@ pub(crate) async fn request_github(
     {
         eprintln!("warden: warning: cannot clear the cached GitHub tokens: {e:#}");
     }
-    println!(
-        "git and gh get GitHub tokens under it until then. Set them up with `warden setup \
-         github` if they are not yet set up."
-    );
-    Ok(())
+    announce(
+        &grant,
+        Some(
+            "git and gh get GitHub tokens under it until then. Set them up with `warden setup \
+             github` if they are not yet set up.",
+        ),
+    )
 }
 
 /// Ask for a shorter default when the request includes a sensitive extra.

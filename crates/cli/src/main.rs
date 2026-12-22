@@ -35,8 +35,9 @@ mod ssh_config;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 use clap::Parser;
+use warden_broker_proto::Id;
 use warden_broker_proto::doctor::EXIT_NOTHING_FAILED;
 use warden_broker_proto::output::{self, Stream, eprintln, print};
 
@@ -103,6 +104,16 @@ impl std::error::Error for Exit {}
 /// Print `message` as a line on stderr.
 fn tell(message: &str) {
     eprintln!("{message}");
+}
+
+/// Print `report`, which says what was done under `grant`, on stdout.
+///
+/// # Errors
+/// If it cannot be written for another reason than a reader that left. The error
+/// has the report, so that an agent does not repeat the work or ask the owner again.
+fn tell_done(report: &str, grant: &Id) -> Result<()> {
+    output::report(format_args!("{report}"))
+        .map_err(|e| anyhow!(guidance::done_but_not_written(report, grant, &e)))
 }
 
 fn main() -> ExitCode {

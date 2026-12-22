@@ -1,9 +1,13 @@
 //! The owner's `warden-server` commands that change who has access, the real
 //! binary against its own database and audit log.
 
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 
+use rustix::process::{Pid, Signal, kill_process};
 use tempfile::TempDir;
 use warden_broker::audit::verify;
 use warden_broker::store;
@@ -395,11 +399,13 @@ async fn closed_output_ends_a_listing_quietly_and_fails_a_lost_key_or_code() {
         .output()
         .unwrap();
     assert_eq!(key.status.code(), Some(1), "{}", stderr(&key));
-    assert!(
-        stderr(&key).contains("warden-server agent revoke build-agent"),
-        "{}",
-        stderr(&key)
-    );
+    let said = stderr(&key);
+    // A revoked name stays taken, so what keeps the agent comes first.
+    let set_key = said.find("`warden-server agent set-key build-agent '<public key>'`");
+    let revoke = said.find("`warden-server agent revoke build-agent`");
+    assert!(set_key.is_some() && set_key < revoke, "{said}");
+    assert!(said.contains("under a new name"), "{said}");
+    server.succeeds(&["agent", "set-key", "build-agent", PUBLIC_KEY]);
 
     // The revocation is done, and recorded, with nowhere to say so.
     let revoked = server
@@ -409,4 +415,55 @@ async fn closed_output_ends_a_listing_quietly_and_fails_a_lost_key_or_code() {
         .unwrap();
     assert_eq!(revoked.status.code(), Some(0));
     assert_eq!(server.audited("agent_revoked"), 1);
+}
+
+/// Kills the server if a test fails before it stopped it.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A full disk must not make a supervisor take a clean stop for a crash.
+#[test]
+fn a_server_whose_log_cannot_be_written_still_stops_cleanly() {
+    let server = Server::new();
+    let (log, stdout) = UnixStream::pair().unwrap();
+    let mut filler = stdout.try_clone().unwrap();
+    let child = server
+        .command(&["serve"])
+        .env("WARDEN_AUDIENCE_PATH", server.path("audience"))
+        .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
+        .env("WARDEN_OWNER_LOGIN", "owner@example.com")
+        .env("WARDEN_OP_CONNECT_URL", "http://127.0.0.1:9")
+        .env("WARDEN_OP_CONNECT_TOKEN", "unused")
+        .env("WARDEN_NOTIFY", "ntfy")
+        .env("WARDEN_NOTIFY_NTFY_URL", "https://ntfy.invalid/warden")
+        .env("WARDEN_API_LISTEN", "127.0.0.1:0")
+        .env("WARDEN_APPROVAL_LISTEN", "127.0.0.1:0")
+        .stdout(OwnedFd::from(stdout))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut running = Running(child);
+    let started = BufReader::new(&log)
+        .lines()
+        .any(|line| line.unwrap().contains("warden-server listening"));
+    assert!(started);
+
+    // From here every write fails: the socket is full, and the server shares its
+    // non-blocking mode with this end.
+    filler.set_nonblocking(true).unwrap();
+    while filler.write(&[b'.'; 1024]).is_ok() {}
+    while filler.write(b".").is_ok() {}
+    kill_process(Pid::from_child(&running.0), Signal::TERM).unwrap();
+    let mut said = String::new();
+    let mut errors = running.0.stderr.take().unwrap();
+    errors.read_to_string(&mut said).unwrap();
+    let status = running.0.wait().unwrap();
+    assert!(said.contains("cannot write to standard output"), "{said}");
+    assert_eq!(status.code(), Some(0), "{said}");
 }

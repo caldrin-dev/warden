@@ -1,10 +1,13 @@
 //! `warden-demo`: one command that runs a throwaway warden on this machine.
 
+use std::process::ExitCode;
+
 use anyhow::{Context as _, Result};
 use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
-use warden_broker_proto::output::{self, Stream, println};
+use warden_broker::server_cli;
+use warden_broker_proto::output::{self, Log, Stream, println};
 use warden_demo::Prepared;
 
 /// A throwaway warden on this machine, to try the approval flow.
@@ -31,11 +34,13 @@ fn termination() -> Result<impl Future<Output = ()>> {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
-    Cli::parse();
+async fn main() -> Result<ExitCode> {
+    if let Err(e) = Cli::try_parse() {
+        return Ok(server_cli::parse_failure_exit(&e));
+    }
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::new("warn"))
-        .with_writer(|| Stream::Stderr)
+        .with_writer(|| Log(Stream::Stderr))
         .init();
 
     let stop = termination()?;
@@ -56,5 +61,5 @@ async fn main() -> Result<()> {
     }
     let entries = demo.finish().await?;
     println!("\nAudit log verified: {entries} entries, hash chain intact. Everything is deleted.");
-    Ok(())
+    Ok(ExitCode::from(output::exit_code(0)))
 }

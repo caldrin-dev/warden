@@ -3,9 +3,8 @@
 
 use std::io::Read as _;
 use std::path::Path;
-use warden_broker_proto::output::println;
 
-use anyhow::{Context as _, Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use warden_broker_proto::doctor::sanitize;
@@ -16,6 +15,8 @@ use warden_broker_proto::release::{
 use warden_broker_proto::{
     Access, CreateRequest, Goal, GrantAccess, GrantView, SessionLabel, SessionLink, Window,
 };
+
+use crate::tell_done;
 
 /// What `what` of a release request is for, to complete "a request …".
 pub(crate) const SUBJECT: &str = "for a release";
@@ -43,13 +44,12 @@ pub(crate) fn release_request(
     }
 }
 
-/// Refuse a grant that is not a release grant.
-pub(crate) fn check_release_grant(grant: &GrantView) -> Result<()> {
-    ensure!(
-        matches!(grant.access, GrantAccess::Release(_)),
-        "the broker returned another kind of grant for a release request"
-    );
-    Ok(())
+/// The steps of `grant`, or an error if it is not a release grant.
+pub(crate) fn approved_steps(grant: &GrantView) -> Result<&ReleaseSteps> {
+    let GrantAccess::Release(release) = &grant.access else {
+        bail!("the broker returned another kind of grant for a release request");
+    };
+    Ok(&release.steps)
 }
 
 /// The steps the owner approved, in a line. The names come from the broker, so the
@@ -75,11 +75,10 @@ pub(crate) async fn run_tag(repository: RepoName, tag: ReleaseTag) -> Result<()>
         .release_tag(&repository, &tag)
         .await
         .map_err(refusal)?;
-    println!(
-        "{}",
-        sanitize(&format!("tag {} object {}", done.tag, done.object))
-    );
-    Ok(())
+    tell_done(
+        &sanitize(&format!("tag {} object {}", done.tag, done.object)),
+        &done.grant_id,
+    )
 }
 
 /// `warden release sign-manifest`: have the broker sign the manifest in `file`.
@@ -92,14 +91,13 @@ pub(crate) async fn run_sign_manifest(
     let request = manifest_request(repository, tag, file)?;
     let (_, client) = crate::client()?;
     let done = client.release_manifest(&request).await.map_err(refusal)?;
-    println!(
-        "{}",
-        sanitize(&format!(
+    tell_done(
+        &sanitize(&format!(
             "manifest {}\nsignature {}\nsha256 {}",
             done.name, done.signature_name, done.sha256
-        ))
-    );
-    Ok(())
+        )),
+        &done.grant_id,
+    )
 }
 
 /// `warden release publish`: have the broker publish the draft.
@@ -109,8 +107,10 @@ pub(crate) async fn run_publish(repository: RepoName, tag: ReleaseTag) -> Result
         .release_publish(&repository, &tag)
         .await
         .map_err(refusal)?;
-    println!("{}", sanitize(&format!("published {}", done.tag)));
-    Ok(())
+    tell_done(
+        &sanitize(&format!("published {}", done.tag)),
+        &done.grant_id,
+    )
 }
 
 /// The broker's refusal, with how to get a grant when there is none.
