@@ -30,10 +30,18 @@ pub(super) struct Repository {
     /// still fail now.
     tag_reads_failing_after_publish: u32,
     failing_tag_reads: u32,
+    /// Answers the next publish, which is done all the same.
+    publish_answer: Option<Scripted>,
+    /// Answers the next publish, which is not done.
+    publish_refusal: Option<Scripted>,
+    /// How many reads of one release still fail.
+    failing_release_reads: u32,
 }
 
 /// A change [`Repository::before_publish`] makes.
 enum Change {
+    /// Give the release with this id this tag name.
+    TagName(u64, String),
     /// Replace the bytes of the asset with this name.
     Asset(String, Vec<u8>),
     /// Point `refs/tags/<tag>` at this commit, as a lightweight tag.
@@ -212,6 +220,23 @@ impl Repository {
             .push(Change::Tag(tag.to_owned(), commit.to_owned()));
     }
 
+    pub(super) fn rename_tag_before_publish(&mut self, release: u64, tag: &str) {
+        self.before_publish
+            .push(Change::TagName(release, tag.to_owned()));
+    }
+
+    pub(super) fn answer_next_publish_with(&mut self, answer: Scripted) {
+        self.publish_answer = Some(answer);
+    }
+
+    pub(super) fn refuse_next_publish_with(&mut self, answer: Scripted) {
+        self.publish_refusal = Some(answer);
+    }
+
+    pub(super) fn fail_release_reads(&mut self, count: u32) {
+        self.failing_release_reads = count;
+    }
+
     pub(super) fn ref_target(&self, tag: &str) -> Option<String> {
         self.refs.get(&format!("refs/tags/{tag}")).cloned()
     }
@@ -232,6 +257,13 @@ impl Repository {
                     .map(|a| (a.name.clone(), a.bytes.clone()))
                     .collect(),
             })
+    }
+
+    pub(super) fn release_tag_name(&self, id: u64) -> Option<String> {
+        self.releases
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.tag_name.clone())
     }
 
     /// Whether `ancestor` is `of` or one of its ancestors.
@@ -358,7 +390,14 @@ impl Repository {
                     .collect();
                 json_answer(200, &Value::Array(all))
             }
-            ("PATCH", false, ["releases", id]) => self.publish(id, call.body),
+            ("GET", false, ["releases", id]) => self.release_answer(id),
+            ("PATCH", false, ["releases", id]) => {
+                if let Some(refusal) = self.publish_refusal.take() {
+                    return refusal;
+                }
+                let answer = self.publish(id, call.body);
+                self.publish_answer.take().unwrap_or(answer)
+            }
             ("DELETE", false, ["releases", "assets", id]) => self.delete_asset(id),
             ("POST", true, ["releases", id, "assets"]) => {
                 self.upload(id, query("name"), call.headers, call.body)
@@ -496,6 +535,17 @@ impl Repository {
         )
     }
 
+    fn release_answer(&mut self, id: &str) -> Scripted {
+        if self.failing_release_reads > 0 {
+            self.failing_release_reads -= 1;
+            return json_answer(502, &json!({"message": "Server Error"}));
+        }
+        self.releases
+            .iter()
+            .find(|r| r.id.to_string() == id)
+            .map_or_else(not_found, |r| json_answer(200, &Self::release_json(r)))
+    }
+
     fn publish(&mut self, id: &str, body: &[u8]) -> Scripted {
         let Ok(request) = serde_json::from_slice::<Value>(body) else {
             return invalid("not JSON");
@@ -505,6 +555,11 @@ impl Repository {
             match change {
                 Change::Tag(tag, commit) => {
                     self.refs.insert(format!("refs/tags/{tag}"), commit);
+                }
+                Change::TagName(id, tag) => {
+                    for release in self.releases.iter_mut().filter(|r| r.id == id) {
+                        release.tag_name.clone_from(&tag);
+                    }
                 }
                 Change::Asset(name, bytes) => {
                     for release in &mut self.releases {
@@ -520,6 +575,9 @@ impl Repository {
         };
         if let Some(draft) = request["draft"].as_bool() {
             release.draft = draft;
+        }
+        if let Some(tag) = request["tag_name"].as_str() {
+            tag.clone_into(&mut release.tag_name);
         }
         json_answer(200, &Self::release_json(release))
     }

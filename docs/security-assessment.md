@@ -1,5 +1,15 @@
 # Security assessment
 
+**2026-12-22, outcome of a publish.** The broker's publish step sets the
+approved tag itself. When GitHub does not confirm the publish, the broker reads
+the release again, so that a release that went out is recorded and compared with
+what was checked. When it cannot tell, it records that and tells the owner. Every
+step that was used has an outcome in the audit log, and a time limit. The
+steps of one release grant run one at a time. What remains is in
+[the threat model](threat-model.md#phone-approved-releases). Risk 12 keeps its
+rating: this makes detection more complete and does not prevent a write between
+the checks and the publish.
+
 **2026-12-22, token calls and relay reconnections.** GitHub token calls under a live
 grant are now counted per agent before the App's item is read, those the device cache
 answers included, so one agent key can no longer make the broker read it without a limit
