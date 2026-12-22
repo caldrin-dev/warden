@@ -703,8 +703,10 @@ These were recorded during implementation and are accepted for this release.
   read through one open handle, once, at startup.
 - **Goals are free text.** The goal is a single line of at most 500 characters
   without control characters, line or paragraph separators or invisible characters
-  (bidi overrides, zero-width characters, blank fillers), checked when a request
-  arrives; requests stored by an earlier version are read with its rules, so that one
+  (bidi overrides, zero-width characters, blank fillers), with no space but U+0020
+  and no more than 4 stacked combining marks, checked when a request
+  arrives. The pages also clip an agent's text at its own box, so that it cannot
+  draw over the lines around it; requests stored by an earlier version are read with its rules, so that one
   cannot stop the pages, the relay or the CLI's lists, and the status lines the
   CLI prints replace such characters. The owner decides on
   the goal alone, and a prompt-injected agent can write a misleading goal. The

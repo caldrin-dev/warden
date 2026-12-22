@@ -138,8 +138,10 @@ string_newtype!(UnixUser);
 /// separators), and free of invisible characters (general category Cf: bidi
 /// overrides and isolates, zero-width characters, BOM, soft hyphen, tags, and
 /// the blank fillers, see [`is_hidden_char`](crate::is_hidden_char)), which could
-/// make the text the owner reads differ from what was sent. The stored value
-/// is trimmed.
+/// make the text the owner reads differ from what was sent. No space but U+0020,
+/// and no more than 4 nonspacing or enclosing marks in a row, so that the text
+/// cannot lay itself out like several lines or draw over its neighbours. The
+/// stored value is trimmed.
 ///
 /// [`TryFrom`] and [`FromStr`](std::str::FromStr) apply all of these rules, for a
 /// goal written now. Deserializing applies only the rules of earlier versions (no

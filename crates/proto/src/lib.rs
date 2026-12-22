@@ -158,9 +158,32 @@ fn check_stored_free_text(what: &'static str, text: &str) -> Result<(), ParseErr
     Ok(())
 }
 
+/// The most nonspacing and enclosing marks new free text may hold in a row. Real
+/// writing needs no more; a longer run draws over the lines around it.
+const MARK_RUN_MAX: usize = 4;
+
+/// Whether `text` holds more than [`MARK_RUN_MAX`] marks (general categories Mn
+/// and Me, which take no width of their own) in a row.
+fn stacks_marks(text: &str) -> bool {
+    let mut run = 0;
+    text.chars().any(|c| {
+        if matches!(
+            c.general_category(),
+            GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark
+        ) {
+            run += 1;
+        } else {
+            run = 0;
+        }
+        run > MARK_RUN_MAX
+    })
+}
+
 /// The rules free text an agent sends is checked with, for the owner to read as
-/// one line: those of [`check_stored_free_text`], and no line or paragraph
-/// separator or other character [`is_hidden_char`] names.
+/// one line: those of [`check_stored_free_text`], no line or paragraph separator
+/// or other character [`is_hidden_char`] names, no space but U+0020 (the others
+/// do not collapse, so they can lay text out like several lines) and no more than
+/// [`MARK_RUN_MAX`] stacked marks.
 fn check_new_free_text(what: &'static str, text: &str) -> Result<(), ParseError> {
     check_stored_free_text(what, text)?;
     if text.chars().any(|c| {
@@ -175,6 +198,21 @@ fn check_new_free_text(what: &'static str, text: &str) -> Result<(), ParseError>
         return Err(ParseError::new(
             what,
             "must not contain invisible characters",
+        ));
+    }
+    if text
+        .chars()
+        .any(|c| c != ' ' && c.general_category() == GeneralCategory::SpaceSeparator)
+    {
+        return Err(ParseError::new(
+            what,
+            "must not contain spaces other than the plain space",
+        ));
+    }
+    if stacks_marks(text) {
+        return Err(ParseError::new(
+            what,
+            "must not stack more than 4 combining marks",
         ));
     }
     Ok(())
@@ -286,10 +324,11 @@ pub struct CreateRequest {
 }
 
 impl CreateRequest {
-    /// Checks the free text in a request an agent sends now (the goal, the session
-    /// label and the directory of an automatic GitHub request) with the rules for
-    /// new text. Deserializing applies only the more lenient rules stored requests
-    /// are read with, so whatever takes a request from an agent calls this.
+    /// Checks a request an agent sends now with the rules for new requests: its
+    /// free text (the goal, the session label and the directory of an automatic
+    /// GitHub request) and the name of a release tag. Deserializing applies only
+    /// the more lenient rules stored requests are read with, so whatever takes a
+    /// request from an agent calls this.
     ///
     /// # Errors
     ///
@@ -299,8 +338,10 @@ impl CreateRequest {
         if let Some(session) = &self.session {
             session.check_new()?;
         }
-        if let Access::GithubToken(access) = &self.access {
-            access.check_new()?;
+        match &self.access {
+            Access::GithubToken(access) => access.check_new()?,
+            Access::Release { tag, .. } => tag.check_new()?,
+            Access::Ssh { .. } | Access::Api { .. } | Access::CommitSigning {} => {}
         }
         Ok(())
     }

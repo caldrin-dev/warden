@@ -115,6 +115,43 @@ fn release_grant_round_trips() {
     assert!(serde_json::from_str::<GrantAccess>(&bad).is_err());
 }
 
+/// Names git refuses for `refs/tags/<tag>`, or that are not `SemVer` pre-releases:
+/// refused when asked for, still read from what is stored.
+#[test]
+fn a_new_request_refuses_a_tag_git_would_refuse() {
+    let request = |tag: &str| -> crate::CreateRequest {
+        serde_json::from_value(serde_json::json!({
+            "goal": "release",
+            "access": {
+                "kind": "release",
+                "repository": "example-owner/example-repo",
+                "tag": tag,
+                "commit": "0123456789abcdef0123456789abcdef01234567",
+            },
+            "window": "1d",
+        }))
+        .unwrap()
+    };
+    for tag in [
+        "v1.0.0-rc.",
+        "v1.0.0-.rc",
+        "v1.0.0-.",
+        "v1.0.0-a..b",
+        "v1.0.0-x.lock",
+    ] {
+        assert!(request(tag).check_new().is_err(), "{tag:?}");
+    }
+    for tag in [
+        "v1.0.0",
+        "v1.0.0-rc.1",
+        "v1.0.0-lock",
+        "v1.0.0-x.lock.1",
+        "v1.0.0--",
+    ] {
+        assert!(request(tag).check_new().is_ok(), "{tag:?}");
+    }
+}
+
 #[test]
 fn release_steps_without_a_manifest_omit_the_field() {
     use super::ReleaseSteps;

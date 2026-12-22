@@ -125,6 +125,49 @@ fn is_invisible(c: char) -> bool {
         | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
 }
 
+/// Spaces other than U+0020, listed here like [`is_invisible`].
+fn is_wide_space(c: char) -> bool {
+    matches!(
+        c,
+        '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+    )
+}
+
+/// Combining marks: a subset of categories Mn and Me.
+fn is_combining_mark(c: char) -> bool {
+    matches!(c,
+        '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{591}'..='\u{5bd}'
+        | '\u{1ab0}'..='\u{1abe}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20f0}'
+        | '\u{fe00}'..='\u{fe0f}' | '\u{fe20}'..='\u{fe2f}')
+}
+
+/// A release request is accepted as new exactly when its tag has no empty
+/// pre-release identifier and does not end in `.lock`.
+fn check_new_release_tag(text: &str) {
+    let body = serde_json::json!({
+        "goal": "release",
+        "access": {
+            "kind": "release",
+            "repository": "example-owner/example-repo",
+            "tag": text,
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+        },
+        "window": "1d",
+    });
+    let Ok(request) = serde_json::from_value::<CreateRequest>(body) else {
+        assert!(!is_release_tag(text), "{text:?}");
+        return;
+    };
+    let empty_identifier = text
+        .split_once('-')
+        .is_some_and(|(_, pre)| pre.split('.').any(str::is_empty));
+    assert_eq!(
+        request.check_new().is_ok(),
+        !empty_identifier && text.strip_suffix(".lock").is_none(),
+        "{text:?}"
+    );
+}
+
 fn check_goal(text: &str) {
     let parsed = Goal::try_from(text.to_owned());
     let trimmed = text.trim();
@@ -133,6 +176,12 @@ fn check_goal(text: &str) {
         assert_eq!(stored, trimmed);
         assert!((1..=500).contains(&stored.chars().count()));
         assert!(!stored.chars().any(|c| c.is_control() || is_invisible(c)));
+        assert!(!stored.chars().any(is_wide_space), "{text:?}");
+        let marks: Vec<bool> = stored.chars().map(is_combining_mark).collect();
+        assert!(
+            !marks.windows(5).any(|run| run.iter().all(|&mark| mark)),
+            "{text:?}"
+        );
     } else {
         // Plain text of an allowed length is never refused.
         assert!(
@@ -283,6 +332,7 @@ fuzz_target!(|data: &[u8]| {
     check_exact!(Nonce, is_hex32, text);
     check_exact!(Audience, is_hex32, text);
     check_exact!(Fingerprint, is_fingerprint, text);
+    check_new_release_tag(text);
     check_goal(text);
     check_window(text);
 });

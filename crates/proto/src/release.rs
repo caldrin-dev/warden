@@ -73,7 +73,11 @@ impl RepoName {
 }
 
 /// A release tag: `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`, at most 64
-/// characters.
+/// characters. A new release request is checked further
+/// ([`CreateRequest::check_new`](crate::CreateRequest::check_new)): the
+/// pre-release is dot-separated identifiers, none empty, and the tag does not end
+/// in `.lock`. Deserializing does not ask for this, so that stored requests and
+/// audit lines still load.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ReleaseTag(String);
@@ -117,6 +121,29 @@ impl ReleaseTag {
     #[must_use]
     pub fn version(&self) -> &str {
         &self.0[1..]
+    }
+
+    /// Refuses a tag asked for now that git would not take as `refs/tags/<tag>`
+    /// (or that is not a `SemVer` pre-release), before the owner is asked and a
+    /// step of the grant is spent on it.
+    pub(crate) fn check_new(&self) -> Result<(), ParseError> {
+        let empty_identifier = self
+            .0
+            .split_once('-')
+            .is_some_and(|(_, pre)| pre.split('.').any(str::is_empty));
+        // Case matters to git, so only the lower-case suffix is refused.
+        if empty_identifier
+            || self
+                .0
+                .rsplit_once('.')
+                .is_some_and(|(_, end)| end == "lock")
+        {
+            return Err(ParseError::new(
+                "release tag",
+                "must have no empty pre-release identifier and must not end in .lock",
+            ));
+        }
+        Ok(())
     }
 }
 

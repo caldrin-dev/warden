@@ -161,7 +161,10 @@ expiry in local time, confirms no new rule was added and links to Access.
 
 The page uses `viewport-fit=cover` and pads with `env(safe-area-inset-*)`.
 Agent-controlled text (goals, agent names, session labels) wraps and stays in `<bdi>`; it
-never pushes the fingerprint or the buttons off screen. Lists such as
+never pushes the fingerprint or the buttons off screen. An agent's free text (goals,
+session labels, directories, calls) is `bdi.said`, a box of its own that clips, so that
+stacked marks cannot draw over the lines around it. A link standing on its own, such as
+Back to Access, is `.text-link`: `--primary`, at least 44 px high. Lists such as
 Pending and Access use cards on phones.
 
 ### Foldables

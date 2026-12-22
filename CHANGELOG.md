@@ -6,6 +6,21 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- New requests refuse free text (goal, session label, working directory) with
+  a space other than U+0020 or more than 4 combining marks in a row. Stored
+  requests still load.
+- New release requests refuse a tag git would not accept: an empty
+  pre-release identifier or a `.lock` suffix.
+
+### Fixed
+
+- The approval pages clip an agent's text at its own box, so it cannot draw
+  over the lines around it.
+- The Back to Access and View rule history links on the automatic approvals
+  pages are readable in dark appearance and are full-height touch targets.
+
 ## [0.27.0] - 2026-12-19
 
 Back up the broker before upgrading. This release has no database
