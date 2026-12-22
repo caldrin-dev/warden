@@ -9,6 +9,11 @@ on:
 
 permissions: {}
 
+# A newer push to a pull request replaces the run of the older one, to free its runner.
+concurrency:
+  group: dependency-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   dependency-review:
     runs-on: ubuntu-latest

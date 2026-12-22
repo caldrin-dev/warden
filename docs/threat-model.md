@@ -1466,7 +1466,10 @@ This section covers the request, the approval and the tag, manifest and publish 
   a tag or release made through the administrator role fails verification. Until that key is
   retired, its holder can still sign. The risk is recorded in the
   [security assessment](security-assessment.md#ranked-risks).
-- **Reruns.** A rerun of a release workflow removes the manifest from the draft, and the grant
+- **Reruns.** For releases after 0.27.0, warden's own release workflow never moves a version's
+  image tag once it is set, so a rerun cannot leave a signed manifest on the draft that names
+  another image. A rerun that
+  replaces the draft's files removes the manifest from the draft, and the grant
   has used its manifest step. The agent asks for a new release grant for the same tag and
   commit, which covers the steps left. Approving it ends the earlier grant for the same agent,
   repository and tag in the same transaction, and writes a `grant_revoked` entry for each, so a

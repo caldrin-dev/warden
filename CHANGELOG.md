@@ -124,7 +124,8 @@ All notable changes to this project are recorded here. The format follows
 - The documentation says not to use a bearer key with a loopback `http` URL on
   a shared machine.
 - The release workflow passes image digests between jobs as job outputs
-  and refuses to move the image tag of a published version.
+  and refuses to move the image tag of a version once it is set, whether or
+  not the release is published.
   `scripts/sign-release.sh` also requires GitHub to hold the same signed
   tag object and the image to be pullable without an account.
 - The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
