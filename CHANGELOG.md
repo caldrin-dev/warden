@@ -49,6 +49,9 @@ All notable changes to this project are recorded here. The format follows
   it. Any other failed lookup drops the id at once.
 - A commit signature reads the item list once and at most four release signing items at
   a time, and is refused if reading the keys takes more than 20 seconds.
+- A native controller's commit requests and signatures read the item list once, instead
+  of four times, each time they read the commit signing key, so they make fewer requests
+  to 1Password Connect. The same 20 second limit applies to each read.
 - A request that carries the `Tailscale-User-Login` header more than once is
   refused as if it had none. Tailscale Serve sends it once, so only a reverse
   proxy that adds a second one is affected.
