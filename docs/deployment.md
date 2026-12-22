@@ -960,17 +960,18 @@ once nothing adds to it any more:
 
 ```sh
 docker compose stop warden
-docker compose run --rm warden audit verify   # note the number of entries
+docker compose run --rm warden audit verify
 sudo mv ./data/audit.jsonl /backup/audit-2026-01-31.jsonl
-docker compose run --rm warden audit accept   # shows the last entry, changes nothing
+docker compose run --rm warden audit accept
 docker compose run --rm warden audit accept --last-entry <number>
 docker compose start warden
 ```
 
-The number is the one `audit verify` counted: if it is not, stop and find out why. One
-case is normal: after a crash between the write to the log and the write to the database,
-the log is one entry ahead. Then put the file back, start and stop warden once, which
-brings them level, and begin again.
+Note the number of entries that `audit verify` prints. The first `audit accept` shows the
+last entry and changes nothing. The number is the one `audit verify` counted: if it is
+not, stop and find out why. One case is normal: after a crash between the write to the
+log and the write to the database, the log is one entry ahead. Then put the file back,
+start and stop warden once, which brings them level, and begin again.
 
 `audit accept` creates the new file, whose chain starts again at entry 1. That entry,
 `audit_log_accepted`, holds the number and hash of the archive's last entry. Keep the

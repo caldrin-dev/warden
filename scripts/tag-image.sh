@@ -60,7 +60,7 @@ case "${current##*$'\n'}" in
     planned=$(docker buildx imagetools create --dry-run --tag "$ref" "${sources[@]}" | jq -eS . 2> /dev/null) \
       || fail "could not tell which image this run would tag as $ref"
     [ "$existing" = "$planned" ] \
-      || fail "$ref already names another image, and a release's tag never moves. Rerunning cannot change that: AGENTS.md (Releases) says what to do"
+      || fail "$ref already names another image, and a release's tag never moves. Rerunning cannot change that: docs/releasing.md says what to do"
     echo "$ref already names this image" >&2
     ;;
   *) fail "could not tell whether $ref exists: ghcr.io answered ${current##*$'\n'}" ;;

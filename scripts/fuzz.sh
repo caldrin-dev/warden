@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run fuzz targets for a fixed time each, on the toolchain fuzz/rust-toolchain.toml
-# pins. Needs cargo-fuzz (see "Fuzzing" in AGENTS.md).
+# pins. Needs cargo-fuzz (see fuzz/AGENTS.md).
 #
 # Each target reads its committed inputs in fuzz/seeds/<target>, so every earlier
 # crash is replayed first, and keeps what it discovers in the ignored

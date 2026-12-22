@@ -1,0 +1,23 @@
+# CI time budgets
+
+Every job has `timeout-minutes`, set from the measured 95th percentile of its
+duration plus about 30%, and no lower than 5 minutes; those of the jobs a pull
+request waits for are below. [`AGENTS.md`](../AGENTS.md#ci-time-budgets) has the
+rules: read them before changing a budget here and in the workflow.
+
+The last column is from the last 60 successful runs of `ci.yml` and the last 24 of
+`fuzz.yml` on 2026-12-22, all since 2026-12-20. Time spent waiting for a runner is
+not in it.
+
+| Workflow | Job | Budget (minutes) | Measured p95 (minutes) |
+|---|---|---:|---:|
+| ci | `lint` (required) | 5 | 2.2 |
+| ci | `test` (required) | 8 | 5.7 |
+| ci | `image (*)` (required) | 9 | 5.4 |
+| ci | `cli (*)` (required), `demo (*)`, `server (*)` | 11 (`demo (macos-arm64)`, the slowest, runs on main and releases only) | 2.9, 6.5, 5.6 |
+| ci | `coverage` | 9 | 6.8 |
+| ci | `deny`, `crate-age` (required) | 5 | 1.5, 0.2 |
+| ci | `critical-path` | 5 | 0.2 |
+| dco, zizmor, dependency-review | each job (required) | 5 | 0.3 or less, measured before #289 |
+| fuzz | `fuzz (<target>)`, on pull requests that change fuzzing | 12 (a cold cache builds the broker with ASan) | 10.2 (10.9 at most) |
+| fuzz | `fuzz-lint`, `targets` | 5 | 1.2, 0.1 |

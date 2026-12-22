@@ -29,9 +29,9 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-latest
-    # The budgets are listed in AGENTS.md: a change that needs more raises them
-    # there, with the owner's agreement. This job and test run in parallel.
-    timeout-minutes: 8
+    # The budgets are listed in docs/ci-budgets.md: a change that needs more raises
+    # them there, with the owner's agreement. This job and test run in parallel.
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,9 +59,9 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    # The budgets are listed in AGENTS.md: a change that needs more raises them
-    # there, with the owner's agreement. This job and lint run in parallel.
-    timeout-minutes: 10
+    # The budgets are listed in docs/ci-budgets.md: a change that needs more raises
+    # them there, with the owner's agreement. This job and lint run in parallel.
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
