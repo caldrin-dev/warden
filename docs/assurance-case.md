@@ -460,8 +460,9 @@ It too applies to new logins only.
 ## 8. How the project keeps this true
 
 - **Every change** passes `cargo fmt`, clippy with `all` and `pedantic` denied,
-  all tests and `cargo doc` with warnings denied. See the list in
-  [`AGENTS.md`](../AGENTS.md) and [`ci.yml`](../.github/workflows/ci.yml).
+  all tests and `cargo doc` with warnings denied. A lint is silenced only with
+  `#[expect]` and a reason, which clippy enforces. The list is
+  [`gate.sh`](../scripts/gate.sh), which [`ci.yml`](../.github/workflows/ci.yml) calls.
 - **The tests** cover forgery and replay ([`signed/`](../crates/broker/tests/signed/)),
   approval binding ([`approval/`](../crates/broker/tests/approval/)), proxy
   rules and redaction ([`proxy/`](../crates/broker/tests/proxy/)), and the
