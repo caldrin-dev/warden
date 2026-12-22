@@ -200,9 +200,7 @@ async fn a_signer_set_in_the_same_file_since_goes_on_signing_after_undo() {
             let said = succeeded(&run(home.machine, &["--undo"]));
             home.assert_signed(&home.machine.repo(), Some(signed), &said);
             let resets = said.lines().find(|line| line.starts_with("To reset "));
-            // What a second setup replaced is what the signer needs, and is back.
-            assert_eq!(resets.is_some(), !again, "{said}");
-            let Some(resets) = resets else { continue };
+            let resets = resets.expect(&said);
             assert!(
                 said.contains(&format!("for the signer in {named},")),
                 "{said}"
@@ -293,7 +291,7 @@ async fn undo_names_the_signers_in_included_files_and_does_not_go_by_them() {
     let said = check(&|| write(&signer), &[]);
     home.assert_signed(&home.repo(), None, &said);
     for (name, value) in [("commit.gpgsign", "true"), ("gpg.format", "ssh")] {
-        let command = format!("git config --file <that file> {name} {value}");
+        let command = format!("git config --file '{named}' {name} {value}");
         assert!(said.contains(&command), "{said}");
         home.machine
             .git_ok(&["config", "--file", named, name, value]);

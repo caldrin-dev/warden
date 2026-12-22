@@ -16,7 +16,7 @@ const OWN: &str = "[user]\n\tsigningkey = ABCDEF\n[gpg]\n\tformat = openpgp\n[gp
 /// Runs `warden setup git` with `extra`, and gives back the global configuration as it was
 /// at the start and after each write: what a run killed there leaves. A git first on
 /// `PATH` keeps the copies.
-fn stages(machine: &Machine, extra: &[&str]) -> Vec<String> {
+pub(super) fn stages(machine: &Machine, extra: &[&str]) -> Vec<String> {
     let config = file(machine, "--global");
     let mut stages = vec![fs::read_to_string(&config).unwrap()];
     let shim = machine.root.path().join("shim");
@@ -38,8 +38,8 @@ fn stages(machine: &Machine, extra: &[&str]) -> Vec<String> {
         .env("PATH", format!("{}:{path}", shim.display()));
     succeeded(&cmd.output().unwrap());
     let writes = fs::read_dir(&copies).unwrap().count();
-    // An undo of an older version's setup has three settings to remove, and no record.
-    assert!(writes >= 3, "{extra:?} wrote {writes} times");
+    // A second setup writes one record and one setting where one was changed since the first.
+    assert!(writes >= 2, "{extra:?} wrote {writes} times");
     stages.extend((0..writes).map(|n| fs::read_to_string(copies.join(n.to_string())).unwrap()));
     stages
 }
@@ -125,6 +125,45 @@ async fn an_interruption_costs_no_value_of_a_setting_with_several() {
                 "user.signingkey=B",
             ],
         );
+    }
+}
+
+/// Someone's own key beside warden's, above it or below, is there once after an undo,
+/// wherever a second setup is killed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interrupted_second_setup_keeps_a_value_beside_wardens() {
+    const WARDENS: &str = "\tsigningkey = \"key::";
+    for own in ["", "[user]\n\tsigningkey = OLD\n"] {
+        for above in [true, false] {
+            let s = machine_with(&format!("{own}[user]\n\tname = x\n")).await;
+            let machine = &s.machine;
+            succeeded(&run(machine, &[]));
+            if above {
+                let config = file(machine, "--global");
+                let written = fs::read_to_string(&config).unwrap();
+                let wardens = if written.contains(WARDENS) {
+                    WARDENS
+                } else {
+                    "\tsigningkey = key::"
+                };
+                assert!(written.contains(wardens), "{written}");
+                let changed =
+                    written.replacen(wardens, &format!("\tsigningkey = MINE\n{wardens}"), 1);
+                fs::write(&config, changed).unwrap();
+            } else {
+                machine.git_ok(&["config", "--global", "--add", "user.signingkey", "MINE"]);
+            }
+            let mut expected = vec![
+                "commit.gpgsign",
+                "gpg.format=ssh",
+                "user.name=x",
+                "user.signingkey=MINE",
+            ];
+            if !own.is_empty() {
+                expected.push("user.signingkey=OLD");
+            }
+            check_every_stage(machine, &[], &expected);
+        }
     }
 }
 

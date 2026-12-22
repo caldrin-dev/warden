@@ -298,13 +298,11 @@ async fn undo_never_turns_off_signing_with_a_signer_chosen_since() {
                 "{said}"
             );
             assert!(said.contains("commit.gpgsign is still on"), "{said}");
-            if !again {
-                for name in ["gpg.format", "commit.gpgsign"] {
-                    assert!(said.contains(&format!("{name}: left as ")), "{said}");
-                }
-                let chosen = "for the signer in user.signingkey and gpg.ssh.program,";
-                assert!(said.contains(chosen), "{said}");
+            for name in ["gpg.format", "commit.gpgsign"] {
+                assert!(said.contains(&format!("{name}: left as ")), "{said}");
             }
+            let chosen = "for the signer in user.signingkey and gpg.ssh.program,";
+            assert!(said.contains(chosen), "{said}");
             let said = succeeded(&run(machine, &["--undo"]));
             assert!(said.contains("nothing to undo"), "{said}");
         }

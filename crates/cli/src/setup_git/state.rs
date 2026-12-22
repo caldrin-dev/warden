@@ -2,27 +2,33 @@
 //! git` recorded there, and what each setting would be without warden. Setup and undo decide
 //! by this alone, and by no other file.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context as _, Result};
 
-use super::record::{BEFORE_SIGNERS, Record, before_key};
+use super::record::{BEFORE_SIGNERS, FOUND, Record, Replaced, UNDONE};
 use super::{FORMAT, KEY, PROGRAM, SIGN_COMMITS};
 use crate::git_settings::{Scope, add_value, bool_values, is_warden, matching, quoted, set_values};
 
 /// The settings warden writes, in the order they are recorded, written and undone. The
 /// program is last: where it is a warden with a record, setup got to the end, so that a
 /// setting without a record has been undone. Where it is one without a record, an older
-/// version wrote all four. [`SHARED`] are before the signers: once a second setup has
-/// recorded a signer chosen since the first, nothing tells it was chosen since.
+/// version wrote all four.
 pub(super) const NAMES: [&str; 4] = [FORMAT, SIGN_COMMITS, KEY, PROGRAM];
 
 /// The settings that another signer needs as warden does.
 pub(super) const SHARED: [&str; 2] = [FORMAT, SIGN_COMMITS];
 
 /// The other settings that choose a signer. Warden does not write them.
-const OTHER_SIGNERS: [&str; 2] = ["gpg.program", "gpg.ssh.defaultkeycommand"];
+const OTHER_SIGNERS: [&str; 4] = [
+    "gpg.program",
+    "gpg.openpgp.program",
+    "gpg.x509.program",
+    "gpg.ssh.defaultkeycommand",
+];
 
 /// What [`NAMES`], [`OTHER_SIGNERS`] and the records match, in `git config --get-regexp`.
-const PATTERN: &str = r"^(warden\..*|gpg\.format|user\.signingkey|gpg\.ssh\.program|gpg\.program|gpg\.ssh\.defaultkeycommand)$";
+const PATTERN: &str = r"^(warden\..*|gpg\.format|user\.signingkey|gpg\.((ssh|openpgp|x509)\.)?program|gpg\.ssh\.defaultkeycommand)$";
 
 /// The start of every key warden ever wrote.
 const KEY_PREFIX: &str = "key::";
@@ -35,20 +41,14 @@ pub(super) struct Setting {
 }
 
 impl Setting {
-    /// Whether `value` is warden's. `older` is what an older version, which kept no
-    /// record, is known to have written here.
-    fn is_wardens(&self, value: &str, older: Option<&str>) -> bool {
-        (self.name == PROGRAM && is_warden(value))
-            || if self.record.is_none() {
-                older == Some(value)
-            } else {
-                self.record.wrote.iter().any(|wrote| wrote == value)
-            }
+    /// Whether `value` is warden's.
+    fn is_wardens(&self, value: &String) -> bool {
+        (self.name == PROGRAM && is_warden(value)) || self.record.wrote.contains(value)
     }
 
     /// The values with what warden replaced in the place of its own, or `None` if none is
     /// warden's.
-    pub(super) fn undone(&self, older: Option<&str>) -> Option<Vec<String>> {
+    pub(super) fn undone(&self) -> Option<Vec<String>> {
         let replaced = &self.record.replaced.values;
         // Recorded and not written yet, put back already, or someone's own that happens to
         // fit.
@@ -58,57 +58,58 @@ impl Setting {
         let last = self
             .values
             .iter()
-            .rposition(|value| self.is_wardens(value, older))?;
-        let mut undone = Vec::new();
-        for (at, value) in self.values.iter().enumerate() {
-            if at == last {
-                undone.extend(replaced.iter().cloned());
-            } else if !self.is_wardens(value, older) {
-                undone.push(value.clone());
-            }
-        }
-        Some(undone)
-    }
-
-    /// Whether nothing says what was there before warden's value. Of a value of warden's
-    /// without a record, only an older version can be the author.
-    pub(super) const fn is_unknown(&self) -> bool {
-        self.record.is_none() || self.record.replaced.unknown
-    }
-
-    /// Whether someone set a value here since setup that is another than it replaced.
-    fn is_chosen_since(&self, older: bool) -> bool {
-        // A key of an older version's may be warden's.
-        let is_older_key = |value: &str| older && self.name == KEY && value.starts_with(KEY_PREFIX);
-        let is_known = |value: &String| {
-            self.is_wardens(value, None)
-                || self.record.replaced.values.contains(value)
-                || is_older_key(value)
+            .rposition(|value| self.is_wardens(value))?;
+        let (before, after) = self.values.split_at(last);
+        let others = |values: &[String]| -> Vec<String> {
+            let others = values.iter().filter(|value| !self.is_wardens(value));
+            others.cloned().collect()
         };
-        !self.values.iter().all(is_known)
+        let (before, after) = (others(before), others(after));
+        // Those beside warden's are in the record already where a setup was killed before it
+        // wrote its own over them.
+        if replaced.len() >= before.len() + after.len()
+            && replaced.starts_with(&before)
+            && replaced.ends_with(&after)
+        {
+            return Some(replaced.clone());
+        }
+        Some([before, replaced.clone(), after].concat())
+    }
+
+    /// What an undo leaves there where it makes no exception.
+    fn left(&self) -> Vec<String> {
+        self.undone().unwrap_or_else(|| self.values.clone())
     }
 }
 
-/// One of [`OTHER_SIGNERS`].
-struct OtherSigner {
-    name: &'static str,
-    values: Vec<String>,
-    /// What setup found there.
-    before: Vec<String>,
-}
+/// The values of each setting that chooses a signer, by its name.
+type Signers = BTreeMap<String, Vec<String>>;
 
 /// All of it.
 pub(super) struct State {
     /// Those of [`NAMES`].
     pub(super) settings: Vec<Setting>,
-    others: Vec<OtherSigner>,
+    /// Those of [`OTHER_SIGNERS`], with their values.
+    others: Vec<(&'static str, Vec<String>)>,
+    /// The values of [`FOUND`].
+    found: Vec<String>,
     /// What a development version recorded, which nothing goes by.
     leftover: Vec<String>,
 }
 
 impl State {
-    /// Read the file of `scope`, before anything is changed.
-    pub(super) fn read(scope: Scope) -> Result<Self> {
+    /// Read the file of `scope`, before anything is changed but the rest of an undo that was
+    /// killed at its very end, which this removes.
+    pub(super) fn open(scope: Scope) -> Result<Self> {
+        let mut state = Self::read(scope)?;
+        if state.found.iter().any(|found| found == UNDONE) {
+            state.remove_records(scope)?;
+            state = Self::read(scope)?;
+        }
+        Ok(state)
+    }
+
+    fn read(scope: Scope) -> Result<Self> {
         let entries = matching(scope, PATTERN).context("nothing was changed")?;
         let sign_commits = bool_values(scope, SIGN_COMMITS).context("nothing was changed")?;
         let values = |name: &str| -> Vec<String> {
@@ -124,20 +125,16 @@ impl State {
             },
             record: Record::of(&entries, name),
         });
-        let others = OTHER_SIGNERS.into_iter().map(|name| OtherSigner {
-            name,
-            values: values(name),
-            before: values(&before_key(name)),
-        });
         Ok(Self {
             settings: settings.collect(),
-            others: others.collect(),
+            others: OTHER_SIGNERS.map(|name| (name, values(name))).to_vec(),
+            found: values(FOUND),
             leftover: values(BEFORE_SIGNERS),
         })
     }
 
     /// Whether an older version of warden, which kept no record, wrote the settings.
-    pub(super) fn is_older(&self) -> bool {
+    fn is_older(&self) -> bool {
         self.settings.iter().any(|setting| {
             setting.name == PROGRAM
                 && setting.record.is_none()
@@ -146,32 +143,48 @@ impl State {
         })
     }
 
+    /// Whether an older version wrote the settings at first, as [`adopt`](Self::adopt)
+    /// recorded.
+    pub(super) fn is_from_older(&self) -> bool {
+        let mut settings = self.settings.iter();
+        settings.any(|setting| setting.name == PROGRAM && setting.record.replaced.unknown)
+    }
+
     /// Whether there is a setup to undo, or the rest of one.
     pub(super) fn is_set_up(&self) -> bool {
         self.is_older()
+            || !self.found.is_empty()
             || !self.leftover.is_empty()
-            || self.others.iter().any(|other| !other.before.is_empty())
             || self
                 .settings
                 .iter()
                 .any(|setting| !setting.record.is_gone())
     }
 
-    /// The settings by which someone chose a signer of their own in this file since setup:
-    /// one that is neither warden's nor what setup found. What was there before an older
-    /// version's setup is not known, so there any other counts.
+    /// The settings that choose a signer, but for those that are [`SHARED`].
+    fn signers(&self) -> impl Iterator<Item = &Setting> {
+        let settings = self.settings.iter();
+        settings.filter(|setting| !SHARED.contains(&setting.name))
+    }
+
+    /// The settings by which someone chose a signer of their own in this file since the first
+    /// setup, and which an undo leaves: one that was not found then. What was there before an
+    /// older version's setup is not known, so there any other counts.
     pub(super) fn chosen_since(&self) -> Vec<&'static str> {
-        let older = self.is_older();
+        // One that somebody edited so that it cannot be read is as none.
+        let found: Signers = self
+            .found
+            .last()
+            .and_then(|found| serde_json::from_str(found).ok())
+            .unwrap_or_default();
         let own = self
-            .settings
-            .iter()
-            .filter(|setting| !SHARED.contains(&setting.name) && setting.is_chosen_since(older));
-        let others = self.others.iter().filter(|other| {
-            let mut values = other.values.iter();
-            values.any(|value| !other.before.contains(value))
-        });
-        own.map(|setting| setting.name)
-            .chain(others.map(|other| other.name))
+            .signers()
+            .map(|setting| (setting.name, setting.left()))
+            .chain(self.others.iter().cloned());
+        let is_known =
+            |name: &str, value: &String| found.get(name).is_some_and(|all| all.contains(value));
+        own.filter(|(name, values)| !values.iter().all(|value| is_known(name, value)))
+            .map(|(name, _)| name)
             .collect()
     }
 
@@ -201,37 +214,99 @@ impl State {
         Ok(())
     }
 
-    /// Record what writing `wanted` replaces, for all settings before any is written, and
-    /// the other signers: what an undo now would leave.
-    pub(super) fn record(&mut self, scope: Scope, wanted: &[(&'static str, String)]) -> Result<()> {
-        let older = self.is_older();
-        let is_chosen = !self.chosen_since().is_empty();
-        for (setting, (name, value)) in self.settings.iter_mut().zip(wanted) {
-            let undone = setting
-                .undone(older.then_some(value))
-                .filter(|_| !(is_chosen && SHARED.contains(name)));
-            let unknown = undone.is_some() && setting.is_unknown();
-            let replaced = undone.unwrap_or_else(|| setting.values.clone());
-            setting
-                .record
-                .before_writing(scope, name, value, replaced, unknown)?;
+    /// Record the signers found, unless a setup before did, and the settings of an older
+    /// version as this one would have. That one wrote all four, so those with the only value
+    /// it ever gave them are warden's. The key is only if it is `key`: any other could be
+    /// anyone's.
+    pub(super) fn adopt(&mut self, scope: Scope, key: Option<&str>) -> Result<()> {
+        let is_older = self.is_older();
+        if self.found.is_empty() {
+            let found = [serde_json::to_string(&self.found_now(is_older))?];
+            set_values(scope, FOUND, &[], &found)?;
+            self.found = found.to_vec();
         }
-        for other in &mut self.others {
-            set_values(scope, &before_key(other.name), &other.before, &other.values)?;
-            other.before.clone_from(&other.values);
+        if !is_older {
+            return Ok(());
+        }
+        for setting in &mut self.settings {
+            let wardens = |value: &&String| match setting.name {
+                FORMAT => *value == "ssh",
+                SIGN_COMMITS => *value == "true",
+                PROGRAM => is_warden(value),
+                _ => Some(value.as_str()) == key,
+            };
+            let wrote = setting.values.iter().rfind(wardens).cloned();
+            if let Some(wrote) = wrote.filter(|_| setting.record.is_none()) {
+                let replaced = Replaced {
+                    unknown: true,
+                    ..Replaced::default()
+                };
+                let record = &mut setting.record;
+                record.before_writing(scope, setting.name, &wrote, replaced)?;
+            }
         }
         Ok(())
     }
 
-    /// Remove all records, now that everything is undone.
+    /// The signers to record as there before warden, where no setup did.
+    fn found_now(&self, is_older: bool) -> Signers {
+        let is_set_up = self.is_set_up();
+        let own = self.signers().map(|setting| {
+            let values = if is_older {
+                // It may be warden's.
+                let is_key = |value: &&String| setting.name == KEY && value.starts_with(KEY_PREFIX);
+                setting.values.iter().filter(is_key).cloned().collect()
+            } else if is_set_up {
+                setting.record.replaced.values.clone()
+            } else {
+                setting.values.clone()
+            };
+            (setting.name, values)
+        });
+        // Whether these were there before is not known where there is a setup.
+        let others = self.others.iter().filter(|_| !is_set_up).cloned();
+        own.chain(others)
+            .filter(|(_, values)| !values.is_empty())
+            .map(|(name, values)| (name.to_owned(), values))
+            .collect()
+    }
+
+    /// Record what writing `wanted` replaces, for all settings before any is written. A
+    /// setting that nobody changed since a setup before keeps its record.
+    pub(super) fn record(&mut self, scope: Scope, wanted: &[(&'static str, String)]) -> Result<()> {
+        let is_from_older = self.is_from_older();
+        let is_chosen = !self.chosen_since().is_empty();
+        for (setting, (name, value)) in self.settings.iter_mut().zip(wanted) {
+            let values = setting.left();
+            let is_wardens = setting.values.iter().any(|value| setting.is_wardens(value));
+            // The signer goes by this value, also where it is the one from before warden.
+            let is_for_signer = is_chosen && !is_wardens;
+            let record = &mut setting.record;
+            let since = !record.is_gone() || is_from_older || is_for_signer;
+            let is_changed = values != record.replaced.values || is_for_signer;
+            let replaced = if is_changed {
+                Replaced {
+                    values,
+                    unknown: is_wardens && record.replaced.unknown,
+                    since,
+                }
+            } else {
+                record.replaced.clone()
+            };
+            record.before_writing(scope, name, value, replaced)?;
+        }
+        Ok(())
+    }
+
+    /// Remove all records, now that everything is undone and said.
     pub(super) fn remove_records(&mut self, scope: Scope) -> Result<()> {
+        // From here on they say nothing any more, wherever this is killed.
+        set_values(scope, FOUND, &self.found, &[UNDONE.to_owned()])?;
         for setting in &mut self.settings {
             setting.record.remove(scope, setting.name)?;
         }
-        for other in &self.others {
-            set_values(scope, &before_key(other.name), &other.before, &[])?;
-        }
-        set_values(scope, BEFORE_SIGNERS, &self.leftover, &[])
+        set_values(scope, BEFORE_SIGNERS, &self.leftover, &[])?;
+        set_values(scope, FOUND, &[UNDONE.to_owned()], &[])
     }
 }
 
@@ -246,24 +321,23 @@ mod tests {
 
     #[test]
     fn only_wardens_values_are_undone() {
-        for (name, values, wrote, replaced, older, undone) in [
+        for (name, values, wrote, replaced, undone) in [
             // What was replaced comes back in place of warden's.
             (
                 FORMAT,
                 &["ssh"][..],
                 &["ssh"][..],
                 &["openpgp"][..],
-                None,
                 Some(&["openpgp"][..]),
             ),
-            (FORMAT, &["ssh"], &["ssh"], &["ssh"], None, Some(&["ssh"])),
+            (FORMAT, &["ssh"], &["ssh"], &["ssh"], Some(&["ssh"])),
+            (KEY, &["key::a"], &["key::a", "key::b"], &[], Some(&[])),
             (
-                KEY,
-                &["key::a"],
-                &["key::a", "key::b"],
-                &[],
-                None,
-                Some(&[]),
+                SIGN_COMMITS,
+                &["true"],
+                &["true"],
+                &["false"],
+                Some(&["false"]),
             ),
             // Added since: it stays, and stays in force.
             (
@@ -271,41 +345,51 @@ mod tests {
                 &["key::a", "mine"],
                 &["key::a"],
                 &["old"],
-                None,
                 Some(&["old", "mine"]),
             ),
+            // The same, recorded by a setup that was killed: nothing is doubled.
+            (
+                KEY,
+                &["key::a", "mine"],
+                &["key::a"],
+                &["old", "mine"],
+                Some(&["old", "mine"]),
+            ),
+            (
+                KEY,
+                &["above", "key::a", "below"],
+                &["key::a"],
+                &["above", "old", "below"],
+                Some(&["above", "old", "below"]),
+            ),
+            // One value recorded is not two beside warden's.
+            (
+                KEY,
+                &["mine", "key::a", "mine"],
+                &["key::a"],
+                &["mine"],
+                Some(&["mine", "mine", "mine"]),
+            ),
             // Changed or removed since.
-            (KEY, &["mine"], &["key::a"], &["old"], None, None),
-            (KEY, &[], &["key::a"], &["old"], None, None),
+            (KEY, &["mine"], &["key::a"], &["old"], None),
+            (KEY, &[], &["key::a"], &["old"], None),
             // Killed after the record and before the setting: nothing is doubled.
             (
                 SIGN_COMMITS,
                 &["false", "true"],
                 &["true"],
                 &["false", "true"],
-                None,
                 Some(&["false", "true"]),
             ),
-            // An older version's, and what may not be.
-            (FORMAT, &["ssh"], &[], &[], Some("ssh"), Some(&[])),
-            (FORMAT, &["openpgp"], &[], &[], Some("ssh"), None),
-            (KEY, &["key::a"], &[], &[], None, None),
-            // A record counts for more than what an older version is known to write.
-            (
-                SIGN_COMMITS,
-                &["true"],
-                &["true"],
-                &["false"],
-                Some("true"),
-                Some(&["false"]),
-            ),
+            // Not recorded as warden's.
+            (FORMAT, &["ssh"], &[], &[], None),
+            (KEY, &["key::a"], &[], &[], None),
             // Any warden is warden's, whatever its path.
             (
                 PROGRAM,
                 &["/opt/new/warden"],
                 &["/opt/old/warden"],
                 &["/opt/bin/other-signer"],
-                None,
                 Some(&["/opt/bin/other-signer"]),
             ),
         ] {
@@ -316,17 +400,13 @@ mod tests {
                     wrote: owned(wrote),
                     replaced: Replaced {
                         values: owned(replaced),
-                        unknown: false,
+                        ..Replaced::default()
                     },
                     finished: true,
                     undoing: None,
                 },
             };
-            assert_eq!(
-                setting.undone(older),
-                undone.map(owned),
-                "{name}: {values:?}"
-            );
+            assert_eq!(setting.undone(), undone.map(owned), "{name}: {values:?}");
         }
     }
 }

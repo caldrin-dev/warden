@@ -70,8 +70,10 @@ pub async fn run(client: &Client, scope: Scope) -> Result<()> {
         .to_str()
         .ok_or_else(|| anyhow!("the path of this program is not valid UTF-8"))?;
     let wanted = settings(program, &key.public_key);
-    let mut state = State::read(scope)?;
+    let [_, _, (_, key_value), _] = &wanted;
+    let mut state = State::open(scope)?;
     state.resume(scope)?;
+    state.adopt(scope, Some(key_value))?;
     state.record(scope, &wanted)?;
     for (setting, (name, value)) in state.settings.iter().zip(&wanted) {
         write(scope, setting, value)?;

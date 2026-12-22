@@ -17,6 +17,7 @@ use warden_broker_proto::Window;
 
 mod interrupted;
 mod other_signers;
+mod repeated;
 mod restored;
 mod undo;
 

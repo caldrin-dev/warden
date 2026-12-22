@@ -1087,18 +1087,23 @@ repository itself with `--local`: then it fails, until `warden setup git --local
 configuration. It needs no grant. It goes by the one file that setup wrote, and by what setup
 recorded there in `[warden "<setting>"]` sections, which git ignores: every value that is still
 warden's becomes what it replaced, and every value changed since stays. The one exception is for a
-signer of your own that you set in that file since, in `user.signingkey`, `gpg.ssh.program`,
-`gpg.ssh.defaultKeyCommand` or `gpg.program`: `gpg.format` and `commit.gpgsign` then stay as they
-are, and undo prints the commands that reset them.
+signer of your own that you set in that file since the first setup, and that is still there, in
+`user.signingkey`, `gpg.ssh.program`, `gpg.ssh.defaultKeyCommand`, `gpg.program`,
+`gpg.openpgp.program` or `gpg.x509.program`: `gpg.format` and `commit.gpgsign` then stay as they
+are, and undo prints the commands that reset them to what they were before warden. If you had set
+one of those two yourself and ran setup again over it, your value comes back instead.
 
 No other file changes what undo does. Afterwards it names each file included from there that sets
 how commits are signed, whether or not its condition holds where you run it, as signing may have
-changed there: it says what `gpg.format` and `commit.gpgsign` are now, and how to turn signing on
-again. It also says when it could not look at a file. After a global undo, a repository that names a
+changed there: it says what `gpg.format` and `commit.gpgsign` are now, and prints for each file the
+commands that turn signing on again, and where they have no effect because the including file sets
+the same further down. It also says when it could not look at a file. It prints no command with a
+name or value that is not safe to paste. After a global undo, a repository that names a
 signer of its own but relies on the global `commit.gpgsign` no longer signs every commit: run `git
 config --get commit.gpgsign` there to check.
 
-An undo that was interrupted is finished by running it again. Undo changes nothing and exits 1 when
+An undo that was interrupted is finished by running it again, which also prints those commands
+again. Undo changes nothing and exits 1 when
 git cannot read the file that setup wrote, or refuses to run because of another, and when a global
 file is there but you may not read it.
 

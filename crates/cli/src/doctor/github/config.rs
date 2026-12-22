@@ -279,16 +279,58 @@ pub fn signer_entries(file: &str) -> Result<Vec<Entry>, String> {
     )
 }
 
-/// The includes of `file` with their paths, `~` resolved, whether or not a condition holds.
+/// A file that another includes.
+pub struct Include {
+    /// Its path, `~` resolved.
+    pub path: String,
+    /// Those of `gpg.format` and `commit.gpgsign` that the other file sets after it, which
+    /// win over its own.
+    pub overridden: Vec<String>,
+}
+
+/// The includes of `file`, in order, whether or not a condition holds.
 ///
 /// Git runs in the C locale: in another, a key whose condition is not valid text there
 /// matches no pattern.
-pub fn includes(file: &str) -> Result<Vec<Entry>, String> {
-    entries(
-        &|cmd: &mut Command| {
-            cmd.env("LC_ALL", "C");
-        },
-        &["--no-includes", "--type=path", "--file", file],
+pub fn includes(file: &str) -> Result<Vec<Include>, String> {
+    let configure = |cmd: &mut Command| {
+        cmd.env("LC_ALL", "C");
+    };
+    let kind = ["--no-includes", "--file", file];
+    let paths = entries(
+        &configure,
+        &[&kind[..], &["--type=path"]].concat(),
         r"^include(if\..*)?\.path$",
-    )
+    )?;
+    // Not as paths, which the others are not.
+    let all = entries(
+        &configure,
+        &kind,
+        r"^(include(if\..*)?\.path|gpg\.format|commit\.gpgsign)$",
+    )?;
+    let is_include = |entry: &Entry| entry.key.starts_with("include");
+    let mut includes = Vec::new();
+    for (at, _) in all
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| is_include(entry))
+    {
+        let mut overridden: Vec<String> = Vec::new();
+        for entry in all.iter().skip(at).filter(|entry| !is_include(entry)) {
+            if !overridden.contains(&entry.key) {
+                overridden.push(entry.key.clone());
+            }
+        }
+        includes.push(overridden);
+    }
+    if includes.len() != paths.len() {
+        return Err("git's configuration changed while it was read".to_owned());
+    }
+    let includes = paths.into_iter().zip(includes);
+    Ok(includes
+        .map(|(entry, overridden)| Include {
+            path: entry.value,
+            overridden,
+        })
+        .collect())
 }

@@ -8,13 +8,13 @@ use super::{FORMAT, PROGRAM, SIGN_COMMITS};
 use crate::doctor::github::{Entry, is_in, places, signing_entries};
 use crate::doctor::signing::{covers, in_force, is_wardens_program, signs_commits};
 use crate::git_settings::{Scope, ensure_exists, ensure_readable, left_elsewhere, quoted};
-use crate::setup_github::shell_quote;
+use crate::setup_github::paste_quote;
 
 /// Take out of the file of `scope` what [`run`](super::run) wrote there, and put back what
 /// it replaced, as it recorded. A setting changed since is left as it is. So are
 /// `gpg.format` and `commit.gpgsign` where someone chose a signer of their own in that file
-/// since, which would otherwise silently stop signing. No other file has a say; those that
-/// this one includes are only named.
+/// since the first setup, which would otherwise silently stop signing. No other file has a
+/// say; those that this one includes are only named.
 ///
 /// An older version of warden kept no record. It wrote all four settings, so those with
 /// the only value it ever gave them go, but the key, which could be anyone's, stays. What
@@ -27,19 +27,19 @@ use crate::setup_github::shell_quote;
 pub fn undo(scope: Scope) -> Result<()> {
     ensure_exists(scope)?;
     ensure_readable(scope)?;
-    let mut state = State::read(scope)?;
+    let mut state = State::open(scope)?;
     // Only for what is said: a file that has no say here may be what cannot be read.
     let before = signing_entries(&[]);
     let is_set_up = state.is_set_up();
     let mut done = Done::default();
     if is_set_up {
         state.resume(scope)?;
-        let older = state.is_older();
+        state.adopt(scope, None)?;
+        let from_older = state.is_from_older();
         let chosen = state.chosen_since().join(" and ");
         for setting in &mut state.settings {
-            undo_setting(scope, setting, older, &chosen, &mut done)?;
+            undo_setting(scope, setting, from_older, &chosen, &mut done)?;
         }
-        state.remove_records(scope)?;
     }
     let read = before.and_then(|before| Ok((before, signing_entries(&[])?)));
     let is_elsewhere = match &read {
@@ -67,8 +67,13 @@ pub fn undo(scope: Scope) -> Result<()> {
     };
     Included::look(scope).say(scope, &now(FORMAT), &now(SIGN_COMMITS));
     if !done.resets.is_empty() {
+        let known = if done.is_part_unknown {
+            ", as far as that was recorded"
+        } else {
+            ""
+        };
         println!(
-            "To reset what was left for that signer to what it was before warden: {}",
+            "To reset what was left for that signer to what it was before warden{known}: {}",
             done.resets.join(" && ")
         );
     }
@@ -79,7 +84,8 @@ pub fn undo(scope: Scope) -> Result<()> {
         signs_commits(&covered(&found, scope))
     });
     say_what_signs(scope, signs.ok(), &done);
-    Ok(())
+    // Last, so that an undo killed before says all of this when it is run again.
+    state.remove_records(scope)
 }
 
 /// What an undo did, for the end of what it says.
@@ -89,88 +95,117 @@ struct Done {
     resets: Vec<String>,
     /// What an older version wrote over something it did not record.
     lost: Vec<String>,
+    /// Whether that goes for one of the settings to reset.
+    is_part_unknown: bool,
 }
 
-/// Undo one setting and say what became of it. `chosen` names the settings by which someone
-/// chose another signer since, if any.
+/// Undo one setting and say what became of it. `from_older` is whether an older version
+/// wrote the settings at first, and `chosen` names those by which someone chose another
+/// signer since, if any.
 fn undo_setting(
     scope: Scope,
     setting: &mut Setting,
-    older: bool,
+    from_older: bool,
     chosen: &str,
     done: &mut Done,
 ) -> Result<()> {
     let name = setting.name;
-    if setting.record.is_none() && !older {
+    let replaced = &setting.record.replaced;
+    if setting.record.is_none() {
+        if from_older && setting.record.is_gone() {
+            say_left(
+                setting,
+                "as an older version of warden did not record whether it wrote it",
+            );
+        } else if replaced.unknown {
+            // By an undo that was killed.
+            done.lost.push(name.to_owned());
+        }
         return Ok(());
     }
-    let written = match name {
-        FORMAT => Some("ssh"),
-        SIGN_COMMITS => Some("true"),
-        _ => None,
+    let when = if replaced.since {
+        "before setup ran again"
+    } else {
+        "before warden"
     };
-    let undone = setting.undone(written.filter(|_| older));
-    let replaced = &setting.record.replaced.values;
-    let left = match undone {
-        Some(undone)
-            if undone != setting.values && !chosen.is_empty() && SHARED.contains(&name) =>
-        {
-            done.resets.extend(reset_commands(scope, name, &undone));
-            format!("for the signer in {chosen}, which is neither warden's nor what setup recorded")
+    let undone = setting.undone();
+    // What someone set after the first setup is their own, also where setup ran over it.
+    let is_kept = SHARED.contains(&name) && !chosen.is_empty() && !replaced.since;
+    match undone {
+        Some(undone) if is_kept && undone != setting.values => {
+            say_left(
+                setting,
+                &format!(
+                    "for the signer in {chosen}, which is neither warden's nor known to be from \
+                     before it"
+                ),
+            );
+            say_was(name, &replaced.values, when);
+            done.is_part_unknown |= replaced.unknown;
+            match reset_commands(scope, name, &undone) {
+                Some(commands) => done.resets.extend(commands),
+                None => println!(
+                    "{name}: no command is given to reset it, as what it was is not safe to paste"
+                ),
+            }
+            // The record stays, for an undo that finishes this one to say the same.
+            return Ok(());
+        }
+        Some(undone) if undone == setting.values => {
+            say_left(setting, &format!("as it was {when}"));
+            if replaced.unknown {
+                done.lost.push(name.to_owned());
+            }
         }
         Some(undone) => {
-            if undone == setting.values {
-                if undone.is_empty() {
-                    println!("{name}: already gone");
-                } else {
-                    let values = quoted(&undone);
-                    println!("{name}: left as {values}, as it was before warden");
-                }
-            } else if undone.is_empty() {
+            let old = std::mem::replace(&mut setting.values, undone);
+            let record = &mut setting.record;
+            record.put_back(scope, name, &old, &setting.values)?;
+            if setting.values.is_empty() {
                 println!("{name}: removed");
             } else {
-                println!(
-                    "{name}: warden's was removed, and it is {} again",
-                    quoted(&undone)
-                );
+                let values = quoted(&setting.values);
+                println!("{name}: warden's was removed, and it is {values} again");
             }
-            if setting.is_unknown() && undone != setting.values {
-                done.lost
-                    .push(format!("{name} {}", quoted(&setting.values)));
+            if record.replaced.unknown {
+                done.lost.push(format!("{name} {}", quoted(&old)));
             }
-            setting
-                .record
-                .put_back(scope, name, &setting.values, &undone)?;
-            setting.values = undone;
-            return setting.record.set_undone(scope, name);
         }
-        None if setting.record.is_none() => {
-            "as an older version of warden did not record whether it wrote it".to_owned()
+        None => {
+            say_left(setting, "as it was changed since warden was set up");
+            say_was(name, &replaced.values, when);
         }
-        None => "as it was changed since warden was set up".to_owned(),
-    };
-    if setting.values.is_empty() {
-        println!("{name}: already gone");
-    } else {
-        println!("{name}: left as {}, {left}", quoted(&setting.values));
-    }
-    if !replaced.is_empty() {
-        println!("{name}: was {} before warden", quoted(replaced));
     }
     setting.record.set_undone(scope, name)
 }
 
-/// The commands that make `wanted` the values of `name` in `scope`.
-fn reset_commands(scope: Scope, name: &str, wanted: &[String]) -> Vec<String> {
+/// Say that `setting` stays as it is, and `why`.
+fn say_left(setting: &Setting, why: &str) {
+    let name = setting.name;
+    if setting.values.is_empty() {
+        println!("{name}: already gone");
+    } else {
+        println!("{name}: left as {}, {why}", quoted(&setting.values));
+    }
+}
+
+/// Say what `name` was at the time that `when` says, if it was anything.
+fn say_was(name: &str, values: &[String], when: &str) {
+    if !values.is_empty() {
+        println!("{name}: was {} {when}", quoted(values));
+    }
+}
+
+/// The commands that make `wanted` the values of `name` in `scope`, or `None` if one of them
+/// is not safe to paste.
+fn reset_commands(scope: Scope, name: &str, wanted: &[String]) -> Option<Vec<String>> {
     let git = format!("git config {}", scope.flag());
     if wanted.is_empty() {
-        return vec![format!("{git} --unset-all {name}")];
+        return Some(vec![format!("{git} --unset-all {name}")]);
     }
     let commands = wanted.iter().enumerate().map(|(at, value)| {
         let action = if at == 0 { "--replace-all" } else { "--add" };
-        // Escaped, as anything may be in the file. Git takes only plain words for these.
-        let value = shell_quote(&value.escape_debug().to_string());
-        format!("{git} {action} {name} {value}")
+        Some(format!("{git} {action} {name} {}", paste_quote(value)?))
     });
     commands.collect()
 }

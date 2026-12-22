@@ -51,6 +51,14 @@ pub fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
+/// The same for a command that someone is to paste, or `None` if `value` has a character that
+/// does not print: a terminal may act on it, or show another command than it runs.
+pub fn paste_quote(value: &str) -> Option<String> {
+    let mut plain = value.replace('\\', r"\\");
+    plain = plain.replace('\'', r"\'").replace('"', "\\\"");
+    (value.escape_debug().to_string() == plain).then(|| shell_quote(value))
+}
+
 /// The helper value git runs, through the shell, with the operation appended.
 fn helper_value(exe: &str) -> String {
     format!("!{} git-credential", shell_quote(exe))
