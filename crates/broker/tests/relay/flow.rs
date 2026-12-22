@@ -22,7 +22,7 @@ async fn large_transfers_both_ways() {
     use sha2::{Digest as _, Sha256};
     const SIZE: usize = 16 * 1024 * 1024;
     // All eight log in at once, from one address.
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         max_unauthenticated_per_ip: 10,
         ..RelayLimits::default()
     })
@@ -66,7 +66,7 @@ async fn slow_agent_gets_the_end_of_its_output() {
     const SIZE: usize = 1024 * 1024;
     // Half the default wedge timeout, for a shorter pause past it below.
     const WEDGE: Duration = Duration::from_secs(1);
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         wedge_timeout: WEDGE,
         ..RelayLimits::default()
     })
@@ -103,7 +103,7 @@ async fn slow_agent_gets_the_end_of_its_output() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_that_stays_after_its_session_is_hung_up() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         stall_timeout: Duration::from_secs(2),
         max_sessions_per_grant: 1,
         ..RelayLimits::default()
@@ -277,7 +277,7 @@ async fn agent_disconnect_with_stalled_target_ends_quickly() {
 async fn held_session_ended_by_relay(end: impl AsyncFnOnce(&Setup, &Agent), reason: &str) {
     // A quarter of the default, for a shorter pause past it below.
     const GRACE: Duration = Duration::from_millis(500);
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         agent_left_grace: GRACE,
         ..RelayLimits::default()
     })
@@ -332,7 +332,7 @@ async fn revoke_wins_over_the_agent_leaving() {
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_relay_completes_with_wedged_session() {
     // The wedge is left in place (no wedge timeout) for the stop to meet.
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         wedge_timeout: Duration::from_secs(600),
         ..RelayLimits::default()
     })
@@ -351,7 +351,7 @@ async fn stop_relay_completes_with_wedged_session() {
 async fn agent_not_reading_output_ends_session() {
     // The wedge watchdog is kept out of the way: this is the stall rule. The agent
     // sends no input, so only its output can stall, however slow the target is.
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         stall_timeout: Duration::from_secs(1),
         wedge_timeout: Duration::from_secs(600),
         ..RelayLimits::default()
@@ -388,7 +388,7 @@ async fn agent_feeding_input_and_not_reading_output_is_held_back() {
     // first. On a busy machine the target can also stop reading for the timeout
     // before that, which is a stalled input. Which of two stalls is reported when the
     // output is held first is a unit test of the watchdog.
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         stall_timeout: Duration::from_secs(1),
         wedge_timeout: Duration::from_secs(600),
         ..RelayLimits::default()
@@ -452,7 +452,7 @@ async fn pty_full_environment_and_window_changes_fit_before_start() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_started_session_has_exactly_one_end() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         stall_timeout: Duration::from_secs(2),
         ..RelayLimits::default()
     })

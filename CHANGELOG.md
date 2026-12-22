@@ -47,6 +47,14 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- GitHub token calls that the broker's device cache may answer, and those that name no
+  permissions, are limited to 600 a minute per agent. Past that they get a `429` that
+  says when to try again.
+- The SSH relay paces connections that do not log in: after 100 at once from an
+  address, one gets its turn every 0.2 s, and after 200 overall, one every 0.1 s. New
+  connections wait for their turn, about 4 s at most. Up to 20 of an address and 40
+  overall wait at once, apart from the 5 and 10 that may log in at once; more are
+  refused. Connections that log in do not count.
 - Every error of an agent's proxied call that may have reached the API says that the call
   may have taken effect: a timeout, a lost connection, an answer refused for its
   size, compression or charset, and an internal error of the broker. An error from
