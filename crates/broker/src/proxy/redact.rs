@@ -8,6 +8,8 @@ use base64::engine::GeneralPurpose;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use zeroize::Zeroizing;
 
+mod wide;
+
 /// What every redacted region is replaced with.
 pub const MARKER: &[u8] = b"[REDACTED]";
 
@@ -24,6 +26,9 @@ const MAX_ENTITY_DIGITS: usize = 7;
 ///
 /// The base forms of each value are:
 /// - the value itself;
+/// - the value in UTF-16 and UTF-32, little and big endian, searched for only in
+///   the data as it is (the views [`redact`] adds read ASCII only, and these cover
+///   any other character and percent-encoded wide text);
 /// - its base64 in the standard and URL-safe alphabets, padded and unpadded;
 /// - for each of the three byte positions the value can start at inside a
 ///   3-byte group of a larger base64-encoded blob, in both alphabets, every
@@ -35,10 +40,20 @@ const MAX_ENTITY_DIGITS: usize = 7;
 ///
 /// Wiped on drop; never printed.
 pub struct Needles {
-    list: Vec<Zeroizing<Vec<u8>>>,
-    /// `list` with ASCII letters lowercased, for header names (see
+    exact: NeedleSet,
+    /// `exact` with ASCII letters lowercased, for header names (see
     /// [`redact_name`]).
-    folded: Vec<Zeroizing<Vec<u8>>>,
+    folded: NeedleSet,
+}
+
+type Needle = Zeroizing<Vec<u8>>;
+
+struct NeedleSet {
+    /// The values and their base64, searched for in the data and in its views.
+    text: Vec<Needle>,
+    /// The values in UTF-16 and UTF-32, searched for in the data only: a view has
+    /// already decoded them.
+    wide: Vec<Needle>,
 }
 
 impl Needles {
@@ -48,47 +63,53 @@ impl Needles {
     /// leaves an unwiped copy behind.
     #[must_use]
     pub fn new(secret: &str, header_value: &str) -> Self {
-        let mut list = Vec::new();
+        let mut text = Vec::new();
+        let mut wide = Vec::new();
         for value in [secret, header_value] {
             let bytes = value.as_bytes();
             if bytes.is_empty() {
                 continue;
             }
-            list.push(Zeroizing::new(bytes.to_vec()));
+            text.push(Zeroizing::new(bytes.to_vec()));
+            wide.extend(wide::forms(value));
             for engine in [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD] {
-                list.push(encode(engine, bytes));
+                text.push(encode(engine, bytes));
             }
             for engine in [&STANDARD_NO_PAD, &URL_SAFE_NO_PAD] {
                 for position in 0..3 {
                     if let Some(aligned) = aligned_base64(engine, bytes, position)
                         && aligned.len() >= MIN_MIDDLE
                     {
-                        list.push(aligned);
+                        text.push(aligned);
                     }
                 }
             }
         }
-        // Equal needles end up adjacent and are dropped (and wiped) by
-        // `dedup`.
-        list.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-        list.dedup();
-        let mut folded: Vec<_> = list
-            .iter()
-            .map(|needle| Zeroizing::new(needle.to_ascii_lowercase()))
-            .collect();
-        folded.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-        folded.dedup();
-        Self { list, folded }
+        let lowercase = |needles: &[Needle]| {
+            unique(
+                needles
+                    .iter()
+                    .map(|needle| Zeroizing::new(needle.to_ascii_lowercase()))
+                    .collect(),
+            )
+        };
+        let folded = NeedleSet {
+            text: lowercase(&text),
+            wide: lowercase(&wide),
+        };
+        let exact = NeedleSet {
+            text: unique(text),
+            wide: unique(wide),
+        };
+        Self { exact, folded }
     }
 }
 
-/// The length of the longest occurrence of any of `needles` at the start of
-/// `data`.
-fn longest_at(needles: &[Zeroizing<Vec<u8>>], data: &[u8], scratch: &mut Scratch) -> Option<usize> {
+/// `needles` without repeats, which are wiped.
+fn unique(mut needles: Vec<Needle>) -> Vec<Needle> {
+    needles.sort_unstable_by(|a, b| a.as_slice().cmp(b.as_slice()));
+    needles.dedup();
     needles
-        .iter()
-        .filter_map(|needle| match_len(needle, data, scratch))
-        .max()
 }
 
 fn encode(engine: &GeneralPurpose, bytes: &[u8]) -> Zeroizing<Vec<u8>> {
@@ -124,7 +145,8 @@ fn aligned_base64(
 
 impl fmt::Debug for Needles {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Needles({} redacted)", self.list.len())
+        let count = self.exact.text.len() + self.exact.wide.len();
+        write!(f, "Needles({count} redacted)")
     }
 }
 
@@ -136,8 +158,13 @@ struct Scratch {
     next: Vec<usize>,
 }
 
+/// The bytes that start a spelling of several bytes. Every other byte spells only
+/// itself, or a space if it is `+`.
+const ESCAPES: &[u8] = b"%\\&";
+
 /// Whether `rest` starts with a spelling of needle byte `b`, and in how
-/// many bytes, for each accepted form (see [`redact`] for the list).
+/// many bytes, for each accepted form (see [`redact`] for the list). A new form
+/// needs its first byte in [`ESCAPES`].
 fn spellings(b: u8, rest: &[u8]) -> [Option<usize>; 6] {
     let first = rest.first().copied();
     let json_short = match (b, rest.get(..2)) {
@@ -212,16 +239,25 @@ fn hex_byte(digits: Option<&[u8]>) -> Option<u8> {
 ///
 /// Forms can overlap (a needle `%` is both itself and the start of `%25`),
 /// so this tracks every data offset reachable after each needle byte, a set
-/// that stays tiny in practice. An offset whose first byte cannot start any
-/// spelling of the needle's first byte is rejected in O(1).
+/// that stays tiny in practice. The bytes written as themselves up to the first
+/// possible escape leave one offset, so they are compared directly, and most
+/// offsets are rejected there.
 fn match_len(needle: &[u8], data: &[u8], scratch: &mut Scratch) -> Option<usize> {
-    let (&first, _) = needle.split_first()?;
-    if spellings(first, data).iter().all(Option::is_none) {
+    let plain = needle
+        .iter()
+        .zip(data)
+        .take_while(|&(b, byte)| b == byte && !ESCAPES.contains(byte))
+        .count();
+    let Some(&b) = needle.get(plain) else {
+        return Some(plain);
+    };
+    let &byte = data.get(plain)?;
+    if !ESCAPES.contains(&byte) && (b, byte) != (b' ', b'+') {
         return None;
     }
     scratch.current.clear();
-    scratch.current.push(0);
-    for &b in needle {
+    scratch.current.push(plain);
+    for &b in &needle[plain..] {
         scratch.next.clear();
         for &at in &scratch.current {
             let rest = data.get(at..).unwrap_or_default();
@@ -243,10 +279,10 @@ fn match_len(needle: &[u8], data: &[u8], scratch: &mut Scratch) -> Option<usize>
 /// the number of markers written.
 ///
 /// Needles are the base forms listed on [`Needles`]: the raw secret and
-/// header value, their base64 (standard and URL-safe, padded and unpadded)
-/// and their alignment-independent base64 inside a larger blob. Each needle
-/// byte may appear in any of these spellings, mixed freely within one
-/// occurrence, and nothing else:
+/// header value, their UTF-16 and UTF-32 forms, their base64 (standard and
+/// URL-safe, padded and unpadded) and their alignment-independent base64
+/// inside a larger blob. Each needle byte may appear in any of these
+/// spellings, mixed freely within one occurrence, and nothing else:
 /// - the byte itself;
 /// - percent-encoded `%hh`, hex in either case;
 /// - `+` for a space;
@@ -256,20 +292,33 @@ fn match_len(needle: &[u8], data: &[u8], scratch: &mut Scratch) -> Option<usize>
 ///   and `&#NN;` / `&#xHH;` (hex in either case, up to 7 digits) for any
 ///   printable ASCII byte.
 ///
+/// Data that holds NUL bytes is also searched as UTF-16 and UTF-32 text, in
+/// either byte order and at any offset, for the values and their base64 in the
+/// same spellings: a server that escapes or base64-encodes the secret and then
+/// answers in one of those charsets is covered, declared or not. The marker is
+/// ASCII in every case, so wide text after one may read out of step.
+///
+/// Not caught: an occurrence written half in one of those charsets and half in
+/// another or in plain bytes. Each reading of the data sees only its own half. A
+/// server that converts whole texts does not write one. Nor is one converted
+/// twice, such as percent-encoded UTF-16 bytes written in UTF-16 again.
+///
 /// Every byte covered by any occurrence of any needle is removed: occurrences
 /// that overlap (a needle inside a longer one, or a periodic secret
 /// overlapping itself) merge into one region and one marker, so no tail of a
 /// secret survives a shorter match. Occurrences that only touch stay
 /// separate regions.
 ///
-/// Cost: for each offset and needle, an O(1) first-byte check; only offsets
-/// that pass it walk the needle, so a response is scanned in
-/// O(len × needles) plus O(needle length) per candidate offset. With about
-/// twenty needles of a few dozen bytes, 1 MiB is a few tens of millions of
-/// cheap steps at worst.
+/// Cost: one table lookup for each offset. Only an offset whose byte can start a
+/// needle tries each of them (about thirty), and each one that matches there walks
+/// on to its first difference. So the worst case is O(len × needle length), for data
+/// that keeps repeating the start of the secret. Data that holds a NUL byte is read
+/// twelve more times for the wide views, which hold four times its length in all.
+/// A NUL byte starts big-endian needles, so it is tried in the data itself; in the
+/// views, which are not searched for those, padding costs only the lookup.
 #[must_use]
 pub fn redact(data: &[u8], needles: &Needles) -> (Vec<u8>, u32) {
-    redact_with(data, &needles.list)
+    redact_with(data, &needles.exact)
 }
 
 /// [`redact`] for a header name. The HTTP stack lowercases names, so an
@@ -281,37 +330,81 @@ pub fn redact_name(name: &[u8], needles: &Needles) -> (Vec<u8>, u32) {
     redact_with(&name.to_ascii_lowercase(), &needles.folded)
 }
 
-fn redact_with(data: &[u8], needles: &[Zeroizing<Vec<u8>>]) -> (Vec<u8>, u32) {
+/// Where a region of the data starts and ends (exclusive).
+type Region = (usize, usize);
+
+fn redact_with(data: &[u8], needles: &NeedleSet) -> (Vec<u8>, u32) {
+    let text: Vec<&[u8]> = needles.text.iter().map(|needle| &needle[..]).collect();
+    let wide = needles.wide.iter().map(|needle| &needle[..]);
+    let all: Vec<&[u8]> = text.iter().copied().chain(wide).collect();
+    let mut found = occurrences(data, &all);
+    // ASCII text in a wide charset always has NUL bytes, and other text never.
+    if data.contains(&0) {
+        for view in wide::views(data) {
+            let in_view = occurrences(&view.text, &text);
+            found.extend(in_view.into_iter().map(|region| view.in_data(region)));
+        }
+        found.sort_unstable();
+    }
+    let mut regions = Vec::with_capacity(found.len());
+    for region in found {
+        add_region(&mut regions, region);
+    }
     let mut out = Vec::with_capacity(data.len());
-    let mut count = 0u32;
     let mut copied = 0;
-    let mut region: Option<(usize, usize)> = None;
-    let mut scratch = Scratch::default();
-    let mut close = |out: &mut Vec<u8>, (start, end): (usize, usize)| {
+    for &(start, end) in &regions {
         out.extend_from_slice(&data[copied..start]);
         out.extend_from_slice(MARKER);
         copied = end;
-        count = count.saturating_add(1);
-    };
-    for at in 0..data.len() {
-        let Some(len) = longest_at(needles, &data[at..], &mut scratch) else {
-            continue;
-        };
-        let end = at + len;
-        region = match region {
-            Some((start, region_end)) if at < region_end => Some((start, region_end.max(end))),
-            Some(done) => {
-                close(&mut out, done);
-                Some((at, end))
-            }
-            None => Some((at, end)),
-        };
-    }
-    if let Some(done) = region {
-        close(&mut out, done);
     }
     out.extend_from_slice(&data[copied..]);
-    (out, count)
+    (out, u32::try_from(regions.len()).unwrap_or(u32::MAX))
+}
+
+/// The regions of `data` that occurrences of `needles` cover, in order.
+fn occurrences(data: &[u8], needles: &[&[u8]]) -> Vec<Region> {
+    let starts = starts(needles);
+    let mut regions = Vec::new();
+    let mut scratch = Scratch::default();
+    for (at, &byte) in data.iter().enumerate() {
+        if !starts[usize::from(byte)] {
+            continue;
+        }
+        let longest = needles
+            .iter()
+            .filter_map(|needle| match_len(needle, &data[at..], &mut scratch))
+            .max();
+        if let Some(len) = longest {
+            add_region(&mut regions, (at, at + len));
+        }
+    }
+    regions
+}
+
+/// For each byte, whether an occurrence of one of `needles` can start with it.
+/// [`wide::NOT_ASCII`] and, for a secret that can be sent, NUL start none of the
+/// needles a view is searched for. Both can start a wide needle.
+fn starts(needles: &[&[u8]]) -> [bool; 256] {
+    let mut starts = [false; 256];
+    for &first in needles.iter().filter_map(|needle| needle.first()) {
+        starts[usize::from(first)] = true;
+        if first == b' ' {
+            starts[usize::from(b'+')] = true;
+        }
+    }
+    for &escape in ESCAPES {
+        starts[usize::from(escape)] = true;
+    }
+    starts
+}
+
+/// Add a region that starts no earlier than the last one, merging the two when
+/// they overlap.
+fn add_region(regions: &mut Vec<Region>, (start, end): Region) {
+    match regions.last_mut() {
+        Some((_, last_end)) if start < *last_end => *last_end = end.max(*last_end),
+        _ => regions.push((start, end)),
+    }
 }
 
 #[cfg(test)]
@@ -586,6 +679,30 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    /// A server that answers in a wide charset echoes each code unit with
+    /// its zero bytes, in either byte order.
+    #[test]
+    fn redact_utf16_and_utf32_echoes() {
+        let secret = "s3cr3t-t\u{e9}\u{1F511}-token";
+        let header = format!("Bearer {secret}");
+        let needles = Needles::new(secret, &header);
+        for value in [secret, header.as_str()] {
+            let units: Vec<u16> = value.encode_utf16().collect();
+            let scalars: Vec<u32> = value.chars().map(u32::from).collect();
+            for wide in [
+                units
+                    .iter()
+                    .flat_map(|u| u.to_le_bytes())
+                    .collect::<Vec<u8>>(),
+                units.iter().flat_map(|u| u.to_be_bytes()).collect(),
+                scalars.iter().flat_map(|c| c.to_le_bytes()).collect(),
+                scalars.iter().flat_map(|c| c.to_be_bytes()).collect(),
+            ] {
+                assert_redacted_once(&needles, &wide);
             }
         }
     }

@@ -1017,19 +1017,21 @@ The broker refuses, with a message that names the rule (exit 1):
 
 - a URL that is not on the secret's origin, not `https`, or whose path is
   outside the allowed prefix or has dot segments, `//`, `;`, `\` or encoded
-  separators;
+  separators, a `%` without two hex digits, or escapes of control characters or that are not UTF-8;
 - a method or path the policy, narrowed to the grant, does not allow;
 - more than 100 headers;
 - headers you may not set: `Host`, `Content-Length`, `Connection` and other
   hop-by-hop headers, the secret's own header, `Accept-Encoding`, `Range`,
-  `If-Range`, method or URL override headers, and forwarding or
+  `If-Range`, `Accept-Charset` (and a `charset` other than `utf-8` in `Accept` or
+  `Content-Type`), method or URL override headers, and forwarding or
   host-override headers (`Forwarded`, `Via`, `X-Forwarded-*`, `X-Original-*`,
   `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`, `X-Real-IP`, `X-Host`) and
   client-address headers (`X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`,
-  `*-Client-IP`).
+  `*-Client-IP`). Punctuation does not matter: `X_Real_IP` is `X-Real-IP`.
 
 Redirects are not followed; a 3xx comes back to you as is. Responses over
-the broker's size limit (1 MiB by default) or compressed are an error, and
+the broker's size limit (1 MiB by default), compressed or in a charset it cannot check are an error (the API did answer, so the call
+may have taken effect: find out before repeating one that changes something), and
 the secret is replaced by `[REDACTED]` wherever it shows up in a response. A
 call takes at most 30 seconds. If the owner changes the secret's policy
 after you were approved, or revokes the grant, or the grant expires, the
