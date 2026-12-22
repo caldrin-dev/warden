@@ -33,14 +33,16 @@ anything else you would not publish.
 
 1. Find or open an issue first, unless the change is small. A change that
    affects the design or the security model should be agreed there before you
-   write it.
+   write it. The maintainer's own work is tracked in
+   [beads](AGENTS.md#tracking-work-beads) instead, which you do not need.
 2. Read [`AGENTS.md`](AGENTS.md). It holds the rules for everyone, people and
    coding agents alike: ground rules, the repository layout, the checks to run,
    and how changes and releases work.
 3. Before you touch anything that handles secrets, grants or approval, read
    the [threat model](docs/threat-model.md).
 4. Set up your tools with [Building and dependencies](docs/building.md).
-5. Open one pull request per issue, and fill in
+5. Run `scripts/gate.sh`, which runs the checks CI runs.
+6. Open one pull request per issue, and fill in
    [the template](.github/pull_request_template.md). Say what you tested and
    what you did not.
 
@@ -98,7 +100,7 @@ A pull request can be merged when:
 
 - every required check passes;
 - every commit is signed off, as above;
-- it follows `AGENTS.md`, including its rules on secrets, lints, dependencies
+- it follows `AGENTS.md`, including its rules on secrets, dependencies
   and private details;
 - it meets the test policy below;
 - user-visible changes have a line in the changelog, and the docs match the new

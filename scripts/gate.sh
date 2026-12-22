@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Runs the checks a change must pass before it is pushed. The jobs of
+# .github/workflows/ci.yml call this script for the same checks, so there is one
+# list, here, and a check added to a group below runs in CI too. CI runs `dco` and
+# `zizmor` in workflows of their own, and also what only its runners can do: the
+# release binaries, the image and coverage.
+#
+# Usage: scripts/gate.sh [--base <rev>] [<check or group>...]
+#   With no check named, runs them all, and stops at the first that fails.
+#   --base  what the change is compared with, for dco and crate-age. The default
+#           is origin/main.
+#
+# Groups:
+#   lint     fmt fuzz-lock reqwest demo plugin-version sign-release clippy doc
+#   test     nextest doctest
+# Other checks:
+#   deny scripts crate-age dco zizmor
+#
+# WARDEN_DENY_IMAGE names an image built from cargo-deny-action, for `deny` to use
+# in place of an installed cargo-deny. CI sets it.
+#
+# AGENTS.md ("Before you push") says which tools and test variables this needs.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+usage() {
+  sed -n '2,/^set /s/^# \{0,1\}//p' scripts/gate.sh >&2
+  exit 2
+}
+
+# The CI scripts need Python 3.12. macOS's own python3 is older, and uv, which
+# zizmor needs anyway, can supply one.
+python() {
+  if python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2> /dev/null; then
+    python3 -I "$@"
+  else
+    uv run --quiet --no-project --python 3.13 python -I "$@"
+  fi
+}
+
+run_deny() {
+  local manifest
+  local cargo_deny=(cargo deny)
+  if [ -n "${WARDEN_DENY_IMAGE:-}" ]; then
+    # The action's entrypoint takes a toolchain override and three optional
+    # authentication inputs before the cargo-deny arguments.
+    cargo_deny=(docker run --rm -v "$PWD:/github/workspace" -w /github/workspace
+      "$WARDEN_DENY_IMAGE" '' '' '' '')
+  fi
+  for manifest in Cargo.toml fuzz/Cargo.toml; do
+    "${cargo_deny[@]}" --log-level warn --manifest-path "$manifest" --all-features check
+  done
+}
+
+# Lints and tests .github/scripts, with ruff at its pinned hash.
+run_scripts() {
+  lint_env=$(mktemp -d)
+  python -m venv "$lint_env"
+  "$lint_env/bin/pip" install --quiet --disable-pip-version-check --require-hashes \
+    --only-binary :all: -r .github/requirements-lint.txt
+  "$lint_env/bin/ruff" check .github/scripts
+  "$lint_env/bin/ruff" format --check .github/scripts
+  python -m unittest discover -s .github/scripts -p 'test_*.py'
+}
+
+run() {
+  echo "==> $1"
+  case "$1" in
+    fmt) cargo fmt --check ;;
+    # Refuses a stale fuzz/Cargo.lock.
+    fuzz-lock) cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null ;;
+    reqwest) scripts/check-no-reqwest-decompression.sh ;;
+    demo) scripts/check-demo-not-shipped.sh ;;
+    plugin-version) scripts/check-plugin-version.sh ;;
+    sign-release) scripts/test-sign-release.sh ;;
+    clippy) cargo clippy --workspace --all-targets --all-features --locked -- -D warnings ;;
+    doc) RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked ;;
+    # nextest runs the test binaries in parallel and lists every failure
+    # (.config/nextest.toml: no fail-fast, no retries); it does not run doctests.
+    nextest) cargo nextest run --workspace --all-features --locked ;;
+    doctest) cargo test --doc --workspace --all-features --locked ;;
+    deny) run_deny ;;
+    scripts) run_scripts ;;
+    crate-age) python .github/scripts/crate_age.py --base "$base" ;;
+    dco) python .github/scripts/dco.py pull-request --base "$base" --head HEAD ;;
+    zizmor) uvx zizmor@1.31.1 . ;;
+  esac
+}
+
+base=origin/main
+if [ "${1:-}" = --base ]; then
+  [ -n "${2:-}" ] || usage
+  base=$2
+  shift 2
+fi
+[ "$#" -gt 0 ] || set -- dco lint test deny scripts crate-age zizmor
+
+# Every name is resolved before anything runs, so that a mistyped one is refused
+# at once and never passes by running nothing.
+checks=()
+for name in "$@"; do
+  case "$name" in
+    lint) checks+=(fmt fuzz-lock reqwest demo plugin-version sign-release clippy doc) ;;
+    test) checks+=(nextest doctest) ;;
+    fmt | fuzz-lock | reqwest | demo | plugin-version | sign-release | clippy | doc | \
+      nextest | doctest | deny | scripts | crate-age | dco | zizmor) checks+=("$name") ;;
+    *)
+      echo "error: no such check: $name" >&2
+      usage
+      ;;
+  esac
+done
+
+current=
+lint_env=
+finish() {
+  local status=$?
+  [ -z "$lint_env" ] || rm -rf "$lint_env"
+  [ "$status" -eq 0 ] || echo "FAILED: $current" >&2
+}
+trap finish EXIT
+for current in "${checks[@]}"; do
+  run "$current"
+done
+echo "ok: ${checks[*]}"

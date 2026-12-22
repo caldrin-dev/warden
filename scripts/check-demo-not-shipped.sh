@@ -45,14 +45,21 @@ fi
 if offending="$(grep -rIlw -e demo -e warden-demo crates/broker/src crates/broker/Cargo.toml)"; then
   fail "the broker mentions the demo: $offending"
 fi
-identities="$(grep -rn --exclude-dir=testkit --exclude=testkit.rs 'impl IdentitySource for' crates/broker/src)"
-case "$identities" in
-  *$'\n'*) fail "more than one identity source in the broker: $identities" ;;
-  *'TailscaleServeIdentity'*) ;;
-  *) fail "the broker's identity source is not TailscaleServeIdentity: $identities" ;;
-esac
-grep -q 'identity: Arc::new(TailscaleServeIdentity)' crates/broker/src/main.rs \
-  || fail "warden-server does not use TailscaleServeIdentity"
+# Every line of code that names the trait or Tailscale's source, whatever its
+# spelling or its file: a second implementation, an alias or another wiring adds or
+# changes one. A legitimate change to these lines is made here as well.
+identities="$(grep -rnwE --include='*.rs' 'IdentitySource|TailscaleServeIdentity' crates/broker/src \
+  | grep -vE '^crates/broker/src/testkit(\.rs:|/)' \
+  | sed -E 's/^[^:]*:[0-9]+:[[:space:]]*//' | grep -v '^//' | LC_ALL=C sort)"
+expected_identities='identity: Arc::new(TailscaleServeIdentity),
+impl IdentitySource for TailscaleServeIdentity {
+pub identity: Arc<dyn IdentitySource>,
+pub struct TailscaleServeIdentity;
+pub trait IdentitySource: Send + Sync + '\''static {
+use crate::identity::IdentitySource;
+use warden_broker::identity::TailscaleServeIdentity;'
+[ "$identities" = "$expected_identities" ] \
+  || fail "the broker's identity sources or their use changed: $identities"
 
 # 3. The Dockerfile builds only warden-server, and the image holds only that.
 # Any cargo command at all, so that an alias such as `cargo b` cannot pass.

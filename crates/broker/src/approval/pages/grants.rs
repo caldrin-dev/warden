@@ -109,7 +109,7 @@ fn live_area(grant: &ActiveGrant, live: Option<&LiveGrant<'_>>) -> Html {
                     }
                     @for call in calls {
                         li {
-                            code { bdi { (call.method) " " (call.path) } }
+                            code { bdi.said { (call.method) " " (call.path) } }
                             span { "since " (clock(call.started_at)) }
                         }
                     }
@@ -215,7 +215,7 @@ fn grant_card(
                     }
                 }
                 (grant_access(grant))
-                span.detail { bdi { (grant.request.goal) } }
+                span.detail { bdi.said { (grant.request.goal) } }
             }
             (live_area(grant, live))
             div.grant-actions {

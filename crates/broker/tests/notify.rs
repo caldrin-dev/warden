@@ -32,7 +32,7 @@ fn ha(server: &MockServer) -> Arc<dyn Notifier> {
 
 fn ntfy(server: &MockServer) -> Arc<dyn Notifier> {
     let url = Url::parse(&format!("{}/warden", server.uri())).unwrap();
-    Arc::new(Ntfy::new(url, None).unwrap())
+    Arc::new(Ntfy::new(SecretUrl::new(url), None).unwrap())
 }
 
 fn request(goal: &str) -> CreateRequest {
@@ -81,7 +81,9 @@ async fn ntfy_sets_click_title_priority_and_bearer() {
         .mount(&server)
         .await;
     let url = Url::parse(&format!("{}/warden", server.uri())).unwrap();
-    let n = Ntfy::new(url, Some(SecretString::from("tk_secret".to_owned()))).unwrap();
+    let token = SecretString::from("tk_secret".to_owned());
+    let n = Ntfy::new(SecretUrl::new(url), Some(token)).unwrap();
+    assert!(!format!("{n:?}").contains("/warden"));
     assert_eq!(n.ring(&bell()).await.unwrap(), "ntfy");
     let received = server.received_requests().await.unwrap();
     assert_eq!(received[0].body, b"update packages");
@@ -254,7 +256,7 @@ fn ha_settings(server: &MockServer) -> ChannelSettings {
 
 fn ntfy_settings(server: &MockServer) -> ChannelSettings {
     ChannelSettings::Ntfy {
-        url: Url::parse(&format!("{}/warden", server.uri())).unwrap(),
+        url: SecretUrl::new(Url::parse(&format!("{}/warden", server.uri())).unwrap()),
         token: None,
     }
 }
