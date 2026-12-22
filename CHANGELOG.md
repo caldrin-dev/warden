@@ -30,6 +30,9 @@ start on some that it accepted. See
 - Secrets read from `*_FILE` settings are no longer copied into memory that is
   not wiped while the configuration is read.
 - The ntfy topic URL is redacted in debug output, like the webhook URL.
+- The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
+  (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
+  change needs no database migration.
 
 ## [0.27.0] - 2026-12-19
 
