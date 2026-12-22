@@ -336,8 +336,9 @@ publishes it as a Serve TCP forward, if you have relay targets.
 cost: a compromised host gets every secret. 1Password stays the recommendation.
 
 warden reads its policy (targets, API secrets, the SSH CA key) from a
-1Password vault through a [1Password Connect][connect] server. Nothing is
-cached: an edit in 1Password takes effect on the next request.
+1Password vault through a [1Password Connect][connect] server. An edit in
+1Password takes effect on the next request; `warden list` can take up to a
+minute to show it.
 
 [connect]: https://developer.1password.com/docs/connect/
 

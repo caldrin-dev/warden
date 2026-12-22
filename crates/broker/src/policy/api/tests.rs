@@ -328,3 +328,59 @@ fn value_format_parse_and_render() {
     assert!(ValueFormat::parse("x\r\n{{secret}}").is_err());
     assert!(ValueFormat::parse("{{secret}}\0").is_err());
 }
+
+#[test]
+fn path_escapes_must_be_well_formed_utf8() {
+    for bad in [
+        // A lenient server decoding twice rebuilds `..` or `/` from these.
+        "/api/%%32%65%%32%65/admin",
+        "/api/%2%65/x",
+        "/api/%%32%66x",
+        "/api/%",
+        "/api/%2",
+        "/api/%zz",
+        "/api/%+1",
+        // Overlong and otherwise invalid UTF-8, a surrogate and Latin-1.
+        "/api/%e0%80%ae/x",
+        "/api/%f0%80%80%ae/x",
+        "/api/%ed%a0%80",
+        "/api/%E9",
+        "/api/%C3",
+        "/api/%C3x%A9",
+        // Control characters, which some servers drop or stop at.
+        "/api/..%00/x",
+        "/api/.%09./x",
+        "/api/.%0a./x",
+        "/api/.%0D./x",
+        "/api/%1F",
+        "/api/%7f",
+    ] {
+        assert!(super::check_path_prefix(bad).is_err(), "{bad}");
+    }
+    for good in [
+        "/api/%C3%A9",
+        "/api/%e2%82%AC/x",
+        "/api/a%20b",
+        "/api/%7E",
+        "/api/%C3%A9t%C3%A9",
+    ] {
+        assert_eq!(super::check_path_prefix(good), Ok(()), "{good}");
+    }
+}
+
+#[test]
+fn reserved_headers_are_matched_in_any_punctuation() {
+    for name in [
+        "proxy_authorization",
+        "proxy.connection",
+        "content_length",
+        "transfer_encoding",
+        "keep_alive",
+    ] {
+        let header = HeaderName::from_bytes(name.as_bytes()).unwrap();
+        assert!(super::is_reserved_header(&header), "{name}");
+    }
+    assert!(!super::is_reserved_header(&HeaderName::from_static(
+        "x_trace"
+    )));
+}

@@ -9,10 +9,9 @@
 
 use sha2::{Digest as _, Sha256};
 use warden_broker_proto::release::{self, CommitId, ReleaseSteps, ReleaseTag, RepoName};
-use warden_broker_proto::{Access, AgentName, CreatedResponse};
+use warden_broker_proto::{Access, AgentName};
 
-use super::limits::Slot;
-use super::{RequestError, Requests, Scope, release_version};
+use super::{RequestError, Requests, release_version};
 use crate::github_release::{GithubError, ReleaseClient};
 use crate::policy::{PolicyError, ReleaseAppKey, ReleaseSigningKey};
 
@@ -182,29 +181,6 @@ impl Requests {
             key,
             app,
         })
-    }
-
-    /// What can be answered about a release request without reading the backend or
-    /// asking GitHub: the agent's pending request in the same slot, or the refusal that its limits
-    /// make. A duplicate is not new, so it is let through the limits as `insert`
-    /// lets it; `insert` still enforces them on a request that is stored.
-    ///
-    /// # Errors
-    /// [`RequestError::Limited`], or storage failures.
-    pub(super) async fn release_answered_locally(
-        &self,
-        agent: &AgentName,
-        dedupe_key: &str,
-    ) -> Result<Option<CreatedResponse>, RequestError> {
-        // A stale pending row past its expiry must not hold the slot.
-        self.expire_due(Scope::Dedupe(dedupe_key.to_owned()))
-            .await?;
-        if let Some(existing) = self.pending_in_slot(dedupe_key).await? {
-            return Ok(Some(existing));
-        }
-        self.check_limits_first(agent, Slot::Known(dedupe_key))
-            .await?;
-        Ok(None)
     }
 
     /// Check a release request against GitHub: the commit, the tag and the

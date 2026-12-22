@@ -26,6 +26,8 @@ pub struct FakeBackend {
     targets: Mutex<HashMap<String, (SshTarget, Option<RelayCredential>)>>,
     api_secrets: Mutex<HashMap<String, (ApiSecretPolicy, Zeroizing<String>)>>,
     api_swap: Mutex<Option<(ApiSecretPolicy, Zeroizing<String>)>>,
+    api_lists: std::sync::atomic::AtomicUsize,
+    api_list_hold: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     ca: PrivateKey,
     commit_signing: Mutex<Option<PrivateKey>>,
     commit_signing_outage: Mutex<Option<String>>,
@@ -71,6 +73,8 @@ impl FakeBackend {
             targets: Mutex::new(HashMap::from([(pi.name.as_str().to_owned(), (pi, None))])),
             api_secrets: Mutex::new(HashMap::new()),
             api_swap: Mutex::new(None),
+            api_lists: std::sync::atomic::AtomicUsize::new(0),
+            api_list_hold: Mutex::new(None),
             ca: PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
                 .expect("CA key generation"),
             commit_signing: Mutex::new(Some(
@@ -240,6 +244,24 @@ impl FakeBackend {
     /// If the lock is poisoned.
     pub fn set_api_outage(&self, detail: Option<&str>) {
         *self.api_outage.lock().expect("outage lock poisoned") = detail.map(str::to_owned);
+    }
+
+    /// Make the next listing of the API secrets answer, with what it found when it
+    /// began, only once the returned sender is used or dropped. Later ones do not
+    /// wait.
+    ///
+    /// # Panics
+    /// If the lock is poisoned.
+    pub fn hold_next_api_list(&self) -> tokio::sync::oneshot::Sender<()> {
+        let (release, held) = tokio::sync::oneshot::channel();
+        *self.api_list_hold.lock().expect("hold lock poisoned") = Some(held);
+        release
+    }
+
+    /// How many times listing the API secrets was tried.
+    #[must_use]
+    pub fn api_lists(&self) -> usize {
+        self.api_lists.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Add or replace an API secret and its value right after the next API
@@ -797,7 +819,7 @@ impl SecretBackend for FakeBackend {
     }
 
     async fn list_api_secrets(&self) -> Result<Vec<ApiSecretPolicy>, PolicyError> {
-        Self::outage(&self.api_outage)?;
+        let outage = Self::outage(&self.api_outage);
         let mut secrets: Vec<ApiSecretPolicy> = self
             .api_secrets
             .lock()
@@ -806,7 +828,18 @@ impl SecretBackend for FakeBackend {
             .map(|(policy, _)| policy.clone())
             .collect();
         secrets.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
-        Ok(secrets)
+        let held = self
+            .api_list_hold
+            .lock()
+            .map_err(|_| PolicyError::Unavailable("fake backend lock poisoned".to_owned()))?
+            .take();
+        self.api_lists
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(held) = held {
+            // A dropped sender releases the listing as well.
+            let _ = held.await;
+        }
+        outage.map(|()| secrets)
     }
 
     async fn has_release_signing(&self) -> Result<bool, PolicyError> {

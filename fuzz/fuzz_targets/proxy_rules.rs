@@ -23,8 +23,11 @@ const MAX_BODY: usize = 1024;
 /// cannot hold a space, so a refusal that names a header cannot repeat this.
 const SENTINEL: &str = "zq7 sentinel";
 /// Headers that may never pass: the secret's own, framing and routing,
-/// compression and ranges (which hide the secret from redaction), and overrides.
-const NEVER_SENT: [&str; 17] = [
+/// compression, ranges and response charsets (which hide the secret from
+/// redaction), and overrides. Compared with every other character than a letter
+/// or a digit read as `-`, as CGI-style servers read it.
+const NEVER_SENT: [&str; 18] = [
+    "accept-charset",
     "x-api-key",
     "host",
     "content-length",
@@ -83,6 +86,31 @@ fn check_path(path: &str, prefix: &str) {
     for encoded in ["%2e", "%2f", "%5c", "%3b", "%25", "%c0", "%c1", "%u"] {
         assert!(!lower.contains(encoded), "{path} holds {encoded}");
     }
+    assert!(decodes_to_utf8(path), "{path} has a malformed escape");
+}
+
+/// Whether every `%` has two hex digits and the decoded path is UTF-8.
+fn decodes_to_utf8(path: &str) -> bool {
+    let mut pieces = path.as_bytes().split(|&b| b == b'%');
+    let mut decoded = pieces.next().unwrap_or_default().to_vec();
+    for piece in pieces {
+        let Some((digits, rest)) = piece.split_at_checked(2) else {
+            return false;
+        };
+        if !digits.iter().all(u8::is_ascii_hexdigit) {
+            return false;
+        }
+        let Some(byte) = std::str::from_utf8(digits)
+            .ok()
+            .and_then(|d| u8::from_str_radix(d, 16).ok())
+        else {
+            return false;
+        };
+        decoded.push(byte);
+        decoded.extend_from_slice(rest);
+    }
+    // Nor does an escape stand for an ASCII control character.
+    String::from_utf8(decoded).is_ok_and(|text| !text.chars().any(|c| c.is_ascii_control()))
 }
 
 fn check_prepared(policy: &ApiSecretPolicy, req: &ProxyRequest, prepared: &Prepared) {
@@ -100,11 +128,43 @@ fn check_prepared(policy: &ApiSecretPolicy, req: &ProxyRequest, prepared: &Prepa
     assert_ne!(prepared.method, Method::CONNECT);
     assert_ne!(prepared.method, Method::TRACE);
 
-    for name in prepared.headers.keys() {
+    for (name, value) in &prepared.headers {
+        let folded = name
+            .as_str()
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
         assert!(
-            !NEVER_SENT.contains(&name.as_str()) && !name.as_str().starts_with("proxy-"),
+            !NEVER_SENT.contains(&folded.as_str()) && folded != "x-real-ip",
             "{name} passed"
         );
+        // The families, whatever comes after or before.
+        let prefixes = [
+            "proxy-",
+            "x-forwarded-",
+            "x-original-",
+            "x-rewrite-",
+            "x-envoy-",
+            "x-override-",
+            "x-http-method",
+        ];
+        let suffixes = ["-client-ip", "-connecting-ip", "-clientip"];
+        assert!(
+            !prefixes.iter().any(|p| folded.starts_with(p))
+                && !suffixes.iter().any(|s| folded.ends_with(s)),
+            "{name} passed"
+        );
+        if folded == "accept" || folded == "content-type" {
+            let value = String::from_utf8_lossy(value.as_bytes()).to_ascii_lowercase();
+            // Whatever mentions a charset is a plain `charset=` naming UTF-8 or
+            // its ASCII subset: not `charset*=`, nor inside another parameter.
+            for part in value.split([';', ',']).filter(|p| p.contains("charset")) {
+                let (parameter, asked) = part.split_once('=').unwrap_or((part, ""));
+                assert!(
+                    parameter.trim().ends_with("charset")
+                        && ["utf-8", "utf8", "us-ascii"].contains(&asked.trim().trim_matches('"')),
+                    "{name} names another charset"
+                );
+            }
+        }
     }
 
     assert!(prepared.body.len() <= MAX_BODY);

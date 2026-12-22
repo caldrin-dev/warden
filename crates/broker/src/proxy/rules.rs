@@ -8,7 +8,8 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use url::Url;
 use warden_broker_proto::{ProxyRequest, under_prefix};
 
-use crate::policy::{ApiSecretPolicy, check_path_prefix, is_reserved_header};
+use super::charset::names_only_utf8;
+use crate::policy::{ApiSecretPolicy, check_path_prefix, folded_header_name, is_reserved_header};
 
 /// A request that passed [`check`], ready to be sent once the secret header
 /// is added. Holds nothing the agent did not send.
@@ -34,7 +35,8 @@ pub enum Refusal {
     /// The path is outside the allowed prefix or not in plain form.
     #[error(
         "URL path is not allowed: it must be under the allowed path prefix and \
-         contain no dot segments, encoded dots or slashes, backslashes, \"//\" or \";\""
+         contain no dot segments, encoded dots, slashes or control characters, \
+         malformed or non-UTF-8 escapes, backslashes, \"//\" or \";\""
     )]
     Path,
     /// The method is not allowed for this secret.
@@ -84,12 +86,14 @@ const SCHEME_PREFIX: &str = "https://";
 
 /// Headers an agent may not set although they are not reserved:
 /// `Accept-Encoding`, `Range` and `If-Range` would let the response carry the
-/// secret compressed or in fragments that redaction cannot see; the method
+/// secret compressed or in fragments that redaction cannot see, and
+/// `Accept-Charset` in an encoding it has no form for; the method
 /// and URL overrides make some servers apply another method or path than the
 /// one checked; the forwarding, host-override and client-address headers (`Via`
 /// included) make some servers (and the proxies in front of them) route to
 /// another virtual host or path prefix, or trust another client.
-const REFUSED_HEADERS: [&str; 33] = [
+const REFUSED_HEADERS: [&str; 34] = [
+    "accept-charset",
     "accept-encoding",
     "range",
     "if-range",
@@ -141,8 +145,8 @@ const REFUSED_PREFIXES: [&str; 6] = [
 /// that CDNs and proxies name after themselves (`CF-Connecting-IP`).
 const REFUSED_SUFFIXES: [&str; 3] = ["-client-ip", "-connecting-ip", "-clientip"];
 
-/// Whether an agent may not set the header called `name` (lower case, as
-/// [`HeaderName`] holds it), by name, prefix or suffix.
+/// Whether an agent may not set the header called `name` (as
+/// [`folded_header_name`] gives it), by name, prefix or suffix.
 fn is_refused_header(name: &str) -> bool {
     REFUSED_HEADERS.contains(&name)
         || REFUSED_PREFIXES.iter().any(|p| name.starts_with(p))
@@ -213,6 +217,7 @@ fn check_headers(policy: &ApiSecretPolicy, raw: &[(String, String)]) -> Result<H
             "at most {MAX_HEADERS} are allowed"
         )));
     }
+    let secret_header = folded_header_name(policy.header.as_str());
     let mut headers = HeaderMap::with_capacity(raw.len());
     for (name, value) in raw {
         if [name, value]
@@ -225,8 +230,14 @@ fn check_headers(policy: &ApiSecretPolicy, raw: &[(String, String)]) -> Result<H
         }
         let name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| Refusal::Header("invalid header name".to_owned()))?;
-        if name == policy.header || is_reserved_header(&name) || is_refused_header(name.as_str()) {
+        let folded = folded_header_name(name.as_str());
+        if folded == secret_header || is_reserved_header(&name) || is_refused_header(&folded) {
             return Err(Refusal::Header(format!("\"{name}\" may not be set")));
+        }
+        if matches!(folded.as_str(), "accept" | "content-type") && !names_only_utf8(value) {
+            return Err(Refusal::Header(format!(
+                "\"{name}\" may name no charset but utf-8"
+            )));
         }
         let value = HeaderValue::from_str(value)
             .map_err(|_| Refusal::Header(format!("invalid value for \"{name}\"")))?;
@@ -409,6 +420,8 @@ mod tests {
             "//api/x",
             "/api/x//y",
             "/api/x;jsessionid=1",
+            "/api/%%32%65%%32%65/admin",
+            "/api/%e0%80%ae/x",
             "/api/..;/admin",
             "/api;/x",
             "/admin",
@@ -596,6 +609,93 @@ mod tests {
             "Idempotency-Key",
         ] {
             assert!(check(&p, &with_header(name, "x"), MAX).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn rules_refuse_other_punctuation_spellings_of_refused_headers() {
+        let p = policy("/", &[Method::GET]);
+        for name in [
+            "X_Api_Key",
+            "x.api.key",
+            "X_Forwarded_Host",
+            "X_HTTP_Method_Override",
+            "X-HTTP_Method",
+            "X_Original_URL",
+            "X_Real_IP",
+            "X.Real.IP",
+            "CF_Connecting_IP",
+            "My_Client_IP",
+            "Accept_Encoding",
+            "Accept_Charset",
+            "Proxy_Authorization",
+            "Content_Length",
+        ] {
+            assert!(
+                matches!(
+                    check(&p, &with_header(name, "x"), MAX),
+                    Err(Refusal::Header(_))
+                ),
+                "{name}"
+            );
+        }
+        assert!(check(&p, &with_header("X_Trace", "x"), MAX).is_ok());
+        // The policy's own header may be the one with the underscore.
+        let mut p = policy("/", &[Method::GET]);
+        p.header = HeaderName::from_static("api_key");
+        assert!(matches!(
+            check(&p, &with_header("Api-Key", "x"), MAX),
+            Err(Refusal::Header(_))
+        ));
+    }
+
+    #[test]
+    fn rules_refuse_response_charsets_other_than_utf8() {
+        let p = policy("/", &[Method::GET]);
+        for (name, value) in [
+            ("Accept-Charset", "utf-8"),
+            ("Accept", "application/json;charset=UTF-16"),
+            ("Accept", "application/json; CharSet = \"utf-32\""),
+            (
+                "Accept",
+                "text/html, application/json;q=0.9;charset=utf-16le",
+            ),
+            (
+                "Accept",
+                "application/json;charset=utf-8, text/plain;charset=ucs-2",
+            ),
+            ("Accept", "application/json;charset*=us-ascii''utf-16"),
+            ("Accept", "application/json;charset"),
+            ("Accept", "application/json;charset="),
+            ("Accept", "application/json;charset*=utf-8''utf-8"),
+            ("Accept", "application/json;charset=iso-8859-1"),
+            ("Accept", "application/json;q=1 charset=utf-16"),
+            ("Content-Type", "application/json; charset=utf-16"),
+            ("Content_Type", "text/plain;charset=\"UTF-32\""),
+            ("Content-Type", "text/plain; charset=ibm037"),
+        ] {
+            assert!(
+                matches!(
+                    check(&p, &with_header(name, value), MAX),
+                    Err(Refusal::Header(_))
+                ),
+                "{name}: {value}"
+            );
+        }
+        for value in [
+            "application/json",
+            "application/json;charset=utf-8",
+            "application/json; charset=\"UTF-8\"; q=0.5, */*",
+            "application/vnd.github+json",
+            "application/json; charset=utf8",
+            "text/plain; charset=US-ASCII",
+        ] {
+            for name in ["Accept", "Content-Type"] {
+                assert!(
+                    check(&p, &with_header(name, value), MAX).is_ok(),
+                    "{name}: {value}"
+                );
+            }
         }
     }
 

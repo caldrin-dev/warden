@@ -11,13 +11,14 @@ use super::{API_TAG, ItemSummary, OnePasswordConnect, TARGET_TAG};
 use crate::policy::{ApiSecretPolicy, PolicyError, SshTarget};
 
 /// What to do with the outcome of reading one item for the listing: keep the
-/// value, leave the item out (logged by its title only), or fail the listing.
+/// value, leave the item out (logged with the reason, which names a field and
+/// never quotes its value), or fail the listing.
 fn kept<T>(title: &str, result: Result<T, PolicyError>) -> Result<Option<T>, PolicyError> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(PolicyError::Unavailable(detail)) => Err(PolicyError::Unavailable(detail)),
-        Err(_) => {
-            tracing::warn!(item = %title, "item left out of the listing");
+        Err(e) => {
+            tracing::warn!(item = %title, error = %e, "item left out of the listing");
             Ok(None)
         }
     }

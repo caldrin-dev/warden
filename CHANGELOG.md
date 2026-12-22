@@ -46,6 +46,12 @@ All notable changes to this project are recorded here. The format follows
   relay on, its host key is in a directory that others can write to. Before,
   only the database's directory was checked. `warden-server doctor` checks
   each separate directory too.
+- The log line for an item left out of the listing says why, naming the field
+  and never its value.
+- When a proxied call's answer is refused for its compression or charset, the
+  502 says that the call may have taken effect. The `proxy_call` audit entry
+  of any failed call has the upstream's status and the bytes received, if an
+  answer had started.
 - The server refuses to start when one of those directories, or the
   database's, belongs to a user other than warden's and root.
 - `warden hook check` now has one limit on the directory entries and files it
@@ -161,7 +167,29 @@ All notable changes to this project are recorded here. The format follows
 ### Security
 
 - A request over the agent's limits is refused before the secret backend is
-  read. One that may repeat a pending API request still reads its policy.
+  read.
+- Every request that makes the broker read the secret backend counts towards the
+  agent's limit on new requests, including one that the policy refuses or that
+  fails. A repeat of a pending request, or of a live device read, is answered
+  without reading the backend and does not count; an API request must ask for the
+  same methods and path in the same words. A device that repeats a read after its
+  policy changed learns so when it uses the grant, and is told to revoke it and ask
+  again.
+- `POST /v1/github-token` calls that check an automatic approval rule have a limit
+  of their own, as large as the one on new requests and apart from it: calls that
+  fail do not hold back requests, nor requests such calls. A call counts before the
+  broker reads the GitHub App, also when the rule does not cover it, and one that
+  names no permission but `metadata:read` is refused without reading it. The `429`
+  says which limit it is.
+- A renewal the owner starts that a limit refuses is no longer recorded in the
+  audit log as a refused request of the agent, and an agent's refused requests,
+  those for a GitHub token included, do not hold a renewal back.
+- The broker answers `GET /v1/offers`, which `warden list`, `warden prime` and the
+  session-start hook call, from memory for up to a minute instead of reading every
+  target and API secret item for each call. When something could not be read, it
+  tries again after 5 seconds. An item the owner adds, changes, hides or removes
+  can take up to a minute to show in the list; requests, approvals and uses still
+  read the policy each time.
 - The broker answers `GET /v1/commit-signing/key` from memory for up to a
   minute instead of reading the signing key for each call. After a failed read
   it waits 5 seconds before it tries again.
@@ -175,6 +203,17 @@ All notable changes to this project are recorded here. The format follows
 - `warden ssh` and `warden ssh-config` accept only the host keys pinned in the
   grant, and no longer also those in the machine's global `known_hosts`. The
   `ssh` commands in the agent protocol do the same.
+- Proxied calls and path prefixes refuse a `%` that is not followed by two
+  hex digits, and escapes that decode to a control character or not to UTF-8.
+  With the local backend, one entry this makes invalid stops the server from
+  starting: run the new version's `warden-server doctor` before switching.
+- Refused request headers are recognised in other punctuation spellings,
+  such as `X_Forwarded_Host`, which some servers read as the dashed name.
+- Agents cannot set `Accept-Charset`, or name a charset other than UTF-8 in
+  `Accept` or `Content-Type`. Redaction also reads responses as UTF-16 and
+  UTF-32, escaped and base64 forms of the secret included, and a response that
+  declares a charset redaction cannot read is refused with a 502. See
+  [upgrading](docs/upgrading.md#stricter-proxy-checks).
 - The Connect and ntfy tokens read from `*_FILE` settings are no longer copied
   into memory that is not wiped while the configuration is read.
 - The broker no longer adds to an audit log that was cut, emptied, moved, replaced or
