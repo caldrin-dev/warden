@@ -114,6 +114,45 @@ async fn a_key_that_could_not_be_compared_refuses() {
     }
 }
 
+/// What the item list says of the SSH CA decides whether there is a key to compare with:
+/// no CA item is no CA, and a list that leaves it in doubt refuses.
+#[tokio::test]
+async fn the_listed_ssh_ca_decides_what_the_key_is_compared_with() {
+    let listed = |id: &str, tag: &str| {
+        json!({
+            "id": id, "title": format!("item-{id}"), "category": "SSH_KEY",
+            "vault": {"id": VAULT_ID}, "tags": [tag]
+        })
+    };
+    let commit = listed("cs1", "warden:commit-signing");
+    let ca = listed("ca1", "warden:ssh-ca");
+    let mut unknown_state = ca.clone();
+    unknown_state["state"] = json!("SOMETHING_NEW");
+    let read_with = async |list: Value| {
+        let server = connect_keys(&ed25519_openssh(), &ed25519_openssh(), &ed25519_openssh()).await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/vaults/{VAULT_ID}/items")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(list))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        backend(&server).commit_signing_key_of_its_own().await
+    };
+
+    let none = read_with(json!([commit])).await;
+    assert!(none.is_ok(), "{none:?}");
+    let unknown = read_with(json!([commit, unknown_state])).await;
+    assert!(
+        matches!(unknown, Err(PolicyError::Unavailable(_))),
+        "{unknown:?}"
+    );
+    let two = read_with(json!([commit, ca, listed("ca2", "warden:ssh-ca")])).await;
+    assert!(
+        matches!(&two, Err(PolicyError::CommitSigningKey(reason)) if reason == CA_UNREADABLE),
+        "{two:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_controller_signature_reads_the_item_list_once_for_each_check() {
     let server = connect_keys(&ed25519_openssh(), &ed25519_openssh(), &ed25519_openssh()).await;

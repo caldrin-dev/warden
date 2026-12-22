@@ -23,7 +23,8 @@ const ITEMS_AT_ONCE: usize = 4;
 
 /// The longest the reads for one commit signature may take together. Each request has
 /// its own timeout, but a slow Connect could answer each just within it: the agent's
-/// client gives up after 50 seconds, and must hear the refusal before.
+/// client gives up after 50 seconds, and must hear the refusal before. A native
+/// controller's reads have it too, each of its own.
 const COMMIT_READ_LIMIT: Duration = Duration::from_secs(20);
 
 /// What one item list gave for a commit signature.
