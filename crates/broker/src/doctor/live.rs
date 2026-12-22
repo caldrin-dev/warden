@@ -287,8 +287,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         assert_eq!(live().listener(addr).await, ListenerProbe::Accepted);
-        drop(listener);
-        assert_eq!(live().listener(addr).await, ListenerProbe::Refused);
+        let closed = crate::testkit::ClosedPort::hold();
+        assert_eq!(live().listener(closed.addr()).await, ListenerProbe::Refused);
     }
 
     #[tokio::test]

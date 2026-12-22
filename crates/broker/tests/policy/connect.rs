@@ -2,8 +2,8 @@
 
 use secrecy::SecretString;
 use serde_json::{Value, json};
-use url::Url;
 use warden_broker::policy::{OnePasswordConnect, PolicyError, SecretBackend};
+use warden_broker::testkit::ClosedPort;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -29,13 +29,11 @@ async fn connect_500_is_unavailable() {
 
 #[tokio::test]
 async fn connection_refused_is_unavailable_without_token() {
-    // A port that was just free and has no listener. (A dropped MockServer
-    // would not do: wiremock pools servers, so another test may answer.)
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
+    // A dropped MockServer would not do: wiremock pools servers, so another
+    // test may answer.
+    let closed = ClosedPort::hold();
     let backend = OnePasswordConnect::new(
-        Url::parse(&format!("http://{addr}")).unwrap(),
+        closed.url(),
         SecretString::from(TOKEN.to_owned()),
         "Warden".to_owned(),
     );

@@ -149,7 +149,7 @@ repeatedly without a phone prompt. The reviewed rule binds the key, repository
 ID and name, App installation, exact permissions and duration. A short grant
 window does not limit how many times a valid rule can be used. The owner can
 pause a rule and end its grants in one action. The GitHub token expiry still
-applies. See [the threat model](threat-model.md#automatic-github-approvals).
+applies. See [the threat model](threat-model.md#automatic-approvals).
 
 **2026-12-03, release 0.19.0.** This release changes
 owner-approved grant durations and updates passkey verification and dependencies.
