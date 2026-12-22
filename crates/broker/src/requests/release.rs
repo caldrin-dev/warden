@@ -11,7 +11,8 @@ use sha2::{Digest as _, Sha256};
 use warden_broker_proto::release::{self, CommitId, ReleaseSteps, ReleaseTag, RepoName};
 use warden_broker_proto::{Access, AgentName, CreatedResponse};
 
-use super::{RequestError, Requests, Scope, limits, release_version};
+use super::limits::Slot;
+use super::{RequestError, Requests, Scope, release_version};
 use crate::github_release::{GithubError, ReleaseClient};
 use crate::policy::{PolicyError, ReleaseAppKey, ReleaseSigningKey};
 
@@ -148,16 +149,14 @@ impl Requests {
         Ok(ReleasePolicy::new(&key, &app, tag))
     }
 
-    /// What a release request is bound to before GitHub is asked: the
-    /// repository's key, the App, and its dedupe slot and subject.
+    /// A release request with the repository's key and the App, which are read here.
     ///
     /// # Errors
     /// [`RequestError::Rejected`] with [`release::NOT_CONFIGURED`], or backend errors.
-    pub(super) async fn release_slot(
+    pub(super) async fn release_candidate(
         &self,
         access: &Access,
-        agent: &AgentName,
-    ) -> Result<ReleaseSlot, RequestError> {
+    ) -> Result<ReleaseCandidate, RequestError> {
         let Access::Release {
             repository,
             tag,
@@ -176,12 +175,7 @@ impl Requests {
             .release_app(repository)
             .await
             .map_err(not_configured)?;
-        Ok(ReleaseSlot {
-            dedupe_key: format!(
-                "{agent}|release|{}|{tag}",
-                repository.as_str().to_ascii_lowercase()
-            ),
-            subject: format!("release {repository} {tag}"),
+        Ok(ReleaseCandidate {
             repository: repository.clone(),
             tag: tag.clone(),
             commit: commit.clone(),
@@ -190,8 +184,8 @@ impl Requests {
         })
     }
 
-    /// What can be answered about a release request without asking GitHub: the
-    /// agent's pending request in the same slot, or the refusal that its limits
+    /// What can be answered about a release request without reading the backend or
+    /// asking GitHub: the agent's pending request in the same slot, or the refusal that its limits
     /// make. A duplicate is not new, so it is let through the limits as `insert`
     /// lets it; `insert` still enforces them on a request that is stored.
     ///
@@ -208,14 +202,9 @@ impl Requests {
         if let Some(existing) = self.pending_in_slot(dedupe_key).await? {
             return Ok(Some(existing));
         }
-        let mut conn = self.pool.acquire().await?;
-        let checked =
-            limits::check(&mut conn, &self.limits, agent, dedupe_key, self.clock.now()).await;
-        drop(conn);
-        if let Err(RequestError::Limited(refusal)) = &checked {
-            self.record_refusal(agent, *refusal).await;
-        }
-        checked.map(|()| None)
+        self.check_limits_first(agent, Slot::Known(dedupe_key))
+            .await?;
+        Ok(None)
     }
 
     /// Check a release request against GitHub: the commit, the tag and the
@@ -226,14 +215,20 @@ impl Requests {
     /// Nothing is stored.
     pub(super) async fn check_release(
         &self,
-        slot: &ReleaseSlot,
+        candidate: &ReleaseCandidate,
     ) -> Result<ReleaseFacts, RequestError> {
-        let client =
-            ReleaseClient::connect(&self.github, &slot.app, &slot.repository, self.clock.now())
-                .await
-                .map_err(|e| github_failed(&e))?;
-        let facts = read_facts(&client, &slot.key, &slot.tag, &slot.commit).await?;
-        let policy = ReleasePolicy::new(&slot.key, &slot.app, &slot.tag);
+        let ReleaseCandidate {
+            repository,
+            tag,
+            commit,
+            key,
+            app,
+        } = candidate;
+        let client = ReleaseClient::connect(&self.github, app, repository, self.clock.now())
+            .await
+            .map_err(|e| github_failed(&e))?;
+        let facts = read_facts(&client, key, tag, commit).await?;
+        let policy = ReleasePolicy::new(key, app, tag);
         if facts.tag_in_place && policy.manifest.is_none() && !policy.publish {
             return Err(RequestError::Rejected(NOTHING_LEFT.to_owned()));
         }
@@ -241,12 +236,14 @@ impl Requests {
     }
 }
 
+/// The slot that a pending request of `agent` to release `tag` of `repository` holds.
+pub(super) fn slot(agent: &AgentName, repository: &RepoName, tag: &ReleaseTag) -> String {
+    let repository = repository.as_str().to_ascii_lowercase();
+    format!("{agent}|release|{repository}|{tag}")
+}
+
 /// A release request as far as it can be checked without GitHub.
-pub(super) struct ReleaseSlot {
-    /// The slot the agent's pending request for this release holds.
-    pub(super) dedupe_key: String,
-    /// What the request asks for, in the owner's notification.
-    pub(super) subject: String,
+pub(super) struct ReleaseCandidate {
     repository: RepoName,
     tag: ReleaseTag,
     commit: CommitId,

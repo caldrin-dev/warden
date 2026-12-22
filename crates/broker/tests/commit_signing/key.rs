@@ -5,11 +5,12 @@ use axum::http::StatusCode;
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use serde_json::Value;
 use ssh_key::LineEnding;
+use warden_broker::testkit::wait::{until, within_hang};
 use warden_broker::testkit::{CaState, TestBroker};
 use warden_broker_proto::Window;
 use warden_broker_proto::commit_signing::{NO_ACTIVE_GRANT, NOT_CONFIGURED};
 
-use super::{AUTHOR, PARENT, assert_refused, entries, granted, sign, sign_as};
+use super::{AUTHOR, PARENT, approve, assert_refused, entries, granted, sign, sign_as};
 
 #[tokio::test]
 async fn a_broker_without_a_key_says_so_and_signs_nothing() {
@@ -208,4 +209,101 @@ async fn the_public_key_is_what_setup_needs() {
     // Agents only.
     let anonymous = broker.api_get("nope", "/v1/commit-signing/key").await;
     assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn asking_for_the_public_key_again_does_not_read_the_private_key_again() {
+    let (broker, key, _) = granted().await;
+    let reads = broker.backend.commit_signing_reads();
+    for _ in 0..3 {
+        let view = broker.api_get(&key, "/v1/commit-signing/key").await;
+        assert_eq!(view.status, StatusCode::OK, "{}", view.body);
+    }
+    assert_eq!(broker.backend.commit_signing_reads(), reads + 1);
+}
+
+#[tokio::test]
+async fn a_replaced_key_shows_after_a_minute_or_at_once_when_approved() {
+    let new_key = || {
+        ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), ssh_key::Algorithm::Ed25519).unwrap()
+    };
+    let (broker, key, _) = granted().await;
+    let shown = async || {
+        let view = broker.api_get(&key, "/v1/commit-signing/key").await;
+        assert_eq!(view.status, StatusCode::OK, "{}", view.body);
+        view.json()["public_key"].as_str().unwrap().to_owned()
+    };
+    let first = shown().await;
+
+    let second = new_key();
+    broker.backend.set_commit_signing_key(Some(second.clone()));
+    broker.clock.advance(59);
+    assert_eq!(shown().await, first);
+    broker.clock.advance(1);
+    assert_eq!(shown().await, second.public_key().to_openssh().unwrap());
+
+    // The grant is bound to the key it was approved for, so its agent sees that one.
+    let third = new_key();
+    broker.backend.set_commit_signing_key(Some(third.clone()));
+    approve(&broker, "bot").await;
+    assert_eq!(shown().await, third.public_key().to_openssh().unwrap());
+}
+
+#[tokio::test]
+async fn a_key_that_cannot_be_read_is_not_read_again_for_a_few_seconds() {
+    let (broker, key, _) = granted().await;
+    let status = async || broker.api_get(&key, "/v1/commit-signing/key").await.status;
+    let reads = broker.backend.commit_signing_reads();
+    broker.backend.set_commit_signing_outage(Some("out"));
+    for _ in 0..3 {
+        assert_eq!(status().await, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    assert_eq!(broker.backend.commit_signing_reads(), reads + 1);
+    broker.backend.set_commit_signing_outage(None);
+    broker.clock.advance(5);
+    assert_eq!(status().await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_approval_does_not_wait_for_an_agents_read_nor_keep_what_it_found() {
+    let (broker, key, _) = granted().await;
+    let reads = broker.backend.commit_signing_reads();
+    let release = broker.backend.hold_next_commit_signing_read();
+    let asking = broker.api_get(&key, "/v1/commit-signing/key");
+    tokio::pin!(asking);
+    tokio::select! {
+        biased;
+        resp = &mut asking => panic!("answered before the key was read: {}", resp.body),
+        () = until("the key read", || broker.backend.commit_signing_reads() > reads) => {}
+    }
+    // The key is replaced and approved while the agent's read of the old one is slow.
+    let new =
+        ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), ssh_key::Algorithm::Ed25519).unwrap();
+    broker.backend.set_commit_signing_key(Some(new.clone()));
+    within_hang("the approval", approve(&broker, "bot")).await;
+    release.send(()).unwrap();
+    assert_eq!(asking.await.status, StatusCode::OK);
+    let shown = broker.api_get(&key, "/v1/commit-signing/key").await.json();
+    assert_eq!(
+        shown["public_key"],
+        new.public_key().to_openssh().unwrap().as_str()
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_hangs_up_does_not_cause_another_read() {
+    let (broker, key, _) = granted().await;
+    let reads = broker.backend.commit_signing_reads();
+    let release = broker.backend.hold_next_commit_signing_read();
+    tokio::select! {
+        biased;
+        resp = broker.api_get(&key, "/v1/commit-signing/key") => {
+            panic!("answered before the key was read: {}", resp.body)
+        }
+        () = until("the key read", || broker.backend.commit_signing_reads() > reads) => {}
+    }
+    release.send(()).unwrap();
+    let view = broker.api_get(&key, "/v1/commit-signing/key").await;
+    assert_eq!(view.status, StatusCode::OK, "{}", view.body);
+    assert_eq!(broker.backend.commit_signing_reads(), reads + 1);
 }

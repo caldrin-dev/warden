@@ -70,6 +70,8 @@ pub struct ParsedCommit {
     pub parents: Vec<String>,
     /// The `author` header's value.
     pub author: String,
+    /// The `committer` header's value.
+    pub committer: String,
     /// Offset of the blank line that ends the headers. The signature header goes
     /// right there.
     pub(super) end_of_headers: usize,
@@ -184,12 +186,13 @@ pub fn parse(payload: &[u8]) -> Result<ParsedCommit, PayloadRefusal> {
         .ok_or(PayloadRefusal::Malformed("the author header is not valid"))?
         .to_owned();
     (line, at) = line_at(payload, at)?;
-    header_text(line)?
+    let committer = header_text(line)?
         .strip_prefix("committer ")
         .filter(|value| is_ident(value))
         .ok_or(PayloadRefusal::Malformed(
             "the committer header is not valid",
-        ))?;
+        ))?
+        .to_owned();
 
     let end_of_headers = extra_headers(payload, at, format)?;
     Ok(ParsedCommit {
@@ -197,6 +200,7 @@ pub fn parse(payload: &[u8]) -> Result<ParsedCommit, PayloadRefusal> {
         tree,
         parents,
         author,
+        committer,
         end_of_headers,
     })
 }

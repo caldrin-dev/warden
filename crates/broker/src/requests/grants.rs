@@ -10,7 +10,7 @@ use super::revocation::{StoredEntries, commit_with_entries};
 use super::transition::detached;
 use super::{
     ActiveGrant, AuditOutcome, GrantEnd, RelayGrantRecord, ReleaseProgress, RequestError, Requests,
-    begin, parse,
+    begin, over_by, parse,
 };
 use crate::agents::{self, AgentError};
 use crate::audit::AuditEvent;
@@ -374,11 +374,12 @@ pub async fn revoke_agent(
     .collect::<Result<Vec<Id>, _>>()?;
     let grants = sqlx::query(
         "UPDATE grants SET revoked_at = ?1, revoked_by = 'agent revoked' \
-         WHERE agent = ?2 AND revoked_at IS NULL AND not_after > ?1 \
+         WHERE agent = ?2 AND revoked_at IS NULL AND not_after > ?3 \
          RETURNING id, request_id",
     )
     .bind(now)
     .bind(name.as_str())
+    .bind(over_by(now))
     .fetch_all(&mut *tx)
     .await?
     .iter()

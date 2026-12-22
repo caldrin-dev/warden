@@ -23,6 +23,10 @@ pub enum AuditEvent {
         /// readable whatever later releases accept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<String>,
+        /// `owner` when the owner made it for the agent, by renewing a grant.
+        /// Absent when the agent asked, and in entries of 0.27.0 and older.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     /// The owner was notified.
     Notified {
@@ -280,6 +284,9 @@ pub enum AuditEvent {
         tree: String,
         /// The author header, as the commit says: the agent's word, not checked.
         author: String,
+        /// The committer header, likewise. Absent in entries of 0.27.0 and older.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        committer: Option<String>,
         /// `SHA256:…` fingerprint of the key that signed.
         key_fingerprint: String,
     },
@@ -723,4 +730,25 @@ pub enum AuditEvent {
         /// What happened (never secrets).
         message: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::audit::verify;
+
+    /// Two chained lines as 0.27.0 wrote them, before `by` and `committer`. The
+    /// hashes were computed apart from this code.
+    const V0_27_0: &str = r#"{"seq":1,"ts":1800000000,"prev":"0000000000000000000000000000000000000000000000000000000000000000","event":{"type":"request_created","id":"00112233445566778899aabbccddeeff","agent":"build-agent","fingerprint":"42d5-403c-c2f0","summary":"commit signing for 30d: sign my commits"},"hash":"c78234784bb8c6c4fed5c8bd221a6b30ca2676f75fd05eaf36b15bbe6a00f33e"}
+{"seq":2,"ts":1800000000,"prev":"c78234784bb8c6c4fed5c8bd221a6b30ca2676f75fd05eaf36b15bbe6a00f33e","event":{"type":"commit_signed","grant_id":"00112233445566778899aabbccddeeff","agent":"build-agent","commit":"2222222222222222222222222222222222222222","payload_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parents":["1111111111111111111111111111111111111111"],"tree":"4b825dc642cb6eb9a060e54bf8d69288fbee4904","author":"build-agent <build-agent@example.com> 1800000000 +0000","key_fingerprint":"SHA256:example"},"hash":"5b132eff0618151d72552886e0247073f016074c09613823d415328a41cf42d9"}
+"#;
+
+    /// Each hash covers the event as written again, so this fails if an old entry
+    /// gains, loses or reorders a byte.
+    #[test]
+    fn a_v0_27_0_log_still_verifies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        std::fs::write(&path, V0_27_0).unwrap();
+        assert_eq!(verify(&path).unwrap(), 2);
+    }
 }

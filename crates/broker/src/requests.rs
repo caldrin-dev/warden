@@ -11,7 +11,6 @@
 //! grants are ended.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -49,6 +48,7 @@ pub(crate) use self::transition::{begin, note_if_not_applied, record};
 
 pub(crate) mod automatic;
 mod bus;
+mod clock;
 mod commit_signing;
 mod daily_use;
 mod device_read;
@@ -68,6 +68,9 @@ mod release_version;
 mod renewal;
 
 pub use self::bus::StatusBus;
+pub(crate) use self::clock::CLOCK_WRONG;
+use self::clock::over_by;
+pub use self::clock::{Clock, FAR_FUTURE, SystemClock};
 pub use self::commit_signing::{ActiveCommitSigning, SIGNATURES_PER_DAY};
 pub(crate) use self::daily_use::DailyUse;
 pub use self::daily_use::{CALLS_PER_DAY, SESSIONS_PER_DAY};
@@ -93,24 +96,6 @@ pub use self::grants::{AgentRevoked, revoke_agent};
 
 /// How long a request waits for the owner, in seconds.
 const PENDING_TTL_SECS: i64 = 600;
-
-/// Source of the current time, Unix seconds.
-pub trait Clock: Send + Sync {
-    /// Now, Unix seconds.
-    fn now(&self) -> i64;
-}
-
-/// The system clock.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-    }
-}
 
 /// Why a relay target cannot be requested or approved on a broker without
 /// `WARDEN_RELAY_PUBLIC_ADDR`.
@@ -449,6 +434,8 @@ pub struct Requests {
     refusals: Arc<Refusals>,
     /// Signatures per commit signing grant per UTC day.
     commit_signing_per_day: u32,
+    /// The public half of the commit signing key, as last read for an agent.
+    signing_key: Arc<commit_signing::KnownKey>,
     /// Proxied calls per API grant per UTC day.
     proxy_calls_per_day: u32,
     /// Relay sessions per relay grant per UTC day.
@@ -598,6 +585,7 @@ impl Requests {
             limits: RequestLimits::default(),
             refusals: Arc::default(),
             commit_signing_per_day: SIGNATURES_PER_DAY,
+            signing_key: Arc::default(),
             proxy_calls_per_day: CALLS_PER_DAY,
             relay_sessions_per_day: SESSIONS_PER_DAY,
             github_token_per_hour: MINTS_PER_HOUR,

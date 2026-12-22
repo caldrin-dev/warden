@@ -6,10 +6,12 @@
 //! break is on record.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use sqlx::SqlitePool;
 
-use super::{AuditError, AuditEvent, AuditLog, KnownEntry, known, verify_holding};
+use super::{AuditError, AuditEvent, AuditLog, KnownEntry, entry_time, known, verify_holding};
+use crate::requests::{Clock, SystemClock};
 
 /// How the log at a path compares with the last entry the database knows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,15 +65,29 @@ impl AuditLog {
     /// If this fails halfway the log is still refused, and it can be run again.
     ///
     /// # Errors
-    /// The log does not verify on its own or cannot be written, or `missing` is no
-    /// longer the last entry the database knows.
+    /// The clock cannot date the entry (nothing is then changed), the log does not
+    /// verify on its own or cannot be written, or `missing` is no longer the last
+    /// entry the database knows.
     pub async fn accept(
         path: &Path,
         pool: &SqlitePool,
         missing: &KnownEntry,
     ) -> Result<(), AuditError> {
+        Self::accept_at(path, pool, missing, Arc::new(SystemClock)).await
+    }
+
+    /// [`AuditLog::accept`], the entry dated by `clock`.
+    async fn accept_at(
+        path: &Path,
+        pool: &SqlitePool,
+        missing: &KnownEntry,
+        clock: Arc<dyn Clock>,
+    ) -> Result<(), AuditError> {
+        // Before a missing file is created.
+        entry_time(clock.as_ref())?;
         // Not tied to the database yet, which would refuse it.
         let log = Self::open_any(path).await?;
+        log.state.lock().await.clock = clock;
         let after = KnownEntry::from(&log.state.lock().await.head);
         log.append(AuditEvent::AuditLogAccepted {
             missing_seq: missing.seq,
@@ -82,5 +98,52 @@ impl AuditLog {
         .await?;
         let accepted = KnownEntry::from(&log.state.lock().await.head);
         known::replace(pool, missing, &accepted).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use warden_broker_proto::Id;
+
+    use super::{AuditError, AuditEvent, AuditLog, Clock, Standing};
+    use crate::requests::FAR_FUTURE;
+    use crate::store;
+
+    struct At(i64);
+
+    impl Clock for At {
+        fn now(&self) -> i64 {
+            self.0
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unusable_clock_accepts_no_log_and_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let log = AuditLog::open_with_database(&path, &pool).await.unwrap();
+        let entry = AuditEvent::Denied { id: Id::random() };
+        log.append(entry).await.unwrap();
+        drop(log);
+        std::fs::remove_file(&path).unwrap();
+        let before = AuditLog::standing(&path, &pool).await.unwrap();
+        let Standing::Missing { known, .. } = &before else {
+            panic!("the log is gone: {before:?}");
+        };
+
+        let refused = AuditLog::accept_at(&path, &pool, known, Arc::new(At(FAR_FUTURE))).await;
+        let why = refused.unwrap_err();
+        assert!(matches!(why, AuditError::Clock), "{why:?}");
+        assert!(why.to_string().contains("the server's clock is wrong"));
+        assert!(!path.exists());
+        assert_eq!(AuditLog::standing(&path, &pool).await.unwrap(), before);
+
+        AuditLog::accept_at(&path, &pool, known, Arc::new(At(5)))
+            .await
+            .unwrap();
+        AuditLog::open_with_database(&path, &pool).await.unwrap();
     }
 }

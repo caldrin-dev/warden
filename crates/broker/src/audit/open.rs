@@ -28,9 +28,10 @@ use sha2::{Digest as _, Sha256};
 
 use super::known::{KnownEntry, Search};
 use super::{
-    AuditError, Body, FileLock, Head, MAX_LINE_BYTES, compute_hash, discard_tail, len_u64,
-    parse_canonical, read_last_link, repair_tail, write_event,
+    AuditError, Body, FileLock, Head, MAX_LINE_BYTES, compute_hash, discard_tail, entry_time,
+    len_u64, parse_canonical, read_last_link, repair_tail, write_event,
 };
+use crate::requests::SystemClock;
 
 #[cfg(test)]
 mod tests;
@@ -251,7 +252,8 @@ pub(super) fn verify_prefix(file: &File, search: &mut Search<'_>) -> Result<Head
 /// [`AuditError::PrefixChanged`] if the file is now shorter than `verified`, or
 /// the line ending at `verified.len` is no longer the one verified;
 /// [`AuditError::KnownEntryMissing`]; otherwise
-/// as for [`verify_lines`], or if the lock cannot be taken.
+/// as for [`verify_lines`], or if the lock cannot be taken, or if there is a torn tail
+/// and the clock cannot date the record of its repair (nothing is then changed).
 pub(super) fn finish_locked(
     file: &File,
     verified: Head,
@@ -260,7 +262,10 @@ pub(super) fn finish_locked(
     let _lock = FileLock::acquire(file)?;
     let (head, rest) = read_on(file, verified, search)?;
     search.finish(head.seq)?;
-    repair(file, head, rest)
+    if let Rest::Nothing = rest {
+        return Ok(head);
+    }
+    repair(file, head, rest, entry_time(&SystemClock)?)
 }
 
 /// Check that `file` still holds `known`, the last entry this process verified or
@@ -291,11 +296,11 @@ pub(super) fn read_on(
 }
 
 /// Repair the torn tail `rest` after `head`, if there is one, recording on the chain
-/// what was discarded. Blocking; call under the file lock.
+/// what was discarded, at `ts`. Blocking; call under the file lock.
 ///
 /// # Errors
 /// The file could not be written.
-pub(super) fn repair(file: &File, head: Head, rest: Rest) -> Result<Head, AuditError> {
+pub(super) fn repair(file: &File, head: Head, rest: Rest, ts: i64) -> Result<Head, AuditError> {
     let (mut head, record) = match rest {
         Rest::Nothing => (head, None),
         Rest::Tail(tail) => repair_tail(file, head, &tail)?,
@@ -305,7 +310,7 @@ pub(super) fn repair(file: &File, head: Head, rest: Rest) -> Result<Head, AuditE
         }
     };
     if let Some(record) = record {
-        head = write_event(file, &head, &record)?;
+        head = write_event(file, &head, &record, ts)?;
     }
     Ok(head)
 }

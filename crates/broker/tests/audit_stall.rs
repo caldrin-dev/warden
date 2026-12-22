@@ -90,9 +90,8 @@ async fn api_grant() -> (TestBroker, String, Id) {
 /// the writer a revocation must get past.
 async fn other_writer_held(broker: &TestBroker, stall: &warden_broker::audit::AppendStall) {
     let passkeys = broker.state().passkeys.clone();
-    let now = broker.clock.now();
     drop(tokio::spawn(async move {
-        passkeys.create_enrollment_code(now).await
+        passkeys.create_enrollment_code().await
     }));
     stall.until_holding(1).await;
 }

@@ -13,7 +13,7 @@ use std::io::Write as _;
 use std::os::unix::fs::{FileExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -21,6 +21,7 @@ use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 
 use self::known::Search;
+use crate::requests::{Clock, SystemClock};
 
 mod accept;
 mod known;
@@ -162,7 +163,7 @@ pub enum AuditError {
         reason: String,
     },
     /// The system clock is before 1970 or out of range.
-    #[error("system clock unusable")]
+    #[error("the server's clock is wrong, so the audit log cannot date an entry")]
     Clock,
     /// The log could not be kept private to warden's user.
     #[error(transparent)]
@@ -240,14 +241,10 @@ fn len_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-fn unix_now() -> Result<i64, AuditError> {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| AuditError::Clock)?
-            .as_secs(),
-    )
-    .map_err(|_| AuditError::Clock)
+/// The time of a new entry. An unusable clock dates none, so whatever gives access,
+/// and writes its entry first, does not happen.
+fn entry_time(clock: &dyn Clock) -> Result<i64, AuditError> {
+    clock.usable_now().ok_or(AuditError::Clock)
 }
 
 /// An exclusive advisory lock on the log file, shared by every process and
@@ -398,19 +395,19 @@ fn read_last_link(file: &File, len: u64) -> Result<(Head, Vec<u8>), AuditError> 
     }
 }
 
-/// Serialize `event` as the line after `head`, newline included, and return
-/// it with the head after it. Writes nothing.
+/// Serialize `event`, dated `ts`, as the line after `head`, newline included, and
+/// return it with the head after it. Writes nothing.
 ///
 /// # Errors
 /// [`AuditError::EntryTooLarge`] if the line would be longer than `limit`
-/// ([`MAX_LINE_BYTES`] outside tests), which the log could not read back; or if the
-/// clock or serialization fails.
+/// ([`MAX_LINE_BYTES`] outside tests), which the log could not read back; or if
+/// serialization fails.
 fn encode_line(
     head: &Head,
     event: &AuditEvent,
+    ts: i64,
     limit: usize,
 ) -> Result<(Vec<u8>, Head), AuditError> {
-    let ts = unix_now()?;
     let seq = head.seq + 1;
     let hash = compute_hash(&head.hash, &Body { seq, ts, event })?;
     let line = Line {
@@ -470,9 +467,9 @@ fn write_line(file: &File, json: &[u8]) -> Result<(), AuditError> {
     Ok(())
 }
 
-/// Write `event` as the line after `head` and fsync it.
-fn write_event(file: &File, head: &Head, event: &AuditEvent) -> Result<Head, AuditError> {
-    let (json, next) = encode_line(head, event, MAX_LINE_BYTES)?;
+/// Write `event`, dated `ts`, as the line after `head` and fsync it.
+fn write_event(file: &File, head: &Head, event: &AuditEvent, ts: i64) -> Result<Head, AuditError> {
+    let (json, next) = encode_line(head, event, ts, MAX_LINE_BYTES)?;
     write_line(file, &json)?;
     Ok(next)
 }
@@ -480,8 +477,8 @@ fn write_event(file: &File, head: &Head, event: &AuditEvent) -> Result<Head, Aud
 /// Why a blocking append failed.
 enum Failure {
     /// Nothing was written: the lock could not be taken, the file could not
-    /// be read to re-sync, or the entry could not be encoded or is too long
-    /// to read back. A later append simply tries again.
+    /// be read to re-sync, the clock cannot date the entry, or it could not be
+    /// encoded or is too long to read back. A later append simply tries again.
     NotWritten(AuditError),
     /// A write or fsync failed; the file tail is untrustworthy.
     Write(AuditError),
@@ -501,8 +498,11 @@ fn append_blocking(state: &State, event: &AuditEvent) -> Result<Head, Failure> {
         );
         Failure::NotWritten(e)
     })?;
-    let head = open::repair(file, head, rest).map_err(Failure::Write)?;
-    let (json, next) = encode_line(&head, event, state.max_line).map_err(Failure::NotWritten)?;
+    // Before a repair, which changes the file and must be able to record that.
+    let ts = entry_time(state.clock.as_ref()).map_err(Failure::NotWritten)?;
+    let head = open::repair(file, head, rest, ts).map_err(Failure::Write)?;
+    let (json, next) =
+        encode_line(&head, event, ts, state.max_line).map_err(Failure::NotWritten)?;
     write_line(file, &json).map_err(Failure::Write)?;
     Ok(next)
 }
@@ -559,6 +559,9 @@ struct State {
     /// Longest line an append writes: [`MAX_LINE_BYTES`], unless a test set another
     /// with [`AuditLog::set_max_line`].
     max_line: usize,
+    /// What dates the entries: the system clock, unless a test set another with
+    /// [`AuditLog::set_clock`].
+    clock: Arc<dyn Clock>,
     /// The database that keeps the last entry known, for every process. `None` in
     /// [`AuditLog::open_any`].
     database: Option<SqlitePool>,
@@ -578,6 +581,7 @@ impl State {
             poisoned: false,
             lock_wait: LOCK_WAIT,
             max_line: MAX_LINE_BYTES,
+            clock: Arc::new(SystemClock),
             database: None,
             known: None,
             holds_known: true,
@@ -759,7 +763,8 @@ impl AuditLog {
     /// # Errors
     /// Returns an [`AuditError`] if the lock cannot be taken within 5 s
     /// ([`AuditError::LockTimeout`]), the entry is longer than the log can
-    /// read back ([`AuditError::EntryTooLarge`], nothing written), the log no longer
+    /// read back ([`AuditError::EntryTooLarge`], nothing written), the clock cannot
+    /// date it ([`AuditError::Clock`], nothing written), the log no longer
     /// holds the last entry known here or in the database (nothing written), or the
     /// line cannot be written durably; after a failed write or fsync the log is
     /// poisoned.
@@ -828,6 +833,11 @@ impl AuditLog {
     pub(crate) async fn set_max_line(&self, bytes: usize) {
         self.state.lock().await.max_line = bytes;
     }
+
+    /// Date each entry from now on by `clock` instead of the system clock.
+    pub(crate) async fn set_clock(&self, clock: Arc<dyn Clock>) {
+        self.state.lock().await.clock = clock;
+    }
 }
 
 #[cfg(test)]
@@ -835,6 +845,7 @@ mod tests {
     use warden_broker_proto::Id;
 
     use super::*;
+    use crate::requests::FAR_FUTURE;
 
     /// Pins the exact on-disk format and hash of one line: changing either
     /// breaks verification of every existing log.
@@ -938,6 +949,51 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
     }
 
+    struct At(i64);
+
+    impl Clock for At {
+        fn now(&self) -> i64 {
+            self.0
+        }
+    }
+
+    /// Cutting a torn line and recording that go together: without a date for the
+    /// record the file stays as it is, and the log works again with the clock.
+    #[tokio::test]
+    async fn an_unusable_clock_leaves_a_torn_line_for_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let log = AuditLog::open(&path).await.unwrap();
+        let event = || AuditEvent::Denied { id: Id::random() };
+        log.append(event()).await.unwrap();
+        let mut torn = std::fs::read_to_string(&path).unwrap();
+        torn.push_str("{\"seq\":2,");
+        std::fs::write(&path, &torn).unwrap();
+
+        log.set_clock(Arc::new(At(FAR_FUTURE))).await;
+        for _ in 0..2 {
+            let got = log.append(event()).await;
+            assert!(matches!(got, Err(AuditError::Clock)), "{got:?}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), torn);
+        }
+
+        log.set_clock(Arc::new(At(5))).await;
+        log.append(event()).await.unwrap();
+        // The first entry, the record of the cut and the new entry.
+        assert_eq!(open::verify(&path).unwrap(), 3);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("discarded torn tail"), "{text}");
+    }
+
+    #[test]
+    fn an_unusable_clock_dates_no_entry() {
+        assert_eq!(entry_time(&At(5)).unwrap(), 5);
+        assert!(matches!(
+            entry_time(&At(FAR_FUTURE)),
+            Err(AuditError::Clock)
+        ));
+    }
+
     /// An `Error` event whose line after `head` is exactly `bytes` long,
     /// newline excluded, when written with the current clock.
     fn error_event_of_line_len(head: &Head, bytes: usize) -> AuditEvent {
@@ -947,7 +1003,7 @@ mod tests {
         };
         let line = Line {
             seq: head.seq + 1,
-            ts: unix_now().unwrap(),
+            ts: SystemClock.now(),
             prev: head.hash.clone(),
             event: event(String::new()),
             hash: GENESIS.to_owned(),

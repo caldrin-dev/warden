@@ -11,7 +11,9 @@ use sha2::Digest as _;
 use warden_broker::testkit::TestBroker;
 use warden_broker_proto::commit_signing::NO_ACTIVE_GRANT;
 
-use super::{AUTHOR, PARENT, TREE, assert_refused, body, commit, entries, granted, sign, sign_as};
+use super::{
+    AUTHOR, COMMITTER, PARENT, TREE, assert_refused, body, commit, entries, granted, sign, sign_as,
+};
 
 #[tokio::test]
 async fn a_signature_verifies_with_ssh_keygen_and_is_recorded() {
@@ -71,6 +73,7 @@ async fn a_signature_verifies_with_ssh_keygen_and_is_recorded() {
     assert_eq!(entry["tree"], TREE);
     assert_eq!(entry["parents"], json!([PARENT]));
     assert_eq!(entry["author"], AUTHOR);
+    assert_eq!(entry["committer"], COMMITTER);
     assert_eq!(
         entry["key_fingerprint"],
         public.fingerprint(ssh_key::HashAlg::Sha256).to_string()

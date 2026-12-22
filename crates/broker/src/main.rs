@@ -396,7 +396,7 @@ async fn enroll() -> Result<()> {
     let service = Passkeys::new(pool, audit, &public_url, Arc::new(SystemClock))
         .context("configuring WebAuthn for WARDEN_PUBLIC_URL")?;
     let code = service
-        .create_enrollment_code(SystemClock.now())
+        .create_enrollment_code()
         .await
         .context("creating an enrollment code")?;
     let page = public_url

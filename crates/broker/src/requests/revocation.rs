@@ -19,7 +19,7 @@ use sqlx::{Row as _, Sqlite, SqlitePool, Transaction};
 use tokio::sync::Mutex;
 use warden_broker_proto::Id;
 
-use super::{Clock, RequestError, Requests};
+use super::{Clock, FAR_FUTURE, RequestError, Requests};
 use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::notify::Doorbell;
 use crate::store;
@@ -196,7 +196,8 @@ async fn write_waiting(
                 continue;
             }
         };
-        let now = clock.now();
+        // An unusable clock can date neither the entry nor a claim on it.
+        let now = clock.usable_now().ok_or(AuditError::Clock)?;
         let claimed = sqlx::query(
             "UPDATE unwritten_audit SET claim = ?1, claimed_at = ?2 \
              WHERE id = ?3 AND (claim IS NULL OR claimed_at <= ?4 OR claimed_at > ?2)",
@@ -247,16 +248,22 @@ async fn write_one(
 ) -> Result<(), AuditError> {
     let mut written = serde_json::to_string(&event)?;
     audit.append_known(event).await?;
-    if clock.now().saturating_sub(took_effect_at) >= LATE_SECS {
+    // A change made by an unusable clock has no date of its own.
+    let when = if took_effect_at >= FAR_FUTURE {
+        Some("while the server's clock was wrong".to_owned())
+    } else if clock.now().saturating_sub(took_effect_at) >= LATE_SECS {
+        Some(format!("at {took_effect_at}"))
+    } else {
+        None
+    };
+    if let Some(when) = when {
         if written.len() > MAX_QUOTED_BYTES {
             let digest = super::sha256_hex(&written);
             written = format!("{} bytes, sha256 {digest}", written.len());
         }
         let note = AuditEvent::Error {
             context: "audit".to_owned(),
-            message: format!(
-                "this entry was written late, it took effect at {took_effect_at}: {written}"
-            ),
+            message: format!("this entry was written late, it took effect {when}: {written}"),
         };
         audit.append_known(note).await?;
     }
@@ -464,7 +471,7 @@ mod tests {
         AuditEvent, AuditLog, AuditOutcome, Clock, EntriesWritten, StoredEntries, WRITE_WAIT,
         commit_with_entries, count_waiting_read_only, unwritten_entries, write_bounded,
     };
-    use crate::requests::begin;
+    use crate::requests::{FAR_FUTURE, begin};
     use crate::store;
     use crate::test_wait::HANG;
 
@@ -691,6 +698,93 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let note = text.lines().nth(1).unwrap();
         assert!(note.contains(&crate::requests::sha256_hex(&entry)));
+    }
+
+    /// Its own time is that of the repair, which is not when the change was made.
+    #[tokio::test]
+    async fn an_entry_of_an_unusable_clock_is_noted_once_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pool, audit, path) = setup(&dir).await;
+        commit_one(&pool, FAR_FUTURE).await;
+        let (_, clock) = clock_at(1000);
+        let written = write_entries(&pool, &audit, &clock).await;
+        assert_eq!(written.outcome, AuditOutcome::Recorded);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("written late, it took effect while the server's clock was wrong"),
+            "{text}"
+        );
+    }
+
+    /// Whichever cause ends first, the other still holds the entries back. Then each
+    /// is written once, in order, with its note, and the last is the one the log must
+    /// hold from there on.
+    #[tokio::test]
+    async fn entries_wait_out_a_refused_log_and_an_unusable_clock_at_once() {
+        for clock_first in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (pool, audit, path) = setup(&dir).await;
+            audit.append_known(event()).await.unwrap();
+            let whole = std::fs::read(&path).unwrap();
+            // Cut at the end of an entry: only the database tells.
+            std::fs::write(&path, b"").unwrap();
+            let (time, clock) = clock_at(FAR_FUTURE);
+            audit.set_clock(Arc::clone(&clock)).await;
+            let entries = [
+                commit_one(&pool, FAR_FUTURE).await,
+                commit_one(&pool, FAR_FUTURE).await,
+            ];
+            let repair_clock = || time.0.store(1000, Ordering::SeqCst);
+            let repair_log = || std::fs::write(&path, &whole).unwrap();
+
+            for repaired in 0..2 {
+                if repaired == 1 && clock_first {
+                    repair_clock();
+                } else if repaired == 1 {
+                    repair_log();
+                }
+                let before = std::fs::read(&path).unwrap();
+                let written = write_within(&pool, &audit, &clock, HANG).await;
+                assert_eq!(written.outcome, AuditOutcome::Missing);
+                assert!(written.cause.is_some());
+                assert_eq!(unwritten_entries(&pool).await.unwrap(), entries);
+                assert_eq!(std::fs::read(&path).unwrap(), before);
+            }
+
+            repair_clock();
+            repair_log();
+            for _ in 0..2 {
+                let written = write_within(&pool, &audit, &clock, HANG).await;
+                assert_eq!(written.outcome, AuditOutcome::Recorded);
+                assert_eq!(written.cause, None);
+            }
+            assert_eq!(unwritten_entries(&pool).await.unwrap(), []);
+            let text = std::fs::read_to_string(&path).unwrap();
+            let events: Vec<AuditEvent> = text
+                .lines()
+                .skip(1)
+                .map(|line| {
+                    let line: serde_json::Value = serde_json::from_str(line).unwrap();
+                    serde_json::from_value(line["event"].clone()).unwrap()
+                })
+                .collect();
+            let note = |entry: &AuditEvent| AuditEvent::Error {
+                context: "audit".to_owned(),
+                message: format!(
+                    "this entry was written late, it took effect while the server's clock was \
+                     wrong: {}",
+                    serde_json::to_string(entry).unwrap()
+                ),
+            };
+            let [first, second] = &entries;
+            assert_eq!(
+                events,
+                [first.clone(), note(first), second.clone(), note(second)]
+            );
+            let db = dir.path().join("warden.db");
+            let known = crate::audit::known_entry_read_only(&db).await.unwrap();
+            assert_eq!(known.unwrap().seq, 5);
+        }
     }
 
     #[tokio::test]

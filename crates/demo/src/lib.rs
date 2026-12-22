@@ -37,7 +37,7 @@ use warden_broker::config::Config;
 use warden_broker::github_app::GithubApi;
 use warden_broker::notify::Doorbell;
 use warden_broker::offers_cache::RepositoryOfferCache;
-use warden_broker::requests::{self, Clock as _, Requests, SystemClock};
+use warden_broker::requests::{self, Requests, SystemClock};
 use warden_broker::{AppState, agents, audience, build_routers, store};
 use warden_broker_proto::AgentName;
 use zeroize::Zeroizing;
@@ -295,7 +295,7 @@ impl Prepared {
             .context("configuring WebAuthn for localhost")?,
         );
         let enrollment_code = passkeys
-            .create_enrollment_code(clock.now())
+            .create_enrollment_code()
             .await
             .context("creating the enrollment code")?;
         let agent_name = AgentName::try_from(AGENT_NAME.to_owned())?;
