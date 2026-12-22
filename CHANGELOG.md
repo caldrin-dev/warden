@@ -24,6 +24,12 @@ All notable changes to this project are recorded here. The format follows
   in the audit log. If they change in between, the approval is refused and
   can be tried again.
 
+### Security
+
+- The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
+  (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
+  change needs no database migration.
+
 ## [0.27.0] - 2026-12-19
 
 Back up the broker before upgrading. This release has no database
