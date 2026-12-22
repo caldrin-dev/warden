@@ -368,9 +368,10 @@ container hardening, egress rules and backups stay as they are.
 
 **The agent API needs no identity change.** A signed request is authenticated by
 its signature, not by the network. What the tailnet policy did for it was limit
-who can try. A peer that can reach it can learn `/v1/info` and which agent names
-exist, add a log line per refused request, and hold a connection for up to 16 s
-with up to 2 MiB per request when it names a known agent. All of these are
+who can try. A peer that can reach it can learn `/v1/info` and add a log line per
+refused request. If it has an agent's public key, it can also learn whether that
+key is enrolled, and hold a connection for up to 16 s
+with up to 2 MiB per request. All of these are
 accepted in the threat model *because* the tailnet bounds them. They need the
 firewall rule above for the same reason. Bearer keys are refused in this mode.
 

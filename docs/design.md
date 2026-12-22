@@ -627,11 +627,12 @@ agent, in one of two ways:
   enrolled with `warden-server agent add <name> --public-key '<line>'`. The
   SSHSIG covers the broker's audience, the agent, method, request target,
   timestamp, a single-use nonce and the body's SHA-256. The broker checks the
-  headers (any other `Warden-*` name is reserved and refused), the agent, the
+  headers (any other `Warden-*` name is reserved and refused), that the key in
+  the signature is enrolled and its agent not revoked, the
   clock (±60 s), the body (within the route's size limit, 413, and within
   a time that scales with that limit, the larger of 10 s and the limit at
   128 KiB/s: 10 s for 16 KiB, 16 s for the 2 MiB of a proxied call; 408),
-  the signature and then the nonce, in that
+  the signature and that the key is the named agent's, and then the nonce, in that
   order; it records a nonce only once the signature
   verified, keeps it 10 minutes and sweeps it with the request sweeper. A
   key in hardware cannot be copied off the agent's machine, a key in a file can,

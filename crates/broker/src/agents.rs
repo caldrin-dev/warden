@@ -604,33 +604,37 @@ pub async fn authenticate(pool: &SqlitePool, presented: &str) -> Result<AgentNam
     AgentName::try_from(name).map_err(|e| AgentError::Db(sqlx::Error::Decode(Box::new(e))))
 }
 
-/// The signing key registered for agent `name`, or `None` if it
-/// authenticates with a bearer key.
+/// The agent that signs with the key of this `fingerprint` (`SHA256:…`), and
+/// that key. A key belongs to one agent.
 ///
 /// # Errors
 ///
-/// [`AgentError::Unknown`] if no such agent exists, [`AgentError::Revoked`]
-/// if it is revoked; [`AgentError::Db`] on database failure or a stored key
-/// that does not parse.
-pub async fn signing_key(
+/// [`AgentError::Unknown`] if no agent has this key, [`AgentError::Revoked`]
+/// if its agent is revoked; [`AgentError::Db`] on database failure or a stored
+/// name or key that does not parse.
+pub async fn signer(
     pool: &SqlitePool,
-    name: &AgentName,
-) -> Result<Option<PublicKey>, AgentError> {
-    let row = sqlx::query("SELECT revoked_at, public_key FROM agents WHERE name = ?")
-        .bind(name.as_str())
-        .fetch_optional(pool)
-        .await?
-        .ok_or(AgentError::Unknown)?;
+    fingerprint: &str,
+) -> Result<(AgentName, PublicKey), AgentError> {
+    let row = sqlx::query(
+        "SELECT name, revoked_at, public_key FROM agents \
+         WHERE auth_kind = 'ssh-key' AND key_fingerprint = ?",
+    )
+    .bind(fingerprint)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(AgentError::Unknown)?;
     let revoked_at: Option<i64> = row.try_get("revoked_at")?;
     if revoked_at.is_some() {
         return Err(AgentError::Revoked);
     }
-    let key: Option<String> = row.try_get("public_key")?;
-    key.map(|line| {
-        PublicKey::from_openssh(&line)
-            .map_err(|e| AgentError::Db(sqlx::Error::Decode(e.to_string().into())))
-    })
-    .transpose()
+    let name: String = row.try_get("name")?;
+    let name =
+        AgentName::try_from(name).map_err(|e| AgentError::Db(sqlx::Error::Decode(Box::new(e))))?;
+    let key: String = row.try_get("public_key")?;
+    let key = PublicKey::from_openssh(&key)
+        .map_err(|e| AgentError::Db(sqlx::Error::Decode(e.to_string().into())))?;
+    Ok((name, key))
 }
 
 /// List all agents, oldest first.

@@ -314,7 +314,8 @@ except a busy broker or one whose own clock is unusable (503), an oversized body
 1. The four `Warden-*` headers are present, each once, and well formed;
    `Warden-Signature` is at most 4096 characters; no other `Warden-*` header
    and no `Authorization` header is present.
-2. The agent exists, is not revoked and has a registered signing key.
+2. The public key in the signature is registered to an agent that is not
+   revoked. Whether the name in `Warden-Agent` exists is not looked at here.
 3. The timestamp is within 60 seconds of the broker's clock.
 4. The body is read, if the broker has room for it now (503 if not, see
    [section 5](#5-api-conventions)), within the endpoint's size limit and
@@ -323,8 +324,9 @@ except a busy broker or one whose own clock is unusable (503), an oversized body
    and a body still incomplete when the time is up with 408, at this step,
    before the signature is checked.
 5. The signature verifies: namespace `warden-request-v1`, hash `sha512` or
-   `sha256`, made by exactly the agent's registered key, over the canonical
-   message rebuilt from the request as received.
+   `sha256`, made by exactly that registered key, over the canonical
+   message rebuilt from the request as received; and `Warden-Agent` names the
+   agent the key is registered to.
 6. The pair (agent, nonce) has not been seen before. It is remembered for 10
    minutes, which covers the whole 60-second window on either side. Only a
    request whose signature verified is remembered.
@@ -494,8 +496,10 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
   broker answers 415. Unknown fields in a request body are ignored.
 - **Size limits.** A request body is at most 16 KiB, except
   `POST /v1/grants/{id}/http` which accepts 2 MiB. Over the limit is 413
-  `{"error":"request body rejected"}`. This is checked before the signature,
-  so an oversized signed request gets a 413, not a 401.
+  `{"error":"request body rejected"}`. This is checked before the signature
+  is verified, so an oversized request signed with an enrolled key gets a 413,
+  not a 401. With a key that is not enrolled, or whose agent is revoked, it
+  gets a 401.
 - **Time limit.** The body of a signed request must arrive within a time
   that scales with the endpoint's size limit: the larger of 10 seconds and
   the limit at 128 KiB per second, counted from when the broker starts
@@ -504,7 +508,8 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
   `408 {"error":"request body timed out"}`, also before the signature is
   checked. Send the body at once: sign it buffered, not streamed slowly.
 - **Load limits.** The broker reads at most 32 MiB of signed request bodies
-  at once before their signatures are checked, over all callers. A body is
+  at once before their signatures are checked, over all callers, and at most
+  8 MiB of them sent with one agent's key. A body is
   counted at its `Content-Length`, or at the endpoint's size limit without
   one; a request with no body is not counted. A body that does not fit is
   `503 {"error":"broker busy; try again"}` before it is read: retry after a
