@@ -17,6 +17,9 @@ All notable changes to this project are recorded here. The format follows
 - The `request_created` audit entry of a renewal the owner started says
   `"by":"owner"`, so the log tells it from a request the agent made.
 - The `commit_signed` audit entry records the committer as well as the author.
+- A request that carries the `Tailscale-User-Login` header more than once is
+  refused as if it had none. Tailscale Serve sends it once, so only a reverse
+  proxy that adds a second one is affected.
 - On Linux, the sockets of per-grant agents move from the shared temporary
   directory to `sockets` in the CLI's state directory, or to
   `$XDG_RUNTIME_DIR/warden` when that path is too long for a socket. Grants
@@ -75,6 +78,20 @@ All notable changes to this project are recorded here. The format follows
   run, before asking the owner, so a problem there no longer costs an approval.
 - An approved SSH grant that cannot be installed is revoked and named, rather
   than left live.
+- Approving or denying a request that expired meanwhile, or whose agent was
+  revoked, now says so instead of "this request was already decided". So does
+  approving one together with an automatic rule.
+- Enabling an automatic rule, alone or with an approval, asks the owner to review
+  again when the agent's key or the grants it ends changed meanwhile, instead of
+  answering "internal error".
+- An approval that waited behind another change checks the request's expiry
+  after the wait, so an expired one no longer writes an `approved` entry.
+- An enrollment code is spent only once the passkey prompt is ready. A failure
+  before that leaves the code usable. Its expiry is checked after any wait for the
+  database, so a code that expires during the wait is refused.
+- Approving a commit signing or release grant ends only the grants it recorded
+  in the audit log. If they change in between, the approval is refused and
+  can be tried again.
 - `warden ssh` and `warden ssh-config` skip a grant whose agent no longer
   answers, such as after a reboot, and exit 5. The message names the grant to
   revoke before asking again.

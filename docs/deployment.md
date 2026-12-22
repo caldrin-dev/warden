@@ -87,7 +87,8 @@ Why the last point matters: warden trusts the `Tailscale-User-Login` header
 that Tailscale Serve adds. Anything that can open a connection to a warden
 listener directly can forge that header. So the only things that may reach
 the listeners are Tailscale Serve and, if you use one, a reverse proxy that
-Serve targets.
+Serve targets. Such a proxy must pass on the one header Serve set: a request
+that carries it more than once is refused as if it had none.
 
 This layout does not support SSH relay targets yet: they need
 [the sidecar layout](#10-the-sidecar-layout-for-relay-targets).

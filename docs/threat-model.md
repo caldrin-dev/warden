@@ -375,7 +375,8 @@ change.
   body revealing nothing), `GET /v1/info` (the public signing protocols and
   audience, which a client reads before it can sign), signed requests and
   enrolled device requests (below). The header is set by Tailscale Serve after it
-  authenticates the peer. The CLI never sets it.
+  authenticates the peer. The CLI never sets it. A request that carries it more than
+  once has no identity, whatever the values say.
 - **No exemption reaches the internet.** Every route of both listeners,
   `GET /healthz` and `GET /v1/info` included, refuses with
   `401 {"error":"unauthorized"}` a request carrying the
@@ -1473,7 +1474,9 @@ This section covers the request, the approval and the tag, manifest and publish 
   has used its manifest step. The agent asks for a new release grant for the same tag and
   commit, which covers the steps left. Approving it ends the earlier grant for the same agent,
   repository and tag in the same transaction, and writes a `grant_revoked` entry for each, so a
-  release never has two active grants. Nothing weakens the one-claim rule to avoid this.
+  release never has two active grants. The entries come first: if the grants to end are no
+  longer the recorded ones when the transaction runs, the approval is refused and changes
+  nothing. Nothing weakens the one-claim rule to avoid this.
 
 ## What an agent can learn about what warden covers
 
