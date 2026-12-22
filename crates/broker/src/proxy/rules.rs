@@ -85,18 +85,21 @@ pub const OUTBOUND_ACCEPT_ENCODING: &str = "identity";
 const SCHEME_PREFIX: &str = "https://";
 
 /// Headers an agent may not set although they are not reserved:
-/// `Accept-Encoding`, `Range` and `If-Range` would let the response carry the
-/// secret compressed or in fragments that redaction cannot see, and
+/// `Accept-Encoding`, `Range`, `If-Range`, `Request-Range` (an old name of `Range`)
+/// and `A-IM` (which can ask for a range or a difference) would let the response
+/// carry the secret compressed or in fragments that redaction cannot see, and
 /// `Accept-Charset` in an encoding it has no form for; the method
 /// and URL overrides make some servers apply another method or path than the
 /// one checked; the forwarding, host-override and client-address headers (`Via`
 /// included) make some servers (and the proxies in front of them) route to
 /// another virtual host or path prefix, or trust another client.
-const REFUSED_HEADERS: [&str; 34] = [
+const REFUSED_HEADERS: [&str; 36] = [
     "accept-charset",
     "accept-encoding",
     "range",
     "if-range",
+    "request-range",
+    "a-im",
     "forwarded",
     "via",
     "x-host",
@@ -565,6 +568,8 @@ mod tests {
             "range",
             "If-Range",
             "IF-RANGE",
+            "Request-Range",
+            "A-IM",
             "X-HTTP-Method-Override",
             "x-http-method",
             "X-Method-Override",

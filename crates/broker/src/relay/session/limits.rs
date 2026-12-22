@@ -23,6 +23,15 @@ pub(crate) enum SlotRefusal {
 }
 
 impl SlotRefusal {
+    /// The reason on record.
+    #[must_use]
+    pub(crate) const fn reason(self) -> &'static str {
+        match self {
+            Self::Grant => "session limit of the grant",
+            Self::Total => "session limit of the relay",
+        }
+    }
+
     /// What the agent is told (in the SSH disconnect message).
     #[must_use]
     pub(crate) const fn message(self) -> &'static str {

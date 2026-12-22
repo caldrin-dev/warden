@@ -61,6 +61,11 @@ pub struct EntriesWritten {
 pub struct StoredEntries(Vec<i64>);
 
 impl StoredEntries {
+    /// The entries of several changes, as one.
+    pub(super) fn all(changes: Vec<Self>) -> Self {
+        Self(changes.into_iter().flat_map(|entries| entries.0).collect())
+    }
+
     /// Those still waiting that say `grant_id` was revoked.
     ///
     /// # Errors

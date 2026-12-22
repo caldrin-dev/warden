@@ -10,7 +10,7 @@ use warden_broker_proto::{Access, AgentName, Id, Window};
 
 use super::github_permissions::{check_extras, extras_slot, full_set, not_allowed_text};
 use super::github_scope::{Resolution, resolution_of};
-use super::revocation::commit_with_entries;
+use super::revocation::{StoredEntries, commit_with_entries};
 use super::transition::detached;
 use super::{
     AuditOutcome, PendingView, RequestError, Requests, begin, note_if_not_applied, over_by, parse,
@@ -493,6 +493,22 @@ impl Requests {
         state: &'static str,
         generation: Option<i64>,
     ) -> Result<AuditOutcome, RequestError> {
+        let entries = self.stop_rule(id, state, generation).await?;
+        let outcome = self.settle_entries(&entries).await;
+        if outcome == AuditOutcome::Missing {
+            self.tell_owner_unaudited(format!("Stopping automatic approval rule {id}"));
+        }
+        Ok(outcome)
+    }
+
+    /// Stop rule `id` and end its grants, without writing the log. Returns the stored
+    /// audit entries.
+    async fn stop_rule(
+        &self,
+        id: &Id,
+        state: &'static str,
+        generation: Option<i64>,
+    ) -> Result<StoredEntries, RequestError> {
         let mut tx = begin(&self.pool).await?;
         let now = self.clock.now();
         let revision = sqlx::query_scalar(
@@ -516,11 +532,7 @@ impl Requests {
         let affected = end_rule_grants(&mut tx, id, now, &mut events).await?;
         let entries = commit_with_entries(tx, events, now).await?;
         self.end_rule_activity(affected);
-        let outcome = self.settle_entries(&entries).await;
-        if outcome == AuditOutcome::Missing {
-            self.tell_owner_unaudited(format!("Stopping automatic approval rule {id}"));
-        }
-        Ok(outcome)
+        Ok(entries)
     }
 
     // Signal running work immediately after commit, before waiting on audit.
