@@ -16,9 +16,10 @@
 #   test     nextest doctest
 # Other checks:
 #   deny scripts crate-age dco zizmor
+#   advisories  the part of deny that the nightly check runs; not run unless named
 #
-# WARDEN_DENY_IMAGE names an image built from cargo-deny-action, for `deny` to use
-# in place of an installed cargo-deny. CI sets it.
+# WARDEN_DENY_IMAGE names an image built from cargo-deny-action, for `deny` and
+# `advisories` to use in place of an installed cargo-deny. CI sets it.
 #
 # AGENTS.md ("Before you push") says which tools and test variables this needs.
 set -euo pipefail
@@ -40,8 +41,7 @@ python() {
   fi
 }
 
-run_deny() {
-  local manifest
+run_cargo_deny() {
   local cargo_deny=(cargo deny)
   if [ -n "${WARDEN_DENY_IMAGE:-}" ]; then
     # The action's entrypoint takes a toolchain override and three optional
@@ -49,8 +49,13 @@ run_deny() {
     cargo_deny=(docker run --rm -v "$PWD:/github/workspace" -w /github/workspace
       "$WARDEN_DENY_IMAGE" '' '' '' '')
   fi
+  "${cargo_deny[@]}" --log-level warn "$@"
+}
+
+run_deny() {
+  local manifest
   for manifest in Cargo.toml fuzz/Cargo.toml; do
-    "${cargo_deny[@]}" --log-level warn --manifest-path "$manifest" --all-features check
+    run_cargo_deny --manifest-path "$manifest" --all-features check
   done
 }
 
@@ -83,6 +88,7 @@ run() {
     nextest) cargo nextest run --workspace --all-features --locked ;;
     doctest) cargo test --doc --workspace --all-features --locked ;;
     deny) run_deny ;;
+    advisories) run_cargo_deny --manifest-path Cargo.toml --all-features --locked check advisories ;;
     scripts) run_scripts ;;
     crate-age) python .github/scripts/crate_age.py --base "$base" ;;
     dco) python .github/scripts/dco.py pull-request --base "$base" --head HEAD ;;
@@ -106,7 +112,7 @@ for name in "$@"; do
     lint) checks+=(fmt fuzz-lock reqwest demo plugin-version docs-blocks sign-release clippy doc) ;;
     test) checks+=(nextest doctest) ;;
     fmt | fuzz-lock | reqwest | demo | plugin-version | docs-blocks | sign-release | clippy | doc | \
-      nextest | doctest | deny | scripts | crate-age | dco | zizmor) checks+=("$name") ;;
+      nextest | doctest | deny | advisories | scripts | crate-age | dco | zizmor) checks+=("$name") ;;
     *)
       echo "error: no such check: $name" >&2
       usage
