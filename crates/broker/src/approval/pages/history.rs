@@ -68,7 +68,7 @@ pub(in crate::approval) fn filtered(
                                 span.detail { span.nowrap { (date) } " " span.nowrap { (time) } }
                             }
                             td data-label="Access" { (access(&entry.request.access)) }
-                            td data-label="Goal" { bdi { (entry.request.goal) } }
+                            td data-label="Goal" { bdi.said { (entry.request.goal) } }
                             td data-label="Status" { (decision(entry)) }
                             td data-label="Details" {
                                 details.disclosure {

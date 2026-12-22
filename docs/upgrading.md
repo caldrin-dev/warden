@@ -57,6 +57,10 @@ From 0.28.0, the proxy refuses some calls and items it accepted before:
 
 ## Upgrade the server
 
+**Free text.** New requests refuse more characters. A 0.27 or earlier CLI whose
+working directory name holds a newly refused one gets a 400 on automatic GitHub
+requests until the CLI is upgraded too.
+
 Migration 0017 adds [native controllers](native-controller.md) with empty
 authorization tables. The ordinary client requires no change. Stop new
 controller launches, close outstanding generations and revoke the
@@ -115,6 +119,29 @@ Then follow the steps for your setup, which include how to roll back:
 
 Do not let an automatic updater upgrade warden, because it would migrate the
 database without a backup.
+
+## Directories of warden's files
+
+warden checks more directories than 0.27.0 did, and **a host that only got a
+warning, or none, may now refuse to start**. The directories are those of
+`WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH`, `WARDEN_AUDIENCE_PATH` and, with the relay on,
+`WARDEN_RELAY_HOST_KEY_PATH`. The server does not start if one of them:
+
+- belongs to a user other than warden's and root, even with mode 0755 or 0700; or
+- can be written to by its group or by others. The database's own directory is still
+  corrected when it is [clearly warden's](configuration.md#the-data-directory).
+
+The documented Docker and systemd layouts keep every file in one directory of
+warden's user with mode 0700, and need no change. Check a bind mount made without
+`install -d -o 65532`, a server run as root on another user's directory, and an audit
+log kept elsewhere. Before upgrading, look at the owner and mode of each directory
+as warden sees them. To fix one, give it to warden's user with mode 0700. The error
+names the directory, and `warden-server doctor` of the new version reports it.
+If the owner shown inside the container is wrong or cannot be changed, as on some
+shared mounts, use a named volume.
+
+`WARDEN_GITHUB_REQUEST_ALL` now accepts only `1`, or nothing for off. Remove any other
+value: it never turned the setting on.
 
 ## Trusted devices
 
