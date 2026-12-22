@@ -16,11 +16,14 @@ use warden_broker::testkit::wait::HANG;
 use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::Window;
 use warden_broker_proto::github_token::{
-    AMBIGUOUS_GRANT, HOURLY_LIMIT, NO_ACTIVE_GRANT, OLD_CLIENT, REPOSITORY_UNREACHABLE,
+    AMBIGUOUS_GRANT, HOURLY_LIMIT, INSTALLATION_LOST, NO_ACTIVE_GRANT, OLD_CLIENT,
+    REPOSITORY_UNREACHABLE,
 };
 
 use super::permissions::{WITH_CHECKS, set, set_default};
-use super::{approve, approve_repositories, configured, entries, fake_github, github_calls};
+use super::{
+    approve, approve_repositories, configured, entries, fake_github, github_calls, installation,
+};
 
 const TOKEN: &str = "ghs_test_0123456789";
 /// Repository 1001, which the grant of [`granted`] covers.
@@ -564,6 +567,72 @@ async fn mint_reports_unreachable_repository() {
         entries(&broker, "github_token_refused")[0]["grant_id"],
         grant
     );
+}
+
+/// GitHub refuses the whole mint when the installation no longer holds a permission
+/// of the grant: the refusal names what is missing, not the repository.
+#[tokio::test]
+async fn mint_names_the_permissions_the_installation_lost() {
+    let (broker, upstream, key, grant) = granted().await;
+    upstream.script_github_token(Scripted::with_body(
+        422,
+        r#"{"message":"ghs_test_echoed is not granted"}"#,
+    ));
+    upstream.script_github_installation(installation(&[
+        ("contents", "read"),
+        ("metadata", "read"),
+        ("pull_requests", "write"),
+        ("ghs_unknown", "write"),
+    ]));
+    let resp = mint(&broker, &key).await;
+    assert_refused(
+        &broker,
+        &resp,
+        StatusCode::CONFLICT,
+        &format!("{INSTALLATION_LOST}contents:write,issues:write"),
+    );
+    assert!(!resp.body.contains("echoed"), "{}", resp.body);
+    assert!(!resp.body.contains(REPOSITORY_UNREACHABLE), "{}", resp.body);
+    assert_eq!(mint_calls(&upstream).len(), 1, "no retry");
+    assert_eq!(entries(&broker, "github_token_minted"), [] as [Value; 0]);
+    assert_eq!(
+        entries(&broker, "github_token_refused")[0]["grant_id"],
+        grant
+    );
+}
+
+/// When the installation cannot be read, the cause is not known and the refusal
+/// stays the general one.
+#[tokio::test]
+async fn mint_refused_with_an_unreadable_installation_stays_general() {
+    let (broker, upstream, key, _) = granted().await;
+    upstream.script_github_token(Scripted::with_body(422, r#"{"message":"gone"}"#));
+    upstream.script_github_installation(Scripted::with_body(500, "{}"));
+    let resp = mint(&broker, &key).await;
+    assert_refused(&broker, &resp, StatusCode::CONFLICT, REPOSITORY_UNREACHABLE);
+    assert_eq!(mint_calls(&upstream).len(), 1, "no retry");
+}
+
+/// Asking what warden offers for a repository has its own limit, and takes nothing
+/// from the hour's tokens.
+#[tokio::test]
+async fn repository_questions_do_not_use_the_token_budget() {
+    let upstream = fake_github().await;
+    let api = GithubApi::pinned(
+        upstream.origin().parse().unwrap(),
+        upstream.origin().parse().unwrap(),
+        upstream.ca_pem().as_bytes().to_vec(),
+    );
+    let (broker, key) = configured(TestBroker::with_github(api, 1).await).await;
+    approve(&broker, &upstream, "bot", Window::D30).await;
+    for name in ["one", "two", "three"] {
+        upstream.script_github_token(Scripted::with_body(422, "{}"));
+        let path = format!("/v1/offers/repository/example-owner/{name}");
+        assert_eq!(broker.api_get(&key, &path).await.status, StatusCode::OK);
+    }
+    upstream.script_github_token(created(&broker, TOKEN));
+    let resp = mint(&broker, &key).await;
+    assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
 }
 
 /// A mint GitHub refuses as unreachable still costs the agent one of its hour's

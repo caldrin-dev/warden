@@ -310,7 +310,7 @@ Read the message on stderr, then act on the exit code:
 | 6 | The request was cancelled. | Someone withdrew it. Ask again only if the task still needs it. |
 | 8 | The broker stopped your `warden http` call while it was out. | It may have taken effect: find out before repeating it. If this repeats, tell the person. |
 | 64 | Your command is wrong. The message shows the usage. | Fix the command and run it again. |
-| 130 | `warden request` was interrupted, by Ctrl-C or by SIGTERM from your harness. | It withdraws the request it made. Read the message: if it names a grant or says the outcome is unknown, check `warden status` and revoke a grant you will not use. `warden revoke` exits 130 too: run the same command again. |
+| 130 | `warden request` was interrupted, by Ctrl-C or by SIGTERM from your harness; or `warden revoke` was, by either or by a closed terminal. | `warden request` withdraws the request it made. Read the message: if it names a grant or says the outcome is unknown, check `warden status` and revoke a grant you will not use. A closed terminal ends it without withdrawing: cancel the request as above. `warden revoke` has removed the grant from this machine, but the broker may still have it: run the same command again. |
 | 1 | Another error. The message says which. | If the broker cannot be reached or refuses your login, stop and tell the person what `warden doctor` reports. Otherwise fix what the message names, and do not retry blindly. |
 
 Checking the setup changes nothing, and is safe at any time:

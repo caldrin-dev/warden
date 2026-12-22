@@ -15,6 +15,7 @@ mod guidance;
 mod hook;
 mod http;
 mod install;
+mod interruption;
 mod list;
 mod login;
 mod prime;

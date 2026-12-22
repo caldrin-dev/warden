@@ -125,8 +125,11 @@ defends against it.
   stores only its configuration (server URL, agent name, the signing key's
   public half, the `ssh-agent` socket and the pinned audience), grant
   records, sockets and `known_hosts` files, in 0700 directories with 0600
-  files. The cost is that an SSH request cannot outlive the `warden request ssh`
-  that made it: if that run dies, the owner can still approve the request, and the
+  files. On Linux the sockets are not in the shared `/tmp`, where another
+  user could take the name first. An agent whose socket is gone is stopped by its
+  pid only if that process shows the command line warden started it with, so that a
+  process that got the pid since is not signalled. The cost is that an SSH request
+  cannot outlive the `warden request ssh` that made it: if that run dies, the owner can still approve the request, and the
   resulting grant is unusable, as nothing holds its key. See "A client dies with a
   request pending" below.
 - **warden becomes the easiest way into the network.** It runs as a non-root
@@ -511,6 +514,10 @@ These were recorded during implementation and are accepted for this release.
   each new request still needs a passkey approval that shows the agent name and
   goal. Neither can use a live SSH grant, which needs that grant's ephemeral key. A
   leaked key is revoked with `warden-server agent revoke`, which ends all of this.
+  The CLI accepts plain `http` to a loopback address, where nothing proves that
+  the listener is the broker: another local user who holds the port while the
+  broker is down would receive a bearer key. On a shared machine, use a signing
+  key or the `https` address, as the [agent usage](agent-usage.md#either-way) says.
 - **Certificates cannot be revoked before they expire, and open logins outlive
   them.** Revoking a grant stops new issuance and the CLI's use of it, but a
   certificate already issued stays valid on target hosts until it expires. The
@@ -1239,7 +1246,9 @@ What holds:
   (`AMBIGUOUS_GRANT`) rather than guessed.
 - **A token GitHub will not scope is discarded.** If GitHub refuses a token for the
   repository's id, which is what happens when the App no longer reaches it or it was deleted
-  or replaced, the agent gets a fixed `REPOSITORY_UNREACHABLE` 409 and no token. The attempt
+  or replaced, the agent gets a fixed `REPOSITORY_UNREACHABLE` 409 and no token. If the
+  installation instead lacks permissions of the grant, which the broker reads after the refusal,
+  the 409 names those, all of them approved with the grant, and nothing else GitHub said. The attempt
   still costs the hourly budget and is never retried.
 - **Grants stored before scoping end at upgrade.** A GitHub grant or pending request that
   names no repository ends, each recorded as `github_unscoped_ended`, and the agent asks
@@ -1481,21 +1490,20 @@ What it costs:
 - **An uncached repository question reads keys with no grant.** To answer, the broker reads
   the agent App's private key, signs a JWT and mints an installation token at GitHub, which it
   drops unused, and reads the release signing items, keys included, as a release step does.
-  None of it leaves the broker. Answers are kept in memory for 5 minutes per repository name,
+  None of it leaves the broker. Answers are kept in memory for 5 minutes per repository name, ignoring case,
   up to 256 of them; an answer the broker could not tell is not kept.
 - **Each offers listing reads every target and API secret item.** On 1Password,
   `GET /v1/offers` lists the vault's items once and reads the body of each target and API
   secret item, its secret value or relay credential included, which the broker drops unused.
   Nothing limits how often an agent key calls it, so a key that calls it in a loop keeps the
-  broker and Connect busy and keeps secrets passing through the broker's memory
-  ([#254](https://github.com/caldrin-dev/warden/issues/254)).
-- **Open: an agent key can spend the agent App's rate limit at GitHub.** The question is not
-  audited and not counted against the 60 tokens an hour per agent. An agent key that cycles
-  through distinct names, including case variants of one name since the cache is keyed on the
-  name as given, makes one token request at GitHub per name. That spends the App's rate limit,
-  which every agent shares, and can delay or fail the token mints of real grants until GitHub
-  resets it. Nothing in warden limits it yet
-  ([#254](https://github.com/caldrin-dev/warden/issues/254)); the server log shows who asked.
+  broker and Connect busy and keeps secrets passing through the broker's memory.
+- **Each agent may ask 60 uncached repository questions an hour.** Each one spends the agent
+  App's rate limit at GitHub, which every agent shares, so past the limit the broker answers
+  `429` before it reads a key or calls GitHub. Kept answers cost nothing. The limit is apart from
+  the 60 tokens an hour per agent, so questions never use up an agent's tokens. It is counted in
+  memory, so a restart of the broker resets it, and a fixed hour lets an agent ask up to twice
+  the limit around the end of one. The question is still not audited; the server log shows who
+  asked and who was refused.
 - **The shared cache can show that someone asked.** It is shared by every agent, so a quick
   answer can tell an agent that some agent asked about that repository in the last 5
   minutes. The impact is low: the answer is the same for every agent, and the timing says
@@ -1527,11 +1535,15 @@ What it must not do, and how it is kept from it:
 
 - **Leak a command.** Commands carry tokens. Its messages name only the host, origin or
   tool a case is about, never the rest of the command, and it logs nothing.
-- **Slow every command or fail the session.** It makes no network call, reads only the
-  offers cache, and exits 0 whatever happens. A missing `warden`, or one from 0.9.0 to 0.15.0 that
+- **Slow every command or fail the session.** It makes no network call, reads only small
+  local files, a bounded number of them, and exits 0 whatever happens. A missing `warden`, or one from 0.9.0 to 0.15.0 that
   does not know `hook`, makes the hook command fail, which Claude Code shows as a hook error
   without stopping the session or the tool call. A `warden` older than 0.9.0 exits 2, which
   Claude Code reads as a block, so it refuses every Bash call until it is upgraded.
+- **Refuse warden's own access.** An SSH config that uses a grant's agent passes when the
+  socket is in the directory the CLI uses now, or is exactly one that the record of a grant
+  still valid names, such as a grant made before an upgrade. Records are read only from a
+  directory that belongs to the user and that no other user can write to.
 - **Teach a way around a denial.** Every answer points to `warden request` with an honest
   goal, or to the owner.
 

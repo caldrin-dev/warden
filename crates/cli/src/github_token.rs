@@ -23,7 +23,7 @@ use warden_broker_proto::Goal;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::github_token::{
     AMBIGUOUS_GRANT, APP_CHANGED, AutomaticCaller, GithubTokenResponse, HOURLY_LIMIT,
-    NO_ACTIVE_GRANT, NOT_CONFIGURED, OLD_CLIENT, REPOSITORY_UNREACHABLE,
+    INSTALLATION_LOST, NO_ACTIVE_GRANT, NOT_CONFIGURED, OLD_CLIENT, REPOSITORY_UNREACHABLE,
 };
 use warden_broker_proto::release::RepoName;
 use zeroize::Zeroizing;
@@ -287,6 +287,13 @@ fn explain(e: anyhow::Error) -> anyhow::Error {
             format!(
                 "cannot get a GitHub token: {m}. Something is wrong with that repository's \
                  access, so do not retry; ask the owner whether the App still reaches it"
+            ),
+        ),
+        CallError::Refused(m) if m.contains(INSTALLATION_LOST) => (
+            EXIT_ERROR,
+            format!(
+                "cannot get a GitHub token: {m}. Do not retry: ask the owner to give the App \
+                 those permissions back on GitHub"
             ),
         ),
         CallError::Refused(m) if m.contains(AMBIGUOUS_GRANT) => (

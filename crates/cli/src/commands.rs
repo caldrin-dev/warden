@@ -22,9 +22,7 @@ pub(crate) async fn run_setup_git(local: bool) -> Result<()> {
 
 pub(crate) fn run_ssh(target: &TargetName, command: &[String]) -> Result<()> {
     let grants = agent::grants_dir()?;
-    let Some(grant) = ssh::active_grant(&grants, target, unix_now()) else {
-        return Err(Exit::new(EXIT_NO_GRANT, guidance::no_ssh_grant(target)).into());
-    };
+    let grant = ssh::active_grant(&grants, target, unix_now())?;
     let args = ssh::ssh_args(&grant, command)?;
     Err(ssh::exec(&args)).context("cannot run ssh")
 }

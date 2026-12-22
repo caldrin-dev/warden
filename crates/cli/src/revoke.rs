@@ -4,14 +4,14 @@
 
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, anyhow, ensure};
-use tokio::signal::unix::{Signal, SignalKind, signal};
+use anyhow::{Result, anyhow, ensure};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::{Id, ListedGrant, SessionLabel};
 
 use crate::client::Client;
+use crate::interruption::Interruption;
 use crate::setup_github::shell_quote;
 use crate::{
     EXIT_ERROR, EXIT_INTERRUPTED, EXIT_USAGE, Exit, agent, client, github_token, http,
@@ -36,33 +36,6 @@ pub fn command(id: &Id, session: Option<&SessionLabel>) -> String {
             shell_quote(&label.to_string())
         ),
         None => format!("warden revoke {id}"),
-    }
-}
-
-/// Ctrl-C, the SIGTERM a harness stops a command with, and the SIGHUP of a closed
-/// terminal.
-struct Stop {
-    interrupt: Signal,
-    terminate: Signal,
-    hangup: Signal,
-}
-
-impl Stop {
-    fn listen() -> Result<Self> {
-        let listen = |kind| signal(kind).context("cannot listen for signals");
-        Ok(Self {
-            interrupt: listen(SignalKind::interrupt())?,
-            terminate: listen(SignalKind::terminate())?,
-            hangup: listen(SignalKind::hangup())?,
-        })
-    }
-
-    async fn requested(&mut self) {
-        tokio::select! {
-            _ = self.interrupt.recv() => {}
-            _ = self.terminate.recv() => {}
-            _ = self.hangup.recv() => {}
-        }
     }
 }
 
@@ -167,7 +140,7 @@ async fn check_session(
 /// signal; a failed call or cleanup, or both.
 pub async fn revoke(grant: &Id, session: Option<SessionLabel>, other_session: bool) -> Result<()> {
     // Before anything is sent, so that a signal is never lost.
-    let mut stop = Stop::listen()?;
+    let mut stop = Interruption::listen_with_hangup()?;
     let own = if other_session {
         None
     } else {
@@ -192,7 +165,7 @@ pub async fn revoke(grant: &Id, session: Option<SessionLabel>, other_session: bo
                 checked?;
                 false
             }
-            () = stop.requested() => true,
+            () = stop.recv() => true,
         },
     };
 
@@ -210,7 +183,7 @@ pub async fn revoke(grant: &Id, session: Option<SessionLabel>, other_session: bo
         };
         tokio::select! {
             (broker, _) = async { tokio::join!(call, github.wait()) } => Some(broker),
-            () = stop.requested() => None,
+            () = stop.recv() => None,
         }
     };
     let github = timeout(CACHE_LIMIT, github.wait())
