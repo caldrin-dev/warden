@@ -65,7 +65,7 @@ Contents:
 | Only warden can use the listeners' address | **Lost.** See below. |
 | Image pinned by digest, with a verified build attestation | **Replaced** by a release binary whose attestation and signed manifest you verify, or **lost** if you build from source. See below. |
 | Runtime libraries fixed by the image | **Holds** with a release binary, which is static. **Lost** if you build from source. See below. |
-| Health status (`docker ps`) | **Lost.** `warden-server healthcheck` still works; run it from your monitoring. |
+| Health status (`docker ps`) | **Lost.** `warden-server healthcheck` still works; run it from your monitoring. systemd shows a server that [waits for its audit log](deployment.md#if-the-audit-log-cannot-be-written) as `active`, although it serves nothing yet. |
 | The sidecar layout, and with it relay targets | **Lost.** Use Docker for relay targets. |
 
 What each loss means:

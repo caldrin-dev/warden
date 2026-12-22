@@ -9,6 +9,19 @@ up always cuts its connection to the target. A login refused by the limit on ses
 now in the audit log. What the daily limits count is stated exactly in
 [the threat model](threat-model.md#proxy-mode-residual-risks). No rating changes.
 
+**2026-12-22, notice of a refused or unavailable audit log.** The owner is now notified when
+warden refuses an audit log that was cut, replaced or changed, and when it could not check or
+write the log for 5 minutes, as with a full disk: when it begins and daily while it lasts, also
+by a server that does not start because of it. Before, both showed only as failing requests and
+in the server's log. Neither is sent more than once an hour while the database can store when
+the owner was last told, however often the server is restarted. If it cannot, a server that does
+not start stays up for up to an hour after a notice, so that its own exits do not repeat it. That
+limit does not hold against something that stops the server during that hour and starts it again,
+such as a monitor that restarts it because its health check fails: each start can then send the
+notice again. Risk 15 keeps its rating: the notice makes such a change harder to miss, but
+whoever controls the host can still
+[stop the server or change the database too](threat-model.md#what-the-audit-log-can-miss).
+
 **2026-12-22, number of unverified bodies.** The broker now reads at most 32
 bodies at once with one agent's key before their signatures are verified, so
 that small slow bodies sent with one key cannot hold all of the agent API's
