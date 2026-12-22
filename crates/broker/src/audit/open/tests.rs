@@ -7,8 +7,22 @@ use std::path::{Path, PathBuf};
 
 use warden_broker_proto::Id;
 
-use super::{MAX_LINE_BYTES, finish_locked, open_blocking, verify, verify_prefix};
+use super::{MAX_LINE_BYTES, Search, verify};
 use crate::audit::{AuditError, AuditEvent, Body, Head, Line, compute_hash};
+
+// These tests are about the log alone, with no entry it must hold.
+
+fn verify_prefix(file: &File) -> Result<Head, AuditError> {
+    super::verify_prefix(file, &mut Search::new(None))
+}
+
+fn finish_locked(file: &File, verified: Head) -> Result<Head, AuditError> {
+    super::finish_locked(file, verified, &mut Search::new(None))
+}
+
+fn open_blocking(path: &Path) -> Result<(File, Head), AuditError> {
+    super::open_blocking(path, None)
+}
 
 /// `n` canonical entries chained after `after`, and the head after them.
 fn entries(after: &Head, n: u64) -> (Vec<u8>, Head) {

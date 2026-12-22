@@ -283,7 +283,7 @@ impl Prepared {
         )?);
 
         let pool = store::open(&config.db_path).await?;
-        let audit = Arc::new(AuditLog::open(&config.audit_path).await?);
+        let audit = Arc::new(AuditLog::open_with_database(&config.audit_path, &pool).await?);
         let clock = Arc::new(SystemClock);
         let passkeys = Arc::new(
             Passkeys::new(

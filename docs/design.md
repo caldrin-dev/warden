@@ -798,7 +798,13 @@ no longer resolves, or a second 404 is reported as unavailable: no retry loop.
   while the server runs, under a file lock, so there is one chain. Opening the
   log verifies it without the lock up to its last complete line, then takes the
   lock only to verify what was appended since and repair a torn tail; both read
-  one line at a time.
+  one line at a time. Each append checks the same way that the file still holds
+  the last entry this process knows, and refuses to add to one that was cut,
+  changed or replaced. The number and hash of the last entry are also stored in
+  the database after each append, and opening and appending check that the log
+  holds that entry, so a restart does not forget a cut. The log is written first
+  and may be ahead of the database, never behind. `warden-server audit accept`
+  takes another log on the owner's word.
 
 ## 12. State
 

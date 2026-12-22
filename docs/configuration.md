@@ -187,7 +187,8 @@ there.
 | `agent set-key <name> '<line>'` | Switches a non-device agent to key-signed requests, or replaces its signing key. Its bearer key or previous key stops working at once. | same as `agent add <name>` |
 | `agent list` | Lists agents: name, creation time, `active` or `revoked@<time>`, the authentication kind and its identity (`device:<name>`, an SSH fingerprint or `-` for a bearer key). | `WARDEN_DB_PATH` |
 | `agent revoke <name>` | Disables the agent, ends its pending requests and grants, and ends its relay sessions. A running server notices within about 30 seconds for waiting clients and within seconds for relay sessions. It revokes even if the audit log cannot be used, then prints the entries that could not be written and exits with an error; a running server writes them once the log works. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` |
-| `audit verify` | Checks the audit log's hash chain and prints the number of entries. | `WARDEN_AUDIT_PATH` |
+| `audit verify` | Checks the audit log's hash chain and prints the number of entries. With `WARDEN_DB_PATH`, also checks that the log holds the last entry the database knows, and says if entries are waiting there. Without it, a log cut at the end of an entry passes. | `WARDEN_AUDIT_PATH`, `WARDEN_DB_PATH` (optional) |
+| `audit accept [--last-entry <number>]` | Accepts a log that does not hold the last entry the database knows: a new one after you [archived the old](deployment.md#archive-the-audit-log), or what is left after a loss. Stop warden first. Without `--last-entry` it changes nothing, says what is missing and exits with an error. With the number it showed, it adds an `audit_log_accepted` entry naming the missing one. It creates the log if there is none, and refuses one that does not verify. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` |
 | `healthcheck` | Requests `/healthz` on `WARDEN_API_LISTEN` (loopback when it is `0.0.0.0`); exits 0 when healthy, 1 otherwise. For container health checks. | `WARDEN_API_LISTEN` (optional) |
 
 Agent names match `^[a-z0-9][a-z0-9-]{0,31}$`. A key belongs to one agent,
@@ -298,7 +299,7 @@ on a private network. Any other scheme is refused.
 | Path (default) | Holds |
 |----------------|-------|
 | `WARDEN_DB_PATH` (with `-wal` and `-shm` files) | Requests, grants, agents, passkeys, enrollment codes, nonces. SQLite in WAL mode. |
-| `WARDEN_AUDIT_PATH` | The audit log: one JSON object per line, each with the hash of the previous one. Every entry is also logged on stdout. |
+| `WARDEN_AUDIT_PATH` | The audit log: one JSON object per line, each with the hash of the previous one. Every entry is also logged on stdout. Do not rotate, truncate or replace it while warden runs: see [Archive the audit log](deployment.md#archive-the-audit-log). |
 | `/data/audience` | The audience id. |
 | `/data/relay_host_ed25519` | The relay's host key. |
 

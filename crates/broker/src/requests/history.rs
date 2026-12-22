@@ -213,8 +213,8 @@ impl Requests {
                 request_id: Some(id),
                 reason: reason.to_owned(),
             };
-            commit_with_entries(tx, vec![event], now).await?;
-            self.settle_entries().await;
+            let entries = commit_with_entries(tx, vec![event], now).await?;
+            self.settle_entries(&entries).await;
         }
         Ok(())
     }

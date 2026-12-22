@@ -93,8 +93,8 @@ impl Requests {
             .iter()
             .map(|id| AuditEvent::Expired { id: id.clone() })
             .collect();
-        commit_with_entries(tx, events, now).await?;
-        self.settle_entries().await;
+        let entries = commit_with_entries(tx, events, now).await?;
+        self.settle_entries(&entries).await;
         for id in &ids {
             self.bus.publish(id);
         }

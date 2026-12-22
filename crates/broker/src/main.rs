@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use sqlx::SqlitePool;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind};
 use tokio::sync::watch;
@@ -56,7 +57,7 @@ enum Command {
     /// Manage delegate approvers, apps that may decide some requests.
     #[command(subcommand)]
     Delegate(DelegateCommand),
-    /// Inspect the audit log.
+    /// Verify the audit log, or accept another one.
     #[command(subcommand)]
     Audit(AuditCommand),
     /// Check the configuration and say what to fix. Read-only unless
@@ -104,8 +105,18 @@ enum PasskeyCommand {
 
 #[derive(Subcommand)]
 enum AuditCommand {
-    /// Verify the audit log's hash chain.
+    /// Verify the audit log's hash chain and, with `WARDEN_DB_PATH`, that it
+    /// holds the last entry the database knows.
     Verify,
+    /// Accept a log without the last entry the database knows: a new one after
+    /// archiving the old, or what is left after a loss. Stop warden first. Without
+    /// --last-entry it changes nothing and says what is missing.
+    Accept {
+        /// The number of that entry, as this command shows it without this
+        /// option: confirms that you know what is missing.
+        #[arg(long, value_name = "NUMBER")]
+        last_entry: Option<u64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -172,8 +183,8 @@ fn public_url() -> Result<Url> {
     }
 }
 
-async fn open_audit() -> Result<AuditLog> {
-    server_cli::open_audit(&audit_path()?).await
+async fn open_audit(pool: &SqlitePool) -> Result<AuditLog> {
+    server_cli::open_audit(&audit_path()?, pool).await
 }
 
 #[tokio::main]
@@ -184,12 +195,10 @@ async fn main() -> Result<ExitCode> {
             let pool = store::open(&db_path()?).await?;
             delegate::cli::run(command, &pool, audit_path()).await?;
         }
-        Command::Audit(AuditCommand::Verify) => {
-            let path = audit_path()?;
-            let count =
-                audit::verify(&path).with_context(|| format!("verifying {}", path.display()))?;
-            println!("audit log ok: {count} entries");
-            report_waiting_entries().await;
+        Command::Audit(AuditCommand::Verify) => verify_audit().await?,
+        Command::Audit(AuditCommand::Accept { last_entry }) => {
+            let pool = store::open(&db_path()?).await?;
+            server_cli::accept_audit(&audit_path()?, &pool, last_entry).await?;
         }
         Command::Doctor {
             send_test_notification,
@@ -241,7 +250,7 @@ async fn agent(command: AgentCommand) -> Result<()> {
     let pool = store::open(&db_path()?).await?;
     match command {
         AgentCommand::AddDevice { name, allow_get } => {
-            let audit = open_audit().await?;
+            let audit = open_audit(&pool).await?;
             agents::add_device_with_reads(&pool, &audit, &name, &allow_get).await?;
             eprintln!(
                 "enrolled device {name}; anyone with its Serve capability can act as this agent"
@@ -252,7 +261,7 @@ async fn agent(command: AgentCommand) -> Result<()> {
             server,
             public_key: None,
         } => {
-            let audit = open_audit().await?;
+            let audit = open_audit(&pool).await?;
             let key = agents::add_audited(&pool, &audit, &name)
                 .await
                 .with_context(|| format!("adding agent {name}"))?;
@@ -266,7 +275,7 @@ async fn agent(command: AgentCommand) -> Result<()> {
             public_key: Some(line),
         } => {
             let key = agents::AgentPublicKey::parse(&line).context("refusing the public key")?;
-            let audit = open_audit().await?;
+            let audit = open_audit(&pool).await?;
             agents::add_key_audited(&pool, &audit, &name, &key)
                 .await
                 .with_context(|| format!("adding agent {name}"))?;
@@ -293,7 +302,7 @@ async fn agent(command: AgentCommand) -> Result<()> {
         AgentCommand::SetKey { name, public_key } => {
             let key =
                 agents::AgentPublicKey::parse(&public_key).context("refusing the public key")?;
-            let audit = open_audit().await?;
+            let audit = open_audit(&pool).await?;
             agents::set_key_audited(&pool, &audit, &name, &key)
                 .await
                 .with_context(|| format!("setting the key of agent {name}"))?;
@@ -319,24 +328,48 @@ async fn agent(command: AgentCommand) -> Result<()> {
         AgentCommand::Revoke { name } => {
             // Stop access first: nothing about the audit log can prevent this.
             let now = SystemClock.now();
-            let affected = requests::revoke_agent(&pool, &name, now)
+            let revoked = requests::revoke_agent(&pool, &name, now)
                 .await
                 .with_context(|| format!("revoking agent {name}"))?;
-            eprintln!("agent {name} revoked; {} request(s) ended", affected.len());
-            server_cli::record_revocation(&pool, audit_path(), &format!("agent {name}")).await;
+            eprintln!(
+                "agent {name} revoked; {} request(s) ended",
+                revoked.affected.len()
+            );
+            server_cli::record_revocation(
+                &pool,
+                audit_path(),
+                &revoked.entries,
+                &format!("agent {name}"),
+            )
+            .await;
         }
     }
     Ok(())
 }
 
-/// Say if entries are waiting in the database to reach the log just verified, as
-/// the log is then missing them. The database is optional here: the check above
-/// needs only the log.
-async fn report_waiting_entries() {
-    let Some(db) = std::env::var_os("WARDEN_DB_PATH").filter(|path| !path.is_empty()) else {
-        return;
+/// Verify the log and, if the database is configured, that it holds the last entry
+/// the database knows and that no entry is waiting there to be written. The database
+/// is optional and not changed.
+async fn verify_audit() -> Result<()> {
+    let path = audit_path()?;
+    let db = db_path().ok();
+    // Read before the log, which a running server may add to meanwhile.
+    let known = match &db {
+        Some(db) => audit::known_entry_read_only(db)
+            .await
+            .unwrap_or_else(|reason| {
+                eprintln!("could not check the log against the database: {reason}");
+                None
+            }),
+        None => None,
     };
-    match requests::revocation::count_waiting_read_only(PathBuf::from(db).as_path()).await {
+    let count = audit::verify_holding(&path, known.as_ref())
+        .with_context(|| format!("verifying {}", path.display()))?;
+    println!("audit log ok: {count} entries");
+    let Some(db) = db else {
+        return Ok(());
+    };
+    match requests::revocation::count_waiting_read_only(&db).await {
         Ok(0) => {}
         Ok(n) => eprintln!(
             "warning: {n} entries are waiting in the database and are not in this log yet: a \
@@ -344,12 +377,13 @@ async fn report_waiting_entries() {
         ),
         Err(reason) => eprintln!("could not check for entries waiting in the database: {reason}"),
     }
+    Ok(())
 }
 
 async fn enroll() -> Result<()> {
     let public_url = public_url()?;
     let pool = store::open(&db_path()?).await?;
-    let audit = Arc::new(open_audit().await?);
+    let audit = Arc::new(open_audit(&pool).await?);
     let service = Passkeys::new(pool, audit, &public_url, Arc::new(SystemClock))
         .context("configuring WebAuthn for WARDEN_PUBLIC_URL")?;
     let code = service
@@ -376,7 +410,7 @@ async fn passkey(command: PasskeyCommand) -> Result<()> {
             }
         }
         PasskeyCommand::Remove { id } => {
-            let audit = open_audit().await?;
+            let audit = open_audit(&pool).await?;
             passkeys::remove(&pool, &audit, &id)
                 .await
                 .with_context(|| format!("removing passkey {id}"))?;
@@ -586,7 +620,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     report_data_directory(config).await?;
     let pool = store::open(&config.db_path).await?;
     let audit = Arc::new(
-        AuditLog::open(&config.audit_path)
+        AuditLog::open_with_database(&config.audit_path, &pool)
             .await
             .with_context(|| format!("opening audit log {}", config.audit_path.display()))?,
     );

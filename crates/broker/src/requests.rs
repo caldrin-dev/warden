@@ -42,7 +42,9 @@ mod transition;
 pub(crate) use self::renewal::renewable;
 #[cfg(feature = "testkit")]
 pub use self::revocation::write_entries_within;
-pub use self::revocation::{AuditOutcome, EntriesWritten, unwritten_entries, write_entries};
+pub use self::revocation::{
+    AuditOutcome, EntriesWritten, StoredEntries, unwritten_entries, write_entries,
+};
 pub(crate) use self::transition::{begin, note_if_not_applied, record};
 
 pub(crate) mod automatic;
@@ -87,7 +89,7 @@ mod grants;
 pub(crate) mod history;
 
 pub use self::expiry::sweep_loop;
-pub use self::grants::revoke_agent;
+pub use self::grants::{AgentRevoked, revoke_agent};
 
 /// How long a request waits for the owner, in seconds.
 const PENDING_TTL_SECS: i64 = 600;

@@ -6,6 +6,30 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- The broker no longer adds to an audit log that was cut, emptied, moved, replaced or
+  restored from an older copy. The database now keeps the last entry of the log (new
+  migration 0018), and the server and every `warden-server` command that writes to the log
+  refuse one without it, also after a restart. What gives access is refused until the log
+  is put back; revoking still works, and its entries wait in the database. Do not rotate
+  the log while warden runs: the deployment guide now says how to
+  [archive it](docs/deployment.md#archive-the-audit-log) and
+  [recover](docs/deployment.md#if-the-audit-log-was-cut-or-replaced).
+
+### Added
+
+- `warden-server audit accept` takes a new audit log after the old one was archived, or
+  what is left after a loss. It first says what is missing, and the log then records it.
+- `warden-server audit verify` also checks that the log holds the last entry the database
+  knows, when `WARDEN_DB_PATH` is set.
+
+### Fixed
+
+- One waiting audit entry that cannot be written, for example after a downgrade, no
+  longer keeps those after it out of the audit log. The grants page still warns about it.
+  Later revocations that are on record no longer report that they are not.
+
 ## [0.27.0] - 2026-12-19
 
 Back up the broker before upgrading. This release has no database

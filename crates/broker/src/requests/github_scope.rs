@@ -401,8 +401,8 @@ impl Requests {
         if ended == 0 {
             return Ok(0);
         }
-        commit_with_entries(tx, events, now).await?;
-        self.settle_entries().await;
+        let entries = commit_with_entries(tx, events, now).await?;
+        self.settle_entries(&entries).await;
         for id in &changed {
             self.bus.publish(id);
         }
