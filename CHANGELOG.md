@@ -16,6 +16,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- The `request_created` audit entry of a renewal the owner started says
+  `"by":"owner"`, so the log tells it from a request the agent made.
+- The `commit_signed` audit entry records the committer as well as the author.
 - On Linux, the sockets of per-grant agents move from the shared temporary
   directory to `sockets` in the CLI's state directory, or to
   `$XDG_RUNTIME_DIR/warden` when that path is too long for a socket. Grants
@@ -34,9 +37,6 @@ All notable changes to this project are recorded here. The format follows
   under `settings`.
 - `warden request` handles SIGTERM like Ctrl-C: it withdraws the request it
   made and exits 130.
-- The `request_created` audit entry of a renewal the owner started says
-  `"by":"owner"`, so the log tells it from a request the agent made.
-- The `commit_signed` audit entry records the committer as well as the author.
 - `warden request` exits 3, not 1, when it stops waiting on a request that is
   still pending.
 - Each agent may ask what warden offers for a repository 60 times an hour, not
@@ -89,21 +89,6 @@ All notable changes to this project are recorded here. The format follows
 
 ### Security
 
-- `warden ssh` and `warden ssh-config` accept only the host keys pinned in the
-  grant, and no longer also those in the machine's global `known_hosts`. The
-  `ssh` commands in the agent protocol do the same.
-- The Connect and ntfy tokens read from `*_FILE` settings are no longer copied
-  into memory that is not wiped while the configuration is read.
-- The ntfy topic URL is redacted in debug output, like the webhook URL. Both
-  URLs are redacted, not wiped from memory.
-- The signing key fingerprint printed after a commit signing approval is
-  cleaned of control and bidirectional characters.
-- The documentation says not to use a bearer key with a loopback `http` URL on
-  a shared machine.
-- The release workflow passes image digests between jobs as job outputs
-  and refuses to move the image tag of a published version.
-  `scripts/sign-release.sh` also requires GitHub to hold the same signed
-  tag object and the image to be pullable without an account.
 - A request over the agent's limits is refused before the secret backend is
   read. One that may repeat a pending API request still reads its policy.
 - The broker answers `GET /v1/commit-signing/key` from memory for up to a
@@ -116,6 +101,11 @@ All notable changes to this project are recorded here. The format follows
   requests: `warden-server agent revoke` ends its access.
 - Automatic approval checks dated ahead of a corrected clock no longer count
   towards an agent's limit.
+- `warden ssh` and `warden ssh-config` accept only the host keys pinned in the
+  grant, and no longer also those in the machine's global `known_hosts`. The
+  `ssh` commands in the agent protocol do the same.
+- The Connect and ntfy tokens read from `*_FILE` settings are no longer copied
+  into memory that is not wiped while the configuration is read.
 - The broker no longer adds to an audit log that was cut, emptied, moved, replaced or
   restored from an older copy. The database now keeps the last entry of the log (new
   migration 0018), and the server and every `warden-server` command that writes to the log
@@ -124,6 +114,16 @@ All notable changes to this project are recorded here. The format follows
   the log while warden runs: the deployment guide now says how to
   [archive it](docs/deployment.md#archive-the-audit-log) and
   [recover](docs/deployment.md#if-the-audit-log-was-cut-or-replaced).
+- The ntfy topic URL is redacted in debug output, like the webhook URL. Both
+  URLs are redacted, not wiped from memory.
+- The signing key fingerprint printed after a commit signing approval is
+  cleaned of control and bidirectional characters.
+- The documentation says not to use a bearer key with a loopback `http` URL on
+  a shared machine.
+- The release workflow passes image digests between jobs as job outputs
+  and refuses to move the image tag of a published version.
+  `scripts/sign-release.sh` also requires GitHub to hold the same signed
+  tag object and the image to be pullable without an account.
 - The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
   (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
   change needs no database migration.
