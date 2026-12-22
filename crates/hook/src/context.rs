@@ -18,6 +18,10 @@ use self::ssh_config::warden_hosts;
 /// unreadable, not text or larger than 64 KiB (the caller enforces the cap).
 pub type FileReader = dyn Fn(&Path) -> Option<String>;
 
+/// Whether a path, as the command or an SSH config writes it, is a socket the
+/// CLI knows.
+pub type SocketCheck = dyn Fn(&str) -> bool;
+
 /// What the broker offers this agent, reduced to what the hook matches on.
 /// `Coverage::default()` covers nothing; an unknown cache is `None` in
 /// [`Context::coverage`], not an empty `Coverage`.
@@ -133,6 +137,11 @@ pub struct Context {
     /// is `/var/folders/...` and its real path `/private/var/folders/...`),
     /// when the CLI could tell. Sockets under it count as warden's too.
     pub warden_socket_dir_real: Option<PathBuf>,
+    /// Whether this text is exactly the path of a socket that a live grant on
+    /// this machine records, wherever it is: a grant keeps its socket when the
+    /// directory changes, as with an upgrade. Asked only about a path outside
+    /// both directories; bounding the work is the CLI's job.
+    pub is_recorded_socket: Box<SocketCheck>,
     /// Reads a small file as text; the 64 KiB cap is the reader's job.
     pub read_small_file: Box<FileReader>,
     /// Git's configuration for the checkout the command runs in: the global
@@ -145,11 +154,15 @@ pub struct Context {
 }
 
 impl Context {
-    /// Whether `path` is under the warden socket directory. The match is on
+    /// Whether `path` is under the warden socket directory, or is the recorded
+    /// socket of a live grant. The match with the directory is on
     /// the literal text after collapsing repeated `/`: `~` and variables are
-    /// not expanded, except a leading `$TMPDIR` or `${TMPDIR}`, which stands
-    /// for the parent of the socket directory (the CLI makes the directory
-    /// `$TMPDIR/warden-<uid>`). A path with a `..` component is refused, and
+    /// not expanded, except the leading variable the CLI made the socket
+    /// directory from, which stands for its parent: `$TMPDIR` for
+    /// `$TMPDIR/warden-<uid>` and `$XDG_RUNTIME_DIR` for
+    /// `$XDG_RUNTIME_DIR/warden`, with or without braces. A directory of
+    /// another name (`sockets` in the state directory) comes from neither.
+    /// A path with a `..` component is refused, and
     /// an empty, `/` or relative socket directory exempts nothing.
     #[must_use]
     pub fn is_warden_socket(&self, path: &str) -> bool {
@@ -158,6 +171,7 @@ impl Context {
                 .warden_socket_dir_real
                 .as_deref()
                 .is_some_and(|dir| under_dir(dir, path))
+            || (self.is_recorded_socket)(path)
     }
 
     /// Whether `file` is an SSH config of the shape `warden ssh-config`
@@ -190,11 +204,9 @@ fn under_dir(dir: &Path, path: &str) -> bool {
     if !dir.starts_with('/') || has_parent_dir(dir) {
         return false;
     }
-    let expanded = match tmpdir_rest(path) {
-        Some(rest) => {
-            let parent = dir.rsplit_once('/').map_or("", |(parent, _)| parent);
-            format!("{parent}/{rest}")
-        }
+    let (parent, name) = dir.rsplit_once('/').unwrap_or(("", dir));
+    let expanded = match variable_rest(name, path) {
+        Some(rest) => format!("{parent}/{rest}"),
         None => path.to_owned(),
     };
     let expanded = collapse_slashes(&expanded);
@@ -218,10 +230,18 @@ fn collapse_slashes(text: &str) -> String {
     out
 }
 
-/// The part of `path` after a leading `$TMPDIR/` or `${TMPDIR}/`.
-fn tmpdir_rest(path: &str) -> Option<&str> {
-    path.strip_prefix("$TMPDIR/")
-        .or_else(|| path.strip_prefix("${TMPDIR}/"))
+/// The part of `path` after a leading `$NAME/` or `${NAME}/`, where `NAME` is
+/// the variable that gives the parent of a socket directory called `dir_name`.
+fn variable_rest<'a>(dir_name: &str, path: &'a str) -> Option<&'a str> {
+    let (plain, braced) = if dir_name == "warden" {
+        ("$XDG_RUNTIME_DIR/", "${XDG_RUNTIME_DIR}/")
+    } else if dir_name.starts_with("warden-") {
+        ("$TMPDIR/", "${TMPDIR}/")
+    } else {
+        return None;
+    };
+    path.strip_prefix(plain)
+        .or_else(|| path.strip_prefix(braced))
 }
 
 fn has_parent_dir(path: &str) -> bool {

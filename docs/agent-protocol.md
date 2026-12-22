@@ -1181,7 +1181,8 @@ The broker's SSH CA signed the request's `public_key` into `certificate`
 
    ```sh
    ssh -F /dev/null -o IdentityAgent=<grant agent socket> -o IdentityFile=none \
-     -o UserKnownHostsFile=<grant dir>/known_hosts -o StrictHostKeyChecking=yes \
+     -o UserKnownHostsFile=<grant dir>/known_hosts -o GlobalKnownHostsFile=/dev/null \
+     -o StrictHostKeyChecking=yes \
      -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
      -o ForwardAgent=no -p <port> -- <user>@<host> [command]
    ```
@@ -1212,7 +1213,8 @@ credential that never leaves the broker. To use it:
 
    ```sh
    ssh -F /dev/null -o IdentityAgent=<grant agent socket> -o IdentityFile=none \
-     -o UserKnownHostsFile=<grant dir>/known_hosts -o StrictHostKeyChecking=yes \
+     -o UserKnownHostsFile=<grant dir>/known_hosts -o GlobalKnownHostsFile=/dev/null \
+     -o StrictHostKeyChecking=yes \
      -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
      -o ForwardAgent=no -p <relay_port> -- <target>@<relay_host> [command]
    ```

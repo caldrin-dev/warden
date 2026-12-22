@@ -1,15 +1,16 @@
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use ssh_key::{Algorithm, PrivateKey};
 use warden_broker_proto::Id;
 
+use super::process::is_agent_command;
 use super::{
-    GrantRecord, Route, add_key, cleanup_expired_in, is_listening, is_safe_host, kill, load_grants,
-    parse_agent_pid, record, remove_stale_temps, socket_dir, socket_path, start_in,
-    write_known_hosts, write_new_private,
+    GrantRecord, Route, add_key, choose_socket_dir, cleanup_expired_in, is_listening, is_safe_host,
+    kill, load_grants, parse_agent_pid, prepare_in, record, remove_stale_temps, socket_dir,
+    socket_path, start_in, write_known_hosts, write_new_private,
 };
 
 fn host_key() -> String {
@@ -187,10 +188,95 @@ fn agent_pid_is_parsed_from_ssh_agent_output() {
     assert_eq!(parse_agent_pid("SSH_AGENT_PID=x; export\n"), None);
 }
 
+/// The state directory outlives a logout, which removes the runtime directory.
+/// That one is only for a state directory whose path is too long.
 #[test]
-fn socket_path_fits_sun_path_under_default_tmpdir() {
+fn sockets_go_in_the_state_dir_unless_its_path_is_too_long() {
+    let root = roots();
+    let (state, temp) = (root.path().join("state"), root.path().join("temp"));
+    let runtime = root.path().join("run");
+    std::fs::create_dir(&runtime).unwrap();
+    let chmod = |mode| {
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    chmod(0o700);
+
+    // A private temporary directory comes first.
+    let uid = rustix::process::getuid().as_raw();
+    for runtime in [None, Some(runtime.as_path())] {
+        assert_eq!(
+            choose_socket_dir(Some(&temp), &state, runtime),
+            temp.join(format!("warden-{uid}"))
+        );
+        assert_eq!(
+            choose_socket_dir(None, &state, runtime),
+            state.join("sockets")
+        );
+    }
+
+    // The longest state directory whose sockets fit, and one byte more.
+    let fits = Path::new("/").join("x".repeat(103 - "//sockets/0123456789ab.sock".len()));
     let id = Id::random();
-    let path = socket_path(&socket_dir(), &id).unwrap();
+    let longest = socket_path(&fits.join("sockets"), &id).unwrap();
+    assert_eq!(longest.as_os_str().len(), 103);
+    assert_eq!(
+        choose_socket_dir(None, &fits, Some(&runtime)),
+        fits.join("sockets")
+    );
+    let state = PathBuf::from(format!("{}x", fits.display()));
+    assert!(socket_path(&state.join("sockets"), &id).is_err());
+    assert_eq!(
+        choose_socket_dir(None, &state, Some(&runtime)),
+        runtime.join("warden")
+    );
+    assert_eq!(choose_socket_dir(None, &state, None), state.join("sockets"));
+
+    // Shared, missing, relative, a file or another user's: not used.
+    let file = root.path().join("file");
+    std::fs::write(&file, b"").unwrap();
+    let missing = root.path().join("missing");
+    let theirs = Path::new("/");
+    let mut unusable = vec![missing.as_path(), Path::new("run"), &file];
+    if !rustix::process::getuid().is_root() {
+        unusable.push(theirs);
+    }
+    for dir in unusable {
+        assert_eq!(
+            choose_socket_dir(None, &state, Some(dir)),
+            state.join("sockets"),
+            "{}",
+            dir.display()
+        );
+    }
+    for mode in [0o770, 0o707, 0o1777] {
+        chmod(mode);
+        assert_eq!(
+            choose_socket_dir(None, &state, Some(&runtime)),
+            state.join("sockets"),
+            "{mode:o}"
+        );
+    }
+}
+
+#[test]
+fn prepare_refuses_directories_a_grant_could_not_use() {
+    let root = roots();
+    let (grants, sockets) = (root.path().join("grants"), root.path().join("s"));
+    prepare_in(&grants, &sockets).unwrap();
+    assert_eq!((mode(&grants), mode(&sockets)), (0o700, 0o700));
+
+    let elsewhere = root.path().join("link");
+    std::os::unix::fs::symlink(&sockets, &elsewhere).unwrap();
+    assert!(prepare_in(&grants, &elsewhere).is_err());
+    assert!(prepare_in(&grants, &root.path().join("x".repeat(100))).is_err());
+    assert!(prepare_in(&grants, &root.path().join("${HOME}")).is_err());
+    assert!(prepare_in(&root.path().join("a\"b"), &sockets).is_err());
+}
+
+#[test]
+fn socket_path_fits_sun_path_in_the_default_directory() {
+    let id = Id::random();
+    let path = socket_path(&socket_dir().unwrap(), &id).unwrap();
     assert!(path.as_os_str().len() <= 103, "{}", path.display());
     assert!(socket_path(&Path::new("/").join("x".repeat(100)), &id).is_err());
 }
@@ -295,6 +381,66 @@ fn new_private_file_never_replaces_other_contents() {
 fn kill_ignores_missing_socket() {
     // A pid that is certainly not ours to signal: kill must not try.
     kill(Path::new("/nonexistent/warden.sock"), 1).unwrap();
+}
+
+/// An agent that lost its socket still runs, and nothing else would end it.
+#[test]
+fn kill_stops_an_agent_whose_socket_is_gone() {
+    let root = roots();
+    let agent = start_in(
+        &root.path().join("grants"),
+        &root.path().join("my s"),
+        &Id::random(),
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    let _stop = StopOnDrop(agent.socket.clone(), agent.pid);
+    // Under another name, the socket shows whether the agent still answers.
+    let kept = root.path().join("kept.sock");
+    std::fs::rename(&agent.socket, &kept).unwrap();
+    assert!(is_listening(&kept));
+
+    kill(&agent.socket, agent.pid).unwrap();
+    while is_listening(&kept) {
+        std::thread::yield_now();
+    }
+}
+
+/// A pid another process has by now is left alone, be it another grant's agent.
+#[test]
+fn kill_leaves_a_process_that_is_not_the_agent() {
+    let root = roots();
+    let (grants, sockets) = (root.path().join("grants"), root.path().join("s"));
+    let agent = start_in(&grants, &sockets, &Id::random(), Duration::from_secs(60)).unwrap();
+    let _stop = StopOnDrop(agent.socket.clone(), agent.pid);
+    let gone = socket_path(&sockets, &Id::random()).unwrap();
+    kill(&gone, agent.pid).unwrap();
+    // The test itself would not outlive a signal.
+    kill(&gone, std::process::id()).unwrap();
+    kill(&gone, 0).unwrap();
+    kill(&gone, u32::MAX).unwrap();
+
+    assert!(is_listening(&agent.socket));
+}
+
+#[test]
+fn agent_is_known_by_its_whole_command_line() {
+    let socket = Path::new("/run/my s/0123456789ab.sock");
+    let is_agent = |line: &str| is_agent_command(line, socket);
+    assert!(is_agent(
+        "ssh-agent -s -a /run/my s/0123456789ab.sock -t 60\n"
+    ));
+    for other in [
+        "",
+        "ssh-agent -s",
+        "ssh-agent -s -a /run/my s/ba9876543210.sock -t 60",
+        "ssh-agent -s -a /run/my s/0123456789ab.sock.old -t 60",
+        "vi ssh-agent -s -a /run/my s/0123456789ab.sock -t 60",
+        "ssh -o IdentityAgent=/run/my s/0123456789ab.sock -t host",
+    ] {
+        assert!(!is_agent(other), "{other}");
+    }
+    assert!(!is_agent_command("ssh-agent -s -a / -t 60", Path::new("/")));
 }
 
 /// A socket file nobody listens on, as left by a crashed agent. It is

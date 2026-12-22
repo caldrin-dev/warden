@@ -2,10 +2,11 @@
 //!
 //! Each grant gets its own directory `<state>/grants/<grant_id>` (0700)
 //! holding `grant.json` and `known_hosts` (0600, no secrets), and its own
-//! `ssh-agent` listening on a socket in a short private directory
-//! `$TMPDIR/warden-<uid>/` (Unix socket paths are limited to 104 bytes on
-//! macOS). The grant's private key exists only in this process's memory and
+//! `ssh-agent` listening on a socket in a short private directory (see
+//! `socket_dir`; Unix socket paths are limited to 104 bytes on macOS). The grant's private key exists only in this process's memory and
 //! then in that agent's memory.
+
+mod process;
 
 use std::ffi::OsStr;
 use std::fs;
@@ -22,14 +23,18 @@ use serde::{Deserialize, Serialize};
 use ssh_key::{Certificate, PrivateKey, PublicKey};
 use warden_broker_proto::{Id, TargetName, UnixUser};
 
+use crate::ssh::quote_path;
 use crate::ssh_agent::{AgentClient, NewIdentity};
 
 /// Longest Unix socket path, NUL excluded, accepted everywhere (macOS
 /// `sun_path` holds 104 bytes; Linux 108).
 const MAX_SOCKET_PATH: usize = 103;
 
+/// How many characters of a grant's id its socket is named after.
+const SOCKET_ID_LEN: usize = 12;
+
 /// Name of the grant metadata file.
-const GRANT_FILE: &str = "grant.json";
+pub(crate) const GRANT_FILE: &str = "grant.json";
 
 /// A running per-grant `ssh-agent`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,20 +225,107 @@ pub fn grants_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// `$TMPDIR/warden-<uid>`: short enough for agent sockets.
-pub(crate) fn socket_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("warden-{}", rustix::process::getuid().as_raw()))
+/// Where agent sockets go, without creating or changing anything. On macOS,
+/// where `$TMPDIR` is private to the user, `$TMPDIR/warden-<uid>`. Elsewhere
+/// `/tmp` is shared, so that another user could take the name first, and
+/// systemd removes `$XDG_RUNTIME_DIR` at logout, with the sockets of live
+/// grants: `sockets` in the state directory. Only if that path is too long for
+/// a socket, `$XDG_RUNTIME_DIR/warden`, when the variable names a directory
+/// only this user can write to.
+///
+/// # Errors
+/// As [`state_dir_path`].
+pub(crate) fn socket_dir() -> Result<PathBuf> {
+    let private_temp = cfg!(target_os = "macos").then(std::env::temp_dir);
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    Ok(choose_socket_dir(
+        private_temp.as_deref(),
+        &state_dir_path()?,
+        runtime.as_deref(),
+    ))
+}
+
+/// [`socket_dir`] for the given temporary directory (when it is private to the
+/// user), state directory and `$XDG_RUNTIME_DIR`.
+fn choose_socket_dir(private_temp: Option<&Path>, state: &Path, runtime: Option<&Path>) -> PathBuf {
+    if let Some(temp) = private_temp {
+        return temp.join(format!("warden-{}", rustix::process::getuid().as_raw()));
+    }
+    let in_state = state.join("sockets");
+    match runtime {
+        Some(runtime) if !holds_socket_paths(&in_state) && is_own_dir(runtime) => {
+            runtime.join("warden")
+        }
+        _ => in_state,
+    }
+}
+
+/// Whether the path of a socket in `sockets` is short enough: every one is
+/// named `<SOCKET_ID_LEN characters>.sock`.
+fn holds_socket_paths(sockets: &Path) -> bool {
+    sockets.as_os_str().len() + "/".len() + SOCKET_ID_LEN + ".sock".len() <= MAX_SOCKET_PATH
+}
+
+/// Whether `dir` is the absolute path of a directory that belongs to this user
+/// and that no other user can write to.
+pub(crate) fn is_own_dir(dir: &Path) -> bool {
+    dir.is_absolute()
+        && fs::metadata(dir).is_ok_and(|meta| {
+            meta.is_dir()
+                && meta.uid() == rustix::process::getuid().as_raw()
+                && meta.mode() & 0o022 == 0
+        })
 }
 
 /// Socket path for `grant_id` under `sockets`.
 fn socket_path(sockets: &Path, grant_id: &Id) -> Result<PathBuf> {
-    let socket = sockets.join(format!("{}.sock", &grant_id.as_str()[..12]));
+    let socket = sockets.join(format!("{}.sock", &grant_id.as_str()[..SOCKET_ID_LEN]));
     ensure!(
         socket.as_os_str().len() <= MAX_SOCKET_PATH,
-        "agent socket path {} is longer than {MAX_SOCKET_PATH} bytes; set TMPDIR to a shorter directory",
-        socket.display()
+        "agent socket path {} is longer than {MAX_SOCKET_PATH} bytes; set {} to a shorter \
+         directory of your own that no other user can write to",
+        socket.display(),
+        if cfg!(target_os = "macos") {
+            "TMPDIR"
+        } else {
+            "XDG_RUNTIME_DIR"
+        }
     );
     Ok(socket)
+}
+
+/// Create and check the directories an SSH grant needs here, and look for
+/// `ssh-agent`, before the owner is asked for one: a problem found after the
+/// approval would waste it.
+///
+/// # Errors
+/// If a directory cannot be used, or gives paths a socket or ssh cannot take, or
+/// `ssh-agent` cannot be run.
+pub fn prepare() -> Result<()> {
+    prepare_in(&grants_dir()?, &socket_dir()?)?;
+    // Without a pid, `-k` starts and stops nothing: it exits with an error of
+    // its own, which is as good a sign that the program is there.
+    Command::new("ssh-agent")
+        .arg("-k")
+        .env_remove("SSH_AUTH_SOCK")
+        .env_remove("SSH_AGENT_PID")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .context("cannot run ssh-agent, which is part of OpenSSH")?;
+    Ok(())
+}
+
+fn prepare_in(grants: &Path, sockets: &Path) -> Result<()> {
+    private_dir(grants)?;
+    private_dir(sockets)?;
+    // Every grant id has the same length and safe characters: one stands for all.
+    let id = Id::random();
+    let known_hosts = grants.join(id.as_str()).join("known_hosts");
+    quote_path("IdentityAgent", &socket_path(sockets, &id)?)?;
+    quote_path("UserKnownHostsFile", &known_hosts)?;
+    Ok(())
 }
 
 /// Start a per-grant agent: `ssh-agent -s -a <socket> -t <secs>`.
@@ -241,7 +333,7 @@ fn socket_path(sockets: &Path, grant_id: &Id) -> Result<PathBuf> {
 /// # Errors
 /// If the directories cannot be prepared or the agent does not start.
 pub fn start(grant_id: &Id, lifetime: Duration) -> Result<GrantAgent> {
-    start_in(&grants_dir()?, &socket_dir(), grant_id, lifetime)
+    start_in(&grants_dir()?, &socket_dir()?, grant_id, lifetime)
 }
 
 fn start_in(
@@ -251,14 +343,14 @@ fn start_in(
     lifetime: Duration,
 ) -> Result<GrantAgent> {
     let secs = lifetime_secs(lifetime)?;
-    private_dir(grants)?;
-    private_dir(sockets)?;
+    prepare_in(grants, sockets)?;
     let dir = grants.join(grant_id.as_str());
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&dir)
         .with_context(|| format!("cannot create {}", dir.display()))?;
     let socket = socket_path(sockets, grant_id)?;
+    // `process::is_agent_command` knows the agent by these arguments.
     let out = Command::new("ssh-agent")
         .arg("-s")
         .arg("-a")
@@ -439,14 +531,11 @@ pub fn load_grants(grants: &Path) -> Vec<(PathBuf, Result<GrantRecord>)> {
         .collect()
 }
 
-/// Stop the agent behind `socket`/`pid` with `ssh-agent -k` and remove the
-/// socket. The pid is signalled only while an agent still answers on the
-/// socket, so a recycled pid is never signalled; a stale socket left by an
-/// agent that already exited is just removed.
+/// Stop the agent behind `socket`/`pid` and remove the socket. While an agent
+/// answers on the socket, that is `ssh-agent -k`. Otherwise the agent has ended,
+/// or lost its socket and still runs, with its pid perhaps taken by another
+/// process: [`process::stop`] signals only that agent.
 fn kill(socket: &Path, pid: u32) -> Result<()> {
-    if fs::symlink_metadata(socket).is_err() {
-        return Ok(());
-    }
     if is_listening(socket) {
         let status = Command::new("ssh-agent")
             .arg("-k")
@@ -458,6 +547,8 @@ fn kill(socket: &Path, pid: u32) -> Result<()> {
             .status()
             .context("cannot run ssh-agent -k")?;
         ensure!(status.success(), "ssh-agent -k failed ({status})");
+    } else {
+        process::stop(pid, socket)?;
     }
     match fs::remove_file(socket) {
         Ok(()) => Ok(()),
@@ -466,7 +557,8 @@ fn kill(socket: &Path, pid: u32) -> Result<()> {
     }
 }
 
-fn is_listening(socket: &Path) -> bool {
+/// Whether an agent answers on `socket`.
+pub(crate) fn is_listening(socket: &Path) -> bool {
     std::os::unix::net::UnixStream::connect(socket).is_ok()
 }
 

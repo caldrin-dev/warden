@@ -77,6 +77,25 @@ pub fn no_ssh_grant(target: &TargetName) -> String {
     )
 }
 
+/// The error for `warden ssh` when `grants`, of which there is at least one, are
+/// still valid for `target` but their agents are gone, with the only copy of
+/// their keys.
+pub fn ssh_agent_gone(target: &TargetName, grants: &[Id]) -> String {
+    let revoke: Vec<String> = grants
+        .iter()
+        .map(|grant| format!("warden revoke {grant}"))
+        .collect();
+    format!(
+        "no active grant for {target} can be used here: one was approved and has not expired, \
+         but the ssh-agent that held its key no longer answers, as after a reboot or a logout, \
+         and the key had no other copy. End what is left of it with: {}. Then, if the task \
+         still needs it, ask the owner again with: warden request ssh {target} --user <user> \
+         --for <window> --goal <goal> (user: the least privileged account; \
+         {REQUEST_PLACEHOLDERS})",
+        revoke.join(" && ")
+    )
+}
+
 /// The error for `warden ssh-config --min-remaining` when even the active
 /// grant for `target` that stays valid longest, `grant`, ends within `wanted`:
 /// it has `remaining` left.
@@ -154,7 +173,7 @@ mod tests {
 
     use super::{
         already_pending, api_call_stopped, api_grant_expired, api_grant_revoked, hashed_otherwise,
-        no_api_grant, no_ssh_grant, request_ended,
+        no_api_grant, no_ssh_grant, request_ended, ssh_agent_gone,
     };
     use crate::Cli;
     use crate::config::Config;
@@ -236,6 +255,17 @@ mod tests {
             assert!(message.contains("expired or"), "{message}");
             assert!(message.contains("the shortest duration"), "{message}");
         }
+    }
+
+    #[test]
+    fn agent_gone_message_names_each_grant_and_a_valid_request() {
+        let grants = [Id::random(), Id::random()];
+        let message = ssh_agent_gone(&"web-01".parse().unwrap(), &grants);
+        let [first, second] = &grants;
+        let revoke = format!("with: warden revoke {first} && warden revoke {second}. Then");
+        assert!(message.contains(&revoke), "{message}");
+        let (_, request) = message.split_once("again with: ").unwrap();
+        assert_suggests_a_valid_command(request);
     }
 
     /// The vectors the proto and broker tests share, computed outside the Rust.

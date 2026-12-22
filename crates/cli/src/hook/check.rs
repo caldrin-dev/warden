@@ -19,7 +19,8 @@ use super::files::Reader;
 use super::git;
 use super::include::Includes;
 use super::settings;
-use crate::agent;
+use super::sockets::RecordedSockets;
+use crate::{agent, unix_now};
 
 /// What `parse_event` accepts, plus one byte so that it can see an event that
 /// is over the cap.
@@ -46,7 +47,9 @@ pub fn run() {
 fn respond(stdin: &[u8], now: SystemTime) -> Option<Value> {
     let event = claude::parse_event(stdin)?;
     let coverage = cache::read(now).map(|offers| Coverage::from(&offers));
-    let context = build_context(&event, coverage, &Machine::current(), agent::socket_dir());
+    // With no known directory no socket counts as warden's: an empty one exempts nothing.
+    let socket_dir = agent::socket_dir().unwrap_or_default();
+    let context = build_context(&event, coverage, &Machine::current(), socket_dir);
     let (settings, note) = settings::load();
     let verdict = detect::check(&event.command, &context, &settings);
     claude::answer(&verdict, note.as_deref(), event.permission_mode.as_deref())
@@ -61,6 +64,8 @@ struct Machine {
     xdg_config_home: Option<PathBuf>,
     /// `$PATH`.
     path: Option<OsString>,
+    /// Where the CLI keeps its grant records, whether it exists or not.
+    grants: Option<PathBuf>,
 }
 
 impl Machine {
@@ -71,6 +76,7 @@ impl Machine {
                 .filter(|dir| !dir.is_empty())
                 .map(PathBuf::from),
             path: std::env::var_os("PATH"),
+            grants: agent::state_dir_path().ok().map(|dir| dir.join("grants")),
         }
     }
 }
@@ -100,11 +106,13 @@ fn build_context(
                 SshAliases::parse(&text, &include)
             })
     });
+    let recorded = RecordedSockets::new(machine.grants.clone(), unix_now());
     Context {
         coverage,
         aliases,
         warden_socket_dir_real: real_dir(&socket_dir),
         warden_socket_dir: socket_dir,
+        is_recorded_socket: Box::new(move |path: &str| recorded.contains(path)),
         read_small_file: Box::new(move |path: &Path| reader.read(path)),
         git,
         gh_wrapped,
