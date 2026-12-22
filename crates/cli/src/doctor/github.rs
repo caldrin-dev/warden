@@ -44,13 +44,48 @@ const fn setup_action(local: bool) -> &'static str {
     }
 }
 
-/// What the owner does about entries that running setup again leaves in force.
+/// What the owner does about entries that git reads after the file setup writes to.
 fn remove_action(entries: &[&Entry]) -> String {
+    let others = if entries.iter().any(|entry| entry.is_for_other_hosts()) {
+        " Logins to other hosts may depend on it: first set the same for each of those hosts, under \
+         `credential.https://<host>`."
+    } else {
+        ""
+    };
     format!(
         "Remove {}: git reads that after what `warden setup github` writes, so running it again \
-         changes nothing. Then run doctor again.",
+         changes nothing.{others} Then run doctor again.",
         places(entries)
     )
+}
+
+/// What the owner does about `left`, the entries still [`in_the_way`] after setup wrote its
+/// settings to `scope`, at the end of the file where it could.
+pub fn leftover_action(left: &[Entry], scope: Scope) -> String {
+    let (movable, later): (Vec<&Entry>, Vec<&Entry>) =
+        left.iter().partition(|entry| is_in(entry, scope));
+    let mut actions = Vec::new();
+    if !movable.is_empty() {
+        actions.push(format!(
+            "Move {} above the `[credential \"https://github.com\"]` section that names warden, \
+             or the `include` that reads it: setup could not move that section, which holds \
+             something else too. Then run doctor again.",
+            places(&movable)
+        ));
+    }
+    if !later.is_empty() {
+        actions.push(remove_action(&later));
+    }
+    actions.join(" ")
+}
+
+/// Whether `entry` is in the file that a setup of `scope` writes to, or in one it includes.
+pub fn is_in(entry: &Entry, scope: Scope) -> bool {
+    entry.source
+        == match scope {
+            Scope::Global => Source::Global,
+            Scope::Local => Source::Local,
+        }
 }
 
 /// Each of `entries` and where it is, once.
@@ -72,10 +107,8 @@ pub struct GithubSetup {
     pub helpers: Vec<Entry>,
     /// This program's path as `warden setup github` writes it, if it can tell.
     pub this_program: Option<String>,
-    /// Whether `credential.https://github.com.useHttpPath` is true, so that git sends
-    /// the repository to the helper.
-    pub use_http_path: bool,
-    /// Every value of that setting, in order.
+    /// The values of `useHttpPath` for some `https://github.com` URL, in order. Git goes
+    /// by the last one that applies to a URL, however specific the others are.
     pub use_http_path_entries: Vec<Entry>,
     /// What is wrong with the path of a warden that git asks, and the entry naming it.
     pub problem: Option<(Problem, Entry)>,
@@ -120,6 +153,32 @@ impl GithubSetup {
             .collect()
     }
 
+    /// The entries that keep git from sending the repository to the helper for some URL:
+    /// each `false` that no later entry overrides wherever it applies.
+    fn without_path(&self) -> Vec<&Entry> {
+        let entries = &self.use_http_path_entries;
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(at, entry)| {
+                entry.value != "true"
+                    && !entries[at + 1..]
+                        .iter()
+                        .any(|later| later.is_for_all_of_github() || later.key == entry.key)
+            })
+            .map(|(_, entry)| entry)
+            .collect()
+    }
+
+    /// Whether git sends the repository to the helper for every `https://github.com` URL.
+    fn sends_path(&self) -> bool {
+        self.without_path().is_empty()
+            && self
+                .use_http_path_entries
+                .iter()
+                .any(|entry| entry.value == "true" && entry.is_for_all_of_github())
+    }
+
     /// Whether the current repository's own configuration has a say.
     fn is_local(&self) -> bool {
         self.helpers
@@ -145,54 +204,26 @@ impl GithubSetup {
 
     /// What corrects the helpers git asks: setup, or removing those it leaves in force.
     fn helpers_action(&self) -> String {
-        let left: Vec<&Entry> = self
-            .others()
-            .into_iter()
-            .filter(|&at| survives(&self.helpers, at, self.target(), |h| self.runs_warden(h)))
-            .map(|at| &self.helpers[at])
-            .collect();
-        self.action_for(&left)
+        let others = self.others().into_iter().map(|at| &self.helpers[at]);
+        self.action_for(others.collect())
     }
 
-    /// What has git send the repository: setup, or removing the value it leaves in force.
+    /// What has git send the repository: setup, or removing the values it leaves in force.
     fn use_http_path_action(&self) -> String {
-        let entries = &self.use_http_path_entries;
-        let left: Vec<&Entry> = entries
-            .len()
-            .checked_sub(1)
-            .filter(|&last| survives(entries, last, self.target(), |e| e.value == "true"))
-            .map(|last| &entries[last])
-            .into_iter()
-            .collect();
-        self.action_for(&left)
+        self.action_for(self.without_path())
     }
 
-    fn action_for(&self, left: &[&Entry]) -> String {
-        if left.is_empty() {
+    /// What corrects `wrong`. Running setup again does, as it puts its settings after the
+    /// others of the file it writes to, unless git reads one from a later part.
+    fn action_for(&self, mut wrong: Vec<&Entry>) -> String {
+        let target = self.target();
+        wrong.retain(|entry| entry.source > target);
+        if wrong.is_empty() {
             setup_action(self.is_local()).to_owned()
         } else {
-            remove_action(left)
+            remove_action(&wrong)
         }
     }
-}
-
-/// Whether running setup again, which writes to `target`, leaves the entry at `index` of
-/// `entries` in force: when git reads it from a later part, or from the same part after an
-/// entry of `ours`, unless both are in the one section and file that setup rewrites.
-fn survives(
-    entries: &[Entry],
-    index: usize,
-    target: Source,
-    ours: impl Fn(&Entry) -> bool,
-) -> bool {
-    let entry = &entries[index];
-    entry.source > target
-        || (entry.source == target
-            && entries[..index].iter().any(|before| {
-                before.source == target
-                    && (before.key != entry.key || before.origin != entry.origin)
-                    && ours(before)
-            }))
 }
 
 /// How git is set up here, as `configure` points it.
@@ -200,7 +231,6 @@ fn setup_with(configure: impl Fn(&mut Command)) -> Result<GithubSetup, String> {
     Ok(GithubSetup {
         helpers: config::helpers(&configure)?,
         this_program: crate::setup_github::this_program(),
-        use_http_path: config::use_http_path(&configure)?,
         use_http_path_entries: config::use_http_path_entries(&configure)?,
         ..GithubSetup::default()
     })
@@ -218,11 +248,7 @@ pub fn in_the_way(scope: Scope) -> Result<Vec<Entry>, String> {
             .retain(|e| !e.source.is_repository());
     }
     let helpers = setup.others().into_iter().map(|at| &setup.helpers[at]);
-    let path = setup
-        .use_http_path_entries
-        .last()
-        .filter(|e| e.value != "true");
-    Ok(helpers.chain(path).cloned().collect())
+    Ok(helpers.chain(setup.without_path()).cloned().collect())
 }
 
 /// How git and `gh` are set up here, or why that could not be told.
@@ -431,10 +457,16 @@ pub fn check(
     if !matches!(used, [only] if kind(&only.value, this) == Kind::This) {
         return not_alone(setup);
     }
-    if !setup.use_http_path {
+    if !setup.sends_path() {
+        let wrong = setup.without_path();
+        let why = if wrong.is_empty() {
+            format!("{USE_HTTP_PATH_KEY} is not true")
+        } else {
+            format!("false: {}", places(&wrong))
+        };
         return Check::fail(
             NAME,
-            format!("git does not send the repository to warden ({USE_HTTP_PATH_KEY} is not true)"),
+            format!("git does not send the repository to warden ({why})"),
             setup.use_http_path_action(),
         );
     }

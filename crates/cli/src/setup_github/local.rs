@@ -8,6 +8,15 @@
 //! Helpers the repository already had are kept, before the empty value that makes git
 //! ignore them, and so is its own `useHttpPath`, before warden's, which git goes by: so
 //! [`undo`] has only warden's to remove.
+//!
+//! Git's configuration cannot take all that in one write. Warden's `useHttpPath` is
+//! therefore written before the helper and removed after it: whenever a helper that setup
+//! wrote is there, the last `true` is warden's, and removing it never takes the
+//! repository's own. The limit is a command killed in between. It can leave warden's
+//! `true`, or the empty helper value, without warden's helper: nothing tells them from the
+//! repository's own, so a later setup keeps them and a later undo leaves them, saying so.
+//! Killed while it moves both settings to the end of the file, or while it replaces several
+//! values, it can also lose those it kept, which it prints before it removes them.
 
 use std::path::Path;
 use std::process::Command;
@@ -34,11 +43,13 @@ pub fn run() -> Result<()> {
     ensure_repository()?;
     let (exe, notice) = this_exe()?;
     let old = values(Scope::Local, HELPER_KEY)?;
-    let use_http_path = use_http_path_values(&|_| {}, Scope::Local)?;
+    let use_http_path =
+        use_http_path_values(&|_| {}, Scope::Local).context("nothing was changed")?;
     let kept = without_warden(&old);
     let again = kept != old;
-    set_helper(Scope::Local, kept, &helper_value(&exe))?;
+    // In this order, so that the helper is never there without warden's `useHttpPath`.
     add_use_http_path(&use_http_path, again)?;
+    set_helper(Scope::Local, kept, &helper_value(&exe))?;
     if let Some(notice) = notice {
         println!("{notice}");
     }
@@ -78,15 +89,34 @@ fn add_use_http_path(old: &[String], again: bool) -> Result<()> {
 pub fn undo() -> Result<()> {
     ensure_repository()?;
     let old = values(Scope::Local, HELPER_KEY)?;
+    let old_paths = use_http_path_values(&|_| {}, Scope::Local).context("nothing was changed")?;
     let kept = without_warden(&old);
     if kept == old {
         println!(
             "This repository's configuration has no warden credential helper: nothing to undo"
         );
+        let mut unsure = Vec::new();
+        if kept.last().is_some_and(String::is_empty) {
+            unsure.push(format!("an empty {HELPER_KEY}"));
+        }
+        if old_paths.last().is_some_and(|last| last == "true") {
+            unsure.push(format!("{USE_HTTP_PATH_KEY} = true"));
+        }
+        if !unsure.is_empty() {
+            println!(
+                "Left there, as it may be the repository's own: {}. A setup or an undo that was \
+                 interrupted can leave warden's the same way",
+                unsure.join(", ")
+            );
+        }
         return Ok(());
     }
-    // The helper goes last: it is how a second run knows that there is work left.
-    let old_paths = use_http_path_values(&|_| {}, Scope::Local)?;
+    // The helper goes first: without it nothing is taken for warden's any more.
+    replace_values(Scope::Local, HELPER_KEY, &old, &kept)?;
+    println!(
+        "{HELPER_KEY}: warden's was removed. This repository uses the credentials that git's \
+         other configuration names again."
+    );
     // Warden's is the last `true`; the others were the repository's own.
     if let Some(ours) = old_paths.iter().rposition(|value| value == "true") {
         let mut paths = old_paths.clone();
@@ -97,11 +127,6 @@ pub fn undo() -> Result<()> {
             None => println!("{USE_HTTP_PATH_KEY}: removed"),
         }
     }
-    replace_values(Scope::Local, HELPER_KEY, &old, &kept)?;
-    println!(
-        "{HELPER_KEY}: warden's was removed. This repository uses the credentials that git's \
-         other configuration names again."
-    );
     Ok(())
 }
 

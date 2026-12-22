@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -183,44 +184,92 @@ fn a_global_setup_says_which_use_http_path_it_replaces() {
     );
 }
 
-/// Ways to have git read `helper = store` after what a local setup writes, each with the
-/// place that is named.
-fn read_later(machine: &Machine) -> [(PathBuf, &'static str); 3] {
-    let git_dir = repo(machine).join(".git");
-    [
-        (git_dir.join("config"), "credential.helper in .git/config"),
-        (git_dir.join("config.worktree"), "config.worktree"),
-        (git_dir.join("more"), "credential.helper in .git/more"),
-    ]
+#[test]
+fn a_global_setup_changes_nothing_when_it_cannot_read_use_http_path() {
+    let machine = offline();
+    let own = format!("{GLOBAL}[credential \"https://github.com\"]\n\tuseHttpPath = banana\n");
+    fs::write(machine.home().join("gitconfig"), own).unwrap();
+    let nowhere = Path::new("/nowhere");
+    let before = files(machine.root.path(), nowhere);
+    let out = run_in(&machine, &repo(&machine), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text_of(&out).contains("nothing was changed"),
+        "{}",
+        text_of(&out)
+    );
+    assert_eq!(files(machine.root.path(), nowhere), before);
+}
+
+/// Adds `text` at the end of `file`.
+fn append(file: &Path, text: &str) {
+    let mut contents = fs::read_to_string(file).unwrap_or_default();
+    contents.push_str(text);
+    fs::write(file, contents).unwrap();
+}
+
+const STORE: &str = "[credential]\n\thelper = store\n";
+
+/// Settings that win over warden's when git reads them later, in `.git/config` or in a file
+/// that one includes.
+const LATER: [&str; 5] = [
+    STORE,
+    "[include]\n\tpath = more\n",
+    "[credential]\n\tuseHttpPath = false\n",
+    "[credential \"https://github.com/example-owner\"]\n\tuseHttpPath = false\n",
+    "[credential \"https://GITHUB.com\"]\n\tuseHttpPath = false\n",
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setting_later_in_the_file_is_kept_and_wardens_moved_after_it() {
+    let s = setup().await;
+    let machine = &s.machine;
+    prepare(machine);
+    fs::write(repo(machine).join(".git/more"), STORE).unwrap();
+    let config = repo(machine).join(".git/config");
+    for later in LATER {
+        succeeded(&run_in(machine, &repo(machine), &["--local"]));
+        append(&config, later);
+        let said = doctor(machine);
+        assert!(
+            said.contains("Run `warden setup github --local`"),
+            "{later}: {said}"
+        );
+        assert!(!said.contains("Remove "), "{later}: {said}");
+
+        let said = succeeded(&run_in(machine, &repo(machine), &["--local"]));
+        assert!(said.contains("moved to the end"), "{later}: {said}");
+        let kept = fs::read_to_string(&config).unwrap();
+        assert!(kept.contains(later), "{later}: {kept}");
+        let said = doctor(machine);
+        assert!(
+            said.contains("Git takes GitHub tokens from warden"),
+            "{later}: {said}"
+        );
+    }
+    // What was moved is still all there is to undo.
+    succeeded(&run_in(machine, &repo(machine), &["--local", "--undo"]));
+    assert_eq!(local(machine, HELPER), Vec::<String>::new());
+    assert_eq!(local(machine, USE_HTTP_PATH), Vec::<String>::new());
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_helper_read_after_wardens_is_named_by_setup_and_doctor() {
+async fn a_setting_of_the_worktree_is_named_by_setup_and_doctor() {
     let s = setup().await;
     let machine = &s.machine;
-    for at in 0..3 {
-        // Afresh each time.
-        let config = repo(machine).join(".git");
-        if config.exists() {
-            fs::remove_dir_all(&config).unwrap();
-        }
-        prepare(machine);
-        git(machine, &["config", "extensions.worktreeConfig", "true"]);
-        succeeded(&run_in(machine, &repo(machine), &["--local"]));
-        git(machine, &["config", "--local", "include.path", "more"]);
-        let (file, place) = read_later(machine)[at].clone();
-        let mut text = fs::read_to_string(&file).unwrap_or_default();
-        text.push_str("[credential]\n\thelper = store\n");
-        fs::write(&file, text).unwrap();
-
+    prepare(machine);
+    git(machine, &["config", "extensions.worktreeConfig", "true"]);
+    let file = repo(machine).join(".git/config.worktree");
+    for (later, others) in [(STORE, true), (LATER[3], false), (LATER[4], false)] {
+        fs::write(&file, later).unwrap();
         let out = run_in(machine, &repo(machine), &["--local"]);
-        assert_eq!(out.status.code(), Some(1), "{place}");
-        let said = text_of(&out);
-        assert!(said.contains(place), "{said}");
-        assert!(said.contains("Remove that"), "{said}");
-        let said = doctor(machine);
-        assert!(said.contains(place), "{said}");
-        assert!(!said.contains("Run `warden setup github"), "{said}");
+        assert_eq!(out.status.code(), Some(1), "{later}");
+        for said in [text_of(&out), doctor(machine)] {
+            assert!(said.contains("config.worktree"), "{said}");
+            assert!(said.contains("Remove credential."), "{said}");
+            assert_eq!(said.contains("other hosts"), others, "{said}");
+            assert!(!said.contains("Run `warden setup github"), "{said}");
+        }
         // A setup of the global configuration has nothing to do with it.
         succeeded(&run_in(machine, &repo(machine), &[]));
     }
@@ -231,19 +280,93 @@ fn text_of(out: &Output) -> String {
 }
 
 #[test]
-fn a_global_setup_names_a_generic_helper_read_after_it() {
+fn a_global_setup_moves_its_settings_after_a_generic_helper() {
     let machine = offline();
     prepare(&machine);
     succeeded(&run_in(&machine, &repo(&machine), &[]));
     let config = machine.home().join("gitconfig");
-    let mut global = fs::read_to_string(&config).unwrap();
-    global.push_str("[credential]\n\thelper = store\n");
-    fs::write(&config, global).unwrap();
+    append(&config, STORE);
+    succeeded(&run_in(&machine, &repo(&machine), &[]));
+    let moved = fs::read_to_string(&config).unwrap();
+    assert!(moved.contains(STORE), "{moved}");
+    assert!(moved.find(STORE) < moved.find("git-credential"), "{moved}");
+}
+
+#[test]
+fn a_section_that_cannot_move_has_the_other_entry_moved_instead() {
+    let machine = offline();
+    let own = format!("[credential \"https://github.com\"]\n\tusername = someone\n{STORE}");
+    let config = machine.home().join("gitconfig");
+    fs::write(&config, own).unwrap();
     let out = run_in(&machine, &repo(&machine), &[]);
     assert_eq!(out.status.code(), Some(1));
     let said = text_of(&out);
-    assert!(said.contains("credential.helper in "), "{said}");
-    assert!(said.contains("gitconfig"), "{said}");
+    assert!(said.contains("Move credential.helper in "), "{said}");
+    assert!(said.contains("gitconfig above"), "{said}");
+    assert!(!said.contains("Remove"), "{said}");
+    let kept = fs::read_to_string(&config).unwrap();
+    assert!(kept.contains("username = someone"), "{kept}");
+    assert!(kept.contains(STORE), "{kept}");
+}
+
+/// Puts a git first on `PATH` that refuses to write after `writes` writes, as if warden
+/// had been killed there.
+fn run_interrupted(machine: &Machine, extra: &[&str], writes: usize) {
+    let shim = machine.root.path().join("shim");
+    let count = shim.join("count");
+    let git = shim.join("git");
+    fs::create_dir(&shim).unwrap();
+    let script = format!(
+        "#!/bin/sh\nexport PATH='{}'\ncase \"$*\" in *--add*|*--replace-all*|*--unset-all*)\n\
+         echo >> '{count}'\n[ \"$(wc -l < '{count}')\" -gt {writes} ] && exit 1 ;;\nesac\n\
+         exec git \"$@\"\n",
+        machine.path_var(),
+        count = count.display(),
+    );
+    fs::write(&git, script).unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = machine
+        .warden()
+        .args(["setup", "github", "--local"])
+        .args(extra)
+        .current_dir(repo(machine))
+        .env("PATH", format!("{}:{}", shim.display(), machine.path_var()))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{extra:?} after {writes}");
+}
+
+#[test]
+fn an_interrupted_setup_or_undo_never_costs_the_repository_its_own_value() {
+    for (extra, writes) in [(&[][..], 1), (&[][..], 2), (&["--undo"][..], 1)] {
+        let machine = offline();
+        prepare(&machine);
+        git(&machine, &["config", "--local", USE_HTTP_PATH, "true"]);
+        if !extra.is_empty() {
+            succeeded(&run_in(&machine, &repo(&machine), &["--local"]));
+        }
+        run_interrupted(&machine, extra, writes);
+        // Undone at once, or after another setup: at most one more `true` stays.
+        for again in [
+            &["--local", "--undo"][..],
+            &["--local"],
+            &["--local", "--undo"],
+        ] {
+            succeeded(&run_in(&machine, &repo(&machine), again));
+            let left = local(&machine, USE_HTTP_PATH);
+            let most = if again.len() == 1 { 3 } else { 2 };
+            assert!(
+                (1..=most).contains(&left.len()),
+                "{extra:?} after {writes}, then {again:?}: {left:?}"
+            );
+        }
+        assert!(!local(&machine, HELPER).contains(&helper()));
+        // What may be warden's is said.
+        let said = succeeded(&run_in(&machine, &repo(&machine), &["--local", "--undo"]));
+        assert!(said.contains(&format!("{USE_HTTP_PATH} = true")), "{said}");
+        let empty = said.contains(&format!("an empty {HELPER}"));
+        assert_eq!(empty, writes == 2, "{said}");
+    }
 }
 
 #[test]

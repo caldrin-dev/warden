@@ -1013,7 +1013,9 @@ those who could replace the binary itself: a Homebrew prefix whose `bin` and `Ce
 to the same group passes, unless a directory above the `Cellar`, such as a private home, keeps
 that group out. A sticky directory that a group can write, such as a shared Nix store, passes
 when the entry used there is yours or root's. An access control list on the way that lets
-anyone change something is refused (NFSv4 lists on Linux are not read). Otherwise the resolved path is recorded. Warden checks this once, at
+anyone change something is refused (NFSv4 lists on Linux are not read), and so is a path through
+a macOS volume mounted without ownership, as external disks and disk images are by default:
+everyone owns the files there. Otherwise the resolved path is recorded. Warden checks this once, at
 setup, and does not watch those directories afterwards. When the path recorded is a versioned
 one, the command says so in one line, with the reason, because that path breaks on upgrade:
 run the command again after upgrading. `warden doctor` fails when the recorded path no longer
@@ -1069,10 +1071,20 @@ on macOS or Linux, not its versioned directory), under the same conditions as fo
 to another path. Run it again after upgrading from a version that did not set
 `useHttpPath`: `warden doctor` fails until you do.
 
-After writing, setup asks git (2.26 or later) which helpers it will use. An entry read after
-warden's, such as a `[credential]` `helper` further down the same file, in a file that one
-includes or in `config.worktree`, still has its say. Setup leaves it alone, names it and its
-file, and exits 1: remove that entry. `warden doctor` names it too.
+After writing, setup asks git (2.26 or later) which helpers it will use, and whether it sends
+the repository. Git goes by the order it reads entries in, so one read after warden's still has
+its say: a `helper`, or a `useHttpPath = false`, in a `[credential]` section or in one for some
+`https://github.com` URL, such as an owner's. Setup never changes such an entry:
+
+- When it is further down the same file, or in a file that one includes, setup moves warden's
+  own section to the end of the file. The entry keeps serving other hosts.
+- When warden's section also holds a comment or another setting, git cannot move it. Setup then
+  names the entry and exits 1: move the entry, or the `include` that reads it, above the
+  `[credential "https://github.com"]` section.
+- When git reads it from `config.worktree`, its environment or its command line, which come
+  after the file, setup names it and exits 1, and so does `warden doctor`: remove it. If it is
+  for every host, the logins to the others may depend on it, so first set the same for each of
+  those, under `credential.https://<host>`.
 
 **One repository only.** Where git should use warden for one repository and keep the
 credentials it has for the others, such as on a machine you share with a person, run this in
@@ -1096,8 +1108,10 @@ token=$(warden github token) && GH_TOKEN=$token gh pr list
 Keep the `&&`: with an empty `GH_TOKEN`, `gh` falls back to its own login. To undo it, run
 `warden setup github --local --undo` in the repository. That removes warden's helper and
 `useHttpPath`, and git uses what is configured elsewhere again. A `useHttpPath` the repository
-had of its own is kept before warden's, which says so, and is in force again after `--undo`. `warden doctor`, run in the
-repository, checks the local setup.
+had of its own is kept before warden's, which says so, and is in force again after `--undo`. If
+a setup or an undo is killed halfway, a `useHttpPath = true` or an empty `helper` of warden's
+can stay behind. `--undo` cannot tell it from the repository's own, so it leaves it and says so.
+`warden doctor`, run in the repository, checks the local setup.
 
 **Which repository.** A token is asked for one repository, and warden works it out. For git, it is
 the repository in the URL git is talking to. For `gh`, it is `-R`/`--repo` if given, else

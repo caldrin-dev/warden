@@ -240,21 +240,34 @@ fn values_with(
     Ok(text.split_terminator('\0').map(ToOwned::to_owned).collect())
 }
 
-/// Replace `old`, the values of `key` in `scope`, by `wanted`, printing `old`.
+/// Replace `old`, the values of `key` in `scope`, by `wanted`, printing `old`. The first of
+/// `wanted` takes the place of `old` in one write, so that stopping there loses no more.
 fn replace_values(scope: Scope, key: &str, old: &[String], wanted: &[String]) -> Result<()> {
-    if !old.is_empty() {
-        for value in old {
-            println!("{key}: was {value:?}");
-        }
-        check_git(
-            &git_config(scope, &["--unset-all", key])?,
-            &format!("--unset-all {key}"),
-        )?;
+    for value in old {
+        println!("{key}: was {value:?}");
     }
-    for value in wanted {
+    let Some((first, rest)) = wanted.split_first() else {
+        return unset_values(scope, key, old);
+    };
+    check_git(
+        &git_config(scope, &["--replace-all", key, first])?,
+        &format!("--replace-all {key}"),
+    )?;
+    for value in rest {
         add_value(scope, key, value)?;
     }
     Ok(())
+}
+
+/// Remove `old`, all the values of `key` in `scope`, if there are any.
+fn unset_values(scope: Scope, key: &str, old: &[String]) -> Result<()> {
+    if old.is_empty() {
+        return Ok(());
+    }
+    check_git(
+        &git_config(scope, &["--unset-all", key])?,
+        &format!("--unset-all {key}"),
+    )
 }
 
 /// Add `value` to `key` in `scope`, after those it has there.
@@ -281,11 +294,11 @@ fn set_helper(scope: Scope, before: Vec<String>, helper: &str) -> Result<()> {
     Ok(())
 }
 
-/// Make [`USE_HTTP_PATH_KEY`] `true` in git's global configuration, saying what it was.
-/// With it git sends the repository path, which the helper needs to scope a token.
-fn set_use_http_path(configure: &impl Fn(&mut Command)) -> Result<()> {
+/// Make [`USE_HTTP_PATH_KEY`] `true` in git's global configuration, saying that it was
+/// `before`. With it git sends the repository path, which the helper needs to scope a token.
+fn set_use_http_path(configure: &impl Fn(&mut Command), before: &[String]) -> Result<()> {
     let scope = Scope::Global;
-    for old in use_http_path_values(configure, scope)? {
+    for old in before {
         println!("{USE_HTTP_PATH_KEY}: was {old}");
     }
     check_git(
@@ -300,18 +313,50 @@ fn set_use_http_path(configure: &impl Fn(&mut Command)) -> Result<()> {
     Ok(())
 }
 
-/// Refuse to call a setup done that git does not follow, now that `scope` is written: an
-/// entry read after warden's still has its say, and setup does not touch it.
+/// Refuse to call a setup done that git does not follow, now that `scope` is written. An
+/// entry that git reads after warden's still has its say, and may serve other hosts, so
+/// setup does not touch it: it moves its own settings after it where it can.
 fn ensure_in_force(scope: Scope) -> Result<()> {
-    let left = crate::doctor::github::in_the_way(scope)
-        .map_err(|reason| anyhow!("the settings were written, but not checked: {reason}"))?;
+    use crate::doctor::github::{in_the_way, is_in, leftover_action};
+    let check = || {
+        in_the_way(scope)
+            .map_err(|reason| anyhow!("the settings were written, but not checked: {reason}"))
+    };
+    let mut left = check()?;
+    if left.iter().any(|entry| is_in(entry, scope)) {
+        write_again_at_the_end(scope)?;
+        left = check()?;
+        if !left.iter().any(|entry| is_in(entry, scope)) {
+            println!(
+                "{HELPER_KEY} and {USE_HTTP_PATH_KEY}: moved to the end of the file, as git goes \
+                 by what it reads last"
+            );
+        }
+    }
     ensure!(
         left.is_empty(),
         "the settings above were written, but git does not take its GitHub credential from this \
-         warden alone, as it also reads {}, which this command leaves alone. Remove that, then \
-         run `warden doctor`",
-        crate::doctor::github::places(&left.iter().collect::<Vec<_>>())
+         warden alone. {}",
+        leftover_action(&left, scope)
     );
+    Ok(())
+}
+
+/// Remove both settings from `scope` and add them again with the same values. Git drops a
+/// section left empty and adds a new one at the end of the file, but keeps one that holds
+/// another setting or a comment where it is. The helper is never there without
+/// `useHttpPath`, as [`local::undo`] relies on.
+fn write_again_at_the_end(scope: Scope) -> Result<()> {
+    let helpers = values(scope, HELPER_KEY)?;
+    let paths = use_http_path_values(&|_| {}, scope)?;
+    for (key, values) in [(HELPER_KEY, &helpers), (USE_HTTP_PATH_KEY, &paths)] {
+        replace_values(scope, key, values, &[])?;
+    }
+    for (key, values) in [(USE_HTTP_PATH_KEY, &paths), (HELPER_KEY, &helpers)] {
+        for value in values {
+            add_value(scope, key, value)?;
+        }
+    }
     Ok(())
 }
 
@@ -393,8 +438,12 @@ fn write() -> Result<()> {
         .map(|(index, gh)| printable(&gh, "gh").map(|text| (index, text)))
         .transpose()?;
 
+    // Git refuses a value that is not a boolean, so this comes before any change.
+    let use_http_path =
+        use_http_path_values(&|_| {}, Scope::Global).context("nothing was changed")?;
+
     set_helper(Scope::Global, Vec::new(), &helper_value(&exe))?;
-    set_use_http_path(&|_| {})?;
+    set_use_http_path(&|_| {}, &use_http_path)?;
     if let Some(notice) = notice {
         println!("{notice}");
     }
@@ -510,17 +559,17 @@ mod tests {
             String::from_utf8(out.stdout).unwrap()
         };
         assert_eq!(read(), "");
-        set_use_http_path(&isolated).unwrap();
+        set_use_http_path(&isolated, &[]).unwrap();
         assert_eq!(read(), "true\n");
         // Again, and over a value of another kind.
-        set_use_http_path(&isolated).unwrap();
+        set_use_http_path(&isolated, &[]).unwrap();
         assert_eq!(read(), "true\n");
         fs::write(
             &file,
             "[credential \"https://github.com\"]\n\tuseHttpPath = false\n",
         )
         .unwrap();
-        set_use_http_path(&isolated).unwrap();
+        set_use_http_path(&isolated, &[]).unwrap();
         assert_eq!(read(), "true\n");
     }
 

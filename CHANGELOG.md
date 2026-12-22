@@ -59,12 +59,15 @@ All notable changes to this project are recorded here. The format follows
   could repoint it, and is found on `PATH` when warden was started by the versioned path. The
   directories behind each link on the way are now checked too, with their access control lists,
   and a sticky directory that a group can write, such as a shared Nix store, no longer rules a
-  link out. Run setup again to correct an earlier one (#205).
-- `warden setup github` checks which credential helpers git will use once it is done. When
-  one is still read after warden's, it names the entry and its file and exits 1. `warden
-  doctor` names it too, rather than a command that would change nothing, and sees included
-  files and `config.worktree`. Both need git 2.26 or later.
-- `warden setup github` says which `useHttpPath` it replaces.
+  link out. A macOS volume mounted without ownership does. Run setup again to correct an earlier one (#205).
+- `warden setup github` checks which credential helpers git will use once it is done, and that
+  git sends the repository for every GitHub URL. When git reads another entry after warden's,
+  setup moves its own settings to the end of the file, so that logins to other hosts keep
+  working. Where that cannot help, it names the entry and its file and exits 1. `warden doctor`
+  sees such entries too, in included files and `config.worktree` as well, and those for one
+  owner or repository. Both need git 2.26 or later.
+- `warden setup github` says which `useHttpPath` it replaces, and changes nothing when git
+  cannot read the value that is there.
 - `warden hook check` and the documentation suggest `token=$(warden github token …) &&
   GH_TOKEN=$token gh …`, so that `gh` does not run with its own login when warden refuses.
 

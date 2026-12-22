@@ -3,13 +3,14 @@ use std::process::Command;
 
 use warden_broker_proto::doctor::Status;
 
-use super::config::{Entry, Source, github_helpers, probe};
+use super::config::{Entry, Source, for_github, probe};
 use super::{GithubSetup, Problem, Wrapper, check, setup_with, wrapper_problem};
 use crate::client::CallError;
 
 const THIS: &str = "/opt/bin/warden";
 const OURS: &str = "!'/opt/bin/warden' git-credential";
 const URL_KEY: &str = "credential.https://github.com.helper";
+const PATH_KEY: &str = "credential.https://github.com.usehttppath";
 
 fn helper(key: &str, value: &str) -> Entry {
     Entry {
@@ -31,7 +32,7 @@ fn setup(list: &[&str]) -> GithubSetup {
             })
             .collect(),
         this_program: Some(THIS.to_owned()),
-        use_http_path: true,
+        use_http_path_entries: vec![helper(PATH_KEY, "true")],
         ..GithubSetup::default()
     }
 }
@@ -55,7 +56,7 @@ fn a_repositorys_own_setup_is_said_and_corrected_there() {
     assert!(!detail(&local).contains("GH_TOKEN"));
 
     let mut stale = local.clone();
-    stale.use_http_path = false;
+    stale.use_http_path_entries.clear();
     let result = check(&Ok(stale), Some(true), Some(Ok(true)));
     assert_eq!(result.status, Status::Fail);
     assert!(result.action.unwrap().contains("setup github --local"));
@@ -76,37 +77,46 @@ fn action(setup: &GithubSetup) -> String {
 }
 
 #[test]
-fn an_entry_setup_would_leave_in_force_is_named_and_others_are_not() {
-    // Read before warden's, or in the section that setup rewrites: setup corrects it.
+fn only_an_entry_setup_would_leave_in_force_is_to_be_removed() {
+    // In the file that setup writes to, or in one it includes, wherever: setup puts its own
+    // settings after it.
     let mut same_section = setup(&["", OURS]);
     same_section.helpers.push(helper(URL_KEY, "cache"));
-    for fixable in [&setup(&["store", OURS]), &same_section] {
-        assert_eq!(action(fixable), "Run `warden setup github`.");
-    }
-    // Read after it: a generic helper in the same file, an empty value, another file that
-    // the first includes, and git's environment.
     let mut included = same_section.clone();
     included.helpers[2].origin = "file:/home/a/work.gitconfig".to_owned();
-    let mut environment = setup(&["", OURS, "store"]);
-    environment.helpers[2].source = Source::Command;
-    environment.helpers[2].origin = "command line:".to_owned();
     let mut emptied = setup(&["", OURS]);
     emptied.helpers.push(helper("credential.helper", ""));
-    for (left, place) in [
-        (
-            setup(&["", OURS, "store"]),
-            "credential.helper in /home/a/.gitconfig",
-        ),
-        (emptied, "credential.helper in /home/a/.gitconfig"),
-        (
-            included,
-            "credential.https://github.com.helper in /home/a/work.gitconfig",
-        ),
-        (environment, "credential.helper in git's environment"),
+    for fixable in [
+        setup(&["store", OURS]),
+        setup(&["", OURS, "store"]),
+        same_section,
+        included,
+        emptied,
     ] {
-        let action = action(&left);
-        assert!(action.starts_with(&format!("Remove {place}")), "{action}");
+        assert_eq!(action(&fixable), "Run `warden setup github`.");
+    }
+    // In git's environment, which it reads last.
+    let environment = |key| {
+        let mut setup = setup(&["", OURS]);
+        setup.helpers.push(Entry {
+            source: Source::Command,
+            origin: "command line:".to_owned(),
+            ..helper(key, "store")
+        });
+        action(&setup)
+    };
+    for (key, others) in [
+        ("credential.helper", true),
+        ("credential.https://*.com.helper", true),
+        (URL_KEY, false),
+    ] {
+        let action = environment(key);
+        assert!(
+            action.starts_with(&format!("Remove {key} in git's environment")),
+            "{action}"
+        );
         assert!(!action.contains("store"), "{action}");
+        assert_eq!(action.contains("other hosts"), others, "{action}");
     }
 }
 
@@ -127,26 +137,29 @@ fn a_use_http_path_that_setup_would_leave_in_force_is_named() {
     let entry = |value: &str, source, origin: &str| Entry {
         source,
         origin: origin.to_owned(),
-        ..helper("credential.https://github.com.usehttppath", value)
+        ..helper(PATH_KEY, value)
     };
     let with = |entries: &[Entry]| {
         let mut setup = setup(&["", OURS]);
-        setup.use_http_path = false;
         setup.use_http_path_entries = entries.to_vec();
         action(&setup)
     };
     let ours = entry("true", Source::Local, "file:.git/config");
-    let config = entry("false", Source::Local, "file:.git/config");
-    assert!(with(&[ours.clone(), config]).starts_with("Run `warden setup github --local`"));
-    for (source, origin) in [
-        (Source::Local, "file:.git/more"),
-        (Source::Worktree, "file:.git/config.worktree"),
-    ] {
-        let action = with(&[ours.clone(), entry("false", source, origin)]);
-        let place = origin.strip_prefix("file:").unwrap();
-        assert!(action.starts_with("Remove "), "{action}");
-        assert!(action.contains(place), "{action}");
+    for origin in ["file:.git/config", "file:.git/more"] {
+        let action = with(&[ours.clone(), entry("false", Source::Local, origin)]);
+        assert!(
+            action.starts_with("Run `warden setup github --local`"),
+            "{action}"
+        );
     }
+    let action = with(&[
+        ours,
+        entry("false", Source::Worktree, "file:.git/config.worktree"),
+    ]);
+    assert!(
+        action.starts_with(&format!("Remove {PATH_KEY} in .git/config.worktree")),
+        "{action}"
+    );
 }
 
 #[test]
@@ -312,10 +325,10 @@ fn generic_and_matching_helpers_are_taken_together_in_order() {
         helper("credential.https://gitlab.com.helper", "gitlab"),
         helper("credential.helper", "last"),
     ];
-    let helpers = github_helpers(entries, |pattern| Ok(pattern == "https://github.com")).unwrap();
+    let helpers = for_github(entries, |pattern| Ok(pattern == "https://github.com")).unwrap();
     let values: Vec<&str> = helpers.iter().map(|h| h.value.as_str()).collect();
     assert_eq!(values, ["first", "", "ours", "last"]);
-    let failed = github_helpers(vec![helper(URL_KEY, "x")], |_| Err("no".to_owned()));
+    let failed = for_github(vec![helper(URL_KEY, "x")], |_| Err("no".to_owned()));
     assert_eq!(failed, Err("no".to_owned()));
 }
 
@@ -404,7 +417,7 @@ fn git_decides_which_urls_match() {
 #[test]
 fn doctor_fails_without_use_http_path() {
     let mut without = setup(&["", OURS]);
-    without.use_http_path = false;
+    without.use_http_path_entries.clear();
     for grant in [Some(Ok(true)), Some(Ok(false)), None] {
         let result = check(&Ok(without.clone()), Some(true), grant);
         assert_eq!(result.status, Status::Fail);
@@ -424,7 +437,7 @@ fn doctor_passes_with_use_http_path() {
 
 #[test]
 fn git_says_whether_use_http_path_is_true() {
-    let read = |config: &str| setup_of(config, |_| {}).unwrap().use_http_path;
+    let read = |config: &str| setup_of(config, |_| {}).unwrap().sends_path();
     assert!(read(
         "[credential \"https://github.com\"]\n\tuseHttpPath = true\n"
     ));
@@ -434,7 +447,31 @@ fn git_says_whether_use_http_path_is_true() {
     assert!(!read(
         "[credential \"https://github.com\"]\n\tuseHttpPath = false\n"
     ));
-    // A generic value counts for github.com, and a github.com one wins over it.
+    // Any other section that applies to some GitHub URL wins there when read later, and
+    // only then. `git credential fill` was seen to go by the last one like this.
+    let ours = "[credential \"https://github.com\"]\n\tuseHttpPath = true\n";
+    for other in [
+        "",
+        " \"https://github.com/example-owner\"",
+        " \"https://GITHUB.com\"",
+        " \"https://*.com\"",
+        " \"https://someone@github.com\"",
+    ] {
+        let other = format!("[credential{other}]\n\tuseHttpPath = false\n");
+        assert!(!read(&format!("{ours}{other}")), "{other}");
+        assert!(read(&format!("{other}{ours}")), "{other}");
+        assert!(read(&format!("{ours}{other}{ours}")), "{other}");
+        let later = other.replace("false", "true");
+        assert!(read(&format!("{ours}{other}{later}")), "{other}");
+    }
+    // One that applies to a part of GitHub, or to none, does not do for the rest.
+    assert!(!read(
+        "[credential \"https://github.com/example-owner\"]\n\tuseHttpPath = true\n"
+    ));
+    assert!(read(&format!(
+        "{ours}[credential \"https://gitlab.com\"]\n\tuseHttpPath = false\n"
+    )));
+    // A generic value counts for github.com, and a later github.com one wins over it.
     assert!(read("[credential]\n\tuseHttpPath = true\n"));
     assert!(!read(
         "[credential]\n\tuseHttpPath = true\n\

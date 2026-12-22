@@ -21,9 +21,10 @@
 //!
 //! Permission bits and owners are read, and access control lists (see [`acl`]): macOS's,
 //! and Linux's POSIX ones. A path is refused when a list on the way lets anyone change
-//! something, whoever that is. `NFSv4` lists on Linux are not read, nor what a file server
-//! enforces on its own. All of this says nothing about later either: warden does not watch
-//! those directories.
+//! something, whoever that is, and when it goes through a macOS volume mounted without
+//! ownership, where the owners read mean nothing. `NFSv4` lists on Linux are not read, nor
+//! what a file server enforces on its own. All of this says nothing about later either:
+//! warden does not watch those directories.
 //!
 //! [`problem`] is what `warden doctor` says of a path recorded earlier.
 
@@ -66,7 +67,8 @@ type Canonical<'a> = &'a dyn Fn(&Path) -> Option<PathBuf>;
 pub enum Reason {
     /// Someone who cannot replace the binary itself could repoint the path.
     OthersCanWrite,
-    /// An entry on the way could not be read, so it could not be checked.
+    /// An entry on the way could not be read, or its volume ignores who owns it, so it
+    /// could not be checked.
     Unverified,
 }
 
@@ -147,9 +149,31 @@ pub fn stable_exe() -> Result<StableExe> {
     ))
 }
 
-/// The entry at `path`, `None` when any of it cannot be read.
+/// Whether the volume `path` is on, itself no symlink, enforces who owns its files. One
+/// mounted without ownership, as macOS mounts external disks and disk images by default,
+/// shows every file as owned by whoever looks, and lets them all change it.
+#[cfg(target_os = "macos")]
+fn enforces_owners(path: &Path) -> bool {
+    /// `MNT_IGNORE_OWNERSHIP` of `<sys/mount.h>`.
+    const IGNORE_OWNERSHIP: u32 = 0x0020_0000;
+    rustix::fs::statfs(path).is_ok_and(|volume| volume.f_flags & IGNORE_OWNERSHIP == 0)
+}
+
+/// The entry at `path`, `None` when any of it cannot be read, or its owner means nothing.
 fn read_entry(path: &Path) -> Option<Entry> {
     let meta = std::fs::symlink_metadata(path).ok()?;
+    #[cfg(target_os = "macos")]
+    {
+        // A symlink is on the volume of its directory, whatever it points to.
+        let on = if meta.is_symlink() {
+            path.parent()?
+        } else {
+            path
+        };
+        if !enforces_owners(on) {
+            return None;
+        }
+    }
     let target = if meta.is_symlink() {
         Some(std::fs::read_link(path).ok()?)
     } else {

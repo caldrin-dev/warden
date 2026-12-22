@@ -59,6 +59,26 @@ impl Entry {
             None => format!("{} in git's environment or command line", self.key),
         }
     }
+
+    /// The URL its section names, `None` for a generic `[credential]` section.
+    fn pattern(&self) -> Option<&str> {
+        let (section, _) = self.key.rsplit_once('.')?;
+        section.strip_prefix("credential.")
+    }
+
+    /// Whether an entry that applies to some `https://github.com` URL applies to all.
+    pub fn is_for_all_of_github(&self) -> bool {
+        self.pattern().is_none_or(|pattern| {
+            let (_, url) = probe(pattern);
+            url.trim_end_matches('/') == format!("https://{GITHUB_HOST}")
+        })
+    }
+
+    /// Whether an entry that applies to `https://github.com` applies to other hosts too:
+    /// a generic one, or one with a wildcard.
+    pub fn is_for_other_hosts(&self) -> bool {
+        self.pattern().is_none_or(|pattern| pattern.contains('*'))
+    }
 }
 
 /// Run `git` with `args`, set up by `configure`, with `stdin` as its input. `None`
@@ -173,63 +193,36 @@ fn pattern_matches(pattern: &str, configure: &impl Fn(&mut Command)) -> Result<b
     }
 }
 
-/// Those of `entries` that git asks for some GitHub URL, in order: the generic ones and
+/// Those of `entries` that git applies to some GitHub URL, in order: the generic ones and
 /// those whose URL `matches`.
-pub(super) fn github_helpers(
+pub(super) fn for_github(
     entries: Vec<Entry>,
     matches: impl Fn(&str) -> Result<bool, String>,
 ) -> Result<Vec<Entry>, String> {
-    let mut helpers = Vec::new();
-    for helper in entries {
-        let pattern = helper
-            .key
-            .strip_prefix("credential.")
-            .and_then(|rest| rest.strip_suffix(".helper"));
-        let applies = match pattern {
-            _ if helper.key == "credential.helper" => true,
-            Some(pattern) => matches(pattern)?,
-            None => false,
-        };
-        if applies {
-            helpers.push(helper);
+    let mut applying = Vec::new();
+    for entry in entries {
+        if entry.pattern().map_or(Ok(true), &matches)? {
+            applying.push(entry);
         }
     }
-    Ok(helpers)
+    Ok(applying)
 }
 
 /// The credential helpers git asks for some `https://github.com` URL, in order.
 pub(super) fn helpers(configure: &impl Fn(&mut Command)) -> Result<Vec<Entry>, String> {
     let entries = entries(configure, &[], r"^credential\.(.*\.)?helper$")?;
-    github_helpers(entries, |pattern| pattern_matches(pattern, configure))
+    for_github(entries, |pattern| pattern_matches(pattern, configure))
 }
 
-/// The values of `credential.https://github.com.useHttpPath`, each `true` or `false`, in
-/// the order git reads them: the last one counts.
+/// The values of `useHttpPath` that git applies to some `https://github.com` URL, each
+/// `true` or `false`, in the order git reads them.
 pub(super) fn use_http_path_entries(
     configure: &impl Fn(&mut Command),
 ) -> Result<Vec<Entry>, String> {
-    entries(
+    let entries = entries(
         configure,
         &["--type=bool"],
-        r"^credential\.https://github\.com\.usehttppath$",
-    )
-}
-
-/// Whether git reads `useHttpPath` as true for `https://github.com`, the way it resolves
-/// the setting: a generic value counts, and a `github.com` one wins.
-pub(super) fn use_http_path(configure: &impl Fn(&mut Command)) -> Result<bool, String> {
-    let args = [
-        "config",
-        "--type=bool",
-        "--get-urlmatch",
-        "credential.useHttpPath",
-        "https://github.com",
-    ];
-    let out = git(configure, &args, None).ok_or_else(|| "git could not be run".to_owned())?;
-    match out.status.code() {
-        Some(0) => Ok(out.stdout == b"true\n"),
-        // 1: the key is not set.
-        Some(1) => Ok(false),
-        code => Err(unreadable(code)),
-    }
+        r"^credential\.(.*\.)?usehttppath$",
+    )?;
+    for_github(entries, |pattern| pattern_matches(pattern, configure))
 }

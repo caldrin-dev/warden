@@ -1300,12 +1300,15 @@ What holds:
   shared Homebrew prefix that includes the prefix's owner and the group that manages it, with
   or without the link, but not a group that a directory above the binary keeps out. In a
   sticky directory a group can write, such as a Nix store, the link counts as its owner's.
-  The lists read are macOS's and Linux's POSIX ones: an NFSv4 list on Linux, and what a file
+  A path through a macOS volume mounted without ownership is refused, as the owners shown
+  there mean nothing. The lists read are macOS's and Linux's POSIX ones: an NFSv4 list on Linux, and what a file
   server enforces on its own, are not seen, and nothing is watched after setup.
 - **Setup does not call itself done when git would still use something else.** After writing,
-  `warden setup github` asks git which credential helpers it will use. If one read after
-  warden's remains, it could get the token to store, or the agent could push with the
-  owner's login: the command fails and names the entry, and `warden doctor` does the same.
+  `warden setup github` asks git which credential helpers it will use, and whether it sends
+  the repository for every `https://github.com` URL. A helper read after warden's could get
+  the token to store, or the agent could push with the owner's login. Setup moves its own
+  settings after such an entry in the file it writes to. If one remains, the command fails and
+  names it, and `warden doctor` fails too.
 
 **If GitHub is unavailable**, minting fails with a 503 and the agent's `git` or `gh` call
 fails, saying so. Nothing falls back to another credential.
