@@ -384,14 +384,27 @@ change.
 - **The owner is told when the log is refused.** A running server also makes these checks
   every 15 s, so it finds a cut without an agent asking for anything. It then sends a
   notification, and another each day while it lasts. One that no channel took is tried again
-  each hour, and two refusals are never told less than an hour apart. A server that does not
-  start on such a log sends the same before it exits, once a day however often it is restarted.
+  each hour, and two refusals are never told less than an hour apart, also across a restart:
+  the database keeps when the owner was last told. A server that does not start on such a log
+  sends the same before it exits, once a day however often it is restarted. It tries only once
+  per start: a notice that no channel took is tried again only after an hour, and only if
+  something restarts the server. If the database cannot store that the owner was told, the
+  server stays up for an hour before it exits, or until it is stopped, so that a supervisor
+  that restarts it cannot make it flood the owner.
   The text is fixed: it holds nothing from the log or from an agent, and no agent can cause it.
   A running server remembers by itself when it last told the owner, so changing the database
-  does not silence it. A server that does not start has only the database to go by: whoever can
+  does not silence it. What it reads there when it starts can hold a notice back for an hour
+  at most. A server that does not start has only the database to go by: whoever can
   change it can keep that notice from being sent, or make the cut one of those below. They can
-  also stop the server, which tells nobody. A log that only cannot be read or written, as with
-  a full disk, is not reported this way.
+  also stop the server, which tells nobody.
+- **The owner is also told when the log cannot be checked or written** for 5 minutes, whatever
+  the reason: a full disk, a lock that is never released, a file that cannot be read, a disk
+  that no longer answers. The notice is another one, with the same limits, and each kind has
+  its own. A full disk shows only when an entry is written: the server remembers that a write
+  failed, and writes nothing to find out. A server that does not start counts the 5 minutes
+  from its first failed start, so it must be restarted to tell. Not covered: a data directory
+  or a database that cannot be used, which stops the server before it looks at the log, and a
+  wrong clock, which also stops new entries.
 - **These cuts are still accepted**, and only a copy of the log off the host shows them:
   - One made with a matching change to the database: an older copy of both, or an edit of the
     stored entry. Whoever controls the host can do that.
@@ -405,7 +418,7 @@ change.
   - After an older database is restored, one that removes only entries later than that copy.
 
   An earlier entry edited in place is not a cut: a running server rereads the last entry, not
-  the whole file, so `audit verify` or the next start finds it, not the next entry. If the
+  the whole file, so `audit verify`, doctor or the next start finds it, not the next entry. If the
   database cannot be read when an entry is written, or does not answer within 2 s, the log is
   checked against the last entry
   read or written before, and in full once the database answers. And a log file mounted into a

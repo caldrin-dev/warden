@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use sqlx::SqlitePool;
-use url::Url;
 
 use crate::audit::{AuditError, AuditLog, Standing};
-use crate::notify::Notifier;
-use crate::requests::{self, AuditOutcome, Clock, StoredEntries, SystemClock};
+use crate::private_files;
+use crate::requests::{
+    self, AuditOutcome, Clock, Next, NotStarted, StoredEntries, SystemClock, Teller, Trouble,
+};
 
 /// Longest a revocation command waits to open the audit log, which verifies
 /// all of it.
@@ -26,25 +27,61 @@ pub async fn open_audit(path: &Path, pool: &SqlitePool) -> Result<AuditLog> {
         .with_context(|| format!("opening audit log {}", path.display()))
 }
 
-/// [`open_audit`] for the server, which does not start without its log. If the log is
-/// refused because it was cut, replaced or changed, the owner is told through
-/// `notifier` first, once a day at most however often the server is started.
+/// [`open_audit`] for the server, which does not start without its log, nor if someone
+/// else can replace the files in the log's directory. The owner is told first, through
+/// `teller`: at once if the log was cut, replaced or changed, and once it has lasted some
+/// minutes, over several starts, if it could not be opened for another reason. That is
+/// once a day at most, however often the server is started.
+///
+/// If the database cannot store that, this waits with `pause`, for an hour at most,
+/// before it opens the log again or returns: a supervisor would otherwise start a server
+/// that tells the owner each time.
 ///
 /// # Errors
-/// As for [`open_audit`].
+/// As for [`open_audit`], or the directory cannot be used.
 pub async fn open_audit_or_tell(
     path: &Path,
     pool: &SqlitePool,
-    notifier: &dyn Notifier,
-    public_url: &Url,
+    teller: Teller<'_>,
+    pause: impl AsyncFn(Duration),
 ) -> Result<AuditLog> {
-    let opened = open_audit(path, pool).await;
-    if let Err(e) = &opened
-        && e.downcast_ref().is_some_and(AuditError::is_refusal)
-    {
-        requests::tell_not_started(pool, notifier, public_url, &SystemClock).await;
+    let mut not_started = NotStarted::new(pool, teller);
+    loop {
+        let e = match open_audit_for_server(path, pool).await {
+            Ok(audit) => return Ok(audit),
+            Err(e) => e,
+        };
+        let trouble = e
+            .downcast_ref::<AuditError>()
+            .map_or(Trouble::Unavailable, Trouble::from);
+        match not_started.note(trouble).await {
+            Next::Exit => return Err(e),
+            Next::ExitAfter(wait) => {
+                tracing::error!(
+                    error = %format_args!("{e:#}"),
+                    minutes = wait.as_secs() / 60,
+                    "warden does not start. The database cannot store that the owner was told, \
+                     so warden waits before it exits, or each restart would tell them again. \
+                     Restart it once this is repaired"
+                );
+                pause(wait).await;
+                return Err(e);
+            }
+            Next::RetryAfter(wait) => {
+                tracing::error!(
+                    error = %format_args!("{e:#}"),
+                    seconds = wait.as_secs(),
+                    "the audit log cannot be opened, nor the database written; trying again"
+                );
+                pause(wait).await;
+            }
+        }
     }
-    opened
+}
+
+async fn open_audit_for_server(path: &Path, pool: &SqlitePool) -> Result<AuditLog> {
+    private_files::check_directories(&[path]).await?;
+    open_audit(path, pool).await
 }
 
 /// `warden-server audit accept`: take the log at `path` although it does not hold

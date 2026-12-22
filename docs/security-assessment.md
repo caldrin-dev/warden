@@ -1,9 +1,11 @@
 # Security assessment
 
-**2026-12-22, notice of a refused audit log.** The owner is now notified when warden refuses
-an audit log that was cut, replaced or changed, when it begins and daily while it lasts, also
-by a server that does not start on it. Before, it showed only as failing requests and in the
-server's log. Risk 15 keeps its rating: the notice makes such a change harder to miss, but
+**2026-12-22, notice of a refused or unavailable audit log.** The owner is now notified when
+warden refuses an audit log that was cut, replaced or changed, and when it could not check or
+write the log for 5 minutes, as with a full disk: when it begins and daily while it lasts, also
+by a server that does not start because of it. Before, both showed only as failing requests and
+in the server's log. Restarting the server, even over and over with a database that cannot be
+written, does not make it send either more than once an hour. Risk 15 keeps its rating: the notice makes such a change harder to miss, but
 whoever controls the host can still
 [stop the server or change the database too](threat-model.md#what-the-audit-log-can-miss).
 

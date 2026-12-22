@@ -173,18 +173,22 @@ fn open_error(path: &Path, errno: rustix::io::Errno) -> PrivateFileError {
             path: path.to_owned(),
         };
     }
-    if source.kind() == io::ErrorKind::PermissionDenied
-        && let Ok(meta) = fs::symlink_metadata(path)
-    {
-        return PrivateFileError::NoAccess {
+    match fs::symlink_metadata(path) {
+        // Such as a directory, which does not open for writing.
+        Ok(meta) if !meta.is_file() => PrivateFileError::NotRegular {
             path: path.to_owned(),
-            owner: meta.uid(),
-            mode: meta.mode() & 0o7777,
-            euid: euid(),
-            source,
-        };
+        },
+        Ok(meta) if source.kind() == io::ErrorKind::PermissionDenied => {
+            PrivateFileError::NoAccess {
+                path: path.to_owned(),
+                owner: meta.uid(),
+                mode: meta.mode() & 0o7777,
+                euid: euid(),
+                source,
+            }
+        }
+        _ => io_error(path)(source),
     }
-    io_error(path)(source)
 }
 
 /// Open `path` without following a symbolic link or waiting on a FIFO.

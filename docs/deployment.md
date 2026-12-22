@@ -999,6 +999,10 @@ warden sends you a notification when this begins, within about 15 s, and once a 
 lasts, also from a server that does not start. `warden-server doctor` fails `audit.log` and says
 why. If the server does not start, run it with `docker compose run --rm warden doctor`.
 
+A running server rereads only the last entry it knows and what follows it. An earlier entry
+that was edited in place is found at the next start, or by `warden-server audit verify` or
+`warden-server doctor`, which read the whole log. Run one of them from time to time.
+
 **Do not run `audit accept` to clear it** before you know what happened: it gives up what
 is missing. Instead:
 
@@ -1025,6 +1029,27 @@ If no whole copy is left, keep these together, off the host: the damaged file, t
 log, the number in `last_entry` and the date. The server's log is then the only place that
 has the missing entries. Then move the damaged file away and accept a new log, as in
 [Archive the audit log](#archive-the-audit-log).
+
+### If the audit log cannot be written
+
+A full disk, a disk that no longer answers, a file that another program keeps locked, or
+wrong permissions stop the same things as a log that was cut, but say nothing of what the log
+holds. warden notifies you once this has lasted 5 minutes, and once a day while it lasts. A
+server that does not start because of it does the same, counting from its first failed start,
+so something must restart it, as `restart: unless-stopped` does. warden finds a full disk
+only when it has something to write.
+
+1. Read the server's log, which has the reason, and run `warden-server doctor`.
+2. Repair the cause: free some space, stop the program that holds the lock, or give the file
+   back to warden's user with mode 0600.
+3. Restart warden. After a failed write it adds nothing until then. It repairs an entry that
+   was cut short by the failure, records that, and writes the entries that waited in the
+   database.
+
+If the database cannot be written either, a server that does not start cannot remember that it
+told you. It then stays up for an hour before it exits, and its log says so, so that restarts do
+not notify you each time. Restart it once the cause is repaired: stopping it takes effect at
+once.
 
 ### Restoring an older backup
 

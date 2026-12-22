@@ -6,7 +6,8 @@ use std::path::Path;
 use warden_broker_proto::doctor::Check;
 
 use crate::audit::{AuditError, KnownEntry, known_entry_read_only, verify_holding};
-use crate::requests::is_refused_read_only;
+use crate::private_files::PrivateFileError;
+use crate::requests::{Trouble, trouble_read_only};
 
 /// What the audit log and the database say of each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,8 +22,40 @@ pub enum AuditLogProbe {
     Refused(String),
     /// It is whole, but the server refused its log when it last looked.
     RefusedByServer,
+    /// It is whole, but the server could not check or write it when it last looked.
+    UnavailableToServer,
+    /// It is whole, but its disk has no room for more.
+    DiskFull,
     /// The log or the database could not be read. Holds the reason.
     Unreadable(String),
+}
+
+/// Free space, in bytes, below which the log's disk counts as full: a few entries.
+const LEAST_FREE: u64 = 1024 * 1024;
+
+/// Whether the disk that holds `path` has under [`LEAST_FREE`] left for warden. One that
+/// does not say, or tells no size, counts as having room: this only adds to what the
+/// server itself found.
+fn is_disk_full(path: &Path) -> bool {
+    rustix::fs::statvfs(path)
+        .is_ok_and(|disk| disk.f_blocks > 0 && !has_room(disk.f_bavail, disk.f_frsize))
+}
+
+const fn has_room(blocks: u64, block_size: u64) -> bool {
+    blocks.saturating_mul(block_size) >= LEAST_FREE
+}
+
+/// What is at `path` in place of the log's file, if the server would refuse it.
+fn not_a_file(path: &Path) -> Option<AuditError> {
+    let kind = std::fs::symlink_metadata(path).ok()?.file_type();
+    let path = path.to_owned();
+    if kind.is_symlink() {
+        Some(PrivateFileError::SymbolicLink { path }.into())
+    } else if kind.is_file() {
+        None
+    } else {
+        Some(PrivateFileError::NotRegular { path }.into())
+    }
 }
 
 /// Compare the log `audit` with the database `db`. Changes neither.
@@ -42,14 +75,23 @@ pub(super) async fn probe(db: &Path, audit: &Path) -> AuditLogProbe {
         None
     };
     let (path, wanted) = (audit.to_owned(), known.clone());
-    let verified =
-        tokio::task::spawn_blocking(move || verify_holding(&path, wanted.as_ref())).await;
+    let verified = tokio::task::spawn_blocking(move || {
+        // Reading follows a link, and would wait on a pipe.
+        if let Some(refused) = not_a_file(&path) {
+            return Err(refused);
+        }
+        verify_holding(&path, wanted.as_ref())?;
+        Ok(is_disk_full(&path))
+    })
+    .await;
     let e = match verified {
-        Ok(Ok(_)) if !has_database => return AuditLogProbe::Whole,
-        Ok(Ok(_)) => {
-            return match is_refused_read_only(db).await {
-                Ok(false) => AuditLogProbe::Whole,
-                Ok(true) => AuditLogProbe::RefusedByServer,
+        Ok(Ok(true)) => return AuditLogProbe::DiskFull,
+        Ok(Ok(false)) if !has_database => return AuditLogProbe::Whole,
+        Ok(Ok(false)) => {
+            return match trouble_read_only(db).await {
+                Ok(None) => AuditLogProbe::Whole,
+                Ok(Some(Trouble::Refused)) => AuditLogProbe::RefusedByServer,
+                Ok(Some(Trouble::Unavailable)) => AuditLogProbe::UnavailableToServer,
                 Err(e) => AuditLogProbe::Unreadable(e),
             };
         }
@@ -90,10 +132,26 @@ pub(super) fn check(probe: AuditLogProbe) -> Check {
             NAME,
             format!("warden refuses the audit log: {reason}"),
             "Someone may have tampered with it: find out what changed it before anything else, \
-             as \"If the audit log was cut or replaced\" in docs/deployment.md says. Then put the \
-             whole log back. If it was archived, or no whole copy is left, keep the damaged file \
-             elsewhere, stop warden and run `warden-server audit accept`: it says what is \
-             missing, and accepts a new log only with that entry's number.",
+             as \"If the audit log was cut or replaced\" in docs/deployment.md says. Then stop \
+             warden first, whichever way out applies. Put the whole log back. Or, if it was \
+             archived or no whole copy is left, keep the damaged file elsewhere and run \
+             `warden-server audit accept`: it says what is missing, and accepts a new log only \
+             with that entry's number.",
+        ),
+        AuditLogProbe::UnavailableToServer => Check::fail(
+            NAME,
+            "The audit log is whole, but the server could not check or write it when it last \
+             looked.",
+            "Run doctor again in a minute. If it stays, the server's log has the reason: a full \
+             disk, a file another program keeps locked, or its permissions. Repair that, then \
+             restart the server, as \"If the audit log cannot be written\" in docs/deployment.md \
+             says.",
+        ),
+        AuditLogProbe::DiskFull => Check::fail(
+            NAME,
+            "The audit log is whole, but its disk is full, so warden cannot add to it.",
+            "Free some space, then restart the server, as \"If the audit log cannot be written\" \
+             in docs/deployment.md says.",
         ),
         AuditLogProbe::RefusedByServer => Check::fail(
             NAME,
@@ -119,7 +177,7 @@ mod tests {
     use warden_broker_proto::Id;
     use warden_broker_proto::doctor::Status;
 
-    use super::{AuditLogProbe, check, probe};
+    use super::{AuditLogProbe, check, has_room, probe};
     use crate::audit::{AuditEvent, AuditLog};
     use crate::store;
 
@@ -177,7 +235,10 @@ mod tests {
             let check = check(found);
             assert_eq!(check.status, Status::Fail);
             let action = check.action.unwrap();
-            assert!(action.contains("warden-server audit accept"), "{action}");
+            // A running server would go on writing to the file being replaced.
+            let stop = action.find("stop warden first").unwrap();
+            assert!(stop < action.find("Put the whole log back").unwrap());
+            assert!(stop < action.find("warden-server audit accept").unwrap());
         }
     }
 
@@ -205,17 +266,60 @@ mod tests {
         assert_eq!(check(AuditLogProbe::Whole).status, Status::Pass);
     }
 
-    /// Only the server knows that the file it opened is not the one at the path.
+    /// Only the server knows that the file it opened is not the one at the path, that a
+    /// lock is held each time it looks, or that a write failed.
     #[tokio::test]
-    async fn a_whole_log_the_server_refused_fails() {
+    async fn a_whole_log_that_does_not_work_for_the_server_fails() {
         let files = three_entries().await;
-        sqlx::query("INSERT INTO audit_refusal (id, tried_at, delivered) VALUES (1, 5, 1)")
+        for (trouble, expected) in [
+            ("unavailable", AuditLogProbe::UnavailableToServer),
+            ("refused", AuditLogProbe::RefusedByServer),
+        ] {
+            sqlx::query(
+                "INSERT INTO audit_notices (trouble, began_at, delivered) VALUES (?, 5, 0)",
+            )
+            .bind(trouble)
             .execute(&files.pool)
             .await
             .unwrap();
-        let found = probe(&files.db, &files.log).await;
-        assert_eq!(found, AuditLogProbe::RefusedByServer);
-        assert_eq!(check(found).status, Status::Fail);
+            let found = probe(&files.db, &files.log).await;
+            assert_eq!(found, expected);
+            assert_eq!(check(found).status, Status::Fail);
+        }
+        // What is over is not reported.
+        sqlx::query("UPDATE audit_notices SET began_at = NULL, tried_at = 5")
+            .execute(&files.pool)
+            .await
+            .unwrap();
+        assert_eq!(probe(&files.db, &files.log).await, AuditLogProbe::Whole);
+    }
+
+    #[tokio::test]
+    async fn anything_but_a_file_in_place_of_the_log_is_refused() {
+        let files = three_entries().await;
+        let moved = files.log.with_file_name("moved.jsonl");
+        std::fs::rename(&files.log, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &files.log).unwrap();
+        let refused = |found| match found {
+            AuditLogProbe::Refused(why) => why,
+            other => panic!("{other:?}"),
+        };
+        let why = refused(probe(&files.db, &files.log).await);
+        assert!(why.contains("symbolic link"), "{why}");
+        std::fs::remove_file(&files.log).unwrap();
+        std::fs::create_dir(&files.log).unwrap();
+        let why = refused(probe(&files.db, &files.log).await);
+        assert!(why.contains("not a regular file"), "{why}");
+    }
+
+    #[test]
+    fn a_disk_without_room_for_a_few_entries_is_full() {
+        assert!(!has_room(0, 4096));
+        assert!(!has_room(255, 4096));
+        assert!(has_room(256, 4096));
+        let check = check(AuditLogProbe::DiskFull);
+        assert_eq!(check.status, Status::Fail);
+        assert!(check.action.unwrap().contains("restart the server"));
     }
 
     #[tokio::test]
