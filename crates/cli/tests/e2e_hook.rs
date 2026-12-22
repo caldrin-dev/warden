@@ -6,7 +6,8 @@
 
 use std::fs;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
@@ -229,10 +230,14 @@ fn rendered_block(socket: &std::path::Path) -> String {
 fn warden_ssh_config_is_accepted_under_the_socket_dir_and_its_realpath() {
     let env = Env::new();
     env.write_cache(SWITCH_CACHE);
-    let uid = rustix::process::getuid().as_raw();
-    let name = format!("warden-{uid}");
-    let sockets = env.path("tmp").join(&name);
-    let real_sockets = fs::canonicalize(env.path("tmp")).unwrap().join(&name);
+    let (parent, name) = if cfg!(target_os = "macos") {
+        let uid = rustix::process::getuid().as_raw();
+        (env.path("tmp"), format!("warden-{uid}"))
+    } else {
+        (env.path("state/warden"), "sockets".to_owned())
+    };
+    let sockets = parent.join(&name);
+    let real_sockets = fs::canonicalize(&parent).unwrap().join(&name);
     for (i, dir) in [sockets, real_sockets].iter().enumerate() {
         let file = env.path(&format!("home/warden-{i}.conf"));
         fs::write(&file, rendered_block(&dir.join("0123456789ab.sock"))).unwrap();
@@ -256,6 +261,43 @@ fn ssh_config_with_another_agent_socket_is_denied() {
         decision(&answer(&env.check(&bash_event(&command, None)))),
         "deny"
     );
+}
+
+/// A grant made before an upgrade, or under other variables, keeps its socket
+/// where it was. The hook knows it from the grant's own record, and only it.
+#[test]
+fn ssh_config_with_the_recorded_socket_of_a_live_grant_is_accepted() {
+    let env = Env::new();
+    env.write_cache(SWITCH_CACHE);
+    let grants = env.path("state/warden/grants");
+    fs::DirBuilder::new().mode(0o700).create(&grants).unwrap();
+    let elsewhere = env.path("elsewhere");
+    let write_grant = |id: &str, not_after: i64| {
+        let socket = elsewhere.join(format!("{id}.sock"));
+        let record = json!({
+            "grant_id": id.repeat(2), "target": "switch-01", "host": "192.0.2.1", "port": 22,
+            "user": "admin", "not_after": not_after, "socket": socket, "pid": 1,
+        });
+        fs::create_dir(grants.join(id)).unwrap();
+        fs::write(grants.join(id).join("grant.json"), record.to_string()).unwrap();
+        socket
+    };
+    let live = write_grant("0123456789abcdef", i64::MAX);
+    let ended = write_grant("fedcba9876543210", 1);
+    let check = |socket: &Path| {
+        let file = env.path("home/recorded.conf");
+        fs::write(&file, rendered_block(socket)).unwrap();
+        let command = format!("ssh -F {} switch-01", file.display());
+        env.check(&bash_event(&command, None))
+    };
+
+    assert_silent(&check(&live));
+    for other in [&ended, &elsewhere.join("other.sock")] {
+        assert_eq!(decision(&answer(&check(other))), "deny");
+    }
+    // Records that others could have written say nothing.
+    fs::set_permissions(&grants, fs::Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(decision(&answer(&check(&live))), "deny");
 }
 
 #[test]

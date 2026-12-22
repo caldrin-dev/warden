@@ -314,6 +314,11 @@ the agent must run on one of the owner's (untagged) devices.
 [Checking an agent machine](configuration.md#checking-an-agent-machine).
 
 The server URL must be `https://`, or plain `http://` to a loopback address.
+On a machine other people use, do not combine a loopback `http://` URL with a
+bearer key: the CLI sends the key with every call, and cannot tell the broker
+from another local program listening on that port while the broker is down. Use
+a signing key (`warden login --ssh-key`), which never leaves its `ssh-agent`, or
+the broker's `https://` address.
 The CLI never sets the `Tailscale-User-Login` header: Tailscale Serve adds it
 after authenticating the machine.
 
@@ -552,6 +557,17 @@ If the owner approves in the instant before the cancel arrives,
 `warden request` revokes the grant that approval produced and says so.
 Ctrl-C after approval, while the CLI installs the grant, exits 130 at once
 and names the grant: run `warden revoke <grant>` if you do not want it.
+
+SIGTERM, which a harness sends to end a command, does what Ctrl-C does
+throughout, exit code included. SIGKILL cannot be handled: the request it
+leaves expires on its own.
+
+`warden request ssh` checks the local directories it needs, and that it can run
+`ssh-agent`, before it asks the owner, and exits 1 without making a request if it
+cannot. If an
+approved SSH grant still cannot be installed, the CLI revokes it, says so with
+the grant's id and exits 1. When the broker does not confirm that, the message
+gives the `warden revoke <grant>` command to run.
 
 You can cancel only your own requests, and only while they are pending. The
 approval link of a cancelled request shows "Cancelled by the agent." and
@@ -875,10 +891,11 @@ Host web-01
   HostName 192.0.2.10
   Port 22
   User deploy
-  IdentityAgent "/tmp/warden-501/0123456789ab.sock"
+  IdentityAgent "/home/agent/.local/state/warden/sockets/0123456789ab.sock"
   IdentityFile none
   IdentitiesOnly no
   UserKnownHostsFile "/home/agent/.local/state/warden/grants/<id>/known_hosts"
+  GlobalKnownHostsFile /dev/null
   StrictHostKeyChecking yes
   PasswordAuthentication no
   KbdInteractiveAuthentication no
@@ -888,8 +905,10 @@ Host web-01
 - The `Host` name is the target name, so `ssh -F <file> <target>` stays the
   same from one grant to the next. For a relay grant, `HostName` and `Port`
   are the relay's and `User` is the target name, as with `warden ssh`.
+- Only the grant's pinned host keys are accepted: `GlobalKnownHostsFile
+  /dev/null` leaves out the machine's own `/etc/ssh/ssh_known_hosts`.
 - Paths are quoted, with `%` doubled. A path that quoting cannot carry (a
-  `"`, a `\` or a control character in it) is refused, with exit 1.
+  `"`, a `\`, a `${` or a control character in it) is refused, with exit 1.
 - Without `--output`, the block goes to stdout. `--output <file>` writes it
   0600 and atomically: a temporary file in the same directory, renamed over
   the old one. If `<file>` exists and is not a regular file, such as a symlink
@@ -902,8 +921,10 @@ Host web-01
   the grant ends sooner, so the tool does not start work the grant would cut
   short. The message gives how long the grant has left and the
   `warden request ssh …` command.
-- With no active grant for the target, or if its agent socket is gone, it
-  exits 5 with the `warden request ssh …` command, as `warden ssh` does.
+- With no active grant for the target it exits 5 with the `warden request ssh …`
+  command, as `warden ssh` does. If a grant has not expired but its agent no longer
+  answers, as after a reboot, its key is lost: the message also gives the
+  `warden revoke <grant>` command to run before asking again.
 
 The block names this grant's agent socket, which changes with every grant.
 Make it again right before each connection rather than keeping it: one
@@ -1166,7 +1187,7 @@ is reported once on stderr and never stops the command.
 | 0 | Success: the request was approved, the command ran, the block was written, or the grant was revoked. `warden ssh` exits with ssh's own code. |
 | 1 | Error. The message on stderr comes from the broker or the CLI. |
 | 2 | The request was denied. Do not retry the same request. Ask the owner what to change. |
-| 3 | The request expired without a decision. The owner may be away. Retry later, not in a loop. |
+| 3 | The request expired without a decision, or `warden request` stopped waiting while it was still pending. The owner may be away. Retry later, not in a loop. If the broker could not be reached when the wait ended, the exit is 1 instead: the owner may have decided. |
 | 4 | The grant was revoked: reported by `warden request`, or by `warden http` when the broker says the grant it used was revoked. `warden http` then removes the stale local record; request access again. |
 | 5 | Called by git to sign a commit, with no active commit signing grant. `warden github token` or git's credential helper could not get a GitHub token without going around the owner: the request they filed ended without a grant, the grant ended or was revoked, or the App changed. `warden ssh`, `warden ssh-config` or `warden http` found no active grant (for `warden http`, none that covers the method and path; for `warden ssh-config --min-remaining`, none that stays valid that long), or the broker said the grant `warden http` used has expired, whose local record is then removed. The message gives the `warden request …` command to run if the task needs it. `warden request collect` exits 5 too, when the grant is not live or is an SSH grant whose key is lost. |
 | 6 | The request was cancelled while `warden request` waited for it (`warden request cancel` from another terminal). |
@@ -1174,7 +1195,7 @@ is reported once on stderr and never stops the command.
 | 8 | The broker stopped a `warden http` call that was out, because it could not read the grant's state. No response came back, and the API may have acted on the call: find out before repeating one that changes something. The grant stays; if this repeats, tell the owner. |
 | 22 | `warden http --fail` got an upstream status of 400 or more. The body is still written to stdout. |
 | 64 | Wrong arguments: nothing ran. The message on stderr shows the usage. Fix the command and run it again. |
-| 130 | Interrupted with Ctrl-C while `warden request` waited; the pending request it made was cancelled, or left to expire if the broker did not answer in time or Ctrl-C was pressed again; a request made elsewhere is left pending. Also Ctrl-C while an approved grant was being installed; the message names the grant to revoke. |
+| 130 | Interrupted with Ctrl-C or SIGTERM while `warden request` waited; the pending request it made was cancelled, or left to expire if the broker did not answer in time or a second interruption came; a request made elsewhere is left pending. Also an interruption while an approved grant was being installed; the message names the grant to revoke. |
 
 A broker error includes being over the [request limits](configuration.md#request-limits):
 an agent can have 5 requests pending and make 10 new ones per 10 minutes by
