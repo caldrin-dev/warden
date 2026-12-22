@@ -98,6 +98,14 @@ async fn concurrency_limits_enforced() {
         &ssh_b.run(&["true"]).await,
         "warden relay: too many relay sessions",
     );
+    let refused = await_events(&s.broker, "relay_session_refused", 2).await;
+    for (event, agent, reason) in [
+        (&refused[0], &a, "session limit of the grant"),
+        (&refused[1], &b, "session limit of the relay"),
+    ] {
+        assert_eq!(event["grant_id"], agent.grant_id.as_str());
+        assert_eq!(event["reason"], reason);
+    }
 
     // Ending a session frees its place.
     let (c, channel) = held.remove(0);

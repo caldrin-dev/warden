@@ -13,7 +13,7 @@ use super::super::{
     INVALID_USER, MAX_TERM_LEN, NO_AGENT, NO_FORWARDING, NO_LONGER_VALID, NO_SUBSYSTEMS, NO_X11,
     ONE_SESSION,
 };
-use super::{Login, RelayHandler};
+use super::{Login, RelayHandler, refuse_session};
 
 impl server::Handler for RelayHandler {
     type Error = russh::Error;
@@ -76,26 +76,30 @@ impl server::Handler for RelayHandler {
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
         self.preauth = None;
         let _ = self.conn.logged_in.send(true);
-        let Some(login) = &self.login else {
-            return std::future::ready(session.disconnect(
-                Disconnect::ByApplication,
-                NO_LONGER_VALID,
-                "en",
-            ));
-        };
-        self.logged_in.raise();
-        let grant = &login.grant;
-        std::future::ready(match self.shared.slots.try_acquire(&grant.grant_id) {
-            Ok(slot) => {
-                tracing::info!(grant = %grant.grant_id, agent = %grant.agent, target = %grant.target, "relay: agent logged in");
-                self.slot = Some(slot);
-                Ok(())
+        async move {
+            let Some(login) = &self.login else {
+                return session.disconnect(Disconnect::ByApplication, NO_LONGER_VALID, "en");
+            };
+            self.logged_in.raise();
+            let grant = &login.grant;
+            match self.shared.slots.try_acquire(&grant.grant_id) {
+                Ok(slot) => {
+                    tracing::info!(grant = %grant.grant_id, agent = %grant.agent, target = %grant.target, "relay: agent logged in");
+                    self.slot = Some(slot);
+                    Ok(())
+                }
+                Err(refusal) => {
+                    let message = refuse_session(
+                        &self.shared,
+                        &grant.grant_id,
+                        refusal.reason(),
+                        refusal.message(),
+                    )
+                    .await;
+                    session.disconnect(Disconnect::TooManyConnections, message, "en")
+                }
             }
-            Err(refusal) => {
-                tracing::warn!(grant = %grant.grant_id, agent = %grant.agent, limit = refusal.message(), "relay: session limit reached");
-                session.disconnect(Disconnect::TooManyConnections, refusal.message(), "en")
-            }
-        })
+        }
     }
 
     async fn channel_open_session(

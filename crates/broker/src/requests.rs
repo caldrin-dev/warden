@@ -434,6 +434,9 @@ pub struct Requests {
     /// is written in between, outside any transaction, and without this two racing
     /// changes would both pass the check and both be recorded.
     recorded_change: Arc<tokio::sync::Mutex<()>>,
+    /// Held while the rules are cut to what the GitHub permission file allows, so that
+    /// each pass sees what the one before it did. Never held while the log is written.
+    file_pass: Arc<tokio::sync::Mutex<()>>,
     /// How many requests each agent may make.
     limits: RequestLimits,
     /// What has been recorded and told about refusals under `limits`.
@@ -589,6 +592,7 @@ impl Requests {
             #[cfg(feature = "testkit")]
             write_wait: Arc::new(tokio::sync::RwLock::new(revocation::WRITE_WAIT)),
             recorded_change: Arc::default(),
+            file_pass: Arc::default(),
             limits: RequestLimits::default(),
             refusals: Arc::default(),
             commit_signing_per_day: SIGNATURES_PER_DAY,
