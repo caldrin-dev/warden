@@ -512,7 +512,7 @@ async fn a_killed_runs_signing_request_is_listed_and_needs_no_collecting() {
     let (_, pending) = listed.split_once("pending requests:\n").unwrap();
     for part in [
         "commit signing for 30d",
-        "session: build-work",
+        "session: \"build-work\"",
         "goal: sign my commits",
     ] {
         assert!(pending.contains(part), "{listed}");

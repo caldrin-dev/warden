@@ -4,7 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::release::ReleaseGrant;
-use crate::{CommitSigningGrant, GithubTokenGrant, Id, SecretName, TargetName, UnixUser};
+use crate::{
+    CommitSigningGrant, GithubTokenGrant, Goal, Id, SecretName, SessionLabel, TargetName, UnixUser,
+};
 
 /// An approved grant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +19,25 @@ pub struct GrantView {
     pub not_after: i64,
     /// What the grant allows.
     pub access: GrantAccess,
+}
+
+/// A live grant as `GET /v1/grants` lists it: the grant, and what the request it
+/// was approved for said. On the wire it is a [`GrantView`] with more fields, so
+/// either side may be older than them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedGrant {
+    /// The grant.
+    #[serde(flatten)]
+    pub grant: GrantView,
+    /// The goal, as sent. `None` only from a broker that cannot say: one older than
+    /// the field, or one that cannot read the stored request. It then says nothing
+    /// about the session either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
+    /// The session label, as sent: the agent's claim. `None` if the request had
+    /// none, or from a broker that gives no goal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionLabel>,
 }
 
 /// Kind-specific details of an approved grant.
