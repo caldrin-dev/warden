@@ -431,7 +431,7 @@ source, and the binary has been run only with one `nameserver`.
 | | Docker | systemd |
 |---|--------|---------|
 | At rest | `warden.env`, root-only | `/etc/warden/credentials/op-connect-token`, root-only |
-| While running | The process environment | A file in `/run/credentials/warden.service`, in memory and not swapped, mode 0400 |
+| While running | The process environment | A file in `/run/credentials/warden.service`, in memory and not swapped, readable only by root and the `warden` user (mode 0400, or 0440 with an ACL) |
 | Root | Yes | Yes |
 | `docker` group | Yes, with `docker inspect` | No, unless Connect's credentials are on the same host, where that group still means root |
 | warden's user | Yes | Yes: **anything running as `warden` can read it**, including [the commands below](#7-server-commands) |
@@ -601,7 +601,9 @@ also run under this unit on 257, in the same kind of container, with the local b
 `healthcheck`, with no shared library loaded, no capabilities and seccomp on. Under the
 whole unit, `warden-server doctor` resolved a name and made a TLS call, which failed
 without `SocketBindAllow=udp:0`. `scripts/test-systemd-unit-docker.sh` repeats this in CI,
-in a Debian 13 container on GitHub's amd64 and arm64 runners. No published binary has been
+in a Debian 13 container on GitHub's amd64 and arm64 runners. It also starts the unit with
+two real credentials, the Connect token and an ntfy URL, and checks that warden and doctor
+read them, against a stand-in for both services on loopback. No published binary has been
 run, because none exists yet.
 
 **Not tested:** a clean host, amd64 beyond that CI check, a real Connect server (the sandboxed call went to

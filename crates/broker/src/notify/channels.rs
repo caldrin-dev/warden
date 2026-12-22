@@ -108,10 +108,19 @@ impl ChannelKind {
             Self::Ntfy => &[(NTFY_URL, NTFY_URL_FILE), (NTFY_TOKEN, NTFY_TOKEN_FILE)],
         }
     }
+
+    /// Whether `name` is a variable of the notification settings.
+    pub(crate) fn is_variable(name: &str) -> bool {
+        name == LIST_VAR
+            || Self::ALL.into_iter().any(|kind| {
+                kind.variables().contains(&name)
+                    || kind.file_variables().iter().any(|(_, file)| *file == name)
+            })
+    }
 }
 
-/// One channel's validated settings. `Debug` never shows a secret: the
-/// webhook URL and the token are redacted types.
+/// One channel's validated settings. `Debug` never shows a secret: the URLs
+/// and the token are redacted types.
 #[derive(Debug, Clone)]
 pub enum ChannelSettings {
     /// A Home Assistant webhook.
@@ -121,8 +130,8 @@ pub enum ChannelSettings {
     },
     /// An ntfy topic.
     Ntfy {
-        /// The topic URL.
-        url: Url,
+        /// The topic URL; whoever knows the topic can read it.
+        url: SecretUrl,
         /// Optional bearer token.
         token: Option<SecretString>,
     },
@@ -138,13 +147,11 @@ impl ChannelSettings {
         }
     }
 
-    /// The channel's URL; for Home Assistant it holds a secret, so handle it
-    /// with care.
+    /// The channel's URL. It holds a secret, so handle it with care.
     #[must_use]
     pub const fn url(&self) -> &Url {
         match self {
-            Self::HomeAssistant { webhook_url } => webhook_url.expose_url(),
-            Self::Ntfy { url, .. } => url,
+            Self::HomeAssistant { webhook_url: url } | Self::Ntfy { url, .. } => url.expose_url(),
         }
     }
 
@@ -162,18 +169,22 @@ impl ChannelSettings {
     /// Parse the settings of `kind` from its variables.
     fn parse(
         kind: ChannelKind,
-        get: &impl Fn(&'static str) -> Option<String>,
+        settings: &crate::config::Settings<'_>,
         allowed: &AllowedPlainHttp,
     ) -> Result<Self, ConfigError> {
-        let required = |var: &'static str| get(var).ok_or(ConfigError::Missing(var));
-        let url = |var: &'static str| parse_service_url(var, &required(var)?, allowed);
+        let url = |var: &'static str| {
+            settings
+                .with_secret(var, |value| parse_service_url(var, value, allowed))
+                .ok_or(ConfigError::Missing(var))?
+                .map(SecretUrl::new)
+        };
         match kind {
             ChannelKind::HomeAssistant => Ok(Self::HomeAssistant {
-                webhook_url: SecretUrl::new(url(HA_WEBHOOK_URL)?),
+                webhook_url: url(HA_WEBHOOK_URL)?,
             }),
             ChannelKind::Ntfy => Ok(Self::Ntfy {
                 url: url(NTFY_URL)?,
-                token: get(NTFY_TOKEN).map(SecretString::from),
+                token: settings.with_secret(NTFY_TOKEN, |token| SecretString::from(token)),
             }),
         }
     }
@@ -224,19 +235,18 @@ fn echoable(name: &str) -> Option<String> {
 /// unknown or repeated channel, a listed channel lacks a setting or has a URL
 /// that `allowed` does not accept, or a setting of an unlisted channel is
 /// present.
-pub fn parse_channels(
-    lookup: &impl Fn(&str) -> Option<String>,
+pub(crate) fn parse_channels(
+    settings: &crate::config::Settings<'_>,
     allowed: &AllowedPlainHttp,
 ) -> Result<ChannelList, ConfigError> {
-    let get = |var: &'static str| lookup(var).filter(|v| !v.trim().is_empty());
     for (var, replacement) in REMOVED {
         // Set, even to nothing: a leftover empty variable is still a stale
         // deployment file worth flagging.
-        if lookup(var).is_some() {
+        if settings.is_present(var) {
             return Err(ConfigError::Removed { var, replacement });
         }
     }
-    let list = get(LIST_VAR).ok_or(ConfigError::NoChannels)?;
+    let list = settings.get(LIST_VAR).ok_or(ConfigError::NoChannels)?;
     let mut kinds: Vec<ChannelKind> = Vec::new();
     for entry in list.split(',').map(str::trim) {
         if entry.is_empty() {
@@ -259,20 +269,20 @@ pub fn parse_channels(
     // A setting for a channel that is not listed is most likely a forgotten
     // or mistyped list entry; fail rather than silently ignore it.
     for kind in ChannelKind::ALL.iter().filter(|k| !kinds.contains(k)) {
-        if let Some(var) = kind.variables().iter().find(|v| get(v).is_some()) {
+        if let Some(var) = kind.variables().iter().find(|v| settings.is_set(v)) {
             return Err(ConfigError::Invalid {
                 var,
                 reason: "set but the channel is not listed in WARDEN_NOTIFY",
             });
         }
     }
-    let mut settings = kinds
+    let mut channels = kinds
         .into_iter()
-        .map(|kind| ChannelSettings::parse(kind, &get, allowed));
-    let primary = settings.next().ok_or(ConfigError::NoChannels)??;
+        .map(|kind| ChannelSettings::parse(kind, settings, allowed));
+    let primary = channels.next().ok_or(ConfigError::NoChannels)??;
     Ok(ChannelList {
         primary,
-        fallbacks: settings.collect::<Result<_, _>>()?,
+        fallbacks: channels.collect::<Result<_, _>>()?,
     })
 }
 

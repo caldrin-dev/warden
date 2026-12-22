@@ -24,6 +24,17 @@ All notable changes to this project are recorded here. The format follows
   `$XDG_RUNTIME_DIR/warden` when that path is too long for a socket. Grants
   already installed keep working with `warden ssh` and `warden ssh-config`, and
   `warden hook check` knows their sockets from the grants' own records.
+- The server refuses to start when the audit log, the audience or, with the
+  relay on, its host key is in a directory that others can write to. Before,
+  only the database's directory was checked. `warden-server doctor` checks
+  each separate directory too.
+- The server refuses to start when one of those directories, or the
+  database's, belongs to a user other than warden's and root.
+- `WARDEN_GITHUB_REQUEST_ALL` accepts only `1`, or nothing for off. Any
+  other value, such as `true`, was silently off and now stops the server.
+- The server warns at start about a `WARDEN_*` variable it does not know and
+  about a limit that is set but blank. `warden-server doctor` reports both
+  under `settings`.
 - `warden request` handles SIGTERM like Ctrl-C: it withdraws the request it
   made and exits 130.
 - `warden request` exits 3, not 1, when it stops waiting on a request that is
@@ -74,6 +85,10 @@ All notable changes to this project are recorded here. The format follows
 - `warden ssh` and `warden ssh-config` accept only the host keys pinned in the
   grant, and no longer also those in the machine's global `known_hosts`. The
   `ssh` commands in the agent protocol do the same.
+- The Connect and ntfy tokens read from `*_FILE` settings are no longer copied
+  into memory that is not wiped while the configuration is read.
+- The ntfy topic URL is redacted in debug output, like the webhook URL. Both
+  URLs are redacted, not wiped from memory.
 - The signing key fingerprint printed after a commit signing approval is
   cleaned of control and bidirectional characters.
 - The documentation says not to use a bearer key with a loopback `http` URL on

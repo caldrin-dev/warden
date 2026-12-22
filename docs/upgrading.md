@@ -92,6 +92,29 @@ it: the first commit signed or grant renewed after the upgrade is enough. To
 downgrade, restore the backup, audit log included, and keep the newer log
 apart: it holds what happened since the backup.
 
+## Directories of warden's files
+
+warden checks more directories than 0.27.0 did, and **a host that only got a
+warning, or none, may now refuse to start**. The directories are those of
+`WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH`, `WARDEN_AUDIENCE_PATH` and, with the relay on,
+`WARDEN_RELAY_HOST_KEY_PATH`. The server does not start if one of them:
+
+- belongs to a user other than warden's and root, even with mode 0755 or 0700; or
+- can be written to by its group or by others. The database's own directory is still
+  corrected when it is [clearly warden's](configuration.md#the-data-directory).
+
+The documented Docker and systemd layouts keep every file in one directory of
+warden's user with mode 0700, and need no change. Check a bind mount made without
+`install -d -o 65532`, a server run as root on another user's directory, and an audit
+log kept elsewhere. Before upgrading, look at the owner and mode of each directory
+as warden sees them. To fix one, give it to warden's user with mode 0700. The error
+names the directory, and `warden-server doctor` of the new version reports it.
+If the owner shown inside the container is wrong or cannot be changed, as on some
+shared mounts, use a named volume.
+
+`WARDEN_GITHUB_REQUEST_ALL` now accepts only `1`, or nothing for off. Remove any other
+value: it never turned the setting on.
+
 ## Trusted devices
 
 Migration 0015 preserves existing logins and rules. The operator must
