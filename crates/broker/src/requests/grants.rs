@@ -7,7 +7,7 @@ use warden_broker_proto::{
     Access, AgentName, CreateRequest, GrantAccess, GrantView, Id, ListedGrant, TargetName,
 };
 
-use super::revocation::commit_with_entries;
+use super::revocation::{StoredEntries, commit_with_entries};
 use super::transition::detached;
 use super::{
     ActiveGrant, AuditOutcome, GrantEnd, LISTED_BY_WRONG_CLOCK, RelayGrantRecord, ReleaseProgress,
@@ -165,7 +165,8 @@ impl Requests {
             exists.ok_or(RequestError::NotFound)?;
             self.sessions.revoke_grant(grant_id);
             self.proxy_calls.revoke_grant(grant_id);
-            return Ok(self.settle_entries().await);
+            let entries = StoredEntries::of_revoked_grant(&self.pool, grant_id).await?;
+            return Ok(self.settle_entries(&entries).await);
         };
         let request_id: Id = parse(&row, "request_id")?;
         sqlx::query("UPDATE requests SET status = 'revoked' WHERE id = ? AND status = 'approved'")
@@ -176,10 +177,10 @@ impl Requests {
             grant_id: grant_id.clone(),
             by: by.to_owned(),
         };
-        commit_with_entries(tx, vec![revoked], now).await?;
+        let entries = commit_with_entries(tx, vec![revoked], now).await?;
         self.sessions.revoke_grant(grant_id);
         self.proxy_calls.revoke_grant(grant_id);
-        let outcome = self.settle_entries().await;
+        let outcome = self.settle_entries(&entries).await;
         self.bus.publish(&request_id);
         if outcome == AuditOutcome::Missing {
             self.tell_owner_unaudited(format!("Revoking grant {grant_id}"));
@@ -197,10 +198,11 @@ impl Requests {
         let this = self.clone();
         let name = name.clone();
         detached(async move {
-            let affected = revoke_agent(&this.pool, &name, this.clock.now()).await?;
+            let AgentRevoked { affected, entries } =
+                revoke_agent(&this.pool, &name, this.clock.now()).await?;
             this.sessions.revoke_agent(&name);
             this.proxy_calls.revoke_agent(&name);
-            let outcome = this.settle_entries().await;
+            let outcome = this.settle_entries(&entries).await;
             for id in &affected {
                 this.bus.publish(id);
             }
@@ -404,10 +406,18 @@ impl Requests {
     }
 }
 
+/// What revoking an agent ended.
+#[derive(Debug, Clone)]
+pub struct AgentRevoked {
+    /// Every request it ended, so that a running server can wake their long-polls.
+    pub affected: Vec<Id>,
+    /// Its audit entries, waiting in the database.
+    pub entries: StoredEntries,
+}
+
 /// Revoke agent `name` at `now` in one transaction: its key stops working,
 /// its pending requests end as revoked, and its active grants are revoked
-/// (their requests too). Returns the ids of every affected request so a
-/// running server can wake their long-polls.
+/// (their requests too).
 ///
 /// This does not touch the audit log: the entries wait in the database, and the
 /// caller then writes them with [`write_entries`](crate::requests::write_entries) and reports what it could not.
@@ -424,7 +434,7 @@ pub async fn revoke_agent(
     pool: &SqlitePool,
     name: &AgentName,
     now: i64,
-) -> Result<Vec<Id>, RequestError> {
+) -> Result<AgentRevoked, RequestError> {
     let mut tx = begin(pool).await?;
     agents::revoke(&mut *tx, name, now)
         .await
@@ -473,6 +483,6 @@ pub async fn revoke_agent(
         });
         affected.push(request_id);
     }
-    commit_with_entries(tx, events, now).await?;
-    Ok(affected)
+    let entries = commit_with_entries(tx, events, now).await?;
+    Ok(AgentRevoked { affected, entries })
 }

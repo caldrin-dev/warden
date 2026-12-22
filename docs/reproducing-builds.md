@@ -31,9 +31,12 @@ archives did not exist.
 This needs only Docker with Buildx. Create a builder with the BuildKit that
 `release.yml` names:
 
+Set `version` to the release to reproduce; releases up to 0.22.0 need
+`publisher=pecheriere`.
+
 ```sh
-version=x.y.z
-publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
+version=0.27.0
+publisher=caldrin-dev
 git clone --branch "v$version" --depth 1 https://github.com/caldrin-dev/warden
 cd warden
 buildkit=$(sed -n 's/.*driver-opts: image=//p' .github/workflows/release.yml | head -n 1)

@@ -7,18 +7,16 @@ mod common;
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
-use std::time::{Duration, Instant};
 
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use ssh_key::{Algorithm, LineEnding, PrivateKey};
 use tempfile::TempDir;
 use warden_broker::policy::{Listing, SshMode, SshTarget};
-use warden_broker::testkit::sshd::current_user;
-use warden_broker::testkit::wait::{HANG, within_hang};
+use warden_broker::testkit::sshd::{current_user, spawn_listening};
+use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{BaseUrls, CapturingNotifier, TestBroker};
 use warden_broker_proto::{TargetName, UnixUser, Window};
 
@@ -67,14 +65,6 @@ impl Drop for KillOnDrop {
     }
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// Start `sshd` as the current user, trusting `ca_pub` for user certificates
 /// whose principal is `warden:<host_target>:<user>` (`AuthorizedPrincipalsFile`).
 /// Returns it with its host public key.
@@ -117,32 +107,12 @@ fn start_sshd(ca_pub: &str, host_target: &str) -> (Sshd, ssh_key::PublicKey) {
     let config_path = dir.path().join("sshd_config");
     write_private(&config_path, &config);
 
-    let port = free_port();
-    let child = Command::new(SSHD)
-        .arg("-D")
-        .arg("-e")
-        .arg("-f")
-        .arg(&config_path)
-        .arg("-p")
-        .arg(port.to_string())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap_or_else(|e| panic!("cannot start {SSHD}: {e}"));
-    let mut sshd = Sshd {
+    let (child, port) = spawn_listening(&config_path, &dir.path().join("sshd.log"));
+    let sshd = Sshd {
         child,
         port,
         _dir: dir,
     };
-    let deadline = Instant::now() + HANG;
-    while TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err() {
-        if let Some(status) = sshd.child.try_wait().unwrap() {
-            panic!("sshd exited early with {status}");
-        }
-        assert!(Instant::now() < deadline, "sshd did not start listening");
-        std::thread::sleep(Duration::from_millis(50));
-    }
     (sshd, host.public_key().clone())
 }
 

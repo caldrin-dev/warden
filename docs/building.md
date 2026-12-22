@@ -43,17 +43,30 @@ Always pass `--locked`, so that the build uses exactly the versions in
 
 ```sh
 git clone https://github.com/caldrin-dev/warden && cd warden
+```
 
-# Everything, for development: target/debug/warden-server, warden, warden-demo
+Everything, for development (`target/debug/warden-server`, `warden`,
+`warden-demo`):
+
+```sh
 cargo build --workspace --locked
+```
 
-# The CLI alone: target/release/warden
+The CLI alone (`target/release/warden`):
+
+```sh
 cargo build --release --locked -p warden-broker-cli
+```
 
-# The server: target/release/warden-server
+The server (`target/release/warden-server`):
+
+```sh
 cargo build --release --locked -p warden-broker
+```
 
-# The image
+The image:
+
+```sh
 docker buildx build -t warden:dev --load .
 ```
 

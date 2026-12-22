@@ -11,7 +11,8 @@ pub fn enroll() -> Html {
         main {
             h1 { "Enroll a passkey" }
             p.lead {
-                "Run " code { "warden-server enroll" } " on the server and enter the code it prints."
+                "Enter the enrollment code from your terminal. On a server, "
+                code { "warden-server enroll" } " prints one."
             }
             section.card {
                 div.field {

@@ -262,7 +262,8 @@ no CA, it writes each problem to the audit log and refuses to start. When more t
 problems are found, the startup error names all of them but the audit log gets only the
 first 10.
 
-**On every request**, everything is read again and nothing is cached:
+**On every request**, approval and use, everything is read again and nothing is cached.
+Only what `warden list` and `warden prime` show can be up to a minute old:
 
 - A policy edit applies at once, with no restart. A grant whose destination changed
   stops working (409), as when a 1Password item is edited.
@@ -275,7 +276,8 @@ first 10.
 - While the files stay unusable, at most 10 of these `error` entries are written a
   minute. The rest are counted and written as one `local_backend_errors_held` entry
   with their number, once a minute, so that reads of unusable files, which
-  `GET /v1/offers` makes three of per call, cannot fill the audit log.
+  `GET /v1/offers` makes three of every 5 seconds while agents call it, cannot fill
+  the audit log.
 
 Errors and audit entries name the entry and the setting. They never quote a value,
 a file's content or a line of the policy, and a secret value is held in memory that

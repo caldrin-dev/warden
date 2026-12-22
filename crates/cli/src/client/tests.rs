@@ -115,12 +115,9 @@ async fn server_errors_and_unreachable_broker_are_unavailable() {
         ))
     );
 
-    let closed = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        url::Url::parse(&format!("http://{}/", l.local_addr().unwrap())).unwrap()
-    };
+    let closed = warden_broker::testkit::ClosedPort::hold();
     assert!(matches!(
-        client(&closed).status(&id, 0).await,
+        client(&closed.url()).status(&id, 0).await,
         Err(CallError::Unavailable(_))
     ));
 }

@@ -50,19 +50,27 @@ const PROXY_BODY_LIMIT: usize = 2 * 1024 * 1024;
 /// grant (or the secret is gone).
 const POLICY_CHANGED: &str = "policy changed; request access again";
 
+/// [`POLICY_CHANGED`] for a device's standing read: asking again would give the same
+/// grant for as long as it lives.
+const READ_POLICY_CHANGED: &str = "policy changed; revoke this grant, then request access again";
+
 /// Longest a status request may wait for a change, in seconds.
 const MAX_WAIT_SECS: u64 = 30;
 
 /// Routes of the agent API listener, with `state` applied, within the bounds
 /// `load` counts.
 pub fn router(state: AppState, load: ApiLoad) -> Router {
-    let ApiLoad { waits, bodies } = load;
+    let ApiLoad {
+        waits,
+        bodies,
+        body_shares,
+    } = load;
     // An agent route with bodies of at most `limit` bytes that only ends access. The
     // signature check sits inside the body limit, which it applies when it reads the
     // body, and times the body by the same limit.
     let ending = |route: MethodRouter<AppState>, limit: usize| {
         let verified: MethodRouter<AppState> = route.layer(middleware::from_fn_with_state(
-            signed::SignedRoute::new(state.clone(), limit, bodies.clone()),
+            signed::SignedRoute::new(state.clone(), limit, bodies.clone(), body_shares.clone()),
             signed::verify,
         ));
         verified.layer(DefaultBodyLimit::max(limit))
