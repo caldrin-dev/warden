@@ -1089,8 +1089,12 @@ omit it and still mint on every call. Reuse needs at least five minutes left,
 the same agent and device identity, grant, installation binding, repository,
 permission set and choice of default or explicit permissions. All delivery
 checks still apply. A concurrent reuse caller can share an in-flight mint.
-A failed shared mint, a concurrent forced refresh or a full queue returns
-`503` to the waiting or excess caller without starting another mint.
+A caller that waited for a mint that was refused gets the same status and
+error, and starts and spends no mint of its own. If that mint was a forced
+refresh, the caller gets the token already held instead, while that one can
+still be reused. A forced refresh during another mint, a call past the 32
+that may wait for one, and a new mint while 32 others are in progress get
+`503` `{"error":"token cache busy"}`.
 
 Mint a GitHub App installation token for one repository, under one of the agent's active
 GitHub token grants that cover it, read anew for each call; the grant id is not sent. Signed.

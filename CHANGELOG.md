@@ -89,6 +89,11 @@ All notable changes to this project are recorded here. The format follows
   once, instead of four times, each time they read the commit signing key, so they make
   fewer requests to 1Password Connect. Each of these reads is now refused if it takes
   more than 20 seconds.
+- The approval of a commit signing request reads the item list once each time it checks the
+  key, instead of up to four times. The check is refused if it takes more than 20 seconds,
+  as a signature is.
+- A native controller's SSH login, and each check of its GitHub operations against the
+  policy, read the item list once instead of twice.
 - A request that carries the `Tailscale-User-Login` header more than once is
   refused as if it had none. Tailscale Serve sends it once, so only a reverse
   proxy that adds a second one is affected.
@@ -151,6 +156,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A device's GitHub token call that waited for another call minting the same token is told
+  why that mint was refused, instead of `token cache busy`. If the mint was a forced
+  refresh, it gets the token the broker still holds. `token cache busy` is now said only
+  when a refresh meets a mint in progress, or too many calls wait or mint at once.
 - Pausing or deleting an automatic approval rule while warden applies a reduced GitHub
   permission file to it no longer fails the page or agent request in progress with
   "request already decided". A missing rule version or GitHub file entry is named as

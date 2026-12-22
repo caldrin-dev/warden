@@ -13,6 +13,7 @@ use super::Failure;
 use super::intent::{self, Action, Intent};
 use crate::AppState;
 use crate::audit::{AuditEvent, AuditLog};
+use crate::policy::GithubPermissionPolicy;
 use crate::requests::{StoredEntries, begin, revocation::commit_with_entries};
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -343,20 +344,15 @@ pub(super) async fn destination(state: &AppState, intent: &Intent) -> Result<Str
             let owner = intent.repository.owner();
             let right = github_right(github).ok_or(Failure::Denied)?;
             let wanted = PermissionSet::parse(right).map_err(|_| Failure::Denied)?;
-            let limits = backend.github_permissions(Some(owner)).await?;
-            if !limits
-                .default
-                .union(&limits.allowed_extras)
-                .covers_all(&wanted)
-                || wanted.sensitive().next().is_some()
-            {
-                return Err(Failure::Denied);
-            }
-            Ok(backend
-                .github_app(owner)
-                .await?
-                .policy()
-                .destination_digest())
+            let allowed = |limits: &GithubPermissionPolicy| {
+                limits
+                    .default
+                    .union(&limits.allowed_extras)
+                    .covers_all(&wanted)
+                    && wanted.sensitive().next().is_none()
+            };
+            let app = backend.github_app_if(owner, &allowed).await?;
+            Ok(app.ok_or(Failure::Denied)?.policy().destination_digest())
         }
     }
 }

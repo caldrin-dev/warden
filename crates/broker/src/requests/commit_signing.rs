@@ -14,7 +14,7 @@ use super::{RequestError, Requests, parse};
 use crate::audit::{AuditEvent, bounded_text};
 use crate::kept::Kept;
 use crate::notify::Doorbell;
-use crate::policy::{CommitSigningPolicy, PolicyError, check_separate_from_other_keys};
+use crate::policy::{CommitSigningPolicy, PolicyError};
 
 /// Signatures per grant per UTC day, unless the server says otherwise. Far more than
 /// rebases need, and small enough that a looping agent cannot fill the audit log's
@@ -164,11 +164,11 @@ impl Requests {
     pub(super) async fn approvable_commit_signing_policy(
         &self,
     ) -> Result<CommitSigningPolicy, RequestError> {
-        let key = self.backend.commit_signing_key().await?;
+        let (key, own) = self.backend.commit_signing_key_compared().await?;
         // The approval may be for a key that was just replaced, and its agent asks for
         // the public half right after.
         self.signing_key.forget();
-        match check_separate_from_other_keys(self.backend.as_ref(), &key).await {
+        match own {
             Err(PolicyError::CommitSigningKey(reason)) => Err(RequestError::Rejected(reason)),
             Err(e) => Err(e.into()),
             Ok(()) => Ok(key.policy()?),
