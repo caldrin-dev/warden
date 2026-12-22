@@ -803,13 +803,14 @@ one, or the reverse:
 - An invalid `WARDEN_SESSION` stops `warden revoke` too (exit 64), with the grant still
   live. Either option gets past it, as neither reads the variable.
 
-This prevents accidents only, as a label is a claim. If the broker cannot say who asked,
-because it cannot be reached, does not answer within 3 seconds, is older than these
-fields or cannot read the stored request, `warden revoke` goes ahead.
+This prevents accidents only, as a label is a claim. `warden revoke` goes ahead if the
+broker cannot say who asked, because it cannot be reached, is older than these fields or
+cannot read the stored request. It also goes ahead if there is no answer within 3 seconds,
+as when the Keychain or `ssh-agent` that holds the agent's key waits for a person.
 
-Ctrl-C or SIGTERM while `warden revoke` waits for the broker still removes the grant from
-this machine, then exits 130. The broker may still have the grant: run the same command
-again.
+Ctrl-C, SIGTERM or closing the terminal (SIGHUP) while `warden revoke` waits still removes
+the grant from this machine, then exits 130. The broker may still have the grant: run the
+same command again.
 
 **Only one request per agent and target can be pending, whatever the label.** A
 second session asking for the same thing gets the first one's request back. Its
@@ -1175,7 +1176,9 @@ have misused, is revoked at once, whoever asked for it, and the owner is told.
 
 This revokes the grant on the broker, stops its local `ssh-agent` and
 removes the local record of an `api` grant. Relay sessions on the grant end
-within seconds.
+within seconds. If the local record of an SSH grant is missing or damaged, the CLI cannot
+tell which process its `ssh-agent` is: it makes that agent forget the key instead of
+stopping it, removes the rest, and exits 1 saying what may be left.
 
 - **Certificates already issued stay valid on the target** until they
   expire: the target checks them offline. Short windows limit that, so

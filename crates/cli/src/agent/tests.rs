@@ -7,10 +7,11 @@ use ssh_key::{Algorithm, PrivateKey};
 use warden_broker_proto::Id;
 
 use super::{
-    GrantRecord, Route, add_key, cleanup_expired_in, is_listening, is_safe_host, kill, load_grants,
-    parse_agent_pid, record, remove_stale_temps, socket_dir, socket_path, start_in,
-    write_known_hosts, write_new_private,
+    GrantRecord, Route, add_key, cleanup_expired_in, discard_grant_in, is_listening, is_safe_host,
+    kill, load_grants, parse_agent_pid, record, remove_stale_temps, socket_dir, socket_path,
+    start_in, write_known_hosts, write_new_private,
 };
+use crate::ssh_agent::AgentClient;
 
 fn host_key() -> String {
     PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
@@ -444,4 +445,39 @@ fn foreign_permissions_on_existing_dir_are_tightened() {
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     super::private_dir(&dir).unwrap();
     assert_eq!(mode(&dir), 0o700);
+}
+
+/// Without its record, the agent's process cannot be told from another, so it is
+/// left running, with nothing in it and no way to reach it.
+#[tokio::test]
+async fn discards_a_grant_whose_record_is_unreadable() {
+    let root = roots();
+    let (grants, sockets) = (root.path().join("g"), root.path().join("s"));
+    for contents in [None, Some("{")] {
+        let id = Id::random();
+        let agent = start_in(&grants, &sockets, &id, Duration::from_mins(5)).unwrap();
+        let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
+        add_key(&agent, &key, Duration::from_mins(5)).await.unwrap();
+        if let Some(contents) = contents {
+            std::fs::write(agent.dir.join("grant.json"), contents).unwrap();
+        }
+        let stream = tokio::net::UnixStream::connect(&agent.socket)
+            .await
+            .unwrap();
+        let mut client = AgentClient::new(stream);
+        assert_eq!(client.identities().await.unwrap().len(), 1);
+
+        let error = discard_grant_in(&grants, &sockets, &id).await.unwrap_err();
+        let held = client.identities().await;
+        let pid = rustix::process::Pid::from_raw(agent.pid.try_into().unwrap()).unwrap();
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+
+        assert_eq!(held.unwrap().len(), 0, "{contents:?}");
+        let message = format!("{error:#}");
+        assert!(message.contains("grant.json"), "{message}");
+        assert!(message.contains("holds no key"), "{message}");
+        assert!(!agent.dir.exists(), "{contents:?}");
+        assert!(!agent.socket.exists(), "{contents:?}");
+        assert!(!discard_grant_in(&grants, &sockets, &id).await.unwrap());
+    }
 }

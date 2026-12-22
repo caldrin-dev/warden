@@ -31,6 +31,7 @@ mod ssh;
 mod ssh_agent;
 mod ssh_config;
 
+use std::io::Write as _;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -98,8 +99,29 @@ impl std::fmt::Display for Exit {
 
 impl std::error::Error for Exit {}
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            tell(&format!("warden: cannot start: {e}"));
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    let code = runtime.block_on(start());
+    // Dropping the runtime would wait for a thread that is still blocked, as on a
+    // Keychain prompt, a lock or a name lookup, though nothing needs its result.
+    runtime.shutdown_background();
+    code
+}
+
+/// Print `message` on stderr. Unlike `eprintln!` it does not panic when stderr is
+/// gone, as after the terminal was closed.
+fn tell(message: &str) {
+    // There is nowhere left to report a failure to.
+    let _ = writeln!(std::io::stderr(), "{message}");
+}
+
+async fn start() -> ExitCode {
     // Called by git as its signing program, with `ssh-keygen`'s arguments.
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if git_signing::is_program_call(&args) {
@@ -122,7 +144,7 @@ async fn main() -> ExitCode {
             let code = e
                 .downcast_ref::<Exit>()
                 .map_or(EXIT_ERROR, |exit| exit.code);
-            eprintln!("warden: {e:#}");
+            tell(&format!("warden: {e:#}"));
             ExitCode::from(code)
         }
     }
@@ -164,7 +186,7 @@ fn cleanup_state(now: i64) {
     .map(|e| format!("{e:#}"))
     .collect();
     if !failures.is_empty() {
-        eprintln!("warden: warning: {}", failures.join("; "));
+        tell(&format!("warden: warning: {}", failures.join("; ")));
     }
 }
 

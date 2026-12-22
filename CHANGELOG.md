@@ -17,10 +17,15 @@ All notable changes to this project are recorded here. The format follows
 - `warden revoke` refuses a grant that another session of the agent asked for,
   because a revoke ends it for every session, and says which session that is.
   Pass `--session` with the label used on the request, or `--other-session` to
-  revoke it all the same. It gives the broker 3 seconds to say whose grant it is,
-  then goes ahead.
-- Ctrl-C or SIGTERM during `warden revoke` still removes the grant from this
-  machine, then exits 130.
+  revoke it all the same. It spends at most 3 seconds finding out whose grant it
+  is, then goes ahead.
+- Ctrl-C, SIGTERM or a closed terminal during `warden revoke` still removes the
+  grant from this machine, then exits 130.
+- `warden revoke` removes an SSH grant whose local record is missing or damaged: it
+  makes the grant's `ssh-agent` forget the key and says what may be left. When the
+  broker call and the local cleanup both fail, it reports both.
+- A command that is done no longer waits for work that is still blocked, such as a
+  Keychain prompt or a name lookup.
 - `warden status` shows a session label in quotes.
 - The agent instructions let a session reuse another session's harmless grant
   only when its goal covers the work, and say that rerunning a workflow needs

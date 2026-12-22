@@ -3,7 +3,9 @@
 //! another session's grant only when told to.
 
 use std::fs;
-use std::process::{Command, Output, Stdio};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
+use std::process::{Child, Command, Output, Stdio};
 
 use rustix::process::{Pid, Signal, kill_process};
 use tempfile::TempDir;
@@ -86,6 +88,36 @@ async fn grant_of(s: &Setup, session: Option<&str>) -> String {
     let stdout = String::from_utf8(out.stdout).unwrap();
     let (_, rest) = stdout.split_once("approved: grant ").unwrap();
     rest.split_whitespace().next().unwrap().to_owned()
+}
+
+/// Caches a GitHub token minted under `grant`, and returns where.
+fn cache_token(s: &Setup, grant: &str) -> PathBuf {
+    let path = s.root.path().join("state/warden/github-token.json");
+    fs::write(
+        &path,
+        format!(
+            r#"{{"version":4,"agent":"e2e","server":"{}","entries":[{{"repository":"o/r","repository_id":1,"grant_id":"{grant}","token":"ghs_e2e","expires_at":0,"asked":"default"}}]}}"#,
+            s.api
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    path
+}
+
+/// Sends `signals` to `child` so that it finds them all at once, and returns what
+/// it ended with.
+async fn stop(child: Child, signals: &[Signal]) -> Output {
+    let pid = Pid::from_raw(child.id().try_into().unwrap()).unwrap();
+    kill_process(pid, Signal::STOP).unwrap();
+    for signal in signals {
+        kill_process(pid, *signal).unwrap();
+    }
+    kill_process(pid, Signal::CONT).unwrap();
+    tokio::task::spawn_blocking(move || child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 fn revoke(s: &Setup, session: Option<&str>, args: &[&str]) -> Output {
@@ -190,14 +222,19 @@ async fn a_revoke_stopped_while_the_broker_hangs_removes_the_local_grant() {
     let s = setup().await;
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let silent_url = format!("http://{}/", silent.local_addr().unwrap());
-    for (signal, option) in [
+    for (signals, option) in [
         // Stopped while it asks whose grant it is.
-        (Signal::INT, None),
-        (Signal::TERM, None),
+        (&[Signal::INT][..], None),
+        (&[Signal::TERM], None),
+        // The terminal was closed.
+        (&[Signal::HUP], None),
+        // A second signal does not cut the local cleanup short.
+        (&[Signal::INT, Signal::TERM], None),
         // Stopped while it tells the broker.
-        (Signal::TERM, Some("--other-session")),
+        (&[Signal::TERM], Some("--other-session")),
     ] {
         let grant = grant_of(&s, None).await;
+        let token = cache_token(&s, &grant);
         configure(&s.root, &silent_url);
         let child = in_session(&s, None)
             .args(["revoke", &grant])
@@ -208,23 +245,103 @@ async fn a_revoke_stopped_while_the_broker_hangs_removes_the_local_grant() {
             .unwrap();
         // Kept open: the command has called, and gets no answer.
         let _call = silent.accept().await.unwrap();
-        let pid = Pid::from_raw(child.id().try_into().unwrap()).unwrap();
-        kill_process(pid, signal).unwrap();
-        let out = tokio::task::spawn_blocking(move || child.wait_with_output())
-            .await
-            .unwrap()
-            .unwrap();
+        let out = stop(child, signals).await;
         let message = stderr(&out);
-        assert_eq!(out.status.code(), Some(130), "{signal:?}: {message}");
+        assert_eq!(out.status.code(), Some(130), "{signals:?}: {message}");
         assert!(message.contains(&grant), "{message}");
+        assert!(
+            message.contains("keeps nothing of it"),
+            "{signals:?}: {message}"
+        );
+        assert!(!token.exists(), "{signals:?}");
         assert!(message.contains("run the same command again"), "{message}");
 
         // Only the broker still has it, and the same command finishes the job.
         configure(&s.root, &s.api);
         let left = status_lines(&s, &grant);
-        assert_eq!(left.len(), 1, "{signal:?}: {left:?}");
+        assert_eq!(left.len(), 1, "{signals:?}: {left:?}");
         assert!(left[0].contains("not on this machine"), "{left:?}");
         let again = revoke(&s, None, &[&grant]);
         assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
     }
+}
+
+/// Reading the configuration and the key can block, as on a Keychain prompt. That
+/// does not keep the grant usable here, nor the command from being stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoke_whose_key_cannot_be_read_yet_can_be_stopped() {
+    let s = setup().await;
+    let config = s.root.path().join("config/warden/config.toml");
+    for option in [None, Some("--other-session")] {
+        let grant = grant_of(&s, None).await;
+        fs::remove_file(&config).unwrap();
+        let made = Command::new("mkfifo").arg(&config).status().unwrap();
+        assert!(made.success());
+        let child = in_session(&s, None)
+            .args(["revoke", &grant])
+            .args(option)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Opens once the command reads the file, which then never ends.
+        let writer = config.clone();
+        let _unfinished = tokio::task::spawn_blocking(move || {
+            fs::OpenOptions::new().write(true).open(writer).unwrap()
+        })
+        .await
+        .unwrap();
+        let out = stop(child, &[Signal::TERM]).await;
+        assert_eq!(out.status.code(), Some(130), "{option:?}: {}", stderr(&out));
+
+        fs::remove_file(&config).unwrap();
+        configure(&s.root, &s.api);
+        let left = status_lines(&s, &grant);
+        assert_eq!(left.len(), 1, "{option:?}: {left:?}");
+        assert!(left[0].contains("not on this machine"), "{left:?}");
+    }
+}
+
+/// The harness that started the command may be gone, and its end of stderr with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoke_that_cannot_print_still_removes_the_local_grant() {
+    let s = setup().await;
+    let grant = grant_of(&s, None).await;
+    let config = s.root.path().join("config/warden/config.toml");
+    fs::write(&config, "not a configuration").unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = in_session(&s, None)
+        .args(["revoke", &grant])
+        .stderr(writer)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+    configure(&s.root, &s.api);
+    let left = status_lines(&s, &grant);
+    assert_eq!(left.len(), 1, "{left:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoke_reports_a_failed_cleanup_and_a_failed_call() {
+    let s = setup().await;
+    let grant = "0123456789abcdef0123456789abcdef";
+    let dir = s.root.path().join("state/warden/grants").join(grant);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("grant.json"), "{").unwrap();
+    fs::write(
+        s.root.path().join("config/warden/config.toml"),
+        "not a configuration",
+    )
+    .unwrap();
+    let out = revoke(&s, None, &[grant, "--other-session"]);
+    assert_eq!(out.status.code(), Some(1));
+    let message = stderr(&out);
+    let last = message
+        .lines()
+        .skip_while(|l| l.contains("warning"))
+        .collect::<String>();
+    assert!(last.contains("invalid grant.json"), "{message}");
+    assert!(last.contains("config.toml"), "{message}");
+    assert!(!dir.exists(), "{message}");
 }

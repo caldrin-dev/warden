@@ -31,6 +31,9 @@ const MAX_SOCKET_PATH: usize = 103;
 /// Name of the grant metadata file.
 const GRANT_FILE: &str = "grant.json";
 
+/// How long an agent that cannot be stopped has to forget its keys.
+const FORGET_LIMIT: Duration = Duration::from_secs(1);
+
 /// A running per-grant `ssh-agent`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrantAgent {
@@ -431,12 +434,17 @@ pub fn load_grants(grants: &Path) -> Vec<(PathBuf, Result<GrantRecord>)> {
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| {
             let dir = e.path();
-            let record = fs::read(dir.join(GRANT_FILE))
-                .with_context(|| format!("cannot read {}", dir.join(GRANT_FILE).display()))
-                .and_then(|raw| serde_json::from_slice(&raw).context("invalid grant.json"));
+            let record = load_record(&dir);
             (dir, record)
         })
         .collect()
+}
+
+/// The record in the grant directory `dir`.
+fn load_record(dir: &Path) -> Result<GrantRecord> {
+    let path = dir.join(GRANT_FILE);
+    let raw = fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    serde_json::from_slice(&raw).context("invalid grant.json")
 }
 
 /// Stop the agent behind `socket`/`pid` with `ssh-agent -k` and remove the
@@ -479,21 +487,79 @@ pub fn discard(dir: &Path, socket: &Path, pid: u32) -> Result<()> {
     fs::remove_dir_all(dir).with_context(|| format!("cannot remove {}", dir.display()))
 }
 
-/// Stop and delete the grant `grant_id`, if this machine holds it.
+/// Remove the grant `grant_id` from this machine: stop its agent, and delete its
+/// socket and directory. Returns whether this machine held it.
+///
+/// Only the record says which process the agent is. When it cannot be read, or the
+/// agent does not stop, no process is signalled on a guess: the agent is told to
+/// forget its keys, and its socket and directory go all the same.
 ///
 /// # Errors
-/// If its state cannot be read or removed.
-pub fn discard_grant(grant_id: &Id) -> Result<bool> {
-    let dir = grants_dir()?.join(grant_id.as_str());
+/// If the agent may still run, or something could not be deleted. The rest is
+/// removed even so, and the error says what is left.
+pub async fn discard_grant(grant_id: &Id) -> Result<bool> {
+    discard_grant_in(&grants_dir()?, &socket_dir(), grant_id).await
+}
+
+async fn discard_grant_in(grants: &Path, sockets: &Path, grant_id: &Id) -> Result<bool> {
+    let dir = grants.join(grant_id.as_str());
     if !dir.exists() {
         return Ok(false);
     }
-    let rec: GrantRecord = serde_json::from_slice(
-        &fs::read(dir.join(GRANT_FILE))
-            .with_context(|| format!("cannot read {}", dir.display()))?,
-    )?;
-    discard(&dir, &rec.socket, rec.pid)?;
-    Ok(true)
+    let (socket, stopped) = match load_record(&dir) {
+        Ok(rec) => {
+            let stopped = kill(&rec.socket, rec.pid);
+            (Ok(rec.socket), stopped)
+        }
+        Err(e) => (socket_path(sockets, grant_id), Err(e)),
+    };
+    let stopped = match stopped {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let left = match socket {
+                Ok(socket) => disarm(&socket).await,
+                Err(e) => format!("its ssh-agent was not looked for: {e:#}"),
+            };
+            Err(anyhow!("{e:#}; {left}"))
+        }
+    };
+    let deleted =
+        fs::remove_dir_all(&dir).with_context(|| format!("cannot remove {}", dir.display()));
+    match (stopped, deleted) {
+        (Ok(()), Ok(())) => Ok(true),
+        (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
+        (Err(stopped), Err(deleted)) => Err(anyhow!("{stopped:#}; {deleted:#}")),
+    }
+}
+
+/// Make the agent on `socket`, which could not be stopped, useless: it forgets its
+/// keys and loses its socket. Returns what may be left of it, for an error to say.
+async fn disarm(socket: &Path) -> String {
+    let forget = async {
+        let Ok(stream) = tokio::net::UnixStream::connect(socket).await else {
+            return Ok(false);
+        };
+        AgentClient::new(stream).remove_all().await?;
+        Ok::<_, anyhow::Error>(true)
+    };
+    let left = match tokio::time::timeout(FORGET_LIMIT, forget).await {
+        Ok(Ok(true)) => "its ssh-agent may still run, but holds no key".to_owned(),
+        Ok(Ok(false)) => format!(
+            "no ssh-agent answers at {}, but one started with another TMPDIR would keep the \
+             key until the grant's end",
+            socket.display()
+        ),
+        Ok(Err(e)) => format!("its ssh-agent may keep the key until the grant's end: {e:#}"),
+        Err(_) => {
+            "its ssh-agent does not answer, and may keep the key until the grant's end".to_owned()
+        }
+    };
+    match fs::remove_file(socket) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            format!("{left}; cannot remove {}: {e}", socket.display())
+        }
+        _ => left,
+    }
 }
 
 /// How old an abandoned temporary file must be before it is removed: far
