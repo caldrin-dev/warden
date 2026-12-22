@@ -438,6 +438,11 @@ publishes the draft with it, and drops it. So this App has none of the risks of
 [the agent's token](#what-the-agent-holds), but it can do more than that one, and the broker
 is the only thing that holds its key.
 
+It must not be the agents' App. warden refuses releases, and `warden-server doctor` fails, when the
+two items share an App id or a private key. It
+[cannot tell](1password-items.md#release-github-app) when they hold different ids and different
+keys of one App.
+
 - **Permissions**: `contents` write and `metadata` read, and no webhooks. warden asks GitHub for
   a token with exactly those two permissions, narrowed to the one repository of the release.
   No `workflows`, no `administration`, no `pull_requests`.

@@ -46,6 +46,15 @@ const SETTINGS_DOC: &str = concat!(
     "/docs/configuration.md#server-environment-variables"
 );
 
+/// The checks of what the secret backend holds, which every backend reports.
+const KEY_CHECKS: [&str; 5] = [
+    "ssh-ca",
+    "commit-signing",
+    "github-app",
+    "release-signing",
+    "release-app",
+];
+
 /// The heading of the report.
 const TITLE: &str = "warden-server doctor";
 
@@ -203,16 +212,12 @@ pub fn invalid_config_report(error: &ConfigError) -> Report {
         error.to_string(),
         format!("Fix this setting and run doctor again; there may be more. See {SETTINGS_DOC}"),
     )];
-    for name in [
-        "settings",
-        "plain-http",
-        "connect",
-        "ssh-ca",
-        "notify",
-        "passkey",
-        "listeners",
-        "data",
-    ] {
+    // Which backend is configured is not known, so both are named.
+    let names = ["settings", "plain-http", "connect", "local"]
+        .into_iter()
+        .chain(KEY_CHECKS)
+        .chain(["notify", "passkey", "audit.waiting", "listener", "data"]);
+    for name in names {
         checks.push(Check::could_not_check(
             name,
             "Not checked: the configuration is invalid.",
@@ -285,22 +290,15 @@ pub async fn examine(
                 },
                 github_app::Backend::OnePassword,
             ));
-            checks.push(release::signing_check(
-                if vault_found {
-                    Some(env.release_signing().await)
-                } else {
-                    None
-                },
-                release::Backend::OnePassword,
-            ));
-            checks.push(release::app_check(
-                if vault_found {
-                    Some(env.release_app().await)
-                } else {
-                    None
-                },
-                release::Backend::OnePassword,
-            ));
+            let (signing, app) = if vault_found {
+                (
+                    Some(env.release_signing().await),
+                    Some(env.release_app().await),
+                )
+            } else {
+                (None, None)
+            };
+            checks.extend(release::checks(signing, app, release::Backend::OnePassword));
         }
         BackendSettings::Local(_) => local::checks(env.local().await, &mut checks),
     }

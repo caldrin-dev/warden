@@ -5,7 +5,9 @@ use warden_broker_proto::github_token::{AutomaticCaller, GrantRepository, GrantS
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{GithubTokenGrant, GrantAccess, GrantView, Id};
 
-use super::{check_github_grant, several_notice, tool_access, tool_window};
+use super::{
+    Client, check_github_grant, checked_or_revoked, several_notice, tool_access, tool_window,
+};
 
 fn repo(name: &str) -> RepoName {
     RepoName::try_from(name.to_owned()).unwrap()
@@ -143,6 +145,40 @@ fn check_grant_refuses_another_kind() {
         digest: "ab".repeat(16),
     });
     assert!(check_github_grant(&other, &[repo("example-owner/example-repo")]).is_err());
+}
+
+/// An approved grant that is not the one asked for is not left live and unnamed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_that_fails_the_check_is_named_and_revoked() {
+    use warden_broker::testkit::{CapturingNotifier, TestBroker};
+    use warden_broker_proto::{RequestStatus, Window};
+
+    let broker = TestBroker::new().await;
+    let key = zeroize::Zeroizing::new(broker.add_agent("bot").await);
+    let urls = broker.spawn_behind_serve().await;
+    let client = Client::new(&urls.api, crate::client::Auth::Bearer(key)).unwrap();
+    let req = TestBroker::pi_request("restart the backup job", Window::M30);
+    let created = client.create(&req).await.unwrap();
+    let token = CapturingNotifier::token(&broker.capture.next().await);
+    let approved = broker.approve(&token, Window::M30).await;
+    assert!(approved.status.is_success(), "{}", approved.body);
+    let Ok(RequestStatus::Approved(grant)) = client.status(&created.id, 0).await else {
+        panic!("the request was not approved");
+    };
+
+    let asked = [repo("example-owner/example-repo")];
+    let refused = checked_or_revoked(&client, &req, &grant, &asked).await;
+    let said = refused.unwrap_err().to_string();
+    assert!(
+        said.starts_with("the broker returned another kind"),
+        "{said}"
+    );
+    assert!(said.contains(&grant.grant_id.to_string()), "{said}");
+    assert!(said.contains("was revoked"), "{said}");
+    assert_eq!(
+        client.status(&created.id, 0).await,
+        Ok(RequestStatus::Revoked)
+    );
 }
 
 #[test]

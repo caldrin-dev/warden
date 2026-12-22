@@ -121,9 +121,9 @@ pub(crate) async fn request_ssh(
     Ok(())
 }
 
-/// Revoke grant `id`, whose request had the label `session` and which could not be
-/// installed here for the reason `failure`: its key goes with this process, so
-/// nobody can use it. Returns the error for the command, which says whether the
+/// Revoke grant `id`, whose request had the label `session` and which cannot be used
+/// here for the reason `failure`: an SSH grant that could not be installed, whose key
+/// goes with this process, or a GitHub grant that is not the one asked for. Returns the error for the command, which says whether the
 /// grant is gone, within [`CANCEL_TIMEOUT`].
 async fn revoke_uninstalled(
     client: &Client,

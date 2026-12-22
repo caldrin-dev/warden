@@ -44,7 +44,7 @@ pub(crate) async fn request_github(
     }
     let req = github_request(goal, window, access, session, link);
     let grant = request_grant(&config, &client, &req, SUBJECT, Pending::Same).await?;
-    check_github_grant(&grant, &repositories)?;
+    checked_or_revoked(&client, &req, &grant, &repositories).await?;
     announce(&grant);
     // Tokens minted before the approval were cut to the permissions the grant then
     // had: they are not served in place of one that may hold more now.
@@ -115,7 +115,7 @@ pub(crate) async fn request_github_for_tool(
     let grant = request_grant(config, client, &req, SUBJECT, Pending::AnyOfKind)
         .await
         .map_err(not_granted)?;
-    check_github_grant(&grant, std::slice::from_ref(repository))?;
+    checked_or_revoked(client, &req, &grant, std::slice::from_ref(repository)).await?;
     eprintln!(
         "warden: approved: grant {} until {}",
         grant.grant_id,
@@ -157,6 +157,26 @@ fn github_request(
         window,
         session,
         link,
+    }
+}
+
+/// Check `grant`, approved for `req`, as [`check_github_grant`] does, and revoke one
+/// that fails: nothing here would use it, and it would stay live.
+///
+/// # Errors
+/// Those of [`check_github_grant`], with the grant and whether it is gone.
+async fn checked_or_revoked(
+    client: &Client,
+    req: &CreateRequest,
+    grant: &GrantView,
+    repositories: &[RepoName],
+) -> Result<()> {
+    match check_github_grant(grant, repositories) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let session = req.session.as_ref();
+            Err(super::revoke_uninstalled(client, &grant.grant_id, session, &e).await)
+        }
     }
 }
 

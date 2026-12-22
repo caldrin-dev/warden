@@ -1584,6 +1584,9 @@ This section covers the request, the approval and the tag, manifest and publish 
   the broker finds the agent's active grant for them, and a call that matches none is refused.
   The tag ruleset should list this App as its only bypass actor (see
   [the release App](github-app.md#the-release-app)); warden does not check the ruleset.
+  A release App with the App id or the private key of an agents' App is refused, as agents'
+  tokens would then come from the App that may bypass that ruleset. Items that name one App by
+  its numeric id and by its client id, with two of its keys, are not detected.
 - **Accepted: the agent's routine token can publish a draft early.** The broker's publish step
   refuses until the manifest it signed is on the draft, but that guards the broker's step only.
   The agent's [GitHub token](#github-tokens) has `contents` write, so the agent can publish or

@@ -20,6 +20,8 @@ use crate::policy::{
     ReleaseSigningProbe, VaultProbe,
 };
 
+mod release;
+
 const TOKEN: &str = "connect-token-do-not-leak-0123456789";
 const WEBHOOK_ID: &str = "webhook-id-do-not-leak-0123456789";
 const NTFY_TOKEN: &str = "ntfy-token-do-not-leak-0123456789";
@@ -56,6 +58,7 @@ struct Fake {
     ca: CaProbe,
     local: LocalProbe,
     release_signing: ReleaseSigningProbe,
+    release_app: ReleaseAppProbe,
     ring: fn(&str) -> Result<(), NotifyError>,
     passkeys: PasskeyProbe,
     waiting: Result<i64, String>,
@@ -76,6 +79,7 @@ impl Fake {
             },
             local: LocalProbe::Unreadable("not asked for".to_owned()),
             release_signing: ReleaseSigningProbe::NotConfigured,
+            release_app: ReleaseAppProbe::NotConfigured,
             ring: |_| Ok(()),
             passkeys: PasskeyProbe::Enrolled(1),
             waiting: Ok(0),
@@ -116,7 +120,7 @@ impl Environment for Fake {
     }
 
     async fn release_app(&self) -> ReleaseAppProbe {
-        ReleaseAppProbe::NotConfigured
+        self.release_app.clone()
     }
 
     async fn ca(&self) -> CaProbe {
@@ -316,6 +320,39 @@ fn an_invalid_configuration_names_the_setting_and_its_documentation() {
     // Nothing that needs the configuration looks like it ran.
     for check in &report.checks[1..] {
         assert_eq!(check.status, Status::CouldNotCheck, "{check:?}");
+    }
+}
+
+/// Each check that a valid configuration runs is listed as not run, by its own name
+/// or by the first part of it (`data` for `data.directory`).
+#[tokio::test]
+async fn an_invalid_configuration_lists_every_check_that_did_not_run() {
+    let invalid = invalid_config_report(&ConfigError::Missing("WARDEN_OWNER_LOGIN"));
+    let listed = |name: &str| {
+        invalid.checks.iter().any(|c| {
+            name.strip_prefix(c.name.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        })
+    };
+    let onepassword = config(&[("WARDEN_RELAY_LISTEN", "127.0.0.1:2222")]);
+    let local = config(&[
+        ("WARDEN_SECRET_BACKEND", "local"),
+        ("WARDEN_LOCAL_POLICY_FILE", "/etc/warden/policy.toml"),
+        ("WARDEN_LOCAL_SECRETS_DIR", "/var/lib/warden/secrets"),
+        ("WARDEN_OP_CONNECT_URL", " "),
+        ("WARDEN_OP_CONNECT_TOKEN", " "),
+    ]);
+    for config in [onepassword, local] {
+        for send in [false, true] {
+            let report = examine(&config, &Fake::healthy(), send).await;
+            let missing: Vec<&str> = report
+                .checks
+                .iter()
+                .map(|c| c.name.as_str())
+                .filter(|name| !listed(name))
+                .collect();
+            assert_eq!(missing, [] as [&str; 0]);
+        }
     }
 }
 

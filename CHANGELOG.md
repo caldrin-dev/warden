@@ -194,11 +194,30 @@ All notable changes to this project are recorded here. The format follows
   cannot read the value that is there.
 - `warden hook check` and the documentation suggest `token=$(warden github token …) &&
   GH_TOKEN=$token gh …`, so that `gh` does not run with its own login when warden refuses.
+- `warden-server doctor` fails `release-app` when a repository has a release signing key
+  but no release App covers its owner, and names the repository. It passed, though every
+  release request for it was refused.
+- `warden-server doctor` lists every check it did not run when the configuration is
+  invalid. It left out the signing keys, the GitHub Apps, the local backend and the
+  waiting audit entries. The listeners are now listed as `listener`, not `listeners`.
+- The broker refuses a FIFO at `WARDEN_RELAY_HOST_KEY_PATH` instead of waiting on it
+  forever at startup.
+- `warden` shows the real error when it cannot reach the broker, or the broker fails,
+  before a GitHub request or token. It said to upgrade the broker.
+- `warden request github` revokes and names an approved grant that is not the one it
+  asked for, rather than leaving it live.
+- A relay target's `password` that holds only spaces counts as blank, like every other
+  field, and the target is refused.
 - The Back to Access and View rule history links on the automatic approvals
   pages are readable in dark appearance and are full-height touch targets.
 
 ### Security
 
+- A release App that is also the agents' GitHub App is refused, and `warden-server doctor`
+  fails: agents' tokens would come from the App that may bypass the tag ruleset. warden
+  compares the App ids and the private keys. See [Upgrading](docs/upgrading.md#1password-items-and-signing-keys).
+- The broker removes the second link to the relay's host key that a crash during its
+  creation could leave next to it, at a later start.
 - The broker finds the agent of a signed request by the public key in its
   signature. A request whose key is not enrolled gets a 401 before its body is
   read, and the answer no longer depends on whether the agent it names exists.

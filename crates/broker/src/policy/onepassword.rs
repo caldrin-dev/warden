@@ -290,8 +290,11 @@ impl OnePasswordConnect {
 
     /// Validate the complete routing table before selecting an account. A missing
     /// owner is compatible only with the original single-item configuration.
-    async fn github_items(&self) -> Result<Vec<(Option<String>, String, KeyItem)>, PolicyError> {
-        let summaries = self.tagged(GITHUB_APP_TAG).await?;
+    async fn github_items(
+        &self,
+        items: &[ItemSummary],
+    ) -> Result<Vec<(Option<String>, String, KeyItem)>, PolicyError> {
+        let summaries = with_tag(items, GITHUB_APP_TAG)?;
         if summaries.is_empty() {
             return Err(PolicyError::NoGithubApp);
         }
@@ -345,7 +348,15 @@ impl OnePasswordConnect {
     }
 
     async fn github_apps(&self) -> Result<Vec<GithubAppKey>, PolicyError> {
-        self.github_items()
+        self.github_apps_among(&self.summaries().await?).await
+    }
+
+    /// Every agents' App, from their items among `items`.
+    async fn github_apps_among(
+        &self,
+        items: &[ItemSummary],
+    ) -> Result<Vec<GithubAppKey>, PolicyError> {
+        self.github_items(items)
             .await?
             .into_iter()
             .map(|(account, title, item)| {
@@ -361,7 +372,8 @@ impl OnePasswordConnect {
         owner: Option<&str>,
     ) -> Result<GithubPermissionPolicy, PolicyError> {
         let mut selected = None;
-        for (account, title, item) in self.github_items().await? {
+        let items = self.summaries().await?;
+        for (account, title, item) in self.github_items(&items).await? {
             let permissions = parse_permission_fields(&title, &item.fields)?;
             if account.is_none_or(|name| owner.is_some_and(|o| name.eq_ignore_ascii_case(o))) {
                 selected = Some(permissions);
