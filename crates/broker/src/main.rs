@@ -35,6 +35,7 @@ use warden_broker::serve::{self as listen, ServeLimits};
 use warden_broker::{AppState, agents, audience, audit, build_routers, enrollment, store};
 use warden_broker::{doctor, health, server_cli};
 use warden_broker_proto::AgentName;
+use warden_broker_proto::output::{self, Stream, eprintln, print, println};
 
 #[derive(Parser)]
 #[command(
@@ -190,7 +191,28 @@ async fn open_audit(pool: &SqlitePool) -> Result<AuditLog> {
 
 #[tokio::main]
 async fn main() -> Result<ExitCode> {
-    match Cli::parse().command {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => return Ok(parse_failure_exit(&e)),
+    };
+    let code = run(cli.command).await?;
+    Ok(ExitCode::from(output::exit_code(code)))
+}
+
+/// Prints what the parser has to say and gives its exit code.
+fn parse_failure_exit(e: &clap::Error) -> ExitCode {
+    let (stream, code) = if e.use_stderr() {
+        (Stream::Stderr, 2)
+    } else {
+        (Stream::Stdout, 0)
+    };
+    stream.check(e.print());
+    ExitCode::from(output::exit_code(code))
+}
+
+/// Runs `command` and gives the code to exit with.
+async fn run(command: Command) -> Result<u8> {
+    match command {
         Command::Agent(command) => agent(command).await?,
         Command::Delegate(command) => {
             let pool = store::open(&db_path()?).await?;
@@ -207,7 +229,7 @@ async fn main() -> Result<ExitCode> {
         } => {
             let report = doctor::live::report(send_test_notification).await;
             print!("{}", report.render(strict));
-            return Ok(ExitCode::from(report.exit_code(strict)));
+            return Ok(report.exit_code(strict));
         }
         Command::Healthcheck => {
             let listen = health::api_listen(|var| std::env::var(var).ok())?;
@@ -244,7 +266,7 @@ async fn main() -> Result<ExitCode> {
             println!("{ACCESS_NOTE}");
         }
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(0)
 }
 
 async fn agent(command: AgentCommand) -> Result<()> {
@@ -266,8 +288,7 @@ async fn agent(command: AgentCommand) -> Result<()> {
             let key = agents::add_audited(&pool, &audit, &name)
                 .await
                 .with_context(|| format!("adding agent {name}"))?;
-            eprintln!("warning: this key is shown once and cannot be recovered; store it now.");
-            println!("{}", key.expose());
+            show_key(&name, key.expose())?;
             eprintln!("{}", enrollment::bearer_next_steps(&name, server.as_ref()));
         }
         AgentCommand::Add {
@@ -402,8 +423,10 @@ async fn enroll() -> Result<()> {
     let page = public_url
         .join("enroll")
         .context("building the enrollment URL")?;
-    println!("enrollment code: {code}");
-    println!("open {page} on your phone; the code works once, for 10 minutes");
+    output::result(format_args!(
+        "enrollment code: {code}\nopen {page} on your phone; the code works once, for 10 minutes"
+    ))
+    .context("cannot write the enrollment code, so run `warden-server enroll` again")?;
     Ok(())
 }
 
@@ -740,7 +763,18 @@ fn log_listening(config: &Config, api: &TcpListener, approval: &TcpListener) -> 
     Ok(())
 }
 
-async fn serve() -> Result<()> {
+/// Prints the bearer `key` of the new agent `name`, the only time it can be.
+fn show_key(name: &AgentName, key: &str) -> Result<()> {
+    eprintln!("warning: this key is shown once and cannot be recovered; store it now.");
+    output::result(format_args!("{key}")).with_context(|| {
+        format!(
+            "cannot write the key of agent {name}: the agent exists and its key cannot be shown \
+             again, so revoke it with `warden-server agent revoke {name}`"
+        )
+    })
+}
+
+fn start_logging() {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -748,7 +782,13 @@ async fn serve() -> Result<()> {
         // Colour only for a person at a terminal: under Docker/systemd the
         // lines go to a log pipeline, where escape codes are noise.
         .with_ansi(std::io::stdout().is_terminal())
+        // A log reader that left must not end the server.
+        .with_writer(|| Stream::Stdout)
         .init();
+}
+
+async fn serve() -> Result<()> {
+    start_logging();
     // This reads secret files, so it does not run on the async workers.
     let config = tokio::task::spawn_blocking(Config::from_env)
         .await

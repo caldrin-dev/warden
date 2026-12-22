@@ -32,13 +32,13 @@ mod ssh;
 mod ssh_agent;
 mod ssh_config;
 
-use std::io::Write as _;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, ensure};
 use clap::Parser;
 use warden_broker_proto::doctor::EXIT_NOTHING_FAILED;
+use warden_broker_proto::output::{self, Stream, eprintln, print};
 
 use crate::cli::{Cli, Cmd, GithubCmd, HookCmd, ReleaseCmd, RequestKind, SetupWhat};
 use crate::client::Client;
@@ -100,11 +100,16 @@ impl std::fmt::Display for Exit {
 
 impl std::error::Error for Exit {}
 
+/// Print `message` as a line on stderr.
+fn tell(message: &str) {
+    eprintln!("{message}");
+}
+
 fn main() -> ExitCode {
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(e) => {
-            tell(&format!("warden: cannot start: {e}"));
+            eprintln!("warden: cannot start: {e}");
             return ExitCode::from(EXIT_ERROR);
         }
     };
@@ -113,13 +118,6 @@ fn main() -> ExitCode {
     // Keychain prompt, a lock or a name lookup, though nothing needs its result.
     runtime.shutdown_background();
     code
-}
-
-/// Print `message` on stderr. Unlike `eprintln!` it does not panic when stderr is
-/// gone, as after the terminal was closed.
-fn tell(message: &str) {
-    // There is nowhere left to report a failure to.
-    let _ = writeln!(std::io::stderr(), "{message}");
 }
 
 async fn start() -> ExitCode {
@@ -140,12 +138,12 @@ async fn start() -> ExitCode {
         cleanup_state(unix_now());
     }
     match run(cli.command).await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => ExitCode::from(output::exit_code(0)),
         Err(e) => {
             let code = e
                 .downcast_ref::<Exit>()
                 .map_or(EXIT_ERROR, |exit| exit.code);
-            tell(&format!("warden: {e:#}"));
+            eprintln!("warden: {e:#}");
             ExitCode::from(code)
         }
     }
@@ -154,13 +152,12 @@ async fn start() -> ExitCode {
 /// Prints what the parser has to say and gives the exit code: 0 for the help
 /// and version output it reports as errors, and otherwise [`EXIT_USAGE`].
 fn parse_failure_exit(e: &clap::Error) -> ExitCode {
-    // A failed write to stdout or stderr leaves nowhere to report it, and the
-    // exit code still says what happened.
-    let _ = e.print();
     if e.use_stderr() {
+        Stream::Stderr.check(e.print());
         ExitCode::from(EXIT_USAGE)
     } else {
-        ExitCode::SUCCESS
+        Stream::Stdout.check(e.print());
+        ExitCode::from(output::exit_code(0))
     }
 }
 
@@ -180,14 +177,15 @@ const fn runs_housekeeping(cmd: &Cmd) -> bool {
 fn cleanup_state(now: i64) {
     let failures: Vec<String> = [
         agent::cleanup_expired(now),
-        http::cleanup_expired(now, &mut std::io::stderr().lock()),
+        // A warning nobody can read does not stop the cleaning.
+        http::cleanup_expired(now, &mut Stream::Stderr),
     ]
     .into_iter()
     .filter_map(Result::err)
     .map(|e| format!("{e:#}"))
     .collect();
     if !failures.is_empty() {
-        tell(&format!("warden: warning: {}", failures.join("; ")));
+        eprintln!("warden: warning: {}", failures.join("; "));
     }
 }
 

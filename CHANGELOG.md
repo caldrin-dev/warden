@@ -6,6 +6,14 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `warden` and `warden-server` no longer panic when their output cannot be written. A
+  reader that leaves, as in `warden status | head -1`, ends the output quietly and the
+  command finishes as usual. Any other failed write, as on a full disk, exits 1. A
+  command whose output is its result (a token, a key, an enrollment code, an API
+  response) exits 1 in both cases.
+
 ### Added
 
 - `warden status` shows the goal and session label of each of the agent's live

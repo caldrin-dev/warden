@@ -1297,6 +1297,13 @@ is reported once on stderr and never stops the command.
 | 64 | Wrong arguments: nothing ran. The message on stderr shows the usage. Fix the command and run it again. |
 | 130 | Interrupted with Ctrl-C or SIGTERM while `warden request` waited; the pending request it made was cancelled, or left to expire if the broker did not answer in time or a second interruption came; a request made elsewhere is left pending. Also an interruption while an approved grant was being installed; the message names the grant to revoke. A closed terminal ends `warden request` without this code and without cancelling. `warden revoke` exits 130 after Ctrl-C, SIGTERM or a closed terminal, once it has removed what this machine keeps of the grant. The broker may still have the grant: run the same command again. |
 
+Closing a command's output early, as with `| head -1`, does not change its exit
+code: the command finishes its work and the rest of the output is dropped. Where
+the output is the result (`warden github token`, git's credential helper, `warden
+ssh-config` and `warden http`), output that cannot be delivered is exit 1 (22 for
+`warden http --fail` and a status of 400 or more). Any other failed write, as on a
+full disk, turns a success into exit 1.
+
 A broker error includes being over the [request limits](configuration.md#request-limits):
 an agent can have 5 requests pending and make 10 new ones per 10 minutes by
 default. Requests that were cancelled, that the policy refused or that failed count

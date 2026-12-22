@@ -358,3 +358,55 @@ async fn a_passkey_stays_when_the_audit_log_cannot_be_opened() {
     let listed = stdout(&server.succeeds(&["passkey", "list"]));
     assert!(listed.contains("passkey-1"), "{listed}");
 }
+
+/// The write end of a pipe nothing reads any more, as after `| head` left.
+fn closed() -> std::io::PipeWriter {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    writer
+}
+
+#[tokio::test]
+async fn closed_output_ends_a_listing_quietly_and_fails_a_lost_key_or_code() {
+    let server = Server::new();
+    server.add_passkey("first").await;
+    for args in [&["passkey", "list"][..], &["--help"]] {
+        let out = server.command(args).stdout(closed()).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+        assert!(!stderr(&out).contains("panicked"), "{}", stderr(&out));
+    }
+
+    let code = server
+        .command(&["enroll"])
+        .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
+        .stdout(closed())
+        .output()
+        .unwrap();
+    assert_eq!(code.status.code(), Some(1), "{}", stderr(&code));
+    assert!(
+        stderr(&code).contains("cannot write the enrollment code"),
+        "{}",
+        stderr(&code)
+    );
+
+    let key = server
+        .command(&["agent", "add", "build-agent"])
+        .stdout(closed())
+        .output()
+        .unwrap();
+    assert_eq!(key.status.code(), Some(1), "{}", stderr(&key));
+    assert!(
+        stderr(&key).contains("warden-server agent revoke build-agent"),
+        "{}",
+        stderr(&key)
+    );
+
+    // The revocation is done, and recorded, with nowhere to say so.
+    let revoked = server
+        .command(&["agent", "revoke", "build-agent"])
+        .stderr(closed())
+        .output()
+        .unwrap();
+    assert_eq!(revoked.status.code(), Some(0));
+    assert_eq!(server.audited("agent_revoked"), 1);
+}

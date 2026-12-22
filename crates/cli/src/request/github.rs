@@ -2,6 +2,7 @@
 //! owner approves GitHub tokens for the repositories named.
 
 use std::path::Path;
+use warden_broker_proto::output::{eprintln, println};
 
 use anyhow::{Context as _, Result, bail};
 use warden_broker_proto::github_permissions::PermissionSet;

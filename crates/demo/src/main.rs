@@ -4,6 +4,7 @@ use anyhow::{Context as _, Result};
 use clap::Parser;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
+use warden_broker_proto::output::{self, Stream, println};
 use warden_demo::Prepared;
 
 /// A throwaway warden on this machine, to try the approval flow.
@@ -34,13 +35,14 @@ async fn main() -> Result<()> {
     Cli::parse();
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::new("warn"))
-        .with_writer(std::io::stderr)
+        .with_writer(|| Stream::Stderr)
         .init();
 
     let stop = termination()?;
     tokio::pin!(stop);
     let prepared = Prepared::new().await?;
-    println!("{}", prepared.banner());
+    // The enrollment code and the commands: the demo is of no use without them.
+    output::result(format_args!("{}", prepared.banner())).context("cannot write how to start")?;
     let mut demo = prepared.serve().await?;
 
     loop {

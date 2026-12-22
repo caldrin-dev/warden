@@ -2,6 +2,7 @@
 //! take the grant, or withdraw a pending request.
 
 use std::time::{Duration, Instant};
+use warden_broker_proto::output::{eprintln, println};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use ssh_key::PrivateKey;

@@ -80,6 +80,7 @@ pub mod github_token;
 mod grant;
 mod names;
 pub mod offers;
+pub mod output;
 pub mod release;
 mod session;
 pub mod signing;

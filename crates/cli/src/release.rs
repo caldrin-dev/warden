@@ -3,6 +3,7 @@
 
 use std::io::Read as _;
 use std::path::Path;
+use warden_broker_proto::output::println;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use base64::Engine as _;

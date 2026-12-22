@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use sqlx::SqlitePool;
+use warden_broker_proto::output::{eprintln, println};
 
 use crate::audit::{AuditLog, Standing};
 use crate::requests::{self, AuditOutcome, Clock, StoredEntries, SystemClock};

@@ -9,6 +9,7 @@
 use anyhow::Result;
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::github_permissions::GrantedPermissions;
+use warden_broker_proto::output::println;
 use warden_broker_proto::{
     Access, GrantAccess, GrantView, Id, ListedGrant, PendingRequest, SessionLabel,
 };
