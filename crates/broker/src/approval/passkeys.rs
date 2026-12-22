@@ -272,11 +272,13 @@ impl Passkeys {
         Ok(code)
     }
 
-    /// Spend enrollment `code` and start registering a passkey named `label`.
+    /// Spend enrollment `code` and start registering a passkey named `label`. The
+    /// code is spent only once the ceremony is ready, so no failure here costs the
+    /// owner a code.
     ///
     /// # Errors
-    /// [`PasskeyError::BadLabel`] (the code is not spent),
-    /// [`PasskeyError::BadCode`], [`PasskeyError::Busy`], storage failures.
+    /// [`PasskeyError::BadLabel`], [`PasskeyError::BadCode`],
+    /// [`PasskeyError::Busy`], storage failures.
     pub async fn begin_registration(
         &self,
         code: &str,
@@ -284,18 +286,6 @@ impl Passkeys {
     ) -> Result<(Id, CreationChallengeResponse), PasskeyError> {
         let label = valid_label(label)?;
         let now = self.clock.now();
-        self.ensure_registration_room(now)?;
-        let spent = sqlx::query(
-            "UPDATE enrollment_codes SET used_at = ?1 \
-             WHERE code_hash = ?2 AND used_at IS NULL AND expires_at > ?1",
-        )
-        .bind(now)
-        .bind(code_hash(&normalize_code(code)))
-        .execute(&self.pool)
-        .await?;
-        if spent.rows_affected() != 1 {
-            return Err(PasskeyError::BadCode);
-        }
         let exclude = self
             .stored()
             .await?
@@ -306,7 +296,23 @@ impl Passkeys {
             .webauthn
             .start_passkey_registration(OWNER_HANDLE, "warden", "warden owner", Some(exclude))
             .map_err(PasskeyError::Verification)?;
+        let mut tx = begin(&self.pool).await?;
+        let spent = sqlx::query(
+            "UPDATE enrollment_codes SET used_at = ?1 \
+             WHERE code_hash = ?2 AND used_at IS NULL AND expires_at > ?1",
+        )
+        .bind(now)
+        .bind(code_hash(&normalize_code(code)))
+        .execute(&mut *tx)
+        .await?;
+        if spent.rows_affected() != 1 {
+            return Err(PasskeyError::BadCode);
+        }
         let id = self.insert(Ceremony::Registration { label, state }, now)?;
+        if let Err(e) = tx.commit().await {
+            self.lock()?.remove(&id);
+            return Err(e.into());
+        }
         Ok((id, options))
     }
 
@@ -591,17 +597,7 @@ impl Passkeys {
             .map_err(|_| PasskeyError::Internal("ceremony table lock poisoned"))
     }
 
-    /// Drop expired ceremonies and fail if no enrollment can begin, before a code is
-    /// spent on one.
-    fn ensure_registration_room(&self, now: i64) -> Result<(), PasskeyError> {
-        let mut map = self.lock()?;
-        map.retain(|_, p| p.expires_at > now);
-        if registrations(&map) >= MAX_REGISTRATION_CEREMONIES {
-            return Err(PasskeyError::Busy);
-        }
-        Ok(())
-    }
-
+    /// Drop expired ceremonies and keep `ceremony`, if there is room for one of its kind.
     fn insert(&self, ceremony: Ceremony, now: i64) -> Result<Id, PasskeyError> {
         let mut map = self.lock()?;
         map.retain(|_, p| p.expires_at > now);

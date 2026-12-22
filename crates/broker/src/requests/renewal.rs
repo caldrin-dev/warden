@@ -17,6 +17,7 @@ use warden_broker_proto::{
 };
 
 use super::create::Attached;
+use super::decide::{Ending, check_recorded, end_grants};
 use super::github_permissions::{extras_slot, grant_extras, snapshot, validate_snapshot};
 use super::github_scope::{Resolution, resolution_of};
 use super::transition::detached;
@@ -167,36 +168,35 @@ pub(super) fn replaced_kind(access: &GrantAccess) -> Option<&'static str> {
 }
 
 /// End the other active grants of `kind` of `agent` at `now`, in `tx`, which also
-/// stores `kept`, the grant replacing them. Returns their requests.
+/// stores `kept`, the grant replacing them. Returns their requests. They must be
+/// exactly `recorded`, the ones the approval wrote its entries for.
+///
+/// # Errors
+/// [`RequestError::Rejected`] when they are not; storage failures.
 pub(super) async fn end_renewed(
     tx: &mut Transaction<'static, Sqlite>,
     agent: &AgentName,
     kept: &Id,
     kind: &str,
+    recorded: &[Id],
     now: i64,
 ) -> Result<Vec<Id>, RequestError> {
-    let requests = sqlx::query(
-        "UPDATE grants SET revoked_at = ?1, revoked_by = 'renewed' \
-         WHERE agent = ?2 AND id != ?3 AND revoked_at IS NULL AND not_after > ?1 \
-         AND json_extract(view, '$.access.kind') = ?4 \
-         RETURNING request_id",
+    let grants = sqlx::query(
+        "SELECT id, request_id FROM grants \
+         WHERE agent = ?1 AND id != ?2 AND revoked_at IS NULL AND not_after > ?3 \
+         AND json_extract(view, '$.access.kind') = ?4",
     )
-    .bind(now)
     .bind(agent.as_str())
     .bind(kept.as_str())
+    .bind(now)
     .bind(kind)
     .fetch_all(&mut **tx)
     .await?
     .iter()
-    .map(|row| parse(row, "request_id"))
-    .collect::<Result<Vec<Id>, _>>()?;
-    for request in &requests {
-        sqlx::query("UPDATE requests SET status = 'revoked' WHERE id = ? AND status = 'approved'")
-            .bind(request.as_str())
-            .execute(&mut **tx)
-            .await?;
-    }
-    Ok(requests)
+    .map(Ending::of)
+    .collect::<Result<Vec<Ending>, _>>()?;
+    check_recorded(&grants, recorded)?;
+    end_grants(tx, grants, "renewed", now).await
 }
 
 impl Requests {

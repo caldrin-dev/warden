@@ -6,6 +6,24 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- A request that carries the `Tailscale-User-Login` header more than once is
+  refused as if it had none. Tailscale Serve sends it once, so only a reverse
+  proxy that adds a second one is affected.
+
+### Fixed
+
+- Approving or denying a request that expired meanwhile, or whose agent was
+  revoked, now says so instead of "this request was already decided".
+- An approval that waited behind another change checks the request's expiry
+  after the wait, so an expired one no longer writes an `approved` entry.
+- An enrollment code is spent only once the passkey prompt is ready. A failure
+  before that leaves the code usable.
+- Approving a commit signing or release grant ends only the grants it recorded
+  in the audit log. If they change in between, the approval is refused and
+  can be tried again.
+
 ## [0.27.0] - 2026-12-19
 
 Back up the broker before upgrading. This release has no database

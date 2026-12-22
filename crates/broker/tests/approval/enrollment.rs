@@ -134,6 +134,40 @@ async fn enroll_code_expires_after_600s() {
     assert_eq!(expired.status, StatusCode::BAD_REQUEST, "{}", expired.body);
 }
 
+/// The code is spent last: a failure on the way leaves it usable.
+#[tokio::test]
+async fn enroll_code_survives_a_failure_to_start() {
+    let broker = TestBroker::new().await;
+    broker.enroll_soft_passkey().await;
+    let code = broker.enrollment_code().await;
+    let begin = json!({"code": code, "label": "laptop"});
+    let pool = &broker.state().pool;
+    let good: String = sqlx::query_scalar("SELECT credential FROM passkeys")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+    sqlx::query("UPDATE passkeys SET credential = '{}'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let failed = broker.post_json("/enroll/begin", &begin).await;
+    assert_eq!(
+        failed.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        failed.body
+    );
+
+    sqlx::query("UPDATE passkeys SET credential = ?")
+        .bind(good)
+        .execute(pool)
+        .await
+        .unwrap();
+    let started = broker.post_json("/enroll/begin", &begin).await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.body);
+}
+
 #[tokio::test]
 async fn enroll_rejects_bad_label_and_unknown_code() {
     let broker = TestBroker::new().await;
