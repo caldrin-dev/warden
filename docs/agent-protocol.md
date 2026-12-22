@@ -308,8 +308,8 @@ ready to put in the blob.
 ### What the broker checks
 
 In this order, stopping at the first failure. Every failure is a 401,
-except a busy broker (503), an oversized body (413), a body too slow to arrive
-(408) and a database failure on the broker's side (500):
+except a busy broker or one whose own clock is unusable (503), an oversized body
+(413), a body too slow to arrive (408) and a database failure on the broker's side (500):
 
 1. The four `Warden-*` headers are present, each once, and well formed;
    `Warden-Signature` is at most 4096 characters; no other `Warden-*` header
@@ -527,8 +527,10 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
   failed, or the agent is revoked; branch on the status, as the body varies,
   see [Rules](#rules)), 408 (body too slow), 413 (body over the limit), 500 `{"error":"internal error"}`, 503 (the broker's secret
   backend is unavailable: `{"error":"secret backend unavailable"}`; a
-  short contention, `{"error":"request slot contended; retry"}`; or too
-  many bodies being read, `{"error":"broker busy; try again"}`). An unknown
+  short contention, `{"error":"request slot contended; retry"}`; too
+  many bodies being read, `{"error":"broker busy; try again"}`; or the broker's
+  own clock is unusable, with a message that says so: only the owner can repair
+  that, so do not retry at once). An unknown
   path is `404 {"error":"not found"}`.
 - **Retrying.** 5xx statuses and transport errors may be retried with
   backoff (the CLI starts at 1 s and doubles up to 15 s), each attempt signed
@@ -836,11 +838,22 @@ approval link then shows "Cancelled by the agent." and cannot be approved.
 
 The agent's live grants (neither revoked nor expired), soonest expiry
 first. Signed; no body. `200` with a JSON array of grants, each
-`{"grant_id","not_before","not_after","access"}` as in section 7:
+`{"grant_id","not_before","not_after","access"}` as in section 7, with the `goal` and
+the `session` label of the request it was approved for:
 
 ```json
-[{"grant_id":"5e1c…","not_before":1793091612,"not_after":1793092512,"access":{"kind":"api","secret":"github","origin":"https://api.github.com","methods":["GET","HEAD"],"path_prefix":"/","header":"Authorization","digest":"…"}}]
+[{"grant_id":"5e1c…","not_before":1793091612,"not_after":1793092512,"access":{"kind":"api","secret":"github","origin":"https://api.github.com","methods":["GET","HEAD"],"path_prefix":"/","header":"Authorization","digest":"…"},"goal":"read the open issues","session":"release-work"}]
 ```
+
+- `session` is absent when the request stated none, as for a grant the owner renewed or
+  one issued automatically without a label. It is a claim, as on the request: the broker
+  does not check it, and `POST /v1/grants/{id}/revoke` ends any grant of the agent
+  whatever its label.
+- A broker older than these two fields leaves both out, and so does one that cannot read
+  the stored request. A missing `goal` therefore means the broker does not say, not that
+  there was no session.
+- Both are text an agent wrote, perhaps under an earlier version's looser rules: replace
+  control and invisible characters before printing them on a terminal.
 
 ### `GET /v1/offers`
 
@@ -980,6 +993,8 @@ Have the broker make one HTTPS call with an `api` grant's secret; see
 
 The public half of the broker's commit signing key. Signed; no body. It needs an active
 commit signing grant, since answering means reading the private key from the backend.
+After the key is replaced, the old public key can show for up to a minute, and signing is
+refused meanwhile, until a grant for the new key is approved.
 
 - `200`: `{"public_key":"ssh-ed25519 AAAA…","fingerprint":"SHA256:…"}`.
 - `403` `{"error":"no active commit signing grant for this agent"}`.

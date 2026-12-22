@@ -15,14 +15,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row as _, Sqlite, SqlitePool, Transaction};
 use tokio::sync::Mutex;
 use warden_broker_proto::Id;
 
-use super::{Clock, RequestError, Requests};
+use super::{Clock, FAR_FUTURE, RequestError, Requests};
 use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::notify::Doorbell;
+use crate::store;
 
 /// Longest a change waits for its entries to be written.
 pub(super) const WRITE_WAIT: Duration = Duration::from_secs(2);
@@ -46,14 +46,62 @@ pub enum AuditOutcome {
 /// The result of trying to write the waiting entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntriesWritten {
-    /// Whether any is still waiting.
+    /// Whether the caller's own entries are on record.
     pub outcome: AuditOutcome,
-    /// Why the attempt failed, if it did. Never holds a secret.
+    /// Why the log took no more entries, if it did not. Never holds a secret.
     pub cause: Option<String>,
+    /// Why the first entry left waiting on its own account cannot be written, if
+    /// there is one: it says nothing of the log, or of the caller's entries. Never
+    /// holds a secret.
+    pub stuck: Option<String>,
+}
+
+/// The audit entries one change stored in the database, to be written to the log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredEntries(Vec<i64>);
+
+impl StoredEntries {
+    /// Those still waiting that say `grant_id` was revoked.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(super) async fn of_revoked_grant(
+        pool: &SqlitePool,
+        grant_id: &Id,
+    ) -> Result<Self, sqlx::Error> {
+        let ids = sqlx::query_scalar(
+            "SELECT id FROM unwritten_audit WHERE CASE WHEN json_valid(event) \
+             THEN event ->> '$.type' = 'grant_revoked' AND event ->> '$.grant_id' = ? \
+             ELSE 0 END",
+        )
+        .bind(grant_id.as_str())
+        .fetch_all(pool)
+        .await?;
+        Ok(Self(ids))
+    }
+
+    /// Whether any is still waiting. One that another writer has claimed is that
+    /// writer's to report, unless `with_claimed`: after a write that failed or did
+    /// not finish, the claim may be its own.
+    async fn are_waiting(
+        &self,
+        pool: &SqlitePool,
+        with_claimed: bool,
+    ) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM unwritten_audit \
+             WHERE id IN (SELECT value FROM json_each(?1)) AND (?2 OR claim IS NULL))",
+        )
+        .bind(serde_json::json!(self.0).to_string())
+        .bind(with_claimed)
+        .fetch_one(pool)
+        .await
+    }
 }
 
 /// Store `events` and commit the change `tx` of `now`. This never touches the
-/// audit log, so nothing about the log can delay or stop it.
+/// audit log, so nothing about the log can delay or stop it. Returns which entries
+/// they are.
 ///
 /// # Errors
 /// Storage failures, which mean the change did not happen.
@@ -61,29 +109,45 @@ pub(crate) async fn commit_with_entries(
     mut tx: Transaction<'static, Sqlite>,
     events: Vec<AuditEvent>,
     now: i64,
-) -> Result<(), RequestError> {
+) -> Result<StoredEntries, RequestError> {
+    let mut ids = Vec::with_capacity(events.len());
     for event in events {
-        sqlx::query("INSERT INTO unwritten_audit (event, took_effect_at) VALUES (?, ?)")
-            .bind(serde_json::to_string(&event)?)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
+        let stored =
+            sqlx::query("INSERT INTO unwritten_audit (event, took_effect_at) VALUES (?, ?)")
+                .bind(serde_json::to_string(&event)?)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+        ids.push(stored.last_insert_rowid());
     }
     tx.commit().await?;
-    Ok(())
+    Ok(StoredEntries(ids))
 }
 
-/// The audit entries still waiting for the log, oldest first.
+/// The audit entries still waiting for the log, oldest first. For one that this
+/// version cannot read back, an `error` event says so in its place.
 ///
 /// # Errors
-/// Storage failures or an unreadable stored entry.
+/// Storage failures.
 pub async fn unwritten_entries(pool: &SqlitePool) -> Result<Vec<AuditEvent>, RequestError> {
-    sqlx::query("SELECT event FROM unwritten_audit ORDER BY id")
+    let rows = sqlx::query("SELECT id, event FROM unwritten_audit ORDER BY id")
         .fetch_all(pool)
-        .await?
-        .iter()
-        .map(|row| Ok(serde_json::from_str(row.try_get("event")?)?))
-        .collect()
+        .await?;
+    let mut entries = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let entry = read_back(row.try_get("id")?, row.try_get("event")?);
+        entries.push(entry.unwrap_or_else(|message| AuditEvent::Error {
+            context: "audit".to_owned(),
+            message,
+        }));
+    }
+    Ok(entries)
+}
+
+/// The entry stored as `event` in row `id`, or why it cannot be read back.
+fn read_back(id: i64, event: &str) -> Result<AuditEvent, String> {
+    serde_json::from_str(event)
+        .map_err(|e| format!("waiting entry {id} cannot be read back by this version: {e}"))
 }
 
 /// How many audit entries are waiting in the database file `db`, read without
@@ -92,52 +156,48 @@ pub async fn unwritten_entries(pool: &SqlitePool) -> Result<Vec<AuditEvent>, Req
 /// # Errors
 /// Why the database could not be read.
 pub async fn count_waiting_read_only(db: &Path) -> Result<i64, String> {
-    let options = SqliteConnectOptions::new()
-        .filename(db)
-        .create_if_missing(false)
-        .read_only(true);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .map_err(|e| e.to_string())?;
-    let has_table: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'unwritten_audit'",
-    )
-    .fetch_optional(&pool)
-    .await
-    .map_err(|e| e.to_string())?;
-    let count = if has_table.is_some() {
-        sqlx::query_scalar("SELECT COUNT(*) FROM unwritten_audit")
+    let pool = store::open_read_only(db).await.map_err(|e| e.to_string())?;
+    let count = match store::has_table(&pool, "unwritten_audit").await {
+        Ok(true) => sqlx::query_scalar("SELECT COUNT(*) FROM unwritten_audit")
             .fetch_one(&pool)
             .await
-            .map_err(|e| e.to_string())
-    } else {
-        Ok(0)
+            .map_err(|e| e.to_string()),
+        Ok(false) => Ok(0),
+        Err(e) => Err(e.to_string()),
     };
     pool.close().await;
     count
 }
 
 /// Write the waiting entries in order, each claimed first and removed once it is
-/// in the log. The time is read after each write, which may take long. Returns the
-/// last row it saw: one stored after that is for whoever stored it to report.
+/// in the log and known to be. The time is read after each write, which may take
+/// long.
+///
+/// An entry that cannot be written whatever the state of the log is left waiting,
+/// so that it stays reported, and those after it are written: this returns why the
+/// first such entry cannot be. Any other failure is the log's, and ends the pass.
 async fn write_waiting(
     pool: &SqlitePool,
     audit: &AuditLog,
     clock: &dyn Clock,
-) -> Result<i64, RequestError> {
+) -> Result<Option<String>, RequestError> {
     let claim = Id::random();
-    let mut last_seen = 0;
+    let mut left = None;
     let rows = sqlx::query("SELECT id, event, took_effect_at FROM unwritten_audit ORDER BY id")
         .fetch_all(pool)
         .await?;
     for row in &rows {
         let id: i64 = row.try_get("id")?;
-        last_seen = id;
         let took_effect_at: i64 = row.try_get("took_effect_at")?;
-        let event: AuditEvent = serde_json::from_str(row.try_get("event")?)?;
-        let now = clock.now();
+        let event = match read_back(id, row.try_get("event")?) {
+            Ok(event) => event,
+            Err(why) => {
+                left.get_or_insert(why);
+                continue;
+            }
+        };
+        // An unusable clock can date neither the entry nor a claim on it.
+        let now = clock.usable_now().ok_or(AuditError::Clock)?;
         let claimed = sqlx::query(
             "UPDATE unwritten_audit SET claim = ?1, claimed_at = ?2 \
              WHERE id = ?3 AND (claim IS NULL OR claimed_at <= ?4 OR claimed_at > ?2)",
@@ -156,6 +216,10 @@ async fn write_waiting(
                 .bind(id)
                 .execute(pool)
                 .await?;
+            if let AuditError::EntryTooLarge { .. } = e {
+                left.get_or_insert_with(|| format!("waiting entry {id}: {e}"));
+                continue;
+            }
             return Err(e.into());
         }
         sqlx::query("DELETE FROM unwritten_audit WHERE id = ?")
@@ -163,40 +227,58 @@ async fn write_waiting(
             .execute(pool)
             .await?;
     }
-    Ok(last_seen)
+    Ok(left)
 }
 
+/// Longest entry quoted whole in the note that it is late. Real entries are far
+/// shorter. Quoting at most doubles one, so the note always fits in the log: if it
+/// did not, every sweep would write its entry again.
+const MAX_QUOTED_BYTES: usize = 64 * 1024;
+
 /// Write `event`, followed by a note when it is late: its own time is when it was
-/// written, not when the change took effect. The note holds the entry, as another
-/// writer's entry can come between the two.
+/// written, not when the change took effect. The note holds the entry, or the
+/// length and SHA-256 of one over [`MAX_QUOTED_BYTES`], as another writer's entry
+/// can come between the two. The caller then deletes the entry, so the database must
+/// know by then that the log has to hold it.
 async fn write_one(
     audit: &AuditLog,
     event: AuditEvent,
     took_effect_at: i64,
     clock: &dyn Clock,
 ) -> Result<(), AuditError> {
-    let written = serde_json::to_string(&event)?;
-    audit.append(event).await?;
-    if clock.now().saturating_sub(took_effect_at) >= LATE_SECS {
+    let mut written = serde_json::to_string(&event)?;
+    audit.append_known(event).await?;
+    // A change made by an unusable clock has no date of its own.
+    let when = if took_effect_at >= FAR_FUTURE {
+        Some("while the server's clock was wrong".to_owned())
+    } else if clock.now().saturating_sub(took_effect_at) >= LATE_SECS {
+        Some(format!("at {took_effect_at}"))
+    } else {
+        None
+    };
+    if let Some(when) = when {
+        if written.len() > MAX_QUOTED_BYTES {
+            let digest = super::sha256_hex(&written);
+            written = format!("{} bytes, sha256 {digest}", written.len());
+        }
         let note = AuditEvent::Error {
             context: "audit".to_owned(),
-            message: format!(
-                "this entry was written late, it took effect at {took_effect_at}: {written}"
-            ),
+            message: format!("this entry was written late, it took effect {when}: {written}"),
         };
-        audit.append(note).await?;
+        audit.append_known(note).await?;
     }
     Ok(())
 }
 
-/// Write the waiting entries, waiting for that at most `wait` ([`WRITE_WAIT`]
-/// outside tests). A log that
-/// has stalled finishes on its own task whenever it can; `gate` keeps two writers
+/// Write the waiting entries, `own` among them, waiting for that at most `wait`
+/// ([`WRITE_WAIT`] outside tests), and say whether `own` are on record. A log that has
+/// stalled finishes on its own task whenever it can; `gate` keeps two writers
 /// in this process from queueing up behind it.
 async fn write_bounded(
     pool: &SqlitePool,
     audit: &Arc<AuditLog>,
     gate: &Arc<Mutex<()>>,
+    own: &StoredEntries,
     clock: &Arc<dyn Clock>,
     wait: Duration,
 ) -> EntriesWritten {
@@ -208,44 +290,40 @@ async fn write_bounded(
             write_waiting(&pool, &audit, clock.as_ref()).await
         })
     };
-    let (cause, last_seen) = match tokio::time::timeout(wait, task).await {
-        Ok(Ok(Ok(last_seen))) => (None, last_seen),
-        Ok(Ok(Err(e))) => (Some(e.to_string()), i64::MAX),
-        Ok(Err(e)) => (Some(e.to_string()), i64::MAX),
+    let (cause, stuck) = match tokio::time::timeout(wait, task).await {
+        Ok(Ok(Ok(stuck))) => (None, stuck),
+        Ok(Ok(Err(e))) => (Some(e.to_string()), None),
+        Ok(Err(e)) => (Some(e.to_string()), None),
         Err(_) => (
             Some(format!("the audit log did not answer within {wait:?}")),
-            i64::MAX,
+            None,
         ),
     };
-    // An entry another writer has claimed is that writer's to report, and so is
-    // one stored since: a call that a revocation just stopped stores its end while
-    // the revocation's own entry is being written, and that is no failure of the log.
-    let unclaimed = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM unwritten_audit WHERE claim IS NULL AND id <= ?",
-    )
-    .bind(last_seen)
-    .fetch_one(pool)
-    .await;
-    let outcome = match (&cause, unclaimed) {
-        (None, Ok(0)) => AuditOutcome::Recorded,
-        (_, Err(e)) => {
+    let outcome = match own.are_waiting(pool, cause.is_some()).await {
+        Ok(false) => AuditOutcome::Recorded,
+        Ok(true) => AuditOutcome::Missing,
+        Err(e) => {
             tracing::error!(error = %e, "could not read which audit entries are waiting");
             AuditOutcome::Missing
         }
-        _ => AuditOutcome::Missing,
     };
-    EntriesWritten { outcome, cause }
+    EntriesWritten {
+        outcome,
+        cause,
+        stuck,
+    }
 }
 
-/// Write the waiting entries from a process with no running [`Requests`], such
-/// as `warden-server agent revoke`. Returns within a few seconds even if the log
-/// has stalled; the caller reports what is left.
+/// Write the waiting entries, `own` among them, from a process with no running
+/// [`Requests`], such as `warden-server agent revoke`. Returns within a few seconds
+/// even if the log has stalled; the caller reports what is left.
 pub async fn write_entries(
     pool: &SqlitePool,
     audit: &Arc<AuditLog>,
+    own: &StoredEntries,
     clock: &Arc<dyn Clock>,
 ) -> EntriesWritten {
-    write_bounded(pool, audit, &Arc::default(), clock, WRITE_WAIT).await
+    write_bounded(pool, audit, &Arc::default(), own, clock, WRITE_WAIT).await
 }
 
 /// [`write_entries`], waiting at most `wait` instead of 2 s, so that a
@@ -255,10 +333,11 @@ pub async fn write_entries(
 pub async fn write_entries_within(
     pool: &SqlitePool,
     audit: &Arc<AuditLog>,
+    own: &StoredEntries,
     clock: &Arc<dyn Clock>,
     wait: Duration,
 ) -> EntriesWritten {
-    write_bounded(pool, audit, &Arc::default(), clock, wait).await
+    write_bounded(pool, audit, &Arc::default(), own, clock, wait).await
 }
 
 impl Requests {
@@ -271,8 +350,9 @@ impl Requests {
         *self.write_wait.write().await = wait;
     }
 
-    /// Write the waiting entries, and report loudly if any must stay waiting.
-    pub(super) async fn settle_entries(&self) -> AuditOutcome {
+    /// Write the waiting entries, report loudly if any must stay waiting, and say
+    /// whether `own`, those of the caller's change, are on record.
+    pub(super) async fn settle_entries(&self, own: &StoredEntries) -> AuditOutcome {
         #[cfg(feature = "testkit")]
         let wait = *self.write_wait.read().await;
         #[cfg(not(feature = "testkit"))]
@@ -281,11 +361,18 @@ impl Requests {
             &self.pool,
             &self.audit,
             &self.entry_writer,
+            own,
             &self.clock,
             wait,
         )
         .await;
-        if written.outcome == AuditOutcome::Missing {
+        if let Some(stuck) = &written.stuck {
+            tracing::error!(
+                cause = stuck,
+                "a waiting audit entry cannot be written, whatever the state of the log"
+            );
+        }
+        if written.cause.is_some() || written.outcome == AuditOutcome::Missing {
             let waiting = unwritten_entries(&self.pool).await;
             tracing::error!(
                 cause = written.cause.as_deref().unwrap_or("none reported"),
@@ -305,16 +392,17 @@ impl Requests {
     pub async fn record_stopped_call(&self, event: AuditEvent) {
         let stored = async {
             let row = serde_json::to_string(&event)?;
-            sqlx::query("INSERT INTO unwritten_audit (event, took_effect_at) VALUES (?, ?)")
+            let query = "INSERT INTO unwritten_audit (event, took_effect_at) VALUES (?, ?)";
+            let stored = sqlx::query(query)
                 .bind(row)
                 .bind(self.clock.now())
                 .execute(&self.pool)
                 .await?;
-            Ok::<_, RequestError>(())
+            Ok::<_, RequestError>(StoredEntries(vec![stored.last_insert_rowid()]))
         };
         match stored.await {
-            Ok(()) => {
-                self.settle_entries().await;
+            Ok(own) => {
+                self.settle_entries(&own).await;
             }
             Err(e) => {
                 tracing::error!(error = %e, "could not store the end of a stopped call; writing it to the log");
@@ -331,7 +419,7 @@ impl Requests {
     pub async fn flush_waiting_entries(&self) {
         let is_writing = self.entry_writer.try_lock().is_err();
         if !is_writing {
-            self.settle_entries().await;
+            self.settle_entries(&StoredEntries::default()).await;
         }
     }
 
@@ -380,10 +468,10 @@ mod tests {
     use warden_broker_proto::Id;
 
     use super::{
-        AuditEvent, AuditLog, AuditOutcome, Clock, EntriesWritten, commit_with_entries,
-        count_waiting_read_only, unwritten_entries, write_bounded, write_entries,
+        AuditEvent, AuditLog, AuditOutcome, Clock, EntriesWritten, StoredEntries, WRITE_WAIT,
+        commit_with_entries, count_waiting_read_only, unwritten_entries, write_bounded,
     };
-    use crate::requests::begin;
+    use crate::requests::{FAR_FUTURE, begin};
     use crate::store;
     use crate::test_wait::HANG;
 
@@ -411,7 +499,8 @@ mod tests {
     ) -> (sqlx::SqlitePool, Arc<AuditLog>, std::path::PathBuf) {
         let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
         let path = dir.path().join("audit.jsonl");
-        let audit = Arc::new(AuditLog::open(&path).await.unwrap());
+        let audit = AuditLog::open_with_database(&path, &pool).await.unwrap();
+        let audit = Arc::new(audit);
         (pool, audit, path)
     }
 
@@ -419,14 +508,36 @@ mod tests {
     /// held throughout, so the write fails however long it waits.
     const STALL_WAIT: Duration = Duration::from_millis(50);
 
-    /// [`write_entries`] from its own process, waiting at most `wait`.
+    /// Write the waiting entries as a process of its own does, all of them the
+    /// caller's, waiting at most `wait`.
     async fn write_within(
         pool: &sqlx::SqlitePool,
         audit: &Arc<AuditLog>,
         clock: &Arc<dyn Clock>,
         wait: Duration,
     ) -> EntriesWritten {
-        write_bounded(pool, audit, &Arc::default(), clock, wait).await
+        let all = sqlx::query_scalar("SELECT id FROM unwritten_audit")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+        write_bounded(
+            pool,
+            audit,
+            &Arc::default(),
+            &StoredEntries(all),
+            clock,
+            wait,
+        )
+        .await
+    }
+
+    /// [`write_within`] the real limit.
+    async fn write_entries(
+        pool: &sqlx::SqlitePool,
+        audit: &Arc<AuditLog>,
+        clock: &Arc<dyn Clock>,
+    ) -> EntriesWritten {
+        write_within(pool, audit, clock, WRITE_WAIT).await
     }
 
     async fn commit_one(pool: &sqlx::SqlitePool, now: i64) -> AuditEvent {
@@ -484,6 +595,198 @@ mod tests {
         assert!(text.contains(named.trim_matches('"')), "{text}");
     }
 
+    /// Store `event` as text to be read back, as a change of time 1000 does.
+    async fn store_raw(pool: &sqlx::SqlitePool, event: &str) {
+        sqlx::query("INSERT INTO unwritten_audit (event, took_effect_at) VALUES (?, 1000)")
+            .bind(event)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    fn error_event(message: String) -> AuditEvent {
+        AuditEvent::Error {
+            context: "test".to_owned(),
+            message,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_entry_that_can_never_be_written_does_not_hold_back_those_after_it() {
+        let too_long = error_event("x".repeat(4096));
+        let too_long = serde_json::to_string(&too_long).unwrap();
+        for (stored, why) in [
+            (r#"{"type":"from_a_newer_version"}"#, "cannot be read back"),
+            (too_long.as_str(), "not written"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (pool, audit, path) = setup(&dir).await;
+            audit.set_max_line(4096).await;
+            store_raw(&pool, stored).await;
+            let AuditEvent::Denied { id } = commit_one(&pool, 1000).await else {
+                panic!("a denial was stored");
+            };
+
+            let (_, clock) = clock_at(1000);
+            for _ in 0..2 {
+                let written = write_within(&pool, &audit, &clock, HANG).await;
+                // The one after it is in the log, once, and it is still waiting.
+                assert_eq!(crate::audit::verify(&path).unwrap(), 1);
+                assert!(
+                    std::fs::read_to_string(&path)
+                        .unwrap()
+                        .contains(id.as_str())
+                );
+                assert_eq!(unwritten_entries(&pool).await.unwrap().len(), 1);
+                assert_eq!(written.outcome, AuditOutcome::Missing);
+                // The log is not at fault, and the entry says why.
+                assert_eq!(written.cause, None);
+                let cause = written.stuck.unwrap();
+                assert!(cause.contains("entry 1") && cause.contains(why), "{cause}");
+            }
+
+            // A later change whose own entry is written is on record all the same.
+            let tx = begin(&pool).await.unwrap();
+            let own = commit_with_entries(tx, vec![event()], 1000).await.unwrap();
+            let gate = Arc::default();
+            let written = write_bounded(&pool, &audit, &gate, &own, &clock, HANG).await;
+            assert_eq!(written.outcome, AuditOutcome::Recorded);
+            assert!(written.stuck.unwrap().contains("entry 1"));
+            assert_eq!(crate::audit::verify(&path).unwrap(), 2);
+        }
+    }
+
+    /// Revoking a grant again reports on that grant's own entry only.
+    #[tokio::test]
+    async fn the_waiting_entry_of_a_revoked_grant_is_found_among_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pool, _, _) = setup(&dir).await;
+        store_raw(&pool, "not json").await;
+        let (grant, other) = (Id::random(), Id::random());
+        let revoked = AuditEvent::GrantRevoked {
+            grant_id: grant.clone(),
+            by: "owner".to_owned(),
+        };
+        let tx = begin(&pool).await.unwrap();
+        let own = commit_with_entries(tx, vec![revoked], 1000).await.unwrap();
+        assert_eq!(
+            StoredEntries::of_revoked_grant(&pool, &grant)
+                .await
+                .unwrap(),
+            own
+        );
+        assert_eq!(
+            StoredEntries::of_revoked_grant(&pool, &other)
+                .await
+                .unwrap(),
+            StoredEntries::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_late_entry_too_long_to_quote_is_noted_by_its_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pool, audit, path) = setup(&dir).await;
+        let entry = serde_json::to_string(&error_event("x".repeat(64 * 1024))).unwrap();
+        store_raw(&pool, &entry).await;
+
+        let (_, clock) = clock_at(1060);
+        let written = write_within(&pool, &audit, &clock, HANG).await;
+        assert_eq!(written.cause, None);
+        assert_eq!(written.outcome, AuditOutcome::Recorded);
+        assert_eq!(crate::audit::verify(&path).unwrap(), 2);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let note = text.lines().nth(1).unwrap();
+        assert!(note.contains(&crate::requests::sha256_hex(&entry)));
+    }
+
+    /// Its own time is that of the repair, which is not when the change was made.
+    #[tokio::test]
+    async fn an_entry_of_an_unusable_clock_is_noted_once_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pool, audit, path) = setup(&dir).await;
+        commit_one(&pool, FAR_FUTURE).await;
+        let (_, clock) = clock_at(1000);
+        let written = write_entries(&pool, &audit, &clock).await;
+        assert_eq!(written.outcome, AuditOutcome::Recorded);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("written late, it took effect while the server's clock was wrong"),
+            "{text}"
+        );
+    }
+
+    /// Whichever cause ends first, the other still holds the entries back. Then each
+    /// is written once, in order, with its note, and the last is the one the log must
+    /// hold from there on.
+    #[tokio::test]
+    async fn entries_wait_out_a_refused_log_and_an_unusable_clock_at_once() {
+        for clock_first in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (pool, audit, path) = setup(&dir).await;
+            audit.append_known(event()).await.unwrap();
+            let whole = std::fs::read(&path).unwrap();
+            // Cut at the end of an entry: only the database tells.
+            std::fs::write(&path, b"").unwrap();
+            let (time, clock) = clock_at(FAR_FUTURE);
+            audit.set_clock(Arc::clone(&clock)).await;
+            let entries = [
+                commit_one(&pool, FAR_FUTURE).await,
+                commit_one(&pool, FAR_FUTURE).await,
+            ];
+            let repair_clock = || time.0.store(1000, Ordering::SeqCst);
+            let repair_log = || std::fs::write(&path, &whole).unwrap();
+
+            for repaired in 0..2 {
+                if repaired == 1 && clock_first {
+                    repair_clock();
+                } else if repaired == 1 {
+                    repair_log();
+                }
+                let before = std::fs::read(&path).unwrap();
+                let written = write_within(&pool, &audit, &clock, HANG).await;
+                assert_eq!(written.outcome, AuditOutcome::Missing);
+                assert!(written.cause.is_some());
+                assert_eq!(unwritten_entries(&pool).await.unwrap(), entries);
+                assert_eq!(std::fs::read(&path).unwrap(), before);
+            }
+
+            repair_clock();
+            repair_log();
+            for _ in 0..2 {
+                let written = write_within(&pool, &audit, &clock, HANG).await;
+                assert_eq!(written.outcome, AuditOutcome::Recorded);
+                assert_eq!(written.cause, None);
+            }
+            assert_eq!(unwritten_entries(&pool).await.unwrap(), []);
+            let text = std::fs::read_to_string(&path).unwrap();
+            let events: Vec<AuditEvent> = text
+                .lines()
+                .skip(1)
+                .map(|line| {
+                    let line: serde_json::Value = serde_json::from_str(line).unwrap();
+                    serde_json::from_value(line["event"].clone()).unwrap()
+                })
+                .collect();
+            let note = |entry: &AuditEvent| AuditEvent::Error {
+                context: "audit".to_owned(),
+                message: format!(
+                    "this entry was written late, it took effect while the server's clock was \
+                     wrong: {}",
+                    serde_json::to_string(entry).unwrap()
+                ),
+            };
+            let [first, second] = &entries;
+            assert_eq!(
+                events,
+                [first.clone(), note(first), second.clone(), note(second)]
+            );
+            let db = dir.path().join("warden.db");
+            let known = crate::audit::known_entry_read_only(&db).await.unwrap();
+            assert_eq!(known.unwrap().seq, 5);
+        }
+    }
+
     #[tokio::test]
     async fn an_entry_written_at_once_has_no_note() {
         let dir = tempfile::tempdir().unwrap();
@@ -523,7 +826,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (pool, audit, path) = setup(&dir).await;
         // Separate handles and separate gates, as in two processes.
-        let other = Arc::new(AuditLog::open(&path).await.unwrap());
+        let other = AuditLog::open_with_database(&path, &pool).await.unwrap();
+        let other = Arc::new(other);
         for _ in 0..40 {
             commit_one(&pool, 1000).await;
         }

@@ -1,13 +1,13 @@
 //! The commands that use what is set up here: `warden ssh`, `warden http`,
-//! `warden status`, `warden revoke` and `warden setup git`.
+//! `warden status` and `warden setup git`.
 
 use anyhow::{Context as _, Result};
-use warden_broker_proto::{Id, SecretName, TargetName};
+use warden_broker_proto::{SecretName, TargetName};
 
 use crate::client::CallError;
 use crate::{
-    EXIT_CALL_STOPPED, EXIT_HTTP_FAIL, EXIT_NO_GRANT, EXIT_REVOKED, Exit, agent, client,
-    github_token, guidance, http, local_time, recover, setup_git, ssh, unix_now,
+    EXIT_CALL_STOPPED, EXIT_HTTP_FAIL, EXIT_NO_GRANT, EXIT_REVOKED, Exit, agent, client, guidance,
+    http, local_time, recover, setup_git, ssh, unix_now,
 };
 
 pub(crate) async fn run_setup_git(local: bool) -> Result<()> {
@@ -129,8 +129,8 @@ pub(crate) async fn status() -> Result<()> {
     let local = recover::local_grant_ids()?;
     let (_, client) = client()?;
     println!("broker grants:");
-    for g in client.grants().await? {
-        println!("{}", recover::broker_grant_line(&g, &local));
+    for g in client.listed_grants().await? {
+        println!("{}", recover::listed_grant_line(&g, &local));
     }
     recover::print_pending(&client).await
 }
@@ -142,35 +142,6 @@ fn local_subject(record: &agent::GrantRecord) -> String {
         agent::Route::Direct => format!("{user}@{host}:{port}"),
         agent::Route::Relay => format!("{user} via relay {host}:{port}"),
     }
-}
-
-pub(crate) async fn revoke(grant: &Id) -> Result<()> {
-    // Stop the local agent first: the grant is unusable here whatever the
-    // broker answers.
-    let ssh = agent::discard_grant(grant);
-    let api = http::discard(grant);
-    let broker = async {
-        let (_, client) = client()?;
-        client.revoke(grant).await?;
-        Ok::<(), anyhow::Error>(())
-    };
-    let (broker, github) = tokio::join!(broker, github_token::discard(grant));
-    broker?;
-    let local = local_cleanup(ssh, api, github)
-        .context("broker revoked the grant, but local cleanup failed")?;
-    eprintln!(
-        "revoked grant {grant}{}",
-        if local {
-            " and removed its local state"
-        } else {
-            ""
-        }
-    );
-    Ok(())
-}
-
-fn local_cleanup(ssh: Result<bool>, api: Result<bool>, github: Result<bool>) -> Result<bool> {
-    Ok(ssh? | api? | github?)
 }
 
 #[cfg(test)]

@@ -8,22 +8,30 @@
 //! hash covers. Events carry only ids, names, fingerprints and free-text
 //! summaries; they must never contain secrets.
 
-use std::fs::{File, TryLockError};
+use std::fs::{File, Metadata, TryLockError};
 use std::io::Write as _;
-use std::os::unix::fs::FileExt as _;
-use std::path::Path;
+use std::os::unix::fs::{FileExt as _, MetadataExt as _};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 
+use self::known::Search;
+use crate::requests::{Clock, SystemClock};
+
+mod accept;
+mod known;
 mod open;
 #[cfg(feature = "testkit")]
 mod stall;
 
-pub use self::open::verify;
+pub use self::accept::Standing;
+pub use self::known::{KnownEntry, known_entry_read_only};
+pub use self::open::{verify, verify_holding};
 #[cfg(feature = "testkit")]
 pub use self::stall::AppendStall;
 
@@ -95,26 +103,55 @@ pub enum AuditError {
     /// An earlier append failed or was cancelled; restart to repair the log.
     #[error("audit log poisoned by an earlier failed append; restart to repair")]
     Poisoned,
-    /// The log was shorter under the file lock than the prefix already verified
-    /// without it, or the last line of that prefix changed. Only a torn tail
-    /// past the last complete line is ever cut, so something other than warden
-    /// changed the log while it was being opened; it is refused, not repaired.
-    #[error("audit log's first {verified} bytes changed while it was being opened")]
+    /// The log is shorter than the part this process already verified or wrote,
+    /// or the last line of that part changed. Only a torn tail past the last
+    /// complete line is ever cut, so something other than warden changed the log
+    /// while it was open or being opened; it is refused, not repaired.
+    #[error(
+        "audit log's first {verified} bytes were cut or changed by something other than warden"
+    )]
     PrefixChanged {
-        /// Length of the prefix verified before taking the lock.
+        /// Length of the part that was verified or written.
         verified: u64,
     },
+    /// The open file is no longer the one at the log's path: it was moved,
+    /// deleted or replaced, and entries written to it would go unseen.
+    #[error("audit log was moved, deleted or replaced while it was open")]
+    Replaced,
     /// An entry's line would be longer than any line the log reads back. It
     /// was not written, and the log stays usable.
     #[error(
-        "audit entry of type {kind} is {bytes} bytes, more than the {MAX_LINE_BYTES} the log can read back; not written"
+        "audit entry of type {kind} is {bytes} bytes, more than the {limit} the log can read back; not written"
     )]
     EntryTooLarge {
         /// The event's type, as on its line.
         kind: String,
         /// Length of its line, newline excluded.
         bytes: usize,
+        /// The longest line the log takes.
+        limit: usize,
     },
+    /// The log does not hold the last entry the database knows: it was cut, replaced
+    /// or restored from an older copy, even if what is there verifies on its own.
+    #[error(
+        "the audit log ends at entry {last} and does not hold entry {} (hash {}), the last one \
+         warden's database knows: it was cut, replaced or restored from an older copy. Put the \
+         whole log back, or run `warden-server audit accept` to see what is missing",
+        .known.seq, .known.hash
+    )]
+    KnownEntryMissing {
+        /// The entry it should hold.
+        known: KnownEntry,
+        /// Number of its last entry, 0 if it is empty or there is no file.
+        last: u64,
+    },
+    /// The database could not say which entry the log must hold.
+    #[error("cannot read the last known audit entry from the database: {0}")]
+    KnownEntryUnreadable(String),
+    /// The entry is in the log, but the database does not know it, so a cut that
+    /// removes it could go unnoticed until a later entry is stored.
+    #[error("cannot store the last known audit entry in the database: {0}")]
+    KnownEntryNotStored(String),
     /// Another writer held the file lock for too long.
     #[error("timed out waiting for the audit log lock")]
     LockTimeout,
@@ -126,7 +163,7 @@ pub enum AuditError {
         reason: String,
     },
     /// The system clock is before 1970 or out of range.
-    #[error("system clock unusable")]
+    #[error("the server's clock is wrong, so the audit log cannot date an entry")]
     Clock,
     /// The log could not be kept private to warden's user.
     #[error(transparent)]
@@ -169,6 +206,15 @@ const LOCK_WAIT: Duration = Duration::from_secs(5);
 /// Longest pause between attempts to take the file lock.
 const LOCK_BACKOFF_MAX: Duration = Duration::from_millis(50);
 
+/// How long an append waits for the database, before and again after it writes. A
+/// database that hangs must not hold up the log: refusals and the ends of sessions
+/// are recorded while it does. Waiting for a connection alone could otherwise take
+/// 30 s.
+const DATABASE_WAIT: Duration = Duration::from_secs(2);
+
+/// Why an entry could not be read or stored within [`DATABASE_WAIT`].
+const DATABASE_LATE: &str = "the database did not answer in time";
+
 /// Bytes read from the end of the file per step when looking for the last line.
 const TAIL_WINDOW: u64 = 4096;
 
@@ -195,14 +241,10 @@ fn len_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-fn unix_now() -> Result<i64, AuditError> {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| AuditError::Clock)?
-            .as_secs(),
-    )
-    .map_err(|_| AuditError::Clock)
+/// The time of a new entry. An unusable clock dates none, so whatever gives access,
+/// and writes its entry first, does not happen.
+fn entry_time(clock: &dyn Clock) -> Result<i64, AuditError> {
+    clock.usable_now().ok_or(AuditError::Clock)
 }
 
 /// An exclusive advisory lock on the log file, shared by every process and
@@ -353,15 +395,19 @@ fn read_last_link(file: &File, len: u64) -> Result<(Head, Vec<u8>), AuditError> 
     }
 }
 
-/// Serialize `event` as the line after `head`, newline included, and return
-/// it with the head after it. Writes nothing.
+/// Serialize `event`, dated `ts`, as the line after `head`, newline included, and
+/// return it with the head after it. Writes nothing.
 ///
 /// # Errors
-/// [`AuditError::EntryTooLarge`] if the line would be longer than
-/// [`MAX_LINE_BYTES`], which the log could not read back; or if the clock or
+/// [`AuditError::EntryTooLarge`] if the line would be longer than `limit`
+/// ([`MAX_LINE_BYTES`] outside tests), which the log could not read back; or if
 /// serialization fails.
-fn encode_line(head: &Head, event: &AuditEvent) -> Result<(Vec<u8>, Head), AuditError> {
-    let ts = unix_now()?;
+fn encode_line(
+    head: &Head,
+    event: &AuditEvent,
+    ts: i64,
+    limit: usize,
+) -> Result<(Vec<u8>, Head), AuditError> {
     let seq = head.seq + 1;
     let hash = compute_hash(&head.hash, &Body { seq, ts, event })?;
     let line = Line {
@@ -372,7 +418,7 @@ fn encode_line(head: &Head, event: &AuditEvent) -> Result<(Vec<u8>, Head), Audit
         hash: hash.clone(),
     };
     let mut json = serde_json::to_vec(&line)?;
-    if json.len() > MAX_LINE_BYTES {
+    if json.len() > limit {
         let kind = event_kind(&json);
         // The event's content may hold secrets or be huge: only its type and size.
         tracing::error!(
@@ -384,6 +430,7 @@ fn encode_line(head: &Head, event: &AuditEvent) -> Result<(Vec<u8>, Head), Audit
         return Err(AuditError::EntryTooLarge {
             kind: kind.to_owned(),
             bytes: json.len(),
+            limit,
         });
     }
     json.push(b'\n');
@@ -420,9 +467,9 @@ fn write_line(file: &File, json: &[u8]) -> Result<(), AuditError> {
     Ok(())
 }
 
-/// Write `event` as the line after `head` and fsync it.
-fn write_event(file: &File, head: &Head, event: &AuditEvent) -> Result<Head, AuditError> {
-    let (json, next) = encode_line(head, event)?;
+/// Write `event`, dated `ts`, as the line after `head` and fsync it.
+fn write_event(file: &File, head: &Head, event: &AuditEvent, ts: i64) -> Result<Head, AuditError> {
+    let (json, next) = encode_line(head, event, ts, MAX_LINE_BYTES)?;
     write_line(file, &json)?;
     Ok(next)
 }
@@ -430,43 +477,78 @@ fn write_event(file: &File, head: &Head, event: &AuditEvent) -> Result<Head, Aud
 /// Why a blocking append failed.
 enum Failure {
     /// Nothing was written: the lock could not be taken, the file could not
-    /// be read to re-sync, or the entry could not be encoded or is too long
-    /// to read back. A later append simply tries again.
+    /// be read to re-sync, the clock cannot date the entry, or it could not be
+    /// encoded or is too long to read back. A later append simply tries again.
     NotWritten(AuditError),
     /// A write or fsync failed; the file tail is untrustworthy.
     Write(AuditError),
 }
 
-/// Append `event` under the file lock, waiting at most `lock_wait` for it,
-/// first re-syncing from the file if another writer (or an earlier append of
-/// this handle whose result was lost) changed it since `cached`. Blocking.
-fn append_blocking(
-    file: &File,
-    lock_wait: Duration,
-    cached: Head,
-    event: &AuditEvent,
-) -> Result<Head, Failure> {
-    let _lock = FileLock::acquire_within(file, lock_wait).map_err(Failure::NotWritten)?;
-    let len = file
-        .metadata()
-        .map_err(|e| Failure::NotWritten(e.into()))?
-        .len();
-    let mut head = cached;
-    if len != head.len {
-        let (last, tail) = read_last_link(file, len).map_err(Failure::NotWritten)?;
-        let (synced, record) = repair_tail(file, last, &tail).map_err(Failure::Write)?;
-        head = synced;
-        if let Some(record) = record {
-            head = write_event(file, &head, &record).map_err(Failure::Write)?;
-        }
-    }
-    let (json, next) = encode_line(&head, event).map_err(Failure::NotWritten)?;
+/// Append `event` under the file lock, first re-syncing from the file, and return
+/// the position after it. Blocking.
+fn append_blocking(state: &State, event: &AuditEvent) -> Result<Head, Failure> {
+    let file = &state.file;
+    let _lock = FileLock::acquire_within(file, state.lock_wait).map_err(Failure::NotWritten)?;
+    let (head, rest) = read_since(state).map_err(|e| {
+        tracing::error!(
+            target: "audit",
+            last_entry = state.head.seq,
+            error = %e,
+            "the audit log does not follow the last entry known here; new entry refused"
+        );
+        Failure::NotWritten(e)
+    })?;
+    // Before a repair, which changes the file and must be able to record that.
+    let ts = entry_time(state.clock.as_ref()).map_err(Failure::NotWritten)?;
+    let head = open::repair(file, head, rest, ts).map_err(Failure::Write)?;
+    let (json, next) =
+        encode_line(&head, event, ts, state.max_line).map_err(Failure::NotWritten)?;
     write_line(file, &json).map_err(Failure::Write)?;
     Ok(next)
 }
 
+/// Whether the file open as `open` is the one at the log's path, `at_path`. A file
+/// mounted on its own stays at its path after the host deleted or replaced it, but
+/// then has no name left.
+fn is_still_at_path(open: &Metadata, at_path: &Metadata) -> bool {
+    open.nlink() > 0 && (at_path.dev(), at_path.ino()) == (open.dev(), open.ino())
+}
+
+/// Verify what other writers added since this process's last known entry, after
+/// checking that the log is still the file at its path and still holds that entry,
+/// and check that it holds the last entry the database knows. Changes nothing.
+/// Blocking; call under the file lock.
+fn read_since(state: &State) -> Result<(Head, open::Rest), AuditError> {
+    let open = state.file.metadata()?;
+    match std::fs::metadata(&state.path) {
+        Ok(at_path) if is_still_at_path(&open, &at_path) => {}
+        Ok(_) => return Err(AuditError::Replaced),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(AuditError::Replaced),
+        Err(e) => return Err(e.into()),
+    }
+    if open.len() != state.head.len {
+        // A last line that is no valid entry is reported as that.
+        read_last_link(&state.file, open.len())?;
+    }
+    if state.holds_known {
+        return open::read_on(&state.file, state.head.clone(), &mut Search::new(None));
+    }
+    let mut search = Search::new(state.known.as_ref());
+    search.see(&state.head);
+    let (head, rest) = open::read_on(&state.file, state.head.clone(), &mut search)?;
+    if search.finish(head.seq).is_err() {
+        // Neither the last entry known here nor a later one: read the earlier ones.
+        open::verify_prefix(&state.file, &mut search)?;
+        search.finish(head.seq)?;
+    }
+    Ok((head, rest))
+}
+
 struct State {
     file: File,
+    /// Where `file` was opened, and must still be.
+    path: PathBuf,
+    /// The last entry this process verified or wrote.
     head: Head,
     /// Set when a write or fsync failed; the file tail is untrustworthy until
     /// the log is reopened.
@@ -474,6 +556,78 @@ struct State {
     /// How long an append waits for the file lock: [`LOCK_WAIT`], unless a
     /// test set another with [`AuditLog::set_lock_wait`].
     lock_wait: Duration,
+    /// Longest line an append writes: [`MAX_LINE_BYTES`], unless a test set another
+    /// with [`AuditLog::set_max_line`].
+    max_line: usize,
+    /// What dates the entries: the system clock, unless a test set another with
+    /// [`AuditLog::set_clock`].
+    clock: Arc<dyn Clock>,
+    /// The database that keeps the last entry known, for every process. `None` in
+    /// [`AuditLog::open_any`].
+    database: Option<SqlitePool>,
+    /// The last entry the database knew when last asked.
+    known: Option<KnownEntry>,
+    /// Whether the log was seen to hold `known`.
+    holds_known: bool,
+}
+
+impl State {
+    /// The log open as `file`, verified up to `head`, with no database.
+    fn new(file: File, path: PathBuf, head: Head) -> Self {
+        Self {
+            file,
+            path,
+            head,
+            poisoned: false,
+            lock_wait: LOCK_WAIT,
+            max_line: MAX_LINE_BYTES,
+            clock: Arc::new(SystemClock),
+            database: None,
+            known: None,
+            holds_known: true,
+        }
+    }
+
+    /// Ask the database again which entry the log must hold: another process may
+    /// have added entries, or accepted another log.
+    ///
+    /// If the database does not answer, the last answer and what this process wrote
+    /// itself still stand. Refusing the entry would only lose it: whatever gives
+    /// access needs the database too, and the next answer is checked in full.
+    async fn ask_known(&mut self) {
+        let Some(database) = &self.database else {
+            return;
+        };
+        let known = tokio::time::timeout(DATABASE_WAIT, known::load(database))
+            .await
+            .unwrap_or_else(|_| Err(AuditError::KnownEntryUnreadable(DATABASE_LATE.to_owned())));
+        match known {
+            Ok(known) if known == self.known => {}
+            Ok(known) => {
+                self.known = known;
+                self.holds_known = false;
+            }
+            Err(e) => tracing::error!(
+                target: "audit",
+                error = %e,
+                "checking the log against the last entry read earlier instead"
+            ),
+        }
+    }
+
+    /// Store the last entry written as the last one known.
+    async fn store_known(&mut self) -> Result<(), AuditError> {
+        let Some(database) = &self.database else {
+            return Ok(());
+        };
+        let written = KnownEntry::from(&self.head);
+        tokio::time::timeout(DATABASE_WAIT, known::advance(database, &written))
+            .await
+            .map_err(|_| AuditError::KnownEntryNotStored(DATABASE_LATE.to_owned()))??;
+        self.known = Some(written);
+        self.holds_known = true;
+        Ok(())
+    }
 }
 
 /// Handle to the append-only audit log.
@@ -492,20 +646,71 @@ fn join_error(e: tokio::task::JoinError) -> AuditError {
 }
 
 impl AuditLog {
-    fn from_parts(file: File, head: Head) -> Self {
+    fn from_parts(file: File, path: PathBuf, head: Head) -> Self {
+        Self::from_state(State::new(file, path, head))
+    }
+
+    fn from_state(state: State) -> Self {
         Self {
-            state: Arc::new(Mutex::new(State {
-                file,
-                head,
-                poisoned: false,
-                lock_wait: LOCK_WAIT,
-            })),
+            state: Arc::new(Mutex::new(state)),
             #[cfg(feature = "testkit")]
             stall: Arc::default(),
         }
     }
 
-    /// Open (creating with mode 0600 if absent) and resume the chain.
+    /// Open the log at `path` as every process of a deployment must: it has to hold
+    /// the last entry that `database` knows, and each append is checked against that
+    /// entry and moves it forward. The first time, `database` knows none, and takes
+    /// the last entry of the log once the log is verified.
+    ///
+    /// A log that was cut, emptied, replaced or restored from an older copy is
+    /// refused and not changed, and a missing one is not created, unless the database
+    /// knows no entry. A log ahead of the database, as a crash or an older database
+    /// leaves it, is fine. [`AuditLog::accept`] takes another log on purpose.
+    ///
+    /// A new log is created with mode 0600. An existing
+    /// log is fully verified first, streaming: up to its last
+    /// complete line without the file lock, so other writers keep appending
+    /// meanwhile, then under the lock only what they appended since. A log
+    /// with corruption in a complete line or a broken chain is refused, and so
+    /// is one whose verified part changed before the lock was taken. A torn
+    /// final line (crash mid-append) is repaired under the lock: a valid one is
+    /// newline-terminated, a partial one is truncated and the repair is
+    /// recorded on the chain.
+    ///
+    /// # Errors
+    /// [`AuditError::KnownEntryMissing`]; as for a log that does not verify; or if
+    /// the database cannot be read or written.
+    pub async fn open_with_database(
+        path: &Path,
+        database: &SqlitePool,
+    ) -> Result<Self, AuditError> {
+        // Read before the log: an entry added in between is then in what is read.
+        let known = known::load(database).await?;
+        let opened = path.to_owned();
+        let (file, head) =
+            tokio::task::spawn_blocking(move || open::open_blocking(&opened, known.as_ref()))
+                .await
+                .map_err(join_error)??;
+        let mut state = State::new(file, path.to_owned(), head);
+        state.database = Some(database.clone());
+        state.store_known().await?;
+        Ok(Self::from_state(state))
+    }
+
+    /// Open the log at `path`, whatever a database knows of it. For tests of the log
+    /// alone: only they can build this, and what ships uses
+    /// [`AuditLog::open_with_database`].
+    ///
+    /// # Errors
+    /// As for [`AuditLog::open_with_database`], without the database's.
+    #[cfg(any(test, feature = "testkit"))]
+    pub async fn open(path: &Path) -> Result<Self, AuditError> {
+        Self::open_any(path).await
+    }
+
+    /// Open (creating with mode 0600 if absent) and resume the chain, without
+    /// checking what the database knows.
     ///
     /// An existing log is fully verified first, streaming: up to its last
     /// complete line without the file lock, so other writers keep appending
@@ -519,12 +724,12 @@ impl AuditLog {
     /// # Errors
     /// Returns an [`AuditError`] on I/O failure, lock timeout, if the existing
     /// log is invalid, or [`AuditError::PrefixChanged`].
-    pub async fn open(path: &Path) -> Result<Self, AuditError> {
-        let path = path.to_owned();
-        let (file, head) = tokio::task::spawn_blocking(move || open::open_blocking(&path))
+    async fn open_any(path: &Path) -> Result<Self, AuditError> {
+        let opened = path.to_owned();
+        let (file, head) = tokio::task::spawn_blocking(move || open::open_blocking(&opened, None))
             .await
             .map_err(join_error)??;
-        Ok(Self::from_parts(file, head))
+        Ok(Self::from_parts(file, path.to_owned(), head))
     }
 
     /// Hold every append whose entry `filter` picks, with no time limit, until the
@@ -545,31 +750,61 @@ impl AuditLog {
         self.state.lock().await.lock_wait = wait;
     }
 
-    /// Append `event`, fsyncing before returning.
+    /// Append `event`, fsyncing before returning, and store it as the last entry
+    /// known. If only that last step fails, the entry is on record: this succeeds
+    /// and logs an error, and the next append stores a later one.
     ///
-    /// Cancel-safe: the write runs on a blocking thread that owns this
+    /// Call this with no write transaction open on the database: it writes to it.
+    ///
+    /// Cancel-safe: the write runs on a task that owns this
     /// handle's state, so dropping the returned future neither interrupts the
     /// write nor loses its effect on the chain position.
     ///
     /// # Errors
     /// Returns an [`AuditError`] if the lock cannot be taken within 5 s
     /// ([`AuditError::LockTimeout`]), the entry is longer than the log can
-    /// read back ([`AuditError::EntryTooLarge`], nothing written), or the line
-    /// cannot be written durably; after a failed write or fsync the log is
+    /// read back ([`AuditError::EntryTooLarge`], nothing written), the clock cannot
+    /// date it ([`AuditError::Clock`], nothing written), the log no longer
+    /// holds the last entry known here or in the database (nothing written), or the
+    /// line cannot be written durably; after a failed write or fsync the log is
     /// poisoned.
     pub async fn append(&self, event: AuditEvent) -> Result<(), AuditError> {
+        match self.append_known(event).await {
+            Err(e @ AuditError::KnownEntryNotStored(_)) => {
+                tracing::error!(target: "audit", error = %e, "the entry is in the log");
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    /// [`AuditLog::append`], failing also if the entry is in the log but could not be
+    /// stored as the last one known. For an entry whose only other copy is deleted
+    /// once this succeeds: until then a cut that removes it could go unnoticed.
+    ///
+    /// # Errors
+    /// As for [`AuditLog::append`], and [`AuditError::KnownEntryNotStored`].
+    pub(crate) async fn append_known(&self, event: AuditEvent) -> Result<(), AuditError> {
         #[cfg(feature = "testkit")]
         self.stall.pass(&event).await;
         let mut state = Arc::clone(&self.state).lock_owned().await;
         if state.poisoned {
             return Err(AuditError::Poisoned);
         }
-        tokio::task::spawn_blocking(move || {
-            let cached = state.head.clone();
-            match append_blocking(&state.file, state.lock_wait, cached, &event) {
+        tokio::spawn(async move {
+            // Before the log is read, as when opening it.
+            state.ask_known().await;
+            let (mut state, written) = tokio::task::spawn_blocking(move || {
+                let written = append_blocking(&state, &event);
+                (state, written)
+            })
+            .await
+            .map_err(join_error)?;
+            match written {
                 Ok(head) => {
                     state.head = head;
-                    Ok(())
+                    state.holds_known = true;
+                    state.store_known().await
                 }
                 Err(Failure::NotWritten(e)) => Err(e),
                 Err(Failure::Write(e)) => {
@@ -590,7 +825,18 @@ impl AuditLog {
     pub(crate) fn unwritable(path: &Path) -> Self {
         std::fs::write(path, "").unwrap();
         let read_only = File::open(path).unwrap();
-        Self::from_parts(read_only, Head::genesis())
+        Self::from_parts(read_only, path.to_owned(), Head::genesis())
+    }
+
+    /// Refuse each entry from now on whose line is over `bytes`, instead of the
+    /// 16 MiB the log reads back, so that a test need not write that much.
+    pub(crate) async fn set_max_line(&self, bytes: usize) {
+        self.state.lock().await.max_line = bytes;
+    }
+
+    /// Date each entry from now on by `clock` instead of the system clock.
+    pub(crate) async fn set_clock(&self, clock: Arc<dyn Clock>) {
+        self.state.lock().await.clock = clock;
     }
 }
 
@@ -599,6 +845,7 @@ mod tests {
     use warden_broker_proto::Id;
 
     use super::*;
+    use crate::requests::FAR_FUTURE;
 
     /// Pins the exact on-disk format and hash of one line: changing either
     /// breaks verification of every existing log.
@@ -635,7 +882,12 @@ mod tests {
             "c6eb8215a82f820edf38173bbbf9328156ba10a3caabedf2713f026a5a726c68"
         );
         let mut head = Head::genesis();
-        open::verify_lines(&mut format!("{json}\n").as_bytes(), &mut head).unwrap();
+        open::verify_lines(
+            &mut format!("{json}\n").as_bytes(),
+            &mut head,
+            &mut Search::new(None),
+        )
+        .unwrap();
         assert_eq!((head.seq, head.hash), (1, line.hash));
     }
 
@@ -665,7 +917,7 @@ mod tests {
         };
         let text = format!("{}\n", serde_json::to_string(&line).unwrap());
         let mut head = Head::genesis();
-        open::verify_lines(&mut text.as_bytes(), &mut head).unwrap();
+        open::verify_lines(&mut text.as_bytes(), &mut head, &mut Search::new(None)).unwrap();
         assert_eq!((head.seq, head.hash), (1, hash));
     }
 
@@ -686,7 +938,7 @@ mod tests {
         std::fs::write(&path, "").unwrap();
         // A read-only handle makes every write fail without any test hook in production code.
         let read_only = std::fs::File::open(&path).unwrap();
-        let log = AuditLog::from_parts(read_only, Head::genesis());
+        let log = AuditLog::from_parts(read_only, path.clone(), Head::genesis());
         let event = || AuditEvent::Denied { id: Id::random() };
 
         assert!(matches!(log.append(event()).await, Err(AuditError::Io(_))));
@@ -695,6 +947,51 @@ mod tests {
             Err(AuditError::Poisoned)
         ));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+    }
+
+    struct At(i64);
+
+    impl Clock for At {
+        fn now(&self) -> i64 {
+            self.0
+        }
+    }
+
+    /// Cutting a torn line and recording that go together: without a date for the
+    /// record the file stays as it is, and the log works again with the clock.
+    #[tokio::test]
+    async fn an_unusable_clock_leaves_a_torn_line_for_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let log = AuditLog::open(&path).await.unwrap();
+        let event = || AuditEvent::Denied { id: Id::random() };
+        log.append(event()).await.unwrap();
+        let mut torn = std::fs::read_to_string(&path).unwrap();
+        torn.push_str("{\"seq\":2,");
+        std::fs::write(&path, &torn).unwrap();
+
+        log.set_clock(Arc::new(At(FAR_FUTURE))).await;
+        for _ in 0..2 {
+            let got = log.append(event()).await;
+            assert!(matches!(got, Err(AuditError::Clock)), "{got:?}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), torn);
+        }
+
+        log.set_clock(Arc::new(At(5))).await;
+        log.append(event()).await.unwrap();
+        // The first entry, the record of the cut and the new entry.
+        assert_eq!(open::verify(&path).unwrap(), 3);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("discarded torn tail"), "{text}");
+    }
+
+    #[test]
+    fn an_unusable_clock_dates_no_entry() {
+        assert_eq!(entry_time(&At(5)).unwrap(), 5);
+        assert!(matches!(
+            entry_time(&At(FAR_FUTURE)),
+            Err(AuditError::Clock)
+        ));
     }
 
     /// An `Error` event whose line after `head` is exactly `bytes` long,
@@ -706,7 +1003,7 @@ mod tests {
         };
         let line = Line {
             seq: head.seq + 1,
-            ts: unix_now().unwrap(),
+            ts: SystemClock.now(),
             prev: head.hash.clone(),
             event: event(String::new()),
             hash: GENESIS.to_owned(),
@@ -729,7 +1026,7 @@ mod tests {
         let too_long = error_event_of_line_len(&head, MAX_LINE_BYTES + 1);
         assert!(matches!(
             log.append(too_long).await,
-            Err(AuditError::EntryTooLarge { ref kind, bytes })
+            Err(AuditError::EntryTooLarge { ref kind, bytes, .. })
                 if kind == "error" && bytes == MAX_LINE_BYTES + 1
         ));
         // Not a byte was written, and the log is not poisoned.
@@ -740,6 +1037,22 @@ mod tests {
         assert_eq!(open::verify(&path).unwrap(), 2);
         drop(log);
         AuditLog::open(&path).await.unwrap();
+    }
+
+    /// A file mounted on its own is still found at its path after the host deleted
+    /// it, as the one open: only its link count tells.
+    #[test]
+    fn a_deleted_file_is_not_the_log_even_if_its_path_still_leads_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        std::fs::write(&path, "").unwrap();
+        let file = File::open(&path).unwrap();
+        let at_path = file.metadata().unwrap();
+        assert!(is_still_at_path(&file.metadata().unwrap(), &at_path));
+
+        std::fs::remove_file(&path).unwrap();
+        let at_path = file.metadata().unwrap();
+        assert!(!is_still_at_path(&file.metadata().unwrap(), &at_path));
     }
 
     #[tokio::test]

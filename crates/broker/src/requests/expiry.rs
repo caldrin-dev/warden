@@ -23,12 +23,13 @@ impl Requests {
         }
     }
 
-    /// Expire every pending request past its deadline.
+    /// Expire every pending request past its deadline. Does nothing while the clock
+    /// is unusable, as everything would be past it.
     ///
     /// # Errors
     /// Storage or audit failures.
     pub async fn sweep_expired(&self) -> Result<u64, RequestError> {
-        crate::delegate::expire(&self.pool, self.clock.now()).await?;
+        crate::delegate::expire(&self.pool, self.clock.as_ref()).await?;
         let expired = self.expire_due(Scope::All).await?;
         u64::try_from(expired.len()).map_err(|_| RequestError::Internal("count out of range"))
     }
@@ -36,12 +37,16 @@ impl Requests {
     /// Forget the nonces of signed requests whose retention has ended (see
     /// [`crate::signed::NONCE_RETENTION_SECS`]). Sweep closed controller
     /// operations after the longest budget window. Return the number of
-    /// signed nonces removed. Closed launch tombstones stay in place.
+    /// signed nonces removed. Closed launch tombstones stay in place. Does nothing
+    /// while the clock is unusable: once it is repaired, a forgotten nonce could be
+    /// used again.
     ///
     /// # Errors
     /// Storage failures.
     pub async fn sweep_nonces(&self) -> Result<u64, RequestError> {
-        let now = self.clock.now();
+        let Some(now) = self.clock.usable_now() else {
+            return Ok(0);
+        };
         sqlx::query(
             "DELETE FROM native_requests WHERE expires <= ? AND EXISTS
             (SELECT 1 FROM native_closed c WHERE c.delegate=native_requests.delegate
@@ -59,7 +64,9 @@ impl Requests {
     }
 
     async fn expire_due_now(&self, scope: &Scope) -> Result<Vec<Id>, RequestError> {
-        let now = self.clock.now();
+        let Some(now) = self.clock.usable_now() else {
+            return Ok(Vec::new());
+        };
         let mut tx = begin(&self.pool).await?;
         let query = match scope {
             Scope::All => sqlx::query(
@@ -93,8 +100,8 @@ impl Requests {
             .iter()
             .map(|id| AuditEvent::Expired { id: id.clone() })
             .collect();
-        commit_with_entries(tx, events, now).await?;
-        self.settle_entries().await;
+        let entries = commit_with_entries(tx, events, now).await?;
+        self.settle_entries(&entries).await;
         for id in &ids {
             self.bus.publish(id);
         }

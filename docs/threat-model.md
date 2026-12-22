@@ -248,8 +248,13 @@ change.
     can then reach the log out of order. An entry written meanwhile by a change that
     does wait for the log, such as a new request, can also come before it: the log's
     order is the order of writing, and only the entries that wait in the database
-    can trail their change. A crash just after writing one can write it
-    twice, and its claim holds it back for up to 5 minutes.
+    can trail their change. One can be written more than once:
+    after a crash just after writing it, or when the database is too slow or busy to record
+    that it is in the log or to remove it. Its claim can hold it back for up to 5 minutes,
+    and a write that takes longer than that lets another writer take it too. An entry that cannot be
+    written on its own account, because this version cannot read it back (after a
+    downgrade) or it is too long for the log, stays in the database with the warnings
+    below, and those after it are written.
   - The owner sees it. The grants page warns for as long as any entry is waiting,
     whatever the page reloads for. A revocation also sends a notification, with the
     grant id or agent name, because an agent can revoke its own grant with no owner
@@ -325,7 +330,8 @@ change.
   ` (truncated)`: the reason of `commit_signing_refused`, `github_token_refused`,
   `release_refused` and `notify_failed`, and the message of an `error` entry. The one
   exception is the `error` entry that follows an entry written late, which quotes that entry
-  whole and so takes at most about twice its size. The rest of the text in entries is bounded
+  whole and so takes at most about twice its size (or gives its length and SHA-256, for an entry
+  over 64 KiB). The rest of the text in entries is bounded
   where it is accepted: names, ids, digests and fingerprints of a fixed form, fixed phrases,
   a request's summary (a goal of at most 500 characters without control characters, so at
   most 2000 bytes, and a session label of at most 64 characters), and a signed commit's
@@ -361,6 +367,38 @@ change.
   in the unlocked pass is read again under the lock, which alone decides, so a torn tail
   repaired meanwhile is not taken for corruption. Reading and `audit verify` keep at most
   one line in memory, and refuse a line over 16 MiB.
+- **warden does not follow a log that was cut or replaced.** After each entry, its number and
+  hash are stored in the database. The server and every `warden-server` command that writes to
+  the log check, when they open it and before each entry, that it holds the entry the database
+  knows. A running server also checks, before each entry and
+  under the file lock, that the file at the log's path is the one it has open, that
+  the last entry it knows is still where it was, and that whatever follows, such as the entries of
+  a `warden-server` command, continues the chain from there. Otherwise it refuses the entry,
+  changes nothing in the file and logs an error, and what gives access stops as above.
+  It goes on by itself if the log is put back. A server does not start on such a log. A command
+  that revokes still revokes, and its entries stay in the database rather than go to a log that
+  may be replaced again. Only the owner can take another log, with `warden-server audit accept`
+  on the host, which records the missing entry. See
+  [what to do](deployment.md#if-the-audit-log-was-cut-or-replaced).
+- **These cuts are still accepted**, and only a copy of the log off the host shows them:
+  - One made with a matching change to the database: an older copy of both, or an edit of the
+    stored entry. Whoever controls the host can do that.
+  - One made while the database knows no entry: before the first start with a version that
+    stores it, or with a new database or one restored from before then. That start takes the
+    log as it is.
+  - One that removes only entries the database does not know yet: those written just before a
+    crash that came between the two writes, or while the database could not be written, which
+    the server's log reports as an error. A running server still knows them. An entry that
+    waited in the database is deleted there only once the later of the two writes succeeded.
+  - After an older database is restored, one that removes only entries later than that copy.
+
+  An earlier entry edited in place is not a cut: a running server rereads the last entry, not
+  the whole file, so `audit verify` or the next start finds it, not the next entry. If the
+  database cannot be read when an entry is written, or does not answer within 2 s, the log is
+  checked against the last entry
+  read or written before, and in full once the database answers. And a log file mounted into a
+  container on its own and then renamed on the host is still the file the server has open:
+  mount its directory instead.
 - **warden does not write an entry it could not read back.** An entry whose line would
   be over 16 MiB is refused before any byte reaches the log: the action that needed it
   fails as for any entry that cannot be written, the log stays usable for the next one,
@@ -375,7 +413,8 @@ change.
   body revealing nothing), `GET /v1/info` (the public signing protocols and
   audience, which a client reads before it can sign), signed requests and
   enrolled device requests (below). The header is set by Tailscale Serve after it
-  authenticates the peer. The CLI never sets it.
+  authenticates the peer. The CLI never sets it. A request that carries it more than
+  once has no identity, whatever the values say.
 - **No exemption reaches the internet.** Every route of both listeners,
   `GET /healthz` and `GET /v1/info` included, refuses with
   `401 {"error":"unauthorized"}` a request carrying the
@@ -680,14 +719,33 @@ These were recorded during implementation and are accepted for this release.
     tried again a minute later, so an audit outage does not flood the server log. The owner gets one notice per agent per hour at most, with the
     agent's name and no text the agent chose. A notice that cannot be delivered
     is audited and not retried until that hour has passed.
-  - **Refused requests are not free.** The request is checked against the policy
-    first, so each refused request still reads the item from 1Password Connect
-    and, for a signed request, verifies a signature and stores a nonce. This is
+  - **Refused requests are not free.** The limits are checked before the policy, so
+    a request over them does not read 1Password Connect. It still reads the shared
+    database and, for a signed request, verifies a signature and stores a nonce,
+    which takes the database's write lock. Three kinds of request still read
+    Connect as often as an agent sends them: a duplicate of its pending request,
+    except for a release, which is answered without Connect or GitHub; an
+    API request for a secret it already has a request pending or a live device read
+    for, as only the policy tells whether it repeats that one; and a request under
+    the limits that the policy rejects, as it stores nothing that counts. So a
+    flooding agent can still slow others through Connect and the database. This is
     bounded by who the tailnet policy lets reach the API, as for other refused
-    requests. A flooding agent can affect others in two ways: by slowing 1Password
-    Connect, which they also read, and through the shared database, whose write
-    lock each refused request takes. The server log has one warning per agent per
-    minute at most.
+    requests. The server log has one warning per agent per minute at most.
+- **While the server's clock is wrong, access can be ended but not given.** This is
+  about a clock that cannot be read as a date, such as one before 1970: a clock that
+  is merely off cannot be told from a right one. Everything then counts as expired,
+  but nothing is marked so, as that would last after the repair. Requests,
+  approvals, enrollment, renewals and any use of a grant are refused with 503 and the
+  reason, and an approved request's status does not hand over what it gave. Revoking,
+  denying, cancelling and stopping a rule act on everything not already ended. Three
+  limits remain:
+  - An agent that signs its requests cannot end its own access, as its timestamp
+    cannot be judged. The owner can.
+  - The owner's pages list no pending requests or live grants meanwhile.
+    `warden-server agent revoke` ends everything an agent holds.
+  - A grant that had run out by itself can be recorded as revoked, as nothing tells it
+    from a live one. The audit entries of these changes wait in the database until the
+    clock is repaired, and a note then says that their time is not that of the change.
 - **Certificate logins are not audited.** They go straight to the target. warden
   records the approval and the certificate, and the target's `sshd` logs the login
   with the certificate's key id. Ship those logs if you need that trail. The
@@ -1062,7 +1120,9 @@ are refused here, and this key must not be listed in `docs/release-signers`.
 Replace the key in the backend (the item tagged `warden:commit-signing`, or the file
 `[commit_signing]` names). Every grant made for the old key stops working at once, since a
 grant is bound to the key the owner approved, so agents ask again and each machine runs
-`warden setup git`. Register the new public key on the account.
+`warden setup git`. For up to a minute after the replacement the broker can still show the
+old public key, and it refuses to sign under the old grants meanwhile. Register the new
+public key on the account.
 
 Signatures made with the old key remain valid for whoever still trusts that key. GitHub's
 documentation says that a commit verified when it was pushed keeps its verified status when
@@ -1081,8 +1141,9 @@ makes another commit id that still verifies, with the same content. So look a co
 that digest, not by its id. A commit whose digest is in the log was signed through warden. One
 whose digest is not there, but which verifies with this key, was signed some other way, or
 under an entry the log no longer has: someone with control of the warden host can rewrite the
-log. The log does not show whether a commit was stored or pushed, where it went, or whether its
-author line is true.
+log. The entry also holds the commit's author and committer lines, which are the agent's word:
+the log does not show whether they are true, whether a commit was stored or pushed, or where it
+went.
 
 ## GitHub tokens
 
@@ -1313,7 +1374,26 @@ What holds:
 - **The credential helper answers for `https://github.com` only.** It ignores any other host
   or scheme and every operation but `get`, so other credentials are not touched. `warden
   setup github` makes git ask warden alone for that host. An agent on its own
-  machine can change its git configuration back, which warden cannot prevent.
+  machine can change its git configuration back, which warden cannot prevent. With `--local`
+  that holds for one repository: git elsewhere, and `gh` everywhere, keep the credentials
+  they had, so an agent that shares the owner's account still has the owner's login there.
+- **Setup records a path that git and `gh` run later.** Whoever can change what is at that
+  path runs code as the agent. `warden setup git` and `warden setup github` record a link
+  only when, by the owners, permission bits and access control lists on the way at that
+  time, nobody can repoint it who could not replace the warden binary itself, and never one
+  in a directory everyone can write or whose access control list lets anyone change it. On a
+  shared Homebrew prefix that includes the prefix's owner and the group that manages it, with
+  or without the link, but not a group that a directory above the binary keeps out. In a
+  sticky directory a group can write, such as a Nix store, the link counts as its owner's.
+  A path through a macOS volume mounted without ownership is refused, as the owners shown
+  there mean nothing. The lists read are macOS's and Linux's POSIX ones: an NFSv4 list on Linux, and what a file
+  server enforces on its own, are not seen, and nothing is watched after setup.
+- **Setup does not call itself done when git would still use something else.** After writing,
+  `warden setup github` asks git which credential helpers it will use, and whether it sends
+  the repository for every `https://github.com` URL. A helper read after warden's could get
+  the token to store, or the agent could push with the owner's login. Setup moves its own
+  settings after such an entry in the file it writes to. If one remains, the command fails and
+  names it, and `warden doctor` fails too.
 
 **If GitHub is unavailable**, minting fails with a 503 and the agent's `git` or `gh` call
 fails, saying so. Nothing falls back to another credential.
@@ -1463,11 +1543,16 @@ This section covers the request, the approval and the tag, manifest and publish 
   a tag or release made through the administrator role fails verification. Until that key is
   retired, its holder can still sign. The risk is recorded in the
   [security assessment](security-assessment.md#ranked-risks).
-- **Reruns.** A rerun of a release workflow removes the manifest from the draft, and the grant
+- **Reruns.** For releases after 0.27.0, warden's own release workflow never moves a version's
+  image tag once it is set, so a rerun cannot leave a signed manifest on the draft that names
+  another image. A rerun that
+  replaces the draft's files removes the manifest from the draft, and the grant
   has used its manifest step. The agent asks for a new release grant for the same tag and
   commit, which covers the steps left. Approving it ends the earlier grant for the same agent,
   repository and tag in the same transaction, and writes a `grant_revoked` entry for each, so a
-  release never has two active grants. Nothing weakens the one-claim rule to avoid this.
+  release never has two active grants. The entries come first: if the grants to end are no
+  longer the recorded ones when the transaction runs, the approval is refused and changes
+  nothing. Nothing weakens the one-claim rule to avoid this.
 
 ## What an agent can learn about what warden covers
 

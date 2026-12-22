@@ -21,10 +21,12 @@ use warden_broker::testkit::{CapturingNotifier, TestBroker, github_app_key};
 use warden_broker_proto::Window;
 
 mod extras;
+mod local;
 mod narrowing;
 mod offline;
 mod old_broker;
 mod scheduled;
+mod stable_path;
 
 const AGENT: &str = "build-agent";
 const TOKEN: &str = "ghs_e2eToken0123456789";
@@ -307,7 +309,7 @@ async fn revoke_reaches_the_broker_when_local_git_cache_is_unusable_warden_uyy()
     let revoked = wait(
         s.machine
             .warden()
-            .args(["revoke", grant.grant_id.as_str()])
+            .args(["revoke", grant.grant.grant_id.as_str()])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -317,7 +319,7 @@ async fn revoke_reaches_the_broker_when_local_git_cache_is_unusable_warden_uyy()
     assert!(!revoked.status.success(), "local cleanup failed");
     assert_eq!(
         s.broker.state().requests.grants_for(&agent).await.unwrap(),
-        [] as [warden_broker_proto::GrantView; 0]
+        [] as [warden_broker_proto::ListedGrant; 0]
     );
 }
 

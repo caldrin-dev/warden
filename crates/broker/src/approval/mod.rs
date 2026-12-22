@@ -18,13 +18,13 @@ use warden_broker_proto::{Access, ApiError, CreateRequest, Id, UnixUser, Window}
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
 use crate::AppState;
-use crate::identity::{Owner, refuse_funnel};
+use crate::identity::{Owner, clock_wrong, refuse_funnel, require_usable_clock};
 use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, SshTarget};
 use crate::proxy::CallInfo;
 use crate::relay::{LiveSessionInfo, RelayEndpoint};
 use crate::requests::{
-    ActiveGrant, AuditOutcome, BACKEND_UNAVAILABLE, Destination, GITHUB_UNAVAILABLE, PendingView,
-    RELAY_NOT_CONFIGURED, RequestError, sha256_hex,
+    ActiveGrant, AuditOutcome, BACKEND_UNAVAILABLE, Destination, GITHUB_UNAVAILABLE, NotPending,
+    PendingView, RELAY_NOT_CONFIGURED, RequestError, sha256_hex,
 };
 
 use self::passkeys::{ApprovalBinding, PasskeyError};
@@ -66,6 +66,10 @@ const HISTORY_LIMIT: u32 = 100;
 /// methods, header, format, CA) differs from what the owner was shown.
 const DESTINATION_CHANGED: &str = "policy changed; reload and review";
 
+/// The agent an automatic rule was reviewed for no longer holds the reviewed key.
+const RULE_AGENT_CHANGED: &str = "the agent was revoked or its key changed, so nothing was \
+                                  approved; reload and review";
+
 /// What the owner is told when a change could not be recorded. The change was
 /// rolled back, so what they asked for can simply be tried again.
 const AUDIT_UNAVAILABLE: &str = "the audit log could not be written, so nothing changed and no \
@@ -90,19 +94,23 @@ const REVOKED_BY_OWNER: &str = "owner";
 
 /// Routes of the approval listener, with `state` applied.
 pub fn router(state: AppState) -> Router {
+    // These only end access, so an unusable clock does not stop them.
+    let ending = Router::new()
+        .route("/approve/{token}/deny", post(deny))
+        .route("/pending/{id}/deny", post(pending::deny))
+        .route("/grants/{id}/revoke", post(revoke_grant))
+        .route("/automatic/{id}/pause", post(automatic::pause))
+        .route("/automatic/{id}/delete", post(automatic::delete));
     Router::new()
         .route("/approve/{token}", get(approve_page))
         .route("/approve/{token}/begin", post(approve_begin))
         .route("/approve/{token}/finish", post(approve_finish))
-        .route("/approve/{token}/deny", post(deny))
         .route("/approve/{token}/automatic", get(automatic::for_request))
         .route("/pending", get(pending::page))
         .route("/pending/live", get(pending::live))
         .route("/pending/{id}/open", post(pending::open))
-        .route("/pending/{id}/deny", post(pending::deny))
         .route("/grants", get(grants_page))
         .route("/grants/live", get(grants_live))
-        .route("/grants/{id}/revoke", post(revoke_grant))
         .route("/grants/{id}/renew", post(renew::renew))
         .route("/history", get(history_page))
         .route("/automatic", get(automatic::page))
@@ -110,8 +118,6 @@ pub fn router(state: AppState) -> Router {
         .route("/automatic/review", get(automatic::review))
         .route("/automatic/begin", post(automatic::begin))
         .route("/automatic/finish", post(automatic::finish))
-        .route("/automatic/{id}/pause", post(automatic::pause))
-        .route("/automatic/{id}/delete", post(automatic::delete))
         .route(
             "/automatic/{id}/versions/{revision}",
             get(automatic::version),
@@ -121,6 +127,11 @@ pub fn router(state: AppState) -> Router {
         .route("/enroll/finish", post(enroll_finish))
         .route("/static/warden.js", get(script))
         .route("/static/warden.css", get(stylesheet))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_usable_clock,
+        ))
+        .merge(ending)
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn_with_state(
@@ -353,6 +364,8 @@ fn request_error(e: &RequestError) -> Response {
         RequestError::AlreadyDecided => {
             json_error(StatusCode::CONFLICT, "this request was already decided")
         }
+        RequestError::ReplacedChanged => json_error(StatusCode::CONFLICT, DESTINATION_CHANGED),
+        RequestError::AgentRevoked => json_error(StatusCode::CONFLICT, RULE_AGENT_CHANGED),
         RequestError::Rejected(_) => json_error(StatusCode::BAD_REQUEST, e.to_string()),
         RequestError::Unavailable(detail) => backend_unavailable(detail),
         RequestError::GithubUnavailable => {
@@ -387,6 +400,7 @@ fn passkey_error(e: &PasskeyError) -> Response {
         }
         PasskeyError::NotFound => StatusCode::NOT_FOUND,
         PasskeyError::Busy => StatusCode::TOO_MANY_REQUESTS,
+        PasskeyError::ClockWrong => return clock_wrong(),
         PasskeyError::Config(_)
         | PasskeyError::Db(_)
         | PasskeyError::Audit(_)
@@ -677,7 +691,9 @@ async fn approve_finish(
     // whoever holds the token.
     let view = match state.requests.pending_for_token(&token).await {
         Ok(view) => view,
-        Err(RequestError::NotFound) => return undecidable(&state, &token, &binding, now).await,
+        Err(RequestError::NotFound) => {
+            return undecidable(&state, &token, binding.request_expires_at).await;
+        }
         Err(e) => return request_error(&e),
     };
     if view.fingerprint != binding.fingerprint {
@@ -724,19 +740,12 @@ async fn approve_finish(
         .unwrap_or_default();
     // The certificate stays in `grant` until this commits, with its
     // `cert_issued` entry already written; if that fails, it is dropped here.
-    match state
+    if let Err(e) = state
         .requests
         .mark_approved(&token, binding.window, grant, &passkey_id, &replaces)
         .await
     {
-        Ok(()) => {}
-        Err(RequestError::NotFound | RequestError::AlreadyDecided) => {
-            return undecidable(&state, &token, &binding, now).await;
-        }
-        Err(RequestError::ReplacedChanged) => {
-            return json_error(StatusCode::CONFLICT, DESTINATION_CHANGED);
-        }
-        Err(e) => return request_error(&e),
+        return not_approved(&state, &token, binding.request_expires_at, e).await;
     }
     tracing::info!(request = %view.id, grant = %grant_id, "request approved");
     Json(serde_json::json!({
@@ -746,27 +755,42 @@ async fn approve_finish(
     .into_response()
 }
 
-/// Why a ceremony bound to `binding` found its request no longer pending at `now`.
-/// A token that matches no request existed when the ceremony began, so a newer
-/// link replaced it.
-async fn undecidable(
+/// The answer when recording the approval of `token`'s request, which expires at
+/// `expires_at`, failed with `error`.
+async fn not_approved(
     state: &AppState,
     token: &str,
-    binding: &ApprovalBinding,
-    now: i64,
+    expires_at: i64,
+    error: RequestError,
 ) -> Response {
-    if now >= binding.request_expires_at {
-        return json_error(
+    match error {
+        RequestError::NotFound | RequestError::AlreadyDecided => {
+            undecidable(state, token, expires_at).await
+        }
+        // The owner's input was fine: what it applies to changed meanwhile.
+        RequestError::Rejected(message) => json_error(StatusCode::CONFLICT, message),
+        e => request_error(&e),
+    }
+}
+
+/// Why a ceremony found its request, which expires at `expires_at`, no longer pending.
+/// A token that matches no request existed when the ceremony began, so a newer link
+/// replaced it, unless the request has expired since.
+async fn undecidable(state: &AppState, token: &str, expires_at: i64) -> Response {
+    match state.requests.why_not_pending(token).await {
+        Ok(NotPending::Unknown) if state.clock.now() < expires_at => {
+            json_error(StatusCode::CONFLICT, LINK_REPLACED)
+        }
+        Ok(NotPending::Unknown | NotPending::Expired) => json_error(
             StatusCode::GONE,
             "this request expired before it was approved",
-        );
-    }
-    match state.requests.why_not_pending(token).await {
-        RequestError::NotFound => json_error(StatusCode::CONFLICT, LINK_REPLACED),
-        RequestError::AlreadyDecided => {
-            json_error(StatusCode::CONFLICT, "this request was already decided")
-        }
-        e => request_error(&e),
+        ),
+        Ok(NotPending::AgentRevoked) => json_error(
+            StatusCode::CONFLICT,
+            "the agent that made this request was revoked, so nothing was approved",
+        ),
+        Ok(NotPending::Decided) => request_error(&RequestError::AlreadyDecided),
+        Err(e) => request_error(&e),
     }
 }
 
@@ -774,6 +798,20 @@ async fn deny(State(state): State<AppState>, Path(token): Path<String>) -> Respo
     match state.requests.deny(&token).await {
         Ok(AuditOutcome::Recorded) => done("Denied."),
         Ok(AuditOutcome::Missing) => done(DENIED_UNAUDITED),
+        Err(e @ RequestError::AlreadyDecided) => {
+            match state.requests.why_not_pending(&token).await {
+                Ok(NotPending::Expired) => json_error(
+                    StatusCode::GONE,
+                    "this request expired before it was denied",
+                ),
+                Ok(NotPending::AgentRevoked) => json_error(
+                    StatusCode::CONFLICT,
+                    "the agent that made this request was revoked, which ended the request",
+                ),
+                Ok(NotPending::Unknown | NotPending::Decided) => request_error(&e),
+                Err(e) => request_error(&e),
+            }
+        }
         Err(e) => request_error(&e),
     }
 }

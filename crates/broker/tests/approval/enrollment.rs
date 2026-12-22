@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use serde_json::json;
 use sqlx::Row as _;
 use warden_broker::approval::passkeys;
+use warden_broker::test_wait;
 use warden_broker::testkit::{TEST_ORIGIN, TEST_START, TestBroker};
 use warden_broker_proto::{CreatedResponse, RequestStatus, Window};
 use webauthn_authenticator_rs::WebauthnAuthenticator;
@@ -132,6 +133,62 @@ async fn enroll_code_expires_after_600s() {
         .post_json("/enroll/begin", &json!({"code": late, "label": "phone"}))
         .await;
     assert_eq!(expired.status, StatusCode::BAD_REQUEST, "{}", expired.body);
+}
+
+/// The code expires while enrollment waits for another writer, so it is refused.
+#[tokio::test]
+async fn enroll_code_expiring_behind_another_writer_is_refused() {
+    let broker = TestBroker::new().await;
+    let code = broker.enrollment_code().await;
+    broker.clock.advance(599);
+    let pool = &broker.state().pool;
+    let writer = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let body = json!({"code": code, "label": "phone"});
+    let (refused, ()) = tokio::join!(broker.post_json("/enroll/begin", &body), async {
+        // The writer holds one connection; the enrollment has started once it holds
+        // another.
+        test_wait::until("the enrollment uses the database", || {
+            usize::try_from(pool.size()).unwrap() - pool.num_idle() == 2
+        })
+        .await;
+        broker.clock.advance(5);
+        writer.rollback().await.unwrap();
+    });
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+}
+
+/// The code is spent last: a failure on the way leaves it usable.
+#[tokio::test]
+async fn enroll_code_survives_a_failure_to_start() {
+    let broker = TestBroker::new().await;
+    broker.enroll_soft_passkey().await;
+    let code = broker.enrollment_code().await;
+    let begin = json!({"code": code, "label": "laptop"});
+    let pool = &broker.state().pool;
+    let good: String = sqlx::query_scalar("SELECT credential FROM passkeys")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+    sqlx::query("UPDATE passkeys SET credential = '{}'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let failed = broker.post_json("/enroll/begin", &begin).await;
+    assert_eq!(
+        failed.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        failed.body
+    );
+
+    sqlx::query("UPDATE passkeys SET credential = ?")
+        .bind(good)
+        .execute(pool)
+        .await
+        .unwrap();
+    let started = broker.post_json("/enroll/begin", &begin).await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.body);
 }
 
 #[tokio::test]

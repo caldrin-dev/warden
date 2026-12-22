@@ -261,9 +261,9 @@ impl Requests {
             permissions: raw,
         }];
         let affected = end_rule_grants(&mut tx, &rule.id, now, &mut events).await?;
-        commit_with_entries(tx, events, now).await?;
+        let entries = commit_with_entries(tx, events, now).await?;
         self.end_rule_activity(affected);
-        self.settle_entries().await;
+        self.settle_entries(&entries).await;
         Ok(())
     }
 

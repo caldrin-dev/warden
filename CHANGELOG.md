@@ -6,8 +6,27 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `warden status` shows the goal and session label of each of the agent's live
+  grants, and the methods and path of an API grant. `GET /v1/grants` returns the
+  `goal` and `session` for it; an older broker or CLI works without them.
+- `warden setup github --local` has git take GitHub tokens from warden in the current
+  repository only. It leaves git's global configuration and `gh` alone, and
+  `--local --undo` removes it. `warden doctor` reports such a setup as one, and
+  `warden hook check` now suggests this command (#204).
+- `warden doctor` fails when git's signing program, its GitHub credential helper or the
+  `gh` wrapper names a program that no longer exists, or a versioned path that running
+  setup again would replace, and names the command to run (#205).
+
 ### Changed
 
+- The `request_created` audit entry of a renewal the owner started says
+  `"by":"owner"`, so the log tells it from a request the agent made.
+- The `commit_signed` audit entry records the committer as well as the author.
+- A request that carries the `Tailscale-User-Login` header more than once is
+  refused as if it had none. Tailscale Serve sends it once, so only a reverse
+  proxy that adds a second one is affected.
 - On Linux, the sockets of per-grant agents move from the shared temporary
   directory to `sockets` in the CLI's state directory, or to
   `$XDG_RUNTIME_DIR/warden` when that path is too long for a socket. Grants
@@ -17,19 +36,22 @@ All notable changes to this project are recorded here. The format follows
   relay on, its host key is in a directory that others can write to. Before,
   only the database's directory was checked. `warden-server doctor` checks
   each separate directory too.
-- The server refuses to start when one of those directories, or the
-  database's, belongs to a user other than warden's and root.
-- `WARDEN_GITHUB_REQUEST_ALL` accepts only `1`, or nothing for off. Any
-  other value, such as `true`, was silently off and now stops the server.
-- The server warns at start about a `WARDEN_*` variable it does not know and
-  about a limit that is set but blank. `warden-server doctor` reports both
-  under `settings`.
 - The log line for an item left out of the listing says why, naming the field
   and never its value.
 - When a proxied call's answer is refused for its compression or charset, the
   502 says that the call may have taken effect. The `proxy_call` audit entry
   of any failed call has the upstream's status and the bytes received, if an
   answer had started.
+- The server refuses to start when one of those directories, or the
+  database's, belongs to a user other than warden's and root.
+- `warden hook check` now has one limit on the directory entries and files it
+  looks at for all the `Include` lines of `~/.ssh/config`, instead of one per
+  directory.
+- `WARDEN_GITHUB_REQUEST_ALL` accepts only `1`, or nothing for off. Any
+  other value, such as `true`, was silently off and now stops the server.
+- The server warns at start about a `WARDEN_*` variable it does not know and
+  about a limit that is set but blank. `warden-server doctor` reports both
+  under `settings`.
 - `warden request` handles SIGTERM like Ctrl-C: it withdraws the request it
   made and exits 130.
 - `warden request` exits 3, not 1, when it stops waiting on a request that is
@@ -39,6 +61,22 @@ All notable changes to this project are recorded here. The format follows
   the repository out, `warden list` says it could not be read, and both still
   print everything else. The limit is separate from the one on GitHub tokens,
   and names that differ only in case now share one answer (#254).
+- `warden revoke` refuses a grant that another session of the agent asked for,
+  because a revoke ends it for every session, and says which session that is.
+  Pass `--session` with the label used on the request, or `--other-session` to
+  revoke it all the same. It spends at most 3 seconds finding out whose grant it
+  is, then goes ahead.
+- Ctrl-C, SIGTERM or a closed terminal during `warden revoke` still removes the
+  grant from this machine, then exits 130.
+- `warden revoke` removes an SSH grant whose local record is missing or damaged: it
+  makes the grant's `ssh-agent` forget the key and says what may be left. When the
+  broker call and the local cleanup both fail, it reports both.
+- A command that is done no longer waits for work that is still blocked, such as a
+  Keychain prompt or a name lookup.
+- `warden status` shows a session label in quotes.
+- The agent instructions let a session reuse another session's harmless grant
+  only when its goal covers the work, and say that rerunning a workflow needs
+  `actions:write` to be on offer.
 - New requests refuse free text (goal, session label, working directory) with
   a space other than U+0020, a blank, unassigned or private-use character, more
   than 4 combining marks in a row, or a combining mark or emoji presentation
@@ -56,9 +94,25 @@ All notable changes to this project are recorded here. The format follows
   run, before asking the owner, so a problem there no longer costs an approval.
 - An approved SSH grant that cannot be installed is revoked and named, rather
   than left live.
+- Approving or denying a request that expired meanwhile, or whose agent was
+  revoked, now says so instead of "this request was already decided". So does
+  approving one together with an automatic rule.
+- Enabling an automatic rule, alone or with an approval, asks the owner to review
+  again when the agent's key or the grants it ends changed meanwhile, instead of
+  answering "internal error".
+- An approval that waited behind another change checks the request's expiry
+  after the wait, so an expired one no longer writes an `approved` entry.
+- An enrollment code is spent only once the passkey prompt is ready. A failure
+  before that leaves the code usable. Its expiry is checked after any wait for the
+  database, so a code that expires during the wait is refused.
+- Approving a commit signing or release grant ends only the grants it recorded
+  in the audit log. If they change in between, the approval is refused and
+  can be tried again.
 - `warden ssh` and `warden ssh-config` skip a grant whose agent no longer
   answers, such as after a reboot, and exit 5. The message names the grant to
   revoke before asking again.
+- `warden hook session-start` removes the temporary offers-cache files that an
+  interrupted run left behind.
 - `warden revoke` and the cleanup of ended grants stop a grant's `ssh-agent` also
   when its socket is gone.
 - A path containing `${` is refused in ssh options, because ssh would expand it.
@@ -76,22 +130,44 @@ All notable changes to this project are recorded here. The format follows
   most 4 combining marks in a row, like a goal. Tabs and every kind of line
   break in it become spaces, so words stay apart, and the page says
   "(no title)" when nothing visible is left.
+- `warden setup git` and `warden setup github` record Homebrew's stable link, such as
+  `/opt/homebrew/bin/warden`, on a default installation, whose directories are writable by
+  the group that manages it. They recorded the versioned path there, which stopped working at
+  the next upgrade. A link is now accepted when only those who can replace the binary itself
+  could repoint it, and is found on `PATH` when warden was started by the versioned path. The
+  directories behind each link on the way are now checked too, with their access control lists,
+  and a sticky directory that a group can write, such as a shared Nix store, no longer rules a
+  link out. A macOS volume mounted without ownership does. Run setup again to correct an earlier one (#205).
+- `warden setup github` checks which credential helpers git will use once it is done, and that
+  git sends the repository for every GitHub URL. When git reads another entry after warden's,
+  setup moves its own settings to the end of the file, so that logins to other hosts keep
+  working. Where that cannot help, it names the entry and its file and exits 1. `warden doctor`
+  sees such entries too, in included files and `config.worktree` as well, and those for one
+  owner or repository. Both need git 2.26 or later.
+- `warden setup github` says which `useHttpPath` it replaces, and changes nothing when git
+  cannot read the value that is there.
+- `warden hook check` and the documentation suggest `token=$(warden github token …) &&
+  GH_TOKEN=$token gh …`, so that `gh` does not run with its own login when warden refuses.
 - The Back to Access and View rule history links on the automatic approvals
   pages are readable in dark appearance and are full-height touch targets.
 
 ### Security
 
+- A request over the agent's limits is refused before the secret backend is
+  read. One that may repeat a pending API request still reads its policy.
+- The broker answers `GET /v1/commit-signing/key` from memory for up to a
+  minute instead of reading the signing key for each call. After a failed read
+  it waits 5 seconds before it tries again.
+- A system clock before 1970 now makes everything expired, instead of nothing.
+  While it lasts, nothing is marked expired or deleted for good. Requests,
+  approvals, enrollment and any use of a grant are refused with the reason.
+  Revoking, denying and cancelling still work, except for an agent that signs its
+  requests: `warden-server agent revoke` ends its access.
+- Automatic approval checks dated ahead of a corrected clock no longer count
+  towards an agent's limit.
 - `warden ssh` and `warden ssh-config` accept only the host keys pinned in the
   grant, and no longer also those in the machine's global `known_hosts`. The
   `ssh` commands in the agent protocol do the same.
-- The Connect and ntfy tokens read from `*_FILE` settings are no longer copied
-  into memory that is not wiped while the configuration is read.
-- The ntfy topic URL is redacted in debug output, like the webhook URL. Both
-  URLs are redacted, not wiped from memory.
-- The signing key fingerprint printed after a commit signing approval is
-  cleaned of control and bidirectional characters.
-- The documentation says not to use a bearer key with a loopback `http` URL on
-  a shared machine.
 - Proxied calls and path prefixes refuse a `%` that is not followed by two
   hex digits, and escapes that decode to a control character or not to UTF-8.
   With the local backend, one entry this makes invalid stops the server from
@@ -103,13 +179,24 @@ All notable changes to this project are recorded here. The format follows
   UTF-32, escaped and base64 forms of the secret included, and a response that
   declares a charset redaction cannot read is refused with a 502. See
   [upgrading](docs/upgrading.md#stricter-proxy-checks).
+- The Connect and ntfy tokens read from `*_FILE` settings are no longer copied
+  into memory that is not wiped while the configuration is read.
+- The ntfy topic URL is redacted in debug output, like the webhook URL. Both
+  URLs are redacted, not wiped from memory.
+- The signing key fingerprint printed after a commit signing approval is
+  cleaned of control and bidirectional characters.
+- The documentation says not to use a bearer key with a loopback `http` URL on
+  a shared machine.
 - The release workflow passes image digests between jobs as job outputs
-  and refuses to move the image tag of a published version.
+  and refuses to move the image tag of a version once it is set, whether or
+  not the release is published.
   `scripts/sign-release.sh` also requires GitHub to hold the same signed
   tag object and the image to be pullable without an account.
 - The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
   (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
   change needs no database migration.
+- `warden list --json` writes control and invisible characters in the broker's
+  answer as `\u` escapes, so they do not reach the terminal. The data is unchanged.
 
 ## [0.27.0] - 2026-12-19
 

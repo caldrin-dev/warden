@@ -58,9 +58,14 @@ Use a live grant that:
 
 - your own request printed, if its goal covers the work; or
 - another session of this agent asked for, only if it is one you would let run
-  out (see "When you are finished" below) and it is for the same
-  target and user, or the same repository. Never use another session's grant that
-  can do harm: ask for your own.
+  out (see "When you are finished" below), its goal covers the work, and it is for
+  the same target and user, the same repository, or an API secret with the methods
+  and path you need. Never use another session's grant that can do harm: ask for
+  your own.
+
+For each grant under `broker grants:`, status shows the session that asked, if it
+gave a name, and the goal. If it shows no goal, the broker cannot say: use such a
+grant only if your own request printed it.
 
 Otherwise ask right before the task needs it, for only what it needs.
 
@@ -189,7 +194,9 @@ for you, not that anyone reviewed your change.
 
 If `warden setup github` was run here, `git` and `gh` get a token for GitHub from warden
 with no prompt. Use them as usual and never print the token, write it into a file or hand it
-to anything else. With no grant, the first call asks the person itself and waits. If it ends
+to anything else. If it was run with `--local`, that holds for `git` in this repository only:
+run `gh` as `token=$(warden github token) && GH_TOKEN=$token gh …`, with the `&&`, or `gh` uses
+the person's own login. With no grant, the first call asks the person itself and waits. If it ends
 with "do not retry … ask the owner" (exit 5), stop and tell the person what you needed and
 why: do not retry in a loop, and do not use another credential or turn the helper off. To ask
 ahead, with a goal of your own:
@@ -216,8 +223,14 @@ and narrows the same way, so a push that changes a workflow names `contents:writ
 
 ```sh
 WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push
-GH_TOKEN=$(warden github token --repo owner/name --permissions actions:write) gh run rerun …
+token=$(warden github token --repo owner/name --permissions actions:write) && GH_TOKEN=$token gh run rerun …
 ```
+
+Keep the `&&`: if warden refuses, an empty `GH_TOKEN` would leave `gh` with the person's own login.
+
+The second line, which reruns a workflow, works only if `warden list` offers `actions:write`
+and your grant was requested with it. If it is not offered, you cannot rerun workflows through
+warden: tell the person.
 
 A value that is empty or invalid makes the helper print an error and no token, so git fails
 without a terminal (`GIT_TERMINAL_PROMPT=0`) instead of pushing with another one. Each set of
@@ -269,6 +282,8 @@ Revoke right after use, also when the task failed, a grant that can do harm:
 warden revoke <grant-id>
 ```
 
+If you named your session with `--session` on the request, add the same `--session` here.
+
 Let the others run out on their own: SSH as a user that cannot run `sudo`,
 read-only API grants, commit signing, and GitHub grants with no sensitive
 permission. Revoking one of those only makes the person approve the same thing
@@ -276,9 +291,15 @@ again for the next task.
 
 Revoke only a grant your own request printed. Grants belong to the agent, not to
 your session: every session of this agent uses the same ones, and a revoke ends
-the grant for all of them. The one exception: revoke at once any grant you used
-by mistake or think someone else misused, whoever asked for it, and tell the
-person.
+the grant for all of them. `warden revoke` therefore refuses a grant that shows
+another session's name, or none when yours has one. Pass `--other-session` to revoke
+it all the same, only in these two cases:
+
+- A grant that can do harm, that only you used, and that shows no session. The person
+  may have renewed your grant, or warden issued it automatically: neither carries
+  your session's name.
+- A grant you used by mistake or think someone else misused, whoever asked for it.
+  Revoke it at once and tell the person.
 
 ### When it does not work
 
@@ -293,6 +314,7 @@ Read the message on stderr, then act on the exit code:
 | 6 | The request was cancelled. | Someone withdrew it. Ask again only if the task still needs it. |
 | 8 | The broker stopped your `warden http` call while it was out. | It may have taken effect: find out before repeating it. If this repeats, tell the person. |
 | 64 | Your command is wrong. The message shows the usage. | Fix the command and run it again. |
+| 130 | `warden request` was interrupted, by Ctrl-C or by SIGTERM from your harness; or `warden revoke` was, by either or by a closed terminal. | `warden request` withdraws the request it made. Read the message: if it names a grant or says the outcome is unknown, check `warden status` and revoke a grant you will not use. A closed terminal ends it without withdrawing: cancel the request as above. `warden revoke` has removed the grant from this machine, but the broker may still have it: run the same command again. |
 | 1 | Another error. The message says which. | If the broker cannot be reached or refuses your login, stop and tell the person what `warden doctor` reports. Otherwise fix what the message names, and do not retry blindly. |
 
 Checking the setup changes nothing, and is safe at any time:
