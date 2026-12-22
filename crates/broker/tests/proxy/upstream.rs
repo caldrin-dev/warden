@@ -32,7 +32,7 @@ async fn oversized_response_is_refused_whole() {
     assert_eq!(calls.len(), 2);
     for call in &calls {
         assert_eq!(call["outcome"], "response exceeds 1048576 bytes");
-        assert_eq!(call["status"], Value::Null);
+        assert_eq!(call["status"], 200);
     }
 
     // A larger configured limit lets the same body through.
@@ -48,17 +48,28 @@ async fn oversized_response_is_refused_whole() {
 
 #[tokio::test]
 async fn compressed_response_is_refused() {
+    const MESSAGE: &str = "compressed responses are not supported; the call may have taken \
+                           effect: find out before repeating it";
     let s = setup().await;
     let resp = get(&s, "/gzip").await;
     assert_eq!(resp.status, StatusCode::BAD_GATEWAY, "{}", resp.body);
-    assert_eq!(
-        resp.body,
-        r#"{"error":"compressed responses are not supported"}"#
-    );
-    assert_eq!(
-        proxy_calls(&s.broker)[0]["outcome"],
-        "compressed responses are not supported"
-    );
+    assert_eq!(resp.body, format!(r#"{{"error":"{MESSAGE}"}}"#));
+    let call = &proxy_calls(&s.broker)[0];
+    assert_eq!(call["outcome"], MESSAGE);
+    assert_eq!(call["status"], 200);
+}
+
+#[tokio::test]
+async fn response_in_an_unreadable_charset_is_refused() {
+    const MESSAGE: &str = "the response's charset is not supported, ask for utf-8; the call may \
+                           have taken effect: find out before repeating it";
+    let s = setup().await;
+    let resp = get(&s, "/ebcdic").await;
+    assert_eq!(resp.status, StatusCode::BAD_GATEWAY, "{}", resp.body);
+    assert_eq!(resp.body, format!(r#"{{"error":"{MESSAGE}"}}"#));
+    let call = &proxy_calls(&s.broker)[0];
+    assert_eq!(call["outcome"], MESSAGE);
+    assert_eq!(call["status"], 200);
 }
 
 #[tokio::test]

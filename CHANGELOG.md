@@ -53,6 +53,12 @@ All notable changes to this project are recorded here. The format follows
 - The server warns at start about a `WARDEN_*` variable it does not know and
   about a limit that is set but blank. `warden-server doctor` reports both
   under `settings`.
+- The log line for an item left out of the listing says why, naming the field
+  and never its value.
+- When a proxied call's answer is refused for its compression or charset, the
+  502 says that the call may have taken effect. The `proxy_call` audit entry
+  of any failed call has the upstream's status and the bytes received, if an
+  answer had started.
 - `warden request` handles SIGTERM like Ctrl-C: it withdraws the request it
   made and exits 130.
 - `warden request` exits 3, not 1, when it stops waiting on a request that is
@@ -165,6 +171,17 @@ All notable changes to this project are recorded here. The format follows
   cleaned of control and bidirectional characters.
 - The documentation says not to use a bearer key with a loopback `http` URL on
   a shared machine.
+- Proxied calls and path prefixes refuse a `%` that is not followed by two
+  hex digits, and escapes that decode to a control character or not to UTF-8.
+  With the local backend, one entry this makes invalid stops the server from
+  starting: run the new version's `warden-server doctor` before switching.
+- Refused request headers are recognised in other punctuation spellings,
+  such as `X_Forwarded_Host`, which some servers read as the dashed name.
+- Agents cannot set `Accept-Charset`, or name a charset other than UTF-8 in
+  `Accept` or `Content-Type`. Redaction also reads responses as UTF-16 and
+  UTF-32, escaped and base64 forms of the secret included, and a response that
+  declares a charset redaction cannot read is refused with a 502. See
+  [upgrading](docs/upgrading.md#stricter-proxy-checks).
 - The release workflow passes image digests between jobs as job outputs
   and refuses to move the image tag of a published version.
   `scripts/sign-release.sh` also requires GitHub to hold the same signed
