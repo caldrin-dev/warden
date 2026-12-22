@@ -663,8 +663,10 @@ same syntax as `--permissions`. It narrows the same way, so a push that changes 
 
 ```sh
 WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push
-GH_TOKEN=$(warden github token --repo owner/name --permissions actions:write) gh run rerun …
+token=$(warden github token --repo owner/name --permissions actions:write) && GH_TOKEN=$token gh run rerun …
 ```
+
+Keep the `&&`: if warden refuses, an empty `GH_TOKEN` would leave `gh` with its own login.
 
 A value that is empty, only whitespace or invalid makes the helper print the error on stderr and
 nothing on stdout, and exit 64, so git gets no token from warden instead of pushing with another
@@ -1008,7 +1010,10 @@ versioned path itself, a `warden` on `PATH` that leads to it. At setup that path
 same binary. Nothing on the way to it, every symlink followed, may be writable by everyone (a
 sticky bit does not make that safe), and nobody may be able to repoint it but you, root and
 those who could replace the binary itself: a Homebrew prefix whose `bin` and `Cellar` belong
-to the same group passes. Otherwise the resolved path is recorded. Warden checks this once, at
+to the same group passes, unless a directory above the `Cellar`, such as a private home, keeps
+that group out. A sticky directory that a group can write, such as a shared Nix store, passes
+when the entry used there is yours or root's. An access control list on the way that lets
+anyone change something is refused (NFSv4 lists on Linux are not read). Otherwise the resolved path is recorded. Warden checks this once, at
 setup, and does not watch those directories afterwards. When the path recorded is a versioned
 one, the command says so in one line, with the reason, because that path breaks on upgrade:
 run the command again after upgrading. `warden doctor` fails when the recorded path no longer
@@ -1064,6 +1069,11 @@ on macOS or Linux, not its versioned directory), under the same conditions as fo
 to another path. Run it again after upgrading from a version that did not set
 `useHttpPath`: `warden doctor` fails until you do.
 
+After writing, setup asks git (2.26 or later) which helpers it will use. An entry read after
+warden's, such as a `[credential]` `helper` further down the same file, in a file that one
+includes or in `config.worktree`, still has its say. Setup leaves it alone, names it and its
+file, and exits 1: remove that entry. `warden doctor` names it too.
+
 **One repository only.** Where git should use warden for one repository and keep the
 credentials it has for the others, such as on a machine you share with a person, run this in
 the repository instead (it is what `warden hook check` suggests when a `git push` would use
@@ -1085,7 +1095,8 @@ token=$(warden github token) && GH_TOKEN=$token gh pr list
 
 Keep the `&&`: with an empty `GH_TOKEN`, `gh` falls back to its own login. To undo it, run
 `warden setup github --local --undo` in the repository. That removes warden's helper and
-`useHttpPath`, and git uses what is configured elsewhere again. `warden doctor`, run in the
+`useHttpPath`, and git uses what is configured elsewhere again. A `useHttpPath` the repository
+had of its own is kept before warden's, which says so, and is in force again after `--undo`. `warden doctor`, run in the
 repository, checks the local setup.
 
 **Which repository.** A token is asked for one repository, and warden works it out. For git, it is

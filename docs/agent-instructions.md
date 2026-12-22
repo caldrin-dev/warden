@@ -218,8 +218,10 @@ and narrows the same way, so a push that changes a workflow names `contents:writ
 
 ```sh
 WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push
-GH_TOKEN=$(warden github token --repo owner/name --permissions actions:write) gh run rerun …
+token=$(warden github token --repo owner/name --permissions actions:write) && GH_TOKEN=$token gh run rerun …
 ```
+
+Keep the `&&`: if warden refuses, an empty `GH_TOKEN` would leave `gh` with the person's own login.
 
 A value that is empty or invalid makes the helper print an error and no token, so git fails
 without a terminal (`GIT_TERMINAL_PROMPT=0`) instead of pushing with another one. Each set of

@@ -9,7 +9,7 @@
 //! for it: whether the two versions are compatible is reported as
 //! could-not-check.
 
-mod github;
+pub mod github;
 mod signing;
 
 use anyhow::Error;

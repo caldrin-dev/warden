@@ -25,6 +25,7 @@ fn entry(uid: u32, mode: u32) -> Entry {
         gid: STAFF,
         mode,
         target: None,
+        acl: Acl::default(),
     }
 }
 
@@ -205,6 +206,125 @@ fn a_group_that_can_replace_the_binary_itself_does_not_matter() {
         let lookup = with(other.clone());
         assert_eq!(through_link(&lookup).path, real(), "{other:?}");
     }
+}
+
+/// The link's directory writable by `ADMIN`, and the `Cellar` too, below a directory
+/// that is `above`.
+fn below(above: Entry) -> impl Fn(&Path) -> Option<Entry> {
+    but(vec![
+        ("/opt", Some(above)),
+        ("/opt/homebrew/bin", Some(shared(ADMIN, 0o040_775))),
+        ("/opt/homebrew/Cellar", Some(shared(ADMIN, 0o040_775))),
+    ])
+}
+
+#[test]
+fn a_group_kept_from_the_binary_by_a_directory_above_cannot_replace_it() {
+    for closed in [
+        shared(STAFF, 0o040_700),
+        shared(STAFF, 0o040_750),
+        shared(ADMIN, 0o040_700),
+        // The bits of the directory's own group count for its members, not the others'.
+        shared(ADMIN, 0o040_701),
+        shared(STAFF, 0o040_701),
+    ] {
+        let lookup = below(closed.clone());
+        assert_eq!(through_link(&lookup).path, real(), "{closed:?}");
+    }
+    for open in [
+        shared(STAFF, 0o040_711),
+        shared(ADMIN, 0o040_710),
+        shared(ADMIN, 0o040_750),
+    ] {
+        let lookup = below(open.clone());
+        assert_eq!(through_link(&lookup).path, Path::new(LINK), "{open:?}");
+    }
+}
+
+#[test]
+fn a_user_kept_from_the_binary_by_a_directory_above_cannot_replace_it() {
+    let theirs = || Some(entry(ME + 1, 0o040_755));
+    let with = |above: Entry| {
+        but(vec![
+            ("/opt", Some(above)),
+            ("/opt/homebrew/bin", theirs()),
+            ("/opt/homebrew/Cellar", theirs()),
+        ])
+    };
+    // Which groups they are in is not known.
+    for mode in [0o040_700, 0o040_750, 0o040_701] {
+        let lookup = with(entry(ME, mode));
+        assert_eq!(through_link(&lookup).path, real(), "{mode:o}");
+    }
+    // One they own does not stop them.
+    for open in [entry(ME, 0o040_711), entry(ME + 1, 0o040_700)] {
+        let lookup = with(open.clone());
+        assert_eq!(through_link(&lookup).path, Path::new(LINK), "{open:?}");
+    }
+}
+
+const GRANTS: Acl = Acl {
+    grants_change: true,
+    restricts: false,
+};
+const RESTRICTS: Acl = Acl {
+    grants_change: false,
+    restricts: true,
+};
+
+#[test]
+fn an_access_control_list_that_lets_others_write_falls_back() {
+    let bin = "/opt/homebrew/bin";
+    let directory = |acl| Entry {
+        acl,
+        ..entry(ME, 0o040_755)
+    };
+    let lookup = but(vec![(bin, Some(directory(GRANTS)))]);
+    let got = through_link(&lookup);
+    assert_eq!(got.path, real());
+    assert_eq!(got.fallback.map(|f| f.reason), Some(Reason::OthersCanWrite));
+    let lookup = but(vec![(bin, Some(directory(RESTRICTS)))]);
+    assert_eq!(through_link(&lookup).path, Path::new(LINK));
+    // On the link itself, a right to delete it is enough.
+    let theirs = Entry {
+        acl: GRANTS,
+        ..link(ME, "../Cellar/warden/1.0.0/bin/warden")
+    };
+    let lookup = but(vec![(LINK, Some(theirs))]);
+    assert_eq!(through_link(&lookup).path, real());
+}
+
+#[test]
+fn an_access_control_list_that_may_keep_the_group_out_falls_back() {
+    let lookup = below(Entry {
+        acl: RESTRICTS,
+        ..shared(ADMIN, 0o040_755)
+    });
+    assert_eq!(through_link(&lookup).path, real());
+}
+
+#[test]
+fn a_sticky_directory_a_group_can_write_is_safe_for_the_entries_of_trusted_users() {
+    // As a Nix store shared by several users.
+    let store = Entry {
+        uid: 0,
+        ..shared(ADMIN, 0o041_775)
+    };
+    let with = |owner| {
+        but(vec![
+            (LINK, Some(link(ME, "/srv/shared/warden"))),
+            ("/srv/shared", Some(store.clone())),
+            ("/srv/shared/warden", Some(link(owner, REAL))),
+        ])
+    };
+    for owner in [0, ME] {
+        let lookup = with(owner);
+        assert_eq!(through_link(&lookup).path, Path::new(LINK), "{owner}");
+    }
+    assert_eq!(through_link(&with(ME + 1)).path, real());
+    // The bit means nothing on a file.
+    let lookup = but(vec![(REAL, Some(shared(ADMIN, 0o101_765)))]);
+    assert_eq!(through_link(&lookup).path, real());
 }
 
 #[test]

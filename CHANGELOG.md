@@ -57,8 +57,16 @@ All notable changes to this project are recorded here. The format follows
   the group that manages it. They recorded the versioned path there, which stopped working at
   the next upgrade. A link is now accepted when only those who can replace the binary itself
   could repoint it, and is found on `PATH` when warden was started by the versioned path. The
-  directories behind each link on the way are now checked too. Run setup again to correct an
-  earlier one (#205).
+  directories behind each link on the way are now checked too, with their access control lists,
+  and a sticky directory that a group can write, such as a shared Nix store, no longer rules a
+  link out. Run setup again to correct an earlier one (#205).
+- `warden setup github` checks which credential helpers git will use once it is done. When
+  one is still read after warden's, it names the entry and its file and exits 1. `warden
+  doctor` names it too, rather than a command that would change nothing, and sees included
+  files and `config.worktree`. Both need git 2.26 or later.
+- `warden setup github` says which `useHttpPath` it replaces.
+- `warden hook check` and the documentation suggest `token=$(warden github token …) &&
+  GH_TOKEN=$token gh …`, so that `gh` does not run with its own login when warden refuses.
 
 ### Security
 

@@ -7,7 +7,7 @@ use warden_broker_proto::doctor::Check;
 use super::FIX_EARLIER;
 use crate::client::CallError;
 use crate::exe_path::{self, Problem};
-use crate::setup_git::{current_value, local_value};
+use crate::setup_git::{current_value, is_repositorys};
 
 /// The name of the check of git's signing setup.
 pub const GIT_SIGNING: &str = "git.signing";
@@ -54,7 +54,7 @@ pub fn live_setup() -> GitSigning {
             "commit.gpgsign",
         ]
         .iter()
-        .any(|name| local_value(name).ok().flatten().is_some()),
+        .any(|name| is_repositorys(name).unwrap_or_default()),
         problem: None,
     };
     if through_warden(&git) {

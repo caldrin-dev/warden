@@ -11,23 +11,34 @@
 //! - nothing on the way to it, each symlink followed, is writable by everyone, and
 //! - nobody but the current user and root can repoint it, or only those who can replace
 //!   the running binary itself: the owners of the binary and of the directories it is
-//!   in, and the groups that can write there.
+//!   in, and the groups that can write there, if every directory above lets them reach it.
 //!
 //! So recording a link never lets in anyone whom recording the resolved path, the only
 //! other choice, would keep out. Homebrew needs the last part: its `bin` and its `Cellar`
-//! are both writable by the group that manages packages. All of this says nothing about
-//! later: warden does not watch those directories. Otherwise the resolved path is
-//! recorded.
+//! are both writable by the group that manages packages. A group may also write a sticky
+//! directory on the way, such as a Nix store, where only the owner of an entry can replace
+//! it. Otherwise the resolved path is recorded.
+//!
+//! Permission bits and owners are read, and access control lists (see [`acl`]): macOS's,
+//! and Linux's POSIX ones. A path is refused when a list on the way lets anyone change
+//! something, whoever that is. `NFSv4` lists on Linux are not read, nor what a file server
+//! enforces on its own. All of this says nothing about later either: warden does not watch
+//! those directories.
 //!
 //! [`problem`] is what `warden doctor` says of a path recorded earlier.
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
+
+mod acl;
+
+use acl::Acl;
 
 /// The most symlinks followed on the way to a file, as Linux limits them.
 const MAX_LINKS: usize = 40;
@@ -40,6 +51,8 @@ struct Entry {
     mode: u32,
     /// What a symlink points to, as written; `None` for anything else.
     target: Option<PathBuf>,
+    /// What its access control list adds to `mode`.
+    acl: Acl,
 }
 
 /// Looks an entry up, without following a symlink.
@@ -115,6 +128,9 @@ pub fn stable_exe() -> Result<StableExe> {
         .collect();
     started.push(current);
     let uid = rustix::process::getuid().as_raw();
+    // Most entries are looked up more than once, and an access control list can be slow
+    // to read.
+    let seen = RefCell::new(BTreeMap::new());
     Ok(choose(
         &started,
         &real,
@@ -123,20 +139,29 @@ pub fn stable_exe() -> Result<StableExe> {
         uid,
         &|p| std::fs::canonicalize(p).ok(),
         &|p| {
-            let meta = std::fs::symlink_metadata(p).ok()?;
-            let target = if meta.is_symlink() {
-                Some(std::fs::read_link(p).ok()?)
-            } else {
-                None
-            };
-            Some(Entry {
-                uid: meta.uid(),
-                gid: meta.gid(),
-                mode: meta.mode(),
-                target,
-            })
+            seen.borrow_mut()
+                .entry(p.to_path_buf())
+                .or_insert_with(|| read_entry(p))
+                .clone()
         },
     ))
+}
+
+/// The entry at `path`, `None` when any of it cannot be read.
+fn read_entry(path: &Path) -> Option<Entry> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let target = if meta.is_symlink() {
+        Some(std::fs::read_link(path).ok()?)
+    } else {
+        None
+    };
+    Some(Entry {
+        uid: meta.uid(),
+        gid: meta.gid(),
+        mode: meta.mode(),
+        target,
+        acl: acl::read(path)?,
+    })
 }
 
 /// The path to record: the first of `started`, then, if `real` is versioned, of the
@@ -196,9 +221,31 @@ fn choose(
     }
 }
 
-/// Everyone who can replace the file `real`, whatever path names it: by owning it or a
-/// directory above it, or by a group that can write one. A group's write access to a
-/// sticky directory does not count, as it does not reach the entries of others.
+impl Entry {
+    /// Whether this is a directory where only an entry's owner, the directory's or root
+    /// can replace the entry, whoever else can write there.
+    fn is_sticky_directory(&self) -> bool {
+        self.mode & 0o170_000 == 0o040_000 && self.mode & 0o1000 != 0
+    }
+
+    /// Whether every member of the group `gid` can go through this directory. One who is
+    /// in the directory's own group too is held to that group's bits.
+    fn lets_group_through(&self, gid: u32) -> bool {
+        self.mode & 0o010 != 0 && (self.gid == gid || self.mode & 0o001 != 0)
+    }
+
+    /// Whether the user `uid` can go through this directory, whatever groups they are in.
+    /// Its owner can always let themselves through.
+    fn lets_user_through(&self, uid: u32) -> bool {
+        self.uid == uid || self.mode & 0o011 == 0o011
+    }
+}
+
+/// Those sure to be able to replace the file `real`, whatever path names it: by owning it
+/// or a directory above it, or by a group that can write one. A group's write access to a
+/// sticky directory does not count, as it does not reach the entries of others. Nor does
+/// anything below a directory that may keep them out.
+#[derive(Default)]
 struct Replacers {
     uids: BTreeSet<u32>,
     gids: BTreeSet<u32>,
@@ -206,16 +253,26 @@ struct Replacers {
 
 impl Replacers {
     fn of(real: &Path, lookup: Lookup<'_>) -> Option<Self> {
-        let mut found = Self {
-            uids: BTreeSet::new(),
-            gids: BTreeSet::new(),
-        };
-        for path in real.ancestors() {
+        let mut found = Self::default();
+        let mut above: Vec<Entry> = Vec::new();
+        let mut paths: Vec<&Path> = real.ancestors().collect();
+        paths.reverse();
+        for path in paths {
             let entry = lookup(path)?;
-            found.uids.insert(entry.uid);
-            if entry.mode & 0o030 == 0o030 && entry.mode & 0o1000 == 0 {
+            // Whom the list keeps out is not worked out, so nobody is sure to get in.
+            if entry.acl.restricts {
+                return Some(Self::default());
+            }
+            if above.iter().all(|dir| dir.lets_user_through(entry.uid)) {
+                found.uids.insert(entry.uid);
+            }
+            if entry.mode & 0o030 == 0o030
+                && !entry.is_sticky_directory()
+                && above.iter().all(|dir| dir.lets_group_through(entry.gid))
+            {
                 found.gids.insert(entry.gid);
             }
+            above.push(entry);
         }
         Some(found)
     }
@@ -223,15 +280,19 @@ impl Replacers {
 
 /// Whether everything on the way from `path` to `real`, each symlink followed, can be
 /// changed only by `uid`, by root or by those who can replace `real` anyway. What
-/// everyone can write is refused in any case, a sticky bit or not. A symlink's own
-/// permission bits mean nothing to the system, so only its owner is read.
+/// everyone can write is refused in any case, a sticky bit or not, and so is what an
+/// access control list lets anyone change. A group may write a sticky directory, as the
+/// entry used there is on the way too, so its owner is checked. A symlink's own permission
+/// bits mean nothing to the system, so only its owner and its list are read.
 fn trusted(path: &Path, real: &Path, uid: u32, lookup: Lookup<'_>) -> Result<(), Reason> {
     let replacers = Replacers::of(real, lookup).ok_or(Reason::Unverified)?;
     for entry in visited(path, lookup).ok_or(Reason::Unverified)? {
         let owner = entry.uid == uid || entry.uid == 0 || replacers.uids.contains(&entry.uid);
-        let writers = entry.target.is_some()
-            || (entry.mode & 0o002 == 0
-                && (entry.mode & 0o020 == 0 || replacers.gids.contains(&entry.gid)));
+        let group = entry.mode & 0o020 == 0
+            || entry.is_sticky_directory()
+            || replacers.gids.contains(&entry.gid);
+        let writers = !entry.acl.grants_change
+            && (entry.target.is_some() || (entry.mode & 0o002 == 0 && group));
         if !(owner && writers) {
             return Err(Reason::OthersCanWrite);
         }

@@ -3,20 +3,20 @@ use std::process::Command;
 
 use warden_broker_proto::doctor::Status;
 
-use super::{
-    GithubSetup, Helper, Problem, Wrapper, check, github_helpers, probe, setup_with,
-    wrapper_problem,
-};
+use super::config::{Entry, Source, github_helpers, probe};
+use super::{GithubSetup, Problem, Wrapper, check, setup_with, wrapper_problem};
 use crate::client::CallError;
 
 const THIS: &str = "/opt/bin/warden";
 const OURS: &str = "!'/opt/bin/warden' git-credential";
 const URL_KEY: &str = "credential.https://github.com.helper";
 
-fn helper(key: &str, value: &str) -> Helper {
-    Helper {
+fn helper(key: &str, value: &str) -> Entry {
+    Entry {
         key: key.to_owned(),
         value: value.to_owned(),
+        source: Source::Global,
+        origin: "file:/home/a/.gitconfig".to_owned(),
     }
 }
 
@@ -39,8 +39,9 @@ fn setup(list: &[&str]) -> GithubSetup {
 #[test]
 fn a_repositorys_own_setup_is_said_and_corrected_there() {
     let mut local = setup(&["osxkeychain", "", OURS]);
-    local.local_helpers = local.helpers[1..].to_vec();
-    local.local_use_http_path = true;
+    for own in &mut local.helpers[1..] {
+        own.source = Source::Local;
+    }
     let detail = |setup: &GithubSetup| {
         let result = check(&Ok(setup.clone()), Some(true), Some(Ok(true)));
         assert_eq!(result.status, Status::Pass, "{result:?}");
@@ -61,8 +62,91 @@ fn a_repositorys_own_setup_is_said_and_corrected_there() {
 
     // Set up globally as well, it is not for this repository only.
     let mut both = setup(&["", OURS, "", OURS]);
-    both.local_helpers = both.helpers[2..].to_vec();
+    for own in &mut both.helpers[2..] {
+        own.source = Source::Local;
+    }
     assert!(!detail(&both).contains("only"));
+}
+
+/// The action of the failed check of `setup`.
+fn action(setup: &GithubSetup) -> String {
+    let result = check(&Ok(setup.clone()), Some(true), Some(Ok(true)));
+    assert_eq!(result.status, Status::Fail, "{result:?}");
+    result.action.unwrap()
+}
+
+#[test]
+fn an_entry_setup_would_leave_in_force_is_named_and_others_are_not() {
+    // Read before warden's, or in the section that setup rewrites: setup corrects it.
+    let mut same_section = setup(&["", OURS]);
+    same_section.helpers.push(helper(URL_KEY, "cache"));
+    for fixable in [&setup(&["store", OURS]), &same_section] {
+        assert_eq!(action(fixable), "Run `warden setup github`.");
+    }
+    // Read after it: a generic helper in the same file, an empty value, another file that
+    // the first includes, and git's environment.
+    let mut included = same_section.clone();
+    included.helpers[2].origin = "file:/home/a/work.gitconfig".to_owned();
+    let mut environment = setup(&["", OURS, "store"]);
+    environment.helpers[2].source = Source::Command;
+    environment.helpers[2].origin = "command line:".to_owned();
+    let mut emptied = setup(&["", OURS]);
+    emptied.helpers.push(helper("credential.helper", ""));
+    for (left, place) in [
+        (
+            setup(&["", OURS, "store"]),
+            "credential.helper in /home/a/.gitconfig",
+        ),
+        (emptied, "credential.helper in /home/a/.gitconfig"),
+        (
+            included,
+            "credential.https://github.com.helper in /home/a/work.gitconfig",
+        ),
+        (environment, "credential.helper in git's environment"),
+    ] {
+        let action = action(&left);
+        assert!(action.starts_with(&format!("Remove {place}")), "{action}");
+        assert!(!action.contains("store"), "{action}");
+    }
+}
+
+#[test]
+fn a_helper_of_the_repository_after_the_global_warden_is_corrected_there() {
+    let mut mixed = setup(&["", OURS, "store"]);
+    mixed.helpers[2].source = Source::Local;
+    assert_eq!(
+        action(&mixed),
+        "Run `warden setup github --local` in this repository."
+    );
+    mixed.helpers[2].source = Source::Worktree;
+    assert!(action(&mixed).starts_with("Remove credential.helper"));
+}
+
+#[test]
+fn a_use_http_path_that_setup_would_leave_in_force_is_named() {
+    let entry = |value: &str, source, origin: &str| Entry {
+        source,
+        origin: origin.to_owned(),
+        ..helper("credential.https://github.com.usehttppath", value)
+    };
+    let with = |entries: &[Entry]| {
+        let mut setup = setup(&["", OURS]);
+        setup.use_http_path = false;
+        setup.use_http_path_entries = entries.to_vec();
+        action(&setup)
+    };
+    let ours = entry("true", Source::Local, "file:.git/config");
+    let config = entry("false", Source::Local, "file:.git/config");
+    assert!(with(&[ours.clone(), config]).starts_with("Run `warden setup github --local`"));
+    for (source, origin) in [
+        (Source::Local, "file:.git/more"),
+        (Source::Worktree, "file:.git/config.worktree"),
+    ] {
+        let action = with(&[ours.clone(), entry("false", source, origin)]);
+        let place = origin.strip_prefix("file:").unwrap();
+        assert!(action.starts_with("Remove "), "{action}");
+        assert!(action.contains(place), "{action}");
+    }
 }
 
 #[test]
@@ -73,7 +157,7 @@ fn a_versioned_path_fails_only_if_setup_would_correct_it() {
             detail: "/opt/warden-1.0.0/warden, a versioned path".to_owned(),
             fixable,
         };
-        setup.problem = Some((problem, false));
+        setup.problem = Some((problem, setup.helpers[1].clone()));
         check(&Ok(setup), Some(true), Some(Ok(true)))
     };
     assert_eq!(with(true).status, Status::Fail);

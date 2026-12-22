@@ -53,10 +53,13 @@ pub fn current_value(name: &str) -> Result<Option<String>> {
     read_value(&["--get", name])
 }
 
-/// The value of `name` in the current repository's own configuration, `None` outside a
-/// repository too.
-pub fn local_value(name: &str) -> Result<Option<String>> {
-    read_value(&[Scope::Local.flag(), "--get", name])
+/// Whether the value of `name` that git would use is the current repository's own: from its
+/// configuration, a file that one includes or the worktree's.
+pub fn is_repositorys(name: &str) -> Result<bool> {
+    let scoped = read_value(&["--show-scope", "--get", name])?;
+    Ok(scoped.is_some_and(|scoped| {
+        matches!(scoped.split_whitespace().next(), Some("local" | "worktree"))
+    }))
 }
 
 fn read_value(args: &[&str]) -> Result<Option<String>> {

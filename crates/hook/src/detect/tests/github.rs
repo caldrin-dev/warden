@@ -106,6 +106,9 @@ fn a_token_on_the_command_or_warden_s_helper_does_not_fire() {
         "GH_TOKEN=$(warden github token --repo example-owner/example-repo) gh pr list",
         "GITHUB_TOKEN=$(warden github token) gh pr list",
         "env GH_TOKEN=$(warden github token) gh api user",
+        // What the message suggests: `gh` does not run when warden refuses.
+        "token=$(warden github token --repo example-owner/example-repo) && GH_TOKEN=$token gh pr list",
+        "cd sub && token=$(warden github token) && GH_TOKEN=\"$token\" gh pr list | head -5; echo ok",
         "gh",
         "gh --version",
         "gh help",
@@ -224,10 +227,11 @@ fn the_message_names_the_warden_route_and_never_the_command() {
         &context(&DEFAULT),
         &Settings::default(),
     );
-    assert!(
-        gh.message
-            .contains("GH_TOKEN=$(warden github token --repo <owner/name>) gh \u{2026}")
-    );
+    // With `GH_TOKEN=$(…) gh`, a refusal would leave gh the owner's own login.
+    assert!(gh.message.contains(
+        "`token=$(warden github token --repo <owner/name>) && GH_TOKEN=$token gh \u{2026}`"
+    ));
+    assert!(!gh.message.contains("GH_TOKEN=$("));
     assert!(gh.message.contains("warden status"));
     assert!(
         gh.message

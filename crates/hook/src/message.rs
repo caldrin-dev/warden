@@ -67,10 +67,10 @@ fn owner_github(tool: &str) -> String {
             .to_owned()
     } else {
         "owner-github: `gh` runs here with the owner's own GitHub login. Run `warden status`, \
-         then give it a token from warden: `GH_TOKEN=$(warden github token --repo <owner/name>) \
-         gh \u{2026}`. With no grant active, `warden github token` asks the owner itself; to \
-         word the request, run `warden request github <owner/name> --goal \"<what and why>\"` \
-         first."
+         then give it a token from warden: `token=$(warden github token --repo <owner/name>) && \
+         GH_TOKEN=$token gh \u{2026}`, with the `&&`, so that `gh` does not run without one. With \
+         no grant active, `warden github token` asks the owner itself; to word the request, run \
+         `warden request github <owner/name> --goal \"<what and why>\"` first."
             .to_owned()
     }
 }

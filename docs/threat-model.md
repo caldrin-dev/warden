@@ -1294,9 +1294,18 @@ What holds:
   they had, so an agent that shares the owner's account still has the owner's login there.
 - **Setup records a path that git and `gh` run later.** Whoever can change what is at that
   path runs code as the agent. `warden setup git` and `warden setup github` record a link
-  only when nobody can repoint it who could not replace the warden binary itself, and never
-  one in a directory everyone can write. On a shared Homebrew prefix that includes the
-  prefix's owner and the group that manages it, with or without the link.
+  only when, by the owners, permission bits and access control lists on the way at that
+  time, nobody can repoint it who could not replace the warden binary itself, and never one
+  in a directory everyone can write or whose access control list lets anyone change it. On a
+  shared Homebrew prefix that includes the prefix's owner and the group that manages it, with
+  or without the link, but not a group that a directory above the binary keeps out. In a
+  sticky directory a group can write, such as a Nix store, the link counts as its owner's.
+  The lists read are macOS's and Linux's POSIX ones: an NFSv4 list on Linux, and what a file
+  server enforces on its own, are not seen, and nothing is watched after setup.
+- **Setup does not call itself done when git would still use something else.** After writing,
+  `warden setup github` asks git which credential helpers it will use. If one read after
+  warden's remains, it could get the token to store, or the agent could push with the
+  owner's login: the command fails and names the entry, and `warden doctor` does the same.
 
 **If GitHub is unavailable**, minting fails with a 503 and the agent's `git` or `gh` call
 fails, saying so. Nothing falls back to another credential.

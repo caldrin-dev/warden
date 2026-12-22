@@ -152,6 +152,101 @@ fn undo_puts_the_repositorys_own_helpers_back() {
 }
 
 #[test]
+fn undo_puts_the_repositorys_own_use_http_path_back() {
+    for own in ["false", "true"] {
+        let machine = offline();
+        prepare(&machine);
+        git(&machine, &["config", "--local", USE_HTTP_PATH, own]);
+        let said = succeeded(&run_in(&machine, &repo(&machine), &["--local"]));
+        assert!(said.contains(&format!("it was {own}")), "{said}");
+        assert_eq!(local(&machine, USE_HTTP_PATH), [own, "true"]);
+        // Again: warden's own value is not taken for the repository's.
+        succeeded(&run_in(&machine, &repo(&machine), &["--local"]));
+        assert_eq!(local(&machine, USE_HTTP_PATH), [own, "true"]);
+
+        let said = succeeded(&run_in(&machine, &repo(&machine), &["--local", "--undo"]));
+        assert!(said.contains(&format!("= {own}")), "{said}");
+        assert_eq!(local(&machine, USE_HTTP_PATH), [own]);
+        assert_eq!(local(&machine, HELPER), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_global_setup_says_which_use_http_path_it_replaces() {
+    let machine = offline();
+    let own = format!("{GLOBAL}[credential \"https://github.com\"]\n\tuseHttpPath = no\n");
+    fs::write(machine.home().join("gitconfig"), own).unwrap();
+    let said = succeeded(&run_in(&machine, &repo(&machine), &[]));
+    assert!(
+        said.contains(&format!("{USE_HTTP_PATH}: was false")),
+        "{said}"
+    );
+}
+
+/// Ways to have git read `helper = store` after what a local setup writes, each with the
+/// place that is named.
+fn read_later(machine: &Machine) -> [(PathBuf, &'static str); 3] {
+    let git_dir = repo(machine).join(".git");
+    [
+        (git_dir.join("config"), "credential.helper in .git/config"),
+        (git_dir.join("config.worktree"), "config.worktree"),
+        (git_dir.join("more"), "credential.helper in .git/more"),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_read_after_wardens_is_named_by_setup_and_doctor() {
+    let s = setup().await;
+    let machine = &s.machine;
+    for at in 0..3 {
+        // Afresh each time.
+        let config = repo(machine).join(".git");
+        if config.exists() {
+            fs::remove_dir_all(&config).unwrap();
+        }
+        prepare(machine);
+        git(machine, &["config", "extensions.worktreeConfig", "true"]);
+        succeeded(&run_in(machine, &repo(machine), &["--local"]));
+        git(machine, &["config", "--local", "include.path", "more"]);
+        let (file, place) = read_later(machine)[at].clone();
+        let mut text = fs::read_to_string(&file).unwrap_or_default();
+        text.push_str("[credential]\n\thelper = store\n");
+        fs::write(&file, text).unwrap();
+
+        let out = run_in(machine, &repo(machine), &["--local"]);
+        assert_eq!(out.status.code(), Some(1), "{place}");
+        let said = text_of(&out);
+        assert!(said.contains(place), "{said}");
+        assert!(said.contains("Remove that"), "{said}");
+        let said = doctor(machine);
+        assert!(said.contains(place), "{said}");
+        assert!(!said.contains("Run `warden setup github"), "{said}");
+        // A setup of the global configuration has nothing to do with it.
+        succeeded(&run_in(machine, &repo(machine), &[]));
+    }
+}
+
+fn text_of(out: &Output) -> String {
+    text(&out.stderr)
+}
+
+#[test]
+fn a_global_setup_names_a_generic_helper_read_after_it() {
+    let machine = offline();
+    prepare(&machine);
+    succeeded(&run_in(&machine, &repo(&machine), &[]));
+    let config = machine.home().join("gitconfig");
+    let mut global = fs::read_to_string(&config).unwrap();
+    global.push_str("[credential]\n\thelper = store\n");
+    fs::write(&config, global).unwrap();
+    let out = run_in(&machine, &repo(&machine), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    let said = text_of(&out);
+    assert!(said.contains("credential.helper in "), "{said}");
+    assert!(said.contains("gitconfig"), "{said}");
+}
+
+#[test]
 fn undo_leaves_settings_warden_did_not_write() {
     let machine = offline();
     prepare(&machine);

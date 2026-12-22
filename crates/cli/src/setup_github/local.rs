@@ -6,7 +6,8 @@
 //! so none is written: a `gh` here is given its token on the command.
 //!
 //! Helpers the repository already had are kept, before the empty value that makes git
-//! ignore them, so [`undo`] has only warden's to remove.
+//! ignore them, and so is its own `useHttpPath`, before warden's, which git goes by: so
+//! [`undo`] has only warden's to remove.
 
 use std::path::Path;
 use std::process::Command;
@@ -14,8 +15,8 @@ use std::process::Command;
 use anyhow::{Context as _, Result, ensure};
 
 use super::{
-    HELPER_KEY, Scope, USE_HTTP_PATH_KEY, check_git, git_config, helper_program, helper_value,
-    replace_helpers, set_helper, set_use_http_path, this_exe, values,
+    HELPER_KEY, Scope, USE_HTTP_PATH_KEY, add_value, ensure_in_force, helper_program, helper_value,
+    replace_values, set_helper, this_exe, use_http_path_values, values,
 };
 
 /// How to run `gh` without a wrapper. A failed `warden` stops it before `gh` runs, as
@@ -26,13 +27,18 @@ pub const GH_WITH_TOKEN: &str = "token=$(warden github token) && GH_TOKEN=$token
 ///
 /// # Errors
 /// Outside a repository, or if this program cannot be located, nothing is changed. If
-/// git refuses a value, the message says so; what was changed before stays changed.
+/// git refuses a value, the message says so; what was changed before stays changed. If
+/// another entry of git's configuration keeps it from asking warden alone, everything is
+/// written and the message names the entry.
 pub fn run() -> Result<()> {
     ensure_repository()?;
     let (exe, notice) = this_exe()?;
-    let kept = without_warden(&values(Scope::Local, HELPER_KEY)?);
+    let old = values(Scope::Local, HELPER_KEY)?;
+    let use_http_path = use_http_path_values(&|_| {}, Scope::Local)?;
+    let kept = without_warden(&old);
+    let again = kept != old;
     set_helper(Scope::Local, kept, &helper_value(&exe))?;
-    set_use_http_path(&|_| {}, Scope::Local)?;
+    add_use_http_path(&use_http_path, again)?;
     if let Some(notice) = notice {
         println!("{notice}");
     }
@@ -41,6 +47,25 @@ pub fn run() -> Result<()> {
          configuration and gh are as they were: run gh here as `{GH_WITH_TOKEN}`. To undo this: \
          warden setup github --local --undo"
     );
+    ensure_in_force(Scope::Local)
+}
+
+/// Add warden's `true` after `old`, the repository's own values of [`USE_HTTP_PATH_KEY`]:
+/// git goes by the last one, and [`undo`] leaves the others. `again` is whether warden was
+/// set up here before, when a `true` in the last place is already its own.
+fn add_use_http_path(old: &[String], again: bool) -> Result<()> {
+    if again && old.last().is_some_and(|last| last == "true") {
+        println!("{USE_HTTP_PATH_KEY}: already set");
+        return Ok(());
+    }
+    add_value(Scope::Local, USE_HTTP_PATH_KEY, "true")?;
+    match old.last() {
+        Some(last) => println!(
+            "{USE_HTTP_PATH_KEY} = true (it was {last} in this repository, which is kept before \
+             it and which --undo puts back in force)"
+        ),
+        None => println!("{USE_HTTP_PATH_KEY} = true"),
+    }
     Ok(())
 }
 
@@ -61,14 +86,18 @@ pub fn undo() -> Result<()> {
         return Ok(());
     }
     // The helper goes last: it is how a second run knows that there is work left.
-    if !values(Scope::Local, USE_HTTP_PATH_KEY)?.is_empty() {
-        check_git(
-            &git_config(Scope::Local, &["--unset-all", USE_HTTP_PATH_KEY])?,
-            &format!("--unset-all {USE_HTTP_PATH_KEY}"),
-        )?;
-        println!("{USE_HTTP_PATH_KEY}: removed");
+    let old_paths = use_http_path_values(&|_| {}, Scope::Local)?;
+    // Warden's is the last `true`; the others were the repository's own.
+    if let Some(ours) = old_paths.iter().rposition(|value| value == "true") {
+        let mut paths = old_paths.clone();
+        paths.remove(ours);
+        replace_values(Scope::Local, USE_HTTP_PATH_KEY, &old_paths, &paths)?;
+        match paths.last() {
+            Some(own) => println!("{USE_HTTP_PATH_KEY} = {own}, as before warden was set up"),
+            None => println!("{USE_HTTP_PATH_KEY}: removed"),
+        }
     }
-    replace_helpers(Scope::Local, &old, &kept)?;
+    replace_values(Scope::Local, HELPER_KEY, &old, &kept)?;
     println!(
         "{HELPER_KEY}: warden's was removed. This repository uses the credentials that git's \
          other configuration names again."
