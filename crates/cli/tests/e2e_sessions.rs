@@ -5,6 +5,7 @@
 use std::fs;
 use std::process::{Command, Output, Stdio};
 
+use rustix::process::{Pid, Signal, kill_process};
 use tempfile::TempDir;
 use warden_broker::testkit::{CapturingNotifier, HttpsUpstream, TestBroker};
 use warden_broker_proto::Window;
@@ -14,6 +15,8 @@ const GOAL: &str = "read the e2e state";
 
 struct Setup {
     broker: TestBroker,
+    /// Where the CLI reaches the broker.
+    api: String,
     /// Everything the CLI reads and writes.
     root: TempDir,
     key: String,
@@ -28,14 +31,24 @@ async fn setup() -> Setup {
     let urls = broker.spawn_behind_serve().await;
     let key = broker.add_agent("e2e").await;
     let root = TempDir::new().unwrap();
+    configure(&root, urls.api.as_str());
+    Setup {
+        broker,
+        api: urls.api.to_string(),
+        root,
+        key,
+    }
+}
+
+/// Points the CLI at the server at `url`.
+fn configure(root: &TempDir, url: &str) {
     let config = root.path().join("config/warden");
     fs::create_dir_all(&config).unwrap();
     fs::write(
         config.join("config.toml"),
-        format!("server = \"{}\"\nagent = \"e2e\"\n", urls.api),
+        format!("server = \"{url}\"\nagent = \"e2e\"\n"),
     )
     .unwrap();
-    Setup { broker, root, key }
 }
 
 /// `warden` in a session named `session`, or in one with no name.
@@ -111,7 +124,7 @@ async fn status_shows_the_goal_session_and_api_scope_of_a_grant() {
         assert!(line.contains("api:svc GET under /  "), "{line}");
     }
     let broker = &lines[1];
-    assert!(broker.contains("session: release-work"), "{broker}");
+    assert!(broker.contains("session: \"release-work\""), "{broker}");
     assert!(broker.ends_with(&format!("goal: {GOAL}")), "{broker}");
 }
 
@@ -121,7 +134,7 @@ async fn revoke_refuses_the_grant_of_another_session() {
     for (holder, caller, named) in [
         (Some("release-work"), Some("docs-work"), "release-work"),
         (Some("release-work"), None, "release-work"),
-        (None, Some("docs-work"), "no session label"),
+        (None, Some("docs-work"), "the owner renewed it"),
     ] {
         let grant = grant_of(&s, holder).await;
         let refused = revoke(&s, caller, &[&grant]);
@@ -152,5 +165,66 @@ async fn revoke_ends_the_sessions_own_grant() {
         let revoked = revoke(&s, caller, &args);
         assert_eq!(revoked.status.code(), Some(0), "{}", stderr(&revoked));
         assert_eq!(status_lines(&s, &grant), [] as [String; 0], "{holder:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unusable_session_variable_leaves_a_way_to_revoke() {
+    let s = setup().await;
+    let unusable = Some("two\nlines");
+    let grant = grant_of(&s, Some("release-work")).await;
+    let refused = revoke(&s, unusable, &[&grant]);
+    let message = stderr(&refused);
+    assert_eq!(refused.status.code(), Some(64), "{message}");
+    for way_out in ["WARDEN_SESSION", "--session", "--other-session"] {
+        assert!(message.contains(way_out), "{way_out}: {message}");
+    }
+    let revoked = revoke(&s, unusable, &[&grant, "--session", "release-work"]);
+    assert_eq!(revoked.status.code(), Some(0), "{}", stderr(&revoked));
+}
+
+/// A broker that takes a connection and never answers does not keep a grant usable
+/// here: stopping the command, as a person or a harness does, still removes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoke_stopped_while_the_broker_hangs_removes_the_local_grant() {
+    let s = setup().await;
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent_url = format!("http://{}/", silent.local_addr().unwrap());
+    for (signal, option) in [
+        // Stopped while it asks whose grant it is.
+        (Signal::INT, None),
+        (Signal::TERM, None),
+        // Stopped while it tells the broker.
+        (Signal::TERM, Some("--other-session")),
+    ] {
+        let grant = grant_of(&s, None).await;
+        configure(&s.root, &silent_url);
+        let child = in_session(&s, None)
+            .args(["revoke", &grant])
+            .args(option)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Kept open: the command has called, and gets no answer.
+        let _call = silent.accept().await.unwrap();
+        let pid = Pid::from_raw(child.id().try_into().unwrap()).unwrap();
+        kill_process(pid, signal).unwrap();
+        let out = tokio::task::spawn_blocking(move || child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        let message = stderr(&out);
+        assert_eq!(out.status.code(), Some(130), "{signal:?}: {message}");
+        assert!(message.contains(&grant), "{message}");
+        assert!(message.contains("run the same command again"), "{message}");
+
+        // Only the broker still has it, and the same command finishes the job.
+        configure(&s.root, &s.api);
+        let left = status_lines(&s, &grant);
+        assert_eq!(left.len(), 1, "{signal:?}: {left:?}");
+        assert!(left[0].contains("not on this machine"), "{left:?}");
+        let again = revoke(&s, None, &[&grant]);
+        assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
     }
 }

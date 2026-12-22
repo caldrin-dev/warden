@@ -9,7 +9,9 @@
 use anyhow::Result;
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::github_permissions::GrantedPermissions;
-use warden_broker_proto::{Access, GrantAccess, GrantView, Id, ListedGrant, PendingRequest};
+use warden_broker_proto::{
+    Access, GrantAccess, GrantView, Id, ListedGrant, PendingRequest, SessionLabel,
+};
 
 use crate::client::Client;
 use crate::request::{announce, api_scope};
@@ -40,7 +42,7 @@ pub fn elsewhere_note(grant: &GrantView, local: &[Id]) -> String {
         }
         GrantAccess::Ssh(_) | GrantAccess::Relay(_) => format!(
             "  (not on this machine; if the `warden request` for it is gone, so is its key: \
-             warden revoke {id})"
+             warden revoke {id}, with the `--session` that run was given, if any)"
         ),
         // The broker signs under the grant: there is nothing to have on a machine.
         GrantAccess::CommitSigning(_) | GrantAccess::GithubToken(_) | GrantAccess::Release(_) => {
@@ -70,15 +72,20 @@ pub fn api_record_line(record: &http::ApiRecord) -> String {
 /// print. The goal comes last: nothing after it can be mistaken for warden's words.
 pub fn listed_grant_line(listed: &ListedGrant, local: &[Id]) -> String {
     let grant = broker_grant_line(&listed.grant, local);
-    let session = listed
-        .session
-        .as_ref()
-        .map_or_else(String::new, |label| format!("  session: {label}"));
+    let session = session_field(listed.session.as_ref());
     let goal = listed
         .goal
         .as_ref()
         .map_or_else(String::new, |goal| format!("  goal: {goal}"));
     sanitize(&format!("{grant}{session}{goal}"))
+}
+
+/// The session label in a line of `warden status`, quoted: an agent chose it, and two
+/// spaces in it must not start what looks like another field.
+fn session_field(label: Option<&SessionLabel>) -> String {
+    label.map_or_else(String::new, |label| {
+        format!("  session: {:?}", label.to_string())
+    })
 }
 
 /// The part of [`listed_grant_line`] about the grant itself, given the grants
@@ -167,10 +174,7 @@ fn access_summary(access: &Access) -> String {
 /// line is made safe to print here, where an agent's text must not pass for a line
 /// of its own.
 fn pending_line(request: &PendingRequest) -> String {
-    let session = request
-        .session
-        .as_ref()
-        .map_or_else(String::new, |label| format!("  session: {label}"));
+    let session = session_field(request.session.as_ref());
     let link = request
         .link
         .as_ref()
@@ -232,8 +236,8 @@ fn plan(grant_id: &Id, live: Vec<GrantView>, local: &[Id]) -> Result<Collected, 
         GrantAccess::Ssh(_) | GrantAccess::Relay(_) => Err(format!(
             "grant {grant_id} cannot be collected: its key was made by the `warden request ssh` \
              that asked for it and kept only in that run's memory. If that run is gone, so is the \
-             key, and nothing can use this grant. End it with `warden revoke {grant_id}`, then \
-             make a new request if the task still needs the access"
+             key, and nothing can use this grant. End it with `warden revoke {grant_id}`, adding \
+             the `--session` that run was given, if any, then make a new request if the task still needs the access"
         )),
         GrantAccess::CommitSigning(_) => Ok(Collected::NothingToCollect(format!(
             "grant {grant_id} has nothing to collect: it is live, and the broker signs under it, \
@@ -574,8 +578,16 @@ mod tests {
         let line = super::listed_grant_line(&listed, &[]);
         assert!(is_one_clean_line(&line), "{line:?}");
         assert!(
-            line.ends_with("  session: ops?work  goal: read it?  forged"),
+            line.ends_with(r#"  session: "ops\u{3164}work"  goal: read it?  forged"#),
             "{line:?}"
+        );
+
+        // Nor can a label pass for the field after it.
+        listed.session = Some("a\"  goal: b".parse().unwrap());
+        let line = super::listed_grant_line(&listed, &[]);
+        assert!(
+            line.ends_with(r#"  session: "a\"  goal: b"  goal: read it?  forged"#),
+            "{line}"
         );
     }
 
@@ -684,7 +696,7 @@ mod tests {
         for part in [
             "api:home-api read-only for 15m",
             "(ab02-cd02-ef02)",
-            "session: build-work",
+            "session: \"build-work\"",
             "link: https://git.example.com/a",
             "goal: read the thermostat",
         ] {

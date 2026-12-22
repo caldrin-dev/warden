@@ -796,10 +796,20 @@ one, or the reverse:
 
 - A session that named itself with `--session` on the request gives the same
   `--session` to `warden revoke`. So does one whose label has changed since.
-- `--other-session` ends the grant whoever asked for it, such as one that was misused.
+- `--other-session` ends the grant whatever its label. Use it for a grant that was
+  misused, and for one that can do harm, that only this session used and that shows no
+  session: a grant the owner renewed or a rule issued automatically has no label, even
+  if the session that uses it has one.
+- An invalid `WARDEN_SESSION` stops `warden revoke` too (exit 64), with the grant still
+  live. Either option gets past it, as neither reads the variable.
 
 This prevents accidents only, as a label is a claim. If the broker cannot say who asked,
-because it cannot be reached or is older than these fields, `warden revoke` goes ahead.
+because it cannot be reached, does not answer within 3 seconds, is older than these
+fields or cannot read the stored request, `warden revoke` goes ahead.
+
+Ctrl-C or SIGTERM while `warden revoke` waits for the broker still removes the grant from
+this machine, then exits 130. The broker may still have the grant: run the same command
+again.
 
 **Only one request per agent and target can be pending, whatever the label.** A
 second session asking for the same thing gets the first one's request back. Its
@@ -1158,9 +1168,10 @@ each approval needs.
 
 Grants belong to the agent, not to a session: every session of the agent uses the
 same ones (see [Known limits](#known-limits)), and a revoke ends the grant for all
-of them. A session revokes only a grant its own request printed, with one
-exception: any grant used by mistake, or that someone else may have misused, is
-revoked at once, whoever asked for it, and the owner is told.
+of them. A session revokes only a grant its own request printed, with two
+exceptions. A grant that can do harm, that only this session used and that shows no
+session label is revoked after use. Any grant used by mistake, or that someone else may
+have misused, is revoked at once, whoever asked for it, and the owner is told.
 
 This revokes the grant on the broker, stops its local `ssh-agent` and
 removes the local record of an `api` grant. Relay sessions on the grant end

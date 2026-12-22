@@ -64,8 +64,8 @@ Use a live grant that:
   your own.
 
 For each grant under `broker grants:`, status shows the session that asked, if it
-gave a name, and the goal. If it shows no goals, the broker is too old to say: use
-only grants your own request printed.
+gave a name, and the goal. If it shows no goal, the broker cannot say: use such a
+grant only if your own request printed it.
 
 Otherwise ask right before the task needs it, for only what it needs.
 
@@ -287,10 +287,15 @@ again for the next task.
 
 Revoke only a grant your own request printed. Grants belong to the agent, not to
 your session: every session of this agent uses the same ones, and a revoke ends
-the grant for all of them. `warden revoke` therefore refuses a grant requested
-under another session's name. The one exception: revoke at once any grant you used
-by mistake or think someone else misused, whoever asked for it, with
-`--other-session` if it is another session's, and tell the person.
+the grant for all of them. `warden revoke` therefore refuses a grant that shows
+another session's name, or none when yours has one. Pass `--other-session` to revoke
+it all the same, only in these two cases:
+
+- A grant that can do harm, that only you used, and that shows no session. The person
+  may have renewed your grant, or warden issued it automatically: neither carries
+  your session's name.
+- A grant you used by mistake or think someone else misused, whoever asked for it.
+  Revoke it at once and tell the person.
 
 ### When it does not work
 
@@ -305,6 +310,7 @@ Read the message on stderr, then act on the exit code:
 | 6 | The request was cancelled. | Someone withdrew it. Ask again only if the task still needs it. |
 | 8 | The broker stopped your `warden http` call while it was out. | It may have taken effect: find out before repeating it. If this repeats, tell the person. |
 | 64 | Your command is wrong. The message shows the usage. | Fix the command and run it again. |
+| 130 | `warden request` was interrupted, by Ctrl-C or by SIGTERM from your harness. | It withdraws the request it made. Read the message: if it names a grant or says the outcome is unknown, check `warden status` and revoke a grant you will not use. `warden revoke` exits 130 too: run the same command again. |
 | 1 | Another error. The message says which. | If the broker cannot be reached or refuses your login, stop and tell the person what `warden doctor` reports. Otherwise fix what the message names, and do not retry blindly. |
 
 Checking the setup changes nothing, and is safe at any time:

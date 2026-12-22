@@ -29,8 +29,9 @@ pub struct ListedGrant {
     /// The grant.
     #[serde(flatten)]
     pub grant: GrantView,
-    /// The goal, as sent. `None` only from brokers older than the field, which
-    /// say nothing about the session either.
+    /// The goal, as sent. `None` only from a broker that cannot say: one older than
+    /// the field, or one that cannot read the stored request. It then says nothing
+    /// about the session either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<Goal>,
     /// The session label, as sent: the agent's claim. `None` if the request had

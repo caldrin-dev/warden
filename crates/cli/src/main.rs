@@ -22,6 +22,7 @@ mod recover;
 mod release;
 mod request;
 mod request_context;
+mod revoke;
 mod setup_claude;
 mod setup_git;
 mod setup_github;
@@ -39,7 +40,7 @@ use warden_broker_proto::doctor::EXIT_NOTHING_FAILED;
 
 use crate::cli::{Cli, Cmd, GithubCmd, HookCmd, ReleaseCmd, RequestKind, SetupWhat};
 use crate::client::Client;
-use crate::commands::{HttpCall, revoke, run_http, run_setup_git, run_ssh, status};
+use crate::commands::{HttpCall, run_http, run_setup_git, run_ssh, status};
 use crate::config::Config;
 use crate::login::{KeyLogin, login, login_with_key};
 use crate::request::{
@@ -265,7 +266,7 @@ async fn run(cmd: Cmd) -> Result<()> {
             grant,
             session,
             other_session,
-        } => revoke(&grant, session, other_session).await,
+        } => revoke::revoke(&grant, session, other_session).await,
     }
 }
 

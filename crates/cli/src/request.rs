@@ -22,7 +22,7 @@ use crate::release;
 use crate::request_context::{self, Answered, RequestContext, compare};
 use crate::{
     EXIT_CANCELLED, EXIT_DENIED, EXIT_ERROR, EXIT_EXPIRED, EXIT_INTERRUPTED, EXIT_NO_GRANT,
-    EXIT_REVOKED, EXIT_USAGE, Exit, client, guidance, http, local_time, unix_now,
+    EXIT_REVOKED, EXIT_USAGE, Exit, client, guidance, http, local_time, revoke, unix_now,
 };
 
 /// How long Ctrl-C waits for the broker to confirm the cancellation of the
@@ -161,9 +161,9 @@ pub(crate) async fn request_api(
     if let Err(problem) = check_scope_not_wider(api, methods.as_deref(), path.as_deref()) {
         bail!(
             "the broker granted a wider scope than requested ({problem}); upgrade the broker \
-             to 0.4 or later. Grant {} was not recorded here; revoke it with `warden revoke {}`",
+             to 0.4 or later. Grant {} was not recorded here; revoke it with `{}`",
             grant.grant_id,
-            grant.grant_id
+            revoke::command(&grant.grant_id, req.session.as_ref())
         );
     }
     http::save(&http::ApiRecord::new(
@@ -417,9 +417,10 @@ async fn request_grant(
             exit_on_interrupt(
                 interrupt,
                 format!(
-                    "interrupted while installing grant {0}; revoke it with `warden revoke {0}` \
-                     if it is not wanted",
-                    grant.grant_id
+                    "interrupted while installing grant {}; revoke it with `{}` if it is not \
+                     wanted",
+                    grant.grant_id,
+                    revoke::command(&grant.grant_id, req.session.as_ref())
                 ),
             );
             Ok(grant)

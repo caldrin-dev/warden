@@ -294,8 +294,7 @@ impl Client {
     /// # Errors
     /// If the server is unreachable or refuses.
     pub async fn grants(&self) -> Result<Vec<GrantView>, CallError> {
-        let listed = self.listed_grants().await?;
-        Ok(listed.into_iter().map(|listed| listed.grant).collect())
+        self.get_grants().await
     }
 
     /// The agent's live grants, each with what its request said, for a person or
@@ -304,6 +303,11 @@ impl Client {
     /// # Errors
     /// If the server is unreachable or refuses.
     pub async fn listed_grants(&self) -> Result<Vec<ListedGrant>, CallError> {
+        self.get_grants().await
+    }
+
+    /// The agent's live grants, reading of each only what a `T` holds.
+    async fn get_grants<T: DeserializeOwned>(&self) -> Result<Vec<T>, CallError> {
         let resp = self.call(Method::GET, self.url("v1/grants")?, None).await?;
         json(resp, StatusCode::OK).await
     }

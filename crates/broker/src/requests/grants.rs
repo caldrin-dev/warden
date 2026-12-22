@@ -200,10 +200,12 @@ impl Requests {
     }
 
     /// The usable grants (neither revoked nor expired) of `agent`, soonest
-    /// expiry first, each with the goal and session label of its request.
+    /// expiry first, each with the goal and session label of its request. A request
+    /// that cannot be read leaves both out: it decides no access, and the agent must
+    /// still be able to see its grants and end them.
     ///
     /// # Errors
-    /// Storage failures or unreadable stored rows.
+    /// Storage failures or unreadable stored grants.
     pub async fn grants_for(&self, agent: &AgentName) -> Result<Vec<ListedGrant>, RequestError> {
         let rows = sqlx::query(
             "SELECT g.view, r.body FROM grants g JOIN requests r ON r.id = g.request_id \
@@ -218,11 +220,20 @@ impl Requests {
             .map(|row| {
                 let view: String = row.try_get("view")?;
                 let body: String = row.try_get("body")?;
-                let request: CreateRequest = serde_json::from_str(&body)?;
+                let grant: GrantView = serde_json::from_str(&view)?;
+                let request = serde_json::from_str::<CreateRequest>(&body).ok();
+                if request.is_none() {
+                    // Without the parser's error, which can quote the request.
+                    tracing::warn!(
+                        grant = %grant.grant_id,
+                        "the stored request of a live grant cannot be read"
+                    );
+                }
+                let (goal, session) = request.map_or((None, None), |r| (Some(r.goal), r.session));
                 Ok(ListedGrant {
-                    grant: serde_json::from_str(&view)?,
-                    goal: Some(request.goal),
-                    session: request.session,
+                    grant,
+                    goal,
+                    session,
                 })
             })
             .collect()
