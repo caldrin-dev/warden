@@ -20,8 +20,9 @@
 # without one, so that gh never falls back to a stored login), warden, git, curl, jq,
 # ssh-keygen and shasum.
 #
-# A rerun is safe only until `warden release sign-manifest` has succeeded: the broker
-# signs once per release grant, even when the check afterwards fails. If a rerun of
+# A rerun is safe only until the broker has used the signing step: it signs once per
+# release grant, even when the check afterwards fails. When warden refuses to sign, its
+# message says whether the step is used. If a rerun of
 # the workflow replaces the draft's files after signing (it removes the manifest), or the
 # script fails after signing, ask for a new release grant for the same tag and
 # commit, which covers only the steps left, and run the script again. Never publish
@@ -149,8 +150,16 @@ after_signing() {
   fail "$* (do not publish; ask for a new release grant for $tag and run this again)"
 }
 
+# warden refuses before it uses the step, for example without a draft, or fails after.
+# Only its message, printed above this one, says which.
+refused_to_sign() {
+  fail "warden could not sign the manifest (do not publish; if its message above does not say that the step is used," \
+    "was already used or done, or may have taken effect, fix what it names and run this again; otherwise check the" \
+    "draft on GitHub and ask for a new release grant for $tag)"
+}
+
 # warden signs and attaches the manifest; it never leaves this machine's hands unchecked.
-warden release sign-manifest "$repo" "$tag" "$manifest" || after_signing "warden could not sign the manifest"
+warden release sign-manifest "$repo" "$tag" "$manifest" || refused_to_sign
 
 # What the draft now holds is what counts, so it is fetched back and checked against
 # the list in this repository, and against the manifest that was sent.

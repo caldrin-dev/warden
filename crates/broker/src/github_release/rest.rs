@@ -300,7 +300,8 @@ impl ReleaseClient<'_> {
     }
 
     async fn send(&self, request: Call) -> Result<Zeroizing<Vec<u8>>, GithubError> {
-        call(self.api, self.token.token.expose_secret(), request).await
+        self.in_time(call(self.api, self.token.token.expose_secret(), request))
+            .await?
     }
 
     /// A good answer to a `GET` of `rest`, as JSON. It may be large: most of these
@@ -601,10 +602,11 @@ impl ReleaseClient<'_> {
     /// Publish the draft `release` as the release of `tag`, and return the release as
     /// GitHub's answer shows it once published, with the assets it was published with.
     ///
-    /// The call sets the release's tag name to `tag`, and names `commit` as the
-    /// target, where GitHub makes the tag if it is missing. GitHub has no conditional
-    /// publish, so a caller that checked the draft compares this answer with what it
-    /// checked.
+    /// The call sets the release's tag name to `tag`. It names no target commit: GitHub
+    /// refuses one whose workflow files differ from the default branch's to a token
+    /// without the `workflows` permission, which a release token never has. GitHub has
+    /// no conditional publish, so a caller that checked the draft and the tag compares
+    /// both with what it checked.
     ///
     /// # Errors
     /// A [`GithubError`], also when the answer does not say that the release is no
@@ -614,15 +616,10 @@ impl ReleaseClient<'_> {
         &self,
         release: u64,
         tag: &ReleaseTag,
-        commit: &CommitId,
     ) -> Result<ReleaseState, GithubError> {
         let id = release.to_string();
         let url = self.api_url(&["releases", &id], &[])?;
-        let body = json!({
-            "draft": false,
-            "tag_name": tag.as_str(),
-            "target_commitish": commit.as_str(),
-        });
+        let body = json!({"draft": false, "tag_name": tag.as_str()});
         let request = Call {
             limit: MAX_LARGE_BYTES,
             ..Call::json(

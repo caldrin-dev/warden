@@ -121,15 +121,15 @@ async fn tag_step_refuses_on_id_mismatch() {
         Scripted::with_body(201, json!({"sha": "f".repeat(40)}).to_string()),
     );
     let response = call(&h).await;
-    assert_eq!(
-        response.status,
-        StatusCode::BAD_GATEWAY,
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+    assert!(
+        error(&response).contains("the step is used"),
         "{}",
         response.body
     );
     assert_eq!(posts(&h, "/git/refs"), 0, "no ref was created");
     assert!(claimed(&h, release.grant_id()).await, "the step is used");
-    assert!(types(&h).contains(&"release_refused".to_owned()));
+    assert!(types(&h).contains(&"release_step_failed".to_owned()));
     github.answer_normally();
     let again = call(&h).await;
     assert_eq!(again.status, StatusCode::CONFLICT);
@@ -278,7 +278,7 @@ async fn tag_step_that_fails_at_github_after_the_claim_stays_used() {
     assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
     assert!(error(&response).contains("the step is used; do not call again"));
     assert!(claimed(&h, release.grant_id()).await, "the step is used");
-    assert!(types(&h).contains(&"release_refused".to_owned()));
+    assert!(types(&h).contains(&"release_step_failed".to_owned()));
     github.answer_normally();
     let again = call(&h).await;
     assert_eq!(again.status, StatusCode::CONFLICT);

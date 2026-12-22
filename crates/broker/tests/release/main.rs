@@ -61,6 +61,11 @@ struct Harness {
 }
 
 async fn harness(shape: Shape) -> Harness {
+    harness_with(shape, |api| api).await
+}
+
+/// [`harness`], with the broker's access to GitHub changed by `adjust`.
+async fn harness_with(shape: Shape, adjust: impl FnOnce(GithubApi) -> GithubApi) -> Harness {
     let upstream = HttpsUpstream::start().await;
     let origin: url::Url = upstream.origin().parse().unwrap();
     let api = GithubApi::pinned(
@@ -70,7 +75,7 @@ async fn harness(shape: Shape) -> Harness {
         origin.join("uploads").unwrap(),
         upstream.ca_pem().as_bytes().to_vec(),
     );
-    let broker = TestBroker::with_github_api(api).await;
+    let broker = TestBroker::with_github_api(adjust(api)).await;
     broker.clock.set(NOW);
     let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
     let (manifest, publish) = match shape {

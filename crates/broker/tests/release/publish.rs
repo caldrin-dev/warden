@@ -374,7 +374,7 @@ async fn publish_that_fails_at_github_after_the_claim_stays_used() {
     assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
     assert!(error(&response).contains("may have been published"));
     assert!(claimed(&h, release.grant_id()).await);
-    assert!(types(&h).contains(&"release_refused".to_owned()));
+    assert!(types(&h).contains(&"release_publish_unconfirmed".to_owned()));
     github.answer_normally();
     let again = call(&h).await;
     assert_eq!(again.status, StatusCode::CONFLICT);

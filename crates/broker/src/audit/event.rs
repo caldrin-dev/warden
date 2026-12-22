@@ -502,8 +502,26 @@ pub enum AuditEvent {
         /// Name of the channel that delivered the notification.
         channel: String,
     },
-    /// The broker refused a step of a release, or could not finish one it had
-    /// claimed.
+    /// A step of a release that the broker had claimed ended without its usual entry:
+    /// it was not done, was done in part, or its result could not be recorded. The step
+    /// stays used. Never throttled, as each step is claimed once.
+    ReleaseStepFailed {
+        /// The grant it was claimed under.
+        grant_id: Id,
+        /// The agent.
+        agent: AgentName,
+        /// The repository.
+        repository: RepoName,
+        /// The tag.
+        tag: ReleaseTag,
+        /// The step: `tag`, `manifest` or `publish`.
+        step: String,
+        /// What the agent was told (a fixed phrase, never anything GitHub said).
+        reason: String,
+    },
+    /// The broker refused a call for a step of a release and did not claim the step
+    /// for it. Not the outcome of a step: an earlier call may have used that step. Up
+    /// to 0.27.0 it was also written for a claimed step that failed.
     ReleaseRefused {
         /// The agent.
         agent: AgentName,

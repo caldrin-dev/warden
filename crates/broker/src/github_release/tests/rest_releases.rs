@@ -250,11 +250,7 @@ async fn publish_clears_the_draft_flag() {
         .github_release()
         .add_asset(&repo, release, "warden-1.2.3.tar.gz", b"archive");
     let client = connect(&api).await;
-    let commit = super::rest::id('1');
-    let published = client
-        .publish(release, &tag("v1.2.3"), &commit)
-        .await
-        .unwrap();
+    let published = client.publish(release, &tag("v1.2.3")).await.unwrap();
     assert!(!published.draft);
     assert!(published.has_tag_name);
     // The assets it was published with, as the answer to the publish lists them.
@@ -280,7 +276,7 @@ async fn publish_clears_the_draft_flag() {
     );
     assert_eq!(
         serde_json::from_slice::<Value>(&calls[2].body).unwrap(),
-        json!({"draft": false, "tag_name": "v1.2.3", "target_commitish": commit.as_str()})
+        json!({"draft": false, "tag_name": "v1.2.3"})
     );
 }
 
@@ -298,10 +294,7 @@ async fn publish_refuses_answer_still_draft() {
             .github_release()
             .answer_everything_with(Scripted::with_body(200, body.to_string()));
         assert_eq!(
-            client
-                .publish(release, &tag("v1.2.3"), &super::rest::id('1'))
-                .await
-                .unwrap_err(),
+            client.publish(release, &tag("v1.2.3")).await.unwrap_err(),
             GithubError::Unreadable,
             "{body}"
         );
@@ -324,10 +317,7 @@ async fn a_public_release_with_another_tag_or_bad_assets_is_not_an_error() {
         upstream
             .github_release()
             .answer_everything_with(Scripted::with_body(200, body.to_string()));
-        let state = client
-            .publish(release, &tag("v1.2.3"), &super::rest::id('1'))
-            .await
-            .unwrap();
+        let state = client.publish(release, &tag("v1.2.3")).await.unwrap();
         assert!(!state.draft);
         assert_eq!(state.has_tag_name, has_tag_name);
         assert_eq!(state.assets.is_some(), is_understood);

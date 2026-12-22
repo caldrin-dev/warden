@@ -196,6 +196,10 @@ pub const STEP_NOT_IN_GRANT: &str = "this step is not part of the approved relea
 /// What the broker says when it holds no release signing key or release App.
 pub const NOT_CONFIGURED: &str = "releases are not configured on this broker";
 
+/// The longest the broker works on one step of a release, in seconds, apart from the
+/// writes to its own audit log that follow. A client waits longer than this.
+pub const STEP_MAX_SECS: u64 = 45;
+
 /// The largest manifest the broker signs, in bytes.
 pub const MAX_MANIFEST_BYTES: usize = 65_536;
 

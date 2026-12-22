@@ -19,6 +19,7 @@ use http::{Method, StatusCode};
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::time::Instant;
 use url::Url;
 use warden_broker_proto::release::RepoName;
 
@@ -239,9 +240,36 @@ pub struct ReleaseClient<'a> {
     api: &'a GithubApi,
     token: InstallationToken,
     repo: RepoName,
+    /// When every call ends, if a limit was set.
+    deadline: Option<Instant>,
 }
 
 impl<'a> ReleaseClient<'a> {
+    /// The same client, whose calls all end at `deadline`. A call cut off there fails
+    /// like one that GitHub did not answer, so GitHub may have acted on it.
+    #[must_use]
+    pub fn until(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    /// The output of `work`, or [`GithubError::Unreachable`] once the deadline has
+    /// passed. `work` does not start after it.
+    ///
+    /// # Errors
+    /// [`GithubError::Unreachable`], as above.
+    pub async fn in_time<T>(&self, work: impl Future<Output = T>) -> Result<T, GithubError> {
+        let Some(deadline) = self.deadline else {
+            return Ok(work.await);
+        };
+        if Instant::now() >= deadline {
+            return Err(GithubError::Unreachable);
+        }
+        tokio::time::timeout_at(deadline, work)
+            .await
+            .map_err(|_| GithubError::Unreachable)
+    }
+
     /// Find the release App's installation on `repo` and mint a token for it.
     ///
     /// # Errors
@@ -258,6 +286,7 @@ impl<'a> ReleaseClient<'a> {
             api,
             token,
             repo: repo.clone(),
+            deadline: None,
         })
     }
 

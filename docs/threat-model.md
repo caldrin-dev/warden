@@ -1574,12 +1574,24 @@ This section covers the request, the approval and the tag, manifest and publish 
 - **The steps of a grant run one at a time.** A call for a grant under which another step still
   runs is refused with nothing used, so the end of one step cannot end the grant under another. The
   broker keeps this in memory: after a restart, no step runs.
+- **A step has a limited time.** The broker claims a step at most 15 seconds after the call came,
+  and calls GitHub for it at most 30 seconds after the claim. A step it cannot claim in time is
+  refused with nothing used. One that runs out of time after the claim ends as one that GitHub did
+  not confirm. So the answer reaches a client that waits as long as
+  [the protocol](agent-protocol.md#release-grants-kindrelease) says, and a client that gave up
+  early does not have a step start behind its back.
+- **Every claimed step has an outcome in the log.** It is `release_tag_created`,
+  `release_manifest_signed`, `release_published`, `release_published_changed`,
+  `release_publish_unconfirmed`, or `release_step_failed` with the reason, for a step that was not
+  done, was done in part or whose result could not be recorded. None of them is throttled.
+  `release_refused` is not an outcome: it is a call that did not claim the step, such as a repeat,
+  and beyond 30 a minute per agent such calls are only counted. (Up to 0.27.0 it was also the entry
+  of a claimed step that failed.)
 - **A stop of the broker during a step leaves its start.** The claim and the
-  `release_step_started` entry are written before GitHub is changed. An entry for a step with no
-  later entry for its result (`release_tag_created`, `release_manifest_signed`,
-  `release_published`, `release_publish_unconfirmed` or `release_refused`) means that the broker
-  stopped before it recorded the result. The restarted broker does not look for such entries and
-  does not tell the owner. It refuses a repeat of the step and says that it may not have finished.
+  `release_step_started` entry are written before GitHub is changed. A `release_step_started`
+  entry with none of the outcomes above after it, for the same grant and step, means that the broker
+  stopped before it recorded the outcome, or could not write to its log. The restarted broker does
+  not look for such entries and does not tell the owner. It refuses a repeat of the step and says that it may not have finished.
   The release on GitHub shows what was done.
 - **The approve-finish re-check calls GitHub before the passkey assertion.** It mints a release
   App token and reads the commit and the tag. Only someone holding the approval token who has
@@ -1618,8 +1630,9 @@ This section covers the request, the approval and the tag, manifest and publish 
   anyone with write access to the draft, the agent's routine token included, can replace one of
   the two files, or delete the tag, after the checks and before the publish (GitHub then creates
   an unsigned lightweight tag). The broker cannot prevent this. It narrows it to detection: it
-  sets the release's tag name to the approved tag in the publish itself, and names the approved
-  commit as the target. It then compares the release's tag name, the two files the release was
+  sets the release's tag name to the approved tag in the publish itself. It does not name the
+  approved commit there: GitHub refuses a target whose workflow files differ from the default
+  branch's to an App without the `workflows` permission, which the release App must not have. It then compares the release's tag name, the two files the release was
   published with, as GitHub lists them, and the tag object, with what it checked. When they differ it records
   `release_published_changed`, tells the owner and refuses the call, though the release stays
   published. Such a release fails verification rather than passing it, so the cost is a burned
@@ -1628,8 +1641,8 @@ This section covers the request, the approval and the tag, manifest and publish 
   still be lost, cut or unreadable. After any such error the broker reads the release again by its
   id, up to 5 times over 15 seconds, longer than GitHub works on one request. If it is public, the
   broker records it, compares it and tells the owner of a difference, as above. If GitHub refused
-  the publish, or the last read still shows a draft, the call says that it was not published. If the
-  broker cannot tell, it records `release_publish_unconfirmed`, tells the owner and has the agent
+  the publish (`401`, `403`, `422` or `429`) and the release is a draft, or the last read still shows
+  a draft, the call says that it was not published. If the broker cannot tell, or the step's time is over, it records `release_publish_unconfirmed`, tells the owner and has the agent
   not call again. Residual: a publish that GitHub completes after the last read is not noticed.
 - **Step calls refused before the claim are not rate-limited.** Each one mints a release App
   token and makes a few GitHub reads before it is refused (a tag that exists, a commit that

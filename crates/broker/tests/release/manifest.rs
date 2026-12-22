@@ -364,7 +364,7 @@ async fn manifest_step_that_fails_at_github_after_the_claim_stays_used() {
     assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
     assert!(error(&response).contains("the step is used; do not call again"));
     assert!(claimed(&h, release.grant_id()).await);
-    assert!(types(&h).contains(&"release_refused".to_owned()));
+    assert!(types(&h).contains(&"release_step_failed".to_owned()));
     github.answer_normally();
     let again = call(&h).await;
     assert_eq!(again.status, StatusCode::CONFLICT);

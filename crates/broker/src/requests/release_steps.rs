@@ -331,6 +331,29 @@ impl Requests {
             .await;
     }
 
+    /// Record that `step` of `release`, which was claimed, ended for the fixed `reason`
+    /// without its usual entry. Nothing here fails the caller: the step is over.
+    pub(crate) async fn release_step_failed(
+        &self,
+        agent: &AgentName,
+        release: &ActiveRelease,
+        step: ReleaseStep,
+        reason: &'static str,
+    ) {
+        let grant = release.grant();
+        let event = AuditEvent::ReleaseStepFailed {
+            grant_id: release.grant_id.clone(),
+            agent: agent.clone(),
+            repository: grant.repository.clone(),
+            tag: grant.tag.clone(),
+            step: step.name().to_owned(),
+            reason: reason.to_owned(),
+        };
+        if let Err(e) = self.audit.append(event).await {
+            tracing::error!(grant = %release.grant_id, step = step.name(), error = %e, "could not audit how a release step ended");
+        }
+    }
+
     /// Record that the release of `release` was published unlike it was checked,
     /// for the fixed `reason`, and tell the owner. Nothing here fails the caller:
     /// the release is published whatever happens to the entry or the notice.

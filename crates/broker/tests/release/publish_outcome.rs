@@ -5,13 +5,15 @@ use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
+use std::time::Duration;
+use warden_broker::github_app::StepLimits;
 use warden_broker::testkit::TestResponse;
 use warden_broker::testkit::github_release::signed_tag_object;
 use warden_broker::testkit::upstream::{Gate, Scripted};
 use warden_broker::testkit::wait::within_hang;
 use warden_broker_proto::release::STEP_USED;
 
-use super::{HEAD, Harness, REPO, Shape, TAG, approved, harness, repo};
+use super::{HEAD, Harness, REPO, Shape, TAG, approved, harness, harness_with, repo};
 
 const UNCONFIRMED: &str = "release_publish_unconfirmed";
 
@@ -77,8 +79,8 @@ async fn is_active(h: &Harness) -> bool {
         .is_some()
 }
 
-/// The publish names the approved tag and commit, so a tag name changed after the
-/// checks does not go out.
+/// The publish names the approved tag, so a tag name changed after the checks does not
+/// go out. It names no commit, which GitHub can refuse to the release App.
 #[tokio::test]
 async fn a_draft_renamed_before_the_publish_goes_out_under_the_approved_tag() {
     let h = harness(Shape::PublishOnly).await;
@@ -98,7 +100,7 @@ async fn a_draft_renamed_before_the_publish_goes_out_under_the_approved_tag() {
         .unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&sent.body).unwrap(),
-        json!({"draft": false, "tag_name": TAG, "target_commitish": HEAD})
+        json!({"draft": false, "tag_name": TAG})
     );
 }
 
@@ -190,7 +192,17 @@ async fn a_publish_that_cannot_be_read_back_is_recorded_and_the_owner_told() {
 /// read, were not published: no notice, and the agent learns that the step is used.
 #[tokio::test]
 async fn a_release_that_is_still_a_draft_was_not_published() {
-    for (status, reads) in [(422, 1), (500, 5)] {
+    // Only the first four are GitHub's decision not to publish.
+    for (status, reads) in [
+        (401, 1),
+        (403, 1),
+        (422, 1),
+        (429, 1),
+        (404, 5),
+        (408, 5),
+        (409, 5),
+        (500, 5),
+    ] {
         let h = harness(Shape::PublishOnly).await;
         let draft = ready(&h).await;
         let github = h.upstream.github_release();
@@ -218,6 +230,118 @@ async fn a_release_that_is_still_a_draft_was_not_published() {
     }
 }
 
+fn limits(before_claim: Duration, after_claim: Duration) -> StepLimits {
+    StepLimits {
+        before_claim,
+        after_claim,
+    }
+}
+
+/// The calls that changed the repository.
+fn writes(h: &Harness) -> usize {
+    h.upstream
+        .github_release()
+        .record()
+        .iter()
+        .filter(|call| call.method != "GET" && !call.path_and_query.starts_with("/app/"))
+        .count()
+}
+
+/// A step that could not start in time is not used. Its caller may be gone.
+#[tokio::test]
+async fn a_step_that_starts_too_late_is_not_used() {
+    let long = Duration::from_secs(60);
+    let h = harness_with(Shape::TagAndManifest, |api| {
+        api.with_step_limits(limits(Duration::ZERO, long))
+    })
+    .await;
+    let _release = approved(&h).await;
+    for name in ["tag", "manifest"] {
+        for _ in 0..2 {
+            let late = step(&h, name).await;
+            assert_eq!(late.status, StatusCode::SERVICE_UNAVAILABLE);
+            assert!(error(&late).contains("nothing was used"), "{}", late.body);
+        }
+    }
+    assert_eq!(writes(&h), 0);
+    assert_eq!(recorded(&h, "release_step_failed"), 0);
+}
+
+/// A step whose time is over sends GitHub nothing more, and says that it is used.
+#[tokio::test]
+async fn a_step_out_of_time_ends_with_its_outcome() {
+    let long = Duration::from_secs(60);
+    let h = harness_with(Shape::TagAndManifest, |api| {
+        api.with_step_limits(limits(long, Duration::ZERO))
+    })
+    .await;
+    let _release = approved(&h).await;
+    let _draft = h
+        .upstream
+        .github_release()
+        .add_release(&repo(REPO), TAG, true);
+    for name in ["tag", "manifest"] {
+        let ended = step(&h, name).await;
+        assert_eq!(ended.status, StatusCode::CONFLICT, "{}", ended.body);
+        assert!(error(&ended).contains("the step is used"), "{}", ended.body);
+    }
+    assert_eq!(writes(&h), 0);
+    assert_eq!(recorded(&h, "release_step_failed"), 2);
+}
+
+/// GitHub holds the publish for longer than the step may take: the call still ends, as
+/// one whose outcome is unknown.
+#[tokio::test]
+async fn a_publish_out_of_time_may_have_been_published() {
+    let h = harness_with(Shape::PublishOnly, |api| {
+        api.with_step_limits(limits(Duration::from_secs(60), Duration::from_millis(500)))
+    })
+    .await;
+    let _draft = ready(&h).await;
+    let gate = Gate::new();
+    h.upstream
+        .github_release()
+        .answer_next_publish_with(&repo(REPO), Scripted::status(200).held_by(&gate));
+    let response = within_hang("the publish", step(&h, "publish")).await;
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+    assert!(
+        error(&response).contains("may have been published"),
+        "{}",
+        response.body
+    );
+    assert_eq!(recorded(&h, UNCONFIRMED), 1);
+    gate.open();
+}
+
+/// The outcome of a used step is written whatever the agent did before, and a refused
+/// repeat is not a second outcome.
+#[tokio::test]
+async fn the_outcome_of_a_used_step_is_not_throttled() {
+    let h = harness(Shape::PublishOnly).await;
+    let _draft = ready(&h).await;
+    let other = json!({"repository": "example-owner/other", "tag": TAG});
+    while recorded(&h, "release_refused") < 30 {
+        let refused = h
+            .broker
+            .api_post_json(&h.agent_key, "/v1/release/publish", &other)
+            .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    }
+    h.upstream
+        .github_release()
+        .refuse_next_publish_with(&repo(REPO), Scripted::status(422));
+    let response = step(&h, "publish").await;
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+    assert_eq!(error(&step(&h, "publish").await), STEP_USED);
+    let failed = h.broker.audit_events("release_step_failed");
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0]["step"], "publish");
+    assert_eq!(failed[0]["repository"], REPO);
+    assert_eq!(failed[0]["tag"], TAG);
+    assert_eq!(failed[0]["reason"], error(&response).as_str());
+    assert_eq!(recorded(&h, "release_refused"), 30);
+}
+
 /// While one step runs, another is refused with nothing used, so the end of one never
 /// ends the grant under the other.
 #[tokio::test]
@@ -243,7 +367,8 @@ async fn the_steps_of_a_grant_run_one_at_a_time() {
             let refused = step(&h, name).await;
             assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
             assert!(
-                error(&refused).contains("another call for this release is still running"),
+                error(&refused).contains("another call for this release is still running")
+                    && error(&refused).contains("check the release on GitHub"),
                 "{}",
                 refused.body
             );

@@ -10,7 +10,7 @@ use reqwest::Client;
 use serde_json::json;
 use url::Url;
 use warden_broker_proto::github_permissions::PermissionSet;
-use warden_broker_proto::release::RepoName;
+use warden_broker_proto::release::{RepoName, STEP_MAX_SECS};
 use zeroize::Zeroizing;
 
 use self::answer::Answer;
@@ -25,7 +25,29 @@ pub struct GithubApi {
     uploads: Url,
     ca_pem: Option<Vec<u8>>,
     reread_waits: [Duration; 5],
+    step_limits: StepLimits,
 }
+
+/// How long the broker may work on a step of a release, so that its answer reaches a
+/// client that waits for it.
+#[derive(Debug, Clone, Copy)]
+pub struct StepLimits {
+    /// From the call until the step is claimed.
+    pub before_claim: Duration,
+    /// From the claim until the last call to GitHub ends. Longer than GitHub works on
+    /// one request and all the waits of [`GithubApi::reread_waits`] together.
+    pub after_claim: Duration,
+}
+
+const STEP_LIMITS: StepLimits = StepLimits {
+    before_claim: Duration::from_secs(15),
+    after_claim: Duration::from_secs(30),
+};
+
+const _: () = assert!(
+    STEP_LIMITS.before_claim.as_secs() + STEP_LIMITS.after_claim.as_secs() == STEP_MAX_SECS,
+    "the limits add up to what the protocol promises"
+);
 
 /// The waits before each read of a release whose publish got no usable answer. They
 /// add up to more than the 10 seconds after which GitHub ends a request it has not
@@ -52,7 +74,21 @@ impl GithubApi {
             uploads: Url::parse("https://uploads.github.com").expect("constant URL"),
             ca_pem: None,
             reread_waits: REREAD_WAITS,
+            step_limits: STEP_LIMITS,
         }
+    }
+
+    /// The same API with other limits for a release step. For tests.
+    #[must_use]
+    pub const fn with_step_limits(mut self, limits: StepLimits) -> Self {
+        self.step_limits = limits;
+        self
+    }
+
+    /// How long a step of a release may take.
+    #[must_use]
+    pub const fn step_limits(&self) -> StepLimits {
+        self.step_limits
     }
 
     /// `base` and `uploads`, trusting only the CAs in `ca_pem`, with no wait between
@@ -65,6 +101,7 @@ impl GithubApi {
             uploads,
             ca_pem: Some(ca_pem),
             reread_waits: [Duration::ZERO; 5],
+            step_limits: STEP_LIMITS,
         }
     }
 
