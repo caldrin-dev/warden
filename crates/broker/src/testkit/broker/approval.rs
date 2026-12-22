@@ -11,7 +11,6 @@ use webauthn_rs::prelude::{
 };
 
 use super::{TestBroker, TestResponse};
-use crate::requests::Clock;
 use crate::testkit::{SoftAuthenticator, TEST_ORIGIN};
 
 impl TestBroker {
@@ -22,7 +21,7 @@ impl TestBroker {
     pub async fn enrollment_code(&self) -> String {
         self.state
             .passkeys
-            .create_enrollment_code(self.clock.now())
+            .create_enrollment_code()
             .await
             .expect("create enrollment code")
     }

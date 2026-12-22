@@ -15,7 +15,8 @@ use super::revocation::commit_with_entries;
 use super::transition::detached;
 use super::{
     AuditOutcome, PendingView, RequestError, Requests, Scope, begin, github_extras_of,
-    github_overlap, note_if_not_applied, parse, record, release_approval, renewal, sha256_hex,
+    github_overlap, note_if_not_applied, over_by, parse, record, release_approval, renewal,
+    sha256_hex,
 };
 use crate::audit::AuditEvent;
 use crate::ssh_ca;
@@ -149,11 +150,12 @@ impl Requests {
         let mut tx = begin(&self.pool).await?;
         let Some(row) = sqlx::query(
             "UPDATE requests SET status = 'denied', decided_at = ?1 \
-             WHERE approval_token_hash = ?2 AND status = 'pending' AND expires_at > ?1 \
+             WHERE approval_token_hash = ?2 AND status = 'pending' AND expires_at > ?3 \
              RETURNING id",
         )
         .bind(now)
         .bind(&hash)
+        .bind(over_by(now))
         .fetch_optional(&mut *tx)
         .await?
         else {
@@ -198,11 +200,12 @@ impl Requests {
         let mut tx = begin(&self.pool).await?;
         let cancelled = sqlx::query(
             "UPDATE requests SET status = 'cancelled', decided_at = ?1 \
-             WHERE id = ?2 AND agent = ?3 AND status = 'pending' AND expires_at > ?1",
+             WHERE id = ?2 AND agent = ?3 AND status = 'pending' AND expires_at > ?4",
         )
         .bind(now)
         .bind(id.as_str())
         .bind(agent.as_str())
+        .bind(over_by(now))
         .execute(&mut *tx)
         .await?
         .rows_affected();

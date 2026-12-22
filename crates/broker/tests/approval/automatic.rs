@@ -9,6 +9,7 @@ use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::agents::{AgentPublicKey, set_key_audited};
 use warden_broker::audit::AuditEvent;
 use warden_broker::policy::RelayCredential;
+use warden_broker::requests::{Clock as _, FAR_FUTURE};
 use warden_broker::testkit::{FakeBackend, TestBroker};
 use warden_broker_proto::{
     Access, AutomaticApproval, GrantAccess, GrantView, Id, RequestStatus, Window,
@@ -160,6 +161,21 @@ async fn signing_rule_reuses_one_live_grant_and_issues_again_after_revoke() {
     let later = create(&broker, &key, &request).await;
     assert_eq!(later.automatic, Some(AutomaticApproval::Granted));
     assert_ne!(grant(&broker, &later.id).await.grant_id, first.grant_id);
+}
+
+#[tokio::test]
+async fn stopping_a_rule_on_an_unusable_clock_ends_its_grants() {
+    let (broker, key) = start().await;
+    let request = TestBroker::commit_signing_request("Sign commits", Window::M15);
+    let (id, rule) = enable(&broker, &key, &request).await;
+    revoke(&broker, &key, &grant(&broker, &id).await.grant_id).await;
+    let next = create(&broker, &key, &request).await;
+    assert_eq!(next.automatic, Some(AutomaticApproval::Granted));
+    let now = broker.clock.now();
+    broker.clock.set(FAR_FUTURE);
+    remove(&broker, &rule).await;
+    broker.clock.set(now);
+    assert_eq!(status(&broker, &next.id).await, RequestStatus::Revoked);
 }
 
 #[tokio::test]

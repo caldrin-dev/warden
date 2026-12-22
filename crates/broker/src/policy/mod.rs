@@ -172,7 +172,7 @@ pub(crate) fn not_a_relay_target(item: &str) -> PolicyError {
 
 /// A policy lookup failed. Messages name the item and field but never carry
 /// secret values.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum PolicyError {
     /// No target with that name exists.
     #[error("unknown target \"{0}\"")]

@@ -368,6 +368,7 @@ impl Requests {
                     release: None,
                     resolution: resolution.as_ref(),
                     permissions: permissions.as_ref(),
+                    by_owner: true,
                 },
             )
             .await;

@@ -20,8 +20,12 @@ const PARENT: &str = "1111111111111111111111111111111111111111";
 
 const AUTHOR: &str = "build-agent <build-agent@example.com> 1800000000 +0000";
 
+const COMMITTER: &str = "Example Owner <owner@example.com> 1800000060 +0000";
+
 fn commit() -> String {
-    format!("tree {TREE}\nparent {PARENT}\nauthor {AUTHOR}\ncommitter {AUTHOR}\n\nFix the thing\n")
+    format!(
+        "tree {TREE}\nparent {PARENT}\nauthor {AUTHOR}\ncommitter {COMMITTER}\n\nFix the thing\n"
+    )
 }
 
 fn body(namespace: &str, payload: &[u8]) -> Value {

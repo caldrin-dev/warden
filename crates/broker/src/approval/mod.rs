@@ -18,7 +18,7 @@ use warden_broker_proto::{Access, ApiError, CreateRequest, Id, UnixUser, Window}
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
 use crate::AppState;
-use crate::identity::{Owner, refuse_funnel};
+use crate::identity::{Owner, clock_wrong, refuse_funnel, require_usable_clock};
 use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, SshTarget};
 use crate::proxy::CallInfo;
 use crate::relay::{LiveSessionInfo, RelayEndpoint};
@@ -94,19 +94,23 @@ const REVOKED_BY_OWNER: &str = "owner";
 
 /// Routes of the approval listener, with `state` applied.
 pub fn router(state: AppState) -> Router {
+    // These only end access, so an unusable clock does not stop them.
+    let ending = Router::new()
+        .route("/approve/{token}/deny", post(deny))
+        .route("/pending/{id}/deny", post(pending::deny))
+        .route("/grants/{id}/revoke", post(revoke_grant))
+        .route("/automatic/{id}/pause", post(automatic::pause))
+        .route("/automatic/{id}/delete", post(automatic::delete));
     Router::new()
         .route("/approve/{token}", get(approve_page))
         .route("/approve/{token}/begin", post(approve_begin))
         .route("/approve/{token}/finish", post(approve_finish))
-        .route("/approve/{token}/deny", post(deny))
         .route("/approve/{token}/automatic", get(automatic::for_request))
         .route("/pending", get(pending::page))
         .route("/pending/live", get(pending::live))
         .route("/pending/{id}/open", post(pending::open))
-        .route("/pending/{id}/deny", post(pending::deny))
         .route("/grants", get(grants_page))
         .route("/grants/live", get(grants_live))
-        .route("/grants/{id}/revoke", post(revoke_grant))
         .route("/grants/{id}/renew", post(renew::renew))
         .route("/history", get(history_page))
         .route("/automatic", get(automatic::page))
@@ -114,8 +118,6 @@ pub fn router(state: AppState) -> Router {
         .route("/automatic/review", get(automatic::review))
         .route("/automatic/begin", post(automatic::begin))
         .route("/automatic/finish", post(automatic::finish))
-        .route("/automatic/{id}/pause", post(automatic::pause))
-        .route("/automatic/{id}/delete", post(automatic::delete))
         .route(
             "/automatic/{id}/versions/{revision}",
             get(automatic::version),
@@ -125,6 +127,11 @@ pub fn router(state: AppState) -> Router {
         .route("/enroll/finish", post(enroll_finish))
         .route("/static/warden.js", get(script))
         .route("/static/warden.css", get(stylesheet))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_usable_clock,
+        ))
+        .merge(ending)
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn_with_state(
@@ -393,6 +400,7 @@ fn passkey_error(e: &PasskeyError) -> Response {
         }
         PasskeyError::NotFound => StatusCode::NOT_FOUND,
         PasskeyError::Busy => StatusCode::TOO_MANY_REQUESTS,
+        PasskeyError::ClockWrong => return clock_wrong(),
         PasskeyError::Config(_)
         | PasskeyError::Db(_)
         | PasskeyError::Audit(_)

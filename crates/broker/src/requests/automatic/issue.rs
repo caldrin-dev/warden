@@ -342,6 +342,7 @@ impl Requests {
                 checked.subject, requested.window, requested.goal
             ),
             session: requested.session.as_ref().map(ToString::to_string),
+            by: None,
         }];
         if let Some(resolution) = &candidate.resolution {
             events.push(resolution_event(&id, resolution));

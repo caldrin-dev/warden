@@ -9,7 +9,7 @@ use super::decide::NotPending;
 use super::transition::detached;
 use super::{
     AuditOutcome, Destination, RequestError, Requests, approval_token, begin, note_if_not_applied,
-    parse, record, sha256_hex,
+    over_by, parse, record, sha256_hex,
 };
 use crate::audit::AuditEvent;
 
@@ -249,10 +249,11 @@ impl Requests {
             let mut tx = begin(&this.pool).await?;
             let denied = sqlx::query(
                 "UPDATE requests SET status = 'denied', decided_at = ?1 \
-                 WHERE id = ?2 AND status = 'pending' AND expires_at > ?1",
+                 WHERE id = ?2 AND status = 'pending' AND expires_at > ?3",
             )
             .bind(now)
             .bind(id.as_str())
+            .bind(over_by(now))
             .execute(&mut *tx)
             .await?
             .rows_affected();
