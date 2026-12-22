@@ -125,7 +125,7 @@ async fn cancelling_frees_a_pending_slot_but_still_counts_as_a_new_request() {
     assert_eq!(refused.header("retry-after"), "200");
     assert_eq!(
         refused.json()["error"],
-        "too many new requests: at most 3 every 300 s, cancelled ones included. Try again in 200 s"
+        "too many new requests: at most 3 every 300 s, cancelled and refused ones included. Try again in 200 s"
     );
     assert_eq!(limited_entries(&broker), [("build-agent".to_owned(), 0, 1)]);
 
@@ -277,7 +277,193 @@ async fn duplicates_of_every_kind_are_answered_at_the_limit() {
     }
 }
 
-/// The reuse stores nothing, so it has no limit to hit.
+/// Requests the policy refuses: an unknown secret, an account the target does not allow
+/// and a target that does not exist.
+fn refused_by_policy() -> [Value; 3] {
+    let unknown_secret = TestBroker::api_request("absent", "read status", Window::M15);
+    let account = TestBroker::pi_request("restart the job", Window::M15);
+    let mut bodies =
+        [&unknown_secret, &account, &account].map(|r| serde_json::to_value(r).unwrap());
+    bodies[1]["access"]["user"] = json!("nobody");
+    bodies[2]["access"]["target"] = json!("absent");
+    bodies
+}
+
+#[tokio::test]
+async fn requests_the_policy_refuses_count_and_survive_a_restart() {
+    let broker = broker().await;
+    let key = broker.add_agent("build-agent").await;
+    for request in refused_by_policy() {
+        let resp = broker.api_post_json(&key, "/v1/requests", &request).await;
+        assert!(
+            [StatusCode::BAD_REQUEST, StatusCode::NOT_FOUND].contains(&resp.status),
+            "{}: {}",
+            resp.status,
+            resp.body
+        );
+    }
+    assert_eq!(request_count(&broker).await, 0);
+    let refused = create(&broker, &key, 0).await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.header("retry-after"), "300");
+    assert_eq!(limited_entries(&broker), [("build-agent".to_owned(), 0, 1)]);
+
+    let broker = broker.restart().await;
+    broker.backend.set_api_secret(
+        warden_broker::testkit::FakeBackend::example_api_secret(),
+        "not-a-real-secret",
+    );
+    assert_eq!(
+        create(&broker, &key, 0).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    broker.clock.advance(300);
+    created_id(&broker, &key, 0).await;
+}
+
+/// Whatever becomes of a request, it takes one place, and one that asks while the
+/// backend is down reads it as much as any other.
+#[tokio::test]
+async fn every_request_counts_once() {
+    let broker = broker().await;
+    let key = broker.add_agent("build-agent").await;
+    // With no App this is refused, and kept in the history.
+    let github = serde_json::to_value(TestBroker::github_token_request(
+        "push a fix",
+        Window::H1,
+        &["example-owner/repo"],
+    ))
+    .unwrap();
+    let resp = broker.api_post_json(&key, "/v1/requests", &github).await;
+    assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{}", resp.body);
+    assert_eq!(request_count(&broker).await, 1);
+    created_id(&broker, &key, 0).await;
+    broker.backend.set_api_outage(Some("out"));
+    assert_eq!(
+        create(&broker, &key, 1).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    broker.backend.set_api_outage(None);
+    assert_eq!(
+        create(&broker, &key, 1).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn requests_made_at_once_cannot_read_the_backend_past_the_limit() {
+    let broker = broker().await;
+    let key = broker.add_agent("build-agent").await;
+    let [refused, ..] = refused_by_policy();
+    let ask = || broker.api_post_json(&key, "/v1/requests", &refused);
+    let answers: [TestResponse; 5] = tokio::join!(ask(), ask(), ask(), ask(), ask()).into();
+    let limited = answers
+        .iter()
+        .filter(|resp| resp.status == StatusCode::TOO_MANY_REQUESTS)
+        .count();
+    assert_eq!(limited, 2);
+}
+
+#[tokio::test]
+async fn repeating_a_pending_request_neither_reads_the_backend_nor_counts() {
+    for request in [
+        TestBroker::pi_request("restart the job", Window::M15),
+        TestBroker::api_request("github", "read status", Window::M15),
+        TestBroker::commit_signing_request("sign my commits", Window::D30),
+        TestBroker::github_token_request("push a fix", Window::H1, &["example-owner/repo"]),
+    ] {
+        let broker = broker().await;
+        broker
+            .backend
+            .set_github_app(Some(warden_broker::testkit::github_app_key().0));
+        let key = broker.add_agent("build-agent").await;
+        let request = serde_json::to_value(&request).unwrap();
+        let first = broker.api_post_json(&key, "/v1/requests", &request).await;
+        assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+        break_the_backend(&broker);
+        for _ in 0..5 {
+            let again = broker.api_post_json(&key, "/v1/requests", &request).await;
+            assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
+            assert_eq!(again.json()["id"], first.json()["id"]);
+        }
+        broker.backend.set_api_outage(None);
+        created_id(&broker, &key, 7).await;
+    }
+}
+
+/// Only the policy tells that naming its default method is the same request, so asking
+/// that way is counted.
+#[tokio::test]
+async fn a_repeat_in_other_words_finds_the_pending_request_and_counts() {
+    let broker = broker().await;
+    let key = broker.add_agent("build-agent").await;
+    let first = created_id(&broker, &key, 0).await;
+    let mut reworded = body(0);
+    reworded["access"]["methods"] = json!(["GET"]);
+    for _ in 0..2 {
+        let again = broker.api_post_json(&key, "/v1/requests", &reworded).await;
+        assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
+        assert_eq!(again.json()["id"], first.as_str());
+    }
+    let over = broker.api_post_json(&key, "/v1/requests", &reworded).await;
+    assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS, "{}", over.body);
+}
+
+/// A signing grant of `build-agent`, and that agent's key.
+async fn signing_grant(broker: &TestBroker) -> (String, String) {
+    let key = broker.add_agent("build-agent").await;
+    broker.enroll_soft_passkey().await;
+    let (_, token) = broker
+        .create_request(
+            "build-agent",
+            TestBroker::commit_signing_request("sign my commits", Window::D30),
+        )
+        .await;
+    let approved = broker.approve(&token, Window::D30).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let grants = broker.api_get(&key, "/v1/grants").await.json();
+    (grants[0]["grant_id"].as_str().unwrap().to_owned(), key)
+}
+
+#[tokio::test]
+async fn a_renewal_refused_by_the_limit_is_not_put_on_the_agent() {
+    let broker = broker().await;
+    let (grant, key) = signing_grant(&broker).await;
+    created_id(&broker, &key, 0).await;
+    created_id(&broker, &key, 1).await;
+    let renewed = broker
+        .post_json(&format!("/grants/{grant}/renew"), &json!({}))
+        .await;
+    assert_eq!(
+        renewed.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        renewed.body
+    );
+    broker.state().requests.flush_refusals(true).await;
+    assert_eq!(limited_entries(&broker), []);
+    assert_eq!(limit_notices(&broker).len(), 0);
+}
+
+#[tokio::test]
+async fn an_agents_refused_requests_do_not_hold_back_the_owners_renewal() {
+    let broker = broker().await;
+    let (grant, key) = signing_grant(&broker).await;
+    for request in refused_by_policy() {
+        let resp = broker.api_post_json(&key, "/v1/requests", &request).await;
+        assert!(resp.status.is_client_error(), "{}", resp.body);
+    }
+    assert_eq!(
+        create(&broker, &key, 0).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let renewed = broker
+        .post_json(&format!("/grants/{grant}/renew"), &json!({}))
+        .await;
+    assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
+}
+
+/// The reuse stores nothing and reads nothing, so it has no limit to hit.
 #[tokio::test]
 async fn a_live_device_read_is_reused_at_the_limit() {
     let broker = TestBroker::with_request_limits(RequestLimits {
@@ -303,9 +489,11 @@ async fn a_live_device_read_is_reused_at_the_limit() {
     request["access"]["methods"] = json!(["GET"]);
     let first = device_create(&broker, &request).await;
     assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+    broker.backend.set_api_outage(Some("out"));
     let again = device_create(&broker, &request).await;
     assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
     assert_eq!(again.json()["id"], first.json()["id"]);
+    assert_eq!(again.json()["automatic"], "reused");
 }
 
 async fn device_create(broker: &TestBroker, body: &Value) -> TestResponse {

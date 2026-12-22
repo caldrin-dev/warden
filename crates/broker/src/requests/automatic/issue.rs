@@ -132,7 +132,11 @@ impl Requests {
         let Some(window) = snapshot.window_at(request.window, now) else {
             return Ok(None);
         };
-        self.reserve_automatic_check(agent).await?;
+        // A mint has no request yet, so no place in the agent's window either.
+        let mut checked = checked.clone();
+        if checked.place.is_none() {
+            checked.place = Some(self.reserve_place(agent).await?);
+        }
         let installation = matches!(snapshot.target, RuleTarget::Installation { .. });
         let file_managed = matches!(
             snapshot.target,
@@ -206,7 +210,7 @@ impl Requests {
             grant,
             resolution,
         };
-        let (this, request, checked) = (self.clone(), request.clone(), checked.clone());
+        let (this, request) = (self.clone(), request.clone());
         detached(async move {
             this.issue_automatic(id, &request, &checked, &candidate)
                 .await
@@ -385,10 +389,12 @@ impl Requests {
                 &mut tx,
                 &self.limits,
                 &snapshot.agent,
+                limits::Asker::Agent(checked.place),
                 &checked.dedupe_key,
                 now,
             )
             .await?;
+            limits::give_up(&mut tx, &snapshot.agent, checked.place).await?;
             let decision = Decision {
                 response: CreatedResponse {
                     id,

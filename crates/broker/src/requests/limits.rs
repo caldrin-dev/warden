@@ -1,13 +1,21 @@
 //! Per-agent limits on requests: how many may be pending at once and how many
 //! new ones may be made in a sliding window, so that an enrolled agent cannot
-//! flood the owner with notifications or grow the database without bound.
+//! flood the owner with notifications, grow the database or make the broker read
+//! its secret backend, which everyone shares, without bound.
 //!
-//! The counts are read from the `requests` table in the transaction that
-//! would insert the request, so concurrent creates cannot slip past them and a
-//! database that cannot be read refuses the request. Every stored request
-//! counts towards the window whatever became of it, cancelled ones included,
-//! so cancelling and asking again gains nothing. Counts are per agent: an
-//! agent can only ever use up its own allowance.
+//! One rule: a request that the broker cannot answer from its database takes a
+//! place in the agent's window before the backend is read ([`Place`]), and
+//! keeps it whatever comes of it. Storing the request puts its row in `requests`
+//! in the place's stead, so it counts once; one refused by the policy, or that finds
+//! the backend down, leaves the place behind. Cancelling and asking again therefore
+//! gains nothing. Counts are per agent: an agent can only ever use up its own
+//! allowance.
+//!
+//! The counts are read from the database in the transaction that would take the
+//! place or insert the request, so concurrent creates cannot slip past them, a
+//! restart does not reset them and a database that cannot be read refuses the
+//! request. A request the owner makes for an agent, as in a renewal, is held to the
+//! agent's stored requests only.
 //!
 //! A refused request stores nothing and does not ring. The first refusal is
 //! audited and the rest are counted and written at most once a minute, so
@@ -22,7 +30,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use sqlx::{Row as _, SqliteConnection};
 use url::Url;
-use warden_broker_proto::{AgentName, SecretName};
+use warden_broker_proto::AgentName;
 
 use super::{PENDING_TTL_SECS, RequestError, Requests};
 use crate::audit::{AuditEvent, bounded_text};
@@ -42,35 +50,38 @@ const PENDING_AT_LIMIT: &str = "\
     WHERE agent = ?1 AND created_at > ?2 AND status = 'pending' AND expires_at > ?3 \
     ORDER BY created_at DESC LIMIT 1 OFFSET ?4";
 
-/// The requests of an agent (`?1`) made after `?2` and up to now (`?4`), newest
-/// first; `?3` skips to the one that is at the limit, which is found through
-/// the index without counting. A row dated after now (the clock was set back)
-/// does not count: it would hold the limit until the clock caught up, however
-/// far that is, and the window must stay the longest this limit can last.
+/// The requests of an agent (`?1`) made after `?2` and up to now (`?4`) and, if `?5`,
+/// its places but the one in row `?6`, newest first; `?3` skips to the one that is at
+/// the limit, which is found through the indexes without counting. A row dated after
+/// now (the clock was set back) does not count: it would hold the limit until the
+/// clock caught up, however far that is, and the window must stay the longest this
+/// limit can last.
+///
+/// Places are in `automatic_checks`, which first held only the checks of automatic
+/// approvals.
 const NEW_AT_LIMIT: &str = "\
-    SELECT created_at FROM requests \
+    SELECT created_at AS at FROM requests \
     WHERE agent = ?1 AND created_at > ?2 AND created_at <= ?4 \
-    ORDER BY created_at DESC LIMIT 1 OFFSET ?3";
+    UNION ALL \
+    SELECT started_at AS at FROM automatic_checks \
+    WHERE ?5 AND agent = ?1 AND started_at > ?2 AND started_at <= ?4 AND rowid IS NOT ?6 \
+    ORDER BY at DESC LIMIT 1 OFFSET ?3";
 
-/// Whether an API request of agent `?1` for secret `?2` might be answered at `?3`
-/// without storing a new request: with one still pending, made after `?4`, or with a
-/// live device read.
-const API_ANSWERABLE: &str = "\
-    SELECT EXISTS (SELECT 1 FROM requests \
-        WHERE agent = ?1 AND created_at > ?4 AND status = 'pending' AND expires_at > ?3 \
-        AND json_extract(body, '$.access.kind') = 'api' \
-        AND json_extract(body, '$.access.secret') = ?2) \
-    OR EXISTS (SELECT 1 FROM grants g JOIN requests r ON r.id = g.request_id \
-        WHERE g.not_after > ?3 AND g.agent = ?1 AND g.revoked_at IS NULL \
-        AND r.device_read = 1 AND json_extract(r.body, '$.access.secret') = ?2)";
+/// A place in an agent's window, held by a request that is not stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Place {
+    row: i64,
+    taken_at: i64,
+}
 
-/// What is known of a request's dedupe slot before the backend is read.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Slot<'a> {
-    /// The slot itself.
-    Known(&'a str),
-    /// An API request's slot depends on the policy of this secret.
-    Api(&'a SecretName),
+/// Who makes the request that is checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Asker {
+    /// The agent, with the place this request already holds, if any.
+    Agent(Option<Place>),
+    /// The owner, for the agent. The agent's places do not count: they are no reason
+    /// to refuse what the owner does.
+    Owner,
 }
 
 /// How many requests each agent may make.
@@ -110,7 +121,7 @@ pub enum LimitRefusal {
     },
     /// It made too many new requests, however they ended.
     #[error(
-        "too many new requests: at most {max} every {window_secs} s, cancelled ones included. Try again in {retry_after_secs} s"
+        "too many new requests: at most {max} every {window_secs} s, cancelled and refused ones included. Try again in {retry_after_secs} s"
     )]
     Rate {
         /// The limit.
@@ -154,6 +165,7 @@ pub(super) async fn check(
     conn: &mut SqliteConnection,
     limits: &RequestLimits,
     agent: &AgentName,
+    asker: Asker,
     dedupe_key: &str,
     now: i64,
 ) -> Result<(), RequestError> {
@@ -168,7 +180,7 @@ pub(super) async fn check(
         return Ok(());
     }
     check_pending(conn, limits, agent, now).await?;
-    check_new(conn, limits, agent, now).await
+    check_new(conn, limits, agent, asker, now).await
 }
 
 async fn check_pending(
@@ -201,124 +213,109 @@ pub(super) async fn check_new(
     conn: &mut SqliteConnection,
     limits: &RequestLimits,
     agent: &AgentName,
+    asker: Asker,
     now: i64,
 ) -> Result<(), RequestError> {
     let window = i64::from(limits.window_secs);
+    let (places, own) = match asker {
+        Asker::Agent(place) => (true, place.map(|place| place.row)),
+        Asker::Owner => (false, None),
+    };
     let recent = sqlx::query(NEW_AT_LIMIT)
         .bind(agent.as_str())
         .bind(now - window)
         .bind(i64::from(limits.max_new) - 1)
         .bind(now)
+        .bind(places)
+        .bind(own)
         .fetch_optional(&mut *conn)
         .await?;
     if let Some(row) = recent {
-        let created_at: i64 = row.try_get("created_at")?;
+        let at: i64 = row.try_get("at")?;
         return Err(RequestError::Limited(LimitRefusal::Rate {
             max: limits.max_new,
             window_secs: limits.window_secs,
-            retry_after_secs: wait_until(
-                created_at.saturating_add(window),
-                now,
-                limits.window_secs,
-            ),
+            retry_after_secs: wait_until(at.saturating_add(window), now, limits.window_secs),
         }));
     }
     Ok(())
 }
 
-/// Whether [`API_ANSWERABLE`] holds at `now`.
-async fn api_answerable(
+/// Give `place` of `agent` up for the row just stored in `requests`, in the
+/// transaction that stores it.
+pub(super) async fn give_up(
     conn: &mut SqliteConnection,
     agent: &AgentName,
-    secret: &SecretName,
-    now: i64,
-) -> Result<bool, RequestError> {
-    Ok(sqlx::query_scalar(API_ANSWERABLE)
+    place: Option<Place>,
+) -> Result<(), RequestError> {
+    if let Some(Place { row, taken_at }) = place {
+        // The number of a row that is gone can be used again, so the rest must match.
+        sqlx::query(
+            "DELETE FROM automatic_checks WHERE rowid = ? AND agent = ? AND started_at = ?",
+        )
+        .bind(row)
         .bind(agent.as_str())
-        .bind(secret.as_str())
-        .bind(now)
-        .bind(now - PENDING_TTL_SECS)
-        .fetch_one(conn)
-        .await?)
+        .bind(taken_at)
+        .execute(conn)
+        .await?;
+    }
+    Ok(())
 }
 
 impl Requests {
-    /// Refuse and record a new request of `agent` over its limits before the
-    /// backend is read for it, since the backend is shared with everyone else. The
-    /// transaction that stores a request checks again. An API request that may
-    /// repeat one is let through, as only its policy tells.
+    /// [`Requests::reserve_place`], with a refusal recorded.
     ///
     /// # Errors
     /// [`RequestError::Limited`], or storage failures, which also refuse it.
-    pub(super) async fn check_limits_first(
-        &self,
-        agent: &AgentName,
-        slot: Slot<'_>,
-    ) -> Result<(), RequestError> {
-        let now = self.clock.now();
-        let mut conn = self.pool.acquire().await?;
-        let checked = match slot {
-            Slot::Known(key) => check(&mut conn, &self.limits, agent, key, now).await,
-            Slot::Api(secret) => {
-                if api_answerable(&mut conn, agent, secret, now).await? {
-                    return Ok(());
-                }
-                match check_pending(&mut conn, &self.limits, agent, now).await {
-                    Ok(()) => check_new(&mut conn, &self.limits, agent, now).await,
-                    refused => refused,
-                }
-            }
-        };
-        drop(conn);
-        if let Err(RequestError::Limited(refusal)) = &checked {
+    pub(super) async fn take_place(&self, agent: &AgentName) -> Result<Place, RequestError> {
+        let taken = self.reserve_place(agent).await;
+        if let Err(RequestError::Limited(refusal)) = &taken {
             self.record_refusal(agent, *refusal).await;
         }
-        checked
+        taken
     }
 
-    pub(super) async fn reserve_automatic_check(
-        &self,
-        agent: &AgentName,
-    ) -> Result<(), RequestError> {
+    /// Take a place in `agent`'s window for a request that is about to read the
+    /// backend, or refuse it.
+    ///
+    /// # Errors
+    /// [`RequestError::Limited`], or storage failures, which also refuse it.
+    pub(super) async fn reserve_place(&self, agent: &AgentName) -> Result<Place, RequestError> {
+        // Checked here so that a refused request writes nothing and waits for no lock;
+        // the transaction that takes the place checks again.
+        let mut conn = self.pool.acquire().await?;
+        self.check_room(&mut conn, agent, self.clock.now()).await?;
+        drop(conn);
         let mut tx = super::begin(&self.pool).await?;
         let now = self.clock.now();
-        check_pending(&mut tx, &self.limits, agent, now).await?;
-        check_new(&mut tx, &self.limits, agent, now).await?;
-        let window = i64::from(self.limits.window_secs);
-        // Checks dated ahead of the clock (it was set back) go too: they would hold
-        // the limit until it caught up.
+        self.check_room(&mut tx, agent, now).await?;
+        // Places dated ahead of the clock (it was set back) go too: nothing else
+        // deletes them, as they do not count.
         sqlx::query("DELETE FROM automatic_checks WHERE agent = ?1 AND (started_at <= ?2 OR started_at > ?3)")
             .bind(agent.as_str())
-            .bind(now.saturating_sub(window))
+            .bind(now.saturating_sub(i64::from(self.limits.window_secs)))
             .bind(now)
             .execute(&mut *tx)
             .await?;
-        let over: Option<i64> = sqlx::query_scalar(
-            "SELECT started_at FROM automatic_checks
-             WHERE agent = ? ORDER BY started_at DESC LIMIT 1 OFFSET ?",
-        )
-        .bind(agent.as_str())
-        .bind(i64::from(self.limits.max_new) - 1)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some(at) = over {
-            return Err(RequestError::Limited(LimitRefusal::Rate {
-                max: self.limits.max_new,
-                window_secs: self.limits.window_secs,
-                retry_after_secs: wait_until(
-                    at.saturating_add(window),
-                    now,
-                    self.limits.window_secs,
-                ),
-            }));
-        }
-        sqlx::query("INSERT INTO automatic_checks (agent, started_at) VALUES (?, ?)")
+        let row = sqlx::query("INSERT INTO automatic_checks (agent, started_at) VALUES (?, ?)")
             .bind(agent.as_str())
             .bind(now)
             .execute(&mut *tx)
-            .await?;
+            .await?
+            .last_insert_rowid();
         tx.commit().await?;
-        Ok(())
+        Ok(Place { row, taken_at: now })
+    }
+
+    /// Whether `agent` may make one more request.
+    async fn check_room(
+        &self,
+        conn: &mut SqliteConnection,
+        agent: &AgentName,
+        now: i64,
+    ) -> Result<(), RequestError> {
+        check_pending(conn, &self.limits, agent, now).await?;
+        check_new(conn, &self.limits, agent, Asker::Agent(None), now).await
     }
 }
 
@@ -565,7 +562,7 @@ mod tests {
 
     use super::super::create::Attached;
     use super::{
-        AUDIT_EVERY_SECS, LimitRefusal, NEW_AT_LIMIT, NOTICE_EVERY_SECS, PENDING_AT_LIMIT,
+        AUDIT_EVERY_SECS, Asker, LimitRefusal, NEW_AT_LIMIT, NOTICE_EVERY_SECS, PENDING_AT_LIMIT,
         Refusals, RequestError, RequestLimits, Steps, Tally, check, due, history_link, wait_until,
     };
     use crate::requests::Clock as _;
@@ -724,7 +721,7 @@ mod tests {
         assert_eq!(rate.retry_after_secs(), 42);
         assert_eq!(
             rate.to_string(),
-            "too many new requests: at most 10 every 600 s, cancelled ones included. Try again in 42 s"
+            "too many new requests: at most 10 every 600 s, cancelled and refused ones included. Try again in 42 s"
         );
     }
 
@@ -754,6 +751,7 @@ mod tests {
             &mut conn,
             &RequestLimits::default(),
             &agent("bot"),
+            Asker::Agent(None),
             "slot",
             1000,
         )
@@ -794,7 +792,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn automatic_checks_reserve_capacity_before_github_even_if_no_grant_is_created() {
+    async fn places_are_taken_before_github_is_asked_even_if_no_grant_is_created() {
         let broker = TestBroker::with_request_limits(RequestLimits {
             max_pending: 1,
             max_new: 2,
@@ -809,9 +807,9 @@ mod tests {
         let bot = agent("bot");
         let state = broker.state();
         let (a, b, c) = tokio::join!(
-            state.requests.reserve_automatic_check(&bot),
-            state.requests.reserve_automatic_check(&bot),
-            state.requests.reserve_automatic_check(&bot),
+            state.requests.reserve_place(&bot),
+            state.requests.reserve_place(&bot),
+            state.requests.reserve_place(&bot),
         );
         let counted = [a, b, c];
         assert_eq!(counted.iter().filter(|result| result.is_ok()).count(), 2);
@@ -826,24 +824,24 @@ mod tests {
             1
         );
         broker.clock.advance(300);
-        state.requests.reserve_automatic_check(&bot).await.unwrap();
+        state.requests.reserve_place(&bot).await.unwrap();
         broker
             .create_request(
                 "bot",
                 TestBroker::api_request("github", "read status", Window::M15),
             )
             .await;
-        let limited = state.requests.reserve_automatic_check(&bot).await;
+        let limited = state.requests.reserve_place(&bot).await;
         assert!(matches!(
             limited,
             Err(RequestError::Limited(LimitRefusal::Pending { .. }))
         ));
     }
 
-    /// A clock that was wrong for a while must not hold back automatic approvals
-    /// until it catches up.
+    /// A clock that was wrong for a while must not hold back an agent until it catches
+    /// up.
     #[tokio::test]
-    async fn automatic_checks_dated_ahead_of_a_repaired_clock_do_not_count() {
+    async fn places_dated_ahead_of_a_repaired_clock_do_not_count() {
         let broker = TestBroker::with_request_limits(RequestLimits {
             max_pending: 1,
             max_new: 1,
@@ -855,11 +853,11 @@ mod tests {
         let state = broker.state();
         let now = broker.clock.now();
         broker.clock.set(crate::requests::FAR_FUTURE);
-        state.requests.reserve_automatic_check(&bot).await.unwrap();
+        state.requests.reserve_place(&bot).await.unwrap();
         broker.clock.set(now);
-        state.requests.reserve_automatic_check(&bot).await.unwrap();
+        state.requests.reserve_place(&bot).await.unwrap();
         assert!(matches!(
-            state.requests.reserve_automatic_check(&bot).await,
+            state.requests.reserve_place(&bot).await,
             Err(RequestError::Limited(LimitRefusal::Rate { .. }))
         ));
     }

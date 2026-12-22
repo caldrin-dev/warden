@@ -2,14 +2,17 @@
 //! qualify. The proxy separately enforces exact URLs on every use.
 
 use super::{
-    RequestError, Requests, Scope, begin, limits, note_if_not_applied, parse, record, stored_view,
+    RequestError, Requests, Scope, begin,
+    create::Checked,
+    limits::{self, Asker, Place},
+    note_if_not_applied, parse, record, stored_view,
     transition::detached,
 };
 use crate::audit::AuditEvent;
 use sqlx::{Row as _, SqliteConnection};
 use warden_broker_proto::{
-    AgentName, ApiGrant, AutomaticApproval, CreateRequest, CreatedResponse, GrantAccess, GrantView,
-    Id, Window, fingerprint,
+    Access, AgentName, ApiGrant, AutomaticApproval, CreateRequest, CreatedResponse, GrantAccess,
+    GrantView, Id, Window, fingerprint,
 };
 
 struct Read {
@@ -17,6 +20,8 @@ struct Read {
     scope: ApiGrant,
     request: CreateRequest,
     slot: String,
+    /// The place this request holds in the agent's window.
+    place: Option<Place>,
 }
 
 impl Read {
@@ -69,23 +74,68 @@ impl Read {
 }
 
 impl Requests {
+    /// The live read of the device `agent` that was asked for as exactly `access`, in the
+    /// same words, while its URL is still enrolled. The backend is not read: this
+    /// gives nothing the device does not hold, and each use of the grant checks the
+    /// policy.
+    pub(super) async fn live_device_read(
+        &self,
+        agent: &AgentName,
+        access: &Access,
+    ) -> Result<Option<CreatedResponse>, RequestError> {
+        let now = self.clock.now();
+        let mut conn = self.pool.acquire().await?;
+        let rows = sqlx::query(
+            "SELECT r.dedupe_key, r.body, g.view FROM grants g JOIN requests r ON r.id=g.request_id
+            WHERE g.agent=? AND r.device_read=1 AND g.revoked_at IS NULL AND g.not_after>?",
+        )
+        .bind(agent.as_str())
+        .bind(now)
+        .fetch_all(&mut *conn)
+        .await?;
+        for row in &rows {
+            let request: CreateRequest = serde_json::from_str(row.try_get("body")?)?;
+            if request.access != *access {
+                continue;
+            }
+            let GrantAccess::Api(scope) = stored_view(row.try_get("view")?)?.access else {
+                return Err(RequestError::Corrupt(
+                    "device read without api access".to_owned(),
+                ));
+            };
+            let read = Read {
+                agent: agent.clone(),
+                scope,
+                request,
+                slot: row.try_get("dedupe_key")?,
+                place: None,
+            };
+            if read.allowed(&mut conn).await? {
+                return read.live(&mut conn, now).await;
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) async fn device_read(
         &self,
         agent: &AgentName,
         request: &CreateRequest,
         scope: ApiGrant,
-        slot: &str,
+        checked: &Checked,
     ) -> Result<Option<CreatedResponse>, RequestError> {
         if scope.methods != ["GET"] {
             return Ok(None);
         }
-        self.expire_due(Scope::Dedupe(slot.to_owned())).await?;
+        let slot = &checked.dedupe_key;
+        self.expire_due(Scope::Dedupe(slot.clone())).await?;
         let this = self.clone();
         let read = Read {
             agent: agent.clone(),
             scope,
             request: request.clone(),
-            slot: slot.to_owned(),
+            slot: slot.clone(),
+            place: checked.place,
         };
         let result = detached(async move { this.issue_read(&read).await }).await;
         if let Err(RequestError::Limited(refusal)) = &result {
@@ -105,7 +155,8 @@ impl Requests {
             if let Some(existing) = read.live(&mut conn, at).await? {
                 return Ok(Some(existing));
             }
-            limits::check(&mut conn, &self.limits, &read.agent, &read.slot, at).await?;
+            let asker = Asker::Agent(read.place);
+            limits::check(&mut conn, &self.limits, &read.agent, asker, &read.slot, at).await?;
         }
         let id = Id::random();
         let fp = fingerprint(&read.agent, &read.request);
@@ -174,7 +225,9 @@ impl Requests {
         {
             return Err(RequestError::Contended);
         }
-        limits::check(&mut tx, &self.limits, &read.agent, &read.slot, now).await?;
+        let asker = Asker::Agent(read.place);
+        limits::check(&mut tx, &self.limits, &read.agent, asker, &read.slot, now).await?;
+        limits::give_up(&mut tx, &read.agent, read.place).await?;
         sqlx::query(
             "INSERT INTO requests (id,agent,fingerprint,dedupe_key,body,approval_token_hash,
              status,created_at,expires_at,decided_at,device_read)

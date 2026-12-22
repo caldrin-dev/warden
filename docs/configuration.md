@@ -118,13 +118,16 @@ Configure rules and review decisions in the owner UI. See
 [Automatic approvals](github-app.md#automatic-approvals).
 
 Each agent has its own allowance, so that it cannot flood the owner with
-notifications or grow the database. With the defaults, one agent can have 5
-requests waiting and make 10 new ones every 10 minutes. Every request stored
-counts towards the 10, whatever became of it, including cancelled ones. A
-duplicate of a request already pending is answered with that request and does
-not count, and neither does a request that the policy refuses. A request over the
-limits is refused before the secret backend is read for it, unless it may repeat a
-pending API request, as only the policy tells.
+notifications, grow the database or keep the secret backend busy. With the
+defaults, one agent can have 5 requests waiting and make 10 new ones every 10
+minutes. A request counts from the moment the broker looks up its policy, once,
+whatever becomes of it: cancelled, refused by the policy, or failed because the
+backend or GitHub could not be reached. So does a GitHub token call that checks an
+automatic approval rule and gets no grant. A request that repeats a pending one is
+answered with that one, without reading the backend, and does not count. An API
+request does so only when it asks in the same words, with the same methods and path:
+otherwise only the policy tells that it is the same, so it counts, although it is
+still answered with the pending one.
 
 An agent over a limit gets `429` with a `Retry-After` header and a message
 saying how long to wait. A request held back by the limit on new requests waits
@@ -133,9 +136,10 @@ setting. One held back by the pending limit waits 10 minutes at most, when a
 pending request expires, and less if the owner decides one or the agent cancels
 one. An agent's refusals do not use up another agent's allowance or stop the
 owner from deciding. The limits are checked before the policy, so a refused
-request does not read 1Password Connect, which is shared with everyone else. The
-exception is an API request for a secret the agent already has a request pending
-or a live device read for: only the policy tells whether it repeats that one.
+request does not read 1Password Connect, which is shared with everyone else. A
+renewal the owner starts is held to the agent's stored requests only, not to those
+that failed or were refused, and when a limit refuses it, the page says so and
+nothing is recorded against the agent.
 
 The first refusal is recorded in the audit log as `request_limited`. Further
 ones are counted and written at most once a minute. The owner gets one

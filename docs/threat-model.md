@@ -680,16 +680,18 @@ These were recorded during implementation and are accepted for this release.
     tried again a minute later, so an audit outage does not flood the server log. The owner gets one notice per agent per hour at most, with the
     agent's name and no text the agent chose. A notice that cannot be delivered
     is audited and not retried until that hour has passed.
+  - **A request cannot make the broker read Connect without counting.** It takes a
+    place in its agent's window, in the database, before its policy is read, and keeps
+    it if it is refused or fails. A repeat of a pending request, or of a live device
+    read, is answered from the database. That answer can be older than the policy, but
+    it gives nothing new: approving a request and using a grant both check the policy
+    as it is then. The cost is that an outage of the backend, or an agent's own
+    mistakes, can use up its allowance for one window.
   - **Refused requests are not free.** The limits are checked before the policy, so
     a request over them does not read 1Password Connect. It still reads the shared
     database and, for a signed request, verifies a signature and stores a nonce,
-    which takes the database's write lock. Three kinds of request still read
-    Connect as often as an agent sends them: a duplicate of its pending request,
-    except for a release, which is answered without Connect or GitHub; an
-    API request for a secret it already has a request pending or a live device read
-    for, as only the policy tells whether it repeats that one; and a request under
-    the limits that the policy rejects, as it stores nothing that counts. So a
-    flooding agent can still slow others through Connect and the database. This is
+    which takes the database's write lock. So a flooding agent can still slow others
+    through the database. This is
     bounded by who the tailnet policy lets reach the API, as for other refused
     requests. The server log has one warning per agent per minute at most.
 - **While the server's clock is wrong, access can be ended but not given.** This is

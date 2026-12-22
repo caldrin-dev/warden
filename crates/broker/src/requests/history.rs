@@ -201,12 +201,15 @@ impl Requests {
         agent: &AgentName,
         request: &CreateRequest,
         slot: &str,
+        place: Option<limits::Place>,
         reason: &str,
     ) -> Result<(), RequestError> {
         let mut tx = begin(&self.pool).await?;
         let now = self.clock.now();
-        limits::check_new(&mut tx, &self.limits, agent, now).await?;
+        let asker = limits::Asker::Agent(place);
+        limits::check_new(&mut tx, &self.limits, agent, asker, now).await?;
         if let Some(id) = save_refusal(&mut tx, agent, request, slot, reason, now).await? {
+            limits::give_up(&mut tx, agent, place).await?;
             let event = AuditEvent::GithubTokenRefused {
                 agent: agent.clone(),
                 grant_id: None,

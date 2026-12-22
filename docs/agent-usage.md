@@ -1199,7 +1199,8 @@ is reported once on stderr and never stops the command.
 
 A broker error includes being over the [request limits](configuration.md#request-limits):
 an agent can have 5 requests pending and make 10 new ones per 10 minutes by
-default. The message says how long to wait. Do not retry sooner: reuse a grant
+default. Requests that were cancelled, that the policy refused or that failed count
+too. The message says how long to wait. Do not retry sooner: reuse a grant
 or a pending request where you can.
 
 An API grant has a daily limit of calls, 10000 by default. Past it, `warden http`

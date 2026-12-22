@@ -79,7 +79,16 @@ All notable changes to this project are recorded here. The format follows
 ### Security
 
 - A request over the agent's limits is refused before the secret backend is
-  read. One that may repeat a pending API request still reads its policy.
+  read.
+- Every request that makes the broker read the secret backend counts towards the
+  agent's limit on new requests, including one that the policy refuses or that
+  fails. A repeat of a pending request, or of a live device read, is answered
+  without reading the backend and does not count; an API request must ask for the
+  same methods and path in the same words. A device that repeats a read after its
+  policy changed learns so when it uses the grant.
+- A renewal the owner starts that a limit refuses is no longer recorded in the
+  audit log as a refused request of the agent, and an agent's refused requests do
+  not hold a renewal back.
 - The broker answers `GET /v1/commit-signing/key` from memory for up to a
   minute instead of reading the signing key for each call. After a failed read
   it waits 5 seconds before it tries again.
