@@ -861,7 +861,8 @@ These were recorded during implementation and are accepted for this release.
     status and bytes received so far, which show how far the answer came, not what
     the upstream did. Check there when the call could have changed something. The
     agent is told the same: the outcome is unknown, and `warden http` says to find
-    out before repeating the call.
+    out before repeating the call. An `outcome` without `during the call` means that
+    the call was stopped while the broker was still connecting, so nothing was sent.
   - **The log does not hold this up.** A stopped call's `proxy_call` entry is treated
     like the revocation's (see "Ending access does not wait for the log"): stored in
     the database, then written to the log, waiting 2 s at most, and a stalled log does

@@ -126,14 +126,7 @@ pub fn no_api_grant(name: &SecretName) -> String {
 /// The error for a call refused because `grant` was revoked. `broker` is the
 /// broker's message.
 pub fn api_grant_revoked(grant: &Id, name: &SecretName, broker: &str) -> String {
-    // Only a call already out can have reached the API; one refused at the door
-    // cannot have.
-    let out = if broker.ends_with(DURING_THE_CALL) {
-        " No response was returned, and the call was already out, so it may have taken \
-         effect: find out before repeating it."
-    } else {
-        ""
-    };
+    let out = call_was_out(broker);
     format!(
         "grant {grant} for {name} was revoked on the broker ({broker}).{out} The owner may have \
          ended it on purpose: check with them, then if the task still needs it use: warden \
@@ -143,6 +136,18 @@ pub fn api_grant_revoked(grant: &Id, name: &SecretName, broker: &str) -> String 
 
 /// How the broker's message ends for a grant that ended while the call was out.
 const DURING_THE_CALL: &str = "during the call";
+
+/// What to add for a grant that ended while the call was out, going by the
+/// `broker`'s message. Only such a call can have reached the API; one refused at the
+/// door, or stopped before it was sent, cannot have.
+fn call_was_out(broker: &str) -> &'static str {
+    if broker.ends_with(DURING_THE_CALL) {
+        " No response was returned, and the call was already out, so it may have taken \
+         effect: find out before repeating it."
+    } else {
+        ""
+    }
+}
 
 /// The error for a call the broker stopped while it was out, as it could not
 /// tell if `grant` still holds. `broker` is the broker's message.
@@ -159,10 +164,11 @@ pub fn api_call_stopped(grant: &Id, name: &SecretName, broker: &str) -> String {
 /// clock did not expect or which happened while the call was out. `broker` is
 /// the broker's message.
 pub fn api_grant_expired(grant: &Id, name: &SecretName, broker: &str) -> String {
+    let out = call_was_out(broker);
     format!(
-        "grant {grant} for {name} has expired ({broker}). No response was returned, and a call \
-         that was already out may have taken effect. If the task still needs it, ask the owner \
-         with: warden request api {name} --for <window> --goal <goal> ({REQUEST_PLACEHOLDERS})"
+        "grant {grant} for {name} has expired ({broker}).{out} If the task still needs it, ask \
+         the owner with: warden request api {name} --for <window> --goal <goal> \
+         ({REQUEST_PLACEHOLDERS})"
     )
 }
 
@@ -183,14 +189,22 @@ mod tests {
         let id = Id::random();
         let name = warden_broker_proto::SecretName::try_from("svc".to_owned()).unwrap();
         let warning = "may have taken effect";
-        let refused = api_grant_revoked(&id, &name, "broker refused (409): grant revoked");
-        assert!(!refused.contains(warning), "{refused}");
-        let stopped = api_grant_revoked(
-            &id,
-            &name,
-            "broker refused (409): grant revoked during the call",
-        );
-        assert!(stopped.contains(warning), "{stopped}");
+        for (ended, message) in [
+            (
+                "grant revoked",
+                api_grant_revoked as fn(&Id, &_, &str) -> String,
+            ),
+            ("grant expired", api_grant_expired),
+        ] {
+            let refused = message(&id, &name, &format!("broker refused (409): {ended}"));
+            assert!(!refused.contains(warning), "{refused}");
+            let stopped = message(
+                &id,
+                &name,
+                &format!("broker refused (409): {ended} during the call"),
+            );
+            assert!(stopped.contains(warning), "{stopped}");
+        }
         let unknown = api_call_stopped(
             &id,
             &name,

@@ -54,22 +54,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
-port="$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-python3 -m http.server "$port" --bind 127.0.0.1 --directory "$out" >/dev/null 2>&1 &
+# The server picks a free port itself, so that no other process can take it first, and
+# prints it once it listens.
+server_log="$out/server.log"
+python3 -I -u -m http.server 0 --bind 127.0.0.1 --directory "$out" >"$server_log" 2>&1 &
 server_pid=$!
 
-# Wait until the server answers; fail if it never does.
-up=""
-for _ in $(seq 1 50); do
-    if python3 -I -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$port/static/warden.css')" \
-        2>/dev/null; then
-        up=1
+port=""
+for _ in $(seq 1 100); do
+    port="$(sed -n 's/^Serving HTTP on 127\.0\.0\.1 port \([0-9][0-9]*\) .*/\1/p' "$server_log")"
+    if [[ -n "$port" ]] || ! kill -0 "$server_pid" 2>/dev/null; then
         break
     fi
     sleep 0.1
 done
-if [[ -z "$up" ]]; then
-    echo "error: the local HTTP server on port $port did not answer within 5 seconds" >&2
+if [[ -z "$port" ]]; then
+    echo "error: the local HTTP server did not start within 10 seconds:" >&2
+    cat "$server_log" >&2
     exit 1
 fi
 

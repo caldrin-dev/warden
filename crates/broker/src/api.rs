@@ -153,6 +153,8 @@ enum Failure {
     Request(RequestError),
     /// A malformed call, already described for the agent.
     Client(StatusCode, String),
+    /// The grant ended, or its state was lost, while a proxied call was out.
+    Ended(CallEnd),
 }
 
 impl From<RequestError> for Failure {
@@ -163,7 +165,7 @@ impl From<RequestError> for Failure {
 
 impl From<CallEnd> for Failure {
     fn from(end: CallEnd) -> Self {
-        Self::Client(end.status(), end.message().to_owned())
+        Self::Ended(end)
     }
 }
 
@@ -210,6 +212,7 @@ impl Failure {
     fn outcome(&self) -> String {
         match self {
             Self::Client(_, message) => message.clone(),
+            Self::Ended(end) => end.message().to_owned(),
             Self::Request(RequestError::Unavailable(_)) => BACKEND_UNAVAILABLE.to_owned(),
             Self::Request(e) => match status_of(e) {
                 Some(_) => e.to_string(),
@@ -223,6 +226,7 @@ impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         match self {
             Self::Client(status, message) => error_body(status, message),
+            Self::Ended(end) => error_body(end.status(), end.message()),
             Self::Request(RequestError::Unavailable(detail)) => {
                 tracing::error!(error = %detail, "secret backend unavailable");
                 error_body(StatusCode::SERVICE_UNAVAILABLE, BACKEND_UNAVAILABLE)
