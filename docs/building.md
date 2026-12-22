@@ -33,7 +33,8 @@ The checks in [`AGENTS.md`](../AGENTS.md#before-you-push) also need:
 - an OpenSSH server binary at `/usr/sbin/sshd`, for the relay tests;
 - [cargo-deny](https://github.com/EmbarkStudios/cargo-deny);
 - Python 3, for the crate age check;
-- [uv](https://docs.astral.sh/uv/), to run zizmor when a workflow changes.
+- [uv](https://docs.astral.sh/uv/): `scripts/gate.sh` uses it to run zizmor, and Python when
+  `python3` is older than 3.12.
 
 ## Build
 
