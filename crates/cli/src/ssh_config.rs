@@ -104,17 +104,15 @@ fn emit(request: &Request, config: &HostConfig, out: &mut impl std::io::Write) -
 /// `now`, if it stays valid for `min_remaining` more.
 ///
 /// # Errors
-/// [`Exit`] with [`EXIT_NO_GRANT`] when there is no active grant whose socket
-/// exists, or it ends too soon; otherwise as [`ssh::connection`].
+/// [`Exit`] with [`EXIT_NO_GRANT`] when there is no active grant whose agent
+/// answers, or it ends too soon; otherwise as [`ssh::connection`].
 pub fn host_config(
     grants: &Path,
     target: &TargetName,
     now: i64,
     min_remaining: Option<SignedDuration>,
 ) -> Result<HostConfig> {
-    let Some(grant) = ssh::active_grant(grants, target, now) else {
-        return Err(Exit::new(EXIT_NO_GRANT, guidance::no_ssh_grant(target)).into());
-    };
+    let grant = ssh::active_grant(grants, target, now)?;
     if let Some(wanted) = min_remaining {
         let remaining = SignedDuration::from_secs(grant.record.not_after.saturating_sub(now));
         if remaining < wanted {
