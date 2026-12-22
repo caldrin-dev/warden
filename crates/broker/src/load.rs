@@ -2,9 +2,9 @@
 //! cannot use up the process the approval UI shares with them.
 //!
 //! - [`WaitSlots`]: status long-polls in flight, per agent; one more is a 429.
-//! - [`BodyBudget`] and [`BodyShares`]: bytes of request bodies being read
-//!   before their signature is verified, overall and per agent; a body that
-//!   does not fit in both is a 503.
+//! - [`BodyBudget`] and [`BodyShares`]: request bodies being read before
+//!   their signature is verified: their bytes, overall and per agent, and
+//!   their number per agent. A body beyond any of these is a 503.
 //!
 //! The listeners' connection caps are in [`crate::serve`].
 
@@ -29,6 +29,12 @@ pub const PRE_SIGNATURE_BODY_BUDGET: usize = 32 * 1024 * 1024;
 /// Most of [`PRE_SIGNATURE_BODY_BUDGET`] that bodies sent with one agent's key
 /// may take: a quarter, or four proxied calls of the largest size at a time.
 pub const PRE_SIGNATURE_BODY_SHARE: usize = PRE_SIGNATURE_BODY_BUDGET / 4;
+
+/// Most bodies sent with one agent's key that may be read at once before their
+/// signature is verified. [`PRE_SIGNATURE_BODY_SHARE`] bounds their bytes, and
+/// this their number, so that small slow bodies cannot hold the listener's
+/// connections. An agent's own bodies arrive in milliseconds.
+pub const MAX_UNVERIFIED_BODIES_PER_KEY: usize = 32;
 
 /// The unit [`BodyBudget`] and [`BodyShares`] count in: a semaphore's permits
 /// are a `u32`.
@@ -138,11 +144,23 @@ impl WaitSlots {
     }
 }
 
-/// Counts the bytes each agent has in bodies read before their signature is
-/// verified. The agent is the one whose enrolled key the signature carries,
-/// never a name the caller only claims, so the agents counted are enrolled ones.
+/// Counts the bodies each agent has being read before their signature is
+/// verified, and their bytes. The agent is the one whose enrolled key the
+/// signature carries, never a name the caller only claims, so the agents
+/// counted are enrolled ones.
 #[derive(Clone, Debug)]
-pub struct BodyShares(AgentCounts);
+pub struct BodyShares {
+    bytes: AgentCounts,
+    reads: AgentCounts,
+}
+
+/// One body's place among those its agent may have read at once, given back
+/// when dropped.
+#[derive(Debug)]
+pub struct BodyPlace {
+    // Only held, for its drop.
+    _count: AgentCount,
+}
 
 /// One body's part of its agent's share, given back when dropped.
 #[derive(Debug)]
@@ -152,17 +170,30 @@ pub struct BodyShare {
 }
 
 impl BodyShares {
-    /// A share of `bytes` (rounded up to whole KiB) for each agent.
+    /// A share of `bytes` (rounded up to whole KiB) and
+    /// [`MAX_UNVERIFIED_BODIES_PER_KEY`] bodies at once for each agent.
     #[must_use]
     pub fn new(bytes: usize) -> Self {
-        Self(AgentCounts::new(bytes.div_ceil(BUDGET_UNIT)))
+        Self {
+            bytes: AgentCounts::new(bytes.div_ceil(BUDGET_UNIT)),
+            reads: AgentCounts::new(MAX_UNVERIFIED_BODIES_PER_KEY),
+        }
+    }
+
+    /// Take a place for one of `agent`'s bodies while it is read, or `None` if
+    /// it already has as many being read as allowed.
+    #[must_use]
+    pub fn try_place(&self, agent: &AgentName) -> Option<BodyPlace> {
+        self.reads
+            .try_take(agent, 1)
+            .map(|count| BodyPlace { _count: count })
     }
 
     /// Reserve room for a body of at most `bytes` in `agent`'s share, or `None`
     /// if the share has not that much left. An empty body takes nothing.
     #[must_use]
     pub fn try_reserve(&self, agent: &AgentName, bytes: usize) -> Option<BodyShare> {
-        self.0
+        self.bytes
             .try_take(agent, bytes.div_ceil(BUDGET_UNIT))
             .map(|count| BodyShare { _count: count })
     }
@@ -259,7 +290,24 @@ mod tests {
         // More than a share never fits, and leaves nothing behind.
         assert!(shares.try_reserve(&a, 4 * 1024 + 1).is_none());
         assert!(shares.try_reserve(&a, usize::MAX).is_none());
-        assert!(shares.0.held.lock().unwrap().is_empty());
+        assert!(shares.bytes.held.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn body_places_are_counted_per_agent_and_forgotten_when_unused() {
+        let shares = BodyShares::new(4 * 1024);
+        let (a, b) = (agent("build-agent"), agent("other-agent"));
+        let mut held: Vec<_> = (0..MAX_UNVERIFIED_BODIES_PER_KEY)
+            .map(|_| shares.try_place(&a).unwrap())
+            .collect();
+        assert!(shares.try_place(&a).is_none());
+        // Another agent has its own places.
+        let other = shares.try_place(&b).unwrap();
+        held.pop();
+        held.push(shares.try_place(&a).unwrap());
+        assert!(shares.try_place(&a).is_none());
+        drop((held, other));
+        assert!(shares.reads.held.lock().unwrap().is_empty());
     }
 
     #[test]

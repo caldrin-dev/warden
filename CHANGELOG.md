@@ -6,14 +6,6 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-### Fixed
-
-- `warden` and `warden-server` no longer panic when their output cannot be written. A
-  reader that leaves, as in `warden status | head -1`, ends the output quietly and the
-  command finishes as usual. Any other failed write, as on a full disk, exits 1. A
-  command whose output is its result (a token, a key, an enrollment code, an API
-  response) exits 1 in both cases.
-
 ### Added
 
 - `warden status` shows the goal and session label of each of the agent's live
@@ -136,6 +128,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `warden` and `warden-server` no longer panic when their output cannot be written. A
+  reader that leaves, as in `warden status | head -1`, ends the output quietly and the
+  command finishes as usual. Any other failed write, as on a full disk, exits 1. A
+  command whose output is its result (a token, a key, an enrollment code, an API
+  response) exits 1 in both cases.
 - While the server's clock is wrong, the Pending, Access, History and Automatic
   approvals pages say so and what still works. Pending and Access list everything that
   has not been ended, Access the 100 grants that end last at most, so that it can be
@@ -216,6 +213,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Security
 
+- The broker reads at most 32 request bodies at once with one agent's key
+  before their signatures are verified, and answers 503 beyond that, so that
+  slow bodies sent with one key cannot hold all of the agent API's connections.
 - The broker finds the agent of a signed request by the public key in its
   signature. A request whose key is not enrolled gets a 401 before its body is
   read, and the answer no longer depends on whether the agent it names exists.
