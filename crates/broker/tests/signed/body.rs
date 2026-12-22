@@ -2,6 +2,7 @@
 //! what may be read at once. None of it tells whether an agent name exists.
 
 use std::convert::Infallible;
+use std::io;
 use std::num::NonZeroU64;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -12,75 +13,113 @@ use axum::body::{Body, Bytes};
 use axum::http::{Request, StatusCode};
 use http_body_util::channel::Channel;
 use ssh_key::{Algorithm, HashAlg, PrivateKey};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
 use tokio_stream::Stream;
 use warden_broker::agents;
-use warden_broker::load::PRE_SIGNATURE_BODY_SHARE;
+use warden_broker::load::{MAX_UNVERIFIED_BODIES_PER_KEY, PRE_SIGNATURE_BODY_SHARE};
 use warden_broker::signed::BodyReadTimeout;
 use warden_broker::test_keys::random_key;
 use warden_broker::testkit::wait::HANG;
 use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::signing::NAMESPACE;
 
-use super::{BODY_LIMIT, UNAUTHORIZED, again, head, name, nonce_rows, set_signature, sign_with};
+use super::{
+    BODY_LIMIT, UNAUTHORIZED, again, create_body, head, name, nonce_rows, set_signature, sign_with,
+};
+
+/// The body of a 503 for want of room.
+const BUSY: &str = r#"{"error":"broker busy; try again"}"#;
+
+/// A body that can be signed and is no request.
+const NO_REQUEST: &[u8] = br#"{"no":"request"}"#;
 
 /// A route with the largest body limit, 2 MiB.
 const LARGE_ROUTE: &str = "/v1/commit-signing/sign";
 
-/// A body that never arrives and has no length, so it is counted at its
-/// route's limit. It tells when the broker first waits for it.
-struct Unsent(Arc<Notify>);
+/// A body with no length, so it is counted at its route's limit, that arrives
+/// only as the test sends it. It tells when the broker first waits for it.
+struct Fed {
+    polled: Arc<Notify>,
+    chunks: mpsc::UnboundedReceiver<io::Result<Bytes>>,
+}
 
-impl Stream for Unsent {
-    type Item = Result<Bytes, Infallible>;
+impl Stream for Fed {
+    type Item = io::Result<Bytes>;
 
-    fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.0.notify_one();
-        Poll::Pending
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.polled.notify_one();
+        self.chunks.poll_recv(cx)
     }
 }
 
-/// What became of a request with an [`Unsent`] body.
+/// A request whose body the broker reads. A future that is not polled never
+/// reaches its time limit, so it waits until this is polled or dropped.
+struct Held<'a> {
+    answer: Pin<Box<dyn Future<Output = TestResponse> + 'a>>,
+    body: mpsc::UnboundedSender<io::Result<Bytes>>,
+}
+
+/// What became of a request with a [`Fed`] body.
 enum Sent<'a> {
     /// Answered without waiting for the body.
     Answered(TestResponse),
-    /// The broker waits for the body, and does until this is dropped: a future
-    /// that is not polled never reaches its time limit.
-    Reading(Pin<Box<dyn Future<Output = TestResponse> + 'a>>),
+    /// The broker waits for the body.
+    Reading(Held<'a>),
 }
 
-/// Send `POST target` for `agent` signed by `key`, with an [`Unsent`] body.
+/// Send `POST target` for `agent` signed by `key`, with nothing of its body.
 async fn send_unsent<'a>(
     broker: &'a TestBroker,
     key: &PrivateKey,
     agent: &str,
     target: &str,
 ) -> Sent<'a> {
+    send_fed(broker, key, agent, target, b"").await
+}
+
+/// Send `POST target` for `agent` signed by `key` over `content`, with a
+/// [`Fed`] body.
+async fn send_fed<'a>(
+    broker: &'a TestBroker,
+    key: &PrivateKey,
+    agent: &str,
+    target: &str,
+    content: &[u8],
+) -> Sent<'a> {
     let polled = Arc::new(Notify::new());
-    let parts = head(broker.signed_request(key, agent, "POST", target, Vec::new()));
-    let mut req = Request::post(target)
-        .body(Body::from_stream(Unsent(Arc::clone(&polled))))
-        .unwrap();
+    let (body, chunks) = mpsc::unbounded_channel();
+    let parts = head(broker.signed_request(key, agent, "POST", target, content.to_vec()));
+    let fed = Fed {
+        polled: Arc::clone(&polled),
+        chunks,
+    };
+    let mut req = Request::post(target).body(Body::from_stream(fed)).unwrap();
     *req.headers_mut() = parts.headers;
     let mut answer: Pin<Box<dyn Future<Output = TestResponse> + 'a>> =
         Box::pin(broker.api_send(req));
     tokio::select! {
         resp = &mut answer => Sent::Answered(resp),
-        () = polled.notified() => Sent::Reading(answer),
+        () = polled.notified() => Sent::Reading(Held { answer, body }),
     }
 }
 
-/// Requests for `agent` signed by `key` whose bodies the broker is waiting
-/// for, as many as it accepts.
-async fn fill<'a>(broker: &'a TestBroker, key: &PrivateKey, agent: &str) -> Vec<Sent<'a>> {
+/// Requests to `target` for `agent` signed by `key` whose bodies the broker is
+/// waiting for, as many as it accepts.
+async fn fill<'a>(
+    broker: &'a TestBroker,
+    key: &PrivateKey,
+    agent: &str,
+    target: &str,
+) -> Vec<Held<'a>> {
     let mut reading = Vec::new();
     loop {
-        match send_unsent(broker, key, agent, LARGE_ROUTE).await {
+        match send_unsent(broker, key, agent, target).await {
             Sent::Answered(resp) => {
                 assert_eq!(resp.status, StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(resp.body, BUSY);
                 return reading;
             }
-            held @ Sent::Reading(_) => reading.push(held),
+            Sent::Reading(held) => reading.push(held),
         }
     }
 }
@@ -110,7 +149,7 @@ async fn answers_before_verification_do_not_depend_on_the_agent_name() {
     let refused = StatusCode::UNAUTHORIZED;
     for full in [false, true] {
         let held = if full {
-            fill(&broker, &live, "live").await
+            fill(&broker, &live, "live", LARGE_ROUTE).await
         } else {
             Vec::new()
         };
@@ -135,7 +174,7 @@ async fn answers_before_verification_do_not_depend_on_the_agent_name() {
                     broker.api_send(again(&post(), &big)).await,
                     match send_unsent(&broker, key, agent, "/v1/requests").await {
                         Sent::Answered(resp) => resp,
-                        Sent::Reading(answer) => tokio::time::timeout(HANG, answer)
+                        Sent::Reading(held) => tokio::time::timeout(HANG, held.answer)
                             .await
                             .expect("the body never timed out"),
                     },
@@ -171,14 +210,129 @@ async fn one_agent_cannot_use_up_the_body_budget() {
     };
 
     // Bodies sent with its key count in its share, whatever name they come with.
-    let mut held = fill(&broker, &busy, "other").await;
-    held.extend(fill(&broker, &busy, "busy").await);
+    let mut held = fill(&broker, &busy, "other", LARGE_ROUTE).await;
+    held.extend(fill(&broker, &busy, "busy", LARGE_ROUTE).await);
     assert_eq!(held.len(), PRE_SIGNATURE_BODY_SHARE / (2 * 1024 * 1024));
     assert_eq!(post(&busy, "busy").await, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(post(&other, "other").await, StatusCode::BAD_REQUEST);
 
     drop(held);
     assert_eq!(post(&busy, "busy").await, StatusCode::BAD_REQUEST);
+}
+
+/// Small bodies barely touch an agent's share of the bytes, so their number is
+/// bounded too: with that many of one key's being read, the next is refused.
+/// Requests without a body and other agents are served.
+#[tokio::test]
+async fn one_key_has_a_bounded_number_of_bodies_being_read() {
+    let broker = TestBroker::new().await;
+    let busy = broker.add_signing_agent("busy", Algorithm::Ed25519).await;
+    let other = broker.add_signing_agent("other", Algorithm::Ed25519).await;
+    let post = async |key, agent| {
+        broker
+            .api_signed(key, agent, "POST", "/v1/requests", NO_REQUEST)
+            .await
+    };
+
+    let held = fill(&broker, &busy, "busy", "/v1/requests").await;
+    assert_eq!(held.len(), MAX_UNVERIFIED_BODIES_PER_KEY);
+    let refused = post(&busy, "busy").await;
+    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(refused.body, BUSY);
+    let listed = broker
+        .api_signed(&busy, "busy", "GET", "/v1/requests", b"")
+        .await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    assert_eq!(post(&other, "other").await.status, StatusCode::BAD_REQUEST);
+    let others = fill(&broker, &other, "other", "/v1/requests").await;
+    assert_eq!(others.len(), MAX_UNVERIFIED_BODIES_PER_KEY);
+
+    drop(held);
+    assert_eq!(post(&busy, "busy").await.status, StatusCode::BAD_REQUEST);
+}
+
+/// A body's place is free again once it is read, when reading it fails or times
+/// out, and when its client goes away.
+#[tokio::test]
+async fn a_place_comes_back_however_reading_the_body_ends() {
+    // Long enough that no body times out before the test polls it again.
+    let timeout = BodyReadTimeout {
+        floor: Duration::from_secs(1),
+        bytes_per_sec: NonZeroU64::MAX,
+    };
+    let broker = &TestBroker::with_body_read_timeout(timeout).await;
+    let key = &broker.add_signing_agent("bot", Algorithm::Ed25519).await;
+    let next = async || match send_fed(broker, key, "bot", "/v1/requests", NO_REQUEST).await {
+        Sent::Reading(held) => held,
+        Sent::Answered(resp) => panic!("refused: {} {}", resp.status, resp.body),
+    };
+    let mut held = fill(broker, key, "bot", "/v1/requests").await;
+
+    // The client goes away.
+    drop(held.pop());
+    held.push(next().await);
+
+    for (what, chunk, expected) in [
+        (
+            "read",
+            Some(Ok(Bytes::from_static(NO_REQUEST))),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "failed",
+            Some(Err(io::ErrorKind::BrokenPipe.into())),
+            StatusCode::BAD_REQUEST,
+        ),
+        ("timed out", None, StatusCode::REQUEST_TIMEOUT),
+    ] {
+        let full = fill(broker, key, "bot", "/v1/requests").await;
+        assert!(full.is_empty(), "{what}");
+        let ending = held.pop().unwrap();
+        // A body that is sent ends there, with its sender; one that is not
+        // stays open.
+        let open = match chunk {
+            Some(chunk) => {
+                let body = ending.body;
+                body.send(chunk).unwrap();
+                None
+            }
+            None => Some(ending.body),
+        };
+        let resp = tokio::time::timeout(HANG, ending.answer)
+            .await
+            .expect("no answer");
+        assert_eq!(resp.status, expected, "{what}: {}", resp.body);
+        drop(open);
+        held.push(next().await);
+    }
+}
+
+/// Only reading takes a place: a request whose body is verified and that then
+/// waits, as a long-poll does, holds none.
+#[tokio::test]
+async fn a_verified_long_poll_holds_no_place() {
+    let broker = TestBroker::new().await;
+    let key = broker.add_signing_agent("bot", Algorithm::Ed25519).await;
+    let created = broker
+        .api_signed(&key, "bot", "POST", "/v1/requests", &create_body("wait"))
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let id = created.json()["id"].as_str().unwrap().to_owned();
+    let target = format!("/v1/requests/{id}?wait=30");
+    let mut poll = Box::pin(broker.api_signed(&key, "bot", "GET", &target, b"{}"));
+    let bus = broker.state().requests.bus();
+    let waiting = tokio::time::timeout(HANG, async {
+        while bus.receiver_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+    });
+    tokio::select! {
+        resp = &mut poll => panic!("answered: {} {}", resp.status, resp.body),
+        waiting = waiting => waiting.expect("the long-poll never waited"),
+    }
+
+    let held = fill(&broker, &key, "bot", "/v1/requests").await;
+    assert_eq!(held.len(), MAX_UNVERIFIED_BODIES_PER_KEY);
 }
 
 /// A caller without an enrolled key holds none of the budget, whether it names
