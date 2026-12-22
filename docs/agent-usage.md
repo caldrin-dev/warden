@@ -1093,6 +1093,7 @@ When no token can be had, `git` or `gh` fails, with the reason on stderr:
 | "the GitHub App changed; request a new grant" (exit 5). | The owner changed the App or its installation. `warden request github <owner/name> --goal "…"`. |
 | "more than one GitHub grant covers this repository; ask the owner to revoke one" (exit 1). | Do not retry. Tell the owner: they revoke one of the two grants. |
 | "GitHub would not issue a token for this repository" (exit 1). | The App may no longer reach the repository, or it was deleted or replaced. The CLI does not retry it, and the attempt still counts against the hourly limit. Ask the owner. |
+| "GitHub would not issue a token with this grant's permissions" (exit 1). | The App's installation no longer holds the permissions named in the message. Do not retry: the owner gives them back to the App, or you ask for a new grant without them. |
 | "this warden CLI predates repository-scoped GitHub grants; upgrade it" (exit 1). | Upgrade warden on this machine. |
 | "the broker does not support repository-scoped GitHub grants: upgrade the broker" (exit 1). | Tell the owner: the broker is upgraded before the CLI. |
 | The grant ended while the token was being minted (exit 5). | If the owner has just approved a new grant, run the command once more. Otherwise tell the owner. |

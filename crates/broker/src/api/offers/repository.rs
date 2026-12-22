@@ -10,14 +10,19 @@
 //! `not_covered`: anything else that is not a token is `unavailable`.
 //!
 //! Answers are kept for [`RepositoryOfferCache::TTL_SECS`] seconds, so repeated
-//! questions about one repository do not each ask GitHub.
+//! questions about one repository do not each ask GitHub. Each agent may ask
+//! [`RepositoryOfferCache::QUESTIONS_PER_HOUR`] questions that no kept answer covers:
+//! they spend the App's rate limit at GitHub, which every agent shares.
 //!
 //! [`RepositoryOfferCache::TTL_SECS`]: crate::offers_cache::RepositoryOfferCache::TTL_SECS
+//! [`RepositoryOfferCache::QUESTIONS_PER_HOUR`]: crate::offers_cache::RepositoryOfferCache::QUESTIONS_PER_HOUR
 
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use warden_broker_proto::offers::{GithubOffer, GithubTokenStatus, ReleaseStatus, RepositoryOffer};
+use warden_broker_proto::offers::{
+    GithubOffer, GithubTokenStatus, REPOSITORY_QUESTIONS_LIMIT, ReleaseStatus, RepositoryOffer,
+};
 use warden_broker_proto::release::RepoName;
 
 use crate::AppState;
@@ -39,6 +44,14 @@ pub(in crate::api) async fn answer(
     if let Some(offer) = state.repository_offers.get(&repo, now) {
         tracing::info!(agent = %agent, repository = %repo, cached = true, "repository offer answered");
         return Ok(Json(offer));
+    }
+    // Before the backend or GitHub is asked anything.
+    if !state.repository_offers.take_question(&agent, now) {
+        tracing::warn!(agent = %agent, repository = %repo, "too many repository questions");
+        return Err(Failure::Client(
+            StatusCode::TOO_MANY_REQUESTS,
+            REPOSITORY_QUESTIONS_LIMIT.to_owned(),
+        ));
     }
 
     // Commit signing is a yes or a no, with no room for "could not tell": a backend

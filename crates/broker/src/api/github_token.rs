@@ -18,8 +18,8 @@ use secrecy::ExposeSecret as _;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::github_token::{
     AMBIGUOUS_GRANT, APP_CHANGED, GithubReadRequest, GithubTokenRequest, GithubTokenResponse,
-    HOURLY_LIMIT, NO_ACTIVE_GRANT, OLD_CLIENT, OTHER_GRANT_APPLIES, PERMISSIONS_NOT_IN_GRANT,
-    REPOSITORY_UNREACHABLE,
+    HOURLY_LIMIT, INSTALLATION_LOST, NO_ACTIVE_GRANT, OLD_CLIENT, OTHER_GRANT_APPLIES,
+    PERMISSIONS_NOT_IN_GRANT, REPOSITORY_UNREACHABLE,
 };
 use warden_broker_proto::{AgentName, Id, Window};
 
@@ -388,7 +388,7 @@ async fn mint_and_record(
             ));
         }
     }
-    let minted = github_app::mint(
+    let minted = match github_app::mint(
         &state.github,
         key,
         repository.id,
@@ -397,7 +397,20 @@ async fn mint_and_record(
         state.clock.now(),
     )
     .await
-    .map_err(|error| mint_refusal(agent, &error))?;
+    {
+        Ok(minted) => minted,
+        Err(error) => {
+            let failure = mint_refusal(agent, &error);
+            // GitHub answers the same for a repository out of reach and for a
+            // permission the installation no longer holds.
+            let lost = if error == github_app::MintError::NotAccessible {
+                lost_permissions(state, agent, key, permissions).await
+            } else {
+                None
+            };
+            return Err(lost.unwrap_or(failure));
+        }
+    };
 
     let event = AuditEvent::GithubTokenMinted {
         grant_id: active.grant_id.clone(),
@@ -465,6 +478,36 @@ fn mint_refusal(agent: &AgentName, error: &github_app::MintError) -> Failure {
             refused(StatusCode::SERVICE_UNAVAILABLE, GITHUB_UNAVAILABLE)
         }
     }
+}
+
+/// The refusal naming what of `permissions` the App's installation does not hold, or
+/// `None` when it holds them all or cannot be read. The names are the grant's, never
+/// GitHub's.
+async fn lost_permissions(
+    state: &AppState,
+    agent: &AgentName,
+    key: &crate::policy::GithubAppKey,
+    permissions: &PermissionSet,
+) -> Option<Failure> {
+    let read = github_app::installation_permissions(&state.github, key, state.clock.now()).await;
+    let held = match read {
+        Ok(held) => held,
+        Err(error) => {
+            tracing::warn!(agent = %agent, %error, "the App's installation could not be read after a refused mint");
+            return None;
+        }
+    };
+    let missing: Vec<String> = held
+        .missing(permissions)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    (!missing.is_empty()).then(|| {
+        refused(
+            StatusCode::CONFLICT,
+            format!("{INSTALLATION_LOST}{}", missing.join(",")),
+        )
+    })
 }
 
 /// The check after GitHub answered and the mint was logged: the same pick for the same

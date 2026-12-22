@@ -14,21 +14,29 @@ All notable changes to this project are recorded here. The format follows
   knows, when `WARDEN_DB_PATH` is set. It fails if that database is missing or cannot be
   read.
 
+### Changed
+
+- Each agent may ask what warden offers for a repository 60 times an hour, not
+  counting answers the broker still holds. Past that, `warden prime` leaves
+  the repository out, `warden list` says it could not be read, and both still
+  print everything else. The limit is separate from the one on GitHub tokens,
+  and names that differ only in case now share one answer (#254).
+
 ### Fixed
 
 - One waiting audit entry that cannot be written, for example after a downgrade, no
   longer keeps those after it out of the audit log. The grants page still warns about it.
   Later revocations that are on record no longer report that they are not.
+- When GitHub refuses a token because the App's installation no longer holds
+  permissions of the grant, the refusal names them instead of saying that the
+  repository may be unreachable (#284).
+- A release published while the audit log cannot be written is still compared
+  with what was checked, and the owner is still told when it differs. When it
+  does not, the answer says that the release is out and only its audit entry is
+  missing.
 
 ### Security
 
-- The release workflow passes image digests between jobs as job outputs
-  and refuses to move the image tag of a published version.
-  `scripts/sign-release.sh` also requires GitHub to hold the same signed
-  tag object and the image to be pullable without an account.
-- The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
-  (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
-  change needs no database migration.
 - The broker no longer adds to an audit log that was cut, emptied, moved, replaced or
   restored from an older copy. The database now keeps the last entry of the log (new
   migration 0018), and the server and every `warden-server` command that writes to the log
@@ -37,6 +45,13 @@ All notable changes to this project are recorded here. The format follows
   the log while warden runs: the deployment guide now says how to
   [archive it](docs/deployment.md#archive-the-audit-log) and
   [recover](docs/deployment.md#if-the-audit-log-was-cut-or-replaced).
+- The release workflow passes image digests between jobs as job outputs
+  and refuses to move the image tag of a published version.
+  `scripts/sign-release.sh` also requires GitHub to hold the same signed
+  tag object and the image to be pullable without an account.
+- The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
+  (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
+  change needs no database migration.
 
 ## [0.27.0] - 2026-12-19
 
