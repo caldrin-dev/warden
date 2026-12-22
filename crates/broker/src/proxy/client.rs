@@ -82,10 +82,16 @@ pub enum ProxyError {
     #[error("response exceeds {0} bytes")]
     TooLarge(usize),
     /// The response is compressed, so redaction could not see into it.
-    #[error("compressed responses are not supported")]
+    #[error(
+        "compressed responses are not supported; the call may have taken effect: \
+         find out before repeating it"
+    )]
     Compressed,
     /// The response declares a charset redaction cannot read.
-    #[error("the response's charset is not supported; ask for utf-8")]
+    #[error(
+        "the response's charset is not supported, ask for utf-8; the call may have taken effect: \
+         find out before repeating it"
+    )]
     Charset,
     /// The policy's pinned CA could not be loaded.
     #[error("the pinned CA certificate is unusable")]
@@ -153,6 +159,9 @@ pub async fn forward(
         .body(prepared.body);
     let call = async {
         let mut response = request.send().await.map_err(failed)?;
+        // First, so that the audit entry has the status of a refused answer too.
+        let status = response.status();
+        progress.response_started(status);
         refuse_encoded(response.headers())?;
         let max = limits.max_response_bytes;
         if response
@@ -161,8 +170,6 @@ pub async fn forward(
         {
             return Err(ProxyError::TooLarge(max));
         }
-        let status = response.status();
-        progress.response_started(status);
         let headers = std::mem::take(response.headers_mut());
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(failed)? {
@@ -497,7 +504,8 @@ mod tests {
         );
         assert_eq!(
             ProxyError::Compressed.to_string(),
-            "compressed responses are not supported"
+            "compressed responses are not supported; the call may have taken effect: \
+             find out before repeating it"
         );
     }
 }

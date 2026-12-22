@@ -141,6 +141,16 @@ mod tests {
         }
     }
 
+    /// U+00FF starts with the byte 0xFF in little endian.
+    #[test]
+    fn wide_echo_that_starts_with_byte_ff_is_redacted() {
+        let secret = "\u{ff}s3cr3t-token";
+        let needles = Needles::new(secret, &format!("Bearer {secret}"));
+        for wide in encodings(secret) {
+            assert_eq!(redact(&wide, &needles), (MARKER.to_vec(), 1), "{wide:?}");
+        }
+    }
+
     #[test]
     fn binary_and_other_wide_text_is_left_alone() {
         let needles = Needles::new(SECRET, &format!("Bearer {SECRET}"));

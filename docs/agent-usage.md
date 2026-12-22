@@ -963,7 +963,8 @@ The broker refuses, with a message that names the rule (exit 1):
   `*-Client-IP`). Punctuation does not matter: `X_Real_IP` is `X-Real-IP`.
 
 Redirects are not followed; a 3xx comes back to you as is. Responses over
-the broker's size limit (1 MiB by default), compressed or in a charset it cannot check are an error, and
+the broker's size limit (1 MiB by default), compressed or in a charset it cannot check are an error (the API did answer, so the call
+may have taken effect: find out before repeating one that changes something), and
 the secret is replaced by `[REDACTED]` wherever it shows up in a response. A
 call takes at most 30 seconds. If the owner changes the secret's policy
 after you were approved, or revokes the grant, or the grant expires, the

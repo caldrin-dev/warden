@@ -38,10 +38,10 @@ From 0.28.0, the proxy refuses some calls and items it accepted before:
   as `X_Real_IP`, and `Accept-Charset` or a `charset` other than `utf-8` (or
   `utf8`, `us-ascii`) in `Accept` or `Content-Type`.
 - A response whose `Content-Type` declares a charset redaction cannot read, such
-  as UTF-7, an EBCDIC code page or an unknown name. The agent gets a 502, and the
-  upstream may have acted on the call. UTF-8, UTF-16, UTF-32 and the usual
-  charsets that extend ASCII (ISO 8859, Windows 125x, Shift_JIS, GB 18030, ...)
-  still pass.
+  as UTF-7, an EBCDIC code page or an unknown name. The agent gets a 502 that says
+  the call may have taken effect, and the audit entry has the upstream's status.
+  UTF-8, UTF-16, UTF-32 and the usual charsets that extend ASCII (ISO 8859, Windows
+  125x, Shift_JIS, GB 18030, ...) still pass, as does an answer that declares none.
 
 **Check your items before switching.**
 

@@ -496,7 +496,10 @@ response with any other `Content-Encoding` or a `Transfer-Encoding` other than
 `chunked` or `identity` (502), because redaction cannot see inside compressed
 data. It also refuses (502) a response whose `Content-Type` declares a charset
 redaction cannot read: anything but UTF-8, a list of charsets that write ASCII as
-ASCII bytes, UTF-16 and UTF-32. A response that declares none passes. Redirects are **not followed** (a redirect to another origin would carry
+ASCII bytes, UTF-16 and UTF-32. Names are compared without punctuation. A response
+that declares none passes, and so does an empty charset, `none`, `null` or
+`undefined`. The upstream has answered by then, so both messages say that the call may
+have taken effect, and the audit entry has the upstream's status. Redirects are **not followed** (a redirect to another origin would carry
 the header); the 3xx is returned to the agent. No outbound proxy is used and
 nothing is retried. Limits: request body 1 MiB, response body 1 MiB
 (`WARDEN_PROXY_MAX_RESPONSE_BYTES`, at most 64 MiB), 30 s for the whole call,
@@ -528,7 +531,9 @@ case), `+` for a space, JSON `\/`, `\"`, `\\` and `\u00hh`, and HTML `&amp;`,
 one occurrence. Data with NUL bytes is also read as UTF-16 and UTF-32, in either
 byte order and from any offset, whatever charset the response declares, and every
 form above is replaced there too. Percent-encoded UTF-16 and UTF-32 bytes of the
-values themselves are matched as well; base64 of such bytes is not. The marker is
+values themselves are matched as well; base64 of such bytes is not, and neither is
+an occurrence written half in one of these charsets and half in another or in plain
+bytes. The marker is
 always ASCII, so wide text after one can be unreadable. Overlapping matches merge into one marker. A header whose name
 contains the secret is dropped (the name cannot be redacted into a valid one)
 and counted; names are matched ASCII-case-insensitively, because the HTTP
@@ -583,9 +588,9 @@ it cannot be written, the call is refused and nothing is sent. `proxy_call` is
 written after the call ends, whatever the outcome; if that write fails, the
 agent gets a 500 and no response. It records: grant, method, origin and path
 (never the query string, which may carry the agent's own data), status,
-response size, redaction count and outcome. If the broker stopped the call, the
-entry also has `aborted` (`revoked`, `expired` or `grant_state_unavailable`), the
-status and size are as far as the answer had come, and it is written like a
+response size, redaction count and outcome. For a call that failed, was refused its
+answer or was stopped, status and size are as far as the answer had come. If the broker stopped the call, the
+entry also has `aborted` (`revoked`, `expired` or `grant_state_unavailable`), and it is written like a
 revocation's entry: stored in the database first, so the log can neither delay the
 agent's answer nor lose it. The secret never appears. The call
 runs on its own task, so an agent that disconnects can neither stop it halfway

@@ -758,7 +758,8 @@ These were recorded during implementation and are accepted for this release.
   parameter. So answers are also read as UTF-16 and UTF-32, declared or not, and
   one that declares a charset redaction cannot read is refused. An answer in such
   a charset (EBCDIC, UTF-7) that does not say so in `Content-Type` is not
-  recognised, and an echo in it passes. A response header
+  recognised, and an echo in it passes. So does an occurrence written half in UTF-16 or
+  UTF-32 and half in another encoding. A response header
   whose name carries the secret is dropped, matched regardless of letter case.
   It cannot catch
   every transformation (encryption, hashing, other encodings, a secret split

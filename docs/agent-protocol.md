@@ -1291,7 +1291,10 @@ Errors:
 - `502`, `504`: the upstream failed, timed out (30 s per call), sent a
   compressed or oversized (over 1 MiB by default) response, or one in a charset the
   broker cannot check for the secret; the message is
-  fixed and never quotes the upstream.
+  fixed and never quotes the upstream. **The call may have taken effect**: a refused
+  answer means the upstream did answer, and one that timed out or broke off may have
+  been acted on. Do not repeat a call that changes something without finding out. The
+  messages for a compressed answer and for an unsupported charset say so.
 - `503` `grant state unavailable during the call`: the broker could not read the
   grant for 10 s while the call was out, so it stopped the call. Its outcome
   upstream is unknown, as above. The grant may still be good, so a client that

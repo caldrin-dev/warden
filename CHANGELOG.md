@@ -17,6 +17,10 @@ All notable changes to this project are recorded here. The format follows
 - The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
   (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
   change needs no database migration.
+- When a proxied call's answer is refused for its compression or charset, the
+  502 says that the call may have taken effect. The `proxy_call` audit entry
+  of any failed call has the upstream's status and the bytes received, if an
+  answer had started.
 
 ### Security
 
