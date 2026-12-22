@@ -15,6 +15,10 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
+# A lint is silenced only with #[expect], which fails once it is no longer needed,
+# and only with its reason.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
 
 # Line tables keep file:line in backtraces and panics, and leave out the
 # variable and type information that the 38 broker test binaries would each

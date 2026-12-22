@@ -474,16 +474,11 @@ Report a vulnerability privately as described in [SECURITY.md](SECURITY.md).
 Start with [CONTRIBUTING.md](CONTRIBUTING.md). The tools to install are in
 [Building and dependencies](docs/building.md).
 
-The checks CI runs:
+The checks CI runs, such as formatting, clippy, the tests and `cargo deny`, are in
+one script, which its jobs call too:
 
 ```sh
-cargo fmt --check
-scripts/check-no-reqwest-decompression.sh
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo nextest run --workspace --all-features --locked
-cargo test --doc --workspace --all-features --locked
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
-cargo deny check
+scripts/gate.sh
 ```
 
 The relay tests start an unprivileged OpenSSH server, so they need
@@ -491,7 +486,7 @@ The relay tests start an unprivileged OpenSSH server, so they need
 user's password in `WARDEN_TEST_LOGIN_PASSWORD` (CI sets a random one).
 
 Pull requests also run [zizmor](https://docs.zizmor.sh) on the workflows
-(`uvx zizmor@1.31.1 .` locally) and CodeQL. `cargo deny check advisories` runs
+(`scripts/gate.sh zizmor` locally) and CodeQL. `cargo deny check advisories` runs
 every night on `main`, so a newly published advisory shows up there before it
 fails an unrelated pull request, and OpenSSF Scorecard reports weekly.
 
@@ -527,7 +522,7 @@ An entry whose version leaves `Cargo.lock` is stale and fails the check, so it
 is removed with the update that replaces the crate. To run the check locally:
 
 ```sh
-python3 -I .github/scripts/crate_age.py --base main
+scripts/gate.sh crate-age
 ```
 
 Pull requests follow [the template](.github/pull_request_template.md);
