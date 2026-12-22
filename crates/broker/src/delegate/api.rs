@@ -6,6 +6,7 @@ use axum::{
     Extension, Json, Router,
     body::Bytes,
     extract::{Path, Request, State},
+    middleware,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -13,16 +14,20 @@ use std::time::Duration;
 use super::{Failure, auth::AuthedDelegate, dispatch, intent::Intent, requests};
 use crate::{
     AppState,
+    identity::require_usable_clock,
     load::{BodyBudget, BodyReservation},
 };
 
 /// The delegate routes use separate body budgets. [`crate::api::router`]
-/// supplies state and the shared ingress checks.
-pub fn routes() -> Router<AppState> {
+/// supplies the shared ingress checks, and `state` to the handlers.
+pub fn routes(state: &AppState) -> Router<AppState> {
     // Long Git, SSH and API operations cannot reserve memory needed by
-    // ordinary agent authentication or the controller's revocation path.
+    // ordinary agent authentication or the controller's revocation path. These
+    // end access, so an unusable clock does not stop them: `decide` refuses to
+    // approve by one.
     let control = Router::new()
         .route("/v1/delegate/native/{nonce}/decision", post(decide))
+        .route("/v1/delegate/native/close/{generation}", post(close))
         .layer(Extension(BodyBudget::new(128 * 1024)));
     let uses = Router::new()
         .route("/v1/delegate/native/{nonce}/use", post(execute))
@@ -33,10 +38,13 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/delegate/classify", post(classify))
         .route("/v1/delegate/github/permissions", post(permissions))
         .route("/v1/delegate/native/{nonce}", get(status))
-        .route("/v1/delegate/native/close/{generation}", post(close))
         .layer(Extension(BodyBudget::new(8 * 1024 * 1024)))
-        .merge(control)
         .merge(uses)
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_usable_clock,
+        ))
+        .merge(control)
 }
 
 async fn body(

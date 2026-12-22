@@ -50,7 +50,7 @@ use warden_broker_proto::{AgentName, ApiError};
 
 use crate::AppState;
 use crate::agents::{self, AgentError};
-use crate::identity::AuthRejection;
+use crate::identity::{AuthRejection, clock_wrong};
 use crate::load::BodyBudget;
 
 /// Longest accepted `Warden-Signature`, in characters; longer values are
@@ -176,6 +176,9 @@ enum Refusal {
     BodyTimeout,
     /// The [`BodyBudget`] has no room for the body now.
     Busy,
+    /// The broker's clock is unusable: no timestamp can be judged, and a nonce
+    /// dated by it would be kept for good.
+    ClockWrong,
     /// The database failed.
     Internal,
 }
@@ -225,6 +228,7 @@ impl Refusal {
                 )
                     .into_response()
             }
+            Self::ClockWrong => clock_wrong(),
             Self::Internal => AuthRejection::Internal.into_response(),
         }
     }
@@ -438,7 +442,7 @@ async fn authenticate(
     };
 
     // 3. The clock.
-    let now = state.clock.now();
+    let now = state.clock.usable_now().ok_or(Refusal::ClockWrong)?;
     if now.abs_diff(timestamp) > MAX_CLOCK_SKEW_SECS.unsigned_abs() {
         return Err(Refusal::Unauthorized(
             "timestamp outside the allowed clock skew",

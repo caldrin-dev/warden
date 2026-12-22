@@ -22,6 +22,11 @@ async fn renewing_takes_one_passkey_approval_and_replaces_the_grant() {
         .await;
     assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
     let link = renewed.json()["link"].as_str().unwrap().to_owned();
+    // The log tells the owner's renewal from the agent's own request.
+    let created = entries(&broker, "request_created");
+    assert_eq!(created.len(), 2);
+    assert_eq!(created[0].get("by"), None);
+    assert_eq!(created[1]["by"], "owner");
     // The same length as the grant it renews.
     let page = broker.get(&format!("/approve/{}", token_of(&link))).await;
     assert!(

@@ -308,8 +308,8 @@ ready to put in the blob.
 ### What the broker checks
 
 In this order, stopping at the first failure. Every failure is a 401,
-except a busy broker (503), an oversized body (413), a body too slow to arrive
-(408) and a database failure on the broker's side (500):
+except a busy broker or one whose own clock is unusable (503), an oversized body
+(413), a body too slow to arrive (408) and a database failure on the broker's side (500):
 
 1. The four `Warden-*` headers are present, each once, and well formed;
    `Warden-Signature` is at most 4096 characters; no other `Warden-*` header
@@ -527,8 +527,10 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
   failed, or the agent is revoked; branch on the status, as the body varies,
   see [Rules](#rules)), 408 (body too slow), 413 (body over the limit), 500 `{"error":"internal error"}`, 503 (the broker's secret
   backend is unavailable: `{"error":"secret backend unavailable"}`; a
-  short contention, `{"error":"request slot contended; retry"}`; or too
-  many bodies being read, `{"error":"broker busy; try again"}`). An unknown
+  short contention, `{"error":"request slot contended; retry"}`; too
+  many bodies being read, `{"error":"broker busy; try again"}`; or the broker's
+  own clock is unusable, with a message that says so: only the owner can repair
+  that, so do not retry at once). An unknown
   path is `404 {"error":"not found"}`.
 - **Retrying.** 5xx statuses and transport errors may be retried with
   backoff (the CLI starts at 1 s and doubles up to 15 s), each attempt signed
@@ -584,7 +586,7 @@ Ask the owner for access. Signed; JSON body:
 
 | Field | Type | Meaning |
 |-------|------|---------|
-| `goal` | string | Why access is needed: what you will do and why, naming the change, issue or error. 1 to 500 characters after trimming whitespace, one line: no control characters, no line or paragraph separators (U+2028, U+2029) and no invisible characters (Unicode category Cf: bidi controls, zero-width characters, BOM, soft hyphen…; the Hangul fillers, the combining grapheme joiner, the variation selectors other than U+FE0E and U+FE0F, which emoji use, and the blank braille pattern). The session label and the working directory of an automatic request follow the same rule. Requests stored by an earlier version, which refused only control and Cf characters (and separators in a label), are still read and answered as they are. The owner decides on it alone; the notification shows the first 200 characters. |
+| `goal` | string | Why access is needed: what you will do and why, naming the change, issue or error. 1 to 500 characters after trimming whitespace, one line: no control characters, no line or paragraph separators (U+2028, U+2029) and no invisible characters (Unicode category Cf: bidi controls, zero-width characters, BOM, soft hyphen…; the variation selectors other than U+FE0E and U+FE0F, which emoji use; characters that draw blank, such as the Hangul fillers, the blank braille pattern and the object replacement character; and code points no character is assigned to, which the refusal calls unknown to this version of warden), no private-use characters, no space other than U+0020 (no no-break, narrow, em or ideographic spaces) and at most 4 nonspacing or enclosing combining marks (Unicode categories Mn and Me) in a row, the first of them on a visible character. U+FE0E and U+FE0F are allowed only right after a visible character. A refusal names the first such character and its place in the trimmed text, counted from 1, such as `U+202F at character 9`. The session label and the working directory of an automatic request follow the same rule. Requests stored by an earlier version, which refused less, are still read and answered as they are. The owner decides on it alone; the notification shows the first 200 characters. |
 | `access` | object | What is asked for; see below. |
 | `window` | string | Requested duration for any grant kind, from `1m` through `365d` in whole minutes. Use lowercase days, hours and minutes in descending order, such as `2h30m`. The owner can edit the duration within the same range before approving. |
 | `session` | string, optional | The name the session states for itself, shown to the owner as the agent's claim, and written to the notification and the audit log. 1 to 64 characters after trimming whitespace, under the rules of `goal`, and no line or paragraph separators. |
@@ -614,7 +616,9 @@ target's policy decides which, and the agent does not need to know):
 
 - `repository`: `owner/name`. The owner matches `^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`, the name
   `^[A-Za-z0-9._-]{1,100}$` and is not `.` or `..`. Compared ignoring ASCII case.
-- `tag`: `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`, at most 64 characters.
+- `tag`: `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`, at most 64 characters. The
+  pre-release is dot-separated identifiers, none empty, and the tag does not end in
+  `.lock`, so that git takes it as a ref; a `400` otherwise.
 - `commit`: exactly 40 lowercase hex characters.
 - `window` must be `1d`. The broker asks GitHub before the owner is asked, and refuses with a
   `400` (a fixed message, quoting nothing GitHub said) when the commit is not on the default
@@ -978,6 +982,8 @@ Have the broker make one HTTPS call with an `api` grant's secret; see
 
 The public half of the broker's commit signing key. Signed; no body. It needs an active
 commit signing grant, since answering means reading the private key from the backend.
+After the key is replaced, the old public key can show for up to a minute, and signing is
+refused meanwhile, until a grant for the new key is approved.
 
 - `200`: `{"public_key":"ssh-ed25519 AAAA…","fingerprint":"SHA256:…"}`.
 - `403` `{"error":"no active commit signing grant for this agent"}`.

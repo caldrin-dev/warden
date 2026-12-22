@@ -6,9 +6,13 @@
 //! the same transaction, so that revoking the grant on the owner's screen really
 //! does stop that agent's signatures.
 
+use std::ops::Range;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use sqlx::Row as _;
 use warden_broker_proto::{AgentName, CommitSigningGrant, GrantAccess, Id};
 
+use super::transition::detached;
 use super::{RequestError, Requests, parse};
 use crate::audit::{AuditEvent, bounded_text};
 use crate::notify::Doorbell;
@@ -18,6 +22,45 @@ use crate::policy::{CommitSigningPolicy, PolicyError, check_separate_from_ca};
 /// rebases need, and small enough that a looping agent cannot fill the audit log's
 /// disk in the life of a grant.
 pub const SIGNATURES_PER_DAY: u32 = 5000;
+
+/// How long the public half of the key is answered without reading the key again, in
+/// seconds.
+const KNOWN_KEY_SECS: i64 = 60;
+
+/// How long a failed read is answered without trying again, in seconds.
+const FAILED_READ_SECS: i64 = 5;
+
+/// The public half of the commit signing key, as last read for an agent. Never the
+/// private key.
+#[derive(Debug, Default)]
+pub(super) struct KnownKey {
+    /// Held while reading for an agent, so that concurrent calls make one read. Only
+    /// agents wait for it, never an approval.
+    reading: tokio::sync::Mutex<()>,
+    last: Mutex<LastRead>,
+}
+
+#[derive(Debug, Default)]
+struct LastRead {
+    /// The times at which `found` is the answer.
+    valid: Range<i64>,
+    found: Option<Result<CommitSigningPolicy, PolicyError>>,
+    /// How often this was forgotten. What a read finds is dropped if that happened
+    /// while it ran: it may have found the key before it was replaced.
+    forgotten: u64,
+}
+
+impl KnownKey {
+    fn last(&self) -> MutexGuard<'_, LastRead> {
+        self.last.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn forget(&self) {
+        let mut last = self.last();
+        last.found = None;
+        last.forgotten = last.forgotten.wrapping_add(1);
+    }
+}
 
 /// A usable commit signing grant.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,14 +169,53 @@ impl Requests {
         }
     }
 
-    /// The commit signing policy as it is now.
+    /// The commit signing policy, at most [`KNOWN_KEY_SECS`] old: reading it means
+    /// reading the private key, which an agent must not be able to cause at will. Only
+    /// for showing the public key: signing and approving read the key itself. A failed
+    /// read is the answer for [`FAILED_READ_SECS`].
     ///
     /// # Errors
     /// [`RequestError::Rejected`] if no key is configured,
     /// [`RequestError::Unavailable`] if it cannot be read.
-    pub async fn commit_signing_policy(&self) -> Result<CommitSigningPolicy, RequestError> {
-        let key = self.backend.commit_signing_key().await?;
-        Ok(key.policy()?)
+    pub(crate) async fn known_commit_signing_policy(
+        &self,
+    ) -> Result<CommitSigningPolicy, RequestError> {
+        // Detached, so that an agent that hangs up does not lose what the read finds
+        // and cause another.
+        let this = self.clone();
+        detached(async move { Ok(this.read_known_policy().await?) }).await
+    }
+
+    async fn read_known_policy(&self) -> Result<CommitSigningPolicy, PolicyError> {
+        let _reading = self.signing_key.reading.lock().await;
+        let began = self.clock.now();
+        let forgotten = {
+            let last = self.signing_key.last();
+            if let Some(found) = &last.found
+                && last.valid.contains(&began)
+            {
+                return found.clone();
+            }
+            last.forgotten
+        };
+        let found = match self.backend.commit_signing_key().await {
+            Ok(key) => key.policy(),
+            Err(e) => Err(e),
+        };
+        let valid = if found.is_ok() {
+            began..began.saturating_add(KNOWN_KEY_SECS)
+        } else {
+            // From its end: failing can take longer than this lasts.
+            let ended = self.clock.now();
+            ended..ended.saturating_add(FAILED_READ_SECS)
+        };
+        let mut last = self.signing_key.last();
+        if last.forgotten == forgotten {
+            last.valid = valid;
+            last.found = Some(found.clone());
+        }
+        drop(last);
+        found
     }
 
     /// The commit signing policy, if a grant may be approved under it: not if the key
@@ -147,6 +229,9 @@ impl Requests {
         &self,
     ) -> Result<CommitSigningPolicy, RequestError> {
         let key = self.backend.commit_signing_key().await?;
+        // The approval may be for a key that was just replaced, and its agent asks for
+        // the public half right after.
+        self.signing_key.forget();
         match check_separate_from_ca(self.backend.as_ref(), &key).await {
             Err(PolicyError::CommitSigningKey(reason)) => Err(RequestError::Rejected(reason)),
             Err(e) => Err(e.into()),
