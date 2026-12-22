@@ -6,6 +6,31 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+**Before upgrading,** check who can write to the directories of the database,
+the audit log, the audience and the relay's host key. warden now refuses to
+start on some that it accepted. See
+[Directories of warden's files](docs/upgrading.md#directories-of-wardens-files).
+
+### Changed
+
+- The server refuses to start when the audit log, the audience or, with the
+  relay on, its host key is in a directory that others can write to. Before,
+  only the database's directory was checked. `warden-server doctor` checks
+  each separate directory too.
+- The server refuses to start when one of those directories, or the
+  database's, belongs to a user other than warden's and root.
+- `WARDEN_GITHUB_REQUEST_ALL` accepts only `1`, or nothing for off. Any
+  other value, such as `true`, was silently off and now stops the server.
+- The server warns at start about a `WARDEN_*` variable it does not know and
+  about a limit that is set but blank. `warden-server doctor` reports both
+  under `settings`.
+
+### Security
+
+- Secrets read from `*_FILE` settings are no longer copied into memory that is
+  not wiped while the configuration is read.
+- The ntfy topic URL is redacted in debug output, like the webhook URL.
+
 ## [0.27.0] - 2026-12-19
 
 Back up the broker before upgrading. This release has no database

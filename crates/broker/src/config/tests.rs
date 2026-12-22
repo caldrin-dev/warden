@@ -7,9 +7,9 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use secrecy::ExposeSecret as _;
 use tempfile::TempDir;
 
-use super::{
-    BackendSettings, Config, ConfigError, ConnectSettings, MAX_SECRET_FILE_BYTES, UrlTransport,
-};
+use super::sources::MAX_SECRET_FILE_BYTES;
+use super::warnings::unknown_settings;
+use super::{BackendSettings, Config, ConfigError, ConnectSettings, SettingWarning, UrlTransport};
 use crate::notify::ChannelSettings;
 use crate::requests::{LinkHosts, RequestLimits};
 
@@ -419,7 +419,7 @@ fn reads_notifier_secrets_from_files() {
     else {
         panic!("the second channel is ntfy, with a token");
     };
-    assert_eq!(url.path(), "/private-topic");
+    assert_eq!(url.expose_url().path(), "/private-topic");
     assert_eq!(token.expose_secret(), "tk_not-real");
 }
 
@@ -703,4 +703,52 @@ fn the_local_backend_refuses_the_opt_in_for_connect() {
         ),
         "{err}"
     );
+}
+
+#[test]
+fn request_all_is_on_only_for_1_and_refuses_what_it_does_not_know() {
+    const VAR: &str = "WARDEN_GITHUB_REQUEST_ALL";
+    let with =
+        |value| Config::from_lookup(lookup(&[("WARDEN_OP_CONNECT_TOKEN", SECRET), (VAR, value)]));
+    for bad in ["true", "yes", "0", "on", "11"] {
+        let err = with(bad).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::Invalid { var: VAR, .. }),
+            "{bad}: {err}"
+        );
+    }
+    assert!(with("1").unwrap().github_request_all);
+    assert!(!with(" ").unwrap().github_request_all);
+}
+
+#[test]
+fn a_blank_limit_takes_its_default_and_is_reported() {
+    const VAR: &str = "WARDEN_PROXY_MAX_CALLS_PER_DAY";
+    let with = |value| {
+        Config::from_lookup(lookup(&[("WARDEN_OP_CONNECT_TOKEN", SECRET), (VAR, value)])).unwrap()
+    };
+    let blank = with(" ");
+    assert_eq!(blank.proxy_max_calls_per_day, 10_000);
+    assert_eq!(blank.warnings, [SettingWarning::BlankLimit(VAR)]);
+    assert_eq!(with("7").warnings, []);
+}
+
+#[test]
+fn unknown_settings_are_reported_by_name_only_when_it_is_plain() {
+    let names = [
+        "WARDEN_PROXY_MAX_CALL",
+        "WARDEN_x https://ntfy.example.com/topic",
+        // Known to the server or to a client, or not warden's at all.
+        "WARDEN_PROXY_MAX_CALLS",
+        "WARDEN_NOTIFY_NTFY_URL_FILE",
+        "WARDEN_OP_CONNECT_TOKEN_FILE",
+        "WARDEN_DB_PATH",
+        "WARDEN_AGENT_KEY",
+        "HOME",
+    ];
+    let unknown = unknown_settings(names.into_iter().map(Into::into));
+    let plain = SettingWarning::Unknown {
+        name: Some("WARDEN_PROXY_MAX_CALL".to_owned()),
+    };
+    assert_eq!(unknown, [plain, SettingWarning::Unknown { name: None }]);
 }

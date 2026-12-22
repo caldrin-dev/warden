@@ -14,10 +14,15 @@
 //! own non-root user owns it, and nothing but warden's own files is in it. So
 //! `/data` or a directory made for warden is corrected, and `$HOME` or `/var/lib`
 //! holding a database is not. A directory warden leaves alone has one of two
-//! outcomes. If others can write to it they can replace the files in it, whatever
-//! the files' modes, so warden refuses to start. If they can only read it they can
-//! see the files' names and sizes but not their contents, so warden warns, and
-//! `warden-server doctor` fails it.
+//! outcomes. If others can write to it, or it belongs to a user other than warden's
+//! and root, someone else can replace the files in it, whatever the files' modes, so
+//! warden refuses to start. If others can only read it they can see the files' names
+//! and sizes but not their contents, so warden warns, and `warden-server doctor`
+//! fails it.
+//!
+//! **The audit log, the audience and the relay's host key may be in other
+//! directories.** warden never changes those, and refuses to start on the same
+//! two conditions.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Permissions};
@@ -102,9 +107,10 @@ pub enum PrivateFileError {
         #[source]
         source: io::Error,
     },
-    /// Others can write to the data directory, and warden left it alone.
+    /// Others can write to a directory holding warden's files, and warden left
+    /// it alone.
     #[error(
-        "the data directory {} has mode {mode:04o}, so others can replace warden's files in \
+        "the directory {} has mode {mode:04o}, so others can replace warden's files in \
          it, and warden did not change it: {reason}. Use a directory only warden's user can \
          write to: mode 0700, owned by that user",
         path.display()
@@ -116,6 +122,22 @@ pub enum PrivateFileError {
         mode: u32,
         /// Why warden did not or could not change it.
         reason: String,
+    },
+    /// A directory holding warden's files belongs to someone other than
+    /// warden's user and root.
+    #[error(
+        "the directory {} belongs to uid {owner}, who can replace warden's files in it, and \
+         warden runs as uid {euid}. Give it to warden's user: chown {euid} {}",
+        path.display(),
+        path.display()
+    )]
+    DirectoryOwner {
+        /// The directory.
+        path: PathBuf,
+        /// Who owns it.
+        owner: u32,
+        /// Who warden runs as.
+        euid: u32,
     },
 }
 
@@ -160,10 +182,24 @@ fn open(path: &Path, flags: OFlags, mode: Mode) -> Result<File, PrivateFileError
         .map_err(|errno| open_error(path, errno))
 }
 
-/// The directory holding the database at `db_path`, the data directory.
+/// Whether a directory that belongs to `owner` lets someone other than root and
+/// the user `euid` replace what is in it, whatever its mode: an owner can change
+/// the mode.
+pub(crate) const fn owner_can_replace_files(owner: u32, euid: u32) -> bool {
+    owner != euid && owner != 0
+}
+
+/// Whether the permission bits `mode` of a directory let someone other than its
+/// owner replace what is in it.
+pub(crate) const fn others_can_replace_files(mode: u32) -> bool {
+    mode & GROUP_AND_OTHER_WRITE != 0
+}
+
+/// The directory holding the file at `path`. The database's is the data
+/// directory.
 #[must_use]
-pub fn data_directory(db_path: &Path) -> &Path {
-    match db_path.parent() {
+pub fn directory_of(path: &Path) -> &Path {
+    match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
     }
@@ -327,6 +363,7 @@ fn tighten_directory(
             });
         }
     };
+    check_directory_owner(directory, meta.uid(), euid)?;
     let mode = meta.mode() & 0o7777;
     if mode & GROUP_AND_OTHER == 0 {
         return Ok(DirectoryState::Private);
@@ -338,15 +375,61 @@ fn tighten_directory(
             Err(e) => format!("its mode could not be changed: {e}"),
         },
     };
-    if mode & GROUP_AND_OTHER_WRITE == 0 {
-        Ok(DirectoryState::Readable { reason })
-    } else {
+    if others_can_replace_files(mode) {
         Err(PrivateFileError::DirectoryWritable {
             path: directory.to_owned(),
             mode,
             reason,
         })
+    } else {
+        Ok(DirectoryState::Readable { reason })
     }
+}
+
+fn check_directory_owner(directory: &Path, owner: u32, euid: u32) -> Result<(), PrivateFileError> {
+    if owner_can_replace_files(owner, euid) {
+        return Err(PrivateFileError::DirectoryOwner {
+            path: directory.to_owned(),
+            owner,
+            euid,
+        });
+    }
+    Ok(())
+}
+
+/// Refuse `directory` if someone other than root and the user `euid` can replace
+/// what is in it.
+fn check_directory(directory: &Path, euid: u32) -> Result<(), PrivateFileError> {
+    let meta = fs::metadata(directory).map_err(io_error(directory))?;
+    check_directory_owner(directory, meta.uid(), euid)?;
+    let mode = meta.mode() & 0o7777;
+    if others_can_replace_files(mode) {
+        return Err(PrivateFileError::DirectoryWritable {
+            path: directory.to_owned(),
+            mode,
+            reason: "it corrects only the directory of WARDEN_DB_PATH".into(),
+        });
+    }
+    Ok(())
+}
+
+/// Check the directory of each of `files`, which are warden's files other than the
+/// database. Must run after [`tighten_data_directory`], which corrects the
+/// one they usually share with it.
+///
+/// # Errors
+/// [`PrivateFileError::DirectoryWritable`] or [`PrivateFileError::DirectoryOwner`]
+/// if someone else can replace the files in one, and [`PrivateFileError::Io`] if
+/// that cannot be found out: the file could not be opened there either.
+pub async fn check_directories(files: &[&Path]) -> Result<(), PrivateFileError> {
+    let euid = euid();
+    for file in files {
+        let directory = directory_of(file).to_owned();
+        tokio::task::spawn_blocking(move || check_directory(&directory, euid))
+            .await
+            .map_err(|e| io_error(directory_of(file))(io::Error::other(e)))??;
+    }
+    Ok(())
 }
 
 /// Make the directory holding the database at `db_path` private if it is clearly
@@ -355,12 +438,13 @@ fn tighten_directory(
 ///
 /// # Errors
 /// [`PrivateFileError::DirectoryWritable`] if others can write to it and warden
-/// left it alone.
+/// left it alone, and [`PrivateFileError::DirectoryOwner`] if it belongs to
+/// someone other than warden's user and root.
 pub async fn tighten_data_directory(
     db_path: &Path,
     others: &[&Path],
 ) -> Result<DirectoryState, PrivateFileError> {
-    let directory = data_directory(db_path).to_owned();
+    let directory = directory_of(db_path).to_owned();
     let names: Vec<OsString> = std::iter::once(db_path)
         .chain(others.iter().copied())
         .filter_map(Path::file_name)
@@ -373,7 +457,7 @@ pub async fn tighten_data_directory(
     })
     .await
     .map_err(|e| PrivateFileError::Io {
-        path: data_directory(db_path).to_owned(),
+        path: directory_of(db_path).to_owned(),
         source: io::Error::other(e),
     })?
 }
@@ -384,7 +468,7 @@ mod tests {
 
     use super::{
         DirectoryState, FILE_MODE, File, OsStr, Path, Permissions, PrivateFileError,
-        data_directory, fs, io, is_own_file, make_existing_private, make_private,
+        check_directory, directory_of, fs, io, is_own_file, make_existing_private, make_private,
         make_private_with, open_error, open_private_log, prepare_database, tighten_directory,
     };
 
@@ -675,24 +759,33 @@ mod tests {
     }
 
     #[test]
-    fn another_user_s_or_root_s_directory_is_left_alone() {
-        let other = euid() + 1;
-        let dir = directory_with_mode(0o755, &[]);
-        let state = tighten_directory(dir.path(), &own(), other).unwrap();
+    fn root_s_directory_is_left_alone() {
+        // Root's and readable on every system the tests run on.
+        let system = Path::new("/usr");
+        let before = mode(system);
+        let state = tighten_directory(system, &own(), euid()).unwrap();
         assert!(
-            matches!(&state, DirectoryState::Readable { reason } if reason.contains("belongs to uid")),
+            matches!(state, DirectoryState::Readable { .. }),
             "{state:?}"
         );
-        assert_eq!(mode(dir.path()), 0o755);
-        let state = tighten_directory(dir.path(), &own(), 0).unwrap();
-        assert!(
-            matches!(&state, DirectoryState::Readable { reason } if reason.contains("root")),
-            "{state:?}"
-        );
-        assert_eq!(mode(dir.path()), 0o755);
-        let dir = directory_with_mode(0o777, &[]);
-        tighten_directory(dir.path(), &own(), 0).unwrap_err();
-        assert_eq!(mode(dir.path()), 0o777);
+        assert_eq!(mode(system), before);
+    }
+
+    /// Its owner can replace what is in it, whatever its mode.
+    #[test]
+    fn another_user_s_directory_stops_warden_and_keeps_its_mode() {
+        let owner = euid();
+        for loose in [0o700, 0o755, 0o777] {
+            let dir = directory_with_mode(loose, &[]);
+            let error = tighten_directory(dir.path(), &own(), owner + 1).unwrap_err();
+            let message = error.to_string();
+            assert!(
+                message.contains(&format!("belongs to uid {owner}")),
+                "{message}"
+            );
+            assert!(message.contains("can replace warden's files"), "{message}");
+            assert_eq!(mode(dir.path()), loose);
+        }
     }
 
     #[test]
@@ -706,11 +799,42 @@ mod tests {
     }
 
     #[test]
-    fn the_data_directory_of_a_bare_name_is_the_current_one() {
-        assert_eq!(data_directory(Path::new("warden.db")), Path::new("."));
+    fn the_directory_of_a_bare_name_is_the_current_one() {
+        assert_eq!(directory_of(Path::new("warden.db")), Path::new("."));
         assert_eq!(
-            data_directory(Path::new("/data/warden.db")),
+            directory_of(Path::new("/data/warden.db")),
             Path::new("/data")
+        );
+    }
+
+    #[test]
+    fn another_file_s_directory_is_refused_only_if_someone_else_can_replace_the_file() {
+        let owner = euid();
+        for (loose, euid, accepted) in [
+            (0o700, owner, true),
+            (0o755, owner, true),
+            (0o775, owner, false),
+            (0o757, owner, false),
+            (0o1777, owner, false),
+        ] {
+            let dir = directory_with_mode(loose, &["audit.jsonl"]);
+            let checked = check_directory(dir.path(), euid);
+            assert_eq!(checked.is_ok(), accepted, "{loose:o}: {checked:?}");
+            let after = fs::metadata(dir.path()).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(after, loose, "warden changed a directory it only checks");
+        }
+        // Root's is accepted: root can replace the files anywhere.
+        check_directory(Path::new("/usr"), owner).unwrap();
+    }
+
+    #[test]
+    fn a_missing_directory_of_another_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let error = check_directory(&missing, euid()).unwrap_err();
+        assert!(
+            matches!(&error, PrivateFileError::Io { path, .. } if *path == missing),
+            "{error}"
         );
     }
 }

@@ -2,8 +2,10 @@
 //! the real `SQLite` creating its own files.
 
 use std::fs::{self, Permissions};
+use std::net::TcpListener;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 use warden_broker::audit::{self, AuditError, AuditLog};
 use warden_broker::private_files::{DirectoryState, PrivateFileError, tighten_data_directory};
@@ -125,4 +127,82 @@ async fn only_a_data_directory_that_is_clearly_warden_s_is_tightened() {
         "{state:?}"
     );
     assert_eq!(mode(shared.path()), 0o755);
+}
+
+/// `warden-server serve` with its audience in `audience` and the rest in
+/// `data`. Its API port is taken, so that a server that gets past the checks of
+/// its directories stops too.
+fn serve(data: &Path, audience: &Path, relay_key: &Path, relay: bool) -> String {
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_warden-server"));
+    // Only `cargo llvm-cov` sets this: without it, this process reports no coverage.
+    command
+        .arg("serve")
+        .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
+        .env("WARDEN_DB_PATH", data.join("warden.db"))
+        .env("WARDEN_AUDIT_PATH", data.join("audit.jsonl"))
+        .env("WARDEN_AUDIENCE_PATH", audience)
+        .env("WARDEN_RELAY_HOST_KEY_PATH", relay_key)
+        .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
+        .env("WARDEN_OWNER_LOGIN", "owner@example.com")
+        .env("WARDEN_OP_CONNECT_URL", "http://127.0.0.1:9")
+        .env("WARDEN_OP_CONNECT_TOKEN", "unused")
+        .env("WARDEN_NOTIFY", "ntfy")
+        .env("WARDEN_NOTIFY_NTFY_URL", "https://ntfy.invalid/warden")
+        .env("WARDEN_API_LISTEN", taken.local_addr().unwrap().to_string())
+        .stdin(Stdio::null());
+    if relay {
+        command.env("WARDEN_RELAY_PUBLIC_ADDR", "relay.example.ts.net:2222");
+    }
+    let output = command.output().unwrap();
+    assert!(!output.status.success());
+    [output.stdout, output.stderr]
+        .map(|bytes| String::from_utf8(bytes).unwrap())
+        .concat()
+}
+
+const REACHED_THE_PORT: &str = "binding the agent API";
+
+#[test]
+fn the_server_refuses_a_file_in_a_directory_others_can_write_to() {
+    let data = open_directory();
+    let shared = open_directory();
+    fs::set_permissions(shared.path(), Permissions::from_mode(0o777)).unwrap();
+    let audience = shared.path().join("audience");
+    let key = data.path().join("relay_host_ed25519");
+    let shown = serve(data.path(), &audience, &key, false);
+    assert!(shown.contains("can replace warden's files"), "{shown}");
+    assert!(
+        shown.contains(&shared.path().display().to_string()),
+        "{shown}"
+    );
+    assert!(!audience.exists(), "warden used the directory it refuses");
+    assert_eq!(mode(shared.path()), 0o777);
+}
+
+/// The relay's host key is only a file of warden's when the relay is on.
+#[test]
+fn the_relay_key_s_directory_matters_only_when_the_relay_is_on() {
+    let data = open_directory();
+    let shared = open_directory();
+    fs::set_permissions(shared.path(), Permissions::from_mode(0o777)).unwrap();
+    let key = shared.path().join("relay_host_ed25519");
+    let audience = data.path().join("audience");
+    let off = serve(data.path(), &audience, &key, false);
+    assert!(off.contains(REACHED_THE_PORT), "{off}");
+    let on = serve(data.path(), &audience, &key, true);
+    assert!(on.contains("can replace warden's files"), "{on}");
+    assert!(!key.exists(), "warden used the directory it refuses");
+}
+
+#[test]
+fn a_directory_others_can_only_read_does_not_stop_the_server() {
+    let data = open_directory();
+    let readable = open_directory();
+    let audience = readable.path().join("audience");
+    let key = data.path().join("relay_host_ed25519");
+    let shown = serve(data.path(), &audience, &key, true);
+    assert!(shown.contains(REACHED_THE_PORT), "{shown}");
+    assert_eq!(mode(readable.path()), 0o755);
 }
