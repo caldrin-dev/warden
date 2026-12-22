@@ -81,10 +81,10 @@ On `web-01`, for the agent `build-agent`:
    `AuthorizedPrincipalsFile` would not accept the certificate at all,
    because its principal is not the user name.
 
-5. **Check and reload sshd:**
+5. **Check and reload sshd** (the service is `ssh` or `sshd`, by distribution):
 
    ```sh
-   sudo sshd -t && sudo systemctl reload ssh   # or sshd, by distribution
+   sudo sshd -t && sudo systemctl reload ssh
    ```
 
    sshd uses the **first** value it reads for each of these keywords. If

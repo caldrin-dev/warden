@@ -295,16 +295,11 @@ mod tests {
 
     #[tokio::test]
     async fn no_listener_is_unreachable() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-        let probe = OnePasswordConnect::new(
-            Url::parse(&format!("http://{addr}")).unwrap(),
-            SecretString::from(TOKEN),
-            "Warden".to_owned(),
-        )
-        .probe_vault()
-        .await;
+        let closed = crate::testkit::ClosedPort::hold();
+        let probe =
+            OnePasswordConnect::new(closed.url(), SecretString::from(TOKEN), "Warden".to_owned())
+                .probe_vault()
+                .await;
         assert!(matches!(probe, VaultProbe::Unreachable(_)), "{probe:?}");
     }
 

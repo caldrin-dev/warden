@@ -21,7 +21,7 @@ mod release_app;
 mod release_signing;
 
 pub use api::{ApiScope, ApiSecretPolicy, ValueFormat, is_reserved_header};
-pub(crate) use api::{check_path_prefix, is_header_text, parse_method};
+pub(crate) use api::{check_path_prefix, folded_header_name, is_header_text, parse_method};
 pub use commit_signing_key::{
     CA_UNREADABLE, CommitSigningKey, CommitSigningPolicy, CommitSigningProbe, SAME_AS_CA,
     check_separate_from_ca,

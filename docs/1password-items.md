@@ -105,10 +105,10 @@ without a website is unusable. Only someone who can edit the item in
 |---------------|----------|-------|
 | `credential`  | yes      | The secret, at least 12 printable ASCII characters. Leading and trailing whitespace is ignored. |
 | `max_window`  | no       | Optional legacy field for older clients, with values `15m`, `30m`, `1h` or `4h`. |
-| `header`      | no       | Header that carries the secret. Default `Authorization`. Connection and framing headers (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`) are refused. |
+| `header`      | no       | Header that carries the secret. Default `Authorization`. Connection and framing headers (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`) are refused, whatever punctuation they are spelled with (`Proxy_Token`). |
 | `format`      | no       | Header value, with `{{secret}}` exactly once where the secret goes. Default `Bearer {{secret}}`. The rest must be printable ASCII. |
 | `methods`     | no       | Comma-separated HTTP methods, uppercase (`GET, POST`). Default `GET`. The most any request can be granted. |
-| `path_prefix` | no       | Only paths under this prefix may be called. The widest any request can be granted. Must start with `/`; no `?`, `#`, `\`, spaces, `//`, `.` or `..` segments. Default `/`. |
+| `path_prefix` | no       | Only paths under this prefix may be called. The widest any request can be granted. Must start with `/`; no `?`, `#`, `\`, spaces, `//`, `.` or `..` segments, encoded dots, slashes, backslashes, `;` or `%`; other `%XX` escapes must decode to UTF-8 without control characters. Default `/`. |
 | `ca_pem`      | no       | One or more PEM CA certificates (`-----BEGIN CERTIFICATE-----`). When set, the server certificate must chain to one of them and the system roots are not used. |
 | `list`        | no       | `full` (the default), `name` or `hidden`. `list` decides what `warden list` shows and nothing else: an item with any value, `hidden` included, can still be requested. `full` shows the item, what may be requested (methods and path prefix) and where it points (the origin), `name` shows the same without where it points, `hidden` shows nothing. Absent or blank means `full`. Values are lower case; anything else is listed as `hidden`. |
 

@@ -394,8 +394,10 @@ minute to show it.
 
    ```sh
    op read "op://Warden/warden-ssh-ca/public key" > warden_ca.pub
-   ssh-keygen -lf warden_ca.pub   # note the fingerprint
+   ssh-keygen -lf warden_ca.pub
    ```
+
+   Note the fingerprint that the second command prints.
 
 5. **Add one item per target and per API secret.** The tags, titles and
    field labels are exact; [1Password item conventions](1password-items.md)
@@ -544,8 +546,10 @@ Verify it, and pin the digest you verified:
 
 ```sh
 gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.27.0 --owner caldrin-dev
-docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.27.0   # the digest
+docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.27.0
 ```
+
+The second command prints the digest.
 
 Releases after v0.8.1 also list the digest in a manifest the maintainer signs:
 see [Verifying a release](verifying-releases.md).
@@ -816,13 +820,13 @@ script again (or `systemctl restart warden-firewall`) after you edit it.
 ### Check the rules
 
 From throwaway containers in the same network namespaces (warden's image
-has no shell or HTTP client):
+has no shell or HTTP client). Both commands must fail: the first shows that
+warden's listeners are not reachable from Connect's network, the second that warden
+cannot reach an address you did not allow.
 
 ```sh
-# warden's listeners are not reachable from Connect's network (must fail):
 docker run --rm --network warden_connect curlimages/curl:<version> \
   -sS -m 5 http://172.31.250.10:8080/healthz
-# warden cannot reach an address you did not allow (must fail):
 docker run --rm --network container:warden-warden-1 curlimages/curl:<version> \
   -sS -m 5 -o /dev/null https://www.example.org/
 ```
@@ -865,9 +869,11 @@ and says what to fix and what it could not check, such as Funnel:
 
 ```sh
 docker compose exec warden /warden-server doctor
-# Also sends a test message through every channel, to the owner's phone:
 docker compose exec warden /warden-server doctor --send-test-notification
 ```
+
+With `--send-test-notification`, it also sends a test message through every
+channel, to the owner's phone.
 
 It exits 1 when a check failed, and otherwise 0. Exit 0 does not mean
 everything was checked: do the items its summary lists by hand. With `--strict`
@@ -889,15 +895,19 @@ those items make it exit 7. On an agent machine,
 
 2. **Set up each SSH target**, as described in [SSH targets](ssh-targets.md).
 
-3. **Enroll each agent**, as described in [Agent usage](agent-usage.md):
+3. **Enroll each agent**, as described in [Agent usage](agent-usage.md). For a
+   key-signed agent, paste the public key line (the content of its `.pub` file)
+   that the agent machine's user sent you:
 
    ```sh
-   # A key-signed agent: paste the public key line (the content of its .pub
-   # file) that the agent machine's user sent you:
    docker compose exec warden /warden-server agent add build-agent \
      --server https://warden-api.example.ts.net \
      --public-key 'ssh-ed25519 AAAA… build-agent'
-   # Or a bearer-key agent; the key is printed once:
+   ```
+
+   Or enroll a bearer-key agent; the key is printed once:
+
+   ```sh
    docker compose exec warden /warden-server agent add build-agent \
      --server https://warden-api.example.ts.net
    ```
@@ -1237,10 +1247,10 @@ cd /srv/warden
 install -d -m 0700 tailscale-state
 install -d -o 65532 -g 65532 -m 0700 data
 docker compose config -q && docker compose up -d
-docker compose exec tailscale tailscale serve status   # the three ports
+docker compose exec tailscale tailscale serve status
 ```
 
-Then:
+The status lists the three ports. Then:
 
 - `WARDEN_PUBLIC_URL` is `https://warden.example.ts.net` (the approval UI
   on 443), agents log in with `https://warden.example.ts.net:8443`, and the

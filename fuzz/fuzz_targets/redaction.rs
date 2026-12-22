@@ -60,6 +60,18 @@ fn spell(form: &[u8], choices: &[u8]) -> Vec<u8> {
     out
 }
 
+/// `value` as a server answering in UTF-16 or UTF-32 echoes it.
+fn wide(value: &str) -> [Vec<u8>; 4] {
+    let units: Vec<u16> = value.encode_utf16().collect();
+    let scalars: Vec<u32> = value.chars().map(u32::from).collect();
+    [
+        units.iter().flat_map(|u| u.to_le_bytes()).collect(),
+        units.iter().flat_map(|u| u.to_be_bytes()).collect(),
+        scalars.iter().flat_map(|c| c.to_le_bytes()).collect(),
+        scalars.iter().flat_map(|c| c.to_be_bytes()).collect(),
+    ]
+}
+
 /// The pieces of `out` around the markers.
 fn segments(out: &[u8]) -> Vec<&[u8]> {
     let mut pieces = Vec::new();
@@ -205,6 +217,15 @@ fuzz_target!(|data: &[u8]| {
         forms.extend(ENGINES.iter().map(|e| e.encode(value).into_bytes()));
         check_placements(&forms, choices, around, &needles);
         check_aligned(value.as_bytes(), around, &needles);
+        check_placements(&wide(value), choices, around, &needles);
+        // Spelled or base64-encoded first, then written in a wide charset.
+        if value.is_ascii() {
+            for form in &forms {
+                let spelled = spell(form, choices);
+                let echo = String::from_utf8_lossy(&spelled);
+                check_placements(&wide(&echo), &[], around, &needles);
+            }
+        }
     }
     check_response(secret, &spell(secret.as_bytes(), choices), &plain, &needles);
 });
