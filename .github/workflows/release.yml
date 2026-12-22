@@ -97,10 +97,15 @@ jobs:
         include:
           - platform: linux/amd64
             runner: ubuntu-24.04
-            slug: amd64
+            digest: digest-amd64
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
-            slug: arm64
+            digest: digest-arm64
+    # Each platform's build sets only its own output. merge takes the digests from
+    # here: a job output, which another job's artifact token cannot change.
+    outputs:
+      digest-amd64: ${{ steps.digest.outputs.digest-amd64 }}
+      digest-arm64: ${{ steps.digest.outputs.digest-arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -131,15 +136,12 @@ jobs:
           # No cache-from: pull request builds write to that cache, and an entry
           # from one must not be able to reach a published image.
           no-cache: true
-      - name: Record the digest
+      - id: digest
+        name: Record the digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: printf '%s\n' "$DIGEST" > "digest-${{ matrix.slug }}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: digest-${{ matrix.slug }}
-          path: digest-${{ matrix.slug }}
-          retention-days: 1
+          NAME: ${{ matrix.digest }}
+        run: printf '%s=%s\n' "$NAME" "$DIGEST" >> "$GITHUB_OUTPUT"
 
   cli:
     needs: [on-main, crate-age, ci]
@@ -306,10 +308,6 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: digest-*
-          merge-multiple: true
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -322,18 +320,48 @@ jobs:
           images: ${{ env.IMAGE }}
           tags: type=semver,pattern={{version}}
           flavor: latest=false
+      # A published release's signed manifest names the digest of its image, so a rerun
+      # must not move that version's tag. Checked in this job, just before the tag is
+      # set, so that rerunning this job alone is refused too. This address answers 404
+      # for a draft, so a release that did not finish can be rerun. Any other answer
+      # stops here.
+      - name: Refuse to replace the image of a published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          answer=$(gh api --include "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" 2> /dev/null) || true
+          read -r _ status _ <<< "$answer" || true
+          case "$status" in
+            404) ;;
+            200)
+              echo "::error::release $GITHUB_REF_NAME is already published, so its image must not change"
+              exit 1
+              ;;
+            *)
+              echo "::error::could not tell whether $GITHUB_REF_NAME is already published (status: ${status:-none})"
+              exit 1
+              ;;
+          esac
       - id: manifest
         name: Create the multi-arch image
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST_AMD64: ${{ needs.build.outputs.digest-amd64 }}
+          DIGEST_ARM64: ${{ needs.build.outputs.digest-arm64 }}
         run: |
           set -euo pipefail
+          for digest in "$DIGEST_AMD64" "$DIGEST_ARM64"; do
+            if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::a platform's build did not record its image digest: '$digest'"
+              exit 1
+            fi
+          done
           args=()
           while IFS= read -r tag; do
             [ -n "$tag" ] && args+=(-t "$tag")
           done <<< "$TAGS"
           docker buildx imagetools create "${args[@]}" \
-            "${IMAGE}@$(cat digest-amd64)" "${IMAGE}@$(cat digest-arm64)"
+            "${IMAGE}@${DIGEST_AMD64}" "${IMAGE}@${DIGEST_ARM64}"
           first_tag=$(head -n1 <<< "$TAGS")
           digest=$(docker buildx imagetools inspect "$first_tag" --format '{{json .Manifest}}' | jq -r .digest)
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
@@ -342,6 +370,10 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.manifest.outputs.digest }}
           push-to-registry: true
+          # GitHub's optional record of where an artifact is stored needs the
+          # artifact-metadata permission. Nothing here uses it, and `gh attestation
+          # verify` does not read it.
+          create-storage-record: false
 
   server:
     # After the CLI's attestation and the image's: the server's crates are more than
@@ -518,9 +550,10 @@ jobs:
             # all, rather than a wrong one.
             stale=$(gh release view "$GITHUB_REF_NAME" --json assets \
               --jq '.assets[].name | select(endswith("-SHA256SUMS") or endswith("-SHA256SUMS.sig"))')
-            for name in $stale; do
-              gh release delete-asset "$GITHUB_REF_NAME" "$name" --yes
-            done
+            while IFS= read -r name; do
+              [ -n "$name" ] || continue
+              gh release delete-asset "$GITHUB_REF_NAME" "$name" --yes < /dev/null
+            done <<< "$stale"
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else
             gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \

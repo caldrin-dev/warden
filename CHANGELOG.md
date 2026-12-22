@@ -8,6 +8,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Security
 
+- The release workflow passes image digests between jobs as job outputs
+  and refuses to move the image tag of a published version.
+  `scripts/sign-release.sh` also requires GitHub to hold the same signed
+  tag object and the image to be pullable without an account.
 - The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
   (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
   change needs no database migration.

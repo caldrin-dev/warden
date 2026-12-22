@@ -269,7 +269,12 @@ advisory with no fixed release yet fails no check.
    install examples use `ghcr.io/caldrin-dev/warden` and the `caldrin-dev`
    attestation owner. A minor release also reviews
    `docs/security-assessment.md` and updates its date.
-2. After it merges, the agent asks for the release grant:
+2. After it merges, the agent runs `scripts/check-image-public.sh`, which checks that
+   anyone can pull the image's package. GHCR makes a package private when it is first
+   pushed to an account or organization, as after a repository transfer, and only the
+   owner can make it public, on the settings page the script names. A package that does
+   not exist yet gives the same refusal: the owner then makes it public once the
+   workflow has pushed the image, before step 3. The agent then asks for the release grant:
    `warden request release caldrin-dev/warden vx.y.z --commit <sha> --goal "[release x.y.z] Release x.y.z: ..."`,
    with the merge commit on `main`. The owner approves it on the phone, which is the yes
    for that version and commit. The agent then runs
@@ -282,12 +287,15 @@ advisory with no fixed release yet fails no check.
    `.deb` and `.rpm`, then the server's archives, then the demo's, and leaves a draft release for the tag, with the archives attached
    and the changelog section as its notes. If a later step fails, what came before it
    exists but no draft does, and the run's summary says so: rerun the
-   failed jobs. A refusal that the archives are not the ones attested is a possible
+   failed jobs. Once the release is published, a rerun is refused before it can move the
+   image's tag, but only for releases after 0.27.0: a rerun uses the workflow as it
+   was at its tag, so never rerun the release run of an older version. A refusal that the archives are not the ones attested is a possible
    compromise: investigate before rerunning.
 3. When the workflow has finished, the agent runs
    `token=$(warden github token) && GH_TOKEN=$token scripts/sign-release.sh vx.y.z`
    (the script refuses to run without `GH_TOKEN`, so that `gh` never falls back to a
-   stored login). It checks the tag's signature and the attestations of the draft's
+   stored login). It checks the tag's signature, that GitHub holds that same tag, that
+   anyone can pull the image, and the attestations of the draft's
    archives and of the image, builds `warden-x.y.z-SHA256SUMS` and has
    `warden release sign-manifest` sign it and attach it, with its `.sig`, to the
    draft. It then downloads both and verifies them against `docs/release-signers`,
