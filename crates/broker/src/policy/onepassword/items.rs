@@ -212,7 +212,10 @@ fn parse_credential(
         .get("private_key")
         .map(|v| v.trim())
         .filter(|v| !v.is_empty());
-    let password = by_label.get("password").copied().filter(|v| !v.is_empty());
+    let password = by_label
+        .get("password")
+        .copied()
+        .filter(|v| !v.trim().is_empty());
     let cert_only =
         "only relay targets hold an onward credential; remove the field or set mode to \"relay\"";
     match (mode, key, password) {

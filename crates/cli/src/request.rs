@@ -106,7 +106,7 @@ pub(crate) async fn request_ssh(
         session,
         link,
     };
-    let grant = request_grant(
+    let (grant, _) = request_grant(
         &config,
         &client,
         &req,
@@ -121,10 +121,11 @@ pub(crate) async fn request_ssh(
     announce(&grant, None)
 }
 
-/// Revoke grant `id`, whose request had the label `session` and which could not be
-/// installed here for the reason `failure`: its key goes with this process, so
-/// nobody can use it. Returns the error for the command, which says whether the
-/// grant is gone, within [`CANCEL_TIMEOUT`].
+/// Revoke grant `id`, whose request had the label `session` and which cannot be used
+/// here for the reason `failure`: an SSH grant that could not be installed, whose key
+/// goes with this process, or a GitHub grant that is not the one asked for. Returns
+/// the error for the command, which says whether the grant is gone, within
+/// [`CANCEL_TIMEOUT`].
 async fn revoke_uninstalled(
     client: &Client,
     id: &Id,
@@ -171,7 +172,7 @@ pub(crate) async fn request_api(
         session,
         link,
     };
-    let grant = request_grant(
+    let (grant, _) = request_grant(
         &config,
         &client,
         &req,
@@ -218,7 +219,8 @@ pub(crate) async fn request_signing(
         session,
         link,
     };
-    let grant = request_grant(&config, &client, &req, "for commit signing", Pending::Same).await?;
+    let (grant, _) =
+        request_grant(&config, &client, &req, "for commit signing", Pending::Same).await?;
     let GrantAccess::CommitSigning(signing) = &grant.access else {
         bail!("the broker returned another kind of grant for a commit signing request");
     };
@@ -245,7 +247,7 @@ pub(crate) async fn request_release(
     let (session, link) = resolve_context(context)?;
     let (config, client) = client()?;
     let req = release::release_request(repository, tag, commit, window, goal, session, link);
-    let grant = request_grant(&config, &client, &req, release::SUBJECT, Pending::Same).await?;
+    let (grant, _) = request_grant(&config, &client, &req, release::SUBJECT, Pending::Same).await?;
     let steps = release::approved_steps(&grant)?;
     announce(&grant, Some(&release::steps_line(steps)))
 }
@@ -364,13 +366,17 @@ enum Pending {
 /// another fingerprint, is waited on instead. Ctrl-C withdraws only a request
 /// this command made ([`made_here`]): never such a request, nor one with the
 /// same fingerprint that the broker says was already pending.
+///
+/// Returns the grant, and whether the broker says this command's request created it:
+/// `false` for one reused from an earlier request or made elsewhere, and when the
+/// broker does not say.
 async fn request_grant(
     config: &Config,
     client: &Client,
     req: &CreateRequest,
     subject: &str,
     pending: Pending,
-) -> Result<GrantView> {
+) -> Result<(GrantView, bool)> {
     // Registered before anything is sent, so an interruption is never lost.
     let mut interrupt = Interruption::listen()?;
     let create = client.create(req);
@@ -462,7 +468,7 @@ async fn request_grant(
                     revoke::command(&grant.grant_id, req.session.as_ref())
                 ),
             );
-            Ok(grant)
+            Ok((grant, created.created == Some(true)))
         }
         RequestStatus::Error { message } => {
             Err(Exit::new(EXIT_ERROR, format!("request failed: {message}")).into())
