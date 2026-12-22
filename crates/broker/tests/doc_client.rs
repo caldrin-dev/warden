@@ -56,7 +56,7 @@ impl SshAgent {
             .kill_on_drop(true)
             .spawn()
             .expect("start ssh-agent");
-        wait::until("ssh-agent creating its socket", || socket.exists()).await;
+        wait::for_listener("ssh-agent listening on its socket", &socket).await;
         Self {
             socket,
             _child: child,

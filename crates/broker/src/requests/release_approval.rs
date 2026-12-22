@@ -8,6 +8,7 @@ use sqlx::{Row as _, Sqlite, Transaction};
 use warden_broker_proto::release::{ReleaseGrant, ReleaseTag, RepoName};
 use warden_broker_proto::{Access, AgentName, GrantAccess, Id};
 
+use super::decide::{Ending, check_recorded, end_grants};
 use super::{PendingView, ReleaseFacts, RequestError, Requests, parse};
 use crate::audit::AuditEvent;
 
@@ -59,15 +60,18 @@ pub(super) async fn insert_steps(
 }
 
 /// End the other active release grants of `agent` that `kept`, the grant replacing
-/// them, replaces, at `now`, in `tx`, which also stores it. They are selected here,
-/// inside the transaction, so a grant stored since the audit entries were written is
-/// ended too. Their requests are marked revoked, as revoking one on the owner's
-/// screen does, and returned.
+/// them, replaces, at `now`, in `tx`, which also stores it. Returns their requests.
+/// They are selected here, inside the transaction, and must be exactly `recorded`,
+/// the ones the approval wrote its entries for.
+///
+/// # Errors
+/// [`RequestError::Rejected`] when they are not; storage failures.
 pub(super) async fn end_replaced(
     tx: &mut Transaction<'static, Sqlite>,
     agent: &AgentName,
     kept: &Id,
     new: &ReleaseGrant,
+    recorded: &[Id],
     now: i64,
 ) -> Result<Vec<Id>, RequestError> {
     let rows = sqlx::query(
@@ -80,25 +84,14 @@ pub(super) async fn end_replaced(
     .bind(now)
     .fetch_all(&mut **tx)
     .await?;
-    let mut requests = Vec::new();
+    let mut grants = Vec::new();
     for row in &rows {
-        if !replaces(row, new)? {
-            continue;
+        if replaces(row, new)? {
+            grants.push(Ending::of(row)?);
         }
-        let grant: Id = parse(row, "id")?;
-        let request: Id = parse(row, "request_id")?;
-        sqlx::query("UPDATE grants SET revoked_at = ?1, revoked_by = 'replaced' WHERE id = ?2 AND revoked_at IS NULL")
-            .bind(now)
-            .bind(grant.as_str())
-            .execute(&mut **tx)
-            .await?;
-        sqlx::query("UPDATE requests SET status = 'revoked' WHERE id = ? AND status = 'approved'")
-            .bind(request.as_str())
-            .execute(&mut **tx)
-            .await?;
-        requests.push(request);
     }
-    Ok(requests)
+    check_recorded(&grants, recorded)?;
+    end_grants(tx, grants, "replaced", now).await
 }
 
 /// Whether the release grant in `row` (with a `view`) is one `new` replaces.
@@ -117,7 +110,7 @@ impl Requests {
     /// The entries for ending the active release grants of `agent` that a new grant
     /// of `access` for the same repository (matched ignoring ASCII case, as
     /// [`Requests::active_release`] does) and tag replaces. Written with the approval,
-    /// before anything changes; [`end_replaced`] ends what is there when it commits.
+    /// before anything changes; [`end_replaced`] ends exactly these when it commits.
     /// Empty for any other kind.
     pub(super) async fn release_replaced_events(
         &self,

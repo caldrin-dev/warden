@@ -301,7 +301,7 @@ extras by default names them on the command that needs them:
 
 ```sh
 WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push    # a workflow change
-GH_TOKEN=$(warden github token --repo owner/name --permissions actions:write) gh run rerun …
+token=$(warden github token --repo owner/name --permissions actions:write) && GH_TOKEN=$token gh run rerun …
 ```
 
 The broker mints from the least privileged grant that holds what is named. A CLI older

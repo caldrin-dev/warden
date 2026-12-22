@@ -2,6 +2,7 @@
 
 use axum::http::StatusCode;
 use sqlx::Row as _;
+use warden_broker::audit::AuditEvent;
 use warden_broker::policy::{ReleaseAppKey, ReleaseSigningKey};
 use warden_broker::testkit::github_app::RSA2048_PKCS8;
 use warden_broker::testkit::github_release::signed_tag_object;
@@ -392,4 +393,54 @@ async fn approving_does_not_end_a_grant_for_another_tag_or_agent() {
         assert!(is_active(&h, id).await, "{id}");
     }
     assert_eq!(revocations(&h), 0);
+}
+
+/// Every grant an approval ends has its entry: one that appears once the entries are
+/// written refuses the approval, and the next try records it.
+#[tokio::test]
+async fn an_approval_never_ends_a_release_grant_it_did_not_record() {
+    let h = harness(Shape::Everything).await;
+    let (_, token) = h.broker.create_request("build-agent", release()).await;
+    let done = h.broker.approve(&token, Window::MIN).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    let old = grant_view(&h).await.grant_id;
+    let revoked = h
+        .broker
+        .post_json(&format!("/grants/{old}/revoke"), &serde_json::json!({}))
+        .await;
+    assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
+    let (_, token) = h.broker.create_request("build-agent", release()).await;
+
+    // Another writer gives the agent a grant that this approval would end, after the
+    // approval wrote its entries.
+    let stall = h
+        .broker
+        .state()
+        .audit
+        .stall_appends(|event| matches!(event, AuditEvent::Approved { .. }));
+    let (refused, ()) = tokio::join!(h.broker.approve(&token, Window::MIN), async {
+        stall.until_holding(1).await;
+        sqlx::query("UPDATE grants SET revoked_at = NULL, revoked_by = NULL WHERE id = ?")
+            .bind(old.as_str())
+            .execute(&h.broker.state().pool)
+            .await
+            .unwrap();
+        drop(stall);
+    });
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(
+        refused.json()["error"],
+        "the grants this approval ends changed while it was being recorded, so nothing was \
+         approved; try again"
+    );
+
+    assert_eq!(count(&h, "grants").await, 1, "rolled back whole");
+    assert_eq!(count(&h, "release_steps").await, 1);
+
+    let approved = h.broker.approve(&token, Window::MIN).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let ended = h.broker.audit_events("grant_revoked");
+    let last = ended.last().unwrap();
+    assert_eq!(last["grant_id"], old.as_str());
+    assert_eq!(last["by"], "replaced by a new release grant");
 }

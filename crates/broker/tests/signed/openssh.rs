@@ -205,7 +205,7 @@ async fn openssh_ssh_keygen_signature_accepted() {
         .kill_on_drop(true)
         .spawn()
         .expect("ssh-agent ships with ssh-keygen");
-    wait::until("ssh-agent listening on its socket", || sock.exists()).await;
+    wait::for_listener("ssh-agent listening on its socket", &sock).await;
     let added = tokio::process::Command::new("ssh-add")
         .arg(path("p256-agent"))
         .env("SSH_AUTH_SOCK", &sock)

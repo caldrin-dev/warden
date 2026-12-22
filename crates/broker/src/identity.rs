@@ -24,21 +24,20 @@ const TAILSCALE_FUNNEL_HEADER: &str = "Tailscale-Funnel-Request";
 
 /// Determines who is calling from the request headers.
 pub trait IdentitySource: Send + Sync + 'static {
-    /// The caller's login, if the request carries a usable identity.
+    /// The caller's login, if the request carries exactly one usable identity.
     fn caller(&self, headers: &HeaderMap) -> Option<String>;
 }
 
-/// Reads the login that Tailscale Serve injects after authenticating the peer.
+/// Reads the login that Tailscale Serve injects after authenticating the peer. A
+/// repeated header names nobody: one of them may be the caller's own.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TailscaleServeIdentity;
 
 impl IdentitySource for TailscaleServeIdentity {
     fn caller(&self, headers: &HeaderMap) -> Option<String> {
-        headers
-            .get(TAILSCALE_LOGIN_HEADER)?
-            .to_str()
-            .ok()
-            .map(str::to_owned)
+        let mut logins = headers.get_all(TAILSCALE_LOGIN_HEADER).iter();
+        let login = logins.next().filter(|_| logins.next().is_none())?;
+        login.to_str().ok().map(str::to_owned)
     }
 }
 

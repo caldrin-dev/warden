@@ -15,6 +15,14 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces the run of the older one, to free its
+# runners. Any other run has a group of its own, so nothing cancels it or makes it wait.
+# release.yml calls this workflow too, as part of its own run: the name is written out
+# because github.workflow would be the caller's.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
