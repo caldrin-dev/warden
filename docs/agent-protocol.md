@@ -945,10 +945,14 @@ checked before anything else is read.
   - `no_key`: no release signing key names this repository.
   - `no_release_app`: a key names it but no release GitHub App covers its owner.
   - `unavailable`: the release signing keys or the release App could not be read.
-- An answer is kept for 5 minutes per repository, so asking again within that time
+- An answer is kept for 5 minutes per repository, whatever the case of its name, so asking again within that time
   does not ask GitHub again and may not show a change made meanwhile. An answer whose
   `github_token` or `release` is `unavailable` is not kept.
 - `400` `{"error":"..."}` when `owner/name` is not a repository name.
+- `429` `{"error":"this agent has asked about too many repositories; try again within an
+  hour"}` (`REPOSITORY_QUESTIONS_LIMIT`): the agent has asked 60 questions in an hour that no
+  kept answer covered. The hour starts at the first of them. Kept answers are still given,
+  and the limit is apart from the one on GitHub tokens. Go on without the answer.
 - `503` `{"error":"secret backend unavailable"}` when the commit signing key's presence
   could not be read, and section 5.
 - The answer carries no token, repository id, key or secret value.
@@ -1114,9 +1118,14 @@ Which grant a token comes from, when several cover the repository (one per set o
   retry; the owner revokes one of the two.
 - `409` `{"error":"GitHub would not issue a token for this repository: the App may no longer
   reach it, or it was deleted or replaced"}` (`REPOSITORY_UNREACHABLE`): GitHub refused to
-  scope a token to the repository's id, or to the grant's permissions (the owner may have
-  removed one from the App since approving: they check the App's permissions on GitHub). No
-  token is given out, it is never retried, and the attempt still costs the hourly budget.
+  scope a token to the repository's id, or refused the grant's permissions while the broker
+  could not read what the installation holds. No token is given out, it is never retried, and
+  the attempt still costs the hourly budget.
+- `409` `{"error":"GitHub would not issue a token with this grant's permissions: the App's
+  installation no longer holds contents:write,issues:write"}` (`INSTALLATION_LOST`; the
+  missing permissions follow the fixed text, joined with `,`): GitHub refused the token and the
+  installation lacks permissions the grant was approved with. Do not retry: the owner gives
+  them back to the App on GitHub. It costs the hourly budget too.
 - `409` `{"error":"the GitHub App changed; request a new grant"}`: the App or installation
   is no longer the one the owner approved.
 - `409` `{"error":"grant revoked during the call"}` or `{"error":"grant expired during the
@@ -1431,6 +1440,7 @@ last step is done.
 | `409` | `the draft's files are not the ones signed` | The manifest or its signature is missing from the draft or differs from what the broker attached; nothing was used |
 | `409` | `GitHub did not report the files' digests` | The files cannot be compared; nothing was used |
 | `409` | `the release was published, but its files or tag changed after they were checked; do not call again, tell the owner` | The release is public, but read back after the publish, its manifest, its signature or its tag differed from what the broker checked; the broker records it and tells the owner. The step is used |
+| `409` | `the release was published, but the broker could not write that to its audit log; do not call again, tell the owner` | The release is public and was as it was checked. Only its audit entry is missing. |
 | `400` | `the request body is not valid` | Nothing was used |
 | `400` | `releases are not configured on this broker` | No release key for the repository, or no release App |
 | `503` | `GitHub could not complete the step; try again later` | GitHub failed; if it failed after the claim, the step stays used |
