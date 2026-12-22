@@ -8,6 +8,20 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- On Linux, the sockets of per-grant agents move from the shared temporary
+  directory to `sockets` in the CLI's state directory, or to
+  `$XDG_RUNTIME_DIR/warden` when that path is too long for a socket. Grants
+  already installed keep working with `warden ssh` and `warden ssh-config`, and
+  `warden hook check` knows their sockets from the grants' own records.
+- `warden request` handles SIGTERM like Ctrl-C: it withdraws the request it
+  made and exits 130.
+- `warden request` exits 3, not 1, when it stops waiting on a request that is
+  still pending.
+- Each agent may ask what warden offers for a repository 60 times an hour, not
+  counting answers the broker still holds. Past that, `warden prime` leaves
+  the repository out, `warden list` says it could not be read, and both still
+  print everything else. The limit is separate from the one on GitHub tokens,
+  and names that differ only in case now share one answer (#254).
 - New requests refuse free text (goal, session label, working directory) with
   a space other than U+0020, a blank, unassigned or private-use character, more
   than 4 combining marks in a row, or a combining mark or emoji presentation
@@ -18,14 +32,26 @@ All notable changes to this project are recorded here. The format follows
   `U+202F at character 9`.
 - New release requests refuse a tag git would not accept: an empty
   pre-release identifier or a `.lock` suffix.
-- Each agent may ask what warden offers for a repository 60 times an hour, not
-  counting answers the broker still holds. Past that, `warden prime` leaves
-  the repository out, `warden list` says it could not be read, and both still
-  print everything else. The limit is separate from the one on GitHub tokens,
-  and names that differ only in case now share one answer (#254).
 
 ### Fixed
 
+- `warden request ssh` checks its local directories, and that `ssh-agent` can be
+  run, before asking the owner, so a problem there no longer costs an approval.
+- An approved SSH grant that cannot be installed is revoked and named, rather
+  than left live.
+- `warden ssh` and `warden ssh-config` skip a grant whose agent no longer
+  answers, such as after a reboot, and exit 5. The message names the grant to
+  revoke before asking again.
+- `warden revoke` and the cleanup of ended grants stop a grant's `ssh-agent` also
+  when its socket is gone.
+- A path containing `${` is refused in ssh options, because ssh would expand it.
+- When GitHub refuses a token because the App's installation no longer holds
+  permissions of the grant, the refusal names them instead of saying that the
+  repository may be unreachable (#284).
+- A release published while the audit log cannot be written is still compared
+  with what was checked, and the owner is still told when it differs. When it
+  does not, the answer says that the release is out and only its audit entry is
+  missing.
 - The approval pages clip an agent's text at its own box, so it cannot draw
   over the lines around it. This includes the calls in flight that the Access
   page refreshes.
@@ -35,16 +61,16 @@ All notable changes to this project are recorded here. The format follows
   "(no title)" when nothing visible is left.
 - The Back to Access and View rule history links on the automatic approvals
   pages are readable in dark appearance and are full-height touch targets.
-- When GitHub refuses a token because the App's installation no longer holds
-  permissions of the grant, the refusal names them instead of saying that the
-  repository may be unreachable (#284).
-- A release published while the audit log cannot be written is still compared
-  with what was checked, and the owner is still told when it differs. When it
-  does not, the answer says that the release is out and only its audit entry is
-  missing.
 
 ### Security
 
+- `warden ssh` and `warden ssh-config` accept only the host keys pinned in the
+  grant, and no longer also those in the machine's global `known_hosts`. The
+  `ssh` commands in the agent protocol do the same.
+- The signing key fingerprint printed after a commit signing approval is
+  cleaned of control and bidirectional characters.
+- The documentation says not to use a bearer key with a loopback `http` URL on
+  a shared machine.
 - The release workflow passes image digests between jobs as job outputs
   and refuses to move the image tag of a published version.
   `scripts/sign-release.sh` also requires GitHub to hold the same signed
