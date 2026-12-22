@@ -1,7 +1,9 @@
 //! The `warden-demo` binary: what it says at startup, what it refuses and
 //! what it leaves behind.
 
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
 
@@ -91,6 +93,36 @@ fn refuses_any_way_of_choosing_an_address() {
         let output = demo().args(args).output().unwrap();
         assert!(!output.status.success(), "{args:?} was accepted");
     }
+}
+
+/// The exit codes of the other two binaries, for the help and for the last line.
+#[test]
+fn output_that_cannot_be_written_is_an_error() {
+    // A socket with no peer refuses every write, as a full disk does.
+    let unwritable = OwnedFd::from(UnixDatagram::unbound().unwrap());
+    let help = demo().arg("--help").stdout(unwritable).output().unwrap();
+    let said = String::from_utf8_lossy(&help.stderr);
+    assert_eq!(help.status.code(), Some(1), "{said}");
+    assert!(said.contains("cannot write to standard output"), "{said}");
+
+    let (screen, stdout) = UnixStream::pair().unwrap();
+    let mut filler = stdout.try_clone().unwrap();
+    let child = demo()
+        .stdin(Stdio::null())
+        .stdout(OwnedFd::from(stdout))
+        .spawn()
+        .unwrap();
+    let mut running = Running(child);
+    let banner = read_banner(&mut BufReader::new(&screen).lines());
+    let dir = PathBuf::from(word_after(&banner, "Data in "));
+    // From here every write fails: the socket is full, and the demo shares its
+    // non-blocking mode with this end.
+    filler.set_nonblocking(true).unwrap();
+    while filler.write(&[b'.'; 1024]).is_ok() {}
+    while filler.write(b".").is_ok() {}
+    kill_process(Pid::from_child(&running.0), Signal::TERM).unwrap();
+    assert_eq!(running.0.wait().unwrap().code(), Some(1));
+    assert!(!dir.exists(), "{} still exists", dir.display());
 }
 
 #[test]

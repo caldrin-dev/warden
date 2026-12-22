@@ -4,6 +4,7 @@
 //! `--local`. It writes nothing else: no hook, no alias, no key.
 
 use std::process::{Command, Output};
+use warden_broker_proto::output::println;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use warden_broker_proto::commit_signing::NO_ACTIVE_GRANT;
