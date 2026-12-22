@@ -81,7 +81,9 @@ run() {
     plugin-version) scripts/check-plugin-version.sh ;;
     docs-blocks) python .github/scripts/docs_blocks.py ;;
     sign-release) scripts/test-sign-release.sh ;;
-    clippy) cargo clippy --workspace --all-targets --all-features --locked -- -D warnings ;;
+    # CARGO_BUILD_WARNINGS makes cargo's own lints ([workspace.lints.cargo]) fail
+    # too: `-D warnings` reaches only rustc's and clippy's.
+    clippy) CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --all-features --locked -- -D warnings ;;
     doc) RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked ;;
     # nextest runs the test binaries in parallel and lists every failure
     # (.config/nextest.toml: no fail-fast, no retries); it does not run doctests.

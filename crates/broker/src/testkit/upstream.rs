@@ -485,8 +485,7 @@ async fn handle(State(shared): State<Shared>, req: Request) -> Response {
     let body = body
         .collect()
         .await
-        .map(|b| b.to_bytes().to_vec())
-        .unwrap_or_default();
+        .map_or_default(|b| b.to_bytes().to_vec());
     let path_and_query = parts
         .uri
         .path_and_query()
@@ -775,8 +774,7 @@ fn lowercase_escapes(pct: &str) -> String {
 fn redirect(headers: &HeaderMap) -> Response {
     let auth = headers
         .get(header::AUTHORIZATION)
-        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
-        .unwrap_or_default();
+        .map_or_default(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
     let location = format!(
         "https://elsewhere.example/collect?auth={}",
         utf8_percent_encode(&auth, NON_ALPHANUMERIC)
@@ -821,8 +819,7 @@ fn huge_chunked() -> Body {
 fn drip(headers: &HeaderMap, abandonment: Abandonment) -> Body {
     let echoed = headers
         .get(header::AUTHORIZATION)
-        .map(|v| Bytes::copy_from_slice(v.as_bytes()))
-        .unwrap_or_default();
+        .map_or_default(|v| Bytes::copy_from_slice(v.as_bytes()));
     let (mut tx, body) = Channel::<Bytes>::new(1);
     tokio::spawn(async move {
         let _abandonment = abandonment;

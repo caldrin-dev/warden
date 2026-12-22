@@ -47,6 +47,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Building warden from source needs Rust 1.100 or later. The builder image and CI use
+  1.100.1.
 - Every error of an agent's proxied call that may have reached the API says that the call
   may have taken effect: a timeout, a lost connection, an answer refused for its
   size, compression or charset, and an internal error of the broker. An error from
@@ -230,6 +232,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Security
 
+- An integer overflow in a release build now stops the task it happens in instead of
+  wrapping to a wrong number, as it already did in test builds. No overflow is known.
 - The broker reads at most 32 request bodies at once with one agent's key
   before their signatures are verified, and answers 503 beyond that, so that
   slow bodies sent with one key cannot hold all of the agent API's connections.

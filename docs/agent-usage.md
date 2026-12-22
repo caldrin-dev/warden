@@ -127,7 +127,7 @@ sudo apt install "./$file"
 The packages hold only the CLI. They are not signed with a package key, so
 `dnf install` of a local file relies on the check above.
 
-On another platform, build the CLI from source with Rust 1.99 or later:
+On another platform, build the CLI from source with Rust 1.100 or later:
 
 ```sh
 cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.27.0 warden-broker-cli
