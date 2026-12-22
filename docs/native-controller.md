@@ -168,7 +168,8 @@ relay capacity limits and has its own usage counts under the broker limits.
 
 Treat an invalid response, broken stream, unavailable broker or unknown
 permission as a refusal. A 409 can mean the request was consumed.
-A 429 indicates capacity or usage limits. Check state before any recovery.
+A 429 indicates capacity or usage limits. A 503 after `use` leaves the outcome
+unknown: the operation may have taken effect. Check state before any recovery.
 Track active calls locally. On restart cancel obsolete decisions and close
 all previous generations before releasing work. Store only recovery IDs and
 the decisions needed for cleanup. Do not persist bodies or credentials

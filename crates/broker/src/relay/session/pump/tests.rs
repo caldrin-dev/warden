@@ -201,6 +201,24 @@ async fn watchdog_ends_wedged_and_stalled_sessions_only() {
     }
 }
 
+/// An agent that feeds an echoing command and never reads: its output is held, which
+/// then holds its input. The session ends for the output, the cause.
+#[tokio::test(start_paused = true)]
+async fn output_held_before_the_input_is_the_reason() {
+    for input_held_after in [Duration::ZERO, Duration::from_secs(1)] {
+        let (up, down) = (Progress::default(), Progress::default());
+        down.queued.store(10, Ordering::Release);
+        let watching = watchdog(&up, &down, limits(60), || ());
+        tokio::pin!(watching);
+        tokio::select! {
+            why = &mut watching => panic!("ended early: {why}"),
+            () = tokio::time::sleep(input_held_after) => {}
+        }
+        up.queued.store(10, Ordering::Release);
+        assert_eq!(watching.await, reason::DOWNSTREAM_STALLED);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn idle_then_prompt_delivery_is_not_stalled() {
     // An idle shell: nothing queued or delivered for over a minute.

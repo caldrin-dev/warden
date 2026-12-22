@@ -164,9 +164,10 @@ pub(super) fn permission_list(set: &PermissionSet, extras: &[Permission]) -> Htm
     }
 }
 
-/// What a revocation does and does not stop.
-const REVOKING: &str = "Revoking the grant stops new tokens at once, but tokens last 1 hour and \
-                        cannot be recalled when revoked.";
+/// What the end of a grant does and does not stop.
+const REVOKING: &str = "Once the grant is revoked or expires, it issues no new token. A token \
+                        already issued cannot be recalled: it works until it expires, at most 1 \
+                        hour after it was issued.";
 
 /// The App and installation, as the owner approves and later reads them.
 pub(super) fn app(app_id: &str, installation_id: u64) -> Html {

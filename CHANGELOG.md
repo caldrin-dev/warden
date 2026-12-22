@@ -20,6 +20,21 @@ All notable changes to this project are recorded here. The format follows
   earlier can be undone too, also after this version's setup ran over it, but what it replaced
   was not recorded: undo names what it removed and says when commits are now unsigned. It also
   names another global file, or an included one, that still holds warden's settings.
+- The owner gets a notification when warden refuses the audit log because it was cut,
+  replaced or changed, and another kind when the log could not be checked or written for
+  5 minutes, as with a full disk or a lock that is never released: when it begins and once
+  a day while it lasts, also from a server that does not start because of it. Migration
+  0019 stores when each was last sent. If the database cannot store that, a server that
+  cannot open its log stays up for up to an hour after the notification, so that its own
+  exits do not repeat it. It tries the log again every 15 s and starts once the log opens and
+  the database can be written. A stop signal ends it at once, and something that stops and
+  restarts it meanwhile, such as a monitor that acts on the health check, can still repeat the
+  notification at each start.
+- `warden-server doctor` has a new check, `audit.log`, which fails when warden refuses the
+  audit log, could not check, write or create it, or has no disk space for it, and says what
+  to do.
+- A running server now also refuses a symbolic link put in place of its audit log, as it
+  already did when it starts.
 - `warden status` shows the goal and session label of each of the agent's live
   grants, and the methods and path of an API grant. `GET /v1/grants` returns the
   `goal` and `session` for it; an older broker or CLI works without them.
@@ -44,6 +59,19 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Every error of an agent's proxied call that may have reached the API says that the call
+  may have taken effect: a timeout, a lost connection, an answer refused for its
+  size, compression or charset, and an internal error of the broker. An error from
+  before anything was sent does not say so. A connection lost after it was made is
+  now `upstream connection failed`, not `upstream unreachable`, and a grant that
+  ends while the broker is still connecting is `grant revoked` or `grant expired`,
+  without `during the call`. `warden http` says the same when the broker's own
+  answer is lost or unreadable, and when it cannot write the API's answer out. A
+  failure to remove the local record of a revoked or expired grant is added to what
+  it says about the grant, and no longer replaces it and its exit code. The
+  `proxy_call` audit entry of any failed call
+  has the same message, with the upstream's status and the bytes received if an
+  answer had started.
 - The passkey enrollment page says to enter the code from your terminal, which
   holds for the local demo as well as for `warden-server enroll`.
 - The local demo guide and the README are shorter, and the commands in the
@@ -79,10 +107,6 @@ All notable changes to this project are recorded here. The format follows
   each separate directory too.
 - The log line for an item left out of the listing says why, naming the field
   and never its value.
-- When a proxied call's answer is refused for its compression or charset, the
-  502 says that the call may have taken effect. The `proxy_call` audit entry
-  of any failed call has the upstream's status and the bytes received, if an
-  answer had started.
 - The server refuses to start when one of those directories, or the
   database's, belongs to a user other than warden's and root.
 - `warden hook check` now has one limit on the directory entries and files it
@@ -140,6 +164,13 @@ All notable changes to this project are recorded here. The format follows
   doctor fails, also when the signing program was changed since.
 - `warden doctor` and `warden setup github` no longer report that they could not check when
   `useHttpPath` for a host other than GitHub is not a boolean.
+- Pausing or deleting an automatic approval rule while warden applies a reduced GitHub
+  permission file to it no longer fails the page or agent request in progress with
+  "request already decided". A missing rule version or GitHub file entry is named as
+  such, not as a request that is no longer pending.
+- The approval and Access pages for GitHub tokens say that a token already issued also
+  expires on its own, at most an hour after it was issued, and that an expired grant,
+  like a revoked one, issues no new token.
 - While the server's clock is wrong, the Pending, Access, History and Automatic
   approvals pages say so and what still works. Pending and Access list everything that
   has not been ended, Access the 100 grants that end last at most, so that it can be
@@ -220,6 +251,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Security
 
+- The broker reads at most 32 request bodies at once with one agent's key
+  before their signatures are verified, and answers 503 beyond that, so that
+  slow bodies sent with one key cannot hold all of the agent API's connections.
 - The broker finds the agent of a signed request by the public key in its
   signature. A request whose key is not enrolled gets a 401 before its body is
   read, and the answer no longer depends on whether the agent it names exists.

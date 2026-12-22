@@ -6,7 +6,9 @@ use axum::http::StatusCode;
 use url::Url;
 use warden_broker_proto::{AgentName, ApiGrant, GrantAccess, Id, ProxyRequest, ProxyResponse};
 
-use super::{ApiJson, Failure, POLICY_CHANGED, READ_POLICY_CHANGED, off_runtime, parse_id};
+use super::{
+    ApiJson, Failure, POLICY_CHANGED, READ_POLICY_CHANGED, off_runtime, parse_id, status_of,
+};
 use crate::AppState;
 use crate::audit::{AuditEvent, bounded_text};
 use crate::identity::AuthedAgent;
@@ -50,8 +52,30 @@ pub(super) async fn proxy_call(
     }
     tokio::spawn(audited_call(state, agent, id, grant, req))
         .await
-        .map_err(|_| Failure::Request(RequestError::Internal("proxy call task failed")))?
+        // Nobody knows how far a task that died had come.
+        .map_err(|_| {
+            may_have_taken_effect(RequestError::Internal("proxy call task failed").into())
+        })?
         .map(Json)
+}
+
+/// `failure` of a call that may have reached the upstream, saying so. The end of a
+/// grant keeps its fixed message, which the client knows to mean the same. Anything
+/// else the agent would be told is told, with what to do about the call.
+fn may_have_taken_effect(failure: Failure) -> Failure {
+    let status = match &failure {
+        Failure::Ended(_) => return failure,
+        Failure::Client(status, _) => *status,
+        Failure::Request(e) => {
+            tracing::error!(error = %e, "a proxied call failed after it was sent");
+            status_of(e).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    };
+    let message = failure.outcome();
+    Failure::Client(
+        status,
+        format!("{message}; the call may have taken effect: find out before repeating it"),
+    )
 }
 
 /// Why a grant of the agent's cannot be used for a call now.
@@ -164,7 +188,8 @@ impl CallRecord {
 /// written, the agent gets an internal error instead of the response; the end of a
 /// call that was stopped has no response to hold back, and waits for the log. A
 /// call whose pre-flight entry could not be written was never sent and gets
-/// no result entry either.
+/// no result entry either. Every failure of a call that may have reached the
+/// upstream says so, to the agent and in the log: this is the one place that adds it.
 async fn audited_call(
     state: AppState,
     agent: AgentName,
@@ -184,8 +209,17 @@ async fn audited_call(
         record.path.clone(),
         state.clock.now(),
     );
+    let mut sent = false;
     let result = match state.requests.proxy_calls().try_acquire(&agent, info) {
-        Ok(slot) => call(&state, &agent, &grant_id, &grant, &req, &slot, &mut record).await,
+        Ok(slot) => {
+            let result = call(&state, &agent, &grant_id, &grant, &req, &slot, &mut record).await;
+            sent = slot.progress().sent();
+            if sent {
+                result.map_err(may_have_taken_effect)
+            } else {
+                result
+            }
+        }
         Err(refused) => Err(Failure::Client(
             StatusCode::TOO_MANY_REQUESTS,
             refused.to_string(),
@@ -223,7 +257,12 @@ async fn audited_call(
     }
     if let Err(e) = state.audit.append(event).await {
         tracing::error!(grant = %grant_id, error = %e, "could not audit a proxy call");
-        return Err(Failure::Request(RequestError::Audit(e)));
+        let failure = Failure::Request(RequestError::Audit(e));
+        return Err(if sent {
+            may_have_taken_effect(failure)
+        } else {
+            failure
+        });
     }
     result
 }
@@ -329,9 +368,15 @@ async fn call(
     let upstream = match forwarded {
         Ok(result) => result.map_err(|e| Failure::Client(e.status(), e.to_string()))?,
         Err(end) => {
-            tracing::warn!(grant = %grant_id, reason = end.message(), "proxied call stopped");
             record.aborted = Some(end);
-            return Err(end.into());
+            // Stopped while it still connected, it never went out.
+            let failure = if slot.progress().sent() {
+                end.into()
+            } else {
+                Failure::Client(end.status(), end.message_unsent().to_owned())
+            };
+            tracing::warn!(grant = %grant_id, reason = %failure.outcome(), "proxied call stopped");
+            return Err(failure);
         }
     };
     // Redaction scans every needle over up to 1 MiB, then the result is

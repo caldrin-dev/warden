@@ -222,7 +222,7 @@ async fn api(
         &secret,
         prepared,
         &limits,
-        &proxy::CallProgress::default(),
+        &std::sync::Arc::default(),
     )
     .await
     .map_err(|_| Failure::Unavailable)?;
