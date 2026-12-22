@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
 use std::time::Duration;
+use warden_broker::audit::AuditEvent;
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::upstream::HttpsUpstream;
 use warden_broker::testkit::{TestBroker, TestResponse};
@@ -593,6 +594,81 @@ async fn request_and_rule_share_one_bound_approval() {
     let grant = granted(&broker, &created.id).await;
     assert_eq!(grant.not_after - grant.not_before, 900);
     assert_eq!(broker.audit_events("automatic_rule_enabled").len(), 1);
+}
+
+/// The grant to end is revoked once the approval is recorded, so what the
+/// transaction finds is not what the owner reviewed.
+#[tokio::test]
+async fn a_replaced_grant_ending_refuses_an_approval_with_a_rule() {
+    let (broker, upstream, key) = start().await;
+    let first =
+        super::approve_repositories(&broker, &upstream, AGENT, Window::M15, &[(1001, REPO)]).await;
+    let mut authenticator = broker.enroll_soft_passkey().await;
+    let request = TestBroker::github_token_request("Push the fix", Window::M15, &[REPO]);
+    let created = parsed(&create(&broker, &key, &request).await);
+    let token = warden_broker::testkit::CapturingNotifier::token(&broker.capture.next().await);
+    resolved(&broker, &upstream, 1001);
+    resolved(&broker, &upstream, 1001);
+    let review = broker.get(&format!("/approve/{token}/automatic")).await;
+    let mut combined = input();
+    combined["approval"] = json!({"token": token, "window": "15m"});
+    resolved(&broker, &upstream, 1001);
+    let begun = broker
+        .post_json(
+            "/automatic/begin",
+            &json!({"input":combined,"digest":digest(&review)}),
+        )
+        .await;
+    let (ceremony, credential) = TestBroker::sign(&mut authenticator, &begun);
+    resolved(&broker, &upstream, 1001);
+    let stall = broker
+        .state()
+        .audit
+        .stall_appends(|event| matches!(event, AuditEvent::Approved { .. }));
+    let finish = json!({"input":combined,"ceremony":ceremony,"credential":credential});
+    let (refused, ()) = tokio::join!(broker.post_json("/automatic/finish", &finish), async {
+        stall.until_holding(1).await;
+        let ended = broker
+            .post_json(&format!("/grants/{first}/revoke"), &json!({}))
+            .await;
+        assert_eq!(ended.status, StatusCode::OK, "{}", ended.body);
+        drop(stall);
+    });
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.json()["error"], "policy changed; reload and review");
+    assert_eq!(status(&broker, &created.id).await, RequestStatus::Pending);
+}
+
+#[tokio::test]
+async fn enabling_a_rule_for_an_agent_revoked_meanwhile_says_so() {
+    let (broker, upstream, _) = start().await;
+    let mut authenticator = broker.enroll_soft_passkey().await;
+    let review = review(&broker, &upstream).await;
+    resolved(&broker, &upstream, 1001);
+    let begun = broker
+        .post_json(
+            "/automatic/begin",
+            &json!({"input":input(),"digest":digest(&review)}),
+        )
+        .await;
+    let (ceremony, credential) = TestBroker::sign(&mut authenticator, &begun);
+    resolved(&broker, &upstream, 1001);
+    let stall = broker
+        .state()
+        .audit
+        .stall_appends(|event| matches!(event, AuditEvent::AutomaticRuleEnabled { .. }));
+    let finish = json!({"input":input(),"ceremony":ceremony,"credential":credential});
+    let (refused, ()) = tokio::join!(broker.post_json("/automatic/finish", &finish), async {
+        stall.until_holding(1).await;
+        let agent = AGENT.parse().unwrap();
+        broker.state().requests.revoke_agent(&agent).await.unwrap();
+        drop(stall);
+    });
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(
+        refused.json()["error"],
+        "the agent was revoked or its key changed, so nothing was approved; reload and review"
+    );
 }
 
 #[tokio::test]

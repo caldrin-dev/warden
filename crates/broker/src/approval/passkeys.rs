@@ -273,8 +273,9 @@ impl Passkeys {
     }
 
     /// Spend enrollment `code` and start registering a passkey named `label`. The
-    /// code is spent only once the ceremony is ready, so no failure here costs the
-    /// owner a code.
+    /// code is spent only once the ceremony is ready, so an error here leaves it
+    /// usable. A client that disconnects while the change commits, or before it has
+    /// the answer, can still have spent it.
     ///
     /// # Errors
     /// [`PasskeyError::BadLabel`], [`PasskeyError::BadCode`],
@@ -285,7 +286,6 @@ impl Passkeys {
         label: &str,
     ) -> Result<(Id, CreationChallengeResponse), PasskeyError> {
         let label = valid_label(label)?;
-        let now = self.clock.now();
         let exclude = self
             .stored()
             .await?
@@ -297,6 +297,8 @@ impl Passkeys {
             .start_passkey_registration(OWNER_HANDLE, "warden", "warden owner", Some(exclude))
             .map_err(PasskeyError::Verification)?;
         let mut tx = begin(&self.pool).await?;
+        // Read only now: another writer may have held the lock past the code's expiry.
+        let now = self.clock.now();
         let spent = sqlx::query(
             "UPDATE enrollment_codes SET used_at = ?1 \
              WHERE code_hash = ?2 AND used_at IS NULL AND expires_at > ?1",

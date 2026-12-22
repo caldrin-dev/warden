@@ -6,6 +6,8 @@ mod ceremony;
 use axum::http::{Method, StatusCode};
 use serde_json::json;
 use ssh_key::{Algorithm, PrivateKey};
+use warden_broker::agents::{AgentPublicKey, set_key_audited};
+use warden_broker::audit::AuditEvent;
 use warden_broker::policy::RelayCredential;
 use warden_broker::testkit::{FakeBackend, TestBroker};
 use warden_broker_proto::{
@@ -13,8 +15,8 @@ use warden_broker_proto::{
 };
 use zeroize::Zeroizing;
 
-use super::status;
-use ceremony::{AGENT, create, enable, revoke, submit};
+use super::{grant_count, status};
+use ceremony::{AGENT, create, enable, revoke, sign_approval_with_rule, submit};
 
 async fn start() -> (TestBroker, PrivateKey) {
     let broker = TestBroker::new().await;
@@ -213,4 +215,82 @@ async fn access_keeps_the_rule_visible_without_a_grant_and_removes_it_on_confirm
     let empty = broker.get("/grants").await;
     assert!(empty.body.contains("No saved rules."));
     assert!(!empty.body.contains(rule.as_str()));
+}
+
+/// What stops an approval between its audit entry and its transaction.
+#[derive(Debug, Clone, Copy)]
+enum Interruption {
+    Expiry,
+    AgentRevoked,
+    AgentKeyChanged,
+}
+
+impl Interruption {
+    async fn happen(self, broker: &TestBroker) {
+        let state = broker.state();
+        let agent = AGENT.parse().unwrap();
+        match self {
+            Self::Expiry => broker.clock.advance(600),
+            Self::AgentRevoked => {
+                state.requests.revoke_agent(&agent).await.unwrap();
+            }
+            Self::AgentKeyChanged => {
+                let key = PrivateKey::random(
+                    &mut getrandom::rand_core::UnwrapErr(getrandom::SysRng),
+                    Algorithm::Ed25519,
+                )
+                .unwrap();
+                let key = AgentPublicKey::parse(&key.public_key().to_openssh().unwrap()).unwrap();
+                set_key_audited(&state.pool, &state.audit, &agent, &key)
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_approval_with_a_rule_says_why_it_could_not_apply() {
+    for (interruption, expected, message) in [
+        (
+            Interruption::Expiry,
+            StatusCode::GONE,
+            "this request expired before it was approved",
+        ),
+        (
+            Interruption::AgentRevoked,
+            StatusCode::CONFLICT,
+            "the agent that made this request was revoked, so nothing was approved",
+        ),
+        (
+            Interruption::AgentKeyChanged,
+            StatusCode::CONFLICT,
+            "the agent was revoked or its key changed, so nothing was approved; reload and review",
+        ),
+    ] {
+        let (broker, key) = start().await;
+        let request = TestBroker::pi_request("Check backups", Window::M15);
+        let (_, finish) = sign_approval_with_rule(&broker, &key, &request).await;
+        let stall = broker
+            .state()
+            .audit
+            .stall_appends(|event| matches!(event, AuditEvent::Approved { .. }));
+        let (refused, ()) = tokio::join!(broker.post_json("/automatic/finish", &finish), async {
+            stall.until_holding(1).await;
+            interruption.happen(&broker).await;
+            drop(stall);
+        });
+        assert_eq!(
+            refused.status, expected,
+            "{interruption:?}: {}",
+            refused.body
+        );
+        assert_eq!(refused.json()["error"], message, "{interruption:?}");
+        assert_eq!(grant_count(&broker).await, 0, "{interruption:?}");
+        let rules: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM automatic_rules")
+            .fetch_one(&broker.state().pool)
+            .await
+            .unwrap();
+        assert_eq!(rules, 0, "{interruption:?}");
+    }
 }

@@ -66,6 +66,10 @@ const HISTORY_LIMIT: u32 = 100;
 /// methods, header, format, CA) differs from what the owner was shown.
 const DESTINATION_CHANGED: &str = "policy changed; reload and review";
 
+/// The agent an automatic rule was reviewed for no longer holds the reviewed key.
+const RULE_AGENT_CHANGED: &str = "the agent was revoked or its key changed, so nothing was \
+                                  approved; reload and review";
+
 /// What the owner is told when a change could not be recorded. The change was
 /// rolled back, so what they asked for can simply be tried again.
 const AUDIT_UNAVAILABLE: &str = "the audit log could not be written, so nothing changed and no \
@@ -353,6 +357,8 @@ fn request_error(e: &RequestError) -> Response {
         RequestError::AlreadyDecided => {
             json_error(StatusCode::CONFLICT, "this request was already decided")
         }
+        RequestError::ReplacedChanged => json_error(StatusCode::CONFLICT, DESTINATION_CHANGED),
+        RequestError::AgentRevoked => json_error(StatusCode::CONFLICT, RULE_AGENT_CHANGED),
         RequestError::Rejected(_) => json_error(StatusCode::BAD_REQUEST, e.to_string()),
         RequestError::Unavailable(detail) => backend_unavailable(detail),
         RequestError::GithubUnavailable => {
@@ -677,7 +683,9 @@ async fn approve_finish(
     // whoever holds the token.
     let view = match state.requests.pending_for_token(&token).await {
         Ok(view) => view,
-        Err(RequestError::NotFound) => return undecidable(&state, &token, &binding).await,
+        Err(RequestError::NotFound) => {
+            return undecidable(&state, &token, binding.request_expires_at).await;
+        }
         Err(e) => return request_error(&e),
     };
     if view.fingerprint != binding.fingerprint {
@@ -724,20 +732,12 @@ async fn approve_finish(
         .unwrap_or_default();
     // The certificate stays in `grant` until this commits, with its
     // `cert_issued` entry already written; if that fails, it is dropped here.
-    match state
+    if let Err(e) = state
         .requests
         .mark_approved(&token, binding.window, grant, &passkey_id, &replaces)
         .await
     {
-        Ok(()) => {}
-        Err(RequestError::NotFound | RequestError::AlreadyDecided) => {
-            return undecidable(&state, &token, &binding).await;
-        }
-        Err(RequestError::ReplacedChanged) => {
-            return json_error(StatusCode::CONFLICT, DESTINATION_CHANGED);
-        }
-        Err(RequestError::Rejected(message)) => return json_error(StatusCode::CONFLICT, message),
-        Err(e) => return request_error(&e),
+        return not_approved(&state, &token, binding.request_expires_at, e).await;
     }
     tracing::info!(request = %view.id, grant = %grant_id, "request approved");
     Json(serde_json::json!({
@@ -747,12 +747,30 @@ async fn approve_finish(
     .into_response()
 }
 
-/// Why a ceremony bound to `binding` found its request no longer pending. A token
-/// that matches no request existed when the ceremony began, so a newer link replaced
-/// it, unless the request has expired since.
-async fn undecidable(state: &AppState, token: &str, binding: &ApprovalBinding) -> Response {
+/// The answer when recording the approval of `token`'s request, which expires at
+/// `expires_at`, failed with `error`.
+async fn not_approved(
+    state: &AppState,
+    token: &str,
+    expires_at: i64,
+    error: RequestError,
+) -> Response {
+    match error {
+        RequestError::NotFound | RequestError::AlreadyDecided => {
+            undecidable(state, token, expires_at).await
+        }
+        // The owner's input was fine: what it applies to changed meanwhile.
+        RequestError::Rejected(message) => json_error(StatusCode::CONFLICT, message),
+        e => request_error(&e),
+    }
+}
+
+/// Why a ceremony found its request, which expires at `expires_at`, no longer pending.
+/// A token that matches no request existed when the ceremony began, so a newer link
+/// replaced it, unless the request has expired since.
+async fn undecidable(state: &AppState, token: &str, expires_at: i64) -> Response {
     match state.requests.why_not_pending(token).await {
-        Ok(NotPending::Unknown) if state.clock.now() < binding.request_expires_at => {
+        Ok(NotPending::Unknown) if state.clock.now() < expires_at => {
             json_error(StatusCode::CONFLICT, LINK_REPLACED)
         }
         Ok(NotPending::Unknown | NotPending::Expired) => json_error(
