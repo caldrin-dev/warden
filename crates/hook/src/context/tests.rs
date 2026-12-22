@@ -45,6 +45,7 @@ fn context(files: &[(&str, &str)]) -> Context {
         aliases: SshAliases::default(),
         warden_socket_dir: PathBuf::from("/tmp/warden-501"),
         warden_socket_dir_real: None,
+        is_recorded_socket: Box::new(|_: &str| false),
         read_small_file: Box::new(move |p: &Path| files.get(p).cloned()),
         git: None,
         gh_wrapped: false,
@@ -242,6 +243,37 @@ fn tmpdir_variable_prefix_is_warden_socket() {
     assert!(!ctx.is_warden_socket("$HOME/warden-501/x.sock"));
     assert!(!ctx.is_warden_socket("$TMPDIRX/warden-501/x.sock"));
     assert!(!ctx.is_warden_socket("$TMPDIR"));
+}
+
+/// Only the variable the socket directory was made from stands for its parent.
+#[test]
+fn runtime_dir_variable_prefix_is_warden_socket() {
+    let ctx = context_with_dir("/run/user/501/warden");
+    assert!(ctx.is_warden_socket("$XDG_RUNTIME_DIR/warden/x.sock"));
+    assert!(ctx.is_warden_socket("${XDG_RUNTIME_DIR}/warden/x.sock"));
+    assert!(ctx.is_warden_socket("/run/user/501/warden/x.sock"));
+    assert!(!ctx.is_warden_socket("$XDG_RUNTIME_DIR/warden/../x.sock"));
+    assert!(!ctx.is_warden_socket("$XDG_RUNTIME_DIR/other/x.sock"));
+    assert!(!ctx.is_warden_socket("$TMPDIR/warden/x.sock"));
+
+    let ctx = context_with_dir("/var/folders/ab/T/warden-501");
+    assert!(!ctx.is_warden_socket("$XDG_RUNTIME_DIR/warden-501/x.sock"));
+
+    let ctx = context_with_dir("/home/agent/.local/state/warden/sockets");
+    assert!(ctx.is_warden_socket("/home/agent/.local/state/warden/sockets/x.sock"));
+    assert!(!ctx.is_warden_socket("$TMPDIR/sockets/x.sock"));
+    assert!(!ctx.is_warden_socket("$XDG_RUNTIME_DIR/sockets/x.sock"));
+}
+
+/// A recorded socket counts wherever it is; its neighbours do not.
+#[test]
+fn recorded_socket_is_warden_socket_too() {
+    let mut ctx = context_with_dir("/home/agent/.local/state/warden/sockets");
+    let recorded = "/tmp/warden-501/x.sock";
+    assert!(!ctx.is_warden_socket(recorded));
+    ctx.is_recorded_socket = Box::new(move |path: &str| path == recorded);
+    assert!(ctx.is_warden_socket(recorded));
+    assert!(!ctx.is_warden_socket("/tmp/warden-501/y.sock"));
 }
 
 #[test]

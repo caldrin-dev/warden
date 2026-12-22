@@ -10,7 +10,7 @@ use std::io::{BufRead as _, BufReader, Read as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use getrandom::{SysRng, rand_core::UnwrapErr};
@@ -23,7 +23,8 @@ use warden_broker::testkit::{BaseUrls, CapturingNotifier, TestBroker};
 use warden_broker_proto::{TargetName, UnixUser, Window};
 
 use common::{
-    Cli, STATE_DIR, approve, approved_grant, approved_grant_in, now, spawn_request, write_private,
+    Cli, STATE_DIR, TMP_DIR, approve, approved_grant, approved_grant_in, now, spawn_request,
+    write_private,
 };
 
 const SSHD: &str = "/usr/sbin/sshd";
@@ -460,6 +461,148 @@ async fn poll_survives_server_restart_mid_wait() {
         String::from_utf8_lossy(&ssh.stderr)
     );
     drop(sshd);
+}
+
+/// Where the CLI of the test puts its agents' sockets.
+fn socket_dir(cli: &Cli) -> PathBuf {
+    let root = cli.root.path();
+    if cfg!(target_os = "macos") {
+        let uid = rustix::process::getuid().as_raw();
+        root.join(TMP_DIR).join(format!("warden-{uid}"))
+    } else {
+        root.join(STATE_DIR).join("warden/sockets")
+    }
+}
+
+/// Read the CLI's stderr until it says it waits for approval, or ends.
+async fn read_until_waiting(child: &mut KillOnDrop) -> (BufReader<ChildStderr>, String) {
+    let mut stderr = BufReader::new(child.child().stderr.take().unwrap());
+    within_hang(
+        "the CLI waiting for approval, or ending",
+        tokio::task::spawn_blocking(move || {
+            let mut seen = String::new();
+            while !seen.contains("waiting for approval") {
+                if stderr.read_line(&mut seen).unwrap() == 0 {
+                    break;
+                }
+            }
+            (stderr, seen)
+        }),
+    )
+    .await
+    .unwrap()
+}
+
+/// A socket directory the CLI cannot use, such as one another user made first,
+/// fails the command before the owner is asked: no approval is spent on a grant
+/// this machine could not use.
+#[tokio::test(flavor = "multi_thread")]
+async fn unusable_socket_directory_fails_before_the_owner_is_asked() {
+    let s = setup().await;
+    let sockets = socket_dir(&s.cli);
+    fs::create_dir_all(sockets.parent().unwrap()).unwrap();
+    fs::write(&sockets, b"").unwrap();
+
+    let mut child = KillOnDrop(Some(spawn_request(&s.cli, TARGET)));
+    let (_, said) = read_until_waiting(&mut child).await;
+    assert!(!said.contains("waiting for approval"), "{said}");
+    assert!(said.contains(sockets.to_str().unwrap()), "{said}");
+    let status = tokio::task::spawn_blocking(move || child.take().wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status.code(), Some(1), "{said}");
+    let history = s.broker.state().requests.history(10).await.unwrap();
+    assert!(history.is_empty(), "the broker got a request");
+}
+
+/// Without `ssh-agent` nothing could hold the grant's key, which the CLI says
+/// before the owner is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_ssh_agent_fails_before_the_owner_is_asked() {
+    let s = setup().await;
+    let empty = s.cli.root.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    let child = s
+        .cli
+        .command()
+        .args(["request", "ssh", TARGET, "--user", &current_user()])
+        .args(["--for", "15m", "--goal", "run the e2e test"])
+        .env("PATH", &empty)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut child = KillOnDrop(Some(child));
+    let (_, said) = read_until_waiting(&mut child).await;
+    assert!(!said.contains("waiting for approval"), "{said}");
+    assert!(said.contains("cannot run ssh-agent"), "{said}");
+    let history = s.broker.state().requests.history(10).await.unwrap();
+    assert!(history.is_empty(), "the broker got a request");
+}
+
+/// A reboot or a logout ends the agent and can take its socket, but not the
+/// owner's grant: the CLI names it to be revoked rather than say that there is
+/// none.
+#[tokio::test(flavor = "multi_thread")]
+async fn live_grant_whose_agent_is_gone_is_named_to_be_revoked() {
+    let s = setup().await;
+    let grant = request_and_approve(&s).await;
+    let dir = s.cli.root.path().join(STATE_DIR).join("warden/grants");
+    let record = fs::read(dir.join(&grant).join("grant.json")).unwrap();
+    let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+    fs::remove_file(record["socket"].as_str().unwrap()).unwrap();
+
+    let refused = |command: &str| {
+        let out = s.cli.run(&[command, TARGET]);
+        assert_eq!(out.status.code(), Some(5));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    for command in ["ssh", "ssh-config"] {
+        let said = refused(command);
+        assert!(said.contains(&format!("warden revoke {grant}")), "{said}");
+        assert!(said.contains("warden request ssh box"), "{said}");
+        assert!(!said.contains("none was requested"), "{said}");
+    }
+
+    let revoked = s.cli.run(&["revoke", &grant]);
+    assert_eq!(revoked.status.code(), Some(0));
+    assert!(refused("ssh").contains("none was requested"));
+}
+
+/// A grant that cannot be installed once approved is of no use to anyone, as its
+/// key is gone: the command revokes it and names it.
+#[tokio::test(flavor = "multi_thread")]
+async fn grant_that_cannot_be_installed_is_revoked() {
+    let s = setup().await;
+    let mut child = KillOnDrop(Some(spawn_request(&s.cli, TARGET)));
+    let token = CapturingNotifier::token(&s.broker.capture.next().await);
+    let (mut stderr, mut said) = read_until_waiting(&mut child).await;
+    assert!(said.contains("waiting for approval"), "{said}");
+
+    // The directory goes bad while the owner decides.
+    let sockets = socket_dir(&s.cli);
+    if sockets.exists() {
+        fs::remove_dir(&sockets).unwrap();
+    }
+    fs::write(&sockets, b"").unwrap();
+    approve(&s.broker, &token).await;
+
+    let out = tokio::task::spawn_blocking(move || child.take().wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    stderr.read_to_string(&mut said).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert_eq!(out.stdout, [] as [u8; 0]);
+    assert!(said.contains(sockets.to_str().unwrap()), "{said}");
+    let (_, rest) = said.split_once("; grant ").unwrap();
+    let (grant, rest) = rest.split_once(' ').unwrap();
+    assert!(rest.contains("was revoked"), "{said}");
+    let live = s.broker.state().requests.active_grants().await.unwrap();
+    assert!(live.is_empty(), "a grant is still live");
+    // The id named is the grant's: the broker knows it, as no longer live.
+    let again = s.cli.run(&["request", "collect", grant]);
+    assert_eq!(again.status.code(), Some(5));
 }
 
 /// `warden request ssh` keeps its key only in memory, so a run that is killed
