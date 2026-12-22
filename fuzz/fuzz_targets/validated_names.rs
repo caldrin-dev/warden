@@ -6,6 +6,8 @@
 
 #![no_main]
 
+use std::iter;
+
 use libfuzzer_sys::fuzz_target;
 use warden_broker_proto::github_permissions::Permission;
 use warden_broker_proto::github_token::MAX_REPOSITORIES;
@@ -13,7 +15,7 @@ use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
 use warden_broker_proto::signing::{Audience, Nonce};
 use warden_broker_proto::{
     Access, AgentName, CreateRequest, Fingerprint, Goal, Id, SecretName, TargetName, UnixUser,
-    Window, fingerprint, is_read_only, modifying_methods,
+    Window, fingerprint, is_read_only, modifying_methods, plain_line,
 };
 
 /// `^[a-z0-9][a-z0-9-]{0,31}$`
@@ -125,6 +127,78 @@ fn is_invisible(c: char) -> bool {
         | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
 }
 
+/// Spaces other than U+0020, listed here like [`is_invisible`].
+fn is_wide_space(c: char) -> bool {
+    matches!(
+        c,
+        '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+    )
+}
+
+/// Characters that draw nothing, or that fonts draw blank as no character is
+/// assigned to them: a subset, listed here like [`is_invisible`].
+fn is_blank(c: char) -> bool {
+    matches!(
+        c,
+        '\u{34f}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{181a}'..='\u{181f}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fff8}'
+            | '\u{fffc}'
+            | '\u{fffe}'..='\u{ffff}'
+            | '\u{13441}'..='\u{13442}'
+            | '\u{1d159}'
+    )
+}
+
+/// Private-use characters, which only some fonts draw.
+fn is_private_use(c: char) -> bool {
+    matches!(c,
+        '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{ffffd}' | '\u{100000}'..='\u{10fffd}')
+}
+
+fn is_presentation_selector(c: char) -> bool {
+    matches!(c, '\u{fe0e}' | '\u{fe0f}')
+}
+
+/// Combining marks: a subset of categories Mn and Me.
+fn is_combining_mark(c: char) -> bool {
+    matches!(c,
+        '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{591}'..='\u{5bd}'
+        | '\u{1ab0}'..='\u{1abe}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20f0}'
+        | '\u{fe00}'..='\u{fe0f}' | '\u{fe20}'..='\u{fe2f}')
+}
+
+/// A release request is accepted as new exactly when its tag has no empty
+/// pre-release identifier and does not end in `.lock`.
+fn check_new_release_tag(text: &str) {
+    let body = serde_json::json!({
+        "goal": "release",
+        "access": {
+            "kind": "release",
+            "repository": "example-owner/example-repo",
+            "tag": text,
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+        },
+        "window": "1d",
+    });
+    let Ok(request) = serde_json::from_value::<CreateRequest>(body) else {
+        assert!(!is_release_tag(text), "{text:?}");
+        return;
+    };
+    let empty_identifier = text
+        .split_once('-')
+        .is_some_and(|(_, pre)| pre.split('.').any(str::is_empty));
+    assert_eq!(
+        request.check_new().is_ok(),
+        !empty_identifier && text.strip_suffix(".lock").is_none(),
+        "{text:?}"
+    );
+}
+
 fn check_goal(text: &str) {
     let parsed = Goal::try_from(text.to_owned());
     let trimmed = text.trim();
@@ -133,6 +207,23 @@ fn check_goal(text: &str) {
         assert_eq!(stored, trimmed);
         assert!((1..=500).contains(&stored.chars().count()));
         assert!(!stored.chars().any(|c| c.is_control() || is_invisible(c)));
+        assert!(!stored.chars().any(is_wide_space), "{text:?}");
+        let marks: Vec<bool> = stored.chars().map(is_combining_mark).collect();
+        assert!(
+            !marks.windows(5).any(|run| run.iter().all(|&mark| mark)),
+            "{text:?}"
+        );
+        // Something shows, and nothing blank stands between two spaces: a mark or
+        // a selector is on a character, a selector right after it.
+        assert!(!stored.chars().any(is_blank), "{text:?}");
+        assert!(!stored.chars().any(is_private_use), "{text:?}");
+        for (before, c) in iter::once(' ').chain(stored.chars()).zip(stored.chars()) {
+            assert!(!(before == ' ' && is_combining_mark(c)), "{text:?}");
+            assert!(
+                !(is_presentation_selector(c) && is_combining_mark(before)),
+                "{text:?}"
+            );
+        }
     } else {
         // Plain text of an allowed length is never refused.
         assert!(
@@ -152,6 +243,24 @@ fn check_goal(text: &str) {
             }
             Err(_) => assert!(parsed.is_err(), "{text:?}"),
         }
+    }
+}
+
+/// Text made plain follows the rules for a new goal, and text that follows them
+/// is left as it is.
+fn check_plain_line(text: &str) {
+    let plain: String = plain_line(text).collect();
+    assert!(
+        !plain.chars().any(|c| c != ' ' && c.is_whitespace()),
+        "{text:?}"
+    );
+    assert!(!plain.chars().any(is_private_use), "{text:?}");
+    let trimmed = plain.trim();
+    if (1..=500).contains(&trimmed.chars().count()) {
+        assert!(Goal::try_from(plain.clone()).is_ok(), "{text:?}");
+    }
+    if let Ok(goal) = Goal::try_from(text.to_owned()) {
+        assert_eq!(plain_line(goal.as_str()).collect::<String>(), goal.as_str());
     }
 }
 
@@ -283,6 +392,8 @@ fuzz_target!(|data: &[u8]| {
     check_exact!(Nonce, is_hex32, text);
     check_exact!(Audience, is_hex32, text);
     check_exact!(Fingerprint, is_fingerprint, text);
+    check_new_release_tag(text);
     check_goal(text);
+    check_plain_line(text);
     check_window(text);
 });

@@ -3,8 +3,11 @@
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use ssh_key::Algorithm;
 use warden_broker::notify::Doorbell;
+use warden_broker::policy::ReleaseSigningKey;
 use warden_broker::requests::RequestLimits;
+use warden_broker::test_keys::random_key;
 use warden_broker::testkit::{CapturingNotifier, TestBroker, TestResponse};
 use warden_broker_proto::Window;
 
@@ -185,6 +188,140 @@ async fn a_duplicate_of_a_pending_request_is_answered_at_the_limit() {
     // It stores nothing and rings nobody, so it has no limit to hit.
     assert_eq!(created_id(&broker, &key, 0).await, first);
     assert_eq!(request_count(&broker).await, 2);
+}
+
+/// With every policy lookup failing, a request that reached the backend would get 503.
+fn break_the_backend(broker: &TestBroker) {
+    broker.backend.set_target_outage(Some("out"));
+    broker.backend.set_api_outage(Some("out"));
+    broker.backend.set_commit_signing_outage(Some("out"));
+    broker.backend.set_github_permissions_outage(Some("out"));
+}
+
+#[tokio::test]
+async fn a_request_over_the_limit_is_refused_without_reading_the_backend() {
+    let broker = broker().await;
+    let key = broker.add_agent("build-agent").await;
+    for slot in 0..2 {
+        created_id(&broker, &key, slot).await;
+    }
+    // Reading a release key reads the commit signing key too, to compare them.
+    broker.backend.add_release_key(ReleaseSigningKey::for_tests(
+        "example-owner/repo",
+        random_key(Algorithm::Ed25519),
+        None,
+        false,
+    ));
+    break_the_backend(&broker);
+    let reads = broker.backend.commit_signing_reads();
+    let over = [
+        TestBroker::release_request(
+            "release the new version",
+            "example-owner/repo",
+            "v1.2.3",
+            &"a".repeat(40),
+            Window::H1,
+        ),
+        TestBroker::pi_request("restart the job", Window::M15),
+        TestBroker::api_request("another-secret", "read status", Window::M15),
+        TestBroker::commit_signing_request("sign my commits", Window::D30),
+        TestBroker::github_token_request("push a fix", Window::H1, &["example-owner/repo"]),
+    ];
+    for request in &over {
+        let resp = broker
+            .api_post_json(
+                &key,
+                "/v1/requests",
+                &serde_json::to_value(request).unwrap(),
+            )
+            .await;
+        assert_eq!(resp.status, StatusCode::TOO_MANY_REQUESTS, "{}", resp.body);
+    }
+    assert_eq!(broker.backend.commit_signing_reads(), reads);
+    assert_eq!(request_count(&broker).await, 2);
+    // Each refusal is counted once.
+    broker.state().requests.flush_refusals(true).await;
+    assert_eq!(
+        limited_entries(&broker),
+        [
+            ("build-agent".to_owned(), 1, 0),
+            ("build-agent".to_owned(), 4, 0)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn duplicates_of_every_kind_are_answered_at_the_limit() {
+    for request in [
+        TestBroker::pi_request("restart the job", Window::M15),
+        TestBroker::api_request("github", "read status", Window::M15),
+        TestBroker::commit_signing_request("sign my commits", Window::D30),
+        TestBroker::github_token_request("push a fix", Window::H1, &["example-owner/repo"]),
+    ] {
+        let broker = broker().await;
+        broker
+            .backend
+            .set_github_app(Some(warden_broker::testkit::github_app_key().0));
+        let key = broker.add_agent("build-agent").await;
+        let request = serde_json::to_value(&request).unwrap();
+        let first = broker.api_post_json(&key, "/v1/requests", &request).await;
+        assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+        created_id(&broker, &key, 1).await;
+        assert_eq!(
+            create(&broker, &key, 2).await.status,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        let again = broker.api_post_json(&key, "/v1/requests", &request).await;
+        assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
+        assert_eq!(again.json()["id"], first.json()["id"]);
+    }
+}
+
+/// The reuse stores nothing, so it has no limit to hit.
+#[tokio::test]
+async fn a_live_device_read_is_reused_at_the_limit() {
+    let broker = TestBroker::with_request_limits(RequestLimits {
+        max_pending: 1,
+        max_new: 1,
+        window_secs: 300,
+    })
+    .await;
+    let policy = warden_broker::testkit::FakeBackend::example_api_secret();
+    let url = format!("{}/repos/status", policy.origin.ascii_serialization());
+    broker.backend.set_api_secret(policy, "not-a-real-secret");
+    let state = broker.state();
+    warden_broker::agents::add_device_with_reads(
+        &state.pool,
+        &state.audit,
+        &"build-agent".parse().unwrap(),
+        &[format!("github={url}").parse().unwrap()],
+    )
+    .await
+    .unwrap();
+    let mut request = body(0);
+    request["access"]["path_prefix"] = json!("/repos/status");
+    request["access"]["methods"] = json!(["GET"]);
+    let first = device_create(&broker, &request).await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+    let again = device_create(&broker, &request).await;
+    assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
+    assert_eq!(again.json()["id"], first.json()["id"]);
+}
+
+async fn device_create(broker: &TestBroker, body: &Value) -> TestResponse {
+    broker
+        .api_send(
+            axum::http::Request::post("/v1/requests")
+                .header("Authorization", "WardenDevice build-agent")
+                .header(
+                    "Tailscale-App-Capabilities",
+                    r#"{"github.com/pecheriere/warden/device":[{"agent":"build-agent"}]}"#,
+                )
+                .header("Content-Type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
 }
 
 #[tokio::test]

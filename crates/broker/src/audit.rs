@@ -13,11 +13,13 @@ use std::io::Write as _;
 use std::os::unix::fs::FileExt as _;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
+
+use crate::requests::{Clock, SystemClock};
 
 mod open;
 #[cfg(feature = "testkit")]
@@ -126,7 +128,7 @@ pub enum AuditError {
         reason: String,
     },
     /// The system clock is before 1970 or out of range.
-    #[error("system clock unusable")]
+    #[error("the server's clock is wrong, so the audit log cannot date an entry")]
     Clock,
     /// The log could not be kept private to warden's user.
     #[error(transparent)]
@@ -195,14 +197,10 @@ fn len_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-fn unix_now() -> Result<i64, AuditError> {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| AuditError::Clock)?
-            .as_secs(),
-    )
-    .map_err(|_| AuditError::Clock)
+/// The time of a new entry. An unusable clock dates none, so whatever gives access,
+/// and writes its entry first, does not happen.
+fn entry_time(clock: &dyn Clock) -> Result<i64, AuditError> {
+    clock.usable_now().ok_or(AuditError::Clock)
 }
 
 /// An exclusive advisory lock on the log file, shared by every process and
@@ -361,7 +359,7 @@ fn read_last_link(file: &File, len: u64) -> Result<(Head, Vec<u8>), AuditError> 
 /// [`MAX_LINE_BYTES`], which the log could not read back; or if the clock or
 /// serialization fails.
 fn encode_line(head: &Head, event: &AuditEvent) -> Result<(Vec<u8>, Head), AuditError> {
-    let ts = unix_now()?;
+    let ts = entry_time(&SystemClock)?;
     let seq = head.seq + 1;
     let hash = compute_hash(&head.hash, &Body { seq, ts, event })?;
     let line = Line {
@@ -599,6 +597,7 @@ mod tests {
     use warden_broker_proto::Id;
 
     use super::*;
+    use crate::requests::FAR_FUTURE;
 
     /// Pins the exact on-disk format and hash of one line: changing either
     /// breaks verification of every existing log.
@@ -697,6 +696,21 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
     }
 
+    #[test]
+    fn an_unusable_clock_dates_no_entry() {
+        struct At(i64);
+        impl Clock for At {
+            fn now(&self) -> i64 {
+                self.0
+            }
+        }
+        assert_eq!(entry_time(&At(5)).unwrap(), 5);
+        assert!(matches!(
+            entry_time(&At(FAR_FUTURE)),
+            Err(AuditError::Clock)
+        ));
+    }
+
     /// An `Error` event whose line after `head` is exactly `bytes` long,
     /// newline excluded, when written with the current clock.
     fn error_event_of_line_len(head: &Head, bytes: usize) -> AuditEvent {
@@ -706,7 +720,7 @@ mod tests {
         };
         let line = Line {
             seq: head.seq + 1,
-            ts: unix_now().unwrap(),
+            ts: SystemClock.now(),
             prev: head.hash.clone(),
             event: event(String::new()),
             hash: GENESIS.to_owned(),

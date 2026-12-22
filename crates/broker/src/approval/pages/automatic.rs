@@ -19,7 +19,7 @@ pub(in crate::approval) fn page(
     let content = html! {
         main.wide {
             h1 { "Automatic approvals" }
-            a href="/grants" { "Back to Access" }
+            a.text-link href="/grants" { "Back to Access" }
             @if let Some(rows) = entries {
                 @if rows.is_empty() {
                     p.detail { "GitHub installation approvals are off. No active entries in the broker file." }
@@ -252,7 +252,7 @@ pub(in crate::approval) fn review(
             @if let Some((window, view, _)) = approval {
                 p { "Approve this request for " strong { (window_words(window)) } "." }
                 p.detail { "Reason from " bdi { (view.agent) } }
-                p { bdi { (view.request.goal) } }
+                p { bdi.said { (view.request.goal) } }
                 @if let Some(github) = &view.github {
                     @for replacement in &github.replaces {
                         p { "Ends grant " code { (replacement.grant_id) } "." }
@@ -432,7 +432,7 @@ pub(in crate::approval) fn version(id: &Id, revision: i64, scope: &RuleScope) ->
                 (permission(scope))
                 (duration(scope))
                 (identity(scope))
-                a href=(format!("/history?rule={id}")) { "View rule history" }
+                a.text-link href=(format!("/history?rule={id}")) { "View rule history" }
             }
         }
     };

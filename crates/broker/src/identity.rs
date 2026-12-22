@@ -2,9 +2,9 @@
 //! authenticated by a signed request or a bearer key.
 
 use axum::Json;
-use axum::extract::{FromRequestParts, Request};
+use axum::extract::{FromRequestParts, Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use warden_broker_proto::{AgentName, ApiError};
@@ -12,6 +12,7 @@ use warden_broker_proto::{AgentName, ApiError};
 use crate::AppState;
 use crate::agents::{self, AgentError};
 use crate::delegate;
+use crate::requests::CLOCK_WRONG;
 use crate::signed::{self, SignedAgent};
 
 /// Header set by Tailscale Serve with the authenticated user's login.
@@ -81,6 +82,35 @@ pub async fn refuse_funnel(req: Request, next: Next) -> Response {
         return AuthRejection::Unauthorized.into_response();
     }
     next.run(req).await
+}
+
+/// Middleware on every route that can give or use access: while the broker's clock
+/// is unusable, refuse all but reads with 503 and the reason. Otherwise a request, a
+/// grant or a passkey prompt would be dated by it, and never expire once the clock is
+/// repaired. The routes that only end access go without it. A read that hands over
+/// access, as the status of an approved request does, must refuse by itself.
+pub(crate) async fn require_usable_clock(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let reads = matches!(*req.method(), Method::GET | Method::HEAD);
+    if reads || state.clock.usable_now().is_some() {
+        return next.run(req).await;
+    }
+    clock_wrong()
+}
+
+/// The answer while the clock is unusable.
+pub(crate) fn clock_wrong() -> Response {
+    tracing::error!("request refused: {CLOCK_WRONG}");
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(ApiError {
+            error: CLOCK_WRONG.to_owned(),
+        }),
+    )
+        .into_response()
 }
 
 /// Extractor: the request comes from the configured owner login.

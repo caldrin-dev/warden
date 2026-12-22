@@ -13,8 +13,8 @@ use super::github_scope::{Resolution, resolution_of};
 use super::revocation::commit_with_entries;
 use super::transition::detached;
 use super::{
-    AuditOutcome, PendingView, RequestError, Requests, begin, note_if_not_applied, parse, record,
-    sha256_hex,
+    AuditOutcome, PendingView, RequestError, Requests, begin, note_if_not_applied, over_by, parse,
+    record, sha256_hex,
 };
 use crate::{audit::AuditEvent, github_app};
 
@@ -758,7 +758,7 @@ async fn end_rule_grants(
          RETURNING id, request_id",
     )
     .bind(now)
-    .bind(now)
+    .bind(over_by(now))
     .bind(id.as_str())
     .fetch_all(&mut *conn)
     .await?;

@@ -24,7 +24,7 @@ use webauthn_rs::prelude::{
 };
 
 use crate::audit::{AuditError, AuditEvent, AuditLog};
-use crate::requests::{Clock, begin, note_if_not_applied, record};
+use crate::requests::{CLOCK_WRONG, Clock, begin, note_if_not_applied, record};
 
 /// How long a begun ceremony may be finished, in seconds.
 pub const CEREMONY_TTL_SECS: i64 = 120;
@@ -99,6 +99,9 @@ pub enum PasskeyError {
     /// Too many ceremonies are in progress.
     #[error("too many passkey prompts in progress; try again in a minute")]
     Busy,
+    /// The clock is unusable, so nothing can be given an end.
+    #[error("{}", CLOCK_WRONG)]
+    ClockWrong,
     /// The public URL cannot serve as a `WebAuthn` relying party.
     #[error("WebAuthn configuration rejected: {0}")]
     Config(#[source] WebauthnError),
@@ -234,13 +237,20 @@ impl Passkeys {
         })
     }
 
-    /// Create a one-time enrollment code valid for 600 s from `now`: 12
+    /// Now, for whatever is kept until some time after it. Dated by an unusable clock,
+    /// it would outlive the repair.
+    fn usable_now(&self) -> Result<i64, PasskeyError> {
+        self.clock.usable_now().ok_or(PasskeyError::ClockWrong)
+    }
+
+    /// Create a one-time enrollment code valid for 600 s: 12
     /// base32 characters, stored only as a SHA-256 hash. The code exists
     /// only if its creation was audited.
     ///
     /// # Errors
-    /// Randomness, storage or audit failures.
-    pub async fn create_enrollment_code(&self, now: i64) -> Result<String, PasskeyError> {
+    /// [`PasskeyError::ClockWrong`]; randomness, storage or audit failures.
+    pub async fn create_enrollment_code(&self) -> Result<String, PasskeyError> {
+        let now = self.usable_now()?;
         let mut bytes = [0_u8; CODE_LEN];
         getrandom::fill(&mut bytes)
             .map_err(|_| PasskeyError::Internal("OS random number generator unavailable"))?;
@@ -283,7 +293,7 @@ impl Passkeys {
         label: &str,
     ) -> Result<(Id, CreationChallengeResponse), PasskeyError> {
         let label = valid_label(label)?;
-        let now = self.clock.now();
+        let now = self.usable_now()?;
         self.ensure_registration_room(now)?;
         let spent = sqlx::query(
             "UPDATE enrollment_codes SET used_at = ?1 \
@@ -402,7 +412,7 @@ impl Passkeys {
         &self,
         ceremony: impl FnOnce(PasskeyAuthentication) -> Ceremony,
     ) -> Result<(Id, RequestChallengeResponse), PasskeyError> {
-        let now = self.clock.now();
+        let now = self.usable_now()?;
         let passkeys: Vec<Passkey> = self.stored().await?.into_iter().map(|(_, p)| p).collect();
         if passkeys.is_empty() {
             return Err(PasskeyError::NoPasskeys);

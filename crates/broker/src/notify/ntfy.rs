@@ -4,18 +4,19 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use secrecy::{ExposeSecret, SecretString};
-use url::Url;
 
 use super::{ChannelKind, Doorbell, Notifier, NotifyError, check_status, http_client};
+use crate::config::SecretUrl;
 
 /// The notifier's name in logs and errors: its `WARDEN_NOTIFY` name.
 const NAME: &str = ChannelKind::Ntfy.name();
 
 /// Publishes to an ntfy topic: the message is the body, the title and click
-/// target travel as headers, priority is high and the tag is `lock`.
+/// target travel as headers, priority is high and the tag is `lock`. Whoever
+/// knows the topic can read it, so the URL is redacted.
 #[derive(Debug)]
 pub struct Ntfy {
-    topic_url: Url,
+    topic_url: SecretUrl,
     token: Option<SecretString>,
     client: reqwest::Client,
 }
@@ -26,7 +27,7 @@ impl Ntfy {
     ///
     /// # Errors
     /// Returns [`NotifyError`] if the HTTP client cannot be built.
-    pub fn new(topic_url: Url, token: Option<SecretString>) -> Result<Self, NotifyError> {
+    pub fn new(topic_url: SecretUrl, token: Option<SecretString>) -> Result<Self, NotifyError> {
         let client = http_client().map_err(|e| NotifyError::request(NAME, e))?;
         Ok(Self {
             topic_url,
@@ -55,7 +56,7 @@ impl Notifier for Ntfy {
     async fn ring(&self, d: &Doorbell) -> Result<&'static str, NotifyError> {
         let mut req = self
             .client
-            .post(self.topic_url.clone())
+            .post(self.topic_url.expose_url().clone())
             .header("Title", header_text(&d.title))
             .header("Click", d.url.as_str())
             .header("Priority", "high")
