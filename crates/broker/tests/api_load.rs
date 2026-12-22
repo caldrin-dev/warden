@@ -4,7 +4,9 @@
 //! waits on real time.
 
 use std::convert::Infallible;
+use std::fmt::Write as _;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -12,12 +14,16 @@ use axum::http::{Request, StatusCode};
 use axum::routing::get;
 use http_body_util::channel::Channel;
 use serde_json::json;
-use ssh_key::Algorithm;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use ssh_key::{Algorithm, PrivateKey};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
-use warden_broker::load::{MAX_WAITS_PER_AGENT, PRE_SIGNATURE_BODY_BUDGET};
+use warden_broker::load::{
+    MAX_UNVERIFIED_BODIES_PER_KEY, MAX_WAITS_PER_AGENT, PRE_SIGNATURE_BODY_BUDGET,
+};
 use warden_broker::serve::{HEADER_READ_TIMEOUT, ServeLimits, serve};
+use warden_broker::signed::BodyReadTimeout;
+use warden_broker::testkit::wait::HANG;
 use warden_broker::testkit::{FakeBackend, TestBroker};
 use warden_broker_proto::{AgentName, Window};
 
@@ -233,6 +239,66 @@ async fn connections_beyond_the_cap_are_closed_unanswered() {
     assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
     assert!(answer.ends_with("held"), "{answer}");
     server.abort();
+}
+
+/// Send the head of a signed `POST /v1/requests` whose 1 KiB body is still to
+/// come, and return the connection and the first line the broker answers with:
+/// `100 Continue` once it waits for the body, or its refusal.
+async fn send_head(broker: &TestBroker, key: &PrivateKey, addr: &str) -> (TcpStream, String) {
+    let signed = broker.signed_request(key, "bot", "POST", "/v1/requests", Vec::new());
+    let mut head = "POST /v1/requests HTTP/1.1\r\nHost: test\r\n".to_owned();
+    for (header, value) in signed.headers() {
+        writeln!(head, "{header}: {}\r", value.to_str().unwrap()).unwrap();
+    }
+    head.push_str("Content-Length: 1024\r\nExpect: 100-continue\r\n\r\n");
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut line = String::new();
+    BufReader::new(&mut stream)
+        .read_line(&mut line)
+        .await
+        .unwrap();
+    (stream, line)
+}
+
+/// Over real connections: a body beyond its key's number is answered and its
+/// connection closed, and a client that hangs up gives its place back.
+#[tokio::test]
+async fn a_body_beyond_the_keys_number_does_not_keep_its_connection() {
+    // No body times out during the test, so only the hang-up can free a place.
+    let broker = TestBroker::with_body_read_timeout(BodyReadTimeout {
+        floor: Duration::from_hours(1),
+        ..BodyReadTimeout::default()
+    })
+    .await;
+    let key = broker.add_signing_agent("bot", Algorithm::Ed25519).await;
+    let api = broker.spawn().await.api;
+    let addr = format!("127.0.0.1:{}", api.port().unwrap());
+
+    let mut held = Vec::new();
+    for _ in 0..MAX_UNVERIFIED_BODIES_PER_KEY {
+        let (stream, line) = send_head(&broker, &key, &addr).await;
+        assert_eq!(line, "HTTP/1.1 100 Continue\r\n");
+        held.push(stream);
+    }
+
+    let (mut refused, line) = send_head(&broker, &key, &addr).await;
+    assert_eq!(line, "HTTP/1.1 503 Service Unavailable\r\n");
+    // The rest of the answer, then the end of the connection, long before the timeout
+    // that ends an idle one.
+    tokio::time::timeout(HEADER_READ_TIMEOUT / 4, read_all(&mut refused))
+        .await
+        .expect("the refused connection stayed open");
+
+    drop(held.pop());
+    // The broker sees the hang-up in its own time: ask until it has.
+    tokio::time::timeout(HANG, async {
+        while send_head(&broker, &key, &addr).await.1 != "HTTP/1.1 100 Continue\r\n" {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the place never came back");
 }
 
 #[tokio::test(start_paused = true)]

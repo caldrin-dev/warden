@@ -520,9 +520,11 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
   checked. Send the body at once: sign it buffered, not streamed slowly.
 - **Load limits.** The broker reads at most 32 MiB of signed request bodies
   at once before their signatures are checked, over all callers, and at most
-  8 MiB of them sent with one agent's key. A body is
+  8 MiB of them sent with one agent's key. It also reads at most 32 bodies at
+  once with one agent's key before their signatures are checked. A body is
   counted at its `Content-Length`, or at the endpoint's size limit without
-  one; a request with no body is not counted. A body that does not fit is
+  one; a request with no body is not counted. A body that does not fit, or
+  one more than that number, is
   `503 {"error":"broker busy; try again"}` before it is read: retry after a
   moment. Each listener also caps its open connections (256 for the agent
   API, 64 for the approval UI) and closes any connection beyond that without
