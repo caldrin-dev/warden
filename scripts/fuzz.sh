@@ -84,9 +84,11 @@ for target in "${targets[@]}"; do
   fi
   # When the time is up, fork mode does not read the result of the jobs still
   # running, so look for an input one of them left. A slow unit is not a failure.
-  if "$ok" && ((jobs > 1)) &&
-    [[ -n "$(find "artifacts/$target" -type f -newer "$marker" ! -name 'slow-unit-*')" ]]; then
-    ok=false
+  if "$ok" && ((jobs > 1)); then
+    left="$(find "artifacts/$target" -type f -newer "$marker" ! -name 'slow-unit-*')" || ok=false
+    if [[ -n "$left" ]]; then
+      ok=false
+    fi
   fi
   if "$ok"; then
     if "$quiet"; then
@@ -100,7 +102,7 @@ for target in "${targets[@]}"; do
       kinds="$(find "artifacts/$target" -type f -exec basename {} \; 2>/dev/null | cut -d- -f1 | sort -u | xargs || true)"
       echo "$target: FAILED (seed $seed, kind: ${kinds:-none}); the output is withheld, rerun it locally"
     else
-      echo "$target: FAILED (seed $seed)"
+      echo "$target: FAILED (seed $seed); an input to blame is in fuzz/artifacts/$target"
     fi
   fi
 done

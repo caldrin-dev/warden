@@ -19,8 +19,14 @@ BLOCK = r"^{}:[^\n]*\n((?:(?:[ #][^\n]*)?\n)*)"
 
 
 def workflow_files(directory: Path = WORKFLOWS) -> list[Path]:
-    """Return every workflow in the directory: GitHub reads both extensions."""
-    return sorted(path for path in directory.iterdir() if path.suffix in {".yml", ".yaml"})
+    """Return every workflow in the directory: GitHub reads both extensions.
+
+    None at all is an error, or a test that loops over them would check nothing.
+    """
+    found = sorted(path for path in directory.iterdir() if path.suffix in {".yml", ".yaml"})
+    if not found:
+        raise FileNotFoundError(f"no workflow in {directory}")
+    return found
 
 
 def block(text: str, key: str) -> str:
@@ -70,6 +76,11 @@ class WorkflowFilesTest(unittest.TestCase):
                 (Path(directory) / name).touch()
             found = [path.name for path in workflow_files(Path(directory))]
         self.assertEqual(found, ["a.yml", "b.yaml"])
+
+    def test_no_workflow_is_an_error(self) -> None:
+        """A test that loops over none would pass."""
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(FileNotFoundError):
+            workflow_files(Path(directory))
 
 
 class ConcurrencyTest(unittest.TestCase):
