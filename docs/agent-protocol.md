@@ -974,6 +974,8 @@ Have the broker make one HTTPS call with an `api` grant's secret; see
 
 The public half of the broker's commit signing key. Signed; no body. It needs an active
 commit signing grant, since answering means reading the private key from the backend.
+After the key is replaced, the old public key can show for up to a minute, and signing is
+refused meanwhile, until a grant for the new key is approved.
 
 - `200`: `{"public_key":"ssh-ed25519 AAAA…","fingerprint":"SHA256:…"}`.
 - `403` `{"error":"no active commit signing grant for this agent"}`.

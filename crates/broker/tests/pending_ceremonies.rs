@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use serde_json::json;
 use sqlx::Row as _;
 use warden_broker::approval::passkeys::{ApprovalBinding, PasskeyError};
-use warden_broker::requests::Clock as _;
+use warden_broker::requests::{Clock as _, FAR_FUTURE};
 use warden_broker::testkit::{TEST_ORIGIN, TestBroker};
 use warden_broker_proto::{AgentName, CreatedResponse, Fingerprint, Id, RequestStatus, Window};
 
@@ -190,5 +190,31 @@ async fn approval_ceremonies_as_a_whole_are_bounded_without_touching_enrollment(
 
     // They expire, and then there is room again.
     broker.clock.advance(121);
+    passkeys.begin_approval(binding()).await.unwrap();
+}
+
+/// One dated by an unusable clock would never expire once the clock is repaired, and
+/// would hold its slot until a restart.
+#[tokio::test]
+async fn no_ceremony_begins_on_an_unusable_clock() {
+    let broker = TestBroker::new().await;
+    broker.enroll_soft_passkey().await;
+    let binding = || ApprovalBinding {
+        request_id: Id::random(),
+        token_hash: "not a real hash".to_owned(),
+        window: Window::M15,
+        fingerprint: Fingerprint::try_from("abcd-ef01-2345".to_owned()).unwrap(),
+        destination_digest: "not a real digest".to_owned(),
+        request_expires_at: broker.clock.now() + 600,
+    };
+    let passkeys = &broker.state().passkeys;
+    let now = broker.clock.now();
+    broker.clock.set(FAR_FUTURE);
+    let refused = passkeys.begin_approval(binding()).await;
+    assert!(
+        matches!(refused, Err(PasskeyError::Internal(_))),
+        "{refused:?}"
+    );
+    broker.clock.set(now);
     passkeys.begin_approval(binding()).await.unwrap();
 }

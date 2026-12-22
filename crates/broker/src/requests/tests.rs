@@ -108,3 +108,15 @@ async fn ended_grants_are_the_listed_revoked_or_expired_ones() {
         ]
     );
 }
+
+/// An unusable clock must not keep anything alive: every end is in the past.
+#[test]
+fn a_time_before_the_epoch_is_past_every_expiry() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let year = 365 * 86_400;
+    assert_eq!(super::unix_secs(UNIX_EPOCH + Duration::from_secs(5)), 5);
+    let broken = super::unix_secs(UNIX_EPOCH - Duration::from_secs(1));
+    assert!(broken > 1_800_000_000 + 1000 * year, "{broken}");
+    // Callers add windows to the time.
+    assert!(broken.checked_add(1000 * year).is_some());
+}

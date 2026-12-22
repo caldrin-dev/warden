@@ -30,6 +30,7 @@ pub struct FakeBackend {
     commit_signing: Mutex<Option<PrivateKey>>,
     commit_signing_outage: Mutex<Option<String>>,
     commit_signing_reads: std::sync::atomic::AtomicUsize,
+    commit_signing_hold: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     github_app: Mutex<Vec<GithubAppKey>>,
     github_app_outage: Mutex<Option<String>>,
     github_permissions: Mutex<Option<GithubPermissionPolicy>>,
@@ -78,6 +79,7 @@ impl FakeBackend {
             )),
             commit_signing_outage: Mutex::new(None),
             commit_signing_reads: std::sync::atomic::AtomicUsize::new(0),
+            commit_signing_hold: Mutex::new(None),
             github_app: Mutex::new(Vec::new()),
             github_app_outage: Mutex::new(None),
             github_permissions: Mutex::new(None),
@@ -315,7 +317,19 @@ impl FakeBackend {
         *self.commit_signing.lock().expect("key lock poisoned") = key;
     }
 
-    /// How many times the commit signing private key has been read.
+    /// Make the next commit signing key read answer, with what it found when it
+    /// began, only once the returned sender is used or dropped. Later reads do not
+    /// wait.
+    ///
+    /// # Panics
+    /// If the lock is poisoned.
+    pub fn hold_next_commit_signing_read(&self) -> tokio::sync::oneshot::Sender<()> {
+        let (release, held) = tokio::sync::oneshot::channel();
+        *self.commit_signing_hold.lock().expect("hold lock poisoned") = Some(held);
+        release
+    }
+
+    /// How many times reading the commit signing private key was tried.
     #[must_use]
     pub fn commit_signing_reads(&self) -> usize {
         self.commit_signing_reads
@@ -735,16 +749,25 @@ impl SecretBackend for FakeBackend {
     }
 
     async fn commit_signing_key(&self) -> Result<CommitSigningKey, PolicyError> {
-        Self::outage(&self.commit_signing_outage)?;
-        self.commit_signing_reads
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let outage = Self::outage(&self.commit_signing_outage);
         let key = self
             .commit_signing
             .lock()
             .map_err(|_| PolicyError::Unavailable("fake backend lock poisoned".to_owned()))?
-            .clone()
-            .ok_or(PolicyError::NoCommitSigningKey)?;
-        CommitSigningKey::new(key)
+            .clone();
+        let held = self
+            .commit_signing_hold
+            .lock()
+            .map_err(|_| PolicyError::Unavailable("fake backend lock poisoned".to_owned()))?
+            .take();
+        self.commit_signing_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(held) = held {
+            // A dropped sender releases the read as well.
+            let _ = held.await;
+        }
+        outage?;
+        CommitSigningKey::new(key.ok_or(PolicyError::NoCommitSigningKey)?)
     }
 
     async fn api_secret(&self, name: &SecretName) -> Result<ApiSecretPolicy, PolicyError> {

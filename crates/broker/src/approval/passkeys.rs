@@ -603,6 +603,10 @@ impl Passkeys {
     }
 
     fn insert(&self, ceremony: Ceremony, now: i64) -> Result<Id, PasskeyError> {
+        // One dated by it would hold its slot long after the clock is repaired.
+        if self.clock.usable_now().is_none() {
+            return Err(PasskeyError::Internal("the system clock is unusable"));
+        }
         let mut map = self.lock()?;
         map.retain(|_, p| p.expires_at > now);
         match &ceremony {

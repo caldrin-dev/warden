@@ -96,6 +96,26 @@ const PENDING_TTL_SECS: i64 = 600;
 pub trait Clock: Send + Sync {
     /// Now, Unix seconds.
     fn now(&self) -> i64;
+
+    /// Now, or `None` while the clock is unusable. Everything has then expired, but
+    /// only until the clock is repaired: whatever would outlast that, such as
+    /// deleting what has expired, asks here and waits.
+    fn usable_now(&self) -> Option<i64> {
+        Some(self.now()).filter(|now| *now < FAR_FUTURE)
+    }
+}
+
+/// 9999-12-31T23:59:59Z: later than any end the broker stores, and still a date that
+/// can be shown and added to.
+pub const FAR_FUTURE: i64 = 253_402_300_799;
+
+/// `time` in Unix seconds. A time that cannot be one, such as a clock before 1970,
+/// gives [`FAR_FUTURE`]: everything has then expired, instead of nothing.
+fn unix_secs(time: SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .map_or(FAR_FUTURE, |secs| secs.min(FAR_FUTURE))
 }
 
 /// The system clock.
@@ -104,9 +124,7 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now(&self) -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        unix_secs(SystemTime::now())
     }
 }
 
@@ -447,6 +465,8 @@ pub struct Requests {
     refusals: Arc<Refusals>,
     /// Signatures per commit signing grant per UTC day.
     commit_signing_per_day: u32,
+    /// The public half of the commit signing key, as last read for an agent.
+    signing_key: Arc<commit_signing::KnownKey>,
     /// Proxied calls per API grant per UTC day.
     proxy_calls_per_day: u32,
     /// Relay sessions per relay grant per UTC day.
@@ -596,6 +616,7 @@ impl Requests {
             limits: RequestLimits::default(),
             refusals: Arc::default(),
             commit_signing_per_day: SIGNATURES_PER_DAY,
+            signing_key: Arc::default(),
             proxy_calls_per_day: CALLS_PER_DAY,
             relay_sessions_per_day: SESSIONS_PER_DAY,
             github_token_per_hour: MINTS_PER_HOUR,

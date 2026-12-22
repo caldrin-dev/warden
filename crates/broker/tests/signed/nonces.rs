@@ -10,6 +10,7 @@ use warden_broker::requests::{self, Clock as _};
 use warden_broker::signed::NONCE_RETENTION_SECS;
 use warden_broker::testkit::TestBroker;
 use warden_broker::testkit::wait::HANG;
+use warden_broker_proto::{RequestStatus, Window};
 
 use super::{again, head, nonce_rows};
 
@@ -155,4 +156,45 @@ async fn sweep_loop_forgets_expired_nonces() {
     }
     stop.send_replace(true);
     sweeper.await.unwrap();
+}
+
+/// The sweep runs on its own, so it must not end for good what a repaired clock makes
+/// current again. A forgotten nonce would let a captured request in a second time.
+#[tokio::test]
+async fn nonces_and_pending_requests_survive_a_sweep_on_an_unusable_clock() {
+    let broker = TestBroker::new().await;
+    let key = broker.add_signing_agent("bot", Algorithm::Ed25519).await;
+    let (created, token) = broker
+        .create_request(
+            "bot",
+            TestBroker::pi_request("restart the job", Window::M15),
+        )
+        .await;
+    let parts = head(broker.signed_request(&key, "bot", "GET", "/v1/grants", Vec::new()));
+    let resp = broker.api_send(again(&parts, b"")).await;
+    assert_eq!(resp.status, StatusCode::OK);
+    let requests = &broker.state().requests;
+
+    let now = broker.clock.now();
+    broker.clock.set(requests::FAR_FUTURE);
+    assert_eq!(requests.sweep_expired().await.unwrap(), 0);
+    assert_eq!(requests.sweep_nonces().await.unwrap(), 0);
+    // Asking after the request changes nothing either, and it cannot be approved.
+    let bot = "bot".parse().unwrap();
+    requests
+        .status(&bot, &created.id, Duration::ZERO)
+        .await
+        .unwrap();
+    assert!(requests.pending_for_token(&token).await.is_err());
+
+    broker.clock.set(now);
+    let replay = broker.api_send(again(&parts, b"")).await;
+    assert_eq!(replay.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        requests
+            .status(&bot, &created.id, Duration::ZERO)
+            .await
+            .unwrap(),
+        RequestStatus::Pending
+    );
 }
