@@ -91,7 +91,7 @@ privileges include any elevation granted by the remote host.
 | Owner (phone, workstation) | Root of trust. Holds the passkey. Edits the 1Password vault. |
 | The warden host (its root, its container runtime) | Root of trust. Can read everything warden holds and act as warden. |
 | Agent (for example an AI coding agent on the owner's workstation) | Semi-trusted: well-intentioned but may be prompt-injected. Bounded by its stated goal, the approved window, and the targets and users the vault allows. It can request access and use what was granted, never approve it. |
-| warden server | Trusted. Holds a read-only 1Password Connect token in memory, and for short times what it reads with it: the SSH CA private key, from the read at an approval until the certificate is signed, the commit signing key while it signs (the release signing keys are read then too, to check that they are different keys, and dropped), the GitHub App's private key while it mints a token, API secrets during a call, and relay login credentials (see below). Answering an agent's question about a repository, it also reads the GitHub App's private key to mint a token it drops, and the release signing items, keys included; and for a `GET /v1/offers` it holds no recent answer to, it reads every target and API secret item, so every API secret value and relay credential is read and dropped unused. Compromise of the server is compromise of everything it brokers, so it is hardened accordingly. |
+| warden server | Trusted. Holds a read-only 1Password Connect token in memory, and for short times what it reads with it: the SSH CA private key, from the read at an approval until the certificate is signed, the commit signing key while it signs (the release signing keys are read then too, to check that they are different keys, and dropped), the GitHub App's private key while it mints a token (every agents' App key is also read at each release request, approval check and step, to compare with the release App's, and dropped), API secrets during a call, and relay login credentials (see below). Answering an agent's question about a repository, it also reads the GitHub App's private key to mint a token it drops, and the release signing items, keys included, and where one names the repository, every release App key and every agents' App key to compare them; and for a `GET /v1/offers` it holds no recent answer to, it reads every target and API secret item, so every API secret value and relay credential is read and dropped unused. Compromise of the server is compromise of everything it brokers, so it is hardened accordingly. |
 | 1Password Connect | Trusted secret backend. Reachable only from warden, on its own network, and unable to reach warden's listeners. |
 | Notifiers (Home Assistant Companion, ntfy, push providers) | Untrusted doorbells. They receive the goal text, the session label the agent stated, agent, target and a link to the approval page, and nothing else. They cannot approve anything. Which channels are used is fixed at startup from a compile-time set (`WARDEN_NOTIFY`); agents cannot influence it. |
 | Tailscale | Transport and network-level identity. The tailnet policy is the outer access control. |
@@ -1619,6 +1619,35 @@ This section covers the request, the approval and the tag, manifest and publish 
   revoked or ended and covers the step, and the grant is checked again once the step's
   `release_step_started` entry is written, so a revocation while the broker prepares a step
   stops it. If that entry cannot be written, the step stops there and stays used.
+- **The steps of a grant run one at a time.** A call for a grant under which another step still
+  runs is refused with nothing used, so the end of one step cannot end the grant under another. The
+  broker keeps this in memory: after a restart, no step runs.
+- **A step has a limited time.** The broker claims a step at most 15 seconds after the call came,
+  and calls GitHub for it at most 30 seconds after the claim. The call that publishes takes at most
+  12 of them, so that the reads after it, described below, still fit. A step it cannot claim in time is
+  refused with nothing used. One that runs out of time after the claim ends as one that GitHub did
+  not confirm. So the answer reaches a client that waits as long as
+  [the protocol](agent-protocol.md#release-grants-kindrelease) says, and a client that gave up
+  early does not have a step start behind its back.
+- **Every claimed step has an outcome in the log.** It is `release_tag_created`,
+  `release_manifest_signed`, `release_published`, `release_published_changed`,
+  `release_publish_unconfirmed`, or `release_step_failed` with the reason, for a step that was not
+  done, was done in part or whose result could not be recorded. None of them is throttled.
+  `release_refused` is not an outcome: it is a call that did not claim the step, such as a repeat,
+  and beyond 30 a minute per agent such calls are only counted. (Up to 0.27.0 it was also the entry
+  of a claimed step that failed.)
+- **An internal error of the broker does not lose the outcome.** Each step runs on a task of its own,
+  watched from another. If that task dies after the claim, the broker records
+  `release_publish_unconfirmed` for a publish, which tells the owner, and `release_step_failed` for a
+  tag or a manifest. A release already recorded as published gets `release_published_changed` instead,
+  as it was not compared with what was checked. The agent is told that the step may have taken effect
+  and not to call again.
+- **A stop of the broker during a step leaves its start.** The claim and the
+  `release_step_started` entry are written before GitHub is changed. A `release_step_started`
+  entry with none of the outcomes above after it, for the same grant and step, means that the broker
+  stopped before it recorded the outcome, or could not write to its log. The restarted broker does
+  not look for such entries and does not tell the owner. It refuses a repeat of the step and says that it may not have finished.
+  The release on GitHub shows what was done.
 - **The approve-finish re-check calls GitHub before the passkey assertion.** It mints a release
   App token and reads the commit and the tag. Only someone holding the approval token who has
   started a ceremony reaches it. It is not rate-limited. Accepted: the approval token is the
@@ -1656,11 +1685,20 @@ This section covers the request, the approval and the tag, manifest and publish 
   anyone with write access to the draft, the agent's routine token included, can replace one of
   the two files, or delete the tag, after the checks and before the publish (GitHub then creates
   an unsigned lightweight tag). The broker cannot prevent this. It narrows it to detection: it
-  compares the two files the release was published with, as GitHub's answer to the publish lists
-  them, and the tag object, with what it checked. When they differ it records
+  sets the release's tag name to the approved tag in the publish itself. It does not name the
+  approved commit there: GitHub refuses a target whose workflow files differ from the default
+  branch's to an App without the `workflows` permission, which the release App must not have. It then compares the release's tag name, the two files the release was
+  published with, as GitHub lists them, and the tag object, with what it checked. When they differ it records
   `release_published_changed`, tells the owner and refuses the call, though the release stays
   published. Such a release fails verification rather than passing it, so the cost is a burned
   version, as for the early publish below.
+- **A publish without a usable answer is looked up.** GitHub can publish the release and the answer
+  still be lost, cut or unreadable. After any such error the broker reads the release again by its
+  id, up to 5 times over 15 seconds, longer than GitHub works on one request. If it is public, the
+  broker records it, compares it and tells the owner of a difference, as above. If GitHub refused
+  the publish (`401`, `403`, `422` or `429`) and the release is a draft, or the last read still shows
+  a draft, the call says that it was not published. If the broker cannot tell, or the step's time is over, it records `release_publish_unconfirmed`, tells the owner and has the agent
+  not call again. Residual: a publish that GitHub completes after the last read is not noticed.
 - **Step calls refused before the claim are not rate-limited.** Each one mints a release App
   token and makes a few GitHub reads before it is refused (a tag that exists, a commit that
   moved, no draft, a swapped file). Only an agent holding an active release grant reaches them, so they cost
@@ -1672,6 +1710,11 @@ This section covers the request, the approval and the tag, manifest and publish 
   the broker finds the agent's active grant for them, and a call that matches none is refused.
   The tag ruleset should list this App as its only bypass actor (see
   [the release App](github-app.md#the-release-app)); warden does not check the ruleset.
+  A release App with the App id or the private key of an agents' App is refused, and so are
+  releases while the id or key of an agents' App item cannot be read to compare. This stops
+  releases only: agents' tokens are still issued from the agents' App, so where it is on the
+  ruleset's bypass list the owner must take it off. Items that name one App by its numeric id
+  and by its client id, with two of its keys, are not detected.
 - **Accepted: the agent's routine token can publish a draft early.** The broker's publish step
   refuses until the manifest it signed is on the draft, but that guards the broker's step only.
   The agent's [GitHub token](#github-tokens) has `contents` write, so the agent can publish or
@@ -1735,7 +1778,8 @@ What it exposes, and why that is accepted:
   names a repository and the broker says whether the agent App's installation covers it,
   whether commit signing is available, and whether a release signing key names it with a
   release App configured for its owner. When a signing key matches, the broker reads
-  and validates all release App keys without minting a release token. Nothing asks GitHub for the installation's list of repositories,
+  and validates all release App keys, and reads every agents' App key to compare with them,
+  without minting a release token. Nothing asks GitHub for the installation's list of repositories,
   and no route lists the repositories warden covers. The answer is the same for every agent.
 - **Neither route is audited.** They decide no access, create no request and notify no one,
   and the audit log records decisions and grants. The server log records each call with the

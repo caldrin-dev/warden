@@ -79,27 +79,43 @@ const OLD_BROKER_PERMISSIONS: &str = "the broker does not support extra GitHub p
                                       upgrade the broker before asking for them";
 
 /// Whether the broker whose `/v1/info` answer is `info` scopes GitHub grants to
-/// repositories. A broker that cannot be asked is treated as one that does not.
+/// repositories. A broker that cannot be asked is refused too, with the reason.
 ///
 /// # Errors
 /// [`Exit`] with [`EXIT_ERROR`] when it does not say so.
 pub(crate) fn scoped_or_refuse(info: Result<InfoResponse, CallError>) -> anyhow::Result<()> {
     match info {
         Ok(info) if info.scoped_github_tokens => Ok(()),
-        Ok(_) | Err(_) => Err(Exit::new(EXIT_ERROR, OLD_BROKER).into()),
+        answer => Err(not_supported(answer, OLD_BROKER).into()),
     }
 }
 
 /// Whether the broker whose `/v1/info` answer is `info` takes extra GitHub
 /// permissions (and so also scopes grants to repositories). A broker that cannot
-/// be asked is treated as one that does not.
+/// be asked is refused too, with the reason.
 ///
 /// # Errors
 /// [`Exit`] with [`EXIT_ERROR`] when it does not say so.
 fn permissions_or_refuse(info: Result<InfoResponse, CallError>) -> anyhow::Result<()> {
     match info {
         Ok(info) if info.scoped_github_tokens && info.github_token_permissions => Ok(()),
-        Ok(_) | Err(_) => Err(Exit::new(EXIT_ERROR, OLD_BROKER_PERMISSIONS).into()),
+        answer => Err(not_supported(answer, OLD_BROKER_PERMISSIONS).into()),
+    }
+}
+
+/// The refusal for a `/v1/info` answer that does not name a capability: `old_broker`
+/// when the broker answered (one that predates the route refuses it), and the error
+/// itself when it could not.
+fn not_supported(answer: Result<InfoResponse, CallError>, old_broker: &str) -> Exit {
+    match answer {
+        Err(e @ (CallError::Unavailable(_) | CallError::CallStopped(_))) => Exit::new(
+            EXIT_ERROR,
+            format!(
+                "cannot ask the broker what it supports: {e}. `warden doctor` checks the \
+                 connection"
+            ),
+        ),
+        _ => Exit::new(EXIT_ERROR, old_broker),
     }
 }
 

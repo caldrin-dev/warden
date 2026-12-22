@@ -62,7 +62,7 @@ it. The item holds that credential in **exactly one** of two fields:
   refused (warden performs no RSA or NIST-curve private-key operation): use
   a password for a target that cannot accept an Ed25519 key.
   Passphrase-protected keys are refused too.
-- `password`: the account's password, at least one character, used verbatim
+- `password`: the account's password, at least one character that is not a space, used verbatim
   (surrounding spaces included). The Server category's built-in `password`
   field can hold it.
 
@@ -245,6 +245,15 @@ its tokens only inside the broker and hands them to no one. It has no installati
 the broker finds the App's installation on the repository when it needs it. The App's setup on
 GitHub is in [The release App](github-app.md#the-release-app). The broker checks every tagged item before selecting one.
 An invalid item blocks all releases.
+
+It must be another App than every one in [GitHub App](#github-app), whichever owner each serves:
+agents' tokens would otherwise come from the App that may bypass your tag ruleset. warden refuses
+all releases when a release App has the same `app_id` or the same private key as an agents' App, or
+when the `app_id` or `private_key` of an agents' App item cannot be read to compare. That refuses
+releases only: agents' tokens keep being issued from that App, so take the agents' App off the
+ruleset's bypass list and list a second App there instead. warden asks GitHub nothing for this, so it cannot
+tell when one item holds the App's numeric id and the other its client id, each with a different
+private key of that App. Use the same kind of id in both items.
 
 | Field | Rule |
 |---|---|

@@ -7,8 +7,8 @@ use ssh_key::PublicKey;
 use warden_broker_proto::release::RepoName;
 
 use super::{
-    CA_TAG, ItemSummary, KeyItem, OnePasswordConnect, RELEASE_APP_TAG, RELEASE_SIGNING_TAG,
-    SecretField, app_owner, check_id, with_tag,
+    CA_TAG, GITHUB_APP_TAG, ItemSummary, KeyItem, OnePasswordConnect, RELEASE_APP_TAG,
+    RELEASE_SIGNING_TAG, SecretField, app_owner, check_id, with_tag,
 };
 use crate::policy::release_app::parse_item as parse_release_app;
 use crate::policy::release_signing::{
@@ -179,14 +179,42 @@ impl OnePasswordConnect {
             .ok_or(PolicyError::NoReleaseKey)
     }
 
-    /// Check every mapping before selecting one. No order-dependent fallback.
+    /// The id and key of every agents' App among `items`, to tell a release App from
+    /// them. Nothing else of their items is read, so nothing else in one refuses a
+    /// release.
+    async fn agent_app_keys_among(
+        &self,
+        items: &[ItemSummary],
+    ) -> Result<Vec<ReleaseAppKey>, PolicyError> {
+        let unreadable = || {
+            PolicyError::ReleaseApp(
+                "the agents' GitHub App cannot be read, so nothing says the release App is another App; fix it first".to_owned(),
+            )
+        };
+        let mut apps = Vec::new();
+        for summary in with_tag(items, GITHUB_APP_TAG)? {
+            check_id(&summary.id)?;
+            let body = self.vault_bytes(&["items", &summary.id]).await?;
+            let item: KeyItem = serde_json::from_slice(&body).map_err(|_| unreadable())?;
+            drop(body);
+            // An App is an id and a key in both kinds of item.
+            apps.push(parse_release_app(&summary.title, &item.fields).map_err(|_| unreadable())?);
+        }
+        Ok(apps)
+    }
+
+    /// Check every mapping before selecting one. No order-dependent fallback. An App
+    /// that is also an agents' App fails them all: agents' tokens would come from the
+    /// App that may bypass a tag ruleset.
     pub(super) async fn release_apps(
         &self,
     ) -> Result<Vec<(Option<String>, ReleaseAppKey)>, PolicyError> {
-        let summaries = self.tagged(RELEASE_APP_TAG).await?;
+        let items = self.summaries().await?;
+        let summaries = with_tag(&items, RELEASE_APP_TAG)?;
         if summaries.is_empty() {
             return Err(PolicyError::NoReleaseApp);
         }
+        let agent_apps = self.agent_app_keys_among(&items).await?;
         let multiple = summaries.len() > 1;
         let mut apps = Vec::new();
         let mut owners = std::collections::HashSet::new();
@@ -210,6 +238,12 @@ impl OnePasswordConnect {
             }
             let app =
                 parse_release_app(&summary.title, &item.fields).map_err(PolicyError::ReleaseApp)?;
+            if agent_apps.iter().any(|agent| app.is_agents_app(agent)) {
+                return Err(PolicyError::ReleaseApp(format!(
+                    "item \"{}\": this is also the agents' GitHub App (the same App id or private key); releases need a second App",
+                    summary.title
+                )));
+            }
             apps.push((owner, app));
         }
         Ok(apps)

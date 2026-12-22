@@ -461,7 +461,35 @@ async fn changelog_of_more_than_a_mebibyte_is_unreadable() {
 }
 
 #[tokio::test]
-async fn release_list_may_be_large_but_other_answers_may_not() {
+async fn answers_that_repeat_a_large_commit_message_are_read_up_to_1_mib() {
+    let (upstream, api, _repo) = fixture().await;
+    history(&upstream);
+    let client = connect(&api).await;
+    let fake = upstream.github_release();
+    let compare = format!("...{}", sha('3'));
+    let with_message = |len: usize| {
+        let commits = json!([{"commit": {"message": "x".repeat(len)}}]);
+        Scripted::with_body(
+            200,
+            json!({"status": "ahead", "commits": commits}).to_string(),
+        )
+    };
+    fake.answer_path_with(&compare, with_message(100 * 1024));
+    let tags = json!([{"name": "v1.2.3", "note": "x".repeat(100 * 1024)}]).to_string();
+    fake.answer_path_with("/tags", Scripted::with_body(200, tags));
+    assert!(client.on_default_branch(&id('1')).await.unwrap());
+    assert_eq!(client.release_tags().await.unwrap(), [tag("v1.2.3")]);
+
+    fake.answer_normally();
+    fake.answer_path_with(&compare, with_message(1024 * 1024));
+    assert_eq!(
+        client.on_default_branch(&id('1')).await.unwrap_err(),
+        GithubError::Unreadable
+    );
+}
+
+#[tokio::test]
+async fn release_list_may_be_large_but_must_be_a_list_of_releases() {
     let (upstream, api, _repo) = fixture().await;
     let client = connect(&api).await;
     let releases: Vec<Value> = (0..100)
@@ -482,7 +510,7 @@ async fn release_list_may_be_large_but_other_answers_may_not() {
             .unwrap()
             .is_some()
     );
-    // The same size is too much for a commit.
+    // The same answer is not a commit.
     upstream
         .github_release()
         .answer_everything_with(Scripted::with_body(200, list));

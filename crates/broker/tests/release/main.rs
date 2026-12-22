@@ -13,9 +13,11 @@ use warden_broker_proto::release::RepoName;
 mod approve;
 mod audit_first;
 mod automatic;
+mod broken_off;
 mod manifest;
 mod publish;
 mod publish_changed;
+mod publish_outcome;
 mod request;
 mod steps;
 mod tag;
@@ -44,6 +46,8 @@ enum Shape {
     TagOnly,
     /// Publish the draft, with no manifest.
     PublishOnly,
+    /// Tag and sign a manifest, without publishing.
+    TagAndManifest,
 }
 
 /// A broker with the release App and a release key for [`REPO`], a fake GitHub
@@ -58,6 +62,11 @@ struct Harness {
 }
 
 async fn harness(shape: Shape) -> Harness {
+    harness_with(shape, |api| api).await
+}
+
+/// [`harness`], with the broker's access to GitHub changed by `adjust`.
+async fn harness_with(shape: Shape, adjust: impl FnOnce(GithubApi) -> GithubApi) -> Harness {
     let upstream = HttpsUpstream::start().await;
     let origin: url::Url = upstream.origin().parse().unwrap();
     let api = GithubApi::pinned(
@@ -67,13 +76,14 @@ async fn harness(shape: Shape) -> Harness {
         origin.join("uploads").unwrap(),
         upstream.ca_pem().as_bytes().to_vec(),
     );
-    let broker = TestBroker::with_github_api(api).await;
+    let broker = TestBroker::with_github_api(adjust(api)).await;
     broker.clock.set(NOW);
     let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
     let (manifest, publish) = match shape {
         Shape::Everything => (Some(MANIFEST), true),
         Shape::TagOnly => (None, false),
         Shape::PublishOnly => (None, true),
+        Shape::TagAndManifest => (Some(MANIFEST), false),
     };
     broker.backend.add_release_key(ReleaseSigningKey::for_tests(
         REPO,

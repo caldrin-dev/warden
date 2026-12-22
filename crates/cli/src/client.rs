@@ -61,12 +61,15 @@ pub struct Client {
     auth: Auth,
 }
 
-/// The HTTP client every call uses: bounded connect and total time (long
-/// polls hold the request for up to [`MAX_WAIT_SECS`]), no redirects.
+/// The longest a call takes, unless it has a limit of its own. Long polls hold the
+/// request for up to [`MAX_WAIT_SECS`].
+const CALL_TIMEOUT: Duration = Duration::from_secs(MAX_WAIT_SECS + 20);
+
+/// The HTTP client every call uses: bounded connect and total time, no redirects.
 fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(MAX_WAIT_SECS + 20))
+        .timeout(CALL_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("warden/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -174,19 +177,23 @@ impl Client {
         url: Url,
         body: Option<Vec<u8>>,
     ) -> Result<Response, CallError> {
-        self.call_noting(method, url, body, "").await
+        self.call_noting(method, url, body, CALL_TIMEOUT, "").await
     }
 
-    /// Like [`call`](Self::call), with `if_sent` added to the error of a call that
-    /// got no answer but may have reached the broker.
+    /// Like [`call`](Self::call), for at most `timeout`, with `if_sent` added to the
+    /// error of a call that got no answer but may have reached the broker.
     async fn call_noting(
         &self,
         method: Method,
         url: Url,
         body: Option<Vec<u8>>,
+        timeout: Duration,
         if_sent: &str,
     ) -> Result<Response, CallError> {
-        let mut req = self.http.request(method.clone(), url.clone());
+        let mut req = self
+            .http
+            .request(method.clone(), url.clone())
+            .timeout(timeout);
         match &self.auth {
             Auth::Device(name) => {
                 req = req.header(
@@ -372,7 +379,7 @@ impl Client {
         let url = self.url(&format!("v1/grants/{id}/http"))?;
         let body = Some(json_body(call)?);
         let resp = self
-            .call_noting(Method::POST, url, body, MAY_HAVE_TAKEN_EFFECT)
+            .call_noting(Method::POST, url, body, CALL_TIMEOUT, MAY_HAVE_TAKEN_EFFECT)
             .await?;
         json_noting(resp, StatusCode::OK, MAY_HAVE_TAKEN_EFFECT).await
     }
