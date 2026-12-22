@@ -32,6 +32,9 @@ All notable changes to this project are recorded here. The format follows
   the configured name, and `connect.vault` fails in doctor. Before upgrading, check that
   only one has it.
 - An item that Connect reports as archived or deleted counts as absent.
+- The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
+  (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
+  change needs no database migration.
 
 ## [0.27.0] - 2026-12-19
 
