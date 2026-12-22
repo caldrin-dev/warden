@@ -21,6 +21,12 @@ on:
 
 permissions: {}
 
+# A newer push to a pull request, or an edit, replaces the older run, whose result the
+# newer one supersedes, to free its runner. Any other run has a group of its own, so nothing cancels it or makes it wait.
+concurrency:
+  group: dco-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   dco:
     if: github.event_name == 'pull_request'
