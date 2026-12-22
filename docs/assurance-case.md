@@ -284,7 +284,7 @@ such path, which was searched for on the date above.
 | Weakness | How it is countered | Limit |
 |---|---|---|
 | Memory corruption (CWE-787 and others) | Rust with `unsafe_code = "forbid"` in every crate of the workspace ([`Cargo.toml`](../Cargo.toml)). | Dependencies contain `unsafe`. |
-| Integer overflow (CWE-190) | Release builds panic instead of wrapping (`overflow-checks` in [`Cargo.toml`](../Cargo.toml)), as test builds do, so a wrapped limit or expiry is never used. | A panic ends the task it is in. An `as` conversion is not covered: clippy's `cast_*` lints refuse the lossy ones. |
+| Integer overflow (CWE-190) | Release builds panic instead of wrapping (`overflow-checks` in [`Cargo.toml`](../Cargo.toml)), as test builds do. | A panic ends the task it is in, or a CLI command. Not covered are `as` conversions, where clippy's `cast_*` lints refuse the lossy ones, atomic counters and arithmetic in SQL. |
 | SQL injection (CWE-89) | Every query is a constant string with bound parameters (`sqlx`); no query is built with `format!`. | |
 | Cross-site scripting (CWE-79) | `maud` escapes by default and `PreEscaped` is not used. The CSP allows only same-origin scripts and styles. [`warden.js`](../crates/broker/src/approval/warden.js) builds DOM text nodes. `every_page_renders_self_contained` fails on inline styles, external origins or other scripts. | |
 | Cross-site request forgery (CWE-352) | `require_same_origin_json`: every state-changing request needs the exact `Origin` and a JSON content type. | |

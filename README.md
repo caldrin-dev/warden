@@ -515,6 +515,13 @@ version = "1.2.3"
 reason = "Oldest release without RUSTSEC-2026-0001"
 ```
 
+cargo refuses to lock such a version until it is told otherwise, for that command
+only:
+
+```sh
+CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p some-crate --precise "$VERSION"
+```
+
 The maintainer also approved `pin-project-lite` 0.2.19 for its upstream
 soundness fix after all older compatible releases were yanked. The checker
 accepts that report for this version only.
