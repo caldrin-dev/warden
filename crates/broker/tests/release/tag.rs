@@ -8,7 +8,7 @@ use warden_broker::testkit::github_app::RSA2048_PKCS8;
 use warden_broker::testkit::github_release::signed_tag_object;
 use warden_broker::testkit::upstream::Scripted;
 use warden_broker_proto::Id;
-use warden_broker_proto::release::{NO_ACTIVE_GRANT, STEP_DONE, STEP_NOT_IN_GRANT, TagResponse};
+use warden_broker_proto::release::{NO_ACTIVE_GRANT, STEP_NOT_IN_GRANT, STEP_USED, TagResponse};
 
 use super::{HEAD, Harness, NOW, PARENT, REPO, Shape, TAG, approved, harness, repo};
 
@@ -121,19 +121,19 @@ async fn tag_step_refuses_on_id_mismatch() {
         Scripted::with_body(201, json!({"sha": "f".repeat(40)}).to_string()),
     );
     let response = call(&h).await;
-    assert_eq!(
-        response.status,
-        StatusCode::BAD_GATEWAY,
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+    assert!(
+        error(&response).contains("the step is used"),
         "{}",
         response.body
     );
     assert_eq!(posts(&h, "/git/refs"), 0, "no ref was created");
     assert!(claimed(&h, release.grant_id()).await, "the step is used");
-    assert!(types(&h).contains(&"release_refused".to_owned()));
+    assert!(types(&h).contains(&"release_step_failed".to_owned()));
     github.answer_normally();
     let again = call(&h).await;
     assert_eq!(again.status, StatusCode::CONFLICT);
-    assert_eq!(error(&again), STEP_DONE);
+    assert_eq!(error(&again), STEP_USED);
 }
 
 #[tokio::test]
@@ -143,7 +143,7 @@ async fn tag_step_runs_once() {
     assert_eq!(call(&h).await.status, StatusCode::OK);
     let again = call(&h).await;
     assert_eq!(again.status, StatusCode::CONFLICT);
-    assert_eq!(error(&again), STEP_DONE);
+    assert_eq!(error(&again), STEP_USED);
     assert_eq!(posts(&h, "/git/tags"), 1);
 }
 
@@ -275,18 +275,14 @@ async fn tag_step_that_fails_at_github_after_the_claim_stays_used() {
     let github = h.upstream.github_release();
     github.answer_path_with("/git/tags", Scripted::with_body(500, "{}".to_owned()));
     let response = call(&h).await;
-    assert_eq!(
-        response.status,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "{}",
-        response.body
-    );
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+    assert!(error(&response).contains("the step is used; do not call again"));
     assert!(claimed(&h, release.grant_id()).await, "the step is used");
-    assert!(types(&h).contains(&"release_refused".to_owned()));
+    assert!(types(&h).contains(&"release_step_failed".to_owned()));
     github.answer_normally();
     let again = call(&h).await;
     assert_eq!(again.status, StatusCode::CONFLICT);
-    assert_eq!(error(&again), STEP_DONE);
+    assert_eq!(error(&again), STEP_USED);
 }
 
 #[tokio::test]

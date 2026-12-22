@@ -12,29 +12,29 @@ use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest as _, Sha256};
+use warden_broker_proto::AgentName;
 use warden_broker_proto::release::{
     ManifestResponse, ReleaseTarget, STEP_NOT_IN_GRANT, SignManifestRequest,
 };
-use warden_broker_proto::{AgentName, Id};
 
 use super::{
-    BAD_BODY, Ready, claim, github_failed, prepare, record_refusal, record_start, refused,
+    BAD_BODY, Progress, Ready, Recorded, StepError, StepFailure, claim, connect, end,
+    end_grant_if_done, github_failed, github_failed_after_claim, prepare, record_start, refused,
+    supervised,
 };
 use crate::AppState;
 use crate::api::{ApiJson, Failure};
 use crate::audit::AuditEvent;
-use crate::github_release::ReleaseClient;
+use crate::github_release::{Release, ReleaseClient};
 use crate::identity::AuthedAgent;
+use crate::policy::ReleaseSigningKey;
 use crate::release_signing::{check_manifest, sign_manifest};
-use crate::requests::{ReleaseStep, RequestError};
+use crate::requests::{ActiveRelease, ReleaseStep, RequestError};
 
 /// The tag has no release.
 pub(super) const NO_DRAFT: &str = "the tag has no draft release";
 /// The release was published already.
 pub(super) const PUBLISHED: &str = "the release is already published";
-
-/// The broker could not sign the manifest; nothing more is said.
-const SIGNING_FAILED: &str = "signing the manifest failed";
 
 /// `POST /v1/release/manifest`. Runs on its own task, so that a disconnecting
 /// agent can neither stop it halfway nor keep it out of the audit log.
@@ -46,24 +46,22 @@ pub(in crate::api) async fn manifest(
 ) -> Result<Json<ManifestResponse>, Failure> {
     let body = body.map(|ApiJson(request)| request);
     let key = identity.map(|axum::Extension(id)| id.0);
-    tokio::spawn(audited(state, agent, key, body))
-        .await
-        .map_err(|_| Failure::Request(RequestError::Internal("release step task failed")))?
-        .map(Json)
+    supervised(
+        state,
+        agent,
+        ReleaseStep::Manifest,
+        |state, agent, progress| async move {
+            sign(&state, &agent, key.as_deref(), body, &progress).await
+        },
+    )
+    .await
 }
 
-async fn audited(
-    state: AppState,
-    agent: AgentName,
-    key: Option<String>,
-    body: Result<SignManifestRequest, Failure>,
-) -> Result<ManifestResponse, Failure> {
-    let mut grant_id = None;
-    let result = sign(&state, &agent, key.as_deref(), body, &mut grant_id).await;
-    if let Err(failure) = &result {
-        record_refusal(&state, &agent, ReleaseStep::Manifest, grant_id, failure).await;
-    }
-    result
+/// The manifest to attach, checked, and the draft it goes to.
+struct Checked {
+    name: String,
+    bytes: Vec<u8>,
+    draft: Release,
 }
 
 async fn sign(
@@ -71,8 +69,8 @@ async fn sign(
     agent: &AgentName,
     authenticated_key: Option<&str>,
     body: Result<SignManifestRequest, Failure>,
-    seen: &mut Option<Id>,
-) -> Result<ManifestResponse, Failure> {
+    progress: &Progress,
+) -> Result<ManifestResponse, StepError> {
     let step = ReleaseStep::Manifest;
     let (target, request) = match body {
         Ok(request) => (
@@ -84,92 +82,116 @@ async fn sign(
         ),
         Err(failure) => (Err(failure), None),
     };
-    let (target, Ready { release, key, app }) =
-        prepare(state, agent, authenticated_key, target, step, seen).await?;
+    let (target, ready) = prepare(state, agent, authenticated_key, target, step, progress).await?;
+    let Ready {
+        release,
+        key,
+        app,
+        claim_by,
+    } = ready;
     let grant = release.grant();
     // `prepare` returned, so the body parsed.
     let request = request.ok_or_else(|| refused(StatusCode::BAD_REQUEST, BAD_BODY))?;
 
     // The grant covers the step, and the key is the one the owner approved: its
     // manifest spec says what the file is called and which namespace signs it.
-    let spec = key
+    let name = key
         .manifest()
-        .ok_or_else(|| refused(StatusCode::CONFLICT, STEP_NOT_IN_GRANT))?;
-    let expected_name = spec.file_name(grant.tag.version());
+        .ok_or_else(|| refused(StatusCode::CONFLICT, STEP_NOT_IN_GRANT))?
+        .file_name(grant.tag.version());
     let bytes = STANDARD
         .decode(request.content_b64.as_bytes())
         .map_err(|_| refused(StatusCode::BAD_REQUEST, BAD_BODY))?;
-    check_manifest(&expected_name, grant.tag.version(), &request.name, &bytes)
+    check_manifest(&name, grant.tag.version(), &request.name, &bytes)
         .map_err(|e| refused(StatusCode::BAD_REQUEST, e.to_string()))?;
 
     // Read-only checks, before the step is claimed.
-    let now = state.clock.now();
-    let github = ReleaseClient::connect(&state.github, &app, &grant.repository, now)
-        .await
-        .map_err(|e| github_failed(agent, step, &e))?;
-    drop(app);
+    let github = connect(state, agent, &release, app, step, claim_by).await?;
     let draft = github
         .release_for_tag(&grant.tag)
         .await
         .map_err(|e| github_failed(agent, step, &e))?
         .ok_or_else(|| refused(StatusCode::CONFLICT, NO_DRAFT))?;
     if !draft.draft {
-        return Err(refused(StatusCode::CONFLICT, PUBLISHED));
+        return Err(refused(StatusCode::CONFLICT, PUBLISHED).into());
     }
-    claim(state, agent, &target, &release, step).await?;
+    let checked = Checked { name, bytes, draft };
+    let github = claim(state, agent, &target, &release, step, github, progress).await?;
+    let attached = attach(state, agent, &github, &release, key, checked, progress).await;
+    end(state, agent, &release, step, attached, progress).await
+}
 
-    let signature = sign_manifest(&key, spec.namespace(), &bytes).map_err(|_| {
-        tracing::error!(agent = %agent, "signing the release manifest failed");
-        refused(StatusCode::INTERNAL_SERVER_ERROR, SIGNING_FAILED)
-    })?;
-    let signature_name = format!("{expected_name}.sig");
+/// Sign the manifest and attach it with its signature, once the manifest step of
+/// `release` is claimed.
+async fn attach(
+    state: &AppState,
+    agent: &AgentName,
+    github: &ReleaseClient<'_>,
+    release: &ActiveRelease,
+    key: ReleaseSigningKey,
+    Checked { name, bytes, draft }: Checked,
+    progress: &Progress,
+) -> Result<ManifestResponse, StepFailure> {
+    let step = ReleaseStep::Manifest;
+    let grant = release.grant();
+    let signature = key
+        .manifest()
+        .and_then(|spec| sign_manifest(&key, spec.namespace(), &bytes).ok())
+        .ok_or(StepFailure::NotSigned)?;
     drop(key);
+    let signature_name = format!("{name}.sig");
     let sha256 = hex::encode(Sha256::digest(&bytes));
-    record_start(state, agent, &release, step, Some(sha256.clone())).await?;
+    record_start(state, agent, release, step, Some(sha256.clone())).await?;
     for old in draft
         .assets
         .iter()
-        .filter(|asset| asset.name == expected_name || asset.name == signature_name)
+        .filter(|asset| asset.name == name || asset.name == signature_name)
     {
         github
             .delete_asset(old.id)
             .await
-            .map_err(|e| github_failed(agent, step, &e))?;
+            .map_err(|e| github_failed_after_claim(agent, step, &e))?;
     }
-    github
-        .upload_asset(draft.id, &expected_name, &bytes)
-        .await
-        .map_err(|e| github_failed(agent, step, &e))?;
-    github
-        .upload_asset(draft.id, &signature_name, signature.as_bytes())
-        .await
-        .map_err(|e| github_failed(agent, step, &e))?;
+    for (file, content) in [
+        (&name, bytes.as_slice()),
+        (&signature_name, signature.as_bytes()),
+    ] {
+        github
+            .upload_asset(draft.id, file, content)
+            .await
+            .map_err(|e| github_failed_after_claim(agent, step, &e))?;
+    }
 
     let signature_sha256 = hex::encode(Sha256::digest(signature.as_bytes()));
-    state
+    // Both are tried: the files are attached whichever of the two fails.
+    let kept = state
         .requests
         .record_manifest(release.grant_id(), &sha256, &signature_sha256)
-        .await?;
-    state
+        .await;
+    let recorded = state
         .audit
         .append(AuditEvent::ReleaseManifestSigned {
             grant_id: release.grant_id().clone(),
             agent: agent.clone(),
             repository: grant.repository.clone(),
             tag: grant.tag.clone(),
-            name: expected_name.clone(),
+            name: name.clone(),
             sha256: sha256.clone(),
         })
         .await
-        .map_err(RequestError::from)?;
-    // If this fails the grant simply runs out its window, which gives no step back.
-    if let Err(e) = state.requests.end_if_done(release.grant_id(), now).await {
-        tracing::warn!(error = %e, "could not end the release grant");
+        .map_err(RequestError::from);
+    if recorded.is_ok() {
+        progress.recorded(Recorded::Outcome);
+    }
+    end_grant_if_done(state, release).await;
+    if let Err(e) = kept.and(recorded.map(drop)) {
+        tracing::error!(grant = %release.grant_id(), error = %e, "could not record a signed release manifest");
+        return Err(StepFailure::ManifestUnrecorded);
     }
     tracing::info!(agent = %agent, grant = %release.grant_id(), "release manifest signed");
     Ok(ManifestResponse {
         grant_id: release.grant_id().clone(),
-        name: expected_name,
+        name,
         signature_name,
         sha256,
     })

@@ -161,6 +161,34 @@ impl GithubReleaseFake {
         self.with(repo, |r| r.fail_tag_reads_after_publish(count));
     }
 
+    /// When `repo`'s next release is published, first give its release `release` the
+    /// tag name `tag`, as a write landing just before the publish would.
+    pub fn rename_tag_before_publish(&self, repo: &RepoName, release: u64, tag: &str) {
+        self.with(repo, |r| r.rename_tag_before_publish(release, tag));
+    }
+
+    /// Do `repo`'s next publish, but answer it with `answer`.
+    pub fn answer_next_publish_with(&self, repo: &RepoName, answer: Scripted) {
+        self.with(repo, |r| r.answer_next_publish_with(answer));
+    }
+
+    /// Answer `repo`'s next publish with `answer`, and do not do it.
+    pub fn refuse_next_publish_with(&self, repo: &RepoName, answer: Scripted) {
+        self.with(repo, |r| r.refuse_next_publish_with(answer));
+    }
+
+    /// Answer the next `count` reads of one of `repo`'s releases by its id with a
+    /// server error.
+    pub fn fail_release_reads(&self, repo: &RepoName, count: u32) {
+        self.with(repo, |r| r.fail_release_reads(count));
+    }
+
+    /// The tag name of the release `id`, as the fake holds it now.
+    #[must_use]
+    pub fn release_tag_name(&self, repo: &RepoName, id: u64) -> Option<String> {
+        self.with(repo, |r| r.release_tag_name(id))
+    }
+
     /// The id the ref `refs/tags/<tag>` points at.
     #[must_use]
     pub fn ref_target(&self, repo: &RepoName, tag: &str) -> Option<String> {

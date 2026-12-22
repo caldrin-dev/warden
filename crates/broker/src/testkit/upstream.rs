@@ -67,6 +67,8 @@ pub struct Scripted {
     pub chunked: bool,
     /// Send just headers and leave the response open until disconnected.
     pub stall_body: bool,
+    /// Whether the connection breaks after the body, before the answer's end.
+    pub cut: bool,
 }
 
 impl Scripted {
@@ -80,7 +82,15 @@ impl Scripted {
             gate: None,
             chunked: false,
             stall_body: false,
+            cut: false,
         }
+    }
+
+    /// Break the connection after the body, before the answer's end.
+    #[must_use]
+    pub const fn cut(mut self) -> Self {
+        self.cut = true;
+        self
     }
 
     /// `status` with `body`.
@@ -655,6 +665,11 @@ pub(super) async fn answer_scripted(scripted: Scripted) -> Response {
     }
     let body = if scripted.stall_body {
         Body::from_stream(tokio_stream::pending::<std::io::Result<axum::body::Bytes>>())
+    } else if scripted.cut {
+        Body::from_stream(tokio_stream::iter([
+            Ok(Bytes::from(scripted.body)),
+            Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+        ]))
     } else if scripted.chunked {
         in_chunks(scripted.body)
     } else {

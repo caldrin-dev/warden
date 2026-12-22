@@ -714,7 +714,7 @@ commit and signed by the repository's release key, leaves out the first.
 
 The broker takes each step itself, under the grant, when you ask. Each runs **once**: it is
 recorded as used before the broker acts, and a repeat is refused even when the first attempt
-failed, so ask the owner again. Each names the repository and tag, and fails closed with the
+failed. Each names the repository and tag, and fails closed with the
 broker's fixed message and a non-zero exit. With no active grant the message says to run
 `warden request release`.
 
@@ -754,6 +754,20 @@ published v1.2.3
   checked, the call fails with `409` after publishing, the broker tells the owner, and the
   release stays public: do not call again, tell the owner.
 
+The message of a step that failed says what to do next:
+
+- **It says that the step is used**, or was already used or done: do not call again. Check the
+  release on GitHub, and if something is left to do, ask for a new release for the same tag and
+  commit.
+- **It says that the release was or may have been published, or that the step may have taken
+  effect:** do not call again. Check the release on GitHub and tell the owner. The second one comes
+  from the CLI, when the broker's answer was lost, or from the broker, when it failed during the step.
+- **It says that another call is still running:** this call used nothing, but the other one may be
+  your own earlier call for the same step. Once it has finished, check the release on GitHub, and
+  call again only if the step is still to do.
+- **Any other refusal**, such as `the tag has no draft release` or `nothing was used`, came before
+  the step was used. Fix what it names, then call again under the same grant.
+
 An example session for a repository that only needs a signed tag (no `manifest` in its release
 item, and its own workflow publishes), where the approved step is to create the
 tag:
@@ -772,8 +786,9 @@ only the steps left. When the owner approves it, the earlier grant for that rele
 only the new one is active.
 
 For warden's own releases, `scripts/sign-release.sh` checks the signed manifest after
-`sign-manifest`: publish only after it printed Signed for the tag. If it fails after
-signing, do not publish; ask for a new release for the same tag and commit.
+`sign-manifest`: publish only after it printed Signed for the tag. If it fails
+after signing, do not publish; ask for a new release for the same tag and commit. If warden refused
+to sign, its message says whether the step is used, as above.
 
 A step refused for `policy changed; request access again` means the release item (the key, the
 tagger, the manifest's name and namespace, or the publish setting) or the release App changed

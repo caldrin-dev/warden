@@ -796,8 +796,8 @@ script again (or `systemctl restart warden-firewall`) after you edit it.
   through and allows `api.github.com` by its server name (SNI).
   [Releases](github-app.md#the-release-app) also need `uploads.github.com`, where the broker
   attaches the manifest to the draft release. Allow its addresses too (resolve them, or
-  use the relay by name). Without them the manifest step fails with `503` "GitHub could
-  not complete the step; try again later", and the step stays used. Name resolution needs no rule: Docker's embedded
+  use the relay by name). Without them the manifest step fails with `409` "GitHub could
+  not complete the step, and the step is used". Name resolution needs no rule: Docker's embedded
   DNS resolver answers inside the container and queries upstream from the
   host.
 - An address rule pins an IP, not a name. If an origin's addresses change

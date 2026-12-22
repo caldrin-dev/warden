@@ -122,7 +122,9 @@ async fn a_tag_that_cannot_be_read_back_is_recorded_and_refused() {
     let response = publish(&h).await;
     assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
     assert!(
-        response.body.contains("do not call again"),
+        response.body.contains(
+            "changed, or could not be compared, after they were checked; do not call again"
+        ),
         "{}",
         response.body
     );

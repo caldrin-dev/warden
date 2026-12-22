@@ -88,6 +88,18 @@ pub struct Release {
     pub assets: Vec<Asset>,
 }
 
+/// What one release is now: read by its id, or as the answer to its publish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseState {
+    /// Whether it is a draft.
+    pub draft: bool,
+    /// Whether its tag name is the one asked about.
+    pub has_tag_name: bool,
+    /// Its assets, or `None` when they are not understood. That is not an error, so
+    /// that a release that is public is never taken for one that could not be read.
+    pub assets: Option<Vec<Asset>>,
+}
+
 /// A file attached to a release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asset {
@@ -288,17 +300,23 @@ impl ReleaseClient<'_> {
     }
 
     async fn send(&self, request: Call) -> Result<Zeroizing<Vec<u8>>, GithubError> {
-        call(self.api, self.token.token.expose_secret(), request).await
+        self.in_time(call(self.api, self.token.token.expose_secret(), request))
+            .await?
     }
 
-    /// A good answer to a `GET` of `rest`, as JSON.
+    /// A good answer to a `GET` of `rest`, as JSON. It may be large: most of these
+    /// answers repeat text that others wrote, such as commit messages, and one too
+    /// large to read would refuse every release of that commit.
     async fn get<T: DeserializeOwned>(
         &self,
         rest: &[&str],
         query: &[(&str, &str)],
     ) -> Result<T, GithubError> {
         let url = self.api_url(rest, query)?;
-        let request = Call::json(Method::GET, url, Payload::Empty, StatusCode::OK);
+        let request = Call {
+            limit: MAX_LARGE_BYTES,
+            ..Call::json(Method::GET, url, Payload::Empty, StatusCode::OK)
+        };
         parse(&self.send(request).await?)
     }
 
@@ -519,12 +537,9 @@ impl ReleaseClient<'_> {
     /// the release's assets are not understood; another [`GithubError`] when the
     /// list cannot be read.
     pub async fn release_for_tag(&self, tag: &ReleaseTag) -> Result<Option<Release>, GithubError> {
-        let url = self.api_url(&["releases"], &[("per_page", RELEASES_PER_PAGE)])?;
-        let request = Call {
-            limit: MAX_LARGE_BYTES,
-            ..Call::json(Method::GET, url, Payload::Empty, StatusCode::OK)
-        };
-        let all: Vec<ReleaseAnswer> = parse(&self.send(request).await?)?;
+        let all: Vec<ReleaseAnswer> = self
+            .get(&["releases"], &[("per_page", RELEASES_PER_PAGE)])
+            .await?;
         let mut found = all
             .into_iter()
             .filter(|release| release.tag_name == tag.as_str());
@@ -534,14 +549,10 @@ impl ReleaseClient<'_> {
         if found.next().is_some() {
             return Err(GithubError::Unreadable);
         }
-        let assets: Vec<AssetAnswer> = parse_value(release.assets)?;
         Ok(Some(Release {
             id: release.id,
             draft: release.draft,
-            assets: assets
-                .into_iter()
-                .map(Asset::try_from)
-                .collect::<Result<_, _>>()?,
+            assets: assets(release.assets)?,
         }))
     }
 
@@ -588,44 +599,76 @@ impl ReleaseClient<'_> {
         self.send(request).await.map(drop)
     }
 
-    /// Publish the draft `release` of `tag`, and return the release as GitHub's
-    /// answer shows it once published, with the assets it was published with.
+    /// Publish the draft `release` as the release of `tag`, and return the release as
+    /// GitHub's answer shows it once published, with the assets it was published with.
     ///
-    /// GitHub has no conditional publish, so a caller that checked the draft
-    /// compares these assets with what it checked.
+    /// The call sets the release's tag name to `tag`. It names no target commit: GitHub
+    /// refuses one whose workflow files differ from the default branch's to a token
+    /// without the `workflows` permission, which a release token never has. GitHub has
+    /// no conditional publish, so a caller that checked the draft and the tag compares
+    /// both with what it checked.
     ///
     /// # Errors
-    /// A [`GithubError`], or [`GithubError::Unreadable`] when the answer does
-    /// not say the release of `tag` is no longer a draft, or its assets are not
-    /// understood.
-    pub async fn publish(&self, release: u64, tag: &ReleaseTag) -> Result<Release, GithubError> {
+    /// A [`GithubError`], also when the answer does not say that the release is no
+    /// longer a draft. **GitHub may have published the release all the same**: read it
+    /// with [`Self::release_state`].
+    pub async fn publish(
+        &self,
+        release: u64,
+        tag: &ReleaseTag,
+    ) -> Result<ReleaseState, GithubError> {
         let id = release.to_string();
         let url = self.api_url(&["releases", &id], &[])?;
+        let body = json!({"draft": false, "tag_name": tag.as_str()});
         let request = Call {
             limit: MAX_LARGE_BYTES,
             ..Call::json(
                 Method::PATCH,
                 url,
-                Payload::Json(json!({"draft": false}).to_string()),
+                Payload::Json(body.to_string()),
                 StatusCode::OK,
             )
         };
-        let answer: ReleaseAnswer = parse(&self.send(request).await?)?;
-        if answer.id != release || answer.draft || answer.tag_name != tag.as_str() {
+        let state = state_of(parse(&self.send(request).await?)?, release, tag)?;
+        if state.draft {
             return Err(GithubError::Unreadable);
         }
-        let assets: Vec<AssetAnswer> = parse_value(answer.assets)?;
-        Ok(Release {
-            id: answer.id,
-            draft: answer.draft,
-            assets: assets
-                .into_iter()
-                .map(Asset::try_from)
-                .collect::<Result<_, _>>()?,
-        })
+        Ok(state)
+    }
+
+    /// What the release with the id `release`, expected to be the one of `tag`, is now.
+    ///
+    /// # Errors
+    /// A [`GithubError`] when it cannot be read.
+    pub async fn release_state(
+        &self,
+        release: u64,
+        tag: &ReleaseTag,
+    ) -> Result<ReleaseState, GithubError> {
+        let id = release.to_string();
+        state_of(self.get(&["releases", &id], &[]).await?, release, tag)
     }
 }
 
-fn parse_value<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, GithubError> {
-    serde_json::from_value(value).map_err(|_| GithubError::Unreadable)
+/// `answer` as the state of the release with the id `release`, compared with `tag`.
+fn state_of(
+    answer: ReleaseAnswer,
+    release: u64,
+    tag: &ReleaseTag,
+) -> Result<ReleaseState, GithubError> {
+    if answer.id != release {
+        return Err(GithubError::Unreadable);
+    }
+    Ok(ReleaseState {
+        draft: answer.draft,
+        has_tag_name: answer.tag_name == tag.as_str(),
+        assets: assets(answer.assets).ok(),
+    })
+}
+
+/// The assets of a release's answer.
+fn assets(value: serde_json::Value) -> Result<Vec<Asset>, GithubError> {
+    let answers: Vec<AssetAnswer> =
+        serde_json::from_value(value).map_err(|_| GithubError::Unreadable)?;
+    answers.into_iter().map(Asset::try_from).collect()
 }

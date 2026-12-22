@@ -47,6 +47,32 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- The approval of a commit signing request reads the item list once each time it checks the
+  key, instead of up to four times. The check is refused if it takes more than 20 seconds,
+  as a signature is.
+- A native controller's SSH login, and each check of its GitHub operations against the
+  policy, read the item list once instead of twice.
+- `warden release publish` sets the release's tag name to the approved tag. When GitHub
+  does not confirm the publish, the broker reads the release again: a release that is
+  public is recorded and compared with what was checked, as any other. When the broker
+  cannot tell, it writes a `release_publish_unconfirmed` audit entry, tells the owner and
+  answers that the release may have been published.
+- A release step that fails once it is used answers `409` and says that the step is used,
+  and that the tag or the files are in place when they are, instead of a `5xx` or "try again
+  later". Its outcome is always written to the audit log, as a new `release_step_failed`
+  entry: `release_refused` is now only for a call that did not use the step. A repeat of
+  a step that is not known to have finished says so, instead of "already done". The same
+  holds when the broker itself fails during a step: the outcome is recorded, the owner is
+  told if it was a publish, and the answer says that the step may have taken effect.
+- A release step takes the broker at most 45 seconds, and one it cannot start within 15 is
+  refused with nothing used. The publish call may take 12 of them, which leaves time to
+  read the release again. `warden release` waits 60 seconds, and when the answer is lost it
+  says that the step may have taken effect and what to check.
+- The steps of one release grant run one at a time: a call made while another runs is
+  refused, with nothing used. Before, the end of one step could end the grant while
+  another was still running.
+- The broker reads up to 1 MiB of GitHub's answers about commits, tags and releases,
+  instead of 64 KiB for most of them, so a commit with a long message can be released.
 - GitHub token calls that the broker's device cache may answer, and those that name no
   permissions, are limited to 600 a minute per agent. Past that they get a `429` that
   says when to try again.
@@ -89,11 +115,6 @@ All notable changes to this project are recorded here. The format follows
   once, instead of four times, each time they read the commit signing key, so they make
   fewer requests to 1Password Connect. Each of these reads is now refused if it takes
   more than 20 seconds.
-- The approval of a commit signing request reads the item list once each time it checks the
-  key, instead of up to four times. The check is refused if it takes more than 20 seconds,
-  as a signature is.
-- A native controller's SSH login, and each check of its GitHub operations against the
-  policy, read the item list once instead of twice.
 - A request that carries the `Tailscale-User-Login` header more than once is
   refused as if it had none. Tailscale Serve sends it once, so only a reverse
   proxy that adds a second one is affected.
@@ -160,6 +181,21 @@ All notable changes to this project are recorded here. The format follows
   why that mint was refused, instead of `token cache busy`. If the mint was a forced
   refresh, it gets the token the broker still holds. `token cache busy` is now said only
   when a refresh meets a mint in progress, or too many calls wait or mint at once.
+- `warden-server doctor` fails `release-app` when a repository has a release signing key
+  but no release App covers its owner, and names the repository. It passed, though every
+  release request for it was refused.
+- `warden-server doctor` lists every check it did not run when the configuration is
+  invalid. It left out the signing keys, the GitHub Apps, the local backend and the
+  waiting audit entries. The listeners are now listed as `listener`, not `listeners`.
+- The broker refuses a FIFO at `WARDEN_RELAY_HOST_KEY_PATH` instead of waiting on it
+  forever at startup.
+- `warden` shows the real error when it cannot reach the broker, or the broker fails,
+  before a GitHub request or token. It said to upgrade the broker.
+- `warden request github` no longer leaves an approved grant that is not the one it asked
+  for unnamed. It revokes one that its own request created, and names any other with the
+  command that revokes it.
+- A relay target's `password` that holds only spaces counts as blank, like every other
+  field, and the target is refused unless it has a private key.
 - Pausing or deleting an automatic approval rule while warden applies a reduced GitHub
   permission file to it no longer fails the page or agent request in progress with
   "request already decided". A missing rule version or GitHub file entry is named as
@@ -247,6 +283,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Security
 
+- A release App that is also the agents' GitHub App is refused, and `warden-server doctor`
+  fails: warden compares the App ids and the private keys. Agents' tokens are still issued
+  from that App, so take the agents' App off the tag ruleset's bypass list. See [Upgrading](docs/upgrading.md#1password-items-and-signing-keys).
+- The broker removes the second link to the relay's host key that a crash during its
+  creation could leave next to it, at a later start.
 - A change to the GitHub rules file (`WARDEN_GITHUB_RULES_FILE`) that removes or reduces
   a rule ends its grants even while the audit log is stalled, and no longer holds up the
   expiry of requests.

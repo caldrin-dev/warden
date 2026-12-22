@@ -85,6 +85,13 @@ async fn relay_item_needs_exactly_one_credential() {
     set_field(&mut blank, "private_key", Some("  \n"));
     let err = relay_with(&blank).await.unwrap_err();
     assert_invalid_target(&err, "nas", "password", NAS_PASSWORD);
+    // So does a password of only spaces, which no login can have been meant to use.
+    set_field(&mut blank, "password", Some("   "));
+    let err = relay_with(&blank).await.unwrap_err();
+    assert_invalid_target(&err, "nas", "password", NAS_PASSWORD);
+    set_field(&mut blank, "private_key", Some(&ed25519_openssh()));
+    let (_, cred) = relay_with(&blank).await.unwrap();
+    assert!(matches!(cred, RelayCredential::Key(_)));
 
     // Both: unusable.
     let mut both = nas_item();
