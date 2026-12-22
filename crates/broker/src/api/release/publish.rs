@@ -45,6 +45,10 @@ const NO_DIGESTS: &str = "GitHub did not report the files' digests";
 /// A 409, not a 5xx: the step is done, and calling again cannot help.
 const PUBLISHED_CHANGED: &str = "the release was published, but its files or tag changed after \
                                  they were checked; do not call again, tell the owner";
+/// The release was published as checked, but its audit entry could not be
+/// written. A 409 for the same reason.
+const PUBLISHED_UNRECORDED: &str = "the release was published, but the broker could not write that \
+                                    to its audit log; do not call again, tell the owner";
 
 /// What can differ after the publish, as the audit entry and the owner's notice
 /// say it.
@@ -219,7 +223,9 @@ async fn run(
         .publish(draft.id, &grant.tag)
         .await
         .map_err(|e| github_failed(agent, step, &e))?;
-    state
+    // The release is public whatever happens to this entry: the check below must run
+    // and reach the owner even when it cannot be written.
+    let recorded_publish = state
         .audit
         .append(AuditEvent::ReleasePublished {
             grant_id: release.grant_id().clone(),
@@ -227,8 +233,10 @@ async fn run(
             repository: grant.repository.clone(),
             tag: grant.tag.clone(),
         })
-        .await
-        .map_err(RequestError::from)?;
+        .await;
+    if let Err(e) = &recorded_publish {
+        tracing::error!(grant = %release.grant_id(), error = %e, "could not audit a published release");
+    }
     // If this fails the grant simply runs out its window, which gives no step back.
     if let Err(e) = state.requests.end_if_done(release.grant_id(), now).await {
         tracing::warn!(error = %e, "could not end the release grant");
@@ -243,6 +251,9 @@ async fn run(
             .release_published_changed(agent, &release, reason)
             .await;
         return Err(refused(StatusCode::CONFLICT, PUBLISHED_CHANGED));
+    }
+    if recorded_publish.is_err() {
+        return Err(refused(StatusCode::CONFLICT, PUBLISHED_UNRECORDED));
     }
     tracing::info!(agent = %agent, grant = %release.grant_id(), "release published");
     Ok(PublishResponse {

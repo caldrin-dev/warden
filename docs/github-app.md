@@ -294,9 +294,11 @@ Give the App those permissions on GitHub first
 approved with, so its tokens never hold more than that set. Narrowing the default narrows
 the plain tokens of grants that exist at once; widening it never widens them, and reaches a
 grant only at the next request or renewal. If you remove a permission from the App after a grant was approved with
-it, GitHub may refuse to mint the grant's tokens: the agent then gets `409` with the
-repository-unreachable error, and you should check the App's permissions on GitHub against
-the grant's set, which the grants page lists. Where GitHub instead grants a token less than
+it, GitHub may refuse to mint the grant's tokens. The broker then reads what the installation
+holds, and the agent gets `409` naming the permissions of the grant that are missing. Give
+them back to the App, or have the agent ask for a new grant. If the broker cannot read the
+installation, the agent gets the repository-unreachable error instead, and you should check
+the App's permissions on GitHub against the grant's set, which the grants page lists. Where GitHub instead grants a token less than
 the grant holds, the token is served with what GitHub granted, and the response and the audit
 entry list that.
 

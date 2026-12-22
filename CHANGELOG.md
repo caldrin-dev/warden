@@ -8,12 +8,24 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Each agent may ask what warden offers for a repository 60 times an hour, not
+  counting answers the broker still holds. Past that, `warden prime` leaves
+  the repository out, `warden list` says it could not be read, and both still
+  print everything else. The limit is separate from the one on GitHub tokens,
+  and names that differ only in case now share one answer (#254).
 - A request that carries the `Tailscale-User-Login` header more than once is
   refused as if it had none. Tailscale Serve sends it once, so only a reverse
   proxy that adds a second one is affected.
 
 ### Fixed
 
+- When GitHub refuses a token because the App's installation no longer holds
+  permissions of the grant, the refusal names them instead of saying that the
+  repository may be unreachable (#284).
+- A release published while the audit log cannot be written is still compared
+  with what was checked, and the owner is still told when it differs. When it
+  does not, the answer says that the release is out and only its audit entry is
+  missing.
 - Approving or denying a request that expired meanwhile, or whose agent was
   revoked, now says so instead of "this request was already decided". So does
   approving one together with an automatic rule.
@@ -31,6 +43,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Security
 
+- The release workflow passes image digests between jobs as job outputs
+  and refuses to move the image tag of a published version.
+  `scripts/sign-release.sh` also requires GitHub to hold the same signed
+  tag object and the image to be pullable without an account.
 - The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
   (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
   change needs no database migration.
