@@ -711,6 +711,18 @@ pub enum AuditEvent {
         /// How many.
         count: u64,
     },
+    /// The owner accepted a log that did not hold the last entry the database knew:
+    /// a new one after the old was archived, or what was left after a loss.
+    AuditLogAccepted {
+        /// Number of the last entry the database knew, missing from this log.
+        missing_seq: u64,
+        /// Its hash.
+        missing_hash: String,
+        /// Number of the last entry this log held when it was accepted, 0 for none.
+        after_seq: u64,
+        /// Its hash, 64 zeros for none.
+        after_hash: String,
+    },
     /// An internal error worth recording.
     Error {
         /// Where it happened.

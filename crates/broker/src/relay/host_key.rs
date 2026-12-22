@@ -247,9 +247,7 @@ fn create(path: &Path) -> Result<RelayHostKey, HostKeyError> {
         return load(path);
     }
     removed.map_err(io_error(&tmp))?;
-    File::open(dir)
-        .and_then(|d| d.sync_all())
-        .map_err(io_error(dir))?;
+    crate::private_files::sync_parent(path).map_err(io_error(dir))?;
     Ok(RelayHostKey { key })
 }
 

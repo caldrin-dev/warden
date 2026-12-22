@@ -233,7 +233,7 @@ extras by default names them on the command that needs them:
 
 ```sh
 WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push    # a workflow change
-GH_TOKEN=$(warden github token --repo owner/name --permissions actions:write) gh run rerun …
+token=$(warden github token --repo owner/name --permissions actions:write) && GH_TOKEN=$token gh run rerun …
 ```
 
 The broker mints from the least privileged grant that holds what is named. A CLI older
@@ -316,6 +316,24 @@ tag of that CLI's version, which runs `warden hook session-start` and `warden ho
 ([The Claude Code plugin](agent-usage.md#the-claude-code-plugin)). A `SessionStart` hook you
 wrote yourself to run `warden prime --brief` can go once the plugin is installed, since the
 plugin prints the same brief. The broker needs no change.
+
+## The audit log's last entry
+
+After 0.27.0, the database keeps the last entry of the audit log, and warden refuses a log
+that was moved, emptied, cut or replaced: access stops, and the server does not start,
+until the log is put back or you accept another one.
+
+- Migration 0018 adds the table, empty. The first start, or the first `warden-server`
+  command that writes to the log, verifies the log as before and stores its last entry. It
+  cannot tell if the log was cut earlier, so run `warden-server audit verify` before the
+  upgrade and compare the number of entries with your off-host copy.
+- If a tool such as `logrotate` handles `audit.jsonl`, turn that off before upgrading and
+  [archive the log](deployment.md#archive-the-audit-log) with warden stopped. That now takes
+  one more step, `warden-server audit accept`.
+- To go back to an older version, restore the backup of the database made before the upgrade,
+  as for any release with a migration. Keep the current audit log only if it has no
+  `audit_log_accepted` entry and none of the new fields under
+  [Audit entries](#audit-entries), which older versions cannot read.
 
 ## Private files
 

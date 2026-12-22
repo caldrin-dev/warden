@@ -111,3 +111,20 @@ fn coverage_carries_whether_github_tokens_are_configured() {
     let offers: Offers = serde_json::from_value(body).unwrap();
     assert!(Coverage::from(&offers).github);
 }
+
+#[test]
+fn writing_sweeps_only_abandoned_temp_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("offers-cache.json");
+    let temp = |name: &str, age: Duration| {
+        let temp = dir.path().join(name);
+        let file = File::create(&temp).unwrap();
+        file.set_modified(SystemTime::now() - age).unwrap();
+        temp
+    };
+    let abandoned = temp(".offers-cache.json.1.0.tmp", Duration::from_hours(1));
+    let in_flight = temp(".offers-cache.json.2.0.tmp", Duration::ZERO);
+    write_to(&path, &offers_body()).unwrap();
+    assert!(!abandoned.exists());
+    assert!(in_flight.exists());
+}

@@ -3,6 +3,7 @@
 
 use axum::http::StatusCode;
 use serde_json::Value;
+use warden_broker::audit::AuditEvent;
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::TestBroker;
 use warden_broker::testkit::github_app::minted_answer;
@@ -332,6 +333,67 @@ async fn concurrent_overlapping_approvals_leave_one() {
         "{refused:?}"
     );
     assert_eq!(active_covering(&broker, 1001).await, 1);
+}
+
+/// The grant to end is revoked after the approval was recorded and before it is
+/// applied, so what the transaction finds is not what the owner's page showed.
+#[tokio::test]
+async fn a_replaced_grant_ending_while_the_approval_is_recorded_refuses_it() {
+    let (broker, _key, upstream) = configured_on_fake().await;
+    let first = approve_repositories(&broker, &upstream, "bot", Window::D7, &[A]).await;
+    upstream.script_github_token(resolved(&broker, &[A]));
+    let (created, token) = broker
+        .create_request(
+            "bot",
+            TestBroker::github_token_request("push the fix", Window::D7, &[A.1]),
+        )
+        .await;
+
+    let stall = broker
+        .state()
+        .audit
+        .stall_appends(|event| matches!(event, AuditEvent::Approved { .. }));
+    let (refused, ()) = tokio::join!(broker.approve(&token, Window::D7), async {
+        stall.until_holding(1).await;
+        let ended = broker
+            .post_json(&format!("/grants/{first}/revoke"), &serde_json::json!({}))
+            .await;
+        assert_eq!(ended.status, StatusCode::OK, "{}", ended.body);
+        drop(stall);
+    });
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert!(
+        refused.body.contains("policy changed; reload and review"),
+        "{}",
+        refused.body
+    );
+
+    // Rolled back whole: no grant, and the request still waits for the owner.
+    assert_eq!(active_covering(&broker, 1001).await, 0);
+    let grants: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM grants")
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(grants, 1);
+    let status = broker
+        .state()
+        .requests
+        .status(
+            &"bot".parse().unwrap(),
+            &created.id,
+            std::time::Duration::ZERO,
+        )
+        .await
+        .unwrap();
+    assert_eq!(status, warden_broker_proto::RequestStatus::Pending);
+    let errors = entries(&broker, "error");
+    assert!(
+        errors.iter().any(|e| e["message"]
+            .as_str()
+            .unwrap()
+            .contains("did not take effect")),
+        "{errors:?}"
+    );
 }
 
 /// The repository `A` was deleted and created again under its name, which gave it

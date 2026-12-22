@@ -668,8 +668,10 @@ same syntax as `--permissions`. It narrows the same way, so a push that changes 
 
 ```sh
 WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push
-GH_TOKEN=$(warden github token --repo owner/name --permissions actions:write) gh run rerun …
+token=$(warden github token --repo owner/name --permissions actions:write) && GH_TOKEN=$token gh run rerun …
 ```
+
+Keep the `&&`: if warden refuses, an empty `GH_TOKEN` would leave `gh` with its own login.
 
 A value that is empty, only whitespace or invalid makes the helper print the error on stderr and
 nothing on stdout, and exit 64, so git gets no token from warden instead of pushing with another
@@ -1031,15 +1033,24 @@ Once, on each machine, with a grant: `warden setup git`. It makes this program g
 sets `user.signingkey` to the broker's public key and turns on `commit.gpgsign`, so that
 `git commit`, `git rebase` and the rest work as usual. The key stays on the broker, which
 returns only the signature. Verifying goes to the real `ssh-keygen`. The program is recorded
-by the path it was started from (`argv[0]`, looked up in `PATH` for a bare name), such as
-Homebrew's `/opt/homebrew/bin/warden` on macOS or Linux, not the versioned directory behind
-that link, so the setting survives an upgrade. At setup the path must be this same binary,
-and the symlink and every directory leading to it must be owned by you or root and not
-writable by group or others (a sticky bit does not count); otherwise the resolved path is
-recorded. Warden checks this once, at setup, and does not watch those directories afterwards.
-When it records the resolved path instead of the one it was started from (a group-writable
-Linuxbrew prefix is a common case), the command says so in one line, with the reason, because
-that path breaks on upgrade: run the command again after upgrading.
+by a path that survives an upgrade, not by the versioned directory a package manager keeps it
+in: the path it was started from (`argv[0]`, looked up in `PATH` for a bare name), such as
+Homebrew's `/opt/homebrew/bin/warden` on macOS or Linux, or, when it was started by the
+versioned path itself, a `warden` on `PATH` that leads to it. At setup that path must be this
+same binary. Nothing on the way to it, every symlink followed, may be writable by everyone (a
+sticky bit does not make that safe), and nobody may be able to repoint it but you, root and
+those who could replace the binary itself: a Homebrew prefix whose `bin` and `Cellar` belong
+to the same group passes, unless a directory above the `Cellar`, such as a private home, keeps
+that group out. A sticky directory that a group can write, such as a shared Nix store, passes
+when the entry used there is yours or root's. An access control list on the way that lets
+anyone change something is refused (NFSv4 lists on Linux are not read), and so is a path through
+a macOS volume mounted without ownership, as external disks and disk images are by default:
+everyone owns the files there. Otherwise the resolved path is recorded. Warden checks this once, at
+setup, and does not watch those directories afterwards. When the path recorded is a versioned
+one, the command says so in one line, with the reason, because that path breaks on upgrade:
+run the command again after upgrading. `warden doctor` fails when the recorded path no longer
+exists, or is versioned and running setup again would record a better one, as after a setup by
+an older version, and names the command to run.
 
 A signature means warden signed the commit for this agent, not that anyone reviewed the
 change. A commit does not say which repository or branch it is for, so warden does not ask.
@@ -1090,18 +1101,47 @@ on macOS or Linux, not its versioned directory), under the same conditions as fo
 to another path. Run it again after upgrading from a version that did not set
 `useHttpPath`: `warden doctor` fails until you do.
 
-To set up one checkout only, leaving git's global configuration as it is, run these in
-it (what `warden hook check` suggests when a `git push` would use the owner's login):
+After writing, setup asks git (2.26 or later) which helpers it will use, and whether it sends
+the repository. Git goes by the order it reads entries in, so one read after warden's still has
+its say: a `helper`, or a `useHttpPath = false`, in a `[credential]` section or in one for some
+`https://github.com` URL, such as an owner's. Setup never changes such an entry:
+
+- When it is further down the same file, or in a file that one includes, setup moves warden's
+  own section to the end of the file. The entry keeps serving other hosts.
+- When warden's section also holds a comment or another setting, git cannot move it. Setup then
+  names the entry and exits 1: move the entry, or the `include` that reads it, above the
+  `[credential "https://github.com"]` section.
+- When git reads it from `config.worktree`, its environment or its command line, which come
+  after the file, setup names it and exits 1, and so does `warden doctor`: remove it. If it is
+  for every host, the logins to the others may depend on it, so first set the same for each of
+  those, under `credential.https://<host>`.
+
+**One repository only.** Where git should use warden for one repository and keep the
+credentials it has for the others, such as on a machine you share with a person, run this in
+the repository instead (it is what `warden hook check` suggests when a `git push` would use
+the owner's login):
 
 ```sh
-git config --local credential.https://github.com.helper ""
-git config --local --add credential.https://github.com.helper "!$(command -v warden) git-credential"
-git config --local credential.https://github.com.useHttpPath true
+warden setup github --local
 ```
 
-The empty value drops the helpers configured before it, so git asks warden alone for
-`https://github.com` in this checkout. `gh` then still needs `GH_TOKEN` from
-`warden github token` on each command, or the wrapper above.
+It writes the same two git settings to that repository's configuration, which its worktrees
+share, and nothing else: git's global configuration stays as it is and no `gh` wrapper is
+written. A helper the repository already had is kept, but git ignores it. It replaces the
+warden helper of an older version, or one written by hand. `gh` still uses its own login
+there, so give it a token on each command, unless the wrapper above is installed too:
+
+```sh
+token=$(warden github token) && GH_TOKEN=$token gh pr list
+```
+
+Keep the `&&`: with an empty `GH_TOKEN`, `gh` falls back to its own login. To undo it, run
+`warden setup github --local --undo` in the repository. That removes warden's helper and
+`useHttpPath`, and git uses what is configured elsewhere again. A `useHttpPath` the repository
+had of its own is kept before warden's, which says so, and is in force again after `--undo`. If
+a setup or an undo is killed halfway, a `useHttpPath = true` or an empty `helper` of warden's
+can stay behind. `--undo` cannot tell it from the repository's own, so it leaves it and says so.
+`warden doctor`, run in the repository, checks the local setup.
 
 **Which repository.** A token is asked for one repository, and warden works it out. For git, it is
 the repository in the URL git is talking to. For `gh`, it is `-R`/`--repo` if given, else
@@ -1157,13 +1197,14 @@ Do not turn the helper off, give git another credential or ask for a token anoth
 past this. `warden doctor` checks the setup (the `github.token` check), and the owner sees
 every token minted in the audit log.
 
-**Revoking and tokens.** A grant that is revoked or ends stops new tokens at once, but a
-token already minted works until GitHub ends it, at most an hour later. Revocation
-stops broker reuse immediately. A token cached locally by a key or bearer login is
-served for the rest of its hour even after the owner revokes in the approval UI. `warden
+**Revoking, expiry and tokens.** A grant that is revoked or expires stops new tokens at
+once, but a token already minted works until GitHub ends it, an hour after it was minted:
+up to an hour past the grant's end. The broker stops reusing tokens immediately. A token
+cached locally by a key or bearer login is served while it has 5 minutes left, also after
+the grant expired or the owner revoked it in the approval UI. `warden
 revoke <grant>` on this machine deletes it. The owner is told a few days before a GitHub
 token grant ends and can renew it from the approval UI with a passkey; otherwise the next
-call after it ends asks the owner again, and approving a new grant ends the old one.
+call after it ends that needs a new token asks the owner again, and approving a new grant ends the old one.
 
 ## Ending a grant
 
@@ -1272,8 +1313,9 @@ never try to get around warden by any other route.
 - **Revoking a proxied call in flight cannot undo it.** The call stops, but the API
   may already have acted on it.
 - **Revoking commit signing does not undo a signature.** It stops new ones.
-- **Revoking a GitHub token grant does not recall a token already minted.** It stops new
-  ones. A token already out works for up to an hour, for its repository, and can still open new
+- **Revoking a GitHub token grant, or letting it expire, does not recall a token already
+  minted.** It stops new ones. A token already out works for up to an hour after the grant's
+  end, for its repository, and can still open new
   issues (and, to be assumed, comment) on public repositories, installed or not.
 - **Revoking does not invalidate an issued certificate** on the target
   ([issue #35][i35]).

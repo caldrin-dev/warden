@@ -5,6 +5,7 @@ use sqlx::Row as _;
 use url::Url;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Id, PendingRequest};
 
+use super::decide::NotPending;
 use super::transition::detached;
 use super::{
     AuditOutcome, Destination, RequestError, Requests, approval_token, begin, note_if_not_applied,
@@ -166,12 +167,12 @@ impl Requests {
         })
     }
 
-    /// Why `token` matches no pending request:
-    /// [`RequestError::AlreadyDecided`] if its request has ended,
-    /// [`RequestError::NotFound`] if no request holds it (it never existed or was
-    /// replaced), or the storage failure.
-    pub async fn why_not_pending(&self, token: &str) -> RequestError {
-        self.not_pending(&sha256_hex(token)).await
+    /// Why `token`, just found to match no pending request, does not.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(crate) async fn why_not_pending(&self, token: &str) -> Result<NotPending, RequestError> {
+        self.not_pending_reason(&sha256_hex(token)).await
     }
 
     /// Give pending request `id` a new approval link, which is returned, and

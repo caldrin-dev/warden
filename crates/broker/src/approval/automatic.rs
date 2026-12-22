@@ -12,7 +12,7 @@ use webauthn_rs::prelude::PublicKeyCredential;
 
 use super::{
     CeremonyStarted, DESTINATION_CHANGED, check_policy, done, grant, internal_page, json_error,
-    pages, passkey_error, request_error,
+    not_approved, pages, passkey_error, request_error,
 };
 use crate::AppState;
 use crate::requests::automatic::{RuleInput, RulePlan};
@@ -391,7 +391,7 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
                 .map(|grant| grant.grant_id.clone())
                 .collect()
         });
-        state
+        let approved = state
             .requests
             .mark_approved_with_rules(
                 &approval.token,
@@ -401,7 +401,11 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
                 &replaces,
                 Some(reviewed.plan),
             )
-            .await
+            .await;
+        if let Err(e) = approved {
+            return not_approved(&state, &approval.token, view.expires_at, e).await;
+        }
+        Ok(())
     } else {
         state
             .requests

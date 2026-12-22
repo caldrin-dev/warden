@@ -21,8 +21,8 @@
 # ssh-keygen and shasum.
 #
 # A rerun is safe only until `warden release sign-manifest` has succeeded: the broker
-# signs once per release grant, even when the check afterwards fails. If the workflow
-# is rerun after signing (it replaces the archives and removes the manifest), or the
+# signs once per release grant, even when the check afterwards fails. If a rerun of
+# the workflow replaces the draft's files after signing (it removes the manifest), or the
 # script fails after signing, ask for a new release grant for the same tag and
 # commit, which covers only the steps left, and run the script again. Never publish
 # unless the script printed Signed for this tag.

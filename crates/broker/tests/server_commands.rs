@@ -105,6 +105,140 @@ fn revoking_an_agent_is_on_record_when_the_log_works() {
     );
 }
 
+/// The command is a check, so it must not pass when it could not make all of it.
+#[test]
+fn verifying_fails_when_the_database_cannot_be_read() {
+    let server = Server::new();
+    server.succeeds(&["agent", "add", "build-agent"]);
+    let database = server.path("db.sqlite");
+    // With its WAL and SHM files, which `SQLite` would still read it from.
+    for suffix in ["", "-wal", "-shm"] {
+        match std::fs::remove_file(server.path(&format!("db.sqlite{suffix}"))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("{suffix}: {e}"),
+            _ => {}
+        }
+    }
+    let missing = server.run(&["audit", "verify"]);
+    assert!(!database.exists());
+    std::fs::write(&database, "not a database. ".repeat(16)).unwrap();
+    let unreadable = server.run(&["audit", "verify"]);
+    for (case, output) in [("missing", missing), ("unreadable", unreadable)] {
+        assert!(
+            !output.status.success(),
+            "{case}: {}{}",
+            stdout(&output),
+            stderr(&output)
+        );
+        assert!(
+            !stdout(&output).contains("audit log ok"),
+            "{}",
+            stdout(&output)
+        );
+        let said = stderr(&output);
+        assert!(said.contains("against the database"), "{said}");
+    }
+}
+
+#[test]
+fn verifying_says_when_the_database_knows_no_entry() {
+    let server = Server::new();
+    server.succeeds(&["agent", "list"]);
+    std::fs::write(server.path("audit.log"), "").unwrap();
+    let said = stdout(&server.succeeds(&["audit", "verify"]));
+    assert!(said.contains("knows no entry yet"), "{said}");
+    server.succeeds(&["agent", "add", "build-agent"]);
+    let said = stdout(&server.succeeds(&["audit", "verify"]));
+    assert!(!said.contains("knows no entry yet"), "{said}");
+}
+
+/// The first `n` lines of `log`.
+fn first_lines(log: &str, n: usize) -> String {
+    log.split_inclusive('\n').take(n).collect()
+}
+
+/// A command must not write waiting entries to a log that was cut, or they would go
+/// when the owner puts the whole one back.
+#[test]
+fn nothing_is_lost_when_an_agent_is_revoked_on_a_cut_log_that_is_then_restored() {
+    let server = Server::new();
+    for name in ["first", "second", "third"] {
+        server.succeeds(&["agent", "add", name]);
+    }
+    let whole = server.audit();
+    let log = server.path("audit.log");
+    let cuts = [
+        ("first", Some(first_lines(&whole, 1))),
+        ("second", Some(String::new())),
+        ("third", None),
+    ];
+    for (agent, cut) in &cuts {
+        match cut {
+            Some(cut) => std::fs::write(&log, cut).unwrap(),
+            None => std::fs::remove_file(&log).unwrap(),
+        }
+        // It takes effect, and says that it is not on record and why.
+        let revoked = server.run(&["agent", "revoke", agent]);
+        assert!(!revoked.status.success());
+        let said = stderr(&revoked);
+        assert!(said.contains("does not hold entry 3"), "{said}");
+        assert!(said.contains("agent_revoked"), "{said}");
+        // The log is as it was, a missing one is not created, and nothing else that
+        // writes to it goes on, nor does it verify.
+        assert_eq!(std::fs::read_to_string(&log).ok().as_ref(), cut.as_ref());
+        assert!(!server.run(&["agent", "add", "another"]).status.success());
+        assert!(!server.run(&["audit", "verify"]).status.success());
+        assert_eq!(std::fs::read_to_string(&log).ok().as_ref(), cut.as_ref());
+    }
+    let agents = stdout(&server.succeeds(&["agent", "list"]));
+    assert_eq!(agents.matches("revoked@").count(), 3, "{agents}");
+    assert!(!agents.contains("another"), "{agents}");
+
+    std::fs::write(&log, &whole).unwrap();
+    server.succeeds(&["agent", "add", "fourth"]);
+    server.succeeds(&["agent", "revoke", "fourth"]);
+    assert!(server.audit().starts_with(&whole));
+    assert_eq!(server.audited("agent_revoked"), 4);
+    let verified = stderr(&server.succeeds(&["audit", "verify"]));
+    assert!(!verified.contains("waiting"), "{verified}");
+}
+
+#[test]
+fn another_log_is_accepted_only_by_naming_the_entry_it_lacks() {
+    let server = Server::new();
+    server.succeeds(&["agent", "add", "first"]);
+    server.succeeds(&["agent", "add", "second"]);
+    let held = server.succeeds(&["audit", "accept"]);
+    assert!(stdout(&held).contains("nothing to accept"));
+    let whole = server.audit();
+    let log = server.path("audit.log");
+    let archived = server.path("archived.log");
+    std::fs::rename(&log, &archived).unwrap();
+
+    let asked = server.run(&["audit", "accept"]);
+    assert!(!asked.status.success());
+    assert!(
+        stderr(&asked).contains("--last-entry 2"),
+        "{}",
+        stderr(&asked)
+    );
+    let wrong = server.run(&["audit", "accept", "--last-entry", "1"]);
+    assert!(!wrong.status.success());
+    assert!(!log.exists());
+
+    server.succeeds(&["audit", "accept", "--last-entry", "2"]);
+    assert_eq!(server.audited("audit_log_accepted"), 1);
+    let entry: serde_json::Value = serde_json::from_str(server.audit().trim_end()).unwrap();
+    let last: serde_json::Value = serde_json::from_str(whole.lines().last().unwrap()).unwrap();
+    assert_eq!(entry["event"]["missing_seq"], 2);
+    assert_eq!(entry["event"]["missing_hash"], last["hash"]);
+    assert_eq!(entry["event"]["after_seq"], 0);
+    server.succeeds(&["agent", "revoke", "first"]);
+    server.succeeds(&["audit", "verify"]);
+    // Now the archived one is the log that lacks an entry.
+    std::fs::rename(&archived, &log).unwrap();
+    assert!(!server.run(&["audit", "verify"]).status.success());
+}
+
 #[test]
 fn setting_a_key_switches_the_agent_and_is_on_record() {
     let server = Server::new();
