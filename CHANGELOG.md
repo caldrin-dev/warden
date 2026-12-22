@@ -8,12 +8,6 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
-- `warden-server doctor` has a `connect.items` check: it validates every SSH target and
-  API secret item in 1Password and names each unusable item and field, never a value
-  ([#249](https://github.com/caldrin-dev/warden/issues/249)).
-- A release signing item can be a 1Password SSH Key item: warden reads the item's own
-  private key field. A custom `private_key` field still works. An item with two
-  different keys is refused ([#226](https://github.com/caldrin-dev/warden/issues/226)).
 - `warden status` shows the goal and session label of each of the agent's live
   grants, and the methods and path of an API grant. `GET /v1/grants` returns the
   `goal` and `session` for it; an older broker or CLI works without them.
@@ -26,6 +20,12 @@ All notable changes to this project are recorded here. The format follows
   setup again would replace, and names the command to run (#205).
 - `warden-server audit accept` takes a new audit log after the old one was archived, or
   what is left after a loss. It first says what is missing, and the log then records it.
+- `warden-server doctor` has a `connect.items` check: it validates every SSH target and
+  API secret item in 1Password and names each unusable item and field, never a value
+  ([#249](https://github.com/caldrin-dev/warden/issues/249)).
+- A release signing item can be a 1Password SSH Key item: warden reads the item's own
+  private key field. A custom `private_key` field still works. An item with two
+  different keys is refused ([#226](https://github.com/caldrin-dev/warden/issues/226)).
 - `warden-server audit verify` also checks that the log holds the last entry the database
   knows, when `WARDEN_DB_PATH` is set. It fails if that database is missing or cannot be
   read.
@@ -40,6 +40,15 @@ All notable changes to this project are recorded here. The format follows
 - The `request_created` audit entry of a renewal the owner started says
   `"by":"owner"`, so the log tells it from a request the agent made.
 - The `commit_signed` audit entry records the committer as well as the author.
+- The 1Password vault's id is looked up again after a minute, so a vault that was
+  renamed or replaced stops serving policy without a restart.
+- While 1Password Connect is failing, requests that wait for the same vault lookup share
+  its outcome instead of each trying in turn.
+- While Connect cannot answer the vault lookup (no connection, a cut answer or a server
+  error), warden keeps using the last vault id, for up to five minutes after Connect gave
+  it. Any other failed lookup drops the id at once.
+- A commit signature reads the item list once and at most four release signing items at
+  a time, and is refused if reading the keys takes more than 20 seconds.
 - A request that carries the `Tailscale-User-Login` header more than once is
   refused as if it had none. Tailscale Serve sends it once, so only a reverse
   proxy that adds a second one is affected.
@@ -52,22 +61,6 @@ All notable changes to this project are recorded here. The format follows
   relay on, its host key is in a directory that others can write to. Before,
   only the database's directory was checked. `warden-server doctor` checks
   each separate directory too.
-- The 1Password vault's id is looked up again after a minute, so a vault that was
-  renamed or replaced stops serving policy without a restart.
-- While 1Password Connect is failing, requests that wait for the same vault lookup share
-  its outcome instead of each trying in turn.
-- While Connect cannot answer the vault lookup (no connection, a cut answer or a server
-  error), warden keeps using the last vault id, for up to five minutes after Connect gave
-  it. Any other failed lookup drops the id at once.
-- A commit signature reads the item list once and at most four release signing items at
-  a time, and is refused if reading the keys takes more than 20 seconds.
-- The server refuses to start when one of those directories, or the
-  database's, belongs to a user other than warden's and root.
-- `WARDEN_GITHUB_REQUEST_ALL` accepts only `1`, or nothing for off. Any
-  other value, such as `true`, was silently off and now stops the server.
-- The server warns at start about a `WARDEN_*` variable it does not know and
-  about a limit that is set but blank. `warden-server doctor` reports both
-  under `settings`.
 - The log line for an item left out of the listing says why, naming the field
   and never its value.
 - When a proxied call's answer is refused for its compression or charset, the
