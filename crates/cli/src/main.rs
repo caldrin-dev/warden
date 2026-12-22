@@ -261,7 +261,11 @@ async fn run(cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Status => status().await,
-        Cmd::Revoke { grant } => revoke(&grant).await,
+        Cmd::Revoke {
+            grant,
+            session,
+            other_session,
+        } => revoke(&grant, session, other_session).await,
     }
 }
 

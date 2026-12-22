@@ -2,12 +2,13 @@
 //! `warden status`, `warden revoke` and `warden setup git`.
 
 use anyhow::{Context as _, Result};
-use warden_broker_proto::{Id, SecretName, TargetName};
+use warden_broker_proto::{Id, ListedGrant, SecretName, SessionLabel, TargetName};
 
 use crate::client::CallError;
 use crate::{
-    EXIT_CALL_STOPPED, EXIT_HTTP_FAIL, EXIT_NO_GRANT, EXIT_REVOKED, Exit, agent, client,
-    github_token, guidance, http, local_time, recover, setup_git, ssh, unix_now,
+    EXIT_CALL_STOPPED, EXIT_ERROR, EXIT_HTTP_FAIL, EXIT_NO_GRANT, EXIT_REVOKED, EXIT_USAGE, Exit,
+    agent, client, github_token, guidance, http, local_time, recover, request_context, setup_git,
+    ssh, unix_now,
 };
 
 pub(crate) async fn run_setup_git(local: bool) -> Result<()> {
@@ -131,8 +132,8 @@ pub(crate) async fn status() -> Result<()> {
     let local = recover::local_grant_ids()?;
     let (_, client) = client()?;
     println!("broker grants:");
-    for g in client.grants().await? {
-        println!("{}", recover::broker_grant_line(&g, &local));
+    for g in client.listed_grants().await? {
+        println!("{}", recover::listed_grant_line(&g, &local));
     }
     recover::print_pending(&client).await
 }
@@ -146,7 +147,57 @@ fn local_subject(record: &agent::GrantRecord) -> String {
     }
 }
 
-pub(crate) async fn revoke(grant: &Id) -> Result<()> {
+/// Why `warden revoke` does not end grant `id`, which another session than `own`
+/// asked for; `None` when it may. That is so too when the broker does not list the
+/// grant, or is too old to say who asked (it then gives no goal either).
+fn held_by_another(live: &[ListedGrant], id: &Id, own: Option<&SessionLabel>) -> Option<String> {
+    let listed = live.iter().find(|listed| listed.grant.grant_id == *id)?;
+    if listed.goal.is_none() || listed.session.as_ref() == own {
+        return None;
+    }
+    let (holder, if_yours) = match &listed.session {
+        Some(label) => (
+            format!("by session \"{label}\""),
+            "If that is this session, name it with --session. ",
+        ),
+        None => ("with no session label".to_owned(), ""),
+    };
+    Some(warden_broker_proto::doctor::sanitize(&format!(
+        "grant {id} was requested {holder}, not by this session, so it was not revoked: a \
+         revoke ends it for every session of this agent. {if_yours}To end it all the same: \
+         warden revoke {id} --other-session"
+    )))
+}
+
+/// `warden revoke`. Without `other_session`, a grant that another session asked
+/// for stays. A label is only a claim, so this prevents accidents, not misuse.
+///
+/// # Errors
+/// [`Exit`] with [`EXIT_USAGE`] for an unusable `WARDEN_SESSION`, and with
+/// [`EXIT_ERROR`] for another session's grant; a failed call or cleanup.
+pub(crate) async fn revoke(
+    grant: &Id,
+    session: Option<SessionLabel>,
+    other_session: bool,
+) -> Result<()> {
+    if !other_session {
+        let env = std::env::var_os(request_context::SESSION_ENV);
+        let own = request_context::resolve_session(session, env)
+            .map_err(|message| Exit::new(EXIT_USAGE, message))?;
+        let live = async { Ok::<_, anyhow::Error>(client()?.1.listed_grants().await?) };
+        match live.await {
+            Ok(live) => {
+                if let Some(message) = held_by_another(&live, grant, own.as_ref()) {
+                    return Err(Exit::new(EXIT_ERROR, message).into());
+                }
+            }
+            // Ending access is the safe side: an unanswered question does not
+            // keep a grant usable here.
+            Err(e) => eprintln!(
+                "warden: warning: could not check which session asked for grant {grant}: {e:#}"
+            ),
+        }
+    }
     // Stop the local agent first: the grant is unusable here whatever the
     // broker answers.
     let ssh = agent::discard_grant(grant);

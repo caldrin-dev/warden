@@ -9,7 +9,7 @@
 use anyhow::Result;
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::github_permissions::GrantedPermissions;
-use warden_broker_proto::{Access, GrantAccess, GrantView, Id, PendingRequest};
+use warden_broker_proto::{Access, GrantAccess, GrantView, Id, ListedGrant, PendingRequest};
 
 use crate::client::Client;
 use crate::request::{announce, api_scope};
@@ -49,25 +49,50 @@ pub fn elsewhere_note(grant: &GrantView, local: &[Id]) -> String {
     }
 }
 
-/// One line of `warden status` about an api grant recorded here. The origin is a
-/// plain string from the broker, kept as it came, so it is made safe to print.
+/// One line of `warden status` about an api grant recorded here. The origin,
+/// methods and path are plain strings from the broker, kept as they came, so the
+/// line is made safe to print.
 pub fn api_record_line(record: &http::ApiRecord) -> String {
     sanitize(&format!(
-        "  api:{}  {}  grant {}  until {}",
+        "  api:{} {} under {}  {}  grant {}  until {}",
         record.secret,
+        record.methods.join(","),
+        record.path_prefix,
         record.origin,
         record.grant_id,
         local_time(record.not_after)
     ))
 }
 
-/// One line of `warden status` about a live grant on the broker, given the grants
-/// `local` to this machine. Hosts and key fingerprints are plain strings from the
-/// broker, so the line is made safe to print.
-pub fn broker_grant_line(grant: &GrantView, local: &[Id]) -> String {
+/// One line of `warden status` about a live grant on the broker, with what its
+/// request said. The label and the goal are an agent's text, and one stored
+/// before the rules for new text may hold separators, so the line is made safe to
+/// print. The goal comes last: nothing after it can be mistaken for warden's words.
+pub fn listed_grant_line(listed: &ListedGrant, local: &[Id]) -> String {
+    let grant = broker_grant_line(&listed.grant, local);
+    let session = listed
+        .session
+        .as_ref()
+        .map_or_else(String::new, |label| format!("  session: {label}"));
+    let goal = listed
+        .goal
+        .as_ref()
+        .map_or_else(String::new, |goal| format!("  goal: {goal}"));
+    sanitize(&format!("{grant}{session}{goal}"))
+}
+
+/// The part of [`listed_grant_line`] about the grant itself, given the grants
+/// `local` to this machine. Hosts, key fingerprints and api scopes are plain
+/// strings from the broker, so it is made safe to print.
+fn broker_grant_line(grant: &GrantView, local: &[Id]) -> String {
     let subject = match &grant.access {
         GrantAccess::Ssh(ssh) => format!("{}@{}:{}", ssh.user, ssh.host, ssh.port),
-        GrantAccess::Api(api) => format!("api:{}", api.secret),
+        GrantAccess::Api(api) => format!(
+            "api:{} {} under {}",
+            api.secret,
+            api.methods.join(","),
+            api.path_prefix
+        ),
         GrantAccess::Relay(relay) => format!("{}@{} via relay", relay.user, relay.target),
         GrantAccess::CommitSigning(signing) => {
             format!("commit signing with {}", signing.key_fingerprint)
@@ -263,7 +288,7 @@ mod tests {
     use warden_broker_proto::release::RepoName;
     use warden_broker_proto::{
         ApiGrant, CommitSigningGrant, GithubTokenAccess, GithubTokenGrant, GrantAccess, GrantView,
-        Id, RelayGrant, Window,
+        Id, ListedGrant, RelayGrant, Window,
     };
 
     use super::{
@@ -525,6 +550,33 @@ mod tests {
                 "{line:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_listed_grant_line_says_what_the_request_said_and_nothing_more() {
+        let mut listed = ListedGrant {
+            grant: api_grant(),
+            goal: None,
+            session: None,
+        };
+        // An older broker says neither.
+        let old = super::listed_grant_line(&listed, &[]);
+        assert_eq!(old, broker_grant_line(&listed.grant, &[]));
+        assert!(
+            old.starts_with("  api:home-api GET under /  grant "),
+            "{old}"
+        );
+
+        // Text stored under the earlier rules cannot forge a line.
+        let text = |text: &str| serde_json::json!(text);
+        listed.goal = serde_json::from_value(text("read it\u{2028}  forged")).unwrap();
+        listed.session = serde_json::from_value(text("ops\u{3164}work")).unwrap();
+        let line = super::listed_grant_line(&listed, &[]);
+        assert!(is_one_clean_line(&line), "{line:?}");
+        assert!(
+            line.ends_with("  session: ops?work  goal: read it?  forged"),
+            "{line:?}"
+        );
     }
 
     #[test]

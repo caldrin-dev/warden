@@ -72,7 +72,8 @@ mod wordlist;
 mod words;
 
 pub use self::grant::{
-    ApiGrant, GrantAccess, GrantView, ProxyRequest, ProxyResponse, RelayGrant, SshGrant,
+    ApiGrant, GrantAccess, GrantView, ListedGrant, ProxyRequest, ProxyResponse, RelayGrant,
+    SshGrant,
 };
 pub use self::names::{AgentName, DelegateName, Goal, SecretName, TargetName, UnixUser};
 pub use self::session::{SessionLabel, SessionLink};

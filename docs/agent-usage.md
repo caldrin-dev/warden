@@ -363,10 +363,11 @@ These rules keep the owner's approval meaningful and the audit trail true.
   for what is already granted teaches them to approve without reading. A session
   uses a grant its own request printed when that grant's goal covers the work. It
   uses another session's grant only when that grant cannot do harm (see
-  [Ending a grant](#ending-a-grant)) and is for the same target and user, or the
-  same repository: `warden status` shows neither goals nor an API grant's methods
-  and path, so the session cannot check more than that. It never uses another
-  session's grant that can do harm, and asks for its own. Otherwise it requests
+  [Ending a grant](#ending-a-grant)), its goal covers the work, and it is for the
+  same target and user, the same repository, or an API secret with the methods
+  and path needed. `warden status` shows all of these; an older broker does not
+  give the goal, and then a session uses only its own grants. It never uses
+  another session's grant that can do harm, and asks for its own. Otherwise it requests
   access for the task in front of it, right before it needs it, and never "in
   case it is needed".
 - **Revoke what can do harm, let the rest run out.** See
@@ -640,6 +641,9 @@ for the default set; a set that names an extra the grant does not hold is then r
 ask with `warden request github --extra-permissions` first. The CLI caches a narrowed token apart from the
 default-set one, and `--fresh` mints a new token instead of serving the cached one.
 
+Rerunning a workflow, the second example below, works only if `warden list` offers `actions:write`
+and the grant was requested with it. Otherwise tell the owner.
+
 A plain `git push` or `gh` call gets the default set, never an extra permission: name the extra on
 the command that needs it. For git, the credential helper reads `WARDEN_GITHUB_PERMISSIONS`, in the
 same syntax as `--permissions`. It narrows the same way, so a push that changes a workflow names
@@ -782,6 +786,20 @@ two are bound to what the owner approves.
 OS user with the same key, so any of them can state any label, and it does not stop
 one session from using another's grant ([issue #49][i49]). Separating sessions
 takes separate OS users and agent keys.
+
+**Grants are shared, so a revoke ends one for every session.** Grants belong to the
+agent. `warden status` shows, for each grant under `broker grants:`, the session label
+and the goal of the request, and for an API grant its methods and path. `warden revoke`
+refuses, with exit 1 and the holder's label, a grant requested under another label than
+this session's (`--session`, or `WARDEN_SESSION`), or under none when this session has
+one, or the reverse:
+
+- A session that named itself with `--session` on the request gives the same
+  `--session` to `warden revoke`. So does one whose label has changed since.
+- `--other-session` ends the grant whoever asked for it, such as one that was misused.
+
+This prevents accidents only, as a label is a claim. If the broker cannot say who asked,
+because it cannot be reached or is older than these fields, `warden revoke` goes ahead.
 
 **Only one request per agent and target can be pending, whatever the label.** A
 second session asking for the same thing gets the first one's request back. Its
@@ -1127,6 +1145,10 @@ Revoke a grant right after use, also when the task failed, when it can do harm:
 ```sh
 warden revoke <grant-id>
 ```
+
+A revoke ends the grant for every session of the agent, so `warden revoke` refuses
+one that another session asked for. See
+[Telling sessions apart](#telling-sessions-apart).
 
 Let the other grants run out on their own: SSH as a user that cannot run `sudo`,
 read-only API grants, commit signing and GitHub grants with no sensitive

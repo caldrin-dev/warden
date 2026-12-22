@@ -58,9 +58,14 @@ Use a live grant that:
 
 - your own request printed, if its goal covers the work; or
 - another session of this agent asked for, only if it is one you would let run
-  out (see "When you are finished" below) and it is for the same
-  target and user, or the same repository. Never use another session's grant that
-  can do harm: ask for your own.
+  out (see "When you are finished" below), its goal covers the work, and it is for
+  the same target and user, the same repository, or an API secret with the methods
+  and path you need. Never use another session's grant that can do harm: ask for
+  your own.
+
+For each grant under `broker grants:`, status shows the session that asked, if it
+gave a name, and the goal. If it shows no goals, the broker is too old to say: use
+only grants your own request printed.
 
 Otherwise ask right before the task needs it, for only what it needs.
 
@@ -219,6 +224,10 @@ WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push
 GH_TOKEN=$(warden github token --repo owner/name --permissions actions:write) gh run rerun …
 ```
 
+The second line, which reruns a workflow, works only if `warden list` offers `actions:write`
+and your grant was requested with it. If it is not offered, you cannot rerun workflows through
+warden: tell the person.
+
 A value that is empty or invalid makes the helper print an error and no token, so git fails
 without a terminal (`GIT_TERMINAL_PROMPT=0`) instead of pushing with another one. Each set of
 extras has its own grant, and the others stay live. Revoke a superseded or sensitive grant after use.
@@ -269,6 +278,8 @@ Revoke right after use, also when the task failed, a grant that can do harm:
 warden revoke <grant-id>
 ```
 
+If you named your session with `--session` on the request, add the same `--session` here.
+
 Let the others run out on their own: SSH as a user that cannot run `sudo`,
 read-only API grants, commit signing, and GitHub grants with no sensitive
 permission. Revoking one of those only makes the person approve the same thing
@@ -276,9 +287,10 @@ again for the next task.
 
 Revoke only a grant your own request printed. Grants belong to the agent, not to
 your session: every session of this agent uses the same ones, and a revoke ends
-the grant for all of them. The one exception: revoke at once any grant you used
-by mistake or think someone else misused, whoever asked for it, and tell the
-person.
+the grant for all of them. `warden revoke` therefore refuses a grant requested
+under another session's name. The one exception: revoke at once any grant you used
+by mistake or think someone else misused, whoever asked for it, with
+`--other-session` if it is another session's, and tell the person.
 
 ### When it does not work
 
