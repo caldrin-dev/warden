@@ -839,11 +839,22 @@ approval link then shows "Cancelled by the agent." and cannot be approved.
 
 The agent's live grants (neither revoked nor expired), soonest expiry
 first. Signed; no body. `200` with a JSON array of grants, each
-`{"grant_id","not_before","not_after","access"}` as in section 7:
+`{"grant_id","not_before","not_after","access"}` as in section 7, with the `goal` and
+the `session` label of the request it was approved for:
 
 ```json
-[{"grant_id":"5e1c…","not_before":1793091612,"not_after":1793092512,"access":{"kind":"api","secret":"github","origin":"https://api.github.com","methods":["GET","HEAD"],"path_prefix":"/","header":"Authorization","digest":"…"}}]
+[{"grant_id":"5e1c…","not_before":1793091612,"not_after":1793092512,"access":{"kind":"api","secret":"github","origin":"https://api.github.com","methods":["GET","HEAD"],"path_prefix":"/","header":"Authorization","digest":"…"},"goal":"read the open issues","session":"release-work"}]
 ```
+
+- `session` is absent when the request stated none, as for a grant the owner renewed or
+  one issued automatically without a label. It is a claim, as on the request: the broker
+  does not check it, and `POST /v1/grants/{id}/revoke` ends any grant of the agent
+  whatever its label.
+- A broker older than these two fields leaves both out, and so does one that cannot read
+  the stored request. A missing `goal` therefore means the broker does not say, not that
+  there was no session.
+- Both are text an agent wrote, perhaps under an earlier version's looser rules: replace
+  control and invisible characters before printing them on a terminal.
 
 ### `GET /v1/offers`
 
