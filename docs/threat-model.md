@@ -375,7 +375,8 @@ change.
   body revealing nothing), `GET /v1/info` (the public signing protocols and
   audience, which a client reads before it can sign), signed requests and
   enrolled device requests (below). The header is set by Tailscale Serve after it
-  authenticates the peer. The CLI never sets it.
+  authenticates the peer. The CLI never sets it. A request that carries it more than
+  once has no identity, whatever the values say.
 - **No exemption reaches the internet.** Every route of both listeners,
   `GET /healthz` and `GET /v1/info` included, refuses with
   `401 {"error":"unauthorized"}` a request carrying the
@@ -1316,7 +1317,26 @@ What holds:
 - **The credential helper answers for `https://github.com` only.** It ignores any other host
   or scheme and every operation but `get`, so other credentials are not touched. `warden
   setup github` makes git ask warden alone for that host. An agent on its own
-  machine can change its git configuration back, which warden cannot prevent.
+  machine can change its git configuration back, which warden cannot prevent. With `--local`
+  that holds for one repository: git elsewhere, and `gh` everywhere, keep the credentials
+  they had, so an agent that shares the owner's account still has the owner's login there.
+- **Setup records a path that git and `gh` run later.** Whoever can change what is at that
+  path runs code as the agent. `warden setup git` and `warden setup github` record a link
+  only when, by the owners, permission bits and access control lists on the way at that
+  time, nobody can repoint it who could not replace the warden binary itself, and never one
+  in a directory everyone can write or whose access control list lets anyone change it. On a
+  shared Homebrew prefix that includes the prefix's owner and the group that manages it, with
+  or without the link, but not a group that a directory above the binary keeps out. In a
+  sticky directory a group can write, such as a Nix store, the link counts as its owner's.
+  A path through a macOS volume mounted without ownership is refused, as the owners shown
+  there mean nothing. The lists read are macOS's and Linux's POSIX ones: an NFSv4 list on Linux, and what a file
+  server enforces on its own, are not seen, and nothing is watched after setup.
+- **Setup does not call itself done when git would still use something else.** After writing,
+  `warden setup github` asks git which credential helpers it will use, and whether it sends
+  the repository for every `https://github.com` URL. A helper read after warden's could get
+  the token to store, or the agent could push with the owner's login. Setup moves its own
+  settings after such an entry in the file it writes to. If one remains, the command fails and
+  names it, and `warden doctor` fails too.
 
 **If GitHub is unavailable**, minting fails with a 503 and the agent's `git` or `gh` call
 fails, saying so. Nothing falls back to another credential.
@@ -1466,11 +1486,16 @@ This section covers the request, the approval and the tag, manifest and publish 
   a tag or release made through the administrator role fails verification. Until that key is
   retired, its holder can still sign. The risk is recorded in the
   [security assessment](security-assessment.md#ranked-risks).
-- **Reruns.** A rerun of a release workflow removes the manifest from the draft, and the grant
+- **Reruns.** For releases after 0.27.0, warden's own release workflow never moves a version's
+  image tag once it is set, so a rerun cannot leave a signed manifest on the draft that names
+  another image. A rerun that
+  replaces the draft's files removes the manifest from the draft, and the grant
   has used its manifest step. The agent asks for a new release grant for the same tag and
   commit, which covers the steps left. Approving it ends the earlier grant for the same agent,
   repository and tag in the same transaction, and writes a `grant_revoked` entry for each, so a
-  release never has two active grants. Nothing weakens the one-claim rule to avoid this.
+  release never has two active grants. The entries come first: if the grants to end are no
+  longer the recorded ones when the transaction runs, the approval is refused and changes
+  nothing. Nothing weakens the one-claim rule to avoid this.
 
 ## What an agent can learn about what warden covers
 

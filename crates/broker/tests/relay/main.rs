@@ -180,7 +180,7 @@ async fn approved_agent(broker: &TestBroker, name: &str) -> Agent {
     assert_eq!(grants.len(), 1);
     Agent {
         key,
-        grant_id: grants[0].grant_id.clone(),
+        grant_id: grants[0].grant.grant_id.clone(),
     }
 }
 

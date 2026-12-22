@@ -3,17 +3,21 @@ use std::process::Command;
 
 use warden_broker_proto::doctor::Status;
 
-use super::{GithubSetup, Helper, check, github_helpers, probe, setup_with};
+use super::config::{Entry, Source, for_github, probe};
+use super::{GithubSetup, Problem, Wrapper, check, setup_with, wrapper_problem};
 use crate::client::CallError;
 
 const THIS: &str = "/opt/bin/warden";
 const OURS: &str = "!'/opt/bin/warden' git-credential";
 const URL_KEY: &str = "credential.https://github.com.helper";
+const PATH_KEY: &str = "credential.https://github.com.usehttppath";
 
-fn helper(key: &str, value: &str) -> Helper {
-    Helper {
+fn helper(key: &str, value: &str) -> Entry {
+    Entry {
         key: key.to_owned(),
         value: value.to_owned(),
+        source: Source::Global,
+        origin: "file:/home/a/.gitconfig".to_owned(),
     }
 }
 
@@ -28,7 +32,175 @@ fn setup(list: &[&str]) -> GithubSetup {
             })
             .collect(),
         this_program: Some(THIS.to_owned()),
-        use_http_path: true,
+        use_http_path_entries: vec![helper(PATH_KEY, "true")],
+        ..GithubSetup::default()
+    }
+}
+
+#[test]
+fn a_repositorys_own_setup_is_said_and_corrected_there() {
+    let mut local = setup(&["osxkeychain", "", OURS]);
+    for own in &mut local.helpers[1..] {
+        own.source = Source::Local;
+    }
+    let detail = |setup: &GithubSetup| {
+        let result = check(&Ok(setup.clone()), Some(true), Some(Ok(true)));
+        assert_eq!(result.status, Status::Pass, "{result:?}");
+        result.detail
+    };
+    let said = detail(&local);
+    assert!(said.contains("this repository only"), "{said}");
+    assert!(said.contains("GH_TOKEN=$token gh"), "{said}");
+    // The global wrapper gives gh its token.
+    local.wrapper = true;
+    assert!(!detail(&local).contains("GH_TOKEN"));
+
+    let mut stale = local.clone();
+    stale.use_http_path_entries.clear();
+    let result = check(&Ok(stale), Some(true), Some(Ok(true)));
+    assert_eq!(result.status, Status::Fail);
+    assert!(result.action.unwrap().contains("setup github --local"));
+
+    // Set up globally as well, it is not for this repository only.
+    let mut both = setup(&["", OURS, "", OURS]);
+    for own in &mut both.helpers[2..] {
+        own.source = Source::Local;
+    }
+    assert!(!detail(&both).contains("only"));
+}
+
+/// The action of the failed check of `setup`.
+fn action(setup: &GithubSetup) -> String {
+    let result = check(&Ok(setup.clone()), Some(true), Some(Ok(true)));
+    assert_eq!(result.status, Status::Fail, "{result:?}");
+    result.action.unwrap()
+}
+
+#[test]
+fn only_an_entry_setup_would_leave_in_force_is_to_be_removed() {
+    // In the file that setup writes to, or in one it includes, wherever: setup puts its own
+    // settings after it.
+    let mut same_section = setup(&["", OURS]);
+    same_section.helpers.push(helper(URL_KEY, "cache"));
+    let mut included = same_section.clone();
+    included.helpers[2].origin = "file:/home/a/work.gitconfig".to_owned();
+    let mut emptied = setup(&["", OURS]);
+    emptied.helpers.push(helper("credential.helper", ""));
+    for fixable in [
+        setup(&["store", OURS]),
+        setup(&["", OURS, "store"]),
+        same_section,
+        included,
+        emptied,
+    ] {
+        assert_eq!(action(&fixable), "Run `warden setup github`.");
+    }
+    // In git's environment, which it reads last.
+    let environment = |key| {
+        let mut setup = setup(&["", OURS]);
+        setup.helpers.push(Entry {
+            source: Source::Command,
+            origin: "command line:".to_owned(),
+            ..helper(key, "store")
+        });
+        action(&setup)
+    };
+    for (key, others) in [
+        ("credential.helper", true),
+        ("credential.https://*.com.helper", true),
+        (URL_KEY, false),
+    ] {
+        let action = environment(key);
+        assert!(
+            action.starts_with(&format!("Remove {key} in git's environment")),
+            "{action}"
+        );
+        assert!(!action.contains("store"), "{action}");
+        assert_eq!(action.contains("other hosts"), others, "{action}");
+    }
+}
+
+#[test]
+fn a_helper_of_the_repository_after_the_global_warden_is_corrected_there() {
+    let mut mixed = setup(&["", OURS, "store"]);
+    mixed.helpers[2].source = Source::Local;
+    assert_eq!(
+        action(&mixed),
+        "Run `warden setup github --local` in this repository."
+    );
+    mixed.helpers[2].source = Source::Worktree;
+    assert!(action(&mixed).starts_with("Remove credential.helper"));
+}
+
+#[test]
+fn a_use_http_path_that_setup_would_leave_in_force_is_named() {
+    let entry = |value: &str, source, origin: &str| Entry {
+        source,
+        origin: origin.to_owned(),
+        ..helper(PATH_KEY, value)
+    };
+    let with = |entries: &[Entry]| {
+        let mut setup = setup(&["", OURS]);
+        setup.use_http_path_entries = entries.to_vec();
+        action(&setup)
+    };
+    let ours = entry("true", Source::Local, "file:.git/config");
+    for origin in ["file:.git/config", "file:.git/more"] {
+        let action = with(&[ours.clone(), entry("false", Source::Local, origin)]);
+        assert!(
+            action.starts_with("Run `warden setup github --local`"),
+            "{action}"
+        );
+    }
+    let action = with(&[
+        ours,
+        entry("false", Source::Worktree, "file:.git/config.worktree"),
+    ]);
+    assert!(
+        action.starts_with(&format!("Remove {PATH_KEY} in .git/config.worktree")),
+        "{action}"
+    );
+}
+
+#[test]
+fn a_versioned_path_fails_only_if_setup_would_correct_it() {
+    let with = |fixable| {
+        let mut setup = setup(&["", OURS]);
+        let problem = Problem {
+            detail: "/opt/warden-1.0.0/warden, a versioned path".to_owned(),
+            fixable,
+        };
+        setup.problem = Some((problem, setup.helpers[1].clone()));
+        check(&Ok(setup), Some(true), Some(Ok(true)))
+    };
+    assert_eq!(with(true).status, Status::Fail);
+    let kept = with(false);
+    assert_eq!(kept.status, Status::Pass);
+    assert!(kept.detail.contains("after each upgrade"), "{kept:?}");
+}
+
+#[test]
+fn a_wrapper_that_runs_a_missing_program_is_a_problem() {
+    let dir = tempfile::tempdir().unwrap();
+    let there = dir.path().join("there");
+    fs::write(&there, b"").unwrap();
+    let there = there.to_str().unwrap().to_owned();
+    let gone = dir.path().join("gone").to_str().unwrap().to_owned();
+    let of = |warden: &str, gh: &str| {
+        wrapper_problem(&Wrapper {
+            path: "/home/a/.local/bin/gh".into(),
+            warden: Some(warden.to_owned()),
+            gh: Some(gh.to_owned()),
+        })
+    };
+    assert_eq!(of(&there, &there), None);
+    for problem in [of(&gone, &there), of(&there, &gone)] {
+        let problem = problem.expect("a problem");
+        assert!(problem.contains(&gone), "{problem}");
+        // It fails the check even where git does not use warden.
+        let mut setup = setup(&["osxkeychain"]);
+        setup.wrapper_problem = Some(problem);
+        assert_eq!(check(&Ok(setup), None, None).status, Status::Fail);
     }
 }
 
@@ -153,10 +325,10 @@ fn generic_and_matching_helpers_are_taken_together_in_order() {
         helper("credential.https://gitlab.com.helper", "gitlab"),
         helper("credential.helper", "last"),
     ];
-    let helpers = github_helpers(entries, |pattern| Ok(pattern == "https://github.com")).unwrap();
+    let helpers = for_github(entries, |pattern| Ok(pattern == "https://github.com")).unwrap();
     let values: Vec<&str> = helpers.iter().map(|h| h.value.as_str()).collect();
     assert_eq!(values, ["first", "", "ours", "last"]);
-    let failed = github_helpers(vec![helper(URL_KEY, "x")], |_| Err("no".to_owned()));
+    let failed = for_github(vec![helper(URL_KEY, "x")], |_| Err("no".to_owned()));
     assert_eq!(failed, Err("no".to_owned()));
 }
 
@@ -245,7 +417,7 @@ fn git_decides_which_urls_match() {
 #[test]
 fn doctor_fails_without_use_http_path() {
     let mut without = setup(&["", OURS]);
-    without.use_http_path = false;
+    without.use_http_path_entries.clear();
     for grant in [Some(Ok(true)), Some(Ok(false)), None] {
         let result = check(&Ok(without.clone()), Some(true), grant);
         assert_eq!(result.status, Status::Fail);
@@ -265,7 +437,7 @@ fn doctor_passes_with_use_http_path() {
 
 #[test]
 fn git_says_whether_use_http_path_is_true() {
-    let read = |config: &str| setup_of(config, |_| {}).unwrap().use_http_path;
+    let read = |config: &str| setup_of(config, |_| {}).unwrap().sends_path();
     assert!(read(
         "[credential \"https://github.com\"]\n\tuseHttpPath = true\n"
     ));
@@ -275,7 +447,31 @@ fn git_says_whether_use_http_path_is_true() {
     assert!(!read(
         "[credential \"https://github.com\"]\n\tuseHttpPath = false\n"
     ));
-    // A generic value counts for github.com, and a github.com one wins over it.
+    // Any other section that applies to some GitHub URL wins there when read later, and
+    // only then. `git credential fill` was seen to go by the last one like this.
+    let ours = "[credential \"https://github.com\"]\n\tuseHttpPath = true\n";
+    for other in [
+        "",
+        " \"https://github.com/example-owner\"",
+        " \"https://GITHUB.com\"",
+        " \"https://*.com\"",
+        " \"https://someone@github.com\"",
+    ] {
+        let other = format!("[credential{other}]\n\tuseHttpPath = false\n");
+        assert!(!read(&format!("{ours}{other}")), "{other}");
+        assert!(read(&format!("{other}{ours}")), "{other}");
+        assert!(read(&format!("{ours}{other}{ours}")), "{other}");
+        let later = other.replace("false", "true");
+        assert!(read(&format!("{ours}{other}{later}")), "{other}");
+    }
+    // One that applies to a part of GitHub, or to none, does not do for the rest.
+    assert!(!read(
+        "[credential \"https://github.com/example-owner\"]\n\tuseHttpPath = true\n"
+    ));
+    assert!(read(&format!(
+        "{ours}[credential \"https://gitlab.com\"]\n\tuseHttpPath = false\n"
+    )));
+    // A generic value counts for github.com, and a later github.com one wins over it.
     assert!(read("[credential]\n\tuseHttpPath = true\n"));
     assert!(!read(
         "[credential]\n\tuseHttpPath = true\n\

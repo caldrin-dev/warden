@@ -407,6 +407,22 @@ async fn signed_calls_sign_what_is_sent() {
     assert_ne!(nonces[0], nonces[1]);
 }
 
+/// Commands that need only the grants work whatever the broker says of their
+/// requests.
+#[tokio::test]
+async fn grants_do_not_depend_on_the_words_of_their_requests() {
+    let (url, _seen) = recording(
+        200,
+        r#"[{"grant_id":"5e1c5e1c5e1c5e1c5e1c5e1c5e1c5e1c","not_before":1,"not_after":2,
+            "access":{"kind":"commit_signing","key_fingerprint":"SHA256:abc","digest":"d"},
+            "goal":"","session":""}]"#,
+    )
+    .await;
+    let client = Client::new(&url, bearer("wdn_x")).unwrap();
+    assert!(client.listed_grants().await.is_err());
+    assert_eq!(client.grants().await.unwrap().len(), 1);
+}
+
 /// A bearer client sends its key and no `Warden-*` header.
 #[tokio::test]
 async fn bearer_calls_are_unsigned() {

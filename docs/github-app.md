@@ -418,7 +418,8 @@ passkey. It is optional: with no grant, the first `git` or `gh` call to GitHub f
 request itself, and waits for you. See [Agent usage](agent-usage.md#github-tokens).
 
 `warden setup github` makes git use warden for `https://github.com` and puts a `gh` wrapper
-in `~/.local/bin`. It changes nothing on GitHub. See
+in `~/.local/bin`. With `--local` it sets up git for the current repository only, for a machine
+where other repositories keep their own credentials. It changes nothing on GitHub. See
 [Agent usage](agent-usage.md#github-tokens) for what it writes and checks.
 
 ## The release App

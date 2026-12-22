@@ -79,6 +79,23 @@ async fn owner_header_required() {
     assert_eq!(body, "ok");
 }
 
+/// A proxy that adds its header after one the caller sent leaves two. Neither can be
+/// trusted, whichever comes first and even if both name the owner.
+#[tokio::test]
+async fn a_repeated_owner_header_is_refused() {
+    let (router, _broker) = app().await;
+    for logins in [
+        [OWNER, "mallory@example.com"],
+        ["mallory@example.com", OWNER],
+        [OWNER, OWNER],
+    ] {
+        let headers = logins.map(|login| ("Tailscale-User-Login", login));
+        let (status, body) = call(&router, &headers, "/owner").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{logins:?}");
+        assert_eq!(body, r#"{"error":"forbidden"}"#);
+    }
+}
+
 #[tokio::test]
 async fn agent_bearer_required() {
     let (router, broker) = app().await;

@@ -169,13 +169,14 @@ async fn failed_install_names_the_grant_it_could_not_revoke() {
     let client = Client::new(&urls.api, Auth::Bearer(Zeroizing::new(key))).unwrap();
     let unknown = Id::random();
     let failure = anyhow::anyhow!("cannot run ssh-agent");
-    let error = revoke_uninstalled(&client, &unknown, &failure).await;
+    let session = "release-work".parse().unwrap();
+    let error = revoke_uninstalled(&client, &unknown, Some(&session), &failure).await;
     let said = error.to_string();
     assert!(said.starts_with("cannot run ssh-agent; "), "{said}");
-    assert!(
-        said.contains(&format!("`warden revoke {unknown}`")),
-        "{said}"
-    );
+    // Without the label, `warden revoke` would take it for another session's.
+    let command = crate::revoke::command(&unknown, Some(&session));
+    assert!(command.contains("--session"), "{command}");
+    assert!(said.contains(&format!("`{command}`")), "{said}");
     assert!(said.contains("may still be live"), "{said}");
 }
 

@@ -10,8 +10,9 @@ it was checked even when the audit log cannot be written.
 
 **2026-12-22, release workflow.** Each platform's image digest reaches the
 job that tags the image as a job output, not as an artifact another job
-could replace. A rerun cannot move the image tag of a published version
-whose tag includes this change. Signing requires GitHub to hold the same
+could replace. Once set, a version's image tag is not moved by a rerun,
+before or after the release is published, for versions whose tag includes
+this change. Signing requires GitHub to hold the same
 tag object that was verified. Risk 12 is updated and its rating stays.
 
 **2026-12-22, unusable server clock.** While the clock cannot be read as a date,
