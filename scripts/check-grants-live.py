@@ -408,7 +408,6 @@ def run():
     )
     if rendered.returncode != 0:
         raise CheckError(f"rendering the page fixtures failed (cargo exit {rendered.returncode})")
-    shutil.copy(ROOT / "crates/broker/src/approval/warden.js", out / "static/warden.js")
     (out / FOCUS_PAGE.lstrip("/")).write_text(FOCUS_HARNESS)
     (out / IDLE_PAGE.lstrip("/")).write_text(IDLE_HARNESS)
     (out / DENY_PAGE.lstrip("/")).write_text(DENY_HARNESS)

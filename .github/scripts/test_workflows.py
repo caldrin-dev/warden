@@ -6,6 +6,7 @@ Which runs may cancel another, who tags the image, and where images are pulled f
 import re
 import shlex
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -15,6 +16,11 @@ SCRIPTS = ROOT / "scripts"
 
 # A top-level key and its indented block, the blank and comment lines inside it included.
 BLOCK = r"^{}:[^\n]*\n((?:(?:[ #][^\n]*)?\n)*)"
+
+
+def workflow_files(directory: Path = WORKFLOWS) -> list[Path]:
+    """Return every workflow in the directory: GitHub reads both extensions."""
+    return sorted(path for path in directory.iterdir() if path.suffix in {".yml", ".yaml"})
 
 
 def block(text: str, key: str) -> str:
@@ -54,6 +60,18 @@ def jobs(text: str) -> dict[str, tuple[str, list[str]]]:
     return result
 
 
+class WorkflowFilesTest(unittest.TestCase):
+    """GitHub runs a .yaml workflow as it does a .yml one."""
+
+    def test_both_extensions_are_checked(self) -> None:
+        """A .yaml file is a workflow too, and nothing else is."""
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("b.yaml", "a.yml", "notes.md"):
+                (Path(directory) / name).touch()
+            found = [path.name for path in workflow_files(Path(directory))]
+        self.assertEqual(found, ["a.yml", "b.yaml"])
+
+
 class ConcurrencyTest(unittest.TestCase):
     """Only a newer run for the same pull request may cancel a run."""
 
@@ -66,7 +84,7 @@ class ConcurrencyTest(unittest.TestCase):
         the caller's.
         """
         checked = set()
-        for path in sorted(WORKFLOWS.glob("*.yml")):
+        for path in workflow_files():
             text = path.read_text()
             events = triggers(text)
             self.assertTrue(events, path.name)
@@ -293,7 +311,7 @@ class DockerMirrorTest(unittest.TestCase):
             PULLING_SCRIPTS,
         )
         checked = set()
-        for path in sorted(WORKFLOWS.glob("*.yml")):
+        for path in workflow_files():
             for name, (head, steps) in jobs(path.read_text()).items():
                 if not any(PULLS.search(commands(step)) for step in steps):
                     continue
@@ -319,7 +337,7 @@ class DockerMirrorTest(unittest.TestCase):
 
     def test_no_job_pulls_an_image_before_its_first_step(self) -> None:
         """Nothing can set the mirror that early."""
-        for path in sorted(WORKFLOWS.glob("*.yml")):
+        for path in workflow_files():
             for name, (keys, steps) in jobs(path.read_text()).items():
                 with self.subTest(workflow=path.name, job=name):
                     self.assertEqual(early_pull_problems(keys, steps), [])
@@ -340,7 +358,7 @@ class DockerMirrorTest(unittest.TestCase):
         for script in sorted(PULLING_SCRIPTS):
             with self.subTest(script=script):
                 self.assertEqual(image_problems((SCRIPTS / script).read_text()), [])
-        for path in sorted(WORKFLOWS.glob("*.yml")):
+        for path in workflow_files():
             for name, (_, steps) in jobs(path.read_text()).items():
                 with self.subTest(workflow=path.name, job=name):
                     self.assertEqual([p for step in steps for p in image_problems(step)], [])
@@ -348,7 +366,7 @@ class DockerMirrorTest(unittest.TestCase):
     def test_every_builder_uses_the_mirror_and_the_same_pinned_buildkit(self) -> None:
         """A builder ignores the daemon's mirrors, and its default image is a moving tag."""
         images = []
-        for path in sorted(WORKFLOWS.glob("*.yml")):
+        for path in workflow_files():
             for name, (_, steps) in jobs(path.read_text()).items():
                 for step in steps:
                     if "uses: docker/setup-buildx-action@" not in step:
