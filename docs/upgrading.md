@@ -232,7 +232,7 @@ grant holds, and GitHub refuses whatever needs an extra. An agent that relied on
 extras by default names them on the command that needs them:
 
 ```sh
-WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push    # a workflow change
+WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push
 token=$(warden github token --repo owner/name --permissions actions:write) && GH_TOKEN=$token gh run rerun …
 ```
 

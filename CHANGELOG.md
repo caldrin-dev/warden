@@ -26,6 +26,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- The passkey enrollment page says to enter the code from your terminal, which
+  holds for the local demo as well as for `warden-server enroll`.
+- The local demo guide and the README are shorter, and the commands in the
+  README and `docs/` carry no shell comments, which broke them when pasted into
+  zsh.
 - The `request_created` audit entry of a renewal the owner started says
   `"by":"owner"`, so the log tells it from a request the agent made.
 - The `commit_signed` audit entry records the committer as well as the author.
