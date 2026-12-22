@@ -15,11 +15,13 @@ use ssh_key::private::Ed25519Keypair;
 use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
 use zeroize::Zeroizing;
 
+use crate::private_files::{directory_of, sync_parent};
+
 /// Largest key file read; an OpenSSH Ed25519 key is about 400 bytes.
 const MAX_FILE_BYTES: u64 = 16 * 1024;
 
-/// A temporary key file older than this was left by a creator that died
-/// before linking it into place; a live creator links within milliseconds.
+/// A temporary key file older than this was left by a creator that died before
+/// removing it; a live creator does so within milliseconds.
 const STALE_TMP_AGE: Duration = Duration::from_secs(60);
 
 /// The relay host key could not be loaded or created. Messages never carry
@@ -121,10 +123,12 @@ pub async fn load_or_create(path: PathBuf) -> Result<RelayHostKey, HostKeyError>
 /// directory, synced, then hard-linked into place, which fails rather than
 /// replaces if another process created the key meanwhile (that key is then
 /// loaded instead), so the file is never seen half written and is never
-/// overwritten; temporary files a crashed creator left behind are removed
-/// first. An existing file must be a regular file (not a symbolic link)
+/// overwritten. An existing file must be a regular file (not a symbolic link)
 /// owned by this process's user, not readable or writable by group or
 /// others, holding an unencrypted OpenSSH Ed25519 private key.
+///
+/// Temporary files a crashed creator left behind are removed before a key is
+/// created and after one is loaded: one can be a second link to the key in use.
 ///
 /// # Errors
 /// [`HostKeyError::Io`] if the file or its directory cannot be read or
@@ -135,7 +139,11 @@ pub fn load_or_create_blocking(path: &Path) -> Result<RelayHostKey, HostKeyError
         Err(HostKeyError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
             create(path)
         }
-        loaded => loaded,
+        Ok(key) => {
+            remove_stale_tmp(path);
+            Ok(key)
+        }
+        refused => refused,
     }
 }
 
@@ -160,7 +168,8 @@ fn load(path: &Path) -> Result<RelayHostKey, HostKeyError> {
 /// Load the key at `path`, which must belong to user `owner`.
 fn load_owned_by(path: &Path, owner: u32) -> Result<RelayHostKey, HostKeyError> {
     // Refuse a link before opening (a clear message), and open without
-    // following one, so a link swapped in between is refused too.
+    // following one, so a link swapped in between is refused too. Without
+    // blocking, as opening a FIFO would wait for a writer.
     if fs::symlink_metadata(path)
         .map_err(io_error(path))?
         .file_type()
@@ -171,7 +180,7 @@ fn load_owned_by(path: &Path, owner: u32) -> Result<RelayHostKey, HostKeyError> 
     let file = File::from(
         rustix::fs::open(
             path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
         )
         .map_err(|e| io_error(path)(e.into()))?,
@@ -219,14 +228,11 @@ fn create(path: &Path) -> Result<RelayHostKey, HostKeyError> {
         PrivateKey::new(Ed25519Keypair::from_seed(&seed).into(), "")?
     };
     let text = key.to_openssh(LineEnding::LF)?;
-    let dir = match path.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir,
-        _ => Path::new("."),
-    };
+    let dir = directory_of(path);
     let name = path
         .file_name()
         .ok_or_else(|| invalid(path, "does not name a file"))?;
-    remove_stale_tmp(dir, name);
+    remove_stale_tmp(path);
     let mut suffix = [0_u8; 8];
     getrandom::fill(&mut suffix)
         .map_err(|_| io_error(path)(io::Error::other("OS random number generator unavailable")))?;
@@ -247,20 +253,21 @@ fn create(path: &Path) -> Result<RelayHostKey, HostKeyError> {
         return load(path);
     }
     removed.map_err(io_error(&tmp))?;
-    crate::private_files::sync_parent(path).map_err(io_error(dir))?;
+    sync_parent(path).map_err(io_error(dir))?;
     Ok(RelayHostKey { key })
 }
 
-/// Remove temporary key files (`.<name>.<hex>.tmp`) in `dir` older than
-/// [`STALE_TMP_AGE`]: a creator that died between writing and linking
-/// leaves one behind, holding a private key nobody will use. Best effort: a
-/// file that cannot be inspected or removed is left alone.
-fn remove_stale_tmp(dir: &Path, name: &std::ffi::OsStr) {
-    let Some(name) = name.to_str() else {
+/// Remove the temporary files (`.<name>.<hex>.tmp`) of the key at `path` older
+/// than [`STALE_TMP_AGE`]. A creator that died before linking leaves one behind
+/// with a private key nobody will use, and one that died after leaves a second
+/// link to the key in use. Best effort: a file that cannot be inspected or
+/// removed is left alone.
+fn remove_stale_tmp(path: &Path) {
+    let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
         return;
     };
     let prefix = format!(".{name}.");
-    let Ok(entries) = fs::read_dir(dir) else {
+    let Ok(entries) = fs::read_dir(directory_of(path)) else {
         return;
     };
     let now = SystemTime::now();
@@ -303,8 +310,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), HostKeyError> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     use std::time::{Duration, SystemTime};
 
     use super::{
@@ -437,6 +443,60 @@ mod tests {
         // A recent one may belong to a creator still running.
         assert!(fresh.exists());
         assert!(other.exists());
+    }
+
+    /// A creator that died after linking the key left its temporary name, which is
+    /// a second link to the key in use.
+    #[test]
+    fn loading_removes_a_stale_second_link_to_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay_host_ed25519");
+        let key = load_or_create_blocking(&path).unwrap();
+        let left = dir.path().join(".relay_host_ed25519.00112233aabbccdd.tmp");
+        std::fs::hard_link(&path, &left).unwrap();
+        // Just made, it may belong to a creator still running.
+        load_or_create_blocking(&path).unwrap();
+        assert!(left.exists());
+
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(old).unwrap();
+        let again = load_or_create_blocking(&path).unwrap();
+        assert!(!left.exists());
+        assert_eq!(again.fingerprint(), key.fingerprint());
+        assert_eq!(std::fs::metadata(&path).unwrap().nlink(), 1);
+    }
+
+    #[test]
+    fn a_stale_link_that_cannot_be_removed_does_not_stop_the_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay_host_ed25519");
+        load_or_create_blocking(&path).unwrap();
+        let left = dir.path().join(".relay_host_ed25519.00112233aabbccdd.tmp");
+        std::fs::hard_link(&path, &left).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(old).unwrap();
+        let set_mode = |mode| {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set_mode(0o500);
+        let loaded = load_or_create_blocking(&path);
+        set_mode(0o700);
+        loaded.unwrap();
+    }
+
+    #[test]
+    fn a_fifo_in_its_place_is_refused_without_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay_host_ed25519");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let err = load_or_create_blocking(&path).unwrap_err();
+        assert!(err.to_string().contains("not a regular file"), "{err}");
     }
 
     #[test]
