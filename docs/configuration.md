@@ -214,7 +214,9 @@ there.
 | `healthcheck` | Requests `/healthz` on `WARDEN_API_LISTEN` (loopback when it is `0.0.0.0`); exits 0 when healthy, 1 otherwise. For container health checks. | `WARDEN_API_LISTEN` (optional) |
 
 Agent names match `^[a-z0-9][a-z0-9-]{0,31}$`. A key belongs to one agent,
-and a revoked agent keeps its key: make a new key after a revocation.
+and a revoked agent keeps its key: make a new key after a revocation. A P-256
+public key line must hold its point in uncompressed form, as OpenSSH writes it,
+so that one key cannot be registered twice under two encodings.
 
 ### Checking a setup
 
