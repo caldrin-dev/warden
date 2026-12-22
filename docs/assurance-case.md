@@ -274,7 +274,7 @@ What limits an attacker here:
 
 **What this does not cover:** a flaw in `russh` or the libraries under it that no
 advisory reports yet. warden does not fuzz them. These limits bound how long
-one connection can try, how many can try at once and how often a peer reconnects.
+one connection can try, how many can try at once and how often a connection without a login reaches `russh`.
 They do not bound what a memory or CPU bug in the parser can use: a panic ends
 that connection's task, but a stack overflow or memory exhaustion would end the
 broker.

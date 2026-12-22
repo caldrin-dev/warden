@@ -176,6 +176,8 @@ pub(crate) enum Admission {
 pub(crate) struct PreAuthPermit {
     limiter: Arc<PreAuthLimiter>,
     ip: IpAddr,
+    /// Whether the connection logged in, which gives its turn back too.
+    has_logged_in: bool,
 }
 
 /// A place among the connections that wait for their turn, given back when dropped.
@@ -249,6 +251,7 @@ impl PreAuthLimiter {
         Some(PreAuthPermit {
             limiter: Arc::clone(self),
             ip,
+            has_logged_in: false,
         })
     }
 
@@ -342,29 +345,32 @@ impl Drop for Waiting {
 
 impl PreAuthPermit {
     /// The connection had its turn and logged in: free its place and give the turn back.
-    pub(crate) fn logged_in(self) {
-        let limiter = Arc::clone(&self.limiter);
-        {
-            let mut counts = limiter.counts();
-            counts.spent.give_back(limiter.pace_total);
-            if let Some(spent) = counts.ip_spent.get_mut(&self.ip) {
-                spent.give_back(limiter.pace_per_ip);
-            }
-        }
-        limiter.changed.notify_waiters();
+    pub(crate) fn logged_in(mut self) {
+        self.has_logged_in = true;
     }
 }
 
 impl Drop for PreAuthPermit {
     fn drop(&mut self) {
-        let mut counts = self.limiter.counts();
-        counts.total = counts.total.saturating_sub(1);
-        if let Some(places) = counts.per_ip.get_mut(&self.ip) {
-            *places = places.saturating_sub(1);
-            if *places == 0 {
-                counts.per_ip.remove(&self.ip);
+        {
+            // Both at once: one that waits and gets the turn needs the place too.
+            let mut counts = self.limiter.counts();
+            counts.total = counts.total.saturating_sub(1);
+            if let Some(places) = counts.per_ip.get_mut(&self.ip) {
+                *places = places.saturating_sub(1);
+                if *places == 0 {
+                    counts.per_ip.remove(&self.ip);
+                }
+            }
+            if !self.has_logged_in {
+                return;
+            }
+            counts.spent.give_back(self.limiter.pace_total);
+            if let Some(spent) = counts.ip_spent.get_mut(&self.ip) {
+                spent.give_back(self.limiter.pace_per_ip);
             }
         }
+        self.limiter.changed.notify_waiters();
     }
 }
 
@@ -499,6 +505,36 @@ mod tests {
             first.logged_in();
             assert!(second.await.is_some());
             assert_eq!(began.elapsed(), Duration::ZERO);
+        }
+    }
+
+    /// On several threads, as only then can one that waits run while the login before it
+    /// is still giving its turn and its place back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn a_login_gives_its_place_with_its_turn() {
+        let once = Pace {
+            burst: 1,
+            every: Duration::from_hours(1),
+        };
+        for _ in 0..200 {
+            let limiter = PreAuthLimiter::new(&RelayLimits {
+                max_unauthenticated: 1,
+                unauthenticated_pace: once,
+                unauthenticated_pace_per_ip: once,
+                ..RelayLimits::default()
+            });
+            let first = at_once(&limiter, peer(1)).unwrap();
+            let mut waiting = JoinSet::new();
+            for _ in 0..16 {
+                let Some(Admission::Wait(place)) = limiter.admit(peer(1)) else {
+                    panic!("did not have to wait");
+                };
+                waiting.spawn(async move { place.turn().await.map(PreAuthPermit::logged_in) });
+            }
+            first.logged_in();
+            while let Some(got) = waiting.join_next().await {
+                assert_eq!(got.unwrap(), Some(()), "refused at its turn");
+            }
         }
     }
 

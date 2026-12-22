@@ -1138,8 +1138,8 @@ These were recorded during implementation and are accepted for this release.
   the relay's host key: with one such client, 100 of 100 logins made 5 at a time worked,
   each within 0.9 s; with five, 20 of 20 logins made one at a time worked, each within
   1.3 s.
-  A peer that leaves while it waits frees its place, and takes no turn. One that sent
-  more than the 4 KiB read ahead of its turn is seen to leave only at its turn. A waiting
+  A peer that leaves while it waits frees its place, and takes no turn. One that filled
+  the 4 KiB read ahead of its turn is seen to leave only at its turn. A waiting
   connection holds two open files, so 80 in all. The broker logs one warning when the pace
   starts to hold connections back, and the next only after the burst was whole again.
   IPv6 addresses are paced one by one, not per /64 network: all
