@@ -68,6 +68,11 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add "$TARGET"
+      # Docker Hub limits pulls by address, and runners share theirs. The builder is
+      # pinned by digest, so the mirror cannot change it. The macOS runners have no Docker.
+      - name: Pull Docker Hub images through a mirror
+        if: runner.os == 'Linux'
+        run: scripts/docker-mirror.sh
       - name: Build and pack the binary
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/public-docker

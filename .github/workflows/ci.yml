@@ -233,6 +233,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Docker Hub limits pulls by address, and runners share theirs. The macOS
+      # runners have no Docker.
+      - &docker-mirror
+        name: Pull Docker Hub images through a mirror
+        if: runner.os == 'Linux'
+        run: scripts/docker-mirror.sh
       # The runner builds Docker actions before step environment variables
       # take effect. Build the same pinned action here under DOCKER_CONFIG. The
       # commit is read from advisories.yml, which Dependabot updates, so that the
@@ -330,6 +336,7 @@ jobs:
           rustup toolchain install
           rustup target add "$TARGET"
       - *public-docker
+      - *docker-mirror
       - name: Build and pack the binary
         env:
           PRODUCT: ${{ matrix.product }}
@@ -411,7 +418,13 @@ jobs:
         with:
           persist-credentials: false
       - *public-docker
+      - *docker-mirror
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # The BuildKit that release.yml uses. Without a pin, the action takes a moving
+          # tag, which the mirror would then choose the image for.
+          driver-opts: image=moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
+          buildkitd-config: .github/buildkitd.toml
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .

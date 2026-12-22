@@ -119,9 +119,17 @@ Everything comes through the standard tool for each ecosystem, pinned:
 |---|---|---|
 | Crates | Cargo, from crates.io only: `deny.toml` refuses other registries and Git sources | Version and checksum in [`Cargo.lock`](../Cargo.lock) |
 | Rust toolchain | rustup | [`rust-toolchain.toml`](../rust-toolchain.toml) |
-| Base images | Docker | Digest in the [`Dockerfile`](../Dockerfile) |
+| Base images | Docker Hub and gcr.io | Digest in the [`Dockerfile`](../Dockerfile) |
 | GitHub Actions | GitHub | Full commit SHA in each [workflow](../.github/workflows) |
 | Lint tools for CI | pip | Hash in [`.github/requirements-lint.txt`](../.github/requirements-lint.txt) |
+
+CI pulls Docker Hub images through Google's mirror, `mirror.gcr.io`, because Docker
+Hub limits unauthenticated pulls by address and hosted runners share theirs.
+[`scripts/docker-mirror.sh`](../scripts/docker-mirror.sh) sets this for Docker, and
+[`.github/buildkitd.toml`](../.github/buildkitd.toml) for BuildKit. Both ask Docker Hub
+when the mirror fails or lacks an image. Every image these jobs pull is pinned by
+digest, so the mirror can refuse one but not change it. Keep it that way: a tag alone
+would let the mirror choose the image.
 
 A new crate version must be at least 3 days old, with one exception for security
 fixes. See [Dependency age](../README.md#dependency-age).
