@@ -294,7 +294,7 @@ async fn api_page_shows_origin_methods_prefix_header_format_and_ca() {
     assert!(html.contains("<bdi>bot</bdi>"), "{html}");
     assert!(
         html.contains(
-            "<bdi>triage &lt;b&gt;issues&lt;/b&gt; &amp; \u{5e9}\u{5dc}\u{5d5}\u{5dd}</bdi>"
+            "<bdi class=\"said\">triage &lt;b&gt;issues&lt;/b&gt; &amp; \u{5e9}\u{5dc}\u{5d5}\u{5dd}</bdi>"
         ),
         "{html}"
     );

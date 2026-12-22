@@ -44,6 +44,16 @@ All notable changes to this project are recorded here. The format follows
   the repository out, `warden list` says it could not be read, and both still
   print everything else. The limit is separate from the one on GitHub tokens,
   and names that differ only in case now share one answer (#254).
+- New requests refuse free text (goal, session label, working directory) with
+  a space other than U+0020, a blank, unassigned or private-use character, more
+  than 4 combining marks in a row, or a combining mark or emoji presentation
+  selector that is not on a visible character. Stored requests still load.
+  A CLI from 0.27 or earlier whose working directory name holds a newly refused
+  character gets a 400 on automatic GitHub requests until it is upgraded too.
+- A refusal of free text names the character to change and its position, such as
+  `U+202F at character 9`.
+- New release requests refuse a tag git would not accept: an empty
+  pre-release identifier or a `.lock` suffix.
 
 ### Fixed
 
@@ -67,6 +77,15 @@ All notable changes to this project are recorded here. The format follows
   with what was checked, and the owner is still told when it differs. When it
   does not, the answer says that the release is out and only its audit entry is
   missing.
+- The approval pages clip an agent's text at its own box, so it cannot draw
+  over the lines around it. This includes the calls in flight that the Access
+  page refreshes.
+- The commit title on the release approval page keeps only plain spaces and at
+  most 4 combining marks in a row, like a goal. Tabs and every kind of line
+  break in it become spaces, so words stay apart, and the page says
+  "(no title)" when nothing visible is left.
+- The Back to Access and View rule history links on the automatic approvals
+  pages are readable in dark appearance and are full-height touch targets.
 
 ### Security
 

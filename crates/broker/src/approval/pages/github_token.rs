@@ -305,7 +305,7 @@ fn automatic(request: &GithubTokenAccess) -> Html {
                     AutomaticCaller::GhWrapper => "the gh wrapper",
                 })
                 @if let Some(dir) = &auto.dir {
-                    ". Working directory: " code { bdi { (dir) } }
+                    ". Working directory: " code { bdi.said { (dir) } }
                 }
             }
         }

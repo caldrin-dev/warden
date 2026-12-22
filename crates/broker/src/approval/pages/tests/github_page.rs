@@ -164,14 +164,14 @@ fn automatic_label_and_dir_escaped() {
     assert!(
         html.contains(
             "Filed automatically by the git credential helper. Working directory: \
-             <code><bdi>/work/example-repo</bdi></code>"
+             <code><bdi class=\"said\">/work/example-repo</bdi></code>"
         ),
         "{html}"
     );
     assert!(html.contains(r#"<span class="automatic">"#), "{html}");
     let html = page(&automatic_view(Some("/work/<b>x</b>")));
     assert!(
-        html.contains("<bdi>/work/&lt;b&gt;x&lt;/b&gt;</bdi>"),
+        html.contains(r#"<bdi class="said">/work/&lt;b&gt;x&lt;/b&gt;</bdi>"#),
         "{html}"
     );
     assert!(!html.contains("<b>x</b>"), "{html}");
