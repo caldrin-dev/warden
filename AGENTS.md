@@ -166,8 +166,9 @@ fails, or hides a second failure, so:
 
 ## Fuzzing
 
-Read [`fuzz/AGENTS.md`](fuzz/AGENTS.md) before changing a target, a seed or the
-fuzzing workflow, or when a fuzz run fails. Also from outside `fuzz/`:
+Read [`fuzz/AGENTS.md`](fuzz/AGENTS.md) before changing anything in `fuzz/`,
+`scripts/fuzz.sh` or the fuzzing workflow, before adding a target for a new parser
+of untrusted input, or when a fuzz run fails. Also from outside `fuzz/`:
 
 - A change to a requirement in `Cargo.toml` or to the workspace version
   needs `fuzz/Cargo.lock` updated too: `cargo update --workspace` in `fuzz/`.
@@ -225,8 +226,8 @@ it does not replace that rule: add no other trailer for the agent.
 
 Semantic versioning, one version for the whole workspace. **Read
 [`docs/releasing.md`](docs/releasing.md) before any release step**: a release
-pull request, a release grant, a tag, signing, publishing or a rerun of the
-release workflow. Three rules hold whatever else happens:
+pull request, a release grant, a tag, signing, publishing, the Homebrew tap bump
+or a rerun of the release workflow. These rules hold whatever else happens:
 
 - An agent creates a tag or a release only after asking the maintainer and
   getting a yes for that specific version and commit: the owner's phone approval
@@ -236,5 +237,10 @@ release workflow. Three rules hold whatever else happens:
 - Never publish outside warden (the GitHub page, `gh release edit` or `gh release
   create`): releases are immutable, and one published without the signed files can
   never gain them.
+- Never publish after `scripts/sign-release.sh` failed, whatever it failed on:
+  `warden release publish` does not check what the script checks.
+- Archives that are not the ones attested, or a Homebrew formula that does not
+  match the signed manifest, are a possible compromise: investigate before
+  rerunning anything.
 - Never rerun all jobs of a release run, only the failed ones, and never rerun
   the release run of an older version.

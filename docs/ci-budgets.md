@@ -7,7 +7,9 @@ rules: read them before changing a budget here and in the workflow.
 
 The last column is from the last 60 successful runs of `ci.yml` and the last 24 of
 `fuzz.yml` on 2026-12-22, all since 2026-12-20. Time spent waiting for a runner is
-not in it.
+not in it. Runs without any cache, as after a change to `Cargo.toml` or the
+toolchain, took up to 2.9 minutes for `lint` and 5.3 for `test`. The slowest of about
+130 runs, failed ones included, took 2.9 and 6.1.
 
 | Workflow | Job | Budget (minutes) | Measured p95 (minutes) |
 |---|---|---:|---:|
@@ -19,5 +21,5 @@ not in it.
 | ci | `deny`, `crate-age` (required) | 5 | 1.5, 0.2 |
 | ci | `critical-path` | 5 | 0.2 |
 | dco, zizmor, dependency-review | each job (required) | 5 | 0.3 or less, measured before #289 |
-| fuzz | `fuzz (<target>)`, on pull requests that change fuzzing | 12 (a cold cache builds the broker with ASan) | 10.2 (10.9 at most) |
+| fuzz | `fuzz (<target>)`, on pull requests that change fuzzing | 12, less than the 30% margin (a cold cache builds the broker with ASan) | 10.2 (10.9 at most) |
 | fuzz | `fuzz-lint`, `targets` | 5 | 1.2, 0.1 |

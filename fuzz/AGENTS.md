@@ -21,7 +21,7 @@ job, every night and on pull requests that change the fuzzing setup. It takes
 the targets from `fuzz/Cargo.toml`. It also runs `cargo fmt` and clippy on the
 crate from `fuzz/`, which `--workspace` does not reach.
 
-- A change to a requirement in `Cargo.toml` or to the workspace version
+- A change to a requirement in the root `Cargo.toml` or to the workspace version
   needs `fuzz/Cargo.lock` updated too: `cargo update --workspace` in `fuzz/`.
   CI refuses a stale one. Keep the versions the root `Cargo.lock` has.
 - A crash is treated as a possible vulnerability, because this repository is

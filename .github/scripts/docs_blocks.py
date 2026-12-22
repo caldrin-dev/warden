@@ -6,7 +6,9 @@ Two mistakes are refused:
   (Cargo.toml): an install command, image tag or attestation example that a release
   left behind.
 - A `#` comment after a command in a shell block. Interactive zsh does not read it
-  as a comment, so the pasted command fails or does something else.
+  as a comment, so the pasted command fails or does something else. For the same
+  reason, a comment on a line of its own may not hold an unpaired quote, which
+  would swallow the lines after it. A block that starts with `#!` is a file.
 
 Only the Markdown files directly in docs/ are read: docs/design/ and
 docs/superpowers/ are design documents and plans, which keep the versions they were
@@ -54,8 +56,8 @@ EXAMPLES: dict[str, tuple[str, ...]] = {
 
 # Three numbers, not part of a longer dotted one such as an IPv4 address.
 VERSION = re.compile(r"(?<![\d.])\d+\.\d+\.\d+(?!\.?\d)")
-FENCE = re.compile(r"^ *(`{3,}|~{3,}) *([^`]*?) *$")
-SHELLS = {"sh", "bash", "shell", "zsh"}
+FENCE = re.compile(r"^[ >]*(`{3,}|~{3,}) *([^`]*?) *$")
+SHELLS = {"sh", "bash", "shell", "zsh", "console", "shell-session"}
 HEREDOC = re.compile(r"<<(-?)[ \t]*\\?(['\"]?)([A-Za-z_]\w*)\2")
 
 
@@ -76,7 +78,8 @@ def blocks(text: str) -> Iterator[Block]:
         fence = FENCE.match(line)
         if not opening:
             if fence:
-                opening, language, lines = fence[1], fence[2].split(" ")[0], []
+                opening, lines = fence[1], []
+                language = re.split(r"[ ,]", fence[2].strip("{}. "))[0].lower()
         elif fence and not fence[2] and fence[1].startswith(opening):
             yield Block(language, lines, closed=True)
             opening = ""
@@ -125,6 +128,7 @@ def shell_problems(block: Block) -> Iterator[tuple[int, str]]:
     quote = ""
     continued = False
     pending: list[tuple[str, bool]] = []
+    script = bool(block.lines) and block.lines[0][1].lstrip().startswith("#!")
     for number, line in block.lines:
         if pending:
             delimiter, tabs = pending[0]
@@ -137,6 +141,8 @@ def shell_problems(block: Block) -> Iterator[tuple[int, str]]:
         pending.extend(heredocs)
         if comment is not None and (started_inside or line[:comment].strip()):
             yield number, "a comment after a command, which interactive zsh does not ignore"
+        elif comment is not None and not script and any(line.count(mark) % 2 for mark in "'\"`"):
+            yield number, "an unpaired quote in a comment, which interactive zsh opens"
         backslashes = len(line) - len(line.rstrip("\\"))
         continued = comment is None and backslashes % 2 == 1
     if quote or pending:

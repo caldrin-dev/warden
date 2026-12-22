@@ -56,6 +56,23 @@ class CheckTest(unittest.TestCase):
                     self.assertIn("names version 4.5.5", problems[0])
                     (self.root / name).unlink()
 
+    def test_refuses_an_unpaired_quote_in_a_comment(self) -> None:
+        """Interactive zsh opens the quote and swallows the next lines."""
+        text = "# don't stop\nwarden status"
+        for language in ("sh", "Bash", "{.sh}", "sh,ignore", "console"):
+            with self.subTest(language=language):
+                problems = self.check(fenced(text, language))
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("an unpaired quote in a comment", problems[0])
+        self.assertEqual(self.check(fenced(f"#!/bin/sh\n{text}")), [])
+        self.assertEqual(self.check(fenced("# a 'quoted' word\nwarden status")), [])
+
+    def test_reads_a_block_inside_a_quotation(self) -> None:
+        """The marks of a Markdown quotation do not hide a block."""
+        problems = self.check("> ```sh\n> version=4.5.5\n> ```\n")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("names version 4.5.5", problems[0])
+
     def test_passes_what_is_not_a_stale_version(self) -> None:
         """The current version, addresses, prose and design documents."""
         text = "Binaries start after v0.8.1, in `ghcr.io/pecheriere/warden:0.8.1`.\n" + fenced(
