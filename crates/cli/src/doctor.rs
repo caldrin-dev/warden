@@ -10,7 +10,7 @@
 //! could-not-check.
 
 pub mod github;
-mod signing;
+pub mod signing;
 
 use anyhow::Error;
 use url::Url;

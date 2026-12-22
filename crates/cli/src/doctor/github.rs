@@ -19,11 +19,11 @@ use std::process::Command;
 use warden_broker_proto::doctor::Check;
 use warden_broker_proto::{GrantAccess, GrantView};
 
-use self::config::{Entry, Source};
+pub use self::config::{Entry, Source, signing_entries};
 use super::FIX_EARLIER;
 use crate::client::CallError;
 use crate::exe_path::{self, Problem};
-use crate::setup_git::Scope;
+use crate::git_settings::{Scope, is_warden};
 use crate::setup_github::local::GH_WITH_TOKEN;
 use crate::setup_github::{USE_HTTP_PATH_KEY, Wrapper, helper_program, installed_wrapper};
 
@@ -31,7 +31,7 @@ use crate::setup_github::{USE_HTTP_PATH_KEY, Wrapper, helper_program, installed_
 pub const NAME: &str = "github.token";
 
 /// What the owner does when git's configuration could not be read.
-const READ_GIT: &str = "Check that `git config --list` runs and reads the configuration, then \
+pub const READ_GIT: &str = "Check that `git config --list` runs and reads the configuration, then \
                         run doctor again.";
 
 /// What the owner does when git's setup for warden is wrong: in the repository's own
@@ -251,6 +251,17 @@ pub fn in_the_way(scope: Scope) -> Result<Vec<Entry>, String> {
     Ok(helpers.chain(setup.without_path()).cloned().collect())
 }
 
+/// The helpers that run a warden for GitHub, in the file that `scope` names or in another
+/// that git reads as part of it.
+pub fn wardens_helpers(scope: Scope) -> Result<Vec<Entry>, String> {
+    let mut helpers = config::helpers(&|_: &mut Command| {})?;
+    helpers.retain(|helper| {
+        is_in(helper, scope)
+            && helper_program(&helper.value).is_some_and(|program| is_warden(&program))
+    });
+    Ok(helpers)
+}
+
 /// How git and `gh` are set up here, or why that could not be told.
 pub fn live_setup() -> Result<GithubSetup, String> {
     let mut setup = setup_with(|_| {})?;
@@ -310,13 +321,6 @@ fn same_program(a: &str, b: &str) -> bool {
             (std::fs::canonicalize(a), std::fs::canonicalize(b)),
             (Ok(a), Ok(b)) if a == b
         )
-}
-
-/// Whether `program` is called `warden`.
-fn is_warden(program: &str) -> bool {
-    Path::new(program)
-        .file_name()
-        .is_some_and(|name| name == "warden")
 }
 
 fn kind(value: &str, this_program: Option<&str>) -> Kind {

@@ -10,23 +10,24 @@
 //! not write is never replaced. Everything is checked before anything changes,
 //! and every change is printed.
 //!
-//! With `--local` only the two git settings are written, and only to the current
-//! repository's configuration: see [`local`].
+//! What git's two settings were stays in the file, before warden's: see [`settings`].
+//! With `--local` only those two are written, and only to the current repository's
+//! configuration: see [`local`].
 
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Read as _;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 pub use warden_agent_hook::context::helper_program;
 
 use crate::agent;
-use crate::setup_git::Scope;
+use crate::git_settings::Scope;
 
 pub mod local;
+pub mod settings;
 
 /// The git setting this sets.
 const HELPER_KEY: &str = "credential.https://github.com.helper";
@@ -37,6 +38,10 @@ pub const USE_HTTP_PATH_KEY: &str = "credential.https://github.com.useHttpPath";
 
 /// The line that marks a `gh` wrapper as written by this command.
 const MARKER: &str = "# Written by `warden setup github`, which may replace it.";
+
+/// How the wrapper passes `gh`'s arguments on to `warden github token`. The first versions
+/// did not.
+const GH_ARGS: &str = " --gh-args -- \"$@\"";
 
 /// The most of an existing `gh` read to look for [`MARKER`], in bytes.
 const MAX_WRAPPER_BYTES: u64 = 64 * 1024;
@@ -66,7 +71,7 @@ pub fn this_program() -> Option<String> {
 fn wrapper_script(exe: &str, real_gh: &str) -> String {
     format!(
         "#!/bin/sh\n{MARKER}\n# Gives gh a GitHub token from warden: see `warden setup github`.\n\
-         GH_TOKEN=\"$({} github token --gh-args -- \"$@\")\" || exit $?\nexport GH_TOKEN\nexec {} \"$@\"\n",
+         GH_TOKEN=\"$({} github token{GH_ARGS})\" || exit $?\nexport GH_TOKEN\nexec {} \"$@\"\n",
         shell_quote(exe),
         shell_quote(real_gh)
     )
@@ -181,185 +186,6 @@ fn position(path_var: &OsStr, dir: &Path) -> Option<usize> {
     })
 }
 
-fn git_config(scope: Scope, args: &[&str]) -> Result<Output> {
-    git_config_with(&|_| {}, scope, args)
-}
-
-/// [`git_config`], with `configure` setting up the command first.
-fn git_config_with(
-    configure: &impl Fn(&mut Command),
-    scope: Scope,
-    args: &[&str],
-) -> Result<Output> {
-    let mut cmd = Command::new("git");
-    configure(&mut cmd);
-    cmd.arg("config")
-        .arg(scope.flag())
-        .args(args)
-        .output()
-        .context("cannot run git")
-}
-
-fn check_git(out: &Output, what: &str) -> Result<()> {
-    ensure!(
-        out.status.success(),
-        "git config {what} failed: {}",
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
-    Ok(())
-}
-
-/// The values of `key` in git's configuration of `scope`, in order.
-fn values(scope: Scope, key: &str) -> Result<Vec<String>> {
-    values_with(&|_| {}, scope, &[], key)
-}
-
-/// The values of [`USE_HTTP_PATH_KEY`] in git's configuration of `scope`, in order, each
-/// `true` or `false` however it is written.
-fn use_http_path_values(configure: &impl Fn(&mut Command), scope: Scope) -> Result<Vec<String>> {
-    values_with(configure, scope, &["--type=bool"], USE_HTTP_PATH_KEY)
-}
-
-/// [`values`], printed by git as `kind` says, with `configure` setting up the command.
-fn values_with(
-    configure: &impl Fn(&mut Command),
-    scope: Scope,
-    kind: &[&str],
-    key: &str,
-) -> Result<Vec<String>> {
-    let what = format!("--get-all {key}");
-    let args = [kind, &["--null", "--get-all", key]].concat();
-    let out = git_config_with(configure, scope, &args)?;
-    // 1: the key is not set.
-    if out.status.code() == Some(1) {
-        return Ok(Vec::new());
-    }
-    check_git(&out, &what)?;
-    let text = String::from_utf8(out.stdout)
-        .with_context(|| format!("git config {what}: a value is not valid UTF-8"))?;
-    Ok(text.split_terminator('\0').map(ToOwned::to_owned).collect())
-}
-
-/// Replace `old`, the values of `key` in `scope`, by `wanted`, printing `old`. The first of
-/// `wanted` takes the place of `old` in one write, so that stopping there loses no more.
-fn replace_values(scope: Scope, key: &str, old: &[String], wanted: &[String]) -> Result<()> {
-    for value in old {
-        println!("{key}: was {value:?}");
-    }
-    let Some((first, rest)) = wanted.split_first() else {
-        return unset_values(scope, key, old);
-    };
-    check_git(
-        &git_config(scope, &["--replace-all", key, first])?,
-        &format!("--replace-all {key}"),
-    )?;
-    for value in rest {
-        add_value(scope, key, value)?;
-    }
-    Ok(())
-}
-
-/// Remove `old`, all the values of `key` in `scope`, if there are any.
-fn unset_values(scope: Scope, key: &str, old: &[String]) -> Result<()> {
-    if old.is_empty() {
-        return Ok(());
-    }
-    check_git(
-        &git_config(scope, &["--unset-all", key])?,
-        &format!("--unset-all {key}"),
-    )
-}
-
-/// Add `value` to `key` in `scope`, after those it has there.
-fn add_value(scope: Scope, key: &str, value: &str) -> Result<()> {
-    check_git(
-        &git_config(scope, &["--add", key, value])?,
-        &format!("--add {key}"),
-    )
-}
-
-/// Make [`HELPER_KEY`] in `scope` exactly `before`, then an empty value, then `helper`,
-/// saying what changed. The empty value makes git ignore those of `before`.
-fn set_helper(scope: Scope, before: Vec<String>, helper: &str) -> Result<()> {
-    let mut wanted = before;
-    wanted.extend([String::new(), helper.to_owned()]);
-    let old = values(scope, HELPER_KEY)?;
-    if old == wanted {
-        println!("{HELPER_KEY}: already set");
-        return Ok(());
-    }
-    replace_values(scope, HELPER_KEY, &old, &wanted)?;
-    println!("{HELPER_KEY} = \"\" (git consults no helper configured before it for GitHub)");
-    println!("{HELPER_KEY} = {helper}");
-    Ok(())
-}
-
-/// Make [`USE_HTTP_PATH_KEY`] `true` in git's global configuration, saying that it was
-/// `before`. With it git sends the repository path, which the helper needs to scope a token.
-fn set_use_http_path(configure: &impl Fn(&mut Command), before: &[String]) -> Result<()> {
-    let scope = Scope::Global;
-    for old in before {
-        println!("{USE_HTTP_PATH_KEY}: was {old}");
-    }
-    check_git(
-        &git_config_with(
-            configure,
-            scope,
-            &["--replace-all", USE_HTTP_PATH_KEY, "true"],
-        )?,
-        &format!("--replace-all {USE_HTTP_PATH_KEY}"),
-    )?;
-    println!("{USE_HTTP_PATH_KEY} = true");
-    Ok(())
-}
-
-/// Refuse to call a setup done that git does not follow, now that `scope` is written. An
-/// entry that git reads after warden's still has its say, and may serve other hosts, so
-/// setup does not touch it: it moves its own settings after it where it can.
-fn ensure_in_force(scope: Scope) -> Result<()> {
-    use crate::doctor::github::{in_the_way, is_in, leftover_action};
-    let check = || {
-        in_the_way(scope)
-            .map_err(|reason| anyhow!("the settings were written, but not checked: {reason}"))
-    };
-    let mut left = check()?;
-    if left.iter().any(|entry| is_in(entry, scope)) {
-        write_again_at_the_end(scope)?;
-        left = check()?;
-        if !left.iter().any(|entry| is_in(entry, scope)) {
-            println!(
-                "{HELPER_KEY} and {USE_HTTP_PATH_KEY}: moved to the end of the file, as git goes \
-                 by what it reads last"
-            );
-        }
-    }
-    ensure!(
-        left.is_empty(),
-        "the settings above were written, but git does not take its GitHub credential from this \
-         warden alone. {}",
-        leftover_action(&left, scope)
-    );
-    Ok(())
-}
-
-/// Remove both settings from `scope` and add them again with the same values. Git drops a
-/// section left empty and adds a new one at the end of the file, but keeps one that holds
-/// another setting or a comment where it is. The helper is never there without
-/// `useHttpPath`, as [`local::undo`] relies on.
-fn write_again_at_the_end(scope: Scope) -> Result<()> {
-    let helpers = values(scope, HELPER_KEY)?;
-    let paths = use_http_path_values(&|_| {}, scope)?;
-    for (key, values) in [(HELPER_KEY, &helpers), (USE_HTTP_PATH_KEY, &paths)] {
-        replace_values(scope, key, values, &[])?;
-    }
-    for (key, values) in [(USE_HTTP_PATH_KEY, &paths), (HELPER_KEY, &helpers)] {
-        for value in values {
-            add_value(scope, key, value)?;
-        }
-    }
-    Ok(())
-}
-
 /// Write `script` to `path` (0755) through a file beside it, so that `gh` never
 /// runs half a script.
 fn write_wrapper(path: &Path, script: &str) -> Result<()> {
@@ -417,7 +243,62 @@ fn printable(path: &Path, what: &str) -> Result<String> {
 /// written and the message names the entry.
 pub fn run() -> Result<()> {
     write()?;
-    ensure_in_force(Scope::Global)
+    println!("To undo this: warden setup github --undo");
+    settings::ensure_in_force(Scope::Global)
+}
+
+/// Take out of git's global configuration and `~/.local/bin` what [`run`] wrote, by this
+/// or an older version of warden.
+///
+/// # Errors
+/// If git cannot read the settings, nothing is changed. If a change fails, the message
+/// says so; what was undone before stays undone, and running this again does the rest.
+pub fn undo() -> Result<()> {
+    let home = dirs::home_dir().context("cannot determine the home directory")?;
+    settings::undo(Scope::Global)?;
+    remove_wrapper(&wrapper_path(&home))
+}
+
+/// Remove the `gh` wrapper at `path` if it is one, exactly as this or an older version
+/// writes it, and say what became of it. Any other `gh` is left.
+fn remove_wrapper(path: &Path) -> Result<()> {
+    let nothing = match existing(path)? {
+        Existing::Ours => None,
+        Existing::Nothing => Some("no such file"),
+        Existing::Foreign => Some("not a wrapper that warden wrote"),
+    };
+    if let Some(why) = nothing {
+        println!("{}: {why}, so nothing to undo", path.display());
+        return Ok(());
+    }
+    let script = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    if !is_as_written(&script) {
+        println!(
+            "{}: left as it is, as this gh wrapper of warden's was changed since. Delete it if \
+             you no longer want gh to use warden",
+            path.display()
+        );
+        return Ok(());
+    }
+    fs::remove_file(path).with_context(|| format!("cannot remove {}", path.display()))?;
+    println!(
+        "{}: removed, so gh uses its own login again",
+        path.display()
+    );
+    Ok(())
+}
+
+/// Whether `script` is a wrapper with nothing changed since this or an older version of
+/// warden wrote it.
+fn is_as_written(script: &[u8]) -> bool {
+    let Ok(script) = std::str::from_utf8(script) else {
+        return false;
+    };
+    let (Some(warden), Some(gh)) = wrapper_programs(script) else {
+        return false;
+    };
+    let current = wrapper_script(&warden, &gh);
+    script == current || script == current.replacen(GH_ARGS, "", 1)
 }
 
 /// Write git's settings and the wrapper.
@@ -438,12 +319,7 @@ fn write() -> Result<()> {
         .map(|(index, gh)| printable(&gh, "gh").map(|text| (index, text)))
         .transpose()?;
 
-    // Git refuses a value that is not a boolean, so this comes before any change.
-    let use_http_path =
-        use_http_path_values(&|_| {}, Scope::Global).context("nothing was changed")?;
-
-    set_helper(Scope::Global, Vec::new(), &helper_value(&exe))?;
-    set_use_http_path(&|_| {}, &use_http_path)?;
+    settings::write(Scope::Global, &exe)?;
     if let Some(notice) = notice {
         println!("{notice}");
     }
@@ -482,9 +358,8 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::{
-        Existing, MARKER, USE_HTTP_PATH_KEY, existing, find_real_gh, helper_program, helper_value,
-        is_ours, position, set_use_http_path, shell_quote, wrapper_programs, wrapper_script,
-        write_wrapper,
+        Existing, MARKER, existing, find_real_gh, helper_program, helper_value, is_ours, position,
+        shell_quote, wrapper_programs, wrapper_script, write_wrapper,
     };
 
     #[test]
@@ -538,39 +413,6 @@ mod tests {
         );
         assert!(script.ends_with("exec '/usr/bin/gh' \"$@\"\n"), "{script}");
         assert!(is_ours(script.as_bytes()));
-    }
-
-    #[test]
-    fn setup_sets_use_http_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("gitconfig");
-        let isolated = |cmd: &mut std::process::Command| {
-            cmd.env("GIT_CONFIG_GLOBAL", &file)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .current_dir(dir.path());
-        };
-        let read = || {
-            let mut cmd = std::process::Command::new("git");
-            isolated(&mut cmd);
-            let out = cmd
-                .args(["config", "--global", "--get", USE_HTTP_PATH_KEY])
-                .output()
-                .unwrap();
-            String::from_utf8(out.stdout).unwrap()
-        };
-        assert_eq!(read(), "");
-        set_use_http_path(&isolated, &[]).unwrap();
-        assert_eq!(read(), "true\n");
-        // Again, and over a value of another kind.
-        set_use_http_path(&isolated, &[]).unwrap();
-        assert_eq!(read(), "true\n");
-        fs::write(
-            &file,
-            "[credential \"https://github.com\"]\n\tuseHttpPath = false\n",
-        )
-        .unwrap();
-        set_use_http_path(&isolated, &[]).unwrap();
-        assert_eq!(read(), "true\n");
     }
 
     #[test]

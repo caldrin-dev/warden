@@ -1,6 +1,7 @@
 //! Git's own answers about its credential settings for `https://github.com`: which
 //! entries apply, in what order, and which file each is in.
 
+use std::collections::{BTreeMap, btree_map};
 use std::io::Write as _;
 use std::process::{Command, Stdio};
 
@@ -219,10 +220,50 @@ pub(super) fn helpers(configure: &impl Fn(&mut Command)) -> Result<Vec<Entry>, S
 pub(super) fn use_http_path_entries(
     configure: &impl Fn(&mut Command),
 ) -> Result<Vec<Entry>, String> {
-    let entries = entries(
-        configure,
-        &["--type=bool"],
-        r"^credential\.(.*\.)?usehttppath$",
+    let entries = entries(configure, &[], r"^credential\.(.*\.)?usehttppath$")?;
+    let mut applying = for_github(entries, |pattern| pattern_matches(pattern, configure))?;
+    // Only now as booleans: git refuses one that is none, and those of other hosts are
+    // nobody's concern here. A key's values come in the order they were listed in.
+    let mut read: BTreeMap<String, std::vec::IntoIter<String>> = BTreeMap::new();
+    for entry in &mut applying {
+        let values = match read.entry(entry.key.clone()) {
+            btree_map::Entry::Occupied(values) => values.into_mut(),
+            btree_map::Entry::Vacant(place) => {
+                place.insert(bool_values(configure, &entry.key)?.into_iter())
+            }
+        };
+        entry.value = values
+            .next()
+            .ok_or_else(|| "git's configuration changed while it was read".to_owned())?;
+    }
+    Ok(applying)
+}
+
+/// The values of exactly `key`, each `true` or `false`, in the order git reads them.
+fn bool_values(configure: &impl Fn(&mut Command), key: &str) -> Result<Vec<String>, String> {
+    let args = ["config", "--type=bool", "--null", "--get-all", key];
+    let out = git(configure, &args, None).ok_or_else(|| "git could not be run".to_owned())?;
+    match out.status.code() {
+        Some(0) => Ok(String::from_utf8_lossy(&out.stdout)
+            .split_terminator('\0')
+            .map(ToOwned::to_owned)
+            .collect()),
+        Some(1) => Ok(Vec::new()),
+        code => Err(unreadable(code)),
+    }
+}
+
+/// Git's settings for signing commits, every value of each in the order git reads them,
+/// `kind` being further options of `git config`. `commit.gpgsign` is `true` or `false`.
+/// With them comes warden's record of a finished setup, which is no setting of git's.
+pub fn signing_entries(kind: &[&str]) -> Result<Vec<Entry>, String> {
+    let configure = |_: &mut Command| {};
+    let mut found = entries(
+        &configure,
+        kind,
+        r"^(gpg\.format|gpg\.ssh\.program|user\.signingkey|warden\.gpg\.ssh\.program\.finished)$",
     )?;
-    for_github(entries, |pattern| pattern_matches(pattern, configure))
+    let kind = [kind, &["--type=bool"]].concat();
+    found.extend(entries(&configure, &kind, r"^commit\.gpgsign$")?);
+    Ok(found)
 }

@@ -18,6 +18,16 @@ All notable changes to this project are recorded here. The format follows
 - `warden doctor` fails when git's signing program, its GitHub credential helper or the
   `gh` wrapper names a program that no longer exists, or a versioned path that running
   setup again would replace, and names the command to run (#205).
+- `warden setup git --undo`, with or without `--local`, and `warden setup github --undo` take
+  the setup out again. They put back what setup replaced, leave what was changed since and say
+  what they did. `setup git` now records in the same git configuration file what it replaced,
+  and `setup github` keeps the helpers and the `useHttpPath` it found, where git ignores them.
+  Someone who chose another signing program or format since, in whatever file, keeps signing with
+  it, and a global undo names the current repository if its own signer relied on what was removed.
+  Neither undo changes anything when a global configuration file cannot be read. A setup by 0.27 or
+  earlier can be undone too, also after this version's setup ran over it, but what it replaced
+  was not recorded: undo names what it removed and says when commits are now unsigned. It also
+  names another global file, or an included one, that still holds warden's settings.
 
 ### Changed
 
@@ -133,6 +143,15 @@ All notable changes to this project are recorded here. The format follows
   working. Where that cannot help, it names the entry and its file and exits 1. `warden doctor`
   sees such entries too, in included files and `config.worktree` as well, and those for one
   owner or repository. Both need git 2.26 or later.
+- `warden setup git` checks which signing settings git goes by once it is done. When git reads
+  another value after warden's, as from `config.worktree` or an included file, it names the
+  setting and its file and exits 1. `warden doctor` names it too, where it suggested a command
+  that changed nothing. In a repository whose own configuration keeps it from signing through a
+  global setup, setup says so instead of claiming that commits are now signed, and doctor passes
+  and names the setting, as that is a choice. Where warden was set up in the repository itself,
+  doctor fails, also when the signing program was changed since.
+- `warden doctor` and `warden setup github` no longer report that they could not check when
+  `useHttpPath` for a host other than GitHub is not a boolean.
 - `warden setup github` says which `useHttpPath` it replaces, and changes nothing when git
   cannot read the value that is there.
 - `warden hook check` and the documentation suggest `token=$(warden github token …) &&

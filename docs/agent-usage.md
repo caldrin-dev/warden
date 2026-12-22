@@ -1052,6 +1052,46 @@ run the command again after upgrading. `warden doctor` fails when the recorded p
 exists, or is versioned and running setup again would record a better one, as after a setup by
 an older version, and names the command to run.
 
+After writing, setup asks git which values it goes by. One that git reads after warden's still
+wins: in `config.worktree` after `--local`, in a file that the configuration includes further
+down, or in git's environment. Setup then names the setting and its file and exits 1, and `warden
+doctor` names it too: remove or change it there, as running setup again changes nothing.
+
+A repository's own `gpg.ssh.program`, `gpg.format`, `commit.gpgsign` or `user.signingkey` also wins
+over a global setup. Run there, `warden setup git` exits 0, names the setting and its file, and says
+that this repository does not sign through warden. `warden doctor` passes, naming them, when the
+repository chose another program or format or turned signing off, unless warden was set up in the
+repository itself with `--local`: then it fails, until `warden setup git --local --undo`.
+
+`warden setup git --undo` takes it out again, or with `--local` out of the repository's
+configuration. It needs no grant. Setup records what it wrote and what it replaced in `[warden
+"<setting>"]` sections of the same file, which git ignores, and undo goes by that record: it puts
+the replaced values back, leaves a setting that was changed since, and says which. If git now goes
+by another `gpg.ssh.program` than warden, or by none, undo also leaves `gpg.format` and
+`commit.gpgsign`, which your own signer needs, so that your commits do not become unsigned. If
+`gpg.format` is no longer `ssh`, it leaves `commit.gpgsign`. Both hold wherever you chose the signer:
+in the same file, in one that it includes or in the other global file.
+
+Other repositories may name a signer of their own and rely on the global `gpg.format` and
+`commit.gpgsign`: set both in each of them before a global undo, which names only the repository it
+is run in. What it says of whether commits are signed does not cover repositories with settings of
+their own.
+
+Undo changes nothing and exits 1 when git's configuration cannot be read, also when a global file is
+there but you may not read it.
+
+A setup by warden 0.27 or older has no record. Undo then removes `gpg.ssh.program`, `gpg.format =
+ssh` and `commit.gpgsign = true`, and leaves `user.signingkey`, which may be yours. If a newer
+version's setup ran over it before the undo, the key goes too where it was the broker's key at that
+time. What the older version replaced is lost either way: the last line of the undo lists what it
+removed and says if commits are now unsigned. If you signed over SSH before warden, set all four
+settings again.
+
+Git reads both `~/.gitconfig` and `$XDG_CONFIG_HOME/git/config`, but `git config --global` changes
+only the first where there is one, and never a file that another includes. When git still reads
+warden's settings from such a file, undo names it: remove them there. Running undo twice does no
+harm.
+
 A signature means warden signed the commit for this agent, not that anyone reviewed the
 change. A commit does not say which repository or branch it is for, so warden does not ask.
 
@@ -1088,7 +1128,8 @@ a new grant for the new name. A renewal cannot cross accounts.
 
 Once, on each machine, and needing no grant: `warden setup github`. It points git's global
 `credential.https://github.com.helper` at warden alone, first an empty value, which drops the
-helpers configured before it, then `!<warden> git-credential`. It writes `~/.local/bin/gh`, a
+helpers configured before it, then `!<warden> git-credential`. Those helpers stay in the file,
+where git ignores them. It writes `~/.local/bin/gh`, a
 script that sets `GH_TOKEN` from `warden github token`, passing it `gh`'s own arguments, and runs
 the real `gh`. It also sets `credential.https://github.com.useHttpPath` to `true`, so that git
 sends warden the repository it is working with. It refuses to
@@ -1100,6 +1141,15 @@ on macOS or Linux, not its versioned directory), under the same conditions as fo
 `warden setup git` above, so they survive an upgrade. Run it again if you move the binary
 to another path. Run it again after upgrading from a version that did not set
 `useHttpPath`: `warden doctor` fails until you do.
+
+To undo it, run `warden setup github --undo`. It removes warden's helper and `useHttpPath` from
+git's global configuration, so that the values kept before them are in force again, and the `gh`
+wrapper if nothing in it was changed since. It says what it removed and what it left, and names
+another global file, or an included one, that still has warden's helper. When a global file is there
+but cannot be read, it changes nothing and exits 1. Warden 0.27 or older did
+not keep the helper or the `useHttpPath` it replaced, and a `useHttpPath = true` of your own looks
+the same as warden's, so set your own again if you had either. A setup made with `--local` is
+undone with `--local --undo`, as below.
 
 After writing, setup asks git (2.26 or later) which helpers it will use, and whether it sends
 the repository. Git goes by the order it reads entries in, so one read after warden's still has
