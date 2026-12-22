@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `warden status` shows the goal and session label of each of the agent's live
+  grants, and the methods and path of an API grant. `GET /v1/grants` returns the
+  `goal` and `session` for it; an older broker or CLI works without them.
+
 ### Changed
 
 - The `request_created` audit entry of a renewal the owner started says
@@ -36,6 +42,22 @@ All notable changes to this project are recorded here. The format follows
   the repository out, `warden list` says it could not be read, and both still
   print everything else. The limit is separate from the one on GitHub tokens,
   and names that differ only in case now share one answer (#254).
+- `warden revoke` refuses a grant that another session of the agent asked for,
+  because a revoke ends it for every session, and says which session that is.
+  Pass `--session` with the label used on the request, or `--other-session` to
+  revoke it all the same. It spends at most 3 seconds finding out whose grant it
+  is, then goes ahead.
+- Ctrl-C, SIGTERM or a closed terminal during `warden revoke` still removes the
+  grant from this machine, then exits 130.
+- `warden revoke` removes an SSH grant whose local record is missing or damaged: it
+  makes the grant's `ssh-agent` forget the key and says what may be left. When the
+  broker call and the local cleanup both fail, it reports both.
+- A command that is done no longer waits for work that is still blocked, such as a
+  Keychain prompt or a name lookup.
+- `warden status` shows a session label in quotes.
+- The agent instructions let a session reuse another session's harmless grant
+  only when its goal covers the work, and say that rerunning a workflow needs
+  `actions:write` to be on offer.
 - New requests refuse free text (goal, session label, working directory) with
   a space other than U+0020, a blank, unassigned or private-use character, more
   than 4 combining marks in a row, or a combining mark or emoji presentation
@@ -115,6 +137,8 @@ All notable changes to this project are recorded here. The format follows
 - The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
   (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
   change needs no database migration.
+- `warden list --json` writes control and invisible characters in the broker's
+  answer as `\u` escapes, so they do not reach the terminal. The data is unchanged.
 
 ## [0.27.0] - 2026-12-19
 

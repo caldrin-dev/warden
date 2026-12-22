@@ -16,7 +16,7 @@ use axum::{Extension, Json, Router, middleware};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use warden_broker_proto::{
-    ApiError, CreateRequest, CreatedResponse, GrantView, Id, InfoResponse, PendingRequest,
+    ApiError, CreateRequest, CreatedResponse, Id, InfoResponse, ListedGrant, PendingRequest,
     RequestStatus, signing,
 };
 
@@ -413,7 +413,7 @@ const fn status_name(status: &RequestStatus) -> &'static str {
 async fn list_grants(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
-) -> Result<Json<Vec<GrantView>>, Failure> {
+) -> Result<Json<Vec<ListedGrant>>, Failure> {
     Ok(Json(state.requests.grants_for(&agent).await?))
 }
 

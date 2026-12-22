@@ -6,9 +6,9 @@ use crate::github_token::GrantScope;
 use crate::release::RepoName;
 use crate::{
     Access, AgentName, ApiGrant, CreateRequest, CreatedResponse, Fingerprint, Goal, GrantAccess,
-    GrantView, Id, InfoResponse, ProxyRequest, ProxyResponse, RelayGrant, RequestStatus,
-    SecretName, SessionLabel, SessionLink, SshGrant, TargetName, UnixUser, Window, fingerprint,
-    is_read_only, modifying_methods, signing, under_prefix,
+    GrantView, Id, InfoResponse, ListedGrant, ProxyRequest, ProxyResponse, RelayGrant,
+    RequestStatus, SecretName, SessionLabel, SessionLink, SshGrant, TargetName, UnixUser, Window,
+    fingerprint, is_read_only, modifying_methods, signing, under_prefix,
 };
 use crate::{GithubTokenAccess, GithubTokenGrant};
 
@@ -444,6 +444,38 @@ fn grant_access_serde_tagged() {
     let json = serde_json::to_string(&view).unwrap();
     assert!(json.contains(r#""access":{"kind":"api""#));
     assert_eq!(serde_json::from_str::<GrantView>(&json).unwrap(), view);
+}
+
+#[test]
+fn a_listed_grant_reads_across_versions() {
+    let grant = GrantView {
+        grant_id: Id::random(),
+        not_before: 1,
+        not_after: 2,
+        access: GrantAccess::CommitSigning(crate::CommitSigningGrant {
+            key_fingerprint: "SHA256:abc".to_owned(),
+            digest: "d".repeat(64),
+        }),
+    };
+    let listed = ListedGrant {
+        grant: grant.clone(),
+        goal: Some("sign the release commits".to_owned().try_into().unwrap()),
+        session: Some("release-work".to_owned().try_into().unwrap()),
+    };
+    let json = serde_json::to_string(&listed).unwrap();
+    assert_eq!(serde_json::from_str::<ListedGrant>(&json).unwrap(), listed);
+    // An older CLI reads the newer broker's answer as the grant it knows.
+    assert_eq!(serde_json::from_str::<GrantView>(&json).unwrap(), grant);
+    // This CLI reads an older broker's answer.
+    let old = serde_json::to_string(&grant).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ListedGrant>(&old).unwrap(),
+        ListedGrant {
+            grant,
+            goal: None,
+            session: None
+        }
+    );
 }
 
 #[test]

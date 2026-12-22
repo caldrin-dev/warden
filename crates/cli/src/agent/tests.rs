@@ -8,10 +8,12 @@ use warden_broker_proto::Id;
 
 use super::process::is_agent_command;
 use super::{
-    GrantRecord, Route, add_key, choose_socket_dir, cleanup_expired_in, is_gone, is_listening,
-    is_safe_host, kill, load_grants, parse_agent_pid, prepare_in, record, remove_stale_temps,
-    socket_dir, socket_path, start_in, write_known_hosts, write_new_private,
+    GrantRecord, Route, add_key, choose_socket_dir, cleanup_expired_in, discard_grant_in, is_gone,
+    is_listening, is_safe_host, kill, load_grants, own_socket_dirs, parse_agent_pid, prepare_in,
+    record, remove_stale_temps, socket_dir, socket_path, start_in, write_known_hosts,
+    write_new_private,
 };
+use crate::ssh_agent::AgentClient;
 
 fn host_key() -> String {
     PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
@@ -603,4 +605,98 @@ fn foreign_permissions_on_existing_dir_are_tightened() {
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     super::private_dir(&dir).unwrap();
     assert_eq!(mode(&dir), 0o700);
+}
+
+/// Whichever version of the CLI made a grant, and whatever `socket_dir` chose then,
+/// its socket is looked for there. A directory others can write to is left out.
+#[test]
+fn every_directory_a_socket_can_be_in_is_known() {
+    let root = roots();
+    let [temp, state, runtime] = ["t", "s", "r"].map(|name| root.path().join(name));
+    let too_long = root.path().join("x".repeat(100));
+    super::private_dir(&runtime).unwrap();
+    let uid = rustix::process::getuid().as_raw();
+    for (state, chosen) in [
+        (&state, choose_socket_dir(Some(&temp), &state, None)),
+        (&state, choose_socket_dir(None, &state, Some(&runtime))),
+        (
+            &too_long,
+            choose_socket_dir(None, &too_long, Some(&runtime)),
+        ),
+        // Where older versions put every socket.
+        (&state, temp.join(format!("warden-{uid}"))),
+    ] {
+        super::private_dir(&chosen).unwrap();
+        let known = own_socket_dirs(&temp, state, Some(&runtime));
+        assert!(known.contains(&chosen), "{}", chosen.display());
+        std::fs::set_permissions(&chosen, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let known = own_socket_dirs(&temp, state, Some(&runtime));
+        assert!(!known.contains(&chosen), "{}", chosen.display());
+    }
+}
+
+/// The recorded pid is another process and the socket cannot be tried, which does
+/// not prove that the agent has ended.
+#[tokio::test]
+async fn a_grant_whose_agent_cannot_be_reached_goes_and_the_error_says_so() {
+    let root = roots();
+    let (grants, sockets) = (root.path().join("g"), root.path().join("s"));
+    prepare_in(&grants, &sockets).unwrap();
+    let id = Id::random();
+    let agent = super::GrantAgent {
+        dir: grants.join(id.as_str()),
+        socket: socket_path(&sockets, &id).unwrap(),
+        // The test itself would not outlive a signal.
+        pid: std::process::id(),
+    };
+    super::private_dir(&agent.dir).unwrap();
+    record(&agent, &record_for(&id, &agent, 100)).unwrap();
+    stale_socket(&agent.socket);
+    std::fs::set_permissions(&agent.socket, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let error = discard_grant_in(&grants, &[], &id).await.unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains("could not be reached"), "{message}");
+    assert!(!agent.dir.exists() && !agent.socket.exists());
+}
+
+/// Without its record, the agent's process cannot be told from another, so it is
+/// left running, with nothing in it and no way to reach it, wherever its socket is.
+#[tokio::test]
+async fn discards_a_grant_whose_record_is_unreadable() {
+    let root = roots();
+    let grants = root.path().join("g");
+    let dirs = ["state", "temp", "runtime"].map(|name| root.path().join(name));
+    for (contents, sockets) in [
+        (None, &dirs[0]),
+        (Some("{"), &dirs[0]),
+        (Some("{"), &dirs[1]),
+        (None, &dirs[2]),
+    ] {
+        let id = Id::random();
+        let agent = start_in(&grants, sockets, &id, Duration::from_mins(5)).unwrap();
+        let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
+        add_key(&agent, &key, Duration::from_mins(5)).await.unwrap();
+        if let Some(contents) = contents {
+            std::fs::write(agent.dir.join("grant.json"), contents).unwrap();
+        }
+        let stream = tokio::net::UnixStream::connect(&agent.socket)
+            .await
+            .unwrap();
+        let mut client = AgentClient::new(stream);
+        assert_eq!(client.identities().await.unwrap().len(), 1);
+
+        let error = discard_grant_in(&grants, &dirs, &id).await.unwrap_err();
+        let held = client.identities().await;
+        let pid = rustix::process::Pid::from_raw(agent.pid.try_into().unwrap()).unwrap();
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+
+        assert_eq!(held.unwrap().len(), 0, "{contents:?}");
+        let message = format!("{error:#}");
+        assert!(message.contains("grant.json"), "{message}");
+        assert!(message.contains("holds no key"), "{message}");
+        assert!(!agent.dir.exists(), "{contents:?}");
+        assert!(!agent.socket.exists(), "{contents:?}");
+        assert!(!discard_grant_in(&grants, &dirs, &id).await.unwrap());
+    }
 }
