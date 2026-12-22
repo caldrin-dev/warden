@@ -1,9 +1,18 @@
 //! The release signing and release App items, against a wiremock Connect server.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::SeqCst;
+
+use axum::extract::Path;
+use axum::routing::get;
+use axum::{Json, Router};
+use secrecy::SecretString;
 use serde_json::{Value, json};
+use tokio::sync::Barrier;
 use warden_broker::policy::{
-    CommitSigningProbe, PolicyError, RELEASE_UNREADABLE, ReleaseAppProbe, ReleaseSigningProbe,
-    SAME_AS_RELEASE, SecretBackend,
+    CommitSigningProbe, OnePasswordConnect, PolicyError, RELEASE_UNREADABLE, ReleaseAppProbe,
+    ReleaseSigningProbe, SAME_AS_RELEASE, SecretBackend,
 };
 use warden_broker::testkit::github_app::{APP_ID, RSA2048_PKCS8};
 use warden_broker_proto::release::RepoName;
@@ -377,6 +386,103 @@ async fn the_commit_signing_probe_fails_on_a_shared_or_unreadable_release_key() 
             CommitSigningProbe::Invalid(reason.to_owned())
         );
     }
+}
+
+#[tokio::test]
+async fn a_signature_reads_the_item_list_once() {
+    let items: Vec<(String, String)> = (0..3)
+        .map(|i| (format!("rs{i}"), format!("example-owner/repo-{i}")))
+        .collect();
+    let items: Vec<(&str, &str, String)> = items
+        .iter()
+        .map(|(id, repository)| (id.as_str(), repository.as_str(), ed25519_openssh()))
+        .collect();
+    let commit = ed25519_openssh();
+    let server = with_signing_items_and_commit_key(&items, &commit).await;
+    let (key, release_keys) = backend(&server)
+        .commit_signing_key_and_release_keys()
+        .await
+        .unwrap();
+    let commit = ssh_key::PrivateKey::from_openssh(&commit).unwrap();
+    assert!(key.is_same_key_as(commit.public_key()));
+    assert_eq!(release_keys.unwrap().len(), 3);
+    let requests = server.received_requests().await.unwrap();
+    let lists = requests
+        .iter()
+        .filter(|r| r.url.path().ends_with("/items"))
+        .count();
+    assert_eq!(lists, 1);
+    assert_eq!(requests.len(), 6, "vault lookup, item list, four items");
+}
+
+#[tokio::test]
+async fn a_signature_tells_a_missing_commit_key_from_a_bad_release_key() {
+    let bad = [("rs1", "example-owner/one", "not a key".to_owned())];
+    let server = with_signing_items(&bad).await;
+    let err = backend(&server)
+        .commit_signing_key_and_release_keys()
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PolicyError::NoCommitSigningKey), "{err:?}");
+
+    let server = with_signing_items_and_commit_key(&bad, &ed25519_openssh()).await;
+    let (_, release_keys) = backend(&server)
+        .commit_signing_key_and_release_keys()
+        .await
+        .unwrap();
+    assert!(
+        matches!(release_keys, Err(PolicyError::ReleaseKey(_))),
+        "{release_keys:?}"
+    );
+}
+
+/// A Connect server with `count` release signing items that answers a read of one only
+/// once `together` reads are waiting. Also returns the most reads it saw waiting.
+async fn connect_answering_in_groups(
+    count: usize,
+    together: usize,
+) -> (OnePasswordConnect, Arc<AtomicUsize>) {
+    let ids: Vec<String> = (0..count).map(|i| format!("rs{i}")).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let list = summaries("warden:release-signing", &ids);
+    let (waiting, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let barrier = Arc::new(Barrier::new(together));
+    let seen = Arc::clone(&most);
+    let item = move |Path((_, id)): Path<(String, String)>| async move {
+        seen.fetch_max(waiting.fetch_add(1, SeqCst) + 1, SeqCst);
+        barrier.wait().await;
+        waiting.fetch_sub(1, SeqCst);
+        let repository = format!("example-owner/{id}");
+        Json(signing_item(&id, &repository, &ed25519_openssh()))
+    };
+    let router = Router::new()
+        .route(
+            "/v1/vaults",
+            get(async || Json(json!([{"id": VAULT_ID, "name": "Warden"}]))),
+        )
+        .route(
+            "/v1/vaults/{vault}/items",
+            get(async move || Json(list.clone())),
+        )
+        .route("/v1/vaults/{vault}/items/{id}", get(item));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let connect = OnePasswordConnect::new(
+        url.parse().unwrap(),
+        SecretString::from("test-token"),
+        "Warden".to_owned(),
+    );
+    (connect, most)
+}
+
+#[tokio::test]
+async fn release_items_are_read_four_at_a_time() {
+    // Read one by one, the first would never be answered.
+    let (connect, most) = connect_answering_in_groups(8, 4).await;
+    let keys = connect.release_signing_public_keys().await.unwrap();
+    assert_eq!(keys.len(), 8);
+    assert_eq!(most.load(SeqCst), 4);
 }
 
 #[tokio::test]

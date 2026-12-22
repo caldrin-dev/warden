@@ -126,19 +126,20 @@ pub(super) fn compare_with_ca(
     }
 }
 
-/// Refuse `key` if it is also one of `backend`'s release signing keys: a release
-/// verifier trusts that key, and commits and tags share the `git` namespace. A release
-/// key that cannot be read could be this key, so it refuses too.
+/// Refuse `key` if it is also a release signing key, given what
+/// [`SecretBackend::release_signing_public_keys`] gave: a release verifier trusts that
+/// key, and commits and tags share the `git` namespace. A release key that cannot be
+/// read could be this key, so it refuses too.
 ///
 /// # Errors
 /// [`PolicyError::CommitSigningKey`] with [`SAME_AS_RELEASE`] or
-/// [`RELEASE_UNREADABLE`], or [`PolicyError::Unavailable`] if the backend cannot
+/// [`RELEASE_UNREADABLE`], or [`PolicyError::Unavailable`] if the backend could not
 /// answer.
-pub async fn check_separate_from_release_keys<B: SecretBackend + ?Sized>(
-    backend: &B,
+pub(crate) fn compare_with_release_keys(
     key: &CommitSigningKey,
+    release_keys: Result<Vec<PublicKey>, PolicyError>,
 ) -> Result<(), PolicyError> {
-    match backend.release_signing_public_keys().await {
+    match release_keys {
         Ok(keys) if keys.iter().any(|release| key.is_same_key_as(release)) => {
             Err(PolicyError::CommitSigningKey(SAME_AS_RELEASE.to_owned()))
         }
@@ -154,14 +155,15 @@ pub async fn check_separate_from_release_keys<B: SecretBackend + ?Sized>(
 /// signing key.
 ///
 /// # Errors
-/// [`PolicyError::CommitSigningKey`] with [`SAME_AS_CA`] or [`CA_UNREADABLE`], and as
-/// [`check_separate_from_release_keys`].
+/// [`PolicyError::CommitSigningKey`] with [`SAME_AS_CA`], [`CA_UNREADABLE`],
+/// [`SAME_AS_RELEASE`] or [`RELEASE_UNREADABLE`], or [`PolicyError::Unavailable`] if
+/// the backend cannot answer.
 pub async fn check_separate_from_other_keys<B: SecretBackend + ?Sized>(
     backend: &B,
     key: &CommitSigningKey,
 ) -> Result<(), PolicyError> {
     check_separate_from_ca(backend, key).await?;
-    check_separate_from_release_keys(backend, key).await
+    compare_with_release_keys(key, backend.release_signing_public_keys().await)
 }
 
 /// The public half of the broker's commit signing key.

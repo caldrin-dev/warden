@@ -39,6 +39,7 @@ pub struct FakeBackend {
     release_app: Mutex<Vec<(Option<String>, ReleaseAppKey)>>,
     release_signing_outage: Mutex<Option<String>>,
     release_app_outage: Mutex<Option<String>>,
+    release_key_problem: Mutex<Option<String>>,
     target_outage: Mutex<Option<String>>,
     ca_outage: Mutex<Option<String>>,
     ca_state: Mutex<CaState>,
@@ -87,6 +88,7 @@ impl FakeBackend {
             release_app: Mutex::new(Vec::new()),
             release_signing_outage: Mutex::new(None),
             release_app_outage: Mutex::new(None),
+            release_key_problem: Mutex::new(None),
             target_outage: Mutex::new(None),
             ca_outage: Mutex::new(None),
             ca_state: Mutex::new(CaState::Usable),
@@ -467,6 +469,19 @@ impl FakeBackend {
             .expect("outage lock poisoned") = detail.map(str::to_owned);
     }
 
+    /// Make [`SecretBackend::release_signing_public_keys`] fail with
+    /// [`PolicyError::ReleaseKey`] carrying `reason`, as for a malformed item
+    /// (`None` restores it).
+    ///
+    /// # Panics
+    /// If the lock is poisoned.
+    pub fn set_release_key_problem(&self, reason: Option<&str>) {
+        *self
+            .release_key_problem
+            .lock()
+            .expect("problem lock poisoned") = reason.map(str::to_owned);
+    }
+
     /// Make the release App presence check fail with
     /// [`PolicyError::Unavailable`] carrying `detail` (`None` restores it).
     ///
@@ -712,6 +727,14 @@ impl SecretBackend for FakeBackend {
 
     async fn release_signing_public_keys(&self) -> Result<Vec<PublicKey>, PolicyError> {
         Self::outage(&self.release_signing_outage)?;
+        let problem = self
+            .release_key_problem
+            .lock()
+            .map_err(|_| PolicyError::Unavailable("fake backend lock poisoned".to_owned()))?
+            .clone();
+        if let Some(reason) = problem {
+            return Err(PolicyError::ReleaseKey(reason));
+        }
         Ok(self
             .release_keys
             .lock()

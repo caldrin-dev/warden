@@ -19,8 +19,13 @@ All notable changes to this project are recorded here. The format follows
 
 - The 1Password vault's id is looked up again after a minute, so a vault that was
   renamed or replaced stops serving policy without a restart.
-- While 1Password Connect is failing, requests that wait for the same vault lookup fail
-  together instead of each trying in turn.
+- While 1Password Connect is failing, requests that wait for the same vault lookup share
+  its outcome instead of each trying in turn.
+- While Connect cannot answer the vault lookup (no connection, a cut answer or a server
+  error), warden keeps using the last vault id, for up to five minutes after Connect gave
+  it. Any other failed lookup drops the id at once.
+- A commit signature reads the item list once and at most four release signing items at
+  a time, and is refused if reading the keys takes more than 20 seconds.
 
 ### Security
 
@@ -31,7 +36,10 @@ All notable changes to this project are recorded here. The format follows
 - warden refuses every request while the Connect token sees more than one vault with
   the configured name, and `connect.vault` fails in doctor. Before upgrading, check that
   only one has it.
-- An item that Connect reports as archived or deleted counts as absent.
+- An item that Connect reports as archived or deleted counts as absent, and the
+  `connect.items` check of doctor says how many it ignored. An item in a state that
+  Connect does not document refuses every request that reads items with its tag. See
+  [upgrade notes](docs/upgrading.md#1password-items-and-signing-keys) before upgrading.
 - The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
   (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
   change needs no database migration.

@@ -4,13 +4,19 @@ warden reads its policy from a 1Password vault through a
 [1Password Connect](https://developer.1password.com/docs/connect/) server.
 No item is cached: every request reads the items afresh, so an edit in
 1Password takes effect on the next request. Only the vault's id is kept, for
-up to a minute, so renaming or replacing the vault takes that long.
+up to a minute, so renaming or replacing the vault takes that long. While Connect
+cannot answer the lookup (no connection, a cut answer or a server error), the id
+is used for up to five minutes after Connect last gave it. Any other failed
+lookup, such as a missing or ambiguous name or a refused token, drops it at once.
 
 - The vault is named by `WARDEN_OP_VAULT` (default `Warden`). Keep it for
   warden's items only. Exactly one vault the token can see may have that name:
   with several, warden refuses every request.
 - Items are matched by **tag**. An item that Connect reports as archived or
-  deleted counts as absent.
+  deleted counts as absent. A state that Connect does not document refuses every
+  request that reads items with that item's tag. The `connect.items` check of
+  `warden-server doctor` says how many archived or deleted items with a warden tag
+  were ignored.
 - Fields are matched by **label** (case-sensitive).
 - The Connect token needs read access to this vault only, and nothing more.
 

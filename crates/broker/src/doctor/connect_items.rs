@@ -17,6 +17,10 @@ pub(super) fn check(probe: Option<ItemsProbe>) -> Check {
     };
     let unread = (!probe.unread.is_empty())
         .then(|| format!("Connect could not answer for: {}", probe.unread.join("; ")));
+    let withdrawn = match probe.withdrawn {
+        0 => ".".to_owned(),
+        n => format!(". Ignored {n} warden item(s) that Connect reports as archived or deleted."),
+    };
     if !probe.problems.is_empty() {
         let mut detail = probe.problems.join("; ");
         if let Some(unread) = unread {
@@ -24,21 +28,21 @@ pub(super) fn check(probe: Option<ItemsProbe>) -> Check {
         }
         return Check::fail(
             NAME,
-            detail,
-            "Fix each field in 1Password: the rules are in docs/1password-items.md.",
+            format!("{detail}{withdrawn}"),
+            "Fix each item in 1Password: the rules are in docs/1password-items.md.",
         );
     }
     if let Some(unread) = unread {
         return Check::could_not_check(
             NAME,
-            unread,
+            format!("{unread}{withdrawn}"),
             "Check Connect's logs, then run doctor again.",
         );
     }
     Check::pass(
         NAME,
         format!(
-            "{} SSH target item(s) and {} API secret item(s), all valid.",
+            "{} SSH target item(s) and {} API secret item(s), all valid{withdrawn}",
             probe.targets, probe.api_secrets
         ),
     )
@@ -58,6 +62,18 @@ mod tests {
             api_secrets: 2,
             problems: owned(problems),
             unread: owned(unread),
+            withdrawn: 0,
+        }
+    }
+
+    #[test]
+    fn every_answer_says_how_many_items_were_ignored() {
+        for (problems, unread) in [(&[][..], &[][..]), (&["bad"], &[]), (&[], &["down"])] {
+            let mut answer = probe(problems, unread);
+            assert!(!check(Some(answer.clone())).detail.contains("Ignored"));
+            answer.withdrawn = 3;
+            let detail = check(Some(answer)).detail;
+            assert!(detail.contains("Ignored 3 warden item(s)"), "{detail}");
         }
     }
 

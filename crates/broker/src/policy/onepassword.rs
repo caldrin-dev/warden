@@ -55,7 +55,7 @@ pub(super) use items::{
 pub use probe::{CaProbe, VaultProbe};
 use vault::VaultId;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct ItemSummary {
     id: String,
     title: String,
@@ -63,6 +63,58 @@ struct ItemSummary {
     tags: Vec<String>,
     /// `ARCHIVED` or `DELETED`; an item in use has none.
     state: Option<String>,
+}
+
+impl ItemSummary {
+    /// Whether the owner archived or deleted the item. `None` for a state Connect does
+    /// not document: nothing says whether such an item is in use.
+    fn withdrawn(&self) -> Option<bool> {
+        match self.state.as_deref() {
+            None | Some("") => Some(false),
+            Some("ARCHIVED" | "DELETED") => Some(true),
+            Some(_) => None,
+        }
+    }
+}
+
+/// The items of `items` carrying `tag`. An item the owner archived or deleted was
+/// withdrawn, so it counts as absent.
+///
+/// # Errors
+/// [`PolicyError::Unavailable`] naming an item whose state is unknown: leaving it out
+/// could hide every item without a word.
+fn with_tag(items: &[ItemSummary], tag: &str) -> Result<Vec<ItemSummary>, PolicyError> {
+    let mut tagged = Vec::new();
+    for item in items.iter().filter(|i| i.tags.iter().any(|t| t == tag)) {
+        match item.withdrawn() {
+            Some(true) => {}
+            Some(false) => tagged.push(item.clone()),
+            None => {
+                return Err(PolicyError::Unavailable(format!(
+                    "1Password Connect reports an unknown state for item \"{}\"",
+                    item.title.escape_debug()
+                )));
+            }
+        }
+    }
+    Ok(tagged)
+}
+
+/// A GET that Connect did not answer with a body or a 404.
+enum FetchError {
+    /// No answer, a cut one or a server error: it says nothing about what was asked.
+    Outage(String),
+    /// Connect refused, as it does a bad token, or could not be asked.
+    Refused(PolicyError),
+}
+
+impl From<FetchError> for PolicyError {
+    fn from(error: FetchError) -> Self {
+        match error {
+            FetchError::Outage(detail) => Self::Unavailable(detail),
+            FetchError::Refused(error) => error,
+        }
+    }
 }
 
 /// Why [`OnePasswordConnect::tagged_key`] found no key.
@@ -104,8 +156,9 @@ fn app_owner(fields: &[SecretField], multiple: bool) -> Result<Option<String>, S
 }
 
 /// Reads policy from a 1Password Connect server. Items are fetched on every
-/// call; only the vault id is cached, for a minute, and it is resolved again
-/// sooner when Connect stops knowing it (the vault was recreated).
+/// call; only the vault id is cached, for a minute (five while Connect cannot look it
+/// up), and it is resolved again sooner when Connect stops knowing it (the vault was
+/// recreated).
 pub struct OnePasswordConnect {
     request_all: Option<Box<crate::github_app::GithubApi>>,
     client: reqwest::Client,
@@ -142,30 +195,6 @@ impl OnePasswordConnect {
         }
     }
 
-    async fn get<T: DeserializeOwned>(
-        &self,
-        segments: &[&str],
-        query: &[(&str, &str)],
-    ) -> Result<T, PolicyError> {
-        let body = self.get_bytes(segments, query).await?;
-        // Never interpolate the serde error itself: it can quote a field value.
-        serde_json::from_slice(&body).map_err(|e| unreadable(&e))
-    }
-
-    /// GET and return the raw body in memory that is wiped on drop.
-    async fn get_bytes(
-        &self,
-        segments: &[&str],
-        query: &[(&str, &str)],
-    ) -> Result<Zeroizing<Vec<u8>>, PolicyError> {
-        self.get_found(segments, query).await?.ok_or_else(|| {
-            PolicyError::Unavailable(format!(
-                "1Password Connect returned HTTP {}",
-                StatusCode::NOT_FOUND
-            ))
-        })
-    }
-
     /// The URL of an API path on the Connect server.
     fn url(&self, segments: &[&str], query: &[(&str, &str)]) -> Result<Url, PolicyError> {
         let mut url = self.base.clone();
@@ -179,14 +208,14 @@ impl OnePasswordConnect {
         Ok(url)
     }
 
-    /// Like [`Self::get_bytes`], but `Ok(None)` for a 404, so that callers
-    /// can tell "not found" from a failure.
+    /// GET and return the raw body in memory that is wiped on drop, or `Ok(None)` for
+    /// a 404, so that callers can tell "not found" from a failure.
     async fn get_found(
         &self,
         segments: &[&str],
         query: &[(&str, &str)],
-    ) -> Result<Option<Zeroizing<Vec<u8>>>, PolicyError> {
-        let url = self.url(segments, query)?;
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, FetchError> {
+        let url = self.url(segments, query).map_err(FetchError::Refused)?;
         let mut response = self
             .client
             .get(url)
@@ -195,7 +224,7 @@ impl OnePasswordConnect {
             .await
             // Strip the URL; the error text is the only thing we surface.
             .map_err(|e| {
-                PolicyError::Unavailable(format!(
+                FetchError::Outage(format!(
                     "1Password Connect request failed: {}",
                     e.without_url()
                 ))
@@ -205,13 +234,16 @@ impl OnePasswordConnect {
             return Ok(None);
         }
         if !status.is_success() {
-            return Err(PolicyError::Unavailable(format!(
-                "1Password Connect returned HTTP {status}"
-            )));
+            let detail = format!("1Password Connect returned HTTP {status}");
+            return Err(if status.is_server_error() {
+                FetchError::Outage(detail)
+            } else {
+                FetchError::Refused(PolicyError::Unavailable(detail))
+            });
         }
         let mut body = Zeroizing::new(Vec::new());
         while let Some(chunk) = response.chunk().await.map_err(|e| {
-            PolicyError::Unavailable(format!(
+            FetchError::Outage(format!(
                 "1Password Connect response was cut short: {}",
                 e.without_url()
             ))
@@ -363,10 +395,15 @@ impl OnePasswordConnect {
         Ok(app.with_permissions(policy))
     }
 
-    /// The title and decoded body of the one item tagged `tag`; `what` names the
-    /// item in messages, none of which quote it.
-    async fn tagged_item(&self, tag: &str, what: &str) -> Result<(String, KeyItem), KeyItemError> {
-        let mut items = self.tagged(tag).await.map_err(KeyItemError::Backend)?;
+    /// The title and decoded body of the one item of `items` tagged `tag`; `what` names
+    /// the item in messages, none of which quote it.
+    async fn tagged_item(
+        &self,
+        items: &[ItemSummary],
+        tag: &str,
+        what: &str,
+    ) -> Result<(String, KeyItem), KeyItemError> {
+        let mut items = with_tag(items, tag).map_err(KeyItemError::Backend)?;
         let summary = match items.len() {
             0 => return Err(KeyItemError::Absent),
             1 => items.remove(0),
@@ -392,14 +429,15 @@ impl OnePasswordConnect {
         Ok((summary.title, item))
     }
 
-    /// The title and private key of the one item tagged `tag`; `what` names the
-    /// item in messages, none of which quote it.
+    /// The title and private key of the one item of `items` tagged `tag`; `what` names
+    /// the item in messages, none of which quote it.
     async fn tagged_key(
         &self,
+        items: &[ItemSummary],
         tag: &str,
         what: &str,
     ) -> Result<(String, PrivateKey), KeyItemError> {
-        let (title, item) = self.tagged_item(tag, what).await?;
+        let (title, item) = self.tagged_item(items, tag, what).await?;
         let unusable = |reason: &str| KeyItemError::Unusable(format!("item \"{title}\": {reason}"));
         let text = required_field(&item.fields, CA_FIELD_ID).ok_or_else(|| {
             unusable(&format!(
@@ -412,14 +450,54 @@ impl OnePasswordConnect {
         Ok((title, key))
     }
 
-    /// Summaries of all items in the vault carrying `tag`. An item the owner archived
-    /// or deleted was withdrawn, so it counts as absent.
+    /// The SSH CA key, from its item among `items`.
+    async fn ssh_ca_among(&self, items: &[ItemSummary]) -> Result<CaKey, PolicyError> {
+        let (title, key) = match self.tagged_key(items, CA_TAG, "CA").await {
+            Ok(found) => found,
+            Err(KeyItemError::Absent) => {
+                return Err(PolicyError::Ca(format!("no item is tagged \"{CA_TAG}\"")));
+            }
+            Err(KeyItemError::Unusable(reason)) => return Err(PolicyError::Ca(reason)),
+            Err(KeyItemError::Backend(e)) => return Err(e),
+        };
+        CaKey::new(key).map_err(|e| match e {
+            PolicyError::Ca(reason) => PolicyError::Ca(format!("item \"{title}\": {reason}")),
+            other => other,
+        })
+    }
+
+    /// The commit signing key, from its item among `items`.
+    async fn commit_signing_key_among(
+        &self,
+        items: &[ItemSummary],
+    ) -> Result<CommitSigningKey, PolicyError> {
+        let read = self
+            .tagged_key(items, COMMIT_SIGNING_TAG, "commit signing")
+            .await;
+        let (title, key) = match read {
+            Ok(found) => found,
+            Err(KeyItemError::Absent) => return Err(PolicyError::NoCommitSigningKey),
+            Err(KeyItemError::Unusable(reason)) => {
+                return Err(PolicyError::CommitSigningKey(reason));
+            }
+            Err(KeyItemError::Backend(e)) => return Err(e),
+        };
+        CommitSigningKey::new(key).map_err(|e| match e {
+            PolicyError::CommitSigningKey(reason) => {
+                PolicyError::CommitSigningKey(format!("item \"{title}\": {reason}"))
+            }
+            other => other,
+        })
+    }
+
+    /// Summaries of all items in the vault.
+    async fn summaries(&self) -> Result<Vec<ItemSummary>, PolicyError> {
+        self.vault_get(&["items"]).await
+    }
+
+    /// Summaries of all items in the vault carrying `tag`, as [`with_tag`] selects them.
     async fn tagged(&self, tag: &str) -> Result<Vec<ItemSummary>, PolicyError> {
-        let items: Vec<ItemSummary> = self.vault_get(&["items"]).await?;
-        Ok(items
-            .into_iter()
-            .filter(|i| i.state.is_none() && i.tags.iter().any(|t| t == tag))
-            .collect())
+        with_tag(&self.summaries().await?, tag)
     }
 
     /// The one item tagged `tag` and titled `title`; `Ok(None)` if there is
@@ -556,18 +634,7 @@ impl SecretBackend for OnePasswordConnect {
     }
 
     async fn ssh_ca(&self) -> Result<CaKey, PolicyError> {
-        let (title, key) = match self.tagged_key(CA_TAG, "CA").await {
-            Ok(found) => found,
-            Err(KeyItemError::Absent) => {
-                return Err(PolicyError::Ca(format!("no item is tagged \"{CA_TAG}\"")));
-            }
-            Err(KeyItemError::Unusable(reason)) => return Err(PolicyError::Ca(reason)),
-            Err(KeyItemError::Backend(e)) => return Err(e),
-        };
-        CaKey::new(key).map_err(|e| match e {
-            PolicyError::Ca(reason) => PolicyError::Ca(format!("item \"{title}\": {reason}")),
-            other => other,
-        })
+        self.ssh_ca_among(&self.summaries().await?).await
     }
 
     async fn has_ssh_ca(&self) -> Result<bool, PolicyError> {
@@ -579,20 +646,8 @@ impl SecretBackend for OnePasswordConnect {
     }
 
     async fn commit_signing_key(&self) -> Result<CommitSigningKey, PolicyError> {
-        let (title, key) = match self.tagged_key(COMMIT_SIGNING_TAG, "commit signing").await {
-            Ok(found) => found,
-            Err(KeyItemError::Absent) => return Err(PolicyError::NoCommitSigningKey),
-            Err(KeyItemError::Unusable(reason)) => {
-                return Err(PolicyError::CommitSigningKey(reason));
-            }
-            Err(KeyItemError::Backend(e)) => return Err(e),
-        };
-        CommitSigningKey::new(key).map_err(|e| match e {
-            PolicyError::CommitSigningKey(reason) => {
-                PolicyError::CommitSigningKey(format!("item \"{title}\": {reason}"))
-            }
-            other => other,
-        })
+        self.commit_signing_key_among(&self.summaries().await?)
+            .await
     }
 
     async fn github_app(&self, owner: &str) -> Result<GithubAppKey, PolicyError> {
@@ -628,7 +683,20 @@ impl SecretBackend for OnePasswordConnect {
     }
 
     async fn release_signing_public_keys(&self) -> Result<Vec<ssh_key::PublicKey>, PolicyError> {
-        self.release_public_keys().await
+        self.release_public_keys_among(&self.summaries().await?)
+            .await
+    }
+
+    async fn commit_signing_key_and_release_keys(
+        &self,
+    ) -> Result<
+        (
+            CommitSigningKey,
+            Result<Vec<ssh_key::PublicKey>, PolicyError>,
+        ),
+        PolicyError,
+    > {
+        self.keys_for_a_commit().await
     }
 
     async fn release_app(&self, repository: &RepoName) -> Result<ReleaseAppKey, PolicyError> {

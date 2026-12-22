@@ -296,6 +296,33 @@ async fn doctor_names_every_unusable_item_and_never_a_value() {
 }
 
 #[tokio::test]
+async fn doctor_counts_withdrawn_items_and_fails_on_an_unknown_state() {
+    let in_state = |id: &str, tag: &str, state: &str| {
+        let mut item = summary(id, id, tag);
+        item["state"] = json!(state);
+        item
+    };
+    let server = with_target_summaries(vec![
+        target_summary("pi00000000000000000000000a", "pi"),
+        in_state("old1", "warden:ssh-target", "ARCHIVED"),
+        in_state("old2", "warden:release-signing", "DELETED"),
+        in_state("other", "personal", "ARCHIVED"),
+        in_state("odd", "warden:api-secret", "SOMETHING"),
+    ])
+    .await;
+    let probe = backend(&server).probe_items().await;
+    assert_eq!((probe.targets, probe.api_secrets), (1, 0));
+    assert_eq!(probe.withdrawn, 2, "only those with a warden tag");
+    assert_eq!(probe.problems.len(), 1, "{:?}", probe.problems);
+    assert!(
+        probe.problems[0].contains("unknown state for item \"odd\""),
+        "{:?}",
+        probe.problems
+    );
+    assert_eq!(probe.unread, [] as [String; 0]);
+}
+
+#[tokio::test]
 async fn offers_name_no_vault_or_item_id() {
     let server = with_target_summaries(vec![
         target_summary("pi00000000000000000000000a", "pi"),

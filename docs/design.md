@@ -780,7 +780,10 @@ fields is unusable (fail closed). Only the owner, in 1Password, can change
 where a secret may go.
 
 Only the vault id is cached, for a minute, so a vault that was renamed or
-replaced stops serving policy. A name that several visible vaults have
+replaced stops serving policy. When a lookup gets no answer from Connect (no
+connection, a cut answer or a server error), the id is used until five minutes
+after Connect last gave it, and the lookup is retried every 15 seconds. Any other
+failed lookup drops the id at once. A name that several visible vaults have
 resolves to none of them. Concurrent callers share one lookup, and its failure
 too, so an outage does not make them wait one after another. When Connect
 answers 404 for a vault-scoped request, warden resolves the vault by name

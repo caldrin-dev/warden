@@ -1,17 +1,30 @@
 //! Release signing items and the release App items, read from 1Password Connect.
 
+use std::time::Duration;
+
+use futures_util::{StreamExt as _, TryStreamExt as _};
 use ssh_key::PublicKey;
 use warden_broker_proto::release::RepoName;
 
 use super::{
-    KeyItem, OnePasswordConnect, RELEASE_APP_TAG, RELEASE_SIGNING_TAG, SecretField, app_owner,
-    check_id,
+    CA_TAG, ItemSummary, KeyItem, OnePasswordConnect, RELEASE_APP_TAG, RELEASE_SIGNING_TAG,
+    SecretField, app_owner, check_id, with_tag,
 };
 use crate::policy::release_app::parse_item as parse_release_app;
 use crate::policy::release_signing::{
     parse_item as parse_release_signing, parse_key as parse_release_key,
 };
-use crate::policy::{PolicyError, ReleaseAppKey, ReleaseSigningKey, SecretBackend, check_distinct};
+use crate::policy::{
+    CommitSigningKey, PolicyError, ReleaseAppKey, ReleaseSigningKey, check_distinct,
+};
+
+/// The most release signing items read from Connect at once.
+const ITEMS_AT_ONCE: usize = 4;
+
+/// The longest the reads for one commit signature may take together. Each request has
+/// its own timeout, but a slow Connect could answer each just within it: the agent's
+/// client gives up after 50 seconds, and must hear the refusal before.
+const COMMIT_READ_LIMIT: Duration = Duration::from_secs(20);
 
 impl OnePasswordConnect {
     /// Every release signing item, each parsed, and all of them checked to be kept
@@ -23,15 +36,16 @@ impl OnePasswordConnect {
     /// [`PolicyError::ReleaseKey`] naming the item or repositories at fault, or
     /// [`PolicyError::Unavailable`].
     pub async fn release_signing_keys(&self) -> Result<Vec<ReleaseSigningKey>, PolicyError> {
+        let items = self.summaries().await?;
         let keys = self
-            .each_release_signing_item(parse_release_signing)
+            .each_release_signing_item(&items, parse_release_signing)
             .await?;
         // No release key, nothing that could collide with another key: the commit
         // signing key and the CA have their own checks.
         if keys.is_empty() {
             return Ok(keys);
         }
-        let commit_signing = match self.commit_signing_key().await {
+        let commit_signing = match self.commit_signing_key_among(&items).await {
             Ok(key) => Some(key),
             Err(PolicyError::NoCommitSigningKey) => None,
             Err(PolicyError::CommitSigningKey(_)) => {
@@ -41,8 +55,10 @@ impl OnePasswordConnect {
             }
             Err(e) => return Err(e),
         };
-        let ca = if self.has_ssh_ca().await? {
-            match self.ssh_ca().await {
+        let ca = if with_tag(&items, CA_TAG)?.is_empty() {
+            None
+        } else {
+            match self.ssh_ca_among(&items).await {
                 Ok(ca) => Some(ca),
                 Err(PolicyError::Ca(_)) => {
                     return Err(PolicyError::ReleaseKey(
@@ -51,8 +67,6 @@ impl OnePasswordConnect {
                 }
                 Err(e) => return Err(e),
             }
-        } else {
-            None
         };
         check_distinct(
             &keys,
@@ -63,35 +77,75 @@ impl OnePasswordConnect {
         Ok(keys)
     }
 
-    /// The public half of every release signing item's key.
-    pub(super) async fn release_public_keys(&self) -> Result<Vec<PublicKey>, PolicyError> {
-        self.each_release_signing_item(|title, fields| {
+    /// The commit signing key and the release public keys to compare it with, from one
+    /// item list. Gives up after [`COMMIT_READ_LIMIT`].
+    pub(super) async fn keys_for_a_commit(
+        &self,
+    ) -> Result<(CommitSigningKey, Result<Vec<PublicKey>, PolicyError>), PolicyError> {
+        let read = async {
+            let items = self.summaries().await?;
+            // A commit signing key that cannot be read ends this without waiting for
+            // the release keys.
+            tokio::try_join!(self.commit_signing_key_among(&items), async {
+                Ok(self.release_public_keys_among(&items).await)
+            })
+        };
+        tokio::time::timeout(COMMIT_READ_LIMIT, read)
+            .await
+            .unwrap_or_else(|_| {
+                Err(PolicyError::Unavailable(format!(
+                    "1Password Connect took more than {} s to give the signing keys",
+                    COMMIT_READ_LIMIT.as_secs()
+                )))
+            })
+    }
+
+    /// The public half of the key of every release signing item among `items`.
+    pub(super) async fn release_public_keys_among(
+        &self,
+        items: &[ItemSummary],
+    ) -> Result<Vec<PublicKey>, PolicyError> {
+        self.each_release_signing_item(items, |title, fields| {
             parse_release_key(title, fields).map(|key| key.public_key().clone())
         })
         .await
     }
 
-    /// What `parse` makes of the title and fields of every release signing item. One
-    /// it refuses fails the lot.
-    async fn each_release_signing_item<T>(
+    /// What `parse` makes of the title and fields of every release signing item among
+    /// `items`, in their order. One it refuses fails the lot.
+    async fn each_release_signing_item<T: Send>(
         &self,
-        parse: impl Fn(&str, &[SecretField]) -> Result<T, String>,
+        items: &[ItemSummary],
+        parse: impl Fn(&str, &[SecretField]) -> Result<T, String> + Sync,
     ) -> Result<Vec<T>, PolicyError> {
-        let mut parsed = Vec::new();
-        for summary in self.tagged(RELEASE_SIGNING_TAG).await? {
-            check_id(&summary.id)?;
-            let body = self.vault_bytes(&["items", &summary.id]).await?;
-            // Never interpolate the serde error: it can quote a field value.
-            let item: KeyItem = serde_json::from_slice(&body).map_err(|_| {
-                PolicyError::ReleaseKey(format!(
-                    "item \"{}\": unreadable release signing item",
-                    summary.title
-                ))
-            })?;
-            drop(body);
-            parsed.push(parse(&summary.title, &item.fields).map_err(PolicyError::ReleaseKey)?);
-        }
-        Ok(parsed)
+        let summaries = with_tag(items, RELEASE_SIGNING_TAG)?;
+        let reads: Vec<_> = summaries
+            .iter()
+            .map(|summary| self.release_signing_item(summary, &parse))
+            .collect();
+        futures_util::stream::iter(reads)
+            .buffered(ITEMS_AT_ONCE)
+            .try_collect()
+            .await
+    }
+
+    /// What `parse` makes of one release signing item.
+    async fn release_signing_item<T>(
+        &self,
+        summary: &ItemSummary,
+        parse: &(impl Fn(&str, &[SecretField]) -> Result<T, String> + Sync),
+    ) -> Result<T, PolicyError> {
+        check_id(&summary.id)?;
+        let body = self.vault_bytes(&["items", &summary.id]).await?;
+        // Never interpolate the serde error: it can quote a field value.
+        let item: KeyItem = serde_json::from_slice(&body).map_err(|_| {
+            PolicyError::ReleaseKey(format!(
+                "item \"{}\": unreadable release signing item",
+                summary.title
+            ))
+        })?;
+        drop(body);
+        parse(&summary.title, &item.fields).map_err(PolicyError::ReleaseKey)
     }
 
     /// The release signing key of `repository`, once every item has been checked.

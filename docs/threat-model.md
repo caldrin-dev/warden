@@ -1008,6 +1008,8 @@ What holds:
   release keys, and a refusal is in the audit log. This has a cost: each approval page and
   each signature reads every release signing item, private keys included, and drops them.
   One release signing key that cannot be read stops commit signing until the item is fixed.
+  An archived or deleted release item is no longer compared, though verifiers may still trust
+  its key: remove the key from them before reusing it.
 - **A grant has a daily limit of signatures**, 5000 per UTC day by default
   (`WARDEN_COMMIT_SIGNING_MAX_PER_DAY`), far more than rebases need. Without it an agent with a
   grant could loop for the life of the grant, writing an entry of a few KB for each signature

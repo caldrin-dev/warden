@@ -8,7 +8,7 @@ use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::{
-    ITEM_PI, TOKEN, VAULT_ID, VAULTS, backend, connect_mock, fill, host_key_line, list,
+    ITEM_PI, TOKEN, VAULT_ID, VAULTS, backend, connect_mock, fill, host_key_line, list, mount_item,
     mount_items, target, with_targets,
 };
 
@@ -311,13 +311,143 @@ async fn archived_and_deleted_items_are_absent() {
         let b = backend(&server);
         b.ssh_target(&target("pi")).await.unwrap();
         server.reset().await;
-        let mut items = list();
-        for item in items.as_array_mut().unwrap() {
-            item["state"] = json!(state);
-        }
-        mount_items(&server, &items).await;
+        mount_items(&server, &list_in_state(&json!(state))).await;
         let err = b.ssh_target(&target("pi")).await.unwrap_err();
         assert!(matches!(err, PolicyError::NotFound(_)), "{state}: {err:?}");
         assert!(!b.has_ssh_ca().await.unwrap(), "{state}");
     }
+}
+
+/// The item list, with every item's `state` set to `state`.
+fn list_in_state(state: &Value) -> Value {
+    let mut items = list();
+    for item in items.as_array_mut().unwrap() {
+        item["state"] = state.clone();
+    }
+    items
+}
+
+#[tokio::test]
+async fn a_null_or_empty_state_is_an_item_in_use() {
+    for state in [Value::Null, json!("")] {
+        let server = connect_mock().await;
+        mount_items(&server, &list_in_state(&state)).await;
+        let item = fill(ITEM_PI, "{{HOST_KEY}}", &host_key_line());
+        mount_item(&server, "pi00000000000000000000000a", &item).await;
+        let read = backend(&server).ssh_target(&target("pi")).await;
+        assert!(read.is_ok(), "{state}: {read:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_state_is_refused_and_never_read_as_absent() {
+    for state in ["ACTIVE", "archived", "odd\nstate"] {
+        let server = connect_mock().await;
+        mount_items(&server, &list_in_state(&json!(state))).await;
+        let b = backend(&server);
+        for err in [
+            b.ssh_target(&target("pi")).await.unwrap_err(),
+            b.has_ssh_ca().await.unwrap_err(),
+            b.list_ssh_targets().await.unwrap_err(),
+        ] {
+            assert!(
+                matches!(&err, PolicyError::Unavailable(m)
+                    if m.contains("unknown state") && !m.contains('\n')),
+                "{state}: {err:?}"
+            );
+        }
+    }
+}
+
+/// Answer the vault lookup with `response` from now on, and keep serving the item list.
+async fn answer_vault_lookup(server: &MockServer, response: ResponseTemplate) {
+    server.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/vaults"))
+        .respond_with(response)
+        .mount(server)
+        .await;
+    mount_items(server, &list()).await;
+}
+
+/// Move the clock, not the test, forward.
+async fn pass(secs: u64) {
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(secs)).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn a_failing_vault_lookup_keeps_the_known_id_for_five_minutes() {
+    let server = with_targets().await;
+    let b = backend(&server);
+    assert!(b.has_ssh_ca().await.unwrap());
+
+    answer_vault_lookup(&server, ResponseTemplate::new(503)).await;
+    pass(61).await;
+    for _ in 0..3 {
+        assert!(b.has_ssh_ca().await.unwrap(), "the items still answer");
+    }
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        count_requests(&requests, "/v1/vaults"),
+        1,
+        "a failing lookup is not repeated for each request"
+    );
+
+    // Lookups that keep failing do not extend the time.
+    pass(180).await;
+    assert!(b.has_ssh_ca().await.unwrap());
+    pass(60).await;
+    let err = b.has_ssh_ca().await.unwrap_err();
+    assert!(
+        matches!(&err, PolicyError::Unavailable(m) if m.contains("503")),
+        "{err:?}"
+    );
+
+    // Connect recovers.
+    answer_vault_lookup(&server, ResponseTemplate::new(200).set_body_string(VAULTS)).await;
+    assert!(b.has_ssh_ca().await.unwrap());
+}
+
+#[tokio::test]
+async fn an_answer_against_the_vault_drops_its_id_at_once() {
+    let named = |id: &str| json!({"id": id, "name": "Warden"});
+    for answer in [
+        ResponseTemplate::new(401),
+        ResponseTemplate::new(403),
+        ResponseTemplate::new(200).set_body_json(json!([])),
+        ResponseTemplate::new(200).set_body_json(json!([named(VAULT_ID), named(NEW_VAULT_ID)])),
+    ] {
+        let server = with_targets().await;
+        let b = backend(&server);
+        assert!(b.has_ssh_ca().await.unwrap());
+        answer_vault_lookup(&server, answer).await;
+        pass(61).await;
+        b.has_ssh_ca().await.unwrap_err();
+        // An outage right after does not bring the id back.
+        answer_vault_lookup(&server, ResponseTemplate::new(503)).await;
+        b.has_ssh_ca().await.unwrap_err();
+    }
+}
+
+#[tokio::test]
+async fn an_id_connect_does_not_know_is_not_used_again_by_its_caller() {
+    let server = with_targets().await;
+    let b = backend(&server);
+    assert!(b.has_ssh_ca().await.unwrap());
+    // Every path is a 404 but the vault lookup, which fails.
+    server.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/vaults"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let err = b.has_ssh_ca().await.unwrap_err();
+    assert!(
+        matches!(&err, PolicyError::Unavailable(m) if m.contains("503")),
+        "{err:?}"
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2, "list (404), then one lookup");
 }

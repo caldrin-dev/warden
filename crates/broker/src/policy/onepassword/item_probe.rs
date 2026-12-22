@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use warden_broker_proto::{SecretName, TargetName};
 
-use super::{API_TAG, OnePasswordConnect, TARGET_TAG, invalid};
+use super::{API_TAG, ItemSummary, OnePasswordConnect, TARGET_TAG, invalid, with_tag};
 use crate::policy::{Listing, PolicyError};
 
 /// What doctor found in the SSH target and API secret items. No text holds a field's
@@ -21,7 +21,13 @@ pub struct ItemsProbe {
     pub problems: Vec<String>,
     /// What Connect could not answer for, so that nothing is known of it.
     pub unread: Vec<String>,
+    /// Items with any warden tag that were ignored, because Connect reports them as
+    /// archived or deleted.
+    pub withdrawn: usize,
 }
+
+/// What every tag warden reads starts with.
+const TAG_PREFIX: &str = "warden:";
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -42,19 +48,32 @@ impl OnePasswordConnect {
     /// Read and validate every SSH target and API secret item.
     pub async fn probe_items(&self) -> ItemsProbe {
         let mut probe = ItemsProbe::default();
-        probe.targets = self.probe_kind(Kind::Target, &mut probe).await;
-        probe.api_secrets = self.probe_kind(Kind::ApiSecret, &mut probe).await;
+        let items = match self.summaries().await {
+            Ok(items) => items,
+            Err(e) => {
+                probe.unread.push(format!("the item list: {e}"));
+                return probe;
+            }
+        };
+        probe.withdrawn = items
+            .iter()
+            .filter(|i| i.withdrawn() == Some(true))
+            .filter(|i| i.tags.iter().any(|tag| tag.starts_with(TAG_PREFIX)))
+            .count();
+        probe.targets = self.probe_kind(Kind::Target, &items, &mut probe).await;
+        probe.api_secrets = self.probe_kind(Kind::ApiSecret, &items, &mut probe).await;
         probe
     }
 
-    /// Validate the items of one kind, adding what is wrong to `probe`. Returns how
-    /// many are valid.
-    async fn probe_kind(&self, kind: Kind, probe: &mut ItemsProbe) -> usize {
+    /// Validate the items of one kind among `items`, adding what is wrong to `probe`.
+    /// Returns how many are valid.
+    async fn probe_kind(&self, kind: Kind, items: &[ItemSummary], probe: &mut ItemsProbe) -> usize {
         let tag = kind.tag();
-        let summaries = match self.tagged(tag).await {
+        let summaries = match with_tag(items, tag) {
             Ok(summaries) => summaries,
+            // Connect answered, and every request for this kind is refused.
             Err(e) => {
-                probe.unread.push(format!("items tagged {tag}: {e}"));
+                probe.problems.push(format!("items tagged {tag}: {e}"));
                 return 0;
             }
         };

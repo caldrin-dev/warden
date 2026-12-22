@@ -206,6 +206,28 @@ async fn release_keys_that_cannot_be_read_stop_signing() {
 }
 
 #[tokio::test]
+async fn a_malformed_release_key_stops_signing_and_is_not_named() {
+    let (broker, key, grant) = granted().await;
+    broker
+        .backend
+        .set_release_key_problem(Some("item \"private-title\": unreadable"));
+    let resp = sign(&broker, &key).await;
+    assert_refused(
+        &broker,
+        &resp,
+        StatusCode::BAD_REQUEST,
+        "a release signing key cannot be read",
+    );
+    assert!(!resp.body.contains("private-title"), "{}", resp.body);
+    let refused = entries(&broker, "commit_signing_refused");
+    assert_eq!(refused[0]["grant_id"], grant);
+    assert!(!refused[0].to_string().contains("private-title"));
+    assert_eq!(entries(&broker, "commit_signed"), [] as [Value; 0]);
+    broker.backend.set_release_key_problem(None);
+    assert_eq!(sign(&broker, &key).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn an_unreadable_key_refuses_with_nothing_about_why() {
     let (broker, key, grant) = granted().await;
     broker

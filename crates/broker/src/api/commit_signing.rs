@@ -26,7 +26,7 @@ use crate::AppState;
 use crate::audit::AuditEvent;
 use crate::commit_signing::{self as signer, payload};
 use crate::identity::AuthedAgent;
-use crate::policy::{PolicyError, check_separate_from_release_keys};
+use crate::policy::{PolicyError, compare_with_release_keys};
 use crate::requests::{ActiveCommitSigning, RequestError};
 
 /// What the agent is told when the broker's key is no longer the one the owner
@@ -158,9 +158,9 @@ async fn attempt(
         return Err(refused(StatusCode::TOO_MANY_REQUESTS, DAILY_LIMIT));
     }
 
-    let key = state
+    let (key, release_keys) = state
         .backend
-        .commit_signing_key()
+        .commit_signing_key_and_release_keys()
         .await
         .map_err(RequestError::from)?;
     let policy = key.policy().map_err(RequestError::from)?;
@@ -168,12 +168,10 @@ async fn attempt(
         return Err(refused(StatusCode::CONFLICT, KEY_CHANGED));
     }
     // The approval checked this too, but a release item may have gained the key since.
-    check_separate_from_release_keys(state.backend.as_ref(), &key)
-        .await
-        .map_err(|e| match e {
-            PolicyError::CommitSigningKey(reason) => RequestError::Rejected(reason),
-            e => e.into(),
-        })?;
+    compare_with_release_keys(&key, release_keys).map_err(|e| match e {
+        PolicyError::CommitSigningKey(reason) => RequestError::Rejected(reason),
+        e => e.into(),
+    })?;
     let (signed, bytes, parsed) = off_runtime(move || {
         let signed = signer::sign(&key, &bytes, &parsed);
         // The key goes here, on the thread that used it, and its `Drop` wipes it.

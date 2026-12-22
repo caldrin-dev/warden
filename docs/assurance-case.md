@@ -165,7 +165,7 @@ falls short.
     ([`proto/src/doctor.rs`](../crates/proto/src/doctor.rs)).
 - **Complete mediation.** Every API call is authenticated by an extractor the
   handler cannot run without. Policy is read from 1Password again at request, at
-  approval, and at each call or session start; only the vault id is cached, for a minute. The
+  approval, and at each call or session start; only the vault id is cached, for a minute (up to five while Connect cannot look it up). The
   relay checks live grants every second.
 - **Open design.** All of this is public. The only secrets are keys and tokens,
   all of which [can be replaced](#7-replacing-credentials).

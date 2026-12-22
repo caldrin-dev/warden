@@ -978,7 +978,10 @@ migrated. So for every upgrade:
    ```
 
 3. Stop warden and back up `/data` (above).
-4. Pin the new digest in `compose.yaml` and run `docker compose up -d`.
+4. Pin the new digest in `compose.yaml`, run the new version's doctor with
+   `docker compose run --rm warden doctor`, and then run `docker compose up -d`.
+   The listener checks fail while warden is stopped.
+   [Upgrading](upgrading.md#1password-items-and-signing-keys) says what else to read.
 5. To roll back, restore the backup of `/data` together with the previous
    image. Never start the previous image on a migrated database.
 
