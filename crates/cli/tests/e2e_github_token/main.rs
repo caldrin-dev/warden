@@ -309,7 +309,7 @@ async fn revoke_reaches_the_broker_when_local_git_cache_is_unusable_warden_uyy()
     let revoked = wait(
         s.machine
             .warden()
-            .args(["revoke", grant.grant_id.as_str()])
+            .args(["revoke", grant.grant.grant_id.as_str()])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -319,7 +319,7 @@ async fn revoke_reaches_the_broker_when_local_git_cache_is_unusable_warden_uyy()
     assert!(!revoked.status.success(), "local cleanup failed");
     assert_eq!(
         s.broker.state().requests.grants_for(&agent).await.unwrap(),
-        [] as [warden_broker_proto::GrantView; 0]
+        [] as [warden_broker_proto::ListedGrant; 0]
     );
 }
 

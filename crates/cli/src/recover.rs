@@ -9,7 +9,9 @@
 use anyhow::Result;
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::github_permissions::GrantedPermissions;
-use warden_broker_proto::{Access, GrantAccess, GrantView, Id, PendingRequest};
+use warden_broker_proto::{
+    Access, GrantAccess, GrantView, Id, ListedGrant, PendingRequest, SessionLabel,
+};
 
 use crate::client::Client;
 use crate::request::{announce, api_scope};
@@ -40,7 +42,7 @@ pub fn elsewhere_note(grant: &GrantView, local: &[Id]) -> String {
         }
         GrantAccess::Ssh(_) | GrantAccess::Relay(_) => format!(
             "  (not on this machine; if the `warden request` for it is gone, so is its key: \
-             warden revoke {id})"
+             warden revoke {id}, with the `--session` that run was given, if any)"
         ),
         // The broker signs under the grant: there is nothing to have on a machine.
         GrantAccess::CommitSigning(_) | GrantAccess::GithubToken(_) | GrantAccess::Release(_) => {
@@ -49,25 +51,55 @@ pub fn elsewhere_note(grant: &GrantView, local: &[Id]) -> String {
     }
 }
 
-/// One line of `warden status` about an api grant recorded here. The origin is a
-/// plain string from the broker, kept as it came, so it is made safe to print.
+/// One line of `warden status` about an api grant recorded here. The origin,
+/// methods and path are plain strings from the broker, kept as they came, so the
+/// line is made safe to print.
 pub fn api_record_line(record: &http::ApiRecord) -> String {
     sanitize(&format!(
-        "  api:{}  {}  grant {}  until {}",
+        "  api:{} {} under {}  {}  grant {}  until {}",
         record.secret,
+        record.methods.join(","),
+        record.path_prefix,
         record.origin,
         record.grant_id,
         local_time(record.not_after)
     ))
 }
 
-/// One line of `warden status` about a live grant on the broker, given the grants
-/// `local` to this machine. Hosts and key fingerprints are plain strings from the
-/// broker, so the line is made safe to print.
-pub fn broker_grant_line(grant: &GrantView, local: &[Id]) -> String {
+/// One line of `warden status` about a live grant on the broker, with what its
+/// request said. The label and the goal are an agent's text, and one stored
+/// before the rules for new text may hold separators, so the line is made safe to
+/// print. The goal comes last: nothing after it can be mistaken for warden's words.
+pub fn listed_grant_line(listed: &ListedGrant, local: &[Id]) -> String {
+    let grant = broker_grant_line(&listed.grant, local);
+    let session = session_field(listed.session.as_ref());
+    let goal = listed
+        .goal
+        .as_ref()
+        .map_or_else(String::new, |goal| format!("  goal: {goal}"));
+    sanitize(&format!("{grant}{session}{goal}"))
+}
+
+/// The session label in a line of `warden status`, quoted: an agent chose it, and two
+/// spaces in it must not start what looks like another field.
+fn session_field(label: Option<&SessionLabel>) -> String {
+    label.map_or_else(String::new, |label| {
+        format!("  session: {:?}", label.to_string())
+    })
+}
+
+/// The part of [`listed_grant_line`] about the grant itself, given the grants
+/// `local` to this machine. Hosts, key fingerprints and api scopes are plain
+/// strings from the broker, so it is made safe to print.
+fn broker_grant_line(grant: &GrantView, local: &[Id]) -> String {
     let subject = match &grant.access {
         GrantAccess::Ssh(ssh) => format!("{}@{}:{}", ssh.user, ssh.host, ssh.port),
-        GrantAccess::Api(api) => format!("api:{}", api.secret),
+        GrantAccess::Api(api) => format!(
+            "api:{} {} under {}",
+            api.secret,
+            api.methods.join(","),
+            api.path_prefix
+        ),
         GrantAccess::Relay(relay) => format!("{}@{} via relay", relay.user, relay.target),
         GrantAccess::CommitSigning(signing) => {
             format!("commit signing with {}", signing.key_fingerprint)
@@ -142,10 +174,7 @@ fn access_summary(access: &Access) -> String {
 /// line is made safe to print here, where an agent's text must not pass for a line
 /// of its own.
 fn pending_line(request: &PendingRequest) -> String {
-    let session = request
-        .session
-        .as_ref()
-        .map_or_else(String::new, |label| format!("  session: {label}"));
+    let session = session_field(request.session.as_ref());
     let link = request
         .link
         .as_ref()
@@ -207,8 +236,8 @@ fn plan(grant_id: &Id, live: Vec<GrantView>, local: &[Id]) -> Result<Collected, 
         GrantAccess::Ssh(_) | GrantAccess::Relay(_) => Err(format!(
             "grant {grant_id} cannot be collected: its key was made by the `warden request ssh` \
              that asked for it and kept only in that run's memory. If that run is gone, so is the \
-             key, and nothing can use this grant. End it with `warden revoke {grant_id}`, then \
-             make a new request if the task still needs the access"
+             key, and nothing can use this grant. End it with `warden revoke {grant_id}`, adding \
+             the `--session` that run was given, if any, then make a new request if the task still needs the access"
         )),
         GrantAccess::CommitSigning(_) => Ok(Collected::NothingToCollect(format!(
             "grant {grant_id} has nothing to collect: it is live, and the broker signs under it, \
@@ -263,7 +292,7 @@ mod tests {
     use warden_broker_proto::release::RepoName;
     use warden_broker_proto::{
         ApiGrant, CommitSigningGrant, GithubTokenAccess, GithubTokenGrant, GrantAccess, GrantView,
-        Id, RelayGrant, Window,
+        Id, ListedGrant, RelayGrant, Window,
     };
 
     use super::{
@@ -528,6 +557,41 @@ mod tests {
     }
 
     #[test]
+    fn a_listed_grant_line_says_what_the_request_said_and_nothing_more() {
+        let mut listed = ListedGrant {
+            grant: api_grant(),
+            goal: None,
+            session: None,
+        };
+        // An older broker says neither.
+        let old = super::listed_grant_line(&listed, &[]);
+        assert_eq!(old, broker_grant_line(&listed.grant, &[]));
+        assert!(
+            old.starts_with("  api:home-api GET under /  grant "),
+            "{old}"
+        );
+
+        // Text stored under the earlier rules cannot forge a line.
+        let text = |text: &str| serde_json::json!(text);
+        listed.goal = serde_json::from_value(text("read it\u{2028}  forged")).unwrap();
+        listed.session = serde_json::from_value(text("ops\u{3164}work")).unwrap();
+        let line = super::listed_grant_line(&listed, &[]);
+        assert!(is_one_clean_line(&line), "{line:?}");
+        assert!(
+            line.ends_with(r#"  session: "ops\u{3164}work"  goal: read it?  forged"#),
+            "{line:?}"
+        );
+
+        // Nor can a label pass for the field after it.
+        listed.session = Some("a\"  goal: b".parse().unwrap());
+        let line = super::listed_grant_line(&listed, &[]);
+        assert!(
+            line.ends_with(r#"  session: "a\"  goal: b"  goal: read it?  forged"#),
+            "{line}"
+        );
+    }
+
+    #[test]
     fn an_origin_from_the_broker_cannot_reach_the_terminal_raw() {
         let mut grant = api_grant();
         let GrantAccess::Api(api) = &mut grant.access else {
@@ -632,7 +696,7 @@ mod tests {
         for part in [
             "api:home-api read-only for 15m",
             "(ab02-cd02-ef02)",
-            "session: build-work",
+            "session: \"build-work\"",
             "link: https://git.example.com/a",
             "goal: read the thermostat",
         ] {

@@ -9,21 +9,21 @@ use anyhow::{Context as _, Result, bail};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, test_kill_process};
 
-/// Ask the agent that [`super::start`] ran as `pid` on `socket` to end. Does
-/// nothing if it is gone, whoever has its pid now.
+/// Ask the agent that [`super::start`] ran as `pid` on `socket` to end, and return
+/// whether `pid` was that agent. Does nothing if it was not, whoever has the pid now.
 ///
 /// # Errors
 /// If a process has the pid and it cannot be told which, or the agent cannot be
 /// signalled.
-pub(super) fn stop(pid: u32, socket: &Path) -> Result<()> {
+pub(super) fn stop(pid: u32, socket: &Path) -> Result<bool> {
     let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
-        return Ok(());
+        return Ok(false);
     };
     if !is_agent(pid, socket)? {
-        return Ok(());
+        return Ok(false);
     }
     match terminate(pid, socket) {
-        Ok(()) | Err(Errno::SRCH) => Ok(()),
+        Ok(()) | Err(Errno::SRCH) => Ok(true),
         Err(e) => Err(std::io::Error::from(e))
             .with_context(|| format!("cannot stop the grant's ssh-agent (process {pid})")),
     }

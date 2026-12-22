@@ -8,7 +8,9 @@ use url::Url;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
 use warden_broker_proto::signing::Audience;
-use warden_broker_proto::{AgentName, Goal, Id, SecretName, TargetName, UnixUser, Window};
+use warden_broker_proto::{
+    AgentName, Goal, Id, SecretName, SessionLabel, TargetName, UnixUser, Window,
+};
 
 use crate::request_context::RequestContext;
 use crate::{http, ssh_config};
@@ -149,10 +151,20 @@ pub(crate) enum Cmd {
     /// Show local grants, and the broker's view of this agent's grants and
     /// pending requests.
     Status,
-    /// Revoke a grant on the broker and stop its local agent.
+    /// Revoke a grant on the broker and stop its local agent. Refuses a grant
+    /// that another session of this agent asked for, since every session uses
+    /// the same grants.
     Revoke {
         /// Grant identifier.
         grant: Id,
+        /// This session's name, as given to `warden request`. Default:
+        /// `WARDEN_SESSION`.
+        #[arg(long, value_name = "LABEL")]
+        session: Option<SessionLabel>,
+        /// Revoke the grant whichever session asked for it. It ends for every
+        /// session of this agent.
+        #[arg(long, conflicts_with = "session")]
+        other_session: bool,
     },
 }
 

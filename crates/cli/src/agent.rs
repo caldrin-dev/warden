@@ -3,8 +3,9 @@
 //! Each grant gets its own directory `<state>/grants/<grant_id>` (0700)
 //! holding `grant.json` and `known_hosts` (0600, no secrets), and its own
 //! `ssh-agent` listening on a socket in a short private directory (see
-//! `socket_dir`; Unix socket paths are limited to 104 bytes on macOS). The grant's private key exists only in this process's memory and
-//! then in that agent's memory.
+//! `socket_dir`; Unix socket paths are limited to 104 bytes on macOS). The
+//! grant's private key exists only in this process's memory and then in that
+//! agent's memory.
 
 mod process;
 
@@ -35,6 +36,9 @@ const SOCKET_ID_LEN: usize = 12;
 
 /// Name of the grant metadata file.
 pub(crate) const GRANT_FILE: &str = "grant.json";
+
+/// How long an agent that cannot be stopped has to forget its keys.
+const FORGET_LIMIT: Duration = Duration::from_secs(1);
 
 /// A running per-grant `ssh-agent`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,15 +253,52 @@ pub(crate) fn socket_dir() -> Result<PathBuf> {
 /// user), state directory and `$XDG_RUNTIME_DIR`.
 fn choose_socket_dir(private_temp: Option<&Path>, state: &Path, runtime: Option<&Path>) -> PathBuf {
     if let Some(temp) = private_temp {
-        return temp.join(format!("warden-{}", rustix::process::getuid().as_raw()));
+        return sockets_in_temp(temp);
     }
-    let in_state = state.join("sockets");
+    let in_state = sockets_in_state(state);
     match runtime {
         Some(runtime) if !holds_socket_paths(&in_state) && is_own_dir(runtime) => {
-            runtime.join("warden")
+            sockets_in_runtime(runtime)
         }
         _ => in_state,
     }
+}
+
+/// Every directory the socket of a grant made here can be in, whichever version
+/// of the CLI made it: the ones [`socket_dir`] chooses from, and
+/// `$TMPDIR/warden-<uid>`, which older versions used on every system.
+///
+/// # Errors
+/// As [`state_dir_path`].
+fn known_socket_dirs() -> Result<Vec<PathBuf>> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    Ok(own_socket_dirs(
+        &std::env::temp_dir(),
+        &state_dir_path()?,
+        runtime.as_deref(),
+    ))
+}
+
+/// [`known_socket_dirs`] for the given temporary directory, state directory and
+/// `$XDG_RUNTIME_DIR`. The temporary directory can be shared, so a directory that
+/// is missing, or that another user can write to, is left out.
+fn own_socket_dirs(temp: &Path, state: &Path, runtime: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = vec![sockets_in_state(state), sockets_in_temp(temp)];
+    dirs.extend(runtime.map(sockets_in_runtime));
+    dirs.retain(|dir| is_own_dir(dir));
+    dirs
+}
+
+fn sockets_in_state(state: &Path) -> PathBuf {
+    state.join("sockets")
+}
+
+fn sockets_in_runtime(runtime: &Path) -> PathBuf {
+    runtime.join("warden")
+}
+
+fn sockets_in_temp(temp: &Path) -> PathBuf {
+    temp.join(format!("warden-{}", rustix::process::getuid().as_raw()))
 }
 
 /// Whether the path of a socket in `sockets` is short enough: every one is
@@ -523,20 +564,28 @@ pub fn load_grants(grants: &Path) -> Vec<(PathBuf, Result<GrantRecord>)> {
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| {
             let dir = e.path();
-            let record = fs::read(dir.join(GRANT_FILE))
-                .with_context(|| format!("cannot read {}", dir.join(GRANT_FILE).display()))
-                .and_then(|raw| serde_json::from_slice(&raw).context("invalid grant.json"));
+            let record = load_record(&dir);
             (dir, record)
         })
         .collect()
+}
+
+/// The record in the grant directory `dir`.
+fn load_record(dir: &Path) -> Result<GrantRecord> {
+    let path = dir.join(GRANT_FILE);
+    let raw = fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    serde_json::from_slice(&raw).context("invalid grant.json")
 }
 
 /// Stop the agent behind `socket`/`pid` and remove the socket. While an agent
 /// answers on the socket, that is `ssh-agent -k`. Otherwise the agent has ended,
 /// or lost its socket and still runs, with its pid perhaps taken by another
 /// process: [`process::stop`] signals only that agent.
-fn kill(socket: &Path, pid: u32) -> Result<()> {
-    if is_listening(socket) {
+///
+/// Returns whether the agent is known to have ended or been told to. It is not
+/// when `pid` is not that agent and `socket` cannot be tried, as in a sandbox.
+fn kill(socket: &Path, pid: u32) -> Result<bool> {
+    let ended = if is_listening(socket) {
         let status = Command::new("ssh-agent")
             .arg("-k")
             .env("SSH_AGENT_PID", pid.to_string())
@@ -547,12 +596,13 @@ fn kill(socket: &Path, pid: u32) -> Result<()> {
             .status()
             .context("cannot run ssh-agent -k")?;
         ensure!(status.success(), "ssh-agent -k failed ({status})");
+        true
     } else {
-        process::stop(pid, socket)?;
-    }
+        process::stop(pid, socket)? || is_gone(socket)
+    };
     match fs::remove_file(socket) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(()) => Ok(ended),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ended),
         Err(e) => Err(e).with_context(|| format!("cannot remove {}", socket.display())),
     }
 }
@@ -562,13 +612,17 @@ fn is_listening(socket: &Path) -> bool {
     std::os::unix::net::UnixStream::connect(socket).is_ok()
 }
 
-/// Whether no agent listens on `socket` any more. Any other failure to connect,
-/// such as a sandbox that refuses it, says nothing about the agent: the grant
-/// can still be live for other processes.
+/// Whether no agent listens on `socket` any more.
 pub(crate) fn is_gone(socket: &Path) -> bool {
+    std::os::unix::net::UnixStream::connect(socket).is_err_and(|e| means_gone(&e))
+}
+
+/// Whether `e`, from connecting to an agent's socket, means that no agent listens
+/// there. Any other failure, such as a sandbox that refuses the connection, says
+/// nothing about the agent: the grant can still be live for other processes.
+fn means_gone(e: &std::io::Error) -> bool {
     use std::io::ErrorKind::{ConnectionRefused, NotFound};
-    std::os::unix::net::UnixStream::connect(socket)
-        .is_err_and(|e| matches!(e.kind(), ConnectionRefused | NotFound))
+    matches!(e.kind(), ConnectionRefused | NotFound)
 }
 
 /// Stop a grant's agent and delete its directory.
@@ -580,21 +634,103 @@ pub fn discard(dir: &Path, socket: &Path, pid: u32) -> Result<()> {
     fs::remove_dir_all(dir).with_context(|| format!("cannot remove {}", dir.display()))
 }
 
-/// Stop and delete the grant `grant_id`, if this machine holds it.
+/// Remove the grant `grant_id` from this machine: stop its agent, and delete its
+/// socket and directory. Returns whether this machine held it.
+///
+/// Only the record says which process the agent is. When it cannot be read, or the
+/// agent does not stop, no process is signalled on a guess: the agent is told to
+/// forget its keys, and its socket and directory go all the same.
 ///
 /// # Errors
-/// If its state cannot be read or removed.
-pub fn discard_grant(grant_id: &Id) -> Result<bool> {
-    let dir = grants_dir()?.join(grant_id.as_str());
+/// If the agent may still run, or something could not be deleted. The rest is
+/// removed even so, and the error says what is left.
+pub async fn discard_grant(grant_id: &Id) -> Result<bool> {
+    discard_grant_in(&grants_dir()?, &known_socket_dirs()?, grant_id).await
+}
+
+/// [`discard_grant`] for the given directories. A grant whose record cannot be
+/// read has its socket looked for in each of `socket_dirs`.
+async fn discard_grant_in(grants: &Path, socket_dirs: &[PathBuf], grant_id: &Id) -> Result<bool> {
+    let dir = grants.join(grant_id.as_str());
     if !dir.exists() {
         return Ok(false);
     }
-    let rec: GrantRecord = serde_json::from_slice(
-        &fs::read(dir.join(GRANT_FILE))
-            .with_context(|| format!("cannot read {}", dir.display()))?,
-    )?;
-    discard(&dir, &rec.socket, rec.pid)?;
-    Ok(true)
+    let stopped = match load_record(&dir) {
+        Ok(rec) => match kill(&rec.socket, rec.pid) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(anyhow!(
+                "its ssh-agent could not be reached at {}, and may keep the key until the \
+                 grant's end",
+                rec.socket.display()
+            )),
+            Err(e) => Err(anyhow!("{e:#}; {}", disarm(&[rec.socket]).await)),
+        },
+        Err(e) => {
+            // No agent listens at a path too long for a socket.
+            let sockets: Vec<PathBuf> = socket_dirs
+                .iter()
+                .filter_map(|sockets| socket_path(sockets, grant_id).ok())
+                .collect();
+            Err(anyhow!("{e:#}; {}", disarm(&sockets).await))
+        }
+    };
+    let deleted =
+        fs::remove_dir_all(&dir).with_context(|| format!("cannot remove {}", dir.display()));
+    match (stopped, deleted) {
+        (Ok(()), Ok(())) => Ok(true),
+        (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
+        (Err(stopped), Err(deleted)) => Err(anyhow!("{stopped:#}; {deleted:#}")),
+    }
+}
+
+/// Make a grant's agent, which could not be stopped, useless: on whichever of
+/// `sockets` it listens, it forgets its keys and loses its socket. Returns what may
+/// be left of it, for an error to say.
+async fn disarm(sockets: &[PathBuf]) -> String {
+    let mut left = Vec::new();
+    for socket in sockets {
+        left.extend(forget_keys(socket).await);
+    }
+    if left.is_empty() {
+        left.push(
+            "no ssh-agent answers for it, but one whose socket was removed or is in another \
+             directory would keep the key until the grant's end"
+                .to_owned(),
+        );
+    }
+    for socket in sockets {
+        match fs::remove_file(socket) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                left.push(format!("cannot remove {}: {e}", socket.display()));
+            }
+            _ => {}
+        }
+    }
+    left.join("; ")
+}
+
+/// Make the agent on `socket` forget its keys. Returns what may be left of it, or
+/// `None` when no agent listens there.
+async fn forget_keys(socket: &Path) -> Option<String> {
+    let forget = async {
+        let stream = match tokio::net::UnixStream::connect(socket).await {
+            Ok(stream) => stream,
+            Err(e) if means_gone(&e) => return Ok(false),
+            Err(e) => return Err(e).context("cannot connect to it"),
+        };
+        AgentClient::new(stream).remove_all().await?;
+        Ok::<_, anyhow::Error>(true)
+    };
+    match tokio::time::timeout(FORGET_LIMIT, forget).await {
+        Ok(Ok(true)) => Some("its ssh-agent may still run, but holds no key".to_owned()),
+        Ok(Ok(false)) => None,
+        Ok(Err(e)) => Some(format!(
+            "its ssh-agent may keep the key until the grant's end: {e:#}"
+        )),
+        Err(_) => Some(
+            "its ssh-agent does not answer, and may keep the key until the grant's end".to_owned(),
+        ),
+    }
 }
 
 /// How old an abandoned temporary file must be before it is removed: far

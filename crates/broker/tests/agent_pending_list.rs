@@ -284,6 +284,7 @@ async fn an_approved_certificate_is_for_the_key_the_request_named() {
             "not_before": by_id["not_before"],
             "not_after": by_id["not_after"],
             "access": by_id["access"],
+            "goal": request.goal,
         }])
     );
     let certificate = by_id["access"]["certificate"].as_str().unwrap();

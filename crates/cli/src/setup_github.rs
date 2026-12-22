@@ -42,7 +42,7 @@ const MARKER: &str = "# Written by `warden setup github`, which may replace it."
 const MAX_WRAPPER_BYTES: u64 = 64 * 1024;
 
 /// `value` quoted for a POSIX shell: in single quotes, each `'` as `'\''`.
-fn shell_quote(value: &str) -> String {
+pub fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
