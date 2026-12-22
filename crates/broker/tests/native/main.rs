@@ -330,6 +330,84 @@ async fn withdrawal_beats_delayed_approval_and_survives_restart() {
     );
 }
 
+/// The spent operation still counts toward the daily limit afterwards.
+#[tokio::test]
+async fn an_unusable_clock_ends_nothing_for_good() {
+    let b = TestBroker::new().await;
+    let key = b.add_delegate("controller").await;
+    configure(&b, &[json!({"kind":"commit"})]).await.unwrap();
+    let spent = approve(&b, &key, &commit(&b, 1)).await;
+    assert_eq!(use_once(&b, &key, &spent, COMMIT).await.status, 200);
+    let generation = spent["intent"]["generation"].as_str().unwrap();
+    let close = format!("{CREATE}/close/{generation}");
+    assert_eq!(b.api_post(&key, &close).await.status, 200);
+    let mut waiting = commit(&b, 2);
+    waiting["generation"] = json!(OTHER);
+    request(&b, &key, &waiting).await;
+    let mut unread = commit(&b, 3);
+    unread["generation"] = json!(OTHER);
+    request(&b, &key, &unread).await;
+
+    let now = b.clock.now();
+    b.clock.set(warden_broker::requests::FAR_FUTURE);
+    b.state().requests.sweep_expired().await.unwrap();
+    b.state().requests.sweep_nonces().await.unwrap();
+    // Everything has expired while the clock is unusable.
+    assert_eq!(
+        b.api_get(&key, &route(&waiting)).await.json()["state"],
+        "expired"
+    );
+    let listed = b.api_get(&key, "/v1/delegate/requests").await;
+    assert_eq!(listed.status, 200, "{}", listed.body);
+    assert!(!listed.body.contains(OTHER), "{}", listed.body);
+
+    b.clock.set(now);
+    for intent in [&waiting, &unread] {
+        assert_eq!(
+            b.api_get(&key, &route(intent)).await.json()["state"],
+            "pending"
+        );
+    }
+    assert_eq!(
+        b.api_get(&key, &route(&spent["intent"])).await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn an_unusable_clock_lets_a_delegate_end_access_but_not_give_it() {
+    let b = TestBroker::new().await;
+    let key = b.add_delegate("controller").await;
+    configure(&b, &[json!({"kind":"commit"})]).await.unwrap();
+    let denied = request(&b, &key, &commit(&b, 1)).await;
+    let kept = request(&b, &key, &commit(&b, 2)).await;
+    let revoked = approve(&b, &key, &commit(&b, 3)).await;
+    let now = b.clock.now();
+    let another = commit(&b, 4);
+    b.clock.set(warden_broker::requests::FAR_FUTURE);
+    for refused in [
+        b.api_post_json(&key, CREATE, &another).await,
+        decision(&b, &key, &kept, "approve").await,
+        use_once(&b, &key, &revoked, COMMIT).await,
+    ] {
+        assert_eq!(refused.status, 503, "{}", refused.body);
+        assert!(refused.body.contains("clock is wrong"), "{}", refused.body);
+    }
+    for (entry, choice) in [(&denied, "deny"), (&revoked, "revoke")] {
+        let ended = decision(&b, &key, entry, choice).await;
+        assert_eq!(ended.status, 200, "{}", ended.body);
+    }
+    b.clock.set(now);
+    for (entry, state) in [
+        (&denied, "denied"),
+        (&kept, "pending"),
+        (&revoked, "revoked"),
+    ] {
+        let found = b.api_get(&key, &route(&entry["intent"])).await;
+        assert_eq!(found.json()["state"], state);
+    }
+}
+
 #[tokio::test]
 async fn api_grant_is_pinned_redacted_and_stops_while_waiting() {
     let b = TestBroker::with_proxy_limits(warden_broker::proxy::ProxyLimits {

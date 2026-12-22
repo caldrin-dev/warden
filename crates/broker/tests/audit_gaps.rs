@@ -246,11 +246,7 @@ async fn making_an_enrollment_code_is_audited_without_the_code() {
 async fn no_enrollment_code_exists_without_its_audit_entry() {
     let broker = TestBroker::new().await;
     let good = break_audit_log(&broker);
-    let got = broker
-        .state()
-        .passkeys
-        .create_enrollment_code(broker.clock.now())
-        .await;
+    let got = broker.state().passkeys.create_enrollment_code().await;
     assert!(matches!(got, Err(PasskeyError::Audit(_))), "{got:?}");
     assert_eq!(row_count(&broker, "enrollment_codes").await, 0);
 
@@ -635,10 +631,9 @@ async fn approving_holds_no_write_lock_while_the_log_waits() {
 async fn making_an_enrollment_code_holds_no_write_lock_while_the_log_waits() {
     let broker = TestBroker::new().await;
     let passkeys = broker.state().passkeys.clone();
-    let now = broker.clock.now();
     // Awaited entries: EnrollmentCodeCreated.
     assert_no_write_lock_while_log_waits(&broker, 1, async move {
-        drop(passkeys.create_enrollment_code(now).await);
+        drop(passkeys.create_enrollment_code().await);
     })
     .await;
 }
@@ -714,8 +709,7 @@ async fn a_revocation_goes_through_while_another_writer_waits_for_the_log() {
     holder.lock().unwrap();
     // A writer that must have its entry first, waiting for the log.
     let passkeys = broker.state().passkeys.clone();
-    let now = broker.clock.now();
-    let other = tokio::spawn(async move { passkeys.create_enrollment_code(now).await });
+    let other = tokio::spawn(async move { passkeys.create_enrollment_code().await });
     let outcome = broker
         .state()
         .requests

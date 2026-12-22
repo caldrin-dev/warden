@@ -23,10 +23,10 @@ use warden_broker_proto::{
 use warden_broker_proto::release::MAX_MANIFEST_BYTES;
 
 use crate::AppState;
-use crate::identity::{AuthedAgent, refuse_funnel};
+use crate::identity::{AuthedAgent, refuse_funnel, require_usable_clock};
 use crate::load::{ApiLoad, WaitSlots};
 use crate::proxy::CallEnd;
-use crate::requests::{BACKEND_UNAVAILABLE, RequestError};
+use crate::requests::{BACKEND_UNAVAILABLE, CLOCK_WRONG, RequestError};
 use crate::signed;
 
 mod commit_signing;
@@ -57,15 +57,23 @@ const MAX_WAIT_SECS: u64 = 30;
 /// `load` counts.
 pub fn router(state: AppState, load: ApiLoad) -> Router {
     let ApiLoad { waits, bodies } = load;
-    // An agent route with bodies of at most `limit` bytes. The signature
-    // check sits inside the body limit, which it applies when it reads the
+    // An agent route with bodies of at most `limit` bytes that only ends access. The
+    // signature check sits inside the body limit, which it applies when it reads the
     // body, and times the body by the same limit.
-    let agent = |route: MethodRouter<AppState>, limit: usize| {
+    let ending = |route: MethodRouter<AppState>, limit: usize| {
         let verified: MethodRouter<AppState> = route.layer(middleware::from_fn_with_state(
             signed::SignedRoute::new(state.clone(), limit, bodies.clone()),
             signed::verify,
         ));
         verified.layer(DefaultBodyLimit::max(limit))
+    };
+    // Any other agent route.
+    let agent = |route: MethodRouter<AppState>, limit: usize| {
+        let clocked: MethodRouter<AppState> = route.layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_usable_clock,
+        ));
+        ending(clocked, limit)
     };
     Router::new()
         .route("/healthz", get(healthz))
@@ -80,7 +88,7 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
         )
         .route(
             "/v1/requests/{id}/cancel",
-            agent(post(cancel_request), BODY_LIMIT),
+            ending(post(cancel_request), BODY_LIMIT),
         )
         .route("/v1/grants", agent(get(list_grants), BODY_LIMIT))
         .route("/v1/offers", agent(get(offers::list), BODY_LIMIT))
@@ -115,13 +123,13 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
         )
         .route(
             "/v1/grants/{id}/revoke",
-            agent(post(revoke_grant), BODY_LIMIT),
+            ending(post(revoke_grant), BODY_LIMIT),
         )
         .route(
             "/v1/grants/{id}/http",
             agent(post(proxy_call::proxy_call), PROXY_BODY_LIMIT),
         )
-        .merge(crate::delegate::api::routes())
+        .merge(crate::delegate::api::routes(&state))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn(refuse_funnel))
@@ -361,6 +369,14 @@ async fn request_status(
         .status(&agent, &id, Duration::from_secs(wait))
         .await?;
     tracing::debug!(agent = %agent, id = %id, status = status_name(&status), "request polled");
+    // The one read that hands over access, such as an SSH certificate. Asked after the
+    // wait, as the approval may have come during it.
+    if matches!(status, RequestStatus::Approved(_)) && state.clock.usable_now().is_none() {
+        return Err(Failure::Client(
+            StatusCode::SERVICE_UNAVAILABLE,
+            CLOCK_WRONG.to_owned(),
+        ));
+    }
     Ok(Json(status))
 }
 

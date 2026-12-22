@@ -70,6 +70,10 @@ async fn renewing_takes_one_passkey_approval_and_replaces_the_grant() {
     broker.clock.advance(28 * 86_400);
     let rung_before = broker.capture.rung().len();
     let token = renew(&broker, &upstream, &old).await;
+    let created = entries(&broker, "request_created");
+    assert_eq!(created.len(), 2);
+    assert_eq!(created[0].get("by"), None);
+    assert_eq!(created[1]["by"], "owner");
     // The same length as the grant it renews.
     let page = broker.get(&format!("/approve/{token}")).await;
     assert!(

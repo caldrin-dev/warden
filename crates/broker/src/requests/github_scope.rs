@@ -13,7 +13,7 @@ use warden_broker_proto::{AgentName, Id};
 
 use super::github_permissions::{InstallationCheck, StoredPermissions, refused_extras};
 use super::revocation::commit_with_entries;
-use super::{RequestError, Requests, begin, parse};
+use super::{RequestError, Requests, begin, over_by, parse};
 use crate::audit::AuditEvent;
 use crate::github_app::{self, MintError, ResolvedRepository};
 
@@ -353,12 +353,13 @@ impl Requests {
         let mut tx = begin(&self.pool).await?;
         let grants = sqlx::query(
             "UPDATE grants SET revoked_at = ?1 \
-             WHERE revoked_at IS NULL AND not_after > ?1 \
+             WHERE revoked_at IS NULL AND not_after > ?2 \
              AND json_extract(view, '$.access.kind') = 'github_token' \
              AND COALESCE(json_array_length(view, '$.access.repositories'), 0) = 0 \
              RETURNING id, request_id",
         )
         .bind(now)
+        .bind(over_by(now))
         .fetch_all(&mut *tx)
         .await?
         .iter()

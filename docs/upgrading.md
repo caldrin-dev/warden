@@ -87,6 +87,15 @@ Then follow the steps for your setup, which include how to roll back:
 Do not let an automatic updater upgrade warden, because it would migrate the
 database without a backup.
 
+## Audit entries
+
+After 0.27.0, `request_created` has an optional `by` field and `commit_signed`
+a `committer` field. Existing entries are unchanged and still verify. A 0.27.0
+or older broker refuses a log that holds either field, and does not start with
+it: the first commit signed or grant renewed after the upgrade is enough. To
+downgrade, restore the backup, audit log included, and keep the newer log
+apart: it holds what happened since the backup.
+
 ## Directories of warden's files
 
 warden checks more directories than 0.27.0 did, and **a host that only got a
