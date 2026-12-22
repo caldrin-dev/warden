@@ -12,25 +12,28 @@
 //!
 //! A step that fails after its claim stays used. The code after the claim returns only a
 //! [`StepFailure`], so that no such failure looks like one worth a repeat, and [`end`]
-//! records it. The work before and after the claim is limited in time, so that the answer
-//! reaches a client that still waits for it.
+//! records it. A step whose task dies after the claim is recorded by [`supervised()`]. The
+//! work before and after the claim is limited in time, so that the answer reaches a client
+//! that still waits for it.
 
 mod failure;
 mod manifest;
 mod publish;
+mod supervised;
 
-use self::failure::{StepError, StepFailure, answer, broke_off, end};
+use self::failure::{StepError, StepFailure, end};
 pub(super) use self::manifest::manifest;
 pub(super) use self::publish::publish;
+use self::supervised::{Progress, Recorded, supervised};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use tokio::time::Instant;
+use warden_broker_proto::AgentName;
 use warden_broker_proto::release::{
     NO_ACTIVE_GRANT, NOT_CONFIGURED, ReleaseTarget, STEP_DONE, STEP_NOT_IN_GRANT, STEP_USED,
     TagResponse,
 };
-use warden_broker_proto::{AgentName, Id};
 
 use super::{ApiJson, Failure, POLICY_CHANGED};
 use crate::AppState;
@@ -41,10 +44,11 @@ use crate::policy::{PolicyError, ReleaseAppKey, ReleaseSigningKey};
 use crate::release_signing::{sign_tag, tag_object_id, tag_payload};
 use crate::requests::{ActiveRelease, ReleasePolicy, ReleaseStep, RequestError, RunningRelease};
 
-/// What the agent is told when GitHub failed before the step was claimed. Fixed:
-/// nothing GitHub said is passed on.
-const GITHUB_UNAVAILABLE: &str =
-    "GitHub could not be read before the step, and nothing was used; try again later";
+/// What the agent is told when GitHub failed, or the time for the checks ran out, before
+/// the step was claimed. Reading the keys takes from that time too, so this does not blame
+/// GitHub alone. Fixed: nothing GitHub said is passed on.
+const NOT_CHECKED: &str = "the checks before the step did not finish: GitHub could not be read, or \
+                           the time ran out; nothing was used, try again later";
 /// Another step of the same grant is running. It may be the step asked for, whose
 /// caller stopped waiting.
 const STEP_RUNNING: &str = "another call for this release is still running, and this one used \
@@ -82,25 +86,26 @@ pub(super) async fn tag(
 ) -> Result<Json<TagResponse>, Failure> {
     let body = body.map(|ApiJson(target)| target);
     let key = identity.map(|axum::Extension(id)| id.0);
-    tokio::spawn(async move {
-        let mut grant_id = None;
-        let result = create_tag(&state, &agent, key.as_deref(), body, &mut grant_id).await;
-        answer(&state, &agent, ReleaseStep::Tag, grant_id, result).await
-    })
+    supervised(
+        state,
+        agent,
+        ReleaseStep::Tag,
+        |state, agent, progress| async move {
+            create_tag(&state, &agent, key.as_deref(), body, &progress).await
+        },
+    )
     .await
-    .map_err(|_| broke_off())?
-    .map(Json)
 }
 
 /// Find the grant `agent` holds for `target` and check that `step` may run under
-/// what is configured now. Sets `seen` as soon as a grant is found.
+/// what is configured now. Tells `progress` as soon as a grant is found.
 async fn prepare(
     state: &AppState,
     agent: &AgentName,
     authenticated_key: Option<&str>,
     target: Result<ReleaseTarget, Failure>,
     step: ReleaseStep,
-    seen: &mut Option<Id>,
+    progress: &Progress,
 ) -> Result<(ReleaseTarget, Ready), Failure> {
     let claim_by = Instant::now() + state.github.step_limits().before_claim;
     // Fixed text, as it goes in the audit log: a parser's message can quote the body.
@@ -114,7 +119,7 @@ async fn prepare(
         .active_release(agent, &target.repository, &target.tag)
         .await?
         .ok_or_else(|| refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT))?;
-    *seen = Some(release.grant_id().clone());
+    progress.found(release.grant_id().clone());
     if !state
         .requests
         .automatic_grant_key_matches(release.grant_id(), agent, authenticated_key)
@@ -183,7 +188,8 @@ async fn connect<'a>(
         .map_err(|e| github_failed(agent, step, &e))
 }
 
-/// Claim `step` of `release`, and give back `github` with the time the claimed step has.
+/// Claim `step` of `release`, tell `progress`, and give back `github` with the time the
+/// claimed step has.
 /// A revocation since the grant was read gives the same refusal as no grant. Nothing is
 /// claimed once the time of `github` is over, as the caller may have stopped waiting; any
 /// other reason the claim fails is that the step was used.
@@ -194,6 +200,7 @@ async fn claim<'a>(
     release: &ActiveRelease,
     step: ReleaseStep,
     github: ReleaseClient<'a>,
+    progress: &Progress,
 ) -> Result<ReleaseClient<'a>, Failure> {
     github
         .in_time(async {})
@@ -204,6 +211,7 @@ async fn claim<'a>(
         .claim_step(release, step, state.clock.now())
         .await?
     {
+        progress.claimed(release.clone());
         let deadline = Instant::now() + state.github.step_limits().after_claim;
         return Ok(github.until(deadline));
     }
@@ -275,8 +283,8 @@ async fn end_grant_if_done(state: &AppState, release: &ActiveRelease) {
 
 fn github_failed(agent: &AgentName, step: ReleaseStep, e: &GithubError) -> Failure {
     // The error's text is fixed and carries nothing GitHub said.
-    tracing::warn!(agent = %agent, step = step.name(), error = %e, "a release call to GitHub failed");
-    refused(StatusCode::SERVICE_UNAVAILABLE, GITHUB_UNAVAILABLE)
+    tracing::warn!(agent = %agent, step = step.name(), error = %e, "a release call to GitHub failed, or had no time left");
+    refused(StatusCode::SERVICE_UNAVAILABLE, NOT_CHECKED)
 }
 
 /// Like [`github_failed`], once the step is claimed: calling again cannot help.
@@ -306,10 +314,10 @@ async fn create_tag(
     agent: &AgentName,
     authenticated_key: Option<&str>,
     body: Result<ReleaseTarget, Failure>,
-    seen: &mut Option<Id>,
+    progress: &Progress,
 ) -> Result<TagResponse, StepError> {
     let step = ReleaseStep::Tag;
-    let (target, ready) = prepare(state, agent, authenticated_key, body, step, seen).await?;
+    let (target, ready) = prepare(state, agent, authenticated_key, body, step, progress).await?;
     let Ready {
         release,
         key,
@@ -338,9 +346,9 @@ async fn create_tag(
     {
         return Err(refused(StatusCode::CONFLICT, COMMIT_MOVED).into());
     }
-    let github = claim(state, agent, &target, &release, step, github).await?;
-    let created = create_claimed(state, agent, &github, &release, key, tagged_at).await;
-    end(state, agent, &release, step, created).await
+    let github = claim(state, agent, &target, &release, step, github, progress).await?;
+    let created = create_claimed(state, agent, &github, &release, key, tagged_at, progress).await;
+    end(state, agent, &release, step, created, progress).await
 }
 
 /// Sign and create the tag of `release`, whose tag step is claimed.
@@ -351,6 +359,7 @@ async fn create_claimed(
     release: &ActiveRelease,
     key: ReleaseSigningKey,
     tagged_at: jiff::Timestamp,
+    progress: &Progress,
 ) -> Result<TagResponse, StepFailure> {
     let step = ReleaseStep::Tag;
     let grant = release.grant();
@@ -398,6 +407,9 @@ async fn create_claimed(
             object: created.clone(),
         })
         .await;
+    if recorded.is_ok() {
+        progress.recorded(Recorded::Outcome);
+    }
     end_grant_if_done(state, release).await;
     if let Err(e) = recorded {
         tracing::error!(grant = %release.grant_id(), error = %e, "could not audit a created release tag");

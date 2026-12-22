@@ -12,14 +12,15 @@ use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest as _, Sha256};
+use warden_broker_proto::AgentName;
 use warden_broker_proto::release::{
     ManifestResponse, ReleaseTarget, STEP_NOT_IN_GRANT, SignManifestRequest,
 };
-use warden_broker_proto::{AgentName, Id};
 
 use super::{
-    BAD_BODY, Ready, StepError, StepFailure, answer, broke_off, claim, connect, end,
+    BAD_BODY, Progress, Ready, Recorded, StepError, StepFailure, claim, connect, end,
     end_grant_if_done, github_failed, github_failed_after_claim, prepare, record_start, refused,
+    supervised,
 };
 use crate::AppState;
 use crate::api::{ApiJson, Failure};
@@ -45,14 +46,15 @@ pub(in crate::api) async fn manifest(
 ) -> Result<Json<ManifestResponse>, Failure> {
     let body = body.map(|ApiJson(request)| request);
     let key = identity.map(|axum::Extension(id)| id.0);
-    tokio::spawn(async move {
-        let mut grant_id = None;
-        let result = sign(&state, &agent, key.as_deref(), body, &mut grant_id).await;
-        answer(&state, &agent, ReleaseStep::Manifest, grant_id, result).await
-    })
+    supervised(
+        state,
+        agent,
+        ReleaseStep::Manifest,
+        |state, agent, progress| async move {
+            sign(&state, &agent, key.as_deref(), body, &progress).await
+        },
+    )
     .await
-    .map_err(|_| broke_off())?
-    .map(Json)
 }
 
 /// The manifest to attach, checked, and the draft it goes to.
@@ -67,7 +69,7 @@ async fn sign(
     agent: &AgentName,
     authenticated_key: Option<&str>,
     body: Result<SignManifestRequest, Failure>,
-    seen: &mut Option<Id>,
+    progress: &Progress,
 ) -> Result<ManifestResponse, StepError> {
     let step = ReleaseStep::Manifest;
     let (target, request) = match body {
@@ -80,7 +82,7 @@ async fn sign(
         ),
         Err(failure) => (Err(failure), None),
     };
-    let (target, ready) = prepare(state, agent, authenticated_key, target, step, seen).await?;
+    let (target, ready) = prepare(state, agent, authenticated_key, target, step, progress).await?;
     let Ready {
         release,
         key,
@@ -114,9 +116,9 @@ async fn sign(
         return Err(refused(StatusCode::CONFLICT, PUBLISHED).into());
     }
     let checked = Checked { name, bytes, draft };
-    let github = claim(state, agent, &target, &release, step, github).await?;
-    let attached = attach(state, agent, &github, &release, key, checked).await;
-    end(state, agent, &release, step, attached).await
+    let github = claim(state, agent, &target, &release, step, github, progress).await?;
+    let attached = attach(state, agent, &github, &release, key, checked, progress).await;
+    end(state, agent, &release, step, attached, progress).await
 }
 
 /// Sign the manifest and attach it with its signature, once the manifest step of
@@ -128,6 +130,7 @@ async fn attach(
     release: &ActiveRelease,
     key: ReleaseSigningKey,
     Checked { name, bytes, draft }: Checked,
+    progress: &Progress,
 ) -> Result<ManifestResponse, StepFailure> {
     let step = ReleaseStep::Manifest;
     let grant = release.grant();
@@ -177,6 +180,9 @@ async fn attach(
         })
         .await
         .map_err(RequestError::from);
+    if recorded.is_ok() {
+        progress.recorded(Recorded::Outcome);
+    }
     end_grant_if_done(state, release).await;
     if let Err(e) = kept.and(recorded.map(drop)) {
         tracing::error!(grant = %release.grant_id(), error = %e, "could not record a signed release manifest");

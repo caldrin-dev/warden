@@ -761,7 +761,7 @@ The message of a step that failed says what to do next:
   commit.
 - **It says that the release was or may have been published, or that the step may have taken
   effect:** do not call again. Check the release on GitHub and tell the owner. The second one comes
-  from the CLI, when the broker's answer was lost.
+  from the CLI, when the broker's answer was lost, or from the broker, when it failed during the step.
 - **It says that another call is still running:** this call used nothing, but the other one may be
   your own earlier call for the same step. Once it has finished, check the release on GitHub, and
   call again only if the step is still to do.

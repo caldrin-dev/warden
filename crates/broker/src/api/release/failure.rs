@@ -5,9 +5,10 @@ use axum::http::StatusCode;
 use warden_broker_proto::AgentName;
 
 use super::refused;
+use super::supervised::{Progress, Recorded};
 use crate::AppState;
 use crate::api::Failure;
-use crate::requests::{ActiveRelease, ReleaseStep, RequestError};
+use crate::requests::{ActiveRelease, ReleaseStep};
 
 /// How a claimed step ended, when not with its usual result. The step stays used, so
 /// every message says so, or says that the release is or may be public. None invites a
@@ -33,15 +34,18 @@ pub(super) enum StepFailure {
     NotPublished,
     /// The broker could not find out whether the release was published.
     PublishUnconfirmed,
-    /// The release was published, but not as it was checked.
+    /// The release was published, but not as it was checked, or the two could not be
+    /// compared.
     PublishedChanged,
     /// The release was published as checked, but its audit entry could not be written.
     PublishedUnrecorded,
+    /// The step's task died, so how far it came is not known.
+    BrokeOff,
 }
 
 impl StepFailure {
     /// What the agent is told, and the audit log keeps. Fixed: nothing GitHub said.
-    const fn message(self) -> &'static str {
+    pub(super) const fn message(self) -> &'static str {
         match self {
             Self::NotStarted => {
                 "the broker could not write the start of the step to its audit log, so GitHub was \
@@ -81,14 +85,23 @@ impl StepFailure {
                  release could not be read again; do not call again, tell the owner"
             }
             Self::PublishedChanged => {
-                "the release was published, but its files or tag changed after they were checked; \
-                 do not call again, tell the owner"
+                "the release was published, but its files or tag changed, or could not be compared, \
+                 after they were checked; do not call again, tell the owner"
             }
             Self::PublishedUnrecorded => {
                 "the release was published, but the broker could not write that to its audit log; \
                  do not call again, tell the owner"
             }
+            Self::BrokeOff => {
+                "the broker failed during the step, which is used and may have taken effect; do \
+                 not call again, check the release on GitHub and tell the owner"
+            }
         }
+    }
+
+    /// The answer to the agent.
+    pub(super) fn refusal(self) -> Failure {
+        refused(self.status(), self.message())
     }
 
     const fn status(self) -> StatusCode {
@@ -127,6 +140,7 @@ pub(super) async fn end<T>(
     release: &ActiveRelease,
     step: ReleaseStep,
     result: Result<T, StepFailure>,
+    progress: &Progress,
 ) -> Result<T, StepError> {
     let failure = match result {
         Ok(done) => return Ok(done),
@@ -138,11 +152,9 @@ pub(super) async fn end<T>(
             .requests
             .release_step_failed(agent, release, step, failure.message())
             .await;
+        progress.recorded(Recorded::Outcome);
     }
-    Err(StepError::Ended(refused(
-        failure.status(),
-        failure.message(),
-    )))
+    Err(StepError::Ended(failure.refusal()))
 }
 
 /// The answer to a call for `step`: `result`, with a refusal logged and audited
@@ -167,9 +179,4 @@ pub(super) async fn answer<T>(
             Err(failure)
         }
     }
-}
-
-/// What a step's task that broke off is answered with.
-pub(super) const fn broke_off() -> Failure {
-    Failure::Request(RequestError::Internal("release step task failed"))
 }

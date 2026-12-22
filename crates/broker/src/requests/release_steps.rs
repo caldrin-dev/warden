@@ -409,9 +409,8 @@ impl Requests {
                 "warden: {} {} may have been published",
                 grant.repository, grant.tag
             ),
-            message: "The broker asked GitHub to publish it, got no usable answer and could \
-                      not read the release afterwards. Check the release on GitHub before \
-                      anyone installs it."
+            message: "The broker started to publish it and could not find out whether GitHub did. \
+                      Check the release on GitHub before anyone installs it."
                 .to_owned(),
             delivered: |grant_id, channel| AuditEvent::ReleasePublishUnconfirmedNotified {
                 grant_id,

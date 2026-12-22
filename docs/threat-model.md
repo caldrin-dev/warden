@@ -1581,7 +1581,8 @@ This section covers the request, the approval and the tag, manifest and publish 
   runs is refused with nothing used, so the end of one step cannot end the grant under another. The
   broker keeps this in memory: after a restart, no step runs.
 - **A step has a limited time.** The broker claims a step at most 15 seconds after the call came,
-  and calls GitHub for it at most 30 seconds after the claim. A step it cannot claim in time is
+  and calls GitHub for it at most 30 seconds after the claim. The call that publishes takes at most
+  12 of them, so that the reads after it, described below, still fit. A step it cannot claim in time is
   refused with nothing used. One that runs out of time after the claim ends as one that GitHub did
   not confirm. So the answer reaches a client that waits as long as
   [the protocol](agent-protocol.md#release-grants-kindrelease) says, and a client that gave up
@@ -1593,6 +1594,12 @@ This section covers the request, the approval and the tag, manifest and publish 
   `release_refused` is not an outcome: it is a call that did not claim the step, such as a repeat,
   and beyond 30 a minute per agent such calls are only counted. (Up to 0.27.0 it was also the entry
   of a claimed step that failed.)
+- **An internal error of the broker does not lose the outcome.** Each step runs on a task of its own,
+  watched from another. If that task dies after the claim, the broker records
+  `release_publish_unconfirmed` for a publish, which tells the owner, and `release_step_failed` for a
+  tag or a manifest. A release already recorded as published gets `release_published_changed` instead,
+  as it was not compared with what was checked. The agent is told that the step may have taken effect
+  and not to call again.
 - **A stop of the broker during a step leaves its start.** The claim and the
   `release_step_started` entry are written before GitHub is changed. A `release_step_started`
   entry with none of the outcomes above after it, for the same grant and step, means that the broker

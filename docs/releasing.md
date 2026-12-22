@@ -63,7 +63,8 @@ advisory with no fixed release yet fails no check.
    with the same key as the tag, before it prints Signed. The key is the broker's and
    never on GitHub or on the agent's machine, so the workflow cannot do this step.
    The broker signs once per release grant. The script can be rerun until
-   `sign-manifest` has succeeded; after that, if a rerun of the workflow replaces the draft's files (it
+   the broker has used the signing step: when warden refuses to sign, its message says whether
+   the step is used. After that, if a rerun of the workflow replaces the draft's files (it
    removes the manifest) or the script fails, ask for a new release grant for the same tag and
    commit, which covers only the steps left, and run the script again.
 4. Only after the script printed Signed for this tag, the agent checks the draft and

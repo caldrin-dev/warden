@@ -34,20 +34,37 @@ pub struct GithubApi {
 pub struct StepLimits {
     /// From the call until the step is claimed.
     pub before_claim: Duration,
-    /// From the claim until the last call to GitHub ends. Longer than GitHub works on
-    /// one request and all the waits of [`GithubApi::reread_waits`] together.
+    /// From the claim until the last call to GitHub ends. Longer than `publish` and all
+    /// the waits of [`GithubApi::reread_waits`] together.
     pub after_claim: Duration,
+    /// For the call that publishes a release, within `after_claim`. Longer than GitHub
+    /// works on one request.
+    pub publish: Duration,
 }
 
 const STEP_LIMITS: StepLimits = StepLimits {
     before_claim: Duration::from_secs(15),
     after_claim: Duration::from_secs(30),
+    publish: Duration::from_secs(12),
 };
 
 const _: () = assert!(
     STEP_LIMITS.before_claim.as_secs() + STEP_LIMITS.after_claim.as_secs() == STEP_MAX_SECS,
     "the limits add up to what the protocol promises"
 );
+
+const _: () = {
+    let mut used = STEP_LIMITS.publish.as_secs();
+    let mut rest: &[Duration] = &REREAD_WAITS;
+    while let [wait, others @ ..] = rest {
+        used += wait.as_secs();
+        rest = others;
+    }
+    assert!(
+        used < STEP_LIMITS.after_claim.as_secs(),
+        "a publish without an answer leaves time to read the release again"
+    );
+};
 
 /// The waits before each read of a release whose publish got no usable answer. They
 /// add up to more than the 10 seconds after which GitHub ends a request it has not

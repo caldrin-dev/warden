@@ -461,7 +461,8 @@ pub enum AuditEvent {
         tag: ReleaseTag,
     },
     /// The broker published a release, then found it is not what it checked just
-    /// before: GitHub has no conditional publish, so a write can land in between.
+    /// before, or could not compare the two: GitHub has no conditional publish, so a
+    /// write can land in between.
     /// The owner is told.
     ReleasePublishedChanged {
         /// The grant it was done under.
@@ -482,9 +483,9 @@ pub enum AuditEvent {
         /// Name of the channel that delivered the notification.
         channel: String,
     },
-    /// The broker asked GitHub to publish a draft release, and could find out neither
-    /// from the answer nor by reading the release whether GitHub did. The owner is
-    /// told.
+    /// The broker started to publish a draft release, and could find out neither from
+    /// GitHub's answer nor by reading the release whether GitHub did, or failed itself
+    /// before it knew. The owner is told.
     ReleasePublishUnconfirmed {
         /// The grant it was done under.
         grant_id: Id,

@@ -1460,7 +1460,8 @@ to 0.27.0 waits 50 seconds.
 | `409` | `GitHub did not create the tag that was signed, so no tag was put in place, and the step is used; do not call again, ask the owner for a new release grant` | The tag object GitHub made had another id than the one signed; no ref was created |
 | `409` | `the tag was created, but the broker could not write that to its audit log, and the step is used; do not call again, tell the owner` | The tag exists. Only its audit entry is missing |
 | `409` | `GitHub could not complete the step, and the step is used; do not call again, check on GitHub what was done, then ask the owner for a new release grant` | GitHub failed, or did not answer in time, after the claim. It may have done part of the step, or all of it |
-| `503` | `GitHub could not be read before the step, and nothing was used; try again later` | GitHub failed before the claim |
+| `409` | `the broker failed during the step, which is used and may have taken effect; do not call again, check the release on GitHub and tell the owner` | An internal error of the broker after the claim. It records `release_step_failed` |
+| `503` | `the checks before the step did not finish: GitHub could not be read, or the time ran out; nothing was used, try again later` | GitHub failed, or the broker could not claim the step in time |
 
 #### `POST /v1/release/manifest`
 
@@ -1505,7 +1506,8 @@ uses nothing, so the agent may fix the manifest or create the draft and call aga
 | `409` | `the broker could not sign for the step, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | The step was claimed and stays used |
 | `409` | `the manifest was signed and attached to the draft, but the broker could not record that, and the step is used; do not call again, tell the owner` | Both files are on the draft. If the broker did not keep their digests, it refuses to publish them |
 | `409` | `GitHub could not complete the step, and the step is used; do not call again, check on GitHub what was done, then ask the owner for a new release grant` | GitHub failed, or did not answer in time, after the claim. It may have done part of the step, or all of it |
-| `503` | `GitHub could not be read before the step, and nothing was used; try again later` | GitHub failed before the claim |
+| `409` | `the broker failed during the step, which is used and may have taken effect; do not call again, check the release on GitHub and tell the owner` | An internal error of the broker after the claim. It records `release_step_failed` |
+| `503` | `the checks before the step did not finish: GitHub could not be read, or the time ran out; nothing was used, try again later` | GitHub failed, or the broker could not claim the step in time |
 
 #### `POST /v1/release/publish`
 
@@ -1522,8 +1524,8 @@ does not report refuse the call. A refusal before the claim uses nothing. The gr
 last step is done.
 
 The publish sets the release's tag name to the approved tag. When GitHub gives no usable answer to
-it, the broker reads the release again, up to 5 times over 15 seconds, within the time of the step. A release that is public then
-is handled as any other, so the call can still answer `200`.
+it, the broker reads the release again, up to 5 times over 15 seconds, within the time of the step: it waits at most 12 seconds for the
+answer to the publish itself. A release that is public then is handled as any other, so the call can still answer `200`.
 
 A broker up to 0.27.0 answers `503` `GitHub could not complete the step; try again later` also when
 the step was used, and `this step of the release was already done` also for a step that failed. With
@@ -1541,7 +1543,7 @@ such a broker, check the release on GitHub before believing either.
 | `409` | `the manifest has not been signed` | The grant has a manifest step that did not finish; nothing was used |
 | `409` | `the draft's files are not the ones signed` | The manifest or its signature is missing from the draft or differs from what the broker attached; nothing was used |
 | `409` | `GitHub did not report the files' digests` | The files cannot be compared; nothing was used |
-| `409` | `the release was published, but its files or tag changed after they were checked; do not call again, tell the owner` | The release is public, but read back after the publish, its manifest, its signature or its tag differed from what the broker checked; the broker records it and tells the owner. The step is used |
+| `409` | `the release was published, but its files or tag changed, or could not be compared, after they were checked; do not call again, tell the owner` | The release is public, but read back after the publish, its tag name, its manifest, its signature or its tag differed from what the broker checked, or the broker could not compare them; the broker records it and tells the owner. The step is used |
 | `409` | `the release was published, but the broker could not write that to its audit log; do not call again, tell the owner` | The release is public and was as it was checked. Only its audit entry is missing. |
 | `400` | `the request body is not valid` | Nothing was used |
 | `400` | `releases are not configured on this broker` | No release key for the repository, or no release App |
@@ -1549,7 +1551,8 @@ such a broker, check the release on GitHub before believing either.
 | `409` | `the broker could not write the start of the step to its audit log, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | The step was claimed and stays used |
 | `409` | `GitHub did not publish the release: it is still a draft, and the step is used; ask the owner for a new release grant` | GitHub refused, or gave no usable answer, and the release was still a draft when the broker read it again |
 | `409` | `the release may have been published: GitHub gave no usable answer and the release could not be read again; do not call again, tell the owner` | The broker cannot tell. It records `release_publish_unconfirmed` and tells the owner. The step is used |
-| `503` | `GitHub could not be read before the step, and nothing was used; try again later` | GitHub failed before the claim |
+| `409` | `the broker failed during the step, which is used and may have taken effect; do not call again, check the release on GitHub and tell the owner` | An internal error of the broker after the claim. It records `release_publish_unconfirmed` and tells the owner |
+| `503` | `the checks before the step did not finish: GitHub could not be read, or the time ran out; nothing was used, try again later` | GitHub failed, or the broker could not claim the step in time |
 
 ### GitHub token grants (`"kind":"github_token"`)
 

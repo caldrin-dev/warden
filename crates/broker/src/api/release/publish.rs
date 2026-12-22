@@ -23,13 +23,13 @@
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
+use warden_broker_proto::AgentName;
 use warden_broker_proto::release::{PublishResponse, ReleaseTarget};
-use warden_broker_proto::{AgentName, Id};
 
 use super::manifest::{NO_DRAFT, PUBLISHED};
 use super::{
-    Ready, StepError, StepFailure, answer, broke_off, claim, connect, end, end_grant_if_done,
-    github_failed, prepare, record_start, refused,
+    Progress, Ready, Recorded, StepError, StepFailure, claim, connect, end, end_grant_if_done,
+    github_failed, prepare, record_start, refused, supervised,
 };
 use crate::AppState;
 use crate::api::{ApiJson, Failure};
@@ -67,14 +67,15 @@ pub(in crate::api) async fn publish(
 ) -> Result<Json<PublishResponse>, Failure> {
     let body = body.map(|ApiJson(target)| target);
     let key = identity.map(|axum::Extension(id)| id.0);
-    tokio::spawn(async move {
-        let mut grant_id = None;
-        let result = run(&state, &agent, key.as_deref(), body, &mut grant_id).await;
-        answer(&state, &agent, ReleaseStep::Publish, grant_id, result).await
-    })
+    supervised(
+        state,
+        agent,
+        ReleaseStep::Publish,
+        |state, agent, progress| async move {
+            run(&state, &agent, key.as_deref(), body, &progress).await
+        },
+    )
     .await
-    .map_err(|_| broke_off())?
-    .map(Json)
 }
 
 /// Whether the draft's `assets` hold `name` with the digest `sha256`, once.
@@ -229,15 +230,19 @@ async fn settle(
 }
 
 /// Publish the draft with the id `draft`: the release as it is once public, or how the
-/// step failed.
+/// step failed. The call that publishes has a limit of its own, so that the time of the step
+/// still allows every read of [`settle`].
 async fn publish_draft(
     state: &AppState,
     agent: &AgentName,
     github: &ReleaseClient<'_>,
     release: &ActiveRelease,
     draft: u64,
+    progress: &Progress,
 ) -> Result<ReleaseState, StepFailure> {
-    let error = match github.publish(draft, &release.grant().tag).await {
+    let publishing = github.publish(draft, &release.grant().tag);
+    let answered = tokio::time::timeout(state.github.step_limits().publish, publishing).await;
+    let error = match answered.unwrap_or(Err(GithubError::Unreachable)) {
         Ok(published) => return Ok(published),
         Err(error) => error,
     };
@@ -251,6 +256,7 @@ async fn publish_draft(
                 .requests
                 .release_publish_unconfirmed(agent, release)
                 .await;
+            progress.recorded(Recorded::Outcome);
             Err(StepFailure::PublishUnconfirmed)
         }
     }
@@ -261,10 +267,10 @@ async fn run(
     agent: &AgentName,
     authenticated_key: Option<&str>,
     body: Result<ReleaseTarget, Failure>,
-    seen: &mut Option<Id>,
+    progress: &Progress,
 ) -> Result<PublishResponse, StepError> {
     let step = ReleaseStep::Publish;
-    let (target, ready) = prepare(state, agent, authenticated_key, body, step, seen).await?;
+    let (target, ready) = prepare(state, agent, authenticated_key, body, step, progress).await?;
     let Ready {
         release,
         key,
@@ -302,9 +308,11 @@ async fn run(
         manifest,
         tag_object,
     };
-    let github = claim(state, agent, &target, &release, step, github).await?;
-    let published = publish_claimed(state, agent, &github, &release, draft.id, &checked).await;
-    end(state, agent, &release, step, published).await
+    let github = claim(state, agent, &target, &release, step, github, progress).await?;
+    let draft = draft.id;
+    let published =
+        publish_claimed(state, agent, &github, &release, draft, &checked, progress).await;
+    end(state, agent, &release, step, published, progress).await
 }
 
 /// Publish the draft with the id `draft` once the publish step of `release` is claimed,
@@ -316,9 +324,10 @@ async fn publish_claimed(
     release: &ActiveRelease,
     draft: u64,
     checked: &Checked<'_>,
+    progress: &Progress,
 ) -> Result<PublishResponse, StepFailure> {
     record_start(state, agent, release, ReleaseStep::Publish, None).await?;
-    let published = publish_draft(state, agent, github, release, draft).await?;
+    let published = publish_draft(state, agent, github, release, draft, progress).await?;
     let grant = release.grant();
     // The release is public whatever happens to this entry: the check below must run
     // and reach the owner even when it cannot be written.
@@ -331,8 +340,11 @@ async fn publish_claimed(
             tag: grant.tag.clone(),
         })
         .await;
-    if let Err(e) = &recorded_publish {
-        tracing::error!(grant = %release.grant_id(), error = %e, "could not audit a published release");
+    match &recorded_publish {
+        Ok(()) => progress.recorded(Recorded::Published),
+        Err(e) => {
+            tracing::error!(grant = %release.grant_id(), error = %e, "could not audit a published release");
+        }
     }
     end_grant_if_done(state, release).await;
     if let Some(reason) = changed_since_checked(github, release, &published, checked).await {
@@ -341,11 +353,13 @@ async fn publish_claimed(
             .requests
             .release_published_changed(agent, release, reason)
             .await;
+        progress.recorded(Recorded::Outcome);
         return Err(StepFailure::PublishedChanged);
     }
     if recorded_publish.is_err() {
         return Err(StepFailure::PublishedUnrecorded);
     }
+    progress.recorded(Recorded::Outcome);
     tracing::info!(agent = %agent, grant = %release.grant_id(), "release published");
     Ok(PublishResponse {
         grant_id: release.grant_id().clone(),

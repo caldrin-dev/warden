@@ -15,9 +15,9 @@ use warden_broker_proto::release::STEP_USED;
 
 use super::{HEAD, Harness, REPO, Shape, TAG, approved, harness, harness_with, repo};
 
-const UNCONFIRMED: &str = "release_publish_unconfirmed";
+pub(super) const UNCONFIRMED: &str = "release_publish_unconfirmed";
 
-async fn step(h: &Harness, name: &str) -> TestResponse {
+pub(super) async fn step(h: &Harness, name: &str) -> TestResponse {
     let content = format!("{}  warden-1.2.3.tar.gz\n", "0".repeat(64));
     let mut body = json!({"repository": REPO, "tag": TAG});
     if name == "manifest" {
@@ -29,7 +29,7 @@ async fn step(h: &Harness, name: &str) -> TestResponse {
         .await
 }
 
-fn error(response: &TestResponse) -> String {
+pub(super) fn error(response: &TestResponse) -> String {
     response.json()["error"]
         .as_str()
         .unwrap_or_default()
@@ -37,7 +37,7 @@ fn error(response: &TestResponse) -> String {
 }
 
 /// A publish-only release of a tag already in place, with its draft.
-async fn ready(h: &Harness) -> u64 {
+pub(super) async fn ready(h: &Harness) -> u64 {
     h.annotate(
         TAG,
         &signed_tag_object(&h.key, "git", TAG, HEAD, 1_794_000_000),
@@ -48,12 +48,12 @@ async fn ready(h: &Harness) -> u64 {
         .add_release(&repo(REPO), TAG, true)
 }
 
-fn recorded(h: &Harness, event: &str) -> usize {
+pub(super) fn recorded(h: &Harness, event: &str) -> usize {
     h.broker.audit_events(event).len()
 }
 
 /// The next notice to the owner whose title contains `title`.
-async fn notice(h: &Harness, title: &str) -> String {
+pub(super) async fn notice(h: &Harness, title: &str) -> String {
     within_hang("the owner's notice", async {
         loop {
             let bell = h.broker.capture.next().await;
@@ -234,6 +234,7 @@ fn limits(before_claim: Duration, after_claim: Duration) -> StepLimits {
     StepLimits {
         before_claim,
         after_claim,
+        publish: after_claim,
     }
 }
 
@@ -260,7 +261,13 @@ async fn a_step_that_starts_too_late_is_not_used() {
         for _ in 0..2 {
             let late = step(&h, name).await;
             assert_eq!(late.status, StatusCode::SERVICE_UNAVAILABLE);
-            assert!(error(&late).contains("nothing was used"), "{}", late.body);
+            // The time may have gone to reading the keys, so GitHub is not blamed alone.
+            assert!(
+                error(&late).contains("the time ran out")
+                    && error(&late).contains("nothing was used"),
+                "{}",
+                late.body
+            );
         }
     }
     assert_eq!(writes(&h), 0);
@@ -310,6 +317,34 @@ async fn a_publish_out_of_time_may_have_been_published() {
         response.body
     );
     assert_eq!(recorded(&h, UNCONFIRMED), 1);
+    gate.open();
+}
+
+/// A publish that GitHub does not answer leaves time to read the release again. GitHub
+/// does not do this one, so that the result is the same however late the call arrives.
+#[tokio::test]
+async fn a_publish_without_an_answer_leaves_time_to_read_the_release() {
+    let long = Duration::from_secs(20);
+    let h = harness_with(Shape::PublishOnly, |api| {
+        api.with_step_limits(StepLimits {
+            publish: Duration::from_millis(500),
+            ..limits(long, long)
+        })
+    })
+    .await;
+    let _draft = ready(&h).await;
+    let gate = Gate::new();
+    h.upstream
+        .github_release()
+        .refuse_next_publish_with(&repo(REPO), Scripted::status(502).held_by(&gate));
+    let response = within_hang("the publish", step(&h, "publish")).await;
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+    assert!(
+        error(&response).contains("still a draft"),
+        "{}",
+        response.body
+    );
+    assert_eq!(recorded(&h, UNCONFIRMED), 0);
     gate.open();
 }
 

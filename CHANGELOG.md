@@ -56,9 +56,12 @@ All notable changes to this project are recorded here. The format follows
   and that the tag or the files are in place when they are, instead of a `5xx` or "try again
   later". Its outcome is always written to the audit log, as a new `release_step_failed`
   entry: `release_refused` is now only for a call that did not use the step. A repeat of
-  a step that is not known to have finished says so, instead of "already done".
+  a step that is not known to have finished says so, instead of "already done". The same
+  holds when the broker itself fails during a step: the outcome is recorded, the owner is
+  told if it was a publish, and the answer says that the step may have taken effect.
 - A release step takes the broker at most 45 seconds, and one it cannot start within 15 is
-  refused with nothing used. `warden release` waits 60 seconds, and when the answer is lost it
+  refused with nothing used. The publish call may take 12 of them, which leaves time to
+  read the release again. `warden release` waits 60 seconds, and when the answer is lost it
   says that the step may have taken effect and what to check.
 - The steps of one release grant run one at a time: a call made while another runs is
   refused, with nothing used. Before, the end of one step could end the grant while
