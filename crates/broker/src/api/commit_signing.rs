@@ -35,7 +35,8 @@ const KEY_CHANGED: &str = "the commit signing key changed; request a new grant";
 
 /// `GET /v1/commit-signing/key`: the public half of the broker's key, which
 /// `warden setup git` writes to the configuration. Getting at it means reading the
-/// private key from the backend, so only an agent with an active grant can cause that.
+/// private key from the backend, so only an agent with an active grant can cause that,
+/// and an answer is reused for a minute.
 pub(super) async fn public_key(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
@@ -54,7 +55,7 @@ pub(super) async fn public_key(
     {
         return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
     }
-    let policy = state.requests.commit_signing_policy().await?;
+    let policy = state.requests.known_commit_signing_policy().await?;
     Ok(Json(CommitSigningKeyView {
         public_key: policy.public_key,
         fingerprint: policy.key_fingerprint,
@@ -190,6 +191,7 @@ async fn attempt(
         parents: parsed.parents,
         tree: parsed.tree,
         author: parsed.author,
+        committer: Some(parsed.committer),
         key_fingerprint: policy.key_fingerprint,
     };
     state

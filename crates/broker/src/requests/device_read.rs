@@ -133,6 +133,7 @@ impl Requests {
                         read.scope.secret, read.request.window, read.request.goal
                     ),
                     session: read.request.session.as_ref().map(ToString::to_string),
+                    by: None,
                 },
                 AuditEvent::DeviceReadApproved {
                     id: id.clone(),

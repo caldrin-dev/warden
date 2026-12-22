@@ -779,7 +779,9 @@ warden reads policy from Connect on each request; an item without required
 fields is unusable (fail closed). Only the owner, in 1Password, can change
 where a secret may go.
 
-Only the vault id is cached, for a minute, so a vault that was renamed or
+No item is cached, only the public half of the commit signing key, for a minute and
+only to show it to agents: each signature reads the items. The vault id is
+cached for a minute, so a vault that was renamed or
 replaced stops serving policy. When a lookup gets no answer from Connect (no
 connection, a cut answer or a server error), the id is used until five minutes
 after Connect last gave it, and the lookup is retried every 15 seconds. Any other

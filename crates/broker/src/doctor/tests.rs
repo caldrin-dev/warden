@@ -594,6 +594,66 @@ async fn data_paths_with_the_wrong_owner_or_mode_fail() {
 }
 
 #[tokio::test]
+async fn a_separate_directory_fails_only_if_someone_else_can_replace_its_files() {
+    const NAME: &str = "data.audit-log-directory";
+    let apart = config(&[("WARDEN_AUDIT_PATH", "/var/log/warden/audit.jsonl")]);
+    for (uid, mode, expected) in [
+        (EUID, 0o700, Status::Pass),
+        (0, 0o755, Status::Pass),
+        (EUID, 0o775, Status::Fail),
+        (EUID, 0o1777, Status::Fail),
+        (EUID + 1, 0o700, Status::Fail),
+    ] {
+        let fake = Fake {
+            facts: PathFacts {
+                uid,
+                mode,
+                ..Fake::healthy().facts
+            },
+            ..Fake::healthy()
+        };
+        let report = examine(&apart, &fake, false).await;
+        assert_eq!(status(&report, NAME), expected, "mode {mode:o}");
+    }
+    let together = run(&Fake::healthy()).await;
+    assert!(!together.checks.iter().any(|c| c.name == NAME));
+}
+
+#[tokio::test]
+async fn the_item_and_directory_checks_are_each_reported_once() {
+    let apart = config(&[
+        ("WARDEN_AUDIT_PATH", "/var/log/warden/audit.jsonl"),
+        ("WARDEN_AUDIENCE_PATH", "/var/lib/warden/audience"),
+    ]);
+    let report = examine(&apart, &Fake::healthy(), false).await;
+    for name in [
+        "connect.items",
+        "data.directory",
+        "data.audit-log-directory",
+        "data.audience-directory",
+    ] {
+        let reported = report.checks.iter().filter(|c| c.name == name).count();
+        assert_eq!(reported, 1, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_setting_without_effect_is_named_and_not_passed() {
+    let blank = config(&[("WARDEN_PROXY_MAX_CALLS", "")]);
+    let report = examine(&blank, &Fake::healthy(), false).await;
+    let settings = check(&report, "settings");
+    assert_eq!(settings.status, Status::CouldNotCheck);
+    assert!(
+        settings.detail.contains("WARDEN_PROXY_MAX_CALLS"),
+        "{settings:?}"
+    );
+    assert_eq!(
+        status(&run(&Fake::healthy()).await, "settings"),
+        Status::Pass
+    );
+}
+
+#[tokio::test]
 async fn every_data_file_readable_by_others_fails() {
     let fake = Fake {
         facts: PathFacts {

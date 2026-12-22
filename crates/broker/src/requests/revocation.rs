@@ -20,7 +20,7 @@ use sqlx::{Row as _, Sqlite, SqlitePool, Transaction};
 use tokio::sync::Mutex;
 use warden_broker_proto::Id;
 
-use super::{Clock, RequestError, Requests};
+use super::{Clock, FAR_FUTURE, RequestError, Requests};
 use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::notify::Doorbell;
 
@@ -177,12 +177,18 @@ async fn write_one(
 ) -> Result<(), AuditError> {
     let written = serde_json::to_string(&event)?;
     audit.append(event).await?;
-    if clock.now().saturating_sub(took_effect_at) >= LATE_SECS {
+    // A change made by an unusable clock has no date of its own.
+    let when = if took_effect_at >= FAR_FUTURE {
+        Some("while the server's clock was wrong".to_owned())
+    } else if clock.now().saturating_sub(took_effect_at) >= LATE_SECS {
+        Some(format!("at {took_effect_at}"))
+    } else {
+        None
+    };
+    if let Some(when) = when {
         let note = AuditEvent::Error {
             context: "audit".to_owned(),
-            message: format!(
-                "this entry was written late, it took effect at {took_effect_at}: {written}"
-            ),
+            message: format!("this entry was written late, it took effect {when}: {written}"),
         };
         audit.append(note).await?;
     }
@@ -383,7 +389,7 @@ mod tests {
         AuditEvent, AuditLog, AuditOutcome, Clock, EntriesWritten, commit_with_entries,
         count_waiting_read_only, unwritten_entries, write_bounded, write_entries,
     };
-    use crate::requests::begin;
+    use crate::requests::{FAR_FUTURE, begin};
     use crate::store;
     use crate::test_wait::HANG;
 
@@ -482,6 +488,22 @@ mod tests {
         );
         // The note holds the entry it is about.
         assert!(text.contains(named.trim_matches('"')), "{text}");
+    }
+
+    /// Its own time is that of the repair, which is not when the change was made.
+    #[tokio::test]
+    async fn an_entry_of_an_unusable_clock_is_noted_once_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pool, audit, path) = setup(&dir).await;
+        commit_one(&pool, FAR_FUTURE).await;
+        let (_, clock) = clock_at(1000);
+        let written = write_entries(&pool, &audit, &clock).await;
+        assert_eq!(written.outcome, AuditOutcome::Recorded);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("written late, it took effect while the server's clock was wrong"),
+            "{text}"
+        );
     }
 
     #[tokio::test]

@@ -1,6 +1,8 @@
 //! A fixed error vocabulary. No upstream, storage, payload or parse detail
 //! crosses the controller boundary.
-use crate::{audit::AuditError, policy::PolicyError, requests::RequestError};
+use crate::{
+    audit::AuditError, identity::clock_wrong, policy::PolicyError, requests::RequestError,
+};
 use axum::{
     Json,
     http::StatusCode,
@@ -16,11 +18,13 @@ pub(super) enum Failure {
     Expired,
     Unavailable,
     Busy,
+    ClockWrong,
 }
 
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         let (status, reason) = match self {
+            Self::ClockWrong => return clock_wrong(),
             Self::Invalid => (StatusCode::BAD_REQUEST, "invalid"),
             Self::Denied => (StatusCode::FORBIDDEN, "denied"),
             Self::Missing => (StatusCode::NOT_FOUND, "unknown"),

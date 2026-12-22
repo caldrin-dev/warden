@@ -8,7 +8,7 @@ use super::{
 use crate::{
     AppState,
     audit::AuditEvent,
-    requests::{begin, revocation::commit_with_entries},
+    requests::{Clock, begin, revocation::commit_with_entries},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -126,8 +126,12 @@ pub(super) async fn get(state: &AppState, name: &DelegateName, id: &str) -> Resu
     let now = state.clock.now();
     let entry = Entry::from_row(&row, now)?;
     // Persist the first observed expiry. A backward clock step or restart
-    // cannot restore this decision, including while a sweep is delayed.
-    if entry.state == "expired" && row.try_get::<String, _>("state")? != "expired" {
+    // cannot restore this decision, including while a sweep is delayed. An
+    // unusable clock says nothing about when it expires, so that is not kept.
+    if entry.state == "expired"
+        && row.try_get::<String, _>("state")? != "expired"
+        && state.clock.usable_now().is_some()
+    {
         sqlx::query(
             "UPDATE native_requests SET state='expired',changed=?
             WHERE delegate=? AND nonce=? AND state IN ('pending','approved')",
@@ -141,7 +145,11 @@ pub(super) async fn get(state: &AppState, name: &DelegateName, id: &str) -> Resu
     Ok(entry)
 }
 
-pub(crate) async fn expire(pool: &sqlx::SqlitePool, now: i64) -> Result<(), sqlx::Error> {
+/// Expire every operation past its end, unless the clock is unusable.
+pub(crate) async fn expire(pool: &sqlx::SqlitePool, clock: &dyn Clock) -> Result<(), sqlx::Error> {
+    let Some(now) = clock.usable_now() else {
+        return Ok(());
+    };
     sqlx::query("UPDATE native_requests SET state='expired',changed=? WHERE expires<=? AND state IN ('pending','approved')")
         .bind(now).bind(now).execute(pool).await?;
     Ok(())
@@ -149,7 +157,7 @@ pub(crate) async fn expire(pool: &sqlx::SqlitePool, now: i64) -> Result<(), sqlx
 
 pub(super) async fn pending(state: &AppState, name: &DelegateName) -> Result<Vec<Entry>, Failure> {
     let now = state.clock.now();
-    expire(&state.pool, now).await?;
+    expire(&state.pool, state.clock.as_ref()).await?;
     sqlx::query("SELECT * FROM native_requests WHERE delegate=? AND state='pending' AND expires>? ORDER BY expires,nonce LIMIT 128")
         .bind(name.as_str()).bind(now).fetch_all(&state.pool).await?.iter().map(|r|Entry::from_row(r,now)).collect()
 }
@@ -267,7 +275,14 @@ pub(super) async fn decide(
     if entry.state == target {
         return Ok(entry);
     }
-    if matches!(d.choice, Choice::Deny | Choice::Approve) && entry.state != "pending" {
+    // By an unusable clock everything has expired, but only until it is repaired. So
+    // a denial goes on, and the update below finds out whether it was pending.
+    let clock_wrong = state.clock.usable_now().is_none();
+    if clock_wrong && d.choice == Choice::Approve {
+        return Err(Failure::ClockWrong);
+    }
+    let may_be_pending = entry.state == "pending" || (clock_wrong && entry.state == "expired");
+    if matches!(d.choice, Choice::Deny | Choice::Approve) && !may_be_pending {
         return Err(Failure::Conflict);
     }
     if d.choice == Choice::Approve {

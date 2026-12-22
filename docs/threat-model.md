@@ -680,14 +680,33 @@ These were recorded during implementation and are accepted for this release.
     tried again a minute later, so an audit outage does not flood the server log. The owner gets one notice per agent per hour at most, with the
     agent's name and no text the agent chose. A notice that cannot be delivered
     is audited and not retried until that hour has passed.
-  - **Refused requests are not free.** The request is checked against the policy
-    first, so each refused request still reads the item from 1Password Connect
-    and, for a signed request, verifies a signature and stores a nonce. This is
+  - **Refused requests are not free.** The limits are checked before the policy, so
+    a request over them does not read 1Password Connect. It still reads the shared
+    database and, for a signed request, verifies a signature and stores a nonce,
+    which takes the database's write lock. Three kinds of request still read
+    Connect as often as an agent sends them: a duplicate of its pending request,
+    except for a release, which is answered without Connect or GitHub; an
+    API request for a secret it already has a request pending or a live device read
+    for, as only the policy tells whether it repeats that one; and a request under
+    the limits that the policy rejects, as it stores nothing that counts. So a
+    flooding agent can still slow others through Connect and the database. This is
     bounded by who the tailnet policy lets reach the API, as for other refused
-    requests. A flooding agent can affect others in two ways: by slowing 1Password
-    Connect, which they also read, and through the shared database, whose write
-    lock each refused request takes. The server log has one warning per agent per
-    minute at most.
+    requests. The server log has one warning per agent per minute at most.
+- **While the server's clock is wrong, access can be ended but not given.** This is
+  about a clock that cannot be read as a date, such as one before 1970: a clock that
+  is merely off cannot be told from a right one. Everything then counts as expired,
+  but nothing is marked so, as that would last after the repair. Requests,
+  approvals, enrollment, renewals and any use of a grant are refused with 503 and the
+  reason, and an approved request's status does not hand over what it gave. Revoking,
+  denying, cancelling and stopping a rule act on everything not already ended. Three
+  limits remain:
+  - An agent that signs its requests cannot end its own access, as its timestamp
+    cannot be judged. The owner can.
+  - The owner's pages list no pending requests or live grants meanwhile.
+    `warden-server agent revoke` ends everything an agent holds.
+  - A grant that had run out by itself can be recorded as revoked, as nothing tells it
+    from a live one. The audit entries of these changes wait in the database until the
+    clock is repaired, and a note then says that their time is not that of the change.
 - **Certificate logins are not audited.** They go straight to the target. warden
   records the approval and the certificate, and the target's `sshd` logs the login
   with the certificate's key id. Ship those logs if you need that trail. The
@@ -1045,7 +1064,9 @@ are refused here, and this key must not be listed in `docs/release-signers`.
 Replace the key in the backend (the item tagged `warden:commit-signing`, or the file
 `[commit_signing]` names). Every grant made for the old key stops working at once, since a
 grant is bound to the key the owner approved, so agents ask again and each machine runs
-`warden setup git`. Register the new public key on the account.
+`warden setup git`. For up to a minute after the replacement the broker can still show the
+old public key, and it refuses to sign under the old grants meanwhile. Register the new
+public key on the account.
 
 Signatures made with the old key remain valid for whoever still trusts that key. GitHub's
 documentation says that a commit verified when it was pushed keeps its verified status when
@@ -1064,8 +1085,9 @@ makes another commit id that still verifies, with the same content. So look a co
 that digest, not by its id. A commit whose digest is in the log was signed through warden. One
 whose digest is not there, but which verifies with this key, was signed some other way, or
 under an entry the log no longer has: someone with control of the warden host can rewrite the
-log. The log does not show whether a commit was stored or pushed, where it went, or whether its
-author line is true.
+log. The entry also holds the commit's author and committer lines, which are the agent's word:
+the log does not show whether they are true, whether a commit was stored or pushed, or where it
+went.
 
 ## GitHub tokens
 
@@ -1661,8 +1683,10 @@ warden keeps its files private to its user. The database and its `-wal`, `-shm` 
 warden creates them that way, corrects a loose file when it opens it, and refuses to
 start if it cannot, or if a symbolic link is in the file's place. The relay's host key
 is refused rather than corrected. warden also refuses to start if others can write to
-the data directory and warden cannot call it its own, as they could replace the files
-in it. [The data directory](configuration.md#the-data-directory) has the rules.
+the data directory and warden cannot call it its own, or to another directory holding
+the audit log, the audience or the relay's host key, and if one of these directories
+belongs to a user other than warden's and root: they could replace the files in it.
+The directories above those are not checked. [The data directory](configuration.md#the-data-directory) has the rules.
 
 This does not cover:
 
@@ -1679,9 +1703,9 @@ This does not cover:
 - **Names and sizes in a directory warden leaves alone.** If others can read the data
   directory, warden warns and starts: they can see the files' names, sizes and times,
   not their contents.
-- **A file system that misreports modes.** warden relies on the mode the file system
-  reports. A network or shared file system that reports one mode and enforces another
-  is outside what warden can see.
+- **A file system that misreports modes or owners.** warden relies on the mode and
+  owner the file system reports. A network or shared file system that reports one and
+  enforces another is outside what warden can see.
 
 ## Deployment assumptions
 

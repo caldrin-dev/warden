@@ -33,6 +33,7 @@ use crate::proxy::{Needles, redact};
 
 mod commit_signing;
 mod connect_items;
+mod directories;
 mod github_app;
 pub mod live;
 mod local;
@@ -157,6 +158,7 @@ impl Scrubber {
                 ChannelSettings::Ntfy { url, token } => {
                     // The whole URL and not the topic alone, as for the webhook
                     // id: a topic can be an ordinary word of the report.
+                    let url = url.expose_url();
                     secrets.push(url.as_str());
                     secrets.extend(url.password());
                     secrets.extend(token.as_ref().map(ExposeSecret::expose_secret));
@@ -202,6 +204,7 @@ pub fn invalid_config_report(error: &ConfigError) -> Report {
         format!("Fix this setting and run doctor again; there may be more. See {SETTINGS_DOC}"),
     )];
     for name in [
+        "settings",
         "plain-http",
         "connect",
         "ssh-ca",
@@ -226,6 +229,21 @@ pub fn invalid_config_report(error: &ConfigError) -> Report {
     }
 }
 
+/// The settings that have no effect. warden cannot tell a misspelled name from
+/// another program's, so this never fails.
+fn settings_check(config: &Config) -> Check {
+    const NAME: &str = "settings";
+    if config.warnings.is_empty() {
+        return Check::pass(NAME, "No limit is blank and no WARDEN_ name is unknown.");
+    }
+    let warnings: Vec<String> = config.warnings.iter().map(ToString::to_string).collect();
+    Check::could_not_check(
+        NAME,
+        format!("{}.", warnings.join("; ")),
+        format!("Correct or remove each, or ignore one another program uses. See {SETTINGS_DOC}"),
+    )
+}
+
 /// Run every check against a valid configuration. Sends a notification only
 /// when `send_test_notification` is set.
 pub async fn examine(
@@ -235,6 +253,7 @@ pub async fn examine(
 ) -> Report {
     let mut checks = vec![
         Check::pass("config", "The settings are present and valid."),
+        settings_check(config),
         plain_http_check(config),
     ];
     match &config.backend {
@@ -625,9 +644,10 @@ async fn data_checks(config: &Config, env: &dyn Environment, checks: &mut Vec<Ch
     // These are what the server creates and keeps: everything private to its
     // user. Doctor changes nothing, so it reports a loose mode the server would
     // correct at its next start, and a directory the server could not correct.
+    directories::checks(config, env, checks).await;
     let mut rules = vec![PathRule {
         name: "data.directory",
-        path: private_files::data_directory(&config.db_path),
+        path: private_files::directory_of(&config.db_path),
         is_dir: true,
         forbidden_mode: 0o077,
         server_corrects: true,

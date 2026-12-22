@@ -165,7 +165,8 @@ falls short.
     ([`proto/src/doctor.rs`](../crates/proto/src/doctor.rs)).
 - **Complete mediation.** Every API call is authenticated by an extractor the
   handler cannot run without. Policy is read from 1Password again at request, at
-  approval, and at each call or session start; only the vault id is cached, for a minute (up to five while Connect cannot look it up). The
+  approval, and at each call or session start; only the vault id is cached, for a minute (up to five while Connect cannot look it up),
+  and the public half of the commit signing key, for a minute and only to show it. The
   relay checks live grants every second.
 - **Open design.** All of this is public. The only secrets are keys and tokens,
   all of which [can be replaced](#7-replacing-credentials).
@@ -460,8 +461,9 @@ It too applies to new logins only.
 ## 8. How the project keeps this true
 
 - **Every change** passes `cargo fmt`, clippy with `all` and `pedantic` denied,
-  all tests and `cargo doc` with warnings denied. See the list in
-  [`AGENTS.md`](../AGENTS.md) and [`ci.yml`](../.github/workflows/ci.yml).
+  all tests and `cargo doc` with warnings denied. A lint is silenced only with
+  `#[expect]` and a reason, which clippy enforces. The list is
+  [`gate.sh`](../scripts/gate.sh), which [`ci.yml`](../.github/workflows/ci.yml) calls.
 - **The tests** cover forgery and replay ([`signed/`](../crates/broker/tests/signed/)),
   approval binding ([`approval/`](../crates/broker/tests/approval/)), proxy
   rules and redaction ([`proxy/`](../crates/broker/tests/proxy/)), and the

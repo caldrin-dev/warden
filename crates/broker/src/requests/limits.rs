@@ -22,7 +22,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use sqlx::{Row as _, SqliteConnection};
 use url::Url;
-use warden_broker_proto::AgentName;
+use warden_broker_proto::{AgentName, SecretName};
 
 use super::{PENDING_TTL_SECS, RequestError, Requests};
 use crate::audit::{AuditEvent, bounded_text};
@@ -51,6 +51,27 @@ const NEW_AT_LIMIT: &str = "\
     SELECT created_at FROM requests \
     WHERE agent = ?1 AND created_at > ?2 AND created_at <= ?4 \
     ORDER BY created_at DESC LIMIT 1 OFFSET ?3";
+
+/// Whether an API request of agent `?1` for secret `?2` might be answered at `?3`
+/// without storing a new request: with one still pending, made after `?4`, or with a
+/// live device read.
+const API_ANSWERABLE: &str = "\
+    SELECT EXISTS (SELECT 1 FROM requests \
+        WHERE agent = ?1 AND created_at > ?4 AND status = 'pending' AND expires_at > ?3 \
+        AND json_extract(body, '$.access.kind') = 'api' \
+        AND json_extract(body, '$.access.secret') = ?2) \
+    OR EXISTS (SELECT 1 FROM grants g JOIN requests r ON r.id = g.request_id \
+        WHERE g.not_after > ?3 AND g.agent = ?1 AND g.revoked_at IS NULL \
+        AND r.device_read = 1 AND json_extract(r.body, '$.access.secret') = ?2)";
+
+/// What is known of a request's dedupe slot before the backend is read.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Slot<'a> {
+    /// The slot itself.
+    Known(&'a str),
+    /// An API request's slot depends on the policy of this secret.
+    Api(&'a SecretName),
+}
 
 /// How many requests each agent may make.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,11 +157,13 @@ pub(super) async fn check(
     dedupe_key: &str,
     now: i64,
 ) -> Result<(), RequestError> {
-    let duplicate =
-        sqlx::query("SELECT 1 FROM requests WHERE dedupe_key = ? AND status = 'pending'")
-            .bind(dedupe_key)
-            .fetch_optional(&mut *conn)
-            .await?;
+    let duplicate = sqlx::query(
+        "SELECT 1 FROM requests WHERE dedupe_key = ? AND status = 'pending' AND expires_at > ?",
+    )
+    .bind(dedupe_key)
+    .bind(now)
+    .fetch_optional(&mut *conn)
+    .await?;
     if duplicate.is_some() {
         return Ok(());
     }
@@ -203,7 +226,56 @@ pub(super) async fn check_new(
     Ok(())
 }
 
+/// Whether [`API_ANSWERABLE`] holds at `now`.
+async fn api_answerable(
+    conn: &mut SqliteConnection,
+    agent: &AgentName,
+    secret: &SecretName,
+    now: i64,
+) -> Result<bool, RequestError> {
+    Ok(sqlx::query_scalar(API_ANSWERABLE)
+        .bind(agent.as_str())
+        .bind(secret.as_str())
+        .bind(now)
+        .bind(now - PENDING_TTL_SECS)
+        .fetch_one(conn)
+        .await?)
+}
+
 impl Requests {
+    /// Refuse and record a new request of `agent` over its limits before the
+    /// backend is read for it, since the backend is shared with everyone else. The
+    /// transaction that stores a request checks again. An API request that may
+    /// repeat one is let through, as only its policy tells.
+    ///
+    /// # Errors
+    /// [`RequestError::Limited`], or storage failures, which also refuse it.
+    pub(super) async fn check_limits_first(
+        &self,
+        agent: &AgentName,
+        slot: Slot<'_>,
+    ) -> Result<(), RequestError> {
+        let now = self.clock.now();
+        let mut conn = self.pool.acquire().await?;
+        let checked = match slot {
+            Slot::Known(key) => check(&mut conn, &self.limits, agent, key, now).await,
+            Slot::Api(secret) => {
+                if api_answerable(&mut conn, agent, secret, now).await? {
+                    return Ok(());
+                }
+                match check_pending(&mut conn, &self.limits, agent, now).await {
+                    Ok(()) => check_new(&mut conn, &self.limits, agent, now).await,
+                    refused => refused,
+                }
+            }
+        };
+        drop(conn);
+        if let Err(RequestError::Limited(refusal)) = &checked {
+            self.record_refusal(agent, *refusal).await;
+        }
+        checked
+    }
+
     pub(super) async fn reserve_automatic_check(
         &self,
         agent: &AgentName,
@@ -213,9 +285,12 @@ impl Requests {
         check_pending(&mut tx, &self.limits, agent, now).await?;
         check_new(&mut tx, &self.limits, agent, now).await?;
         let window = i64::from(self.limits.window_secs);
-        sqlx::query("DELETE FROM automatic_checks WHERE agent = ? AND started_at <= ?")
+        // Checks dated ahead of the clock (it was set back) go too: they would hold
+        // the limit until it caught up.
+        sqlx::query("DELETE FROM automatic_checks WHERE agent = ?1 AND (started_at <= ?2 OR started_at > ?3)")
             .bind(agent.as_str())
             .bind(now.saturating_sub(window))
+            .bind(now)
             .execute(&mut *tx)
             .await?;
         let over: Option<i64> = sqlx::query_scalar(
@@ -762,6 +837,30 @@ mod tests {
         assert!(matches!(
             limited,
             Err(RequestError::Limited(LimitRefusal::Pending { .. }))
+        ));
+    }
+
+    /// A clock that was wrong for a while must not hold back automatic approvals
+    /// until it catches up.
+    #[tokio::test]
+    async fn automatic_checks_dated_ahead_of_a_repaired_clock_do_not_count() {
+        let broker = TestBroker::with_request_limits(RequestLimits {
+            max_pending: 1,
+            max_new: 1,
+            window_secs: 300,
+        })
+        .await;
+        broker.add_agent("bot").await;
+        let bot = agent("bot");
+        let state = broker.state();
+        let now = broker.clock.now();
+        broker.clock.set(crate::requests::FAR_FUTURE);
+        state.requests.reserve_automatic_check(&bot).await.unwrap();
+        broker.clock.set(now);
+        state.requests.reserve_automatic_check(&bot).await.unwrap();
+        assert!(matches!(
+            state.requests.reserve_automatic_check(&bot).await,
+            Err(RequestError::Limited(LimitRefusal::Rate { .. }))
         ));
     }
 
