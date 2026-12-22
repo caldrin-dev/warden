@@ -7,7 +7,7 @@
 //! This module holds the layout and the helpers the pages share; each page or
 //! group of pages has its own submodule.
 
-use maud::{DOCTYPE, Markup, html};
+use maud::{DOCTYPE, Html, html};
 use warden_broker_proto::{Access, AgentName, ApiGrant, CreateRequest, Fingerprint, GrantAccess};
 
 use crate::policy::{ApiScope, SshMode};
@@ -57,7 +57,7 @@ enum Nav {
 pub(super) mod automatic;
 
 /// The header navigation links, `current` marked as the current page.
-fn nav_links(current: Option<Nav>) -> Markup {
+fn nav_links(current: Option<Nav>) -> Html {
     let current = current.map(|page| {
         if page == Nav::Automatic {
             Nav::Grants
@@ -79,7 +79,7 @@ fn nav_links(current: Option<Nav>) -> Markup {
 
 /// The warden mascot (master: `docs/design/mascot.svg`), inlined so the page
 /// makes no image request. Decoration: hidden from assistive technology.
-fn mascot() -> Markup {
+fn mascot() -> Html {
     html! {
         svg.mascot xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" aria-hidden="true" {
             ellipse cx="60" cy="114" rx="30" ry="4" fill="#0F1E3D" opacity="0.12" {}
@@ -107,7 +107,7 @@ fn mascot() -> Markup {
 
 /// A 24-unit line icon drawn in the current text colour, `size` px square.
 /// Decoration: the text next to it says the same.
-fn icon(size: u8, stroke_width: &str, shapes: &Markup) -> Markup {
+fn icon(size: u8, stroke_width: &str, shapes: &Html) -> Html {
     html! {
         svg width=(size) height=(size) viewBox="0 0 24 24" fill="none" stroke="currentColor"
             stroke-width=(stroke_width) stroke-linecap="round" stroke-linejoin="round"
@@ -115,7 +115,7 @@ fn icon(size: u8, stroke_width: &str, shapes: &Markup) -> Markup {
     }
 }
 
-fn layout(title: &str, current: Option<Nav>, with_script: bool, content: &Markup) -> Markup {
+fn layout(title: &str, current: Option<Nav>, with_script: bool, content: &Html) -> Html {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -166,7 +166,7 @@ fn access_line(request: &CreateRequest, host: &str, port: u16) -> String {
 
 /// `use secret <name> for <METHODS> on <origin><prefix> (header <header>)`:
 /// what an API grant lets the broker do with the secret.
-fn api_access(grant: &ApiGrant) -> Markup {
+fn api_access(grant: &ApiGrant) -> Html {
     html! {
         "use secret " code { bdi { (grant.secret) } }
         " for " code { bdi { (grant.methods.join(", ")) } }
@@ -177,7 +177,7 @@ fn api_access(grant: &ApiGrant) -> Markup {
 
 /// Whether `scope` can change anything upstream: a **Read-only** badge, or a
 /// warning naming every method that can modify.
-fn modify_line(scope: &ApiScope) -> Markup {
+fn modify_line(scope: &ApiScope) -> Html {
     let modifying = scope.modifying_methods();
     if modifying.is_empty() {
         read_only_badge()
@@ -187,7 +187,7 @@ fn modify_line(scope: &ApiScope) -> Markup {
 }
 
 /// The badge for access that cannot change anything upstream.
-fn read_only_badge() -> Markup {
+fn read_only_badge() -> Html {
     let lock = html! {
         rect x="5" y="11" width="14" height="10" rx="2" {}
         path d="M8 11V8a4 4 0 0 1 8 0v3" {}
@@ -196,12 +196,12 @@ fn read_only_badge() -> Markup {
 }
 
 /// The badge for access that can change things upstream through `what`.
-fn can_modify_badge(what: &str) -> Markup {
+fn can_modify_badge(what: &str) -> Html {
     html! { strong.badge.modify { (icon(14, "2.4", &warning_icon())) " Can modify: " (what) } }
 }
 
 /// A warning triangle.
-fn warning_icon() -> Markup {
+fn warning_icon() -> Html {
     html! {
         path d="M12 3 2 20h20L12 3z" {}
         path d="M12 10v4M12 17h.01" {}
@@ -210,14 +210,14 @@ fn warning_icon() -> Markup {
 
 /// A fingerprint where it is not the page's main fact: the words people compare,
 /// then the hex that the API, the audit log and older CLIs show.
-fn fingerprint_forms(fingerprint: &Fingerprint) -> Markup {
+fn fingerprint_forms(fingerprint: &Fingerprint) -> Html {
     html! {
         code.fp-words { (fingerprint.words()) } " " code.fp-other { (fingerprint) }
     }
 }
 
 /// A key: approving or creating with a passkey.
-fn key_icon() -> Markup {
+fn key_icon() -> Html {
     html! {
         circle cx="8" cy="15" r="4" {}
         path d="m10.8 12.2 8.2-8.2M16 7l3 3M14 9l2 2" {}
@@ -225,7 +225,7 @@ fn key_icon() -> Markup {
 }
 
 /// Connection details for the disclosure. Show the format, never the credential.
-fn connection_details(request: &CreateRequest, destination: &Destination) -> Markup {
+fn connection_details(request: &CreateRequest, destination: &Destination) -> Html {
     html! {
         @match destination {
             Destination::Ssh(target) => div { code { (access_line(request, &target.host, target.port)) } },
@@ -247,7 +247,7 @@ fn destination_access(
     request: &CreateRequest,
     destination: &Destination,
     github: Option<&GithubPending>,
-) -> Markup {
+) -> Html {
     match destination {
         Destination::Ssh(target) => html! {
             @if let Access::Ssh { user, .. } = &request.access {
@@ -284,7 +284,7 @@ fn destination_access(
 
 /// What an active grant gives access to: the access line and, for an API
 /// secret, its badge, each a child of the card's field.
-fn grant_access(grant: &ActiveGrant) -> Markup {
+fn grant_access(grant: &ActiveGrant) -> Html {
     match &grant.access {
         GrantAccess::Ssh(ssh) => {
             html! { span { "Run commands via SSH as " strong { bdi { (ssh.user) } } } }

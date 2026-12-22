@@ -3,7 +3,7 @@
 //! informs and never warns: it takes the soft colours, not the warning ones.
 //! Nothing here links to or acts on them; revoking stays on the grants page.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 use warden_broker_proto::AgentName;
 use warden_broker_proto::github_token::GrantScope;
 
@@ -14,7 +14,7 @@ use crate::requests::ReplacedGrant;
 /// One line for each grant of `agent` in `grants`: its repositories, its
 /// permissions, with its extras and sensitive ones marked as everywhere on the page,
 /// and when it ends. Nothing when there are none.
-pub(super) fn also_live(agent: &AgentName, grants: &[ReplacedGrant]) -> Markup {
+pub(super) fn also_live(agent: &AgentName, grants: &[ReplacedGrant]) -> Html {
     html! {
         @if !grants.is_empty() {
             div.also-live {

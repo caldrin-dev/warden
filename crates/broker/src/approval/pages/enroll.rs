@@ -1,12 +1,12 @@
 //! The passkey enrollment page.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::{Nav, icon, key_icon, layout};
 
 /// The passkey enrollment form.
 #[must_use]
-pub fn enroll() -> Markup {
+pub fn enroll() -> Html {
     let content = html! {
         main {
             h1 { "Enroll a passkey" }

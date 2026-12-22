@@ -4,13 +4,13 @@
 //! only while its host is on the owner's list; its text is the host it really goes
 //! to, and the page behind it is the agent's too, so it is not called evidence.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 use warden_broker_proto::{CreateRequest, SessionLink};
 
 use crate::requests::LinkHosts;
 
 /// The link itself: a new tab, with nothing of this page passed on.
-fn anchor(link: &SessionLink, text: &Markup) -> Markup {
+fn anchor(link: &SessionLink, text: &Html) -> Html {
     html! {
         a.stated-link href=(link) target="_blank" rel="noopener noreferrer" { (text) }
     }
@@ -18,7 +18,7 @@ fn anchor(link: &SessionLink, text: &Markup) -> Markup {
 
 /// Said in place of a link whose host is not on the list: this request was made
 /// before the list changed. Only the host, as text.
-fn not_a_link(link: &SessionLink) -> Markup {
+fn not_a_link(link: &SessionLink) -> Html {
     html! {
         span.detail.stated-line {
             code { (link.host()) } " is not on your list of link hosts, so this is not a link."
@@ -27,7 +27,7 @@ fn not_a_link(link: &SessionLink) -> Markup {
 }
 
 /// The label and link as fields of a card, for the pages where the owner decides.
-pub(super) fn stated_fields(request: &CreateRequest, hosts: &LinkHosts) -> Markup {
+pub(super) fn stated_fields(request: &CreateRequest, hosts: &LinkHosts) -> Html {
     html! {
         @if let Some(session) = &request.session {
             div.field {
@@ -56,7 +56,7 @@ pub(super) fn stated_fields(request: &CreateRequest, hosts: &LinkHosts) -> Marku
 }
 
 /// The label and link in one short line each, for the lists of what already happened.
-pub(super) fn stated_lines(request: &CreateRequest, hosts: &LinkHosts) -> Markup {
+pub(super) fn stated_lines(request: &CreateRequest, hosts: &LinkHosts) -> Html {
     html! {
         @if let Some(session) = &request.session {
             span.detail.stated-line { "Session stated by the agent: " bdi { (session) } }

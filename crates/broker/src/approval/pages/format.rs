@@ -1,11 +1,11 @@
 //! Times, byte counts and durations as the pages show them.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 use warden_broker_proto::Window;
 
 /// A time of day for Unix seconds `ts`: `HH:MM UTC`, which `warden.js`
 /// replaces with the viewer's local time from `datetime`.
-pub(super) fn clock(ts: i64) -> Markup {
+pub(super) fn clock(ts: i64) -> Html {
     let [year, month, day, hour, minute, second] = utc_fields(ts);
     html! {
         time datetime=(format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")) {
@@ -63,7 +63,7 @@ pub(super) fn secs_label(secs: i64) -> String {
 }
 
 /// When a grant ends, the date, and how far off it is.
-pub(super) fn ends(not_after: i64, now: i64) -> Markup {
+pub(super) fn ends(not_after: i64, now: i64) -> Html {
     let (date, time) = utc_parts(not_after);
     let left = (not_after - now).max(0);
     let far = match left {

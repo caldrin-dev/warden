@@ -1,7 +1,7 @@
 //! End states: the large mascot in a halo, a chip, a heading and a message, for
 //! a page with nothing to act on.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::{icon, layout, mascot, warning_icon};
 
@@ -25,7 +25,7 @@ const TO_PENDING: Link = Link {
 
 /// The status chip of an end state: an icon and a short text.
 pub(super) struct Chip<'a> {
-    pub(super) icon: Markup,
+    pub(super) icon: Html,
     pub(super) text: &'a str,
 }
 
@@ -34,9 +34,9 @@ pub(super) struct Chip<'a> {
 pub(super) fn end_state(
     chip: &Chip<'_>,
     heading: &str,
-    message: &Markup,
+    message: &Html,
     link: Option<&Link>,
-) -> Markup {
+) -> Html {
     html! { main.done { (end_state_parts(chip, heading, message, link)) } }
 }
 
@@ -44,9 +44,9 @@ pub(super) fn end_state(
 pub(super) fn end_state_parts(
     chip: &Chip<'_>,
     heading: &str,
-    message: &Markup,
+    message: &Html,
     link: Option<&Link>,
-) -> Markup {
+) -> Html {
     html! {
         div.halo { (mascot()) }
         span.chip.center { (icon(14, "2.4", &chip.icon)) " " (chip.text) }
@@ -59,12 +59,12 @@ pub(super) fn end_state_parts(
 }
 
 /// A crossed circle: withdrawn, or nothing there.
-fn none_icon() -> Markup {
+fn none_icon() -> Html {
     html! { circle cx="12" cy="12" r="9" {} path d="m9 9 6 6M15 9l-6 6" {} }
 }
 
 /// An empty tray: nothing listed yet.
-pub(super) fn empty_icon() -> Markup {
+pub(super) fn empty_icon() -> Html {
     html! { path d="M3 13h5l1 3h6l1-3h5" {} path d="M5 13 7 5h10l2 8v6H5z" {} }
 }
 
@@ -72,7 +72,7 @@ pub(super) fn empty_icon() -> Markup {
 /// replaced this one. Says nothing about which, so links reveal nothing, and
 /// words everything to hold in each case: the request may still be waiting.
 #[must_use]
-pub fn not_pending() -> Markup {
+pub fn not_pending() -> Html {
     let content = end_state(
         &Chip {
             icon: none_icon(),
@@ -91,7 +91,7 @@ pub fn not_pending() -> Markup {
 /// The agent withdrew the request behind a link. Shown only to the owner,
 /// who holds the link, so it can say what happened.
 #[must_use]
-pub fn cancelled() -> Markup {
+pub fn cancelled() -> Html {
     let content = end_state(
         &Chip {
             icon: none_icon(),
@@ -106,7 +106,7 @@ pub fn cancelled() -> Markup {
 
 /// No page at this address.
 #[must_use]
-pub fn not_found() -> Markup {
+pub fn not_found() -> Html {
     let content = end_state(
         &Chip {
             icon: none_icon(),
@@ -121,7 +121,7 @@ pub fn not_found() -> Markup {
 
 /// The policy backend could not answer.
 #[must_use]
-pub fn unavailable(message: &str) -> Markup {
+pub fn unavailable(message: &str) -> Html {
     let content = end_state(
         &Chip {
             icon: warning_icon(),
@@ -136,7 +136,7 @@ pub fn unavailable(message: &str) -> Markup {
 
 /// Something failed on the server; details are in its log.
 #[must_use]
-pub fn internal_error() -> Markup {
+pub fn internal_error() -> Html {
     let content = end_state(
         &Chip {
             icon: warning_icon(),

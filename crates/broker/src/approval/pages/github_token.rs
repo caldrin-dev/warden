@@ -3,7 +3,7 @@
 //! every repository the App is installed on), which grants approving ends, and that
 //! a minted token outlives the grant's revocation.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 use warden_broker_proto::github_permissions::{
     GrantedPermissions, Level, Permission, PermissionSet, sensitive_meaning,
 };
@@ -20,7 +20,7 @@ use crate::requests::{GithubPending, InstallationCheck, PendingView, ReplacedGra
 /// What the approval page says instead of offering Approve, when the request names
 /// no repository (a CLI from before grants were scoped) or GitHub says the App cannot
 /// reach one it names; `None` when it can be approved.
-pub(super) fn not_approvable(view: &PendingView) -> Option<Markup> {
+pub(super) fn not_approvable(view: &PendingView) -> Option<Html> {
     let (Access::GithubToken(access), Some(github)) = (&view.request.access, &view.github) else {
         return None;
     };
@@ -85,7 +85,7 @@ pub(super) fn not_approvable(view: &PendingView) -> Option<Markup> {
 /// A permission as the page writes it: `name: level`. One in `extras` is marked
 /// as an extra, a write one more strongly than a read one; a sensitive one, which
 /// is always an extra, is in the danger colour instead of either.
-fn permission(permission: &Permission, extras: &[Permission]) -> Markup {
+fn permission(permission: &Permission, extras: &[Permission]) -> Html {
     let class = if permission.is_sensitive() {
         "perm sensitive"
     } else if !extras.contains(permission) {
@@ -100,7 +100,7 @@ fn permission(permission: &Permission, extras: &[Permission]) -> Markup {
 
 /// What each sensitive permission among `extras` allows, one fixed line each, under
 /// the list: the owner decides on these as much as on the repositories.
-fn sensitive_note(extras: &[Permission]) -> Markup {
+fn sensitive_note(extras: &[Permission]) -> Html {
     let sensitive: Vec<&Permission> = extras.iter().filter(|p| p.is_sensitive()).collect();
     html! {
         @if !sensitive.is_empty() {
@@ -124,7 +124,7 @@ fn sensitive_note(extras: &[Permission]) -> Markup {
 
 /// The permissions a token has: the whole set with its extras marked, how many
 /// there are beyond what `beyond` says (`what`), and what the sensitive ones allow.
-pub(super) fn permissions(set: &PermissionSet, extras: &[Permission], beyond: &str) -> Markup {
+pub(super) fn permissions(set: &PermissionSet, extras: &[Permission], beyond: &str) -> Html {
     html! {
         span.detail {
             "Permissions: "
@@ -140,7 +140,7 @@ pub(super) fn permissions(set: &PermissionSet, extras: &[Permission], beyond: &s
 /// How `set`, what approving grants, differs from the sets of the grants it ends:
 /// one line "was ..." for each distinct set that is not `set`. A renewal that follows
 /// a changed default shows what the grant held before.
-fn was(set: &PermissionSet, replaces: &[ReplacedGrant]) -> Markup {
+fn was(set: &PermissionSet, replaces: &[ReplacedGrant]) -> Html {
     let mut earlier: Vec<&PermissionSet> = Vec::new();
     for grant in replaces {
         if grant.permissions != *set && !earlier.contains(&&grant.permissions) {
@@ -155,7 +155,7 @@ fn was(set: &PermissionSet, replaces: &[ReplacedGrant]) -> Markup {
 }
 
 /// The permissions of `set`, comma separated.
-pub(super) fn permission_list(set: &PermissionSet, extras: &[Permission]) -> Markup {
+pub(super) fn permission_list(set: &PermissionSet, extras: &[Permission]) -> Html {
     html! {
         @for (i, item) in set.iter().enumerate() {
             @if i > 0 { ", " }
@@ -169,7 +169,7 @@ const REVOKING: &str = "Revoking the grant stops new tokens at once, but tokens 
                         cannot be recalled when revoked.";
 
 /// The App and installation, as the owner approves and later reads them.
-pub(super) fn app(app_id: &str, installation_id: u64) -> Markup {
+pub(super) fn app(app_id: &str, installation_id: u64) -> Html {
     html! { "GitHub App " code { bdi { (app_id) } } ", installation " code { (installation_id) } }
 }
 
@@ -208,7 +208,7 @@ fn named(request: &GithubTokenAccess, pending: Option<&GithubPending>) -> Vec<Na
 
 /// A repository's name in the identifier type, with the name it was approved under
 /// when GitHub's differs.
-fn repository(repo: &Named) -> Markup {
+fn repository(repo: &Named) -> Html {
     html! {
         code { bdi { (repo.name) } }
         @if let Some(old) = &repo.renamed_from {
@@ -218,7 +218,7 @@ fn repository(repo: &Named) -> Markup {
 }
 
 /// The repositories: one is the page's headline when `headline`, several are a list.
-fn listing(repos: &[Named], headline: bool) -> Markup {
+fn listing(repos: &[Named], headline: bool) -> Html {
     html! {
         @match repos {
             [only] if headline => span.repos.headline { (repository(only)) },
@@ -231,7 +231,7 @@ fn listing(repos: &[Named], headline: bool) -> Markup {
 }
 
 /// The warning of what the access can change, for the repositories it covers.
-fn reach_of(repos: &[Named], set: &PermissionSet) -> Markup {
+fn reach_of(repos: &[Named], set: &PermissionSet) -> Html {
     let writes: Vec<_> = set
         .iter()
         .filter(|p| p.level() >= Level::Write)
@@ -260,7 +260,7 @@ fn reach_of(repos: &[Named], set: &PermissionSet) -> Markup {
 
 /// The grants that approving would end, as a warning block of its own: the owner
 /// decides on these as much as on the repositories, so they are not fine print.
-fn replaced(agent: &AgentName, replaces: &[ReplacedGrant]) -> Markup {
+fn replaced(agent: &AgentName, replaces: &[ReplacedGrant]) -> Html {
     html! {
         @if !replaces.is_empty() {
             div.replaces {
@@ -294,7 +294,7 @@ fn replaced(agent: &AgentName, replaces: &[ReplacedGrant]) -> Markup {
 }
 
 /// Which tool filed the request, when one did.
-fn automatic(request: &GithubTokenAccess) -> Markup {
+fn automatic(request: &GithubTokenAccess) -> Html {
     html! {
         @if let Some(auto) = &request.automatic {
             // Normal text, not muted: the owner must not mistake it for a deliberate push.
@@ -319,7 +319,7 @@ pub(super) fn access(
     request: &GithubTokenAccess,
     agent: &AgentName,
     pending: Option<&GithubPending>,
-) -> Markup {
+) -> Html {
     let repos = named(request, pending);
     let reachable = !matches!(
         pending,
@@ -367,7 +367,7 @@ pub(super) fn grant_access(
     scope: &GrantScope,
     granted: &GrantedPermissions,
     extras: Option<&GrantedPermissions>,
-) -> Markup {
+) -> Html {
     let repos: Vec<Named> = scope
         .list()
         .iter()
@@ -414,7 +414,7 @@ fn extra_list(extras: Option<&GrantedPermissions>) -> Option<Vec<Permission>> {
 }
 
 /// The grants page's note where other grants show what they are doing.
-pub(super) fn live_note() -> Markup {
+pub(super) fn live_note() -> Html {
     html! {
         p.detail {
             "Tokens are minted when the agent asks, each lasting 1 hour, and every mint is in \

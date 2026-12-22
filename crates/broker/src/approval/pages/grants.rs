@@ -1,6 +1,6 @@
 //! The active grants page, with what each grant is doing now.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 use warden_broker_proto::GrantAccess;
 
 use super::super::LiveGrant;
@@ -62,7 +62,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 /// The live area of a grant card: what the grant is doing right now
 /// (`live`), refreshed by `warden.js` from `GET /grants/live`, which builds
 /// the same markup.
-fn live_area(grant: &ActiveGrant, live: Option<&LiveGrant<'_>>) -> Markup {
+fn live_area(grant: &ActiveGrant, live: Option<&LiveGrant<'_>>) -> Html {
     let kind = LiveKind::of(&grant.access);
     let (sessions, calls) = live.map_or((&[][..], &[][..]), |l| {
         (&l.relay_sessions[..], &l.proxy_calls[..])
@@ -123,7 +123,7 @@ fn live_area(grant: &ActiveGrant, live: Option<&LiveGrant<'_>>) -> Markup {
 /// log yet.
 /// It comes from the server's state, so it lasts until they are, whatever the
 /// page reloads for.
-fn unwritten_warning(unwritten: i64) -> Markup {
+fn unwritten_warning(unwritten: i64) -> Html {
     html! {
         @if unwritten > 0 {
             p.warning role="alert" {
@@ -144,7 +144,7 @@ pub(in crate::approval) fn grants(
     hosts: &LinkHosts,
     now: i64,
     unwritten: i64,
-) -> Markup {
+) -> Html {
     access(
         grants,
         live,
@@ -162,8 +162,8 @@ pub(in crate::approval) fn access(
     hosts: &LinkHosts,
     now: i64,
     unwritten: i64,
-    rules: &Markup,
-) -> Markup {
+    rules: &Html,
+) -> Html {
     let content = html! {
         main.access {
             h1 { "Access" }
@@ -188,7 +188,7 @@ fn grant_card(
     live: Option<&LiveGrant<'_>>,
     hosts: &LinkHosts,
     now: i64,
-) -> Markup {
+) -> Html {
     let description = format!("agent-{0} grant-{0}", grant.grant_id);
     html! {
         section.card.grant {

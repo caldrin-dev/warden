@@ -1,7 +1,7 @@
 //! Fixtures for the GitHub token pages, and the pages they make for the checks
 //! that render every page and for the screenshots.
 
-use maud::Markup;
+use maud::Html;
 use warden_broker_proto::github_permissions::{Permission, PermissionSet};
 use warden_broker_proto::github_token::{
     AutomaticCaller, AutomaticRequest, GithubTokenAccess, GrantRepository, GrantScope,
@@ -346,7 +346,7 @@ fn history_entry(names: &[&str]) -> HistoryEntry {
 }
 
 /// The pages of a GitHub token grant.
-pub(super) fn github_token_pages() -> Vec<(&'static str, Markup)> {
+pub(super) fn github_token_pages() -> Vec<(&'static str, Html)> {
     let legacy = vec![github_grant(10, GrantScope::Legacy)];
     let multi = vec![github_grant(
         11,
@@ -434,7 +434,7 @@ pub(super) fn github_token_pages() -> Vec<(&'static str, Markup)> {
 }
 
 /// The pages of a GitHub token request or grant with extra permissions.
-pub(super) fn github_extras_pages() -> Vec<(&'static str, Markup)> {
+pub(super) fn github_extras_pages() -> Vec<(&'static str, Html)> {
     let with_extras = vec![grant_with_extras(
         12,
         scope_of(&[(1001, REPO)]),
