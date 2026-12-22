@@ -593,7 +593,7 @@ async fn a_separate_directory_fails_only_if_someone_else_can_replace_its_files()
             ..Fake::healthy()
         };
         let report = examine(&apart, &fake, false).await;
-        assert_eq!(status(&report, NAME), expected, "{uid} {mode:o}");
+        assert_eq!(status(&report, NAME), expected, "mode {mode:o}");
     }
     let together = run(&Fake::healthy()).await;
     assert!(!together.checks.iter().any(|c| c.name == NAME));

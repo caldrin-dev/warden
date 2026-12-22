@@ -1662,9 +1662,9 @@ This does not cover:
 - **Names and sizes in a directory warden leaves alone.** If others can read the data
   directory, warden warns and starts: they can see the files' names, sizes and times,
   not their contents.
-- **A file system that misreports modes.** warden relies on the mode the file system
-  reports. A network or shared file system that reports one mode and enforces another
-  is outside what warden can see.
+- **A file system that misreports modes or owners.** warden relies on the mode and
+  owner the file system reports. A network or shared file system that reports one and
+  enforces another is outside what warden can see.
 
 ## Deployment assumptions
 

@@ -100,6 +100,8 @@ warden's user with mode 0700, and need no change. Check a bind mount made withou
 log kept elsewhere. Before upgrading, look at the owner and mode of each directory
 as warden sees them. To fix one, give it to warden's user with mode 0700. The error
 names the directory, and `warden-server doctor` of the new version reports it.
+If the owner shown inside the container is wrong or cannot be changed, as on some
+shared mounts, use a named volume.
 
 `WARDEN_GITHUB_REQUEST_ALL` now accepts only `1`, or nothing for off. Remove any other
 value: it never turned the setting on.

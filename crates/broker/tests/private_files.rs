@@ -197,6 +197,21 @@ fn the_relay_key_s_directory_matters_only_when_the_relay_is_on() {
 }
 
 #[test]
+fn the_server_says_how_to_fix_a_missing_directory() {
+    let data = open_directory();
+    let missing = data.path().join("missing");
+    let key = data.path().join("relay_host_ed25519");
+    let shown = serve(data.path(), &missing.join("audience"), &key, false);
+    let expected = format!("the directory {} does not exist", missing.display());
+    assert!(shown.contains(&expected), "{shown}");
+    assert!(shown.contains("Create it with mode 0700"), "{shown}");
+    assert!(
+        !missing.exists(),
+        "warden created a directory it only checks"
+    );
+}
+
+#[test]
 fn a_directory_others_can_only_read_does_not_stop_the_server() {
     let data = open_directory();
     let readable = open_directory();

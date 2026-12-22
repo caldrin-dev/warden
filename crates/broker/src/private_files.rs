@@ -107,6 +107,19 @@ pub enum PrivateFileError {
         #[source]
         source: io::Error,
     },
+    /// A directory holding one of warden's files other than the database is not
+    /// there.
+    #[error(
+        "the directory {} does not exist. Create it with mode 0700, owned by warden's user \
+         (uid {euid})",
+        path.display()
+    )]
+    DirectoryMissing {
+        /// The directory.
+        path: PathBuf,
+        /// Who warden runs as.
+        euid: u32,
+    },
     /// Others can write to a directory holding warden's files, and warden left
     /// it alone.
     #[error(
@@ -400,7 +413,16 @@ fn check_directory_owner(directory: &Path, owner: u32, euid: u32) -> Result<(), 
 /// Refuse `directory` if someone other than root and the user `euid` can replace
 /// what is in it.
 fn check_directory(directory: &Path, euid: u32) -> Result<(), PrivateFileError> {
-    let meta = fs::metadata(directory).map_err(io_error(directory))?;
+    let meta = fs::metadata(directory).map_err(|source| {
+        if source.kind() == io::ErrorKind::NotFound {
+            PrivateFileError::DirectoryMissing {
+                path: directory.to_owned(),
+                euid,
+            }
+        } else {
+            io_error(directory)(source)
+        }
+    })?;
     check_directory_owner(directory, meta.uid(), euid)?;
     let mode = meta.mode() & 0o7777;
     if others_can_replace_files(mode) {
@@ -419,8 +441,10 @@ fn check_directory(directory: &Path, euid: u32) -> Result<(), PrivateFileError> 
 ///
 /// # Errors
 /// [`PrivateFileError::DirectoryWritable`] or [`PrivateFileError::DirectoryOwner`]
-/// if someone else can replace the files in one, and [`PrivateFileError::Io`] if
-/// that cannot be found out: the file could not be opened there either.
+/// if someone else can replace the files in one,
+/// [`PrivateFileError::DirectoryMissing`] if one does not exist, and
+/// [`PrivateFileError::Io`] if that cannot be found out: the file could not be
+/// opened there either.
 pub async fn check_directories(files: &[&Path]) -> Result<(), PrivateFileError> {
     let euid = euid();
     for file in files {
@@ -769,14 +793,29 @@ mod tests {
             "{state:?}"
         );
         assert_eq!(mode(system), before);
+
+        // Run as root, owning a directory does not make it warden's.
+        let state = tighten_directory(system, &own(), 0).unwrap();
+        assert!(
+            matches!(&state, DirectoryState::Readable { reason } if reason.contains("as root")),
+            "{state:?}"
+        );
+        assert_eq!(mode(system), before);
     }
 
     /// Its owner can replace what is in it, whatever its mode.
     #[test]
     fn another_user_s_directory_stops_warden_and_keeps_its_mode() {
-        let owner = euid();
         for loose in [0o700, 0o755, 0o777] {
             let dir = directory_with_mode(loose, &[]);
+            // Root's directories are accepted, so tests run as root give this
+            // one away.
+            let owner = if euid() == 0 {
+                std::os::unix::fs::chown(dir.path(), Some(65532), None).unwrap();
+                65532
+            } else {
+                euid()
+            };
             let error = tighten_directory(dir.path(), &own(), owner + 1).unwrap_err();
             let message = error.to_string();
             assert!(
@@ -833,7 +872,7 @@ mod tests {
         let missing = dir.path().join("missing");
         let error = check_directory(&missing, euid()).unwrap_err();
         assert!(
-            matches!(&error, PrivateFileError::Io { path, .. } if *path == missing),
+            matches!(&error, PrivateFileError::DirectoryMissing { path, .. } if *path == missing),
             "{error}"
         );
     }

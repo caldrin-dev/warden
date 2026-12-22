@@ -1,9 +1,10 @@
 //! Where settings are read from: the environment, and for a secret the file
 //! its `*_FILE` variable names.
 //!
-//! A secret read from a file is kept once, in memory that is wiped, and is
-//! only lent out: [`Settings::get`] never returns one, so that no plain copy of
-//! it is left behind.
+//! A secret read from a file is held here in memory that is wiped, and is only
+//! lent out: [`Settings::get`] never returns one. A token stays in such memory.
+//! A webhook or ntfy topic URL is then parsed into a `url::Url`, which is
+//! redacted in output but not wiped.
 
 use std::fs::File;
 use std::io::{self, Read as _};
