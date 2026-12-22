@@ -1302,6 +1302,15 @@ per 10 minutes, refused and failed ones included. The message says which limit i
 how long to wait. Do not retry sooner: reuse a grant
 or a pending request where you can.
 
+GitHub token calls under a live grant are limited too: 60 new tokens an hour, and 600 calls
+a minute that the broker's device cache may answer or that name no permissions, over all
+of the agent's sessions. The CLI reuses its token, so only a loop gets there.
+
+The SSH relay lets 5 connections of one address log in at once, and all agents can share
+one address. If connections keep coming without logging in, new ones wait for their turn,
+usually under a second. If `warden ssh` fails before it logs in, for example because the
+host key does not match, do not run it in a loop: that delays every agent's sessions.
+
 An API grant has a daily limit of calls, 10000 by default. Past it, `warden http`
 fails with the broker's 429, `this grant made N calls today, its limit; calls fail until
 00:00 UTC, and the owner was told`, and it does not retry. Stop, do not call again before

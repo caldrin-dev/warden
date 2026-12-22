@@ -1188,14 +1188,16 @@ Which grant a token comes from, when several cover the repository (one per set o
   since the top of the hour (UTC) across all its grants. Reuse does not
   spend this budget. Once a new mint is needed under a grant, the
   broker charges the attempt before live App and permission checks,
-  even if verification later fails.
+  even if verification later fails. Only the App's default permissions, for a call that
+  names none, are read before that: if they cannot be read, nothing is charged.
 - `429` `{"error":"too many GitHub token calls under an automatic approval: …"}` with a
   `Retry-After` header: no live grant covers the call, and the agent has made 10 such
   calls (by default) in the last 10 minutes that checked an automatic approval, refused
   and failed ones included. This limit is apart from the one on new requests.
 - `429` `{"error":"too many GitHub token calls: …"}` with a `Retry-After` header: the agent
   has made 600 calls that the device cache may answer (`?cache=reuse`, `?cache=refresh` or
-  `POST /v1/github-read-token`) within a minute, over all its sessions.
+  `POST /v1/github-read-token`) or that name no permissions within a minute, over all its
+  sessions.
 - `503` `{"error":"GitHub could not issue a token; try again later"}`, or `{"error":"secret
   backend unavailable"}`. Nothing GitHub said is passed on.
 - `500`: no token, as with an entry that cannot be written to the audit log.

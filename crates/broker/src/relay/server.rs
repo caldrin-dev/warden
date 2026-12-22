@@ -5,7 +5,12 @@
 //! Policy, in order:
 //! - Before login: at most [`RelayLimits::max_unauthenticated`] connections
 //!   (and [`RelayLimits::max_unauthenticated_per_ip`] per address) may be
-//!   logging in at once; each has [`RelayLimits::auth_timeout`] and
+//!   logging in at once. When ones that do not log in come faster than
+//!   [`RelayLimits::unauthenticated_pace`] and
+//!   [`RelayLimits::unauthenticated_pace_per_ip`], new ones wait for their
+//!   turn before the SSH library reads from them; a peer that leaves while
+//!   waiting frees its place. From its turn, each has
+//!   [`RelayLimits::auth_timeout`] and
 //!   [`RelayLimits::max_auth_attempts`] public-key attempts. Only public-key
 //!   login exists. An unknown target, a key nobody approved and an inactive
 //!   grant are all refused the same way, as is an attempt whose grant
@@ -55,7 +60,7 @@ use warden_broker_proto::Id;
 
 use super::host_key::{HostKeyError, RelayHostKey};
 use super::read_ahead::AGENT_WINDOW_BYTES;
-use super::session::{self, PreAuthLimiter, SessionSlots};
+use super::session::{self, Pace, PreAuthLimiter, SessionSlots};
 
 mod conn;
 mod grant_check;
@@ -146,9 +151,19 @@ pub struct RelayLimits {
     pub max_unauthenticated: usize,
     /// Connections not logged in yet from one IP address (5).
     pub max_unauthenticated_per_ip: usize,
+    /// How often connections that end without a login may come across all peers
+    /// before new ones wait for their turn (200 at once, then 10 a second). Twice
+    /// that of one address, so that one address alone never uses it up.
+    pub unauthenticated_pace: Pace,
+    /// The same for one IP address (100 at once, then 5 a second). With the 5 places
+    /// of an address, a connection waits 1 s at most behind others of its address,
+    /// and 3 s (5 turns of 0.6 s) if 5 other addresses hold the places left and wait
+    /// for the overall pace too.
+    pub unauthenticated_pace_per_ip: Pace,
     /// Login attempts per connection (3).
     pub max_auth_attempts: usize,
-    /// Time from connecting to being logged in (10 s).
+    /// Time to log in, from the connection's turn: a wait for it does not
+    /// count (10 s).
     pub auth_timeout: Duration,
     /// Time for each step of the onward connection: connecting with the
     /// host key check, logging in, opening and starting the session (10 s).
@@ -202,6 +217,14 @@ impl Default for RelayLimits {
             max_sessions_per_grant: 4,
             max_unauthenticated: 10,
             max_unauthenticated_per_ip: 5,
+            unauthenticated_pace: Pace {
+                burst: 200,
+                every: Duration::from_millis(100),
+            },
+            unauthenticated_pace_per_ip: Pace {
+                burst: 100,
+                every: Duration::from_millis(200),
+            },
             max_auth_attempts: 3,
             auth_timeout: Duration::from_secs(10),
             onward_timeout: Duration::from_secs(10),
@@ -307,10 +330,7 @@ impl RelayServer {
                 audit,
                 limits,
                 slots,
-                preauth: PreAuthLimiter::new(
-                    limits.max_unauthenticated,
-                    limits.max_unauthenticated_per_ip,
-                ),
+                preauth: PreAuthLimiter::new(&limits),
                 grant_state_lost: AtomicBool::new(false),
                 session_refusals,
                 login_refusals,

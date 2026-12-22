@@ -655,8 +655,8 @@ async fn unreachable_repository_costs_the_hourly_budget() {
     assert_eq!(mint_calls(&upstream).len(), 1);
 }
 
-/// Past the hour's tokens, a call is refused before the App's item is read, whether
-/// or not it names permissions.
+/// Past the hour's tokens, a call never reads the App's key. One that names permissions
+/// reads nothing of its item; one that names none reads the default, once.
 #[tokio::test]
 async fn mints_over_the_hourly_limit_read_no_app() {
     let upstream = fake_github().await;
@@ -666,15 +666,59 @@ async fn mints_over_the_hourly_limit_read_no_app() {
     upstream.script_github_token(created(&broker, TOKEN));
     assert_eq!(mint(&broker, &key).await.status, StatusCode::OK);
 
-    let reads = broker.backend.github_item_reads();
-    for body in [
-        json!({"repository": REPO_A}),
-        json!({"repository": REPO_A, "permissions": "contents:read"}),
+    let keys = broker.backend.github_app_reads();
+    for (body, reads) in [
+        (
+            json!({"repository": REPO_A, "permissions": "contents:read"}),
+            0,
+        ),
+        (json!({"repository": REPO_A}), 1),
     ] {
+        let before = broker.backend.github_item_reads();
         let resp = broker.api_post_json(&key, "/v1/github-token", &body).await;
         assert_refused(&broker, &resp, StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT);
+        assert_eq!(broker.backend.github_item_reads() - before, reads, "{body}");
     }
+    assert_eq!(broker.backend.github_app_reads(), keys);
+}
+
+/// While 1Password cannot be read, calls that name no permissions use up none of the
+/// hour's tokens, only the calls of the minute, which are counted before the read.
+#[tokio::test]
+async fn an_outage_costs_calls_that_name_no_permissions_a_minute_at_most() {
+    const PER_MINUTE: usize = 600;
+    let upstream = fake_github().await;
+    let (broker, key) =
+        configured(TestBroker::with_github(super::api_of(&upstream), 1).await).await;
+    approve(&broker, &upstream, "bot", Window::D30).await;
+
+    broker
+        .backend
+        .set_github_app_outage(Some("1Password is down"));
+    broker
+        .backend
+        .set_github_permissions_outage(Some("1Password is down"));
+    for call in 0..PER_MINUTE {
+        let resp = mint(&broker, &key).await;
+        assert_eq!(
+            resp.status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{call}: {}",
+            resp.body
+        );
+    }
+    let reads = broker.backend.github_item_reads();
+    let limited = mint(&broker, &key).await;
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limited.header("retry-after"), "60");
     assert_eq!(broker.backend.github_item_reads(), reads);
+
+    broker.backend.set_github_app_outage(None);
+    broker.backend.set_github_permissions_outage(None);
+    broker.clock.advance(60);
+    upstream.script_github_token(created(&broker, TOKEN));
+    let resp = mint(&broker, &key).await;
+    assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
 }
 
 #[tokio::test]

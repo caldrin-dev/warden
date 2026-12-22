@@ -7,7 +7,10 @@ use russh::Pty;
 
 mod limits;
 mod live;
+mod pace;
 mod pump;
+
+pub use pace::Pace;
 
 pub(crate) use limits::{PreAuthLimiter, PreAuthPermit, SessionSlot, SessionSlots};
 pub(crate) use live::{LiveSessionInfo, LiveSessions, Registration};

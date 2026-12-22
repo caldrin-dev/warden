@@ -53,11 +53,11 @@ pub enum GithubLookup {
 /// every agent shares, or fill the audit log.
 pub const MINTS_PER_HOUR: u32 = 60;
 
-/// Token calls that the device cache may answer, per agent in [`CALL_PERIOD_SECS`]. Each
-/// reads the App's item, whether it finds a token or not, since a token is given out only
-/// under the policy as it is then. On a trusted device every `git` and `gh` command makes
-/// one, so this is ten a second for a whole minute: more than several sessions that run
-/// `gh` in a loop make, as each command also waits for GitHub.
+/// Token calls that the device cache may answer or that name no permissions, per agent in
+/// [`CALL_PERIOD_SECS`]. Each reads the App's item, whether it gets a token or not, since
+/// a token is given out only under the policy as it is then. On a trusted device every
+/// `git` and `gh` command makes one, so this is ten a second for a whole minute: more than
+/// several sessions that run `gh` in a loop make, as each command also waits for GitHub.
 const TOKEN_CALLS: u32 = 600;
 
 /// The period [`TOKEN_CALLS`] counts in, in seconds, and so the longest that limit can
@@ -102,8 +102,8 @@ impl Requests {
         Ok(taken > 0)
     }
 
-    /// Count a token call of `agent` that the device cache may answer, before it reads
-    /// the App's item, or refuse it.
+    /// Count a token call of `agent` against [`TOKEN_CALLS`], before it reads the App's
+    /// item, or refuse it.
     ///
     /// # Errors
     /// [`RequestError::Limited`], saying when to try again.

@@ -255,7 +255,7 @@ async fn agent_revoke_closes_sessions_when_the_audit_log_cannot_be_written() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn db_revoke_with_no_audit_log_closes_session_from_another_process() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         grant_check_every: CHECK_EVERY,
         ..RelayLimits::default()
     })
@@ -282,7 +282,7 @@ async fn db_revoke_with_no_audit_log_closes_session_from_another_process() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn expiry_closes_live_session() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         grant_check_every: CHECK_EVERY,
         ..RelayLimits::default()
     })
@@ -330,7 +330,7 @@ async fn agent_revoke_closes_sessions() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn db_revoke_from_another_process_closes_session() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         grant_check_every: CHECK_EVERY,
         ..RelayLimits::default()
     })
@@ -354,7 +354,7 @@ async fn db_revoke_from_another_process_closes_session() {
 #[tokio::test(flavor = "multi_thread")]
 async fn idle_session_times_out() {
     const IDLE: Duration = Duration::from_millis(750);
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         idle_timeout: IDLE,
         ..RelayLimits::default()
     })
@@ -408,7 +408,7 @@ async fn idle_session_times_out() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn unstarted_authenticated_connection_is_closed() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         start_timeout: Duration::from_secs(2),
         max_sessions_per_grant: 1,
         ..RelayLimits::default()
@@ -445,7 +445,7 @@ async fn unstarted_authenticated_connection_is_closed() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn db_unreadable_fails_closed() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         fail_closed_after: FAIL_CLOSED_AFTER,
         grant_check_every: CHECK_EVERY,
         ..RelayLimits::default()
@@ -504,7 +504,7 @@ async fn db_unreadable_fails_closed() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn hung_grant_query_still_fails_closed_and_expires() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         fail_closed_after: EXPIRY_FIRST_WINDOW,
         grant_check_every: CHECK_EVERY,
         grant_query_timeout: HUNG_QUERY_TIMEOUT,
@@ -552,7 +552,7 @@ async fn hung_grant_query_still_fails_closed_and_expires() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn connection_closed_once_its_session_is_over() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         stall_timeout: Duration::from_secs(2),
         // Past the deadline below, so that only the session being over can
         // close the connection in time.

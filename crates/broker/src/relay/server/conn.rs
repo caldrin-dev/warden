@@ -15,7 +15,7 @@ use tokio::time::Instant;
 use crate::audit::{AuditEvent, AuditLog};
 use crate::audit_throttle::{Allowance, AuditThrottles, Summary, Tally, Throttle};
 
-use crate::relay::read_ahead::read_ahead;
+use crate::relay::read_ahead::{AgentGone, read_ahead};
 use crate::relay::session::{PreAuthPermit, with_cutoff};
 
 use super::handler::RelayHandler;
@@ -100,8 +100,27 @@ impl Conn {
     }
 }
 
-/// Serve one agent connection: the login phase (bounded by the login
-/// timeout), then the session until it ends or the relay stops.
+/// Wait for the turn of `permit`'s connection. False if the peer left or the
+/// relay stops first: the connection is then over.
+///
+/// A peer that sent more than the read-ahead holds is seen to leave only at
+/// its turn.
+async fn got_turn(
+    permit: &PreAuthPermit,
+    mut gone: AgentGone,
+    stop: &mut watch::Receiver<bool>,
+) -> bool {
+    tokio::select! {
+        biased;
+        () = stopping(stop) => false,
+        () = permit.turn() => true,
+        () = gone.wait() => false,
+    }
+}
+
+/// Serve one agent connection: the wait for its turn, the login phase
+/// (bounded by the login timeout), then the session until it ends or the
+/// relay stops.
 pub(super) async fn connection(
     shared: Arc<Shared>,
     config: Arc<server::Config>,
@@ -110,7 +129,6 @@ pub(super) async fn connection(
     permit: PreAuthPermit,
     mut stop: watch::Receiver<bool>,
 ) {
-    let deadline = Instant::now() + shared.limits.auth_timeout;
     let (logged_in, mut logged_in_rx) = watch::channel(false);
     let conn = Arc::new(Conn {
         logged_in,
@@ -128,8 +146,14 @@ pub(super) async fn connection(
         }
     };
     // Read ahead of the SSH library, so the agent leaving is seen even
-    // while a session holds the library up; stopped with the connection.
+    // before its turn and while a session holds the library up; stopped with
+    // the connection.
     let (socket, gone, logged_in, _read_ahead) = read_ahead(socket);
+    if !got_turn(&permit, gone.clone(), &mut stop).await {
+        return;
+    }
+    // From its turn, so that waiting for it takes nothing of the time to log in.
+    let deadline = Instant::now() + shared.limits.auth_timeout;
     let handler = RelayHandler::new(
         Arc::clone(&shared),
         Arc::clone(&conn),
@@ -387,11 +411,54 @@ mod tests {
 
     use super::super::{NOT_STARTED, SESSION_OVER};
     use super::{
-        Conn, OverOnDrop, Phase, Refusals, Relayed, login_refusal_throttle, no_more_use,
+        Conn, OverOnDrop, Phase, Refusals, Relayed, got_turn, login_refusal_throttle, no_more_use,
         write_refused_login,
     };
     use crate::audit::AuditLog;
     use crate::audit_throttle::AuditThrottles;
+    use crate::relay::read_ahead::AgentGone;
+    use crate::relay::session::PreAuthLimiter;
+    use crate::relay::{Pace, RelayLimits};
+
+    /// A connection that waits for its turn is over at once when its peer leaves or the
+    /// relay stops, and its place, here the only one, is free for the next.
+    #[tokio::test(start_paused = true)]
+    async fn leaving_or_stopping_ends_the_wait_for_a_turn() {
+        let once = Pace {
+            burst: 1,
+            every: Duration::from_hours(1),
+        };
+        let limiter = PreAuthLimiter::new(&RelayLimits {
+            max_unauthenticated: 1,
+            unauthenticated_pace: once,
+            unauthenticated_pace_per_ip: once,
+            ..RelayLimits::default()
+        });
+        let ip = std::net::IpAddr::from([192, 0, 2, 1]);
+        limiter.try_admit(ip).unwrap().turn().await;
+        let began = Instant::now();
+        for leaves in [true, false] {
+            let permit = limiter.try_admit(ip).expect("the place is free");
+            assert!(limiter.try_admit(ip).is_none());
+            let (gone, gone_rx) = watch::channel(false);
+            let (stop, mut stop_rx) = watch::channel(false);
+            let waiting = tokio::spawn(async move {
+                got_turn(&permit, AgentGone::new(gone_rx), &mut stop_rx).await
+            });
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(!waiting.is_finished());
+            if leaves {
+                gone.send_replace(true);
+            } else {
+                stop.send_replace(true);
+            }
+            assert!(!waiting.await.unwrap());
+        }
+        assert_eq!(began.elapsed(), Duration::from_secs(2));
+        // Neither took a turn: the next one is due when it was.
+        limiter.try_admit(ip).unwrap().turn().await;
+        assert_eq!(began.elapsed(), Duration::from_hours(1));
+    }
 
     fn conn() -> Conn {
         Conn {

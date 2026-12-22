@@ -326,7 +326,12 @@ holds the precise reason.
 (`WARDEN_RELAY_MAX_SESSIONS`, 1 to 1024). Before login, at most 10 connections
 overall and 5 per source address. Behind Tailscale Serve every peer arrives
 from `127.0.0.1`, so the per-address limit acts as a global limit of 5
-connections logging in at once.
+connections logging in at once. Connections that end without a login are also
+paced: 100 at once and then 5 a second per address, 200 at once and then 10 a
+second overall. Beyond that a new connection waits for its turn, in order,
+before the SSH library reads from it, and its 10 s to log in start then. It is
+not refused, because one client in a loop would otherwise take every turn from
+the agents that share its address. A login gives its turn back.
 
 **Flow control.** warden pulls data out of both SSH connections continuously
 and holds it in byte-bounded queues (2 MiB towards the target, 8 MiB towards
