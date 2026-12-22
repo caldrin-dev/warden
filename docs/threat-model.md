@@ -344,7 +344,7 @@ change.
   |---|---|---|---|
   | Proxied calls sent, per API grant | 10000 calls, 2 entries each (`proxy_call_started` and `proxy_call`) | about 7 MB (10000 × 680 bytes) | about 30 MB (20000 × 1.5 KB) |
   | Proxied calls refused before they start, per agent | 30 entries a minute, plus 1 `proxy_calls_refused_held` summary a minute | about 18 MB (44640 × 410 bytes) | about 67 MB (44640 × 1.5 KB) |
-  | Relay sessions started, per grant | 1000 sessions a UTC day (`WARDEN_RELAY_MAX_SESSIONS_PER_DAY`), 2 entries each (`relay_session_started` and `relay_session_ended`) | about 1 MB (1000 × 940 bytes) | about 2 MB (1000 × 1.95 KB) |
+  | Relay sessions started, per grant | 1000 sessions a UTC day (`WARDEN_RELAY_MAX_SESSIONS_PER_DAY`), counted before the start is recorded and not given back if the session then does not open, 2 entries each (`relay_session_started` and `relay_session_ended`) | about 1 MB (1000 × 940 bytes) | about 2 MB (1000 × 1.95 KB) |
   | Relay sessions refused after login, per grant | 30 entries a minute, plus 1 `relay_sessions_refused_held` summary a minute | about 13 MB (44640 × 290 bytes) | about 13 MB (44640 × 300 bytes) |
   | Relay logins refused, overall | 5 entries a minute per address (per /64 network for IPv6) and 10 overall, plus 1 `relay_logins_refused_held` summary a minute (its `peers` field at most 1025) | about 5 MB (15840 × 317 bytes) | about 5 MB (15840 × 330 bytes) |
 
@@ -868,8 +868,8 @@ These were recorded during implementation and are accepted for this release.
   and the injected header value from responses in the raw, UTF-16, UTF-32,
   base64, percent-encoded, JSON and HTML forms listed in the design, so a
   service that echoes its input does not hand the secret to the agent. The
-  agent may not send the headers that ask for a compressed answer or another
-  charset (`Accept-Encoding`, `Accept-Charset`, a `charset` in `Accept` or
+  agent may not send the headers that ask for a compressed answer, a part of one or another
+  charset (`Accept-Encoding`, `Range`, `If-Range`, `Request-Range`, `A-IM`, `Accept-Charset`, a `charset` in `Accept` or
   `Content-Type`), but a service can offer other ways, such as a query
   parameter. So answers are also read as UTF-16 and UTF-32, declared or not, and
   one that declares a charset redaction cannot read is refused. An answer in such
@@ -881,7 +881,9 @@ These were recorded during implementation and are accepted for this release.
   every transformation (encryption, hashing, other encodings, a secret split
   across calls) and, inside a larger base64 blob, at most 4 bits of the secret
   per side can remain at the boundary. Compressed responses are refused
-  because they cannot be inspected. The real control is the destination rule.
+  because they cannot be inspected, and so are answers that say they are partial, because
+  the secret could be split between two. An answer cut by a query parameter, such as a page
+  of a listing, does not say so and passes. The real control is the destination rule.
 - **Revoking stops a call in flight, but cannot undo it.** A revoke refuses new
   calls and stops those already out: the connection to the upstream closes and the
   agent gets a 409, including while a response is still arriving. A revocation does
@@ -917,15 +919,18 @@ These were recorded during implementation and are accepted for this release.
     secret, is dropped unread. The agent gets the fixed message, and the audit entry
     holds only the counts.
 - **An API grant has a daily limit of calls**, 10000 per UTC day by default
-  (`WARDEN_PROXY_MAX_CALLS_PER_DAY`), because each call that is sent writes two entries
+  (`WARDEN_PROXY_MAX_CALLS_PER_DAY`), because each call that starts writes two entries
   (`proxy_call_started` and `proxy_call`) and a looping agent could otherwise fill the disk
   that holds the audit log. It is counted per grant in the database, so a restart does not
   reset it. Past it, calls fail with a 429 until 00:00 UTC and the owner is notified once a
   day per grant, with `proxy_call_limit_reached` (the grant, the limit) and
-  `proxy_call_limit_notified` entries; other grants go on. A call refused before it
-  starts (by `proxy::check`, a changed secret, the calls in flight or an outage of the
-  backend) does not use the budget, and
-  its entry is limited instead: at most 30 `proxy_call` entries a minute per agent, with the
+  `proxy_call_limit_notified` entries; other grants go on. A call refused before it is
+  counted (by `proxy::check`, a changed secret, the calls in flight or an outage of the
+  backend) does not use the budget. It is counted just before `proxy_call_started` is
+  written, and not given back if it then is not sent: that entry could not be written, the
+  grant ended meanwhile, or the origin could not be reached. An outage of the log or of the
+  origin can so use up a day's calls, which fails closed. The entry of a call that did not
+  start is limited instead: at most 30 `proxy_call` entries a minute per agent, with the
   rest counted in one `proxy_calls_refused_held` entry per agent per minute, once the minute
   is over. A call that was sent always keeps both its entries. The limit bounds the log and
   does not limit what a grant may do: within it, an agent can make any call the grant allows.

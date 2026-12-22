@@ -8,7 +8,8 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http::header::{
-    ACCEPT_ENCODING, CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, TRANSFER_ENCODING,
+    ACCEPT_ENCODING, CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
+    TRANSFER_ENCODING,
 };
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use reqwest::{Certificate, Client, redirect};
@@ -91,6 +92,9 @@ pub enum ProxyError {
     /// The response is compressed, so redaction could not see into it.
     #[error("compressed responses are not supported")]
     Compressed,
+    /// The response is only a part, so the secret could be split between two.
+    #[error("partial responses are not supported")]
+    Partial,
     /// The response declares a charset redaction cannot read.
     #[error("the response's charset is not supported, ask for utf-8")]
     Charset,
@@ -117,6 +121,7 @@ impl ProxyError {
             | Self::Broken
             | Self::TooLarge(_)
             | Self::Compressed
+            | Self::Partial
             | Self::Charset
             | Self::PinnedCa => StatusCode::BAD_GATEWAY,
         }
@@ -167,6 +172,7 @@ pub async fn forward(
         let status = response.status();
         progress.response_started(status);
         refuse_encoded(response.headers())?;
+        refuse_partial(status, response.headers())?;
         let max = limits.max_response_bytes;
         if response
             .content_length()
@@ -276,6 +282,28 @@ fn refuse_encoded(headers: &HeaderMap) -> Result<(), ProxyError> {
     }
 }
 
+/// Refuse a response that says it is a part of one, or a difference from an earlier
+/// one, whatever was asked: status 206 or 226, a `Content-Range` or `IM` header, or
+/// one of the types made of byte ranges.
+fn refuse_partial(status: StatusCode, headers: &HeaderMap) -> Result<(), ProxyError> {
+    let of_ranges = headers.get_all(CONTENT_TYPE).iter().any(|value| {
+        value.as_bytes().split(|b| b",;".contains(b)).any(|part| {
+            let part = part.trim_ascii();
+            part.eq_ignore_ascii_case(b"multipart/byteranges")
+                || part.eq_ignore_ascii_case(b"multipart/x-byteranges")
+        })
+    });
+    if matches!(status, StatusCode::PARTIAL_CONTENT | StatusCode::IM_USED)
+        || headers.contains_key(CONTENT_RANGE)
+        || headers.contains_key("im")
+        || of_ranges
+    {
+        Err(ProxyError::Partial)
+    } else {
+        Ok(())
+    }
+}
+
 /// Response headers that describe the connection or the body's framing, not
 /// the response: never passed on. `Content-Length` is dropped too, since
 /// redaction may change the body's length.
@@ -346,7 +374,7 @@ mod tests {
     use base64::engine::general_purpose::STANDARD;
     use http::{HeaderMap, HeaderValue, StatusCode};
 
-    use super::{ProxyError, Upstream, redact_response, refuse_encoded};
+    use super::{ProxyError, Upstream, redact_response, refuse_encoded, refuse_partial};
     use crate::proxy::Needles;
 
     const SECRET: &str = "s3cr3t-value-0123";
@@ -379,6 +407,39 @@ mod tests {
             headers(&[("transfer-encoding", "gzip, chunked")]),
         ] {
             assert_eq!(refuse_encoded(&bad), Err(ProxyError::Compressed), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn partial_responses_are_refused() {
+        for ok in [
+            headers(&[]),
+            headers(&[("accept-ranges", "bytes")]),
+            headers(&[("content-type", "multipart/form-data; boundary=byteranges")]),
+        ] {
+            assert_eq!(refuse_partial(StatusCode::OK, &ok), Ok(()), "{ok:?}");
+        }
+        for bad in [
+            headers(&[("content-range", "bytes 0-9/40")]),
+            headers(&[("im", "range")]),
+            headers(&[("content-type", "multipart/byteranges; boundary=x")]),
+            headers(&[("content-type", "Multipart/X-ByteRanges;boundary=x")]),
+            headers(&[
+                ("content-type", "text/plain"),
+                ("content-type", "multipart/byteranges"),
+            ]),
+        ] {
+            assert_eq!(
+                refuse_partial(StatusCode::OK, &bad),
+                Err(ProxyError::Partial),
+                "{bad:?}"
+            );
+        }
+        for status in [StatusCode::PARTIAL_CONTENT, StatusCode::IM_USED] {
+            assert_eq!(
+                refuse_partial(status, &headers(&[])),
+                Err(ProxyError::Partial)
+            );
         }
     }
 

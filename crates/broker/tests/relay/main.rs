@@ -38,6 +38,7 @@ mod limits;
 mod serve;
 mod session;
 mod start;
+mod stuck_target;
 mod target_checks;
 mod teardown;
 
