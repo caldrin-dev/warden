@@ -200,7 +200,8 @@ pub async fn run(args: &[OsString]) -> ExitCode {
         Ok(Answer::Nothing) => return ExitCode::SUCCESS,
         Ok(Answer::NoPath) => {
             eprintln!(
-                "warden: git sent no repository path; run `warden setup github`, which sets \
+                "warden: git sent no repository path; run `warden setup github` (with \
+                 --local if only this repository uses warden), which sets \
                  credential.https://github.com.useHttpPath"
             );
             return ExitCode::SUCCESS;

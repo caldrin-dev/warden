@@ -276,7 +276,15 @@ pub(crate) enum SetupWhat {
     /// credential helper for GitHub over HTTPS, the only one git consults for it,
     /// and ~/.local/bin/gh a wrapper that runs the real gh with a token. Changes
     /// git's global configuration; never replaces a ~/.local/bin/gh it did not write.
-    Github,
+    Github {
+        /// Change this repository's configuration only: not the global one, and no gh
+        /// wrapper.
+        #[arg(long)]
+        local: bool,
+        /// Remove what --local wrote to this repository's configuration.
+        #[arg(long, requires = "local")]
+        undo: bool,
+    },
     /// Install the warden plugin for Claude Code, pinned to this version's release
     /// tag, by running `claude plugin`. Run it again after upgrading warden.
     Claude {

@@ -9,6 +9,9 @@
 //! on `PATH` at setup that is not this script. A `~/.local/bin/gh` this command did
 //! not write is never replaced. Everything is checked before anything changes,
 //! and every change is printed.
+//!
+//! With `--local` only the two git settings are written, and only to the current
+//! repository's configuration: see [`local`].
 
 use std::ffi::OsStr;
 use std::fs;
@@ -21,6 +24,9 @@ use anyhow::{Context as _, Result, anyhow, bail, ensure};
 pub use warden_agent_hook::context::helper_program;
 
 use crate::agent;
+use crate::setup_git::Scope;
+
+pub mod local;
 
 /// The git setting this sets.
 const HELPER_KEY: &str = "credential.https://github.com.helper";
@@ -101,6 +107,51 @@ fn existing(path: &Path) -> Result<Existing> {
     })
 }
 
+/// A `gh` wrapper this command wrote, and the programs it runs, each `None` when the
+/// script does not name it as this command writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wrapper {
+    pub path: PathBuf,
+    pub warden: Option<String>,
+    pub gh: Option<String>,
+}
+
+/// Where the wrapper goes in `home`.
+fn wrapper_path(home: &Path) -> PathBuf {
+    home.join(".local/bin/gh")
+}
+
+/// The wrapper this command wrote on this machine, if there is one.
+pub fn installed_wrapper() -> Option<Wrapper> {
+    let path = wrapper_path(&dirs::home_dir()?);
+    if !matches!(existing(&path), Ok(Existing::Ours)) {
+        return None;
+    }
+    let mut script = String::new();
+    fs::File::open(&path)
+        .ok()?
+        .take(MAX_WRAPPER_BYTES)
+        .read_to_string(&mut script)
+        .ok()?;
+    let (warden, gh) = wrapper_programs(&script);
+    Some(Wrapper { path, warden, gh })
+}
+
+/// The warden and the `gh` that `script`, a wrapper of this or an older version, runs.
+fn wrapper_programs(script: &str) -> (Option<String>, Option<String>) {
+    let between = |start: &str, end: &str| {
+        script.lines().find_map(|line| {
+            let (quoted, _) = line.strip_prefix(start)?.split_once(end)?;
+            // Quoted as in a helper value.
+            helper_program(&format!("!{quoted} git-credential"))
+        })
+    };
+    (
+        between("GH_TOKEN=\"$(", " github token"),
+        between("exec ", " \"$@\""),
+    )
+}
+
 /// Whether `path` is an executable regular file, following symlinks.
 pub(crate) fn is_executable(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -130,16 +181,20 @@ fn position(path_var: &OsStr, dir: &Path) -> Option<usize> {
     })
 }
 
-fn git_config(args: &[&str]) -> Result<Output> {
-    git_config_with(&|_| {}, args)
+fn git_config(scope: Scope, args: &[&str]) -> Result<Output> {
+    git_config_with(&|_| {}, scope, args)
 }
 
 /// [`git_config`], with `configure` setting up the command first.
-fn git_config_with(configure: &impl Fn(&mut Command), args: &[&str]) -> Result<Output> {
+fn git_config_with(
+    configure: &impl Fn(&mut Command),
+    scope: Scope,
+    args: &[&str],
+) -> Result<Output> {
     let mut cmd = Command::new("git");
     configure(&mut cmd);
     cmd.arg("config")
-        .arg("--global")
+        .arg(scope.flag())
         .args(args)
         .output()
         .context("cannot run git")
@@ -154,59 +209,154 @@ fn check_git(out: &Output, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// The values of [`HELPER_KEY`] in git's global configuration, in order.
-fn global_helpers() -> Result<Vec<String>> {
-    let out = git_config(&["--get-all", HELPER_KEY])?;
-    // 1: the key is not set.
-    match out.status.code() {
-        Some(0) => Ok(String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(ToOwned::to_owned)
-            .collect()),
-        Some(1) => Ok(Vec::new()),
-        _ => {
-            check_git(&out, &format!("--get-all {HELPER_KEY}"))?;
-            Ok(Vec::new())
-        }
-    }
+/// The values of `key` in git's configuration of `scope`, in order.
+fn values(scope: Scope, key: &str) -> Result<Vec<String>> {
+    values_with(&|_| {}, scope, &[], key)
 }
 
-/// Make [`HELPER_KEY`] exactly an empty value then `helper`, saying what changed.
-fn set_helper(helper: &str) -> Result<()> {
-    let wanted = [String::new(), helper.to_owned()];
-    let old = global_helpers()?;
+/// The values of [`USE_HTTP_PATH_KEY`] in git's configuration of `scope`, in order, each
+/// `true` or `false` however it is written.
+fn use_http_path_values(configure: &impl Fn(&mut Command), scope: Scope) -> Result<Vec<String>> {
+    values_with(configure, scope, &["--type=bool"], USE_HTTP_PATH_KEY)
+}
+
+/// [`values`], printed by git as `kind` says, with `configure` setting up the command.
+fn values_with(
+    configure: &impl Fn(&mut Command),
+    scope: Scope,
+    kind: &[&str],
+    key: &str,
+) -> Result<Vec<String>> {
+    let what = format!("--get-all {key}");
+    let args = [kind, &["--null", "--get-all", key]].concat();
+    let out = git_config_with(configure, scope, &args)?;
+    // 1: the key is not set.
+    if out.status.code() == Some(1) {
+        return Ok(Vec::new());
+    }
+    check_git(&out, &what)?;
+    let text = String::from_utf8(out.stdout)
+        .with_context(|| format!("git config {what}: a value is not valid UTF-8"))?;
+    Ok(text.split_terminator('\0').map(ToOwned::to_owned).collect())
+}
+
+/// Replace `old`, the values of `key` in `scope`, by `wanted`, printing `old`. The first of
+/// `wanted` takes the place of `old` in one write, so that stopping there loses no more.
+fn replace_values(scope: Scope, key: &str, old: &[String], wanted: &[String]) -> Result<()> {
+    for value in old {
+        println!("{key}: was {value:?}");
+    }
+    let Some((first, rest)) = wanted.split_first() else {
+        return unset_values(scope, key, old);
+    };
+    check_git(
+        &git_config(scope, &["--replace-all", key, first])?,
+        &format!("--replace-all {key}"),
+    )?;
+    for value in rest {
+        add_value(scope, key, value)?;
+    }
+    Ok(())
+}
+
+/// Remove `old`, all the values of `key` in `scope`, if there are any.
+fn unset_values(scope: Scope, key: &str, old: &[String]) -> Result<()> {
+    if old.is_empty() {
+        return Ok(());
+    }
+    check_git(
+        &git_config(scope, &["--unset-all", key])?,
+        &format!("--unset-all {key}"),
+    )
+}
+
+/// Add `value` to `key` in `scope`, after those it has there.
+fn add_value(scope: Scope, key: &str, value: &str) -> Result<()> {
+    check_git(
+        &git_config(scope, &["--add", key, value])?,
+        &format!("--add {key}"),
+    )
+}
+
+/// Make [`HELPER_KEY`] in `scope` exactly `before`, then an empty value, then `helper`,
+/// saying what changed. The empty value makes git ignore those of `before`.
+fn set_helper(scope: Scope, before: Vec<String>, helper: &str) -> Result<()> {
+    let mut wanted = before;
+    wanted.extend([String::new(), helper.to_owned()]);
+    let old = values(scope, HELPER_KEY)?;
     if old == wanted {
         println!("{HELPER_KEY}: already set");
         return Ok(());
     }
-    if !old.is_empty() {
-        for value in &old {
-            println!("{HELPER_KEY}: was {value:?}");
-        }
-        check_git(
-            &git_config(&["--unset-all", HELPER_KEY])?,
-            &format!("--unset-all {HELPER_KEY}"),
-        )?;
-    }
-    for value in &wanted {
-        check_git(
-            &git_config(&["--add", HELPER_KEY, value])?,
-            &format!("--add {HELPER_KEY}"),
-        )?;
-    }
+    replace_values(scope, HELPER_KEY, &old, &wanted)?;
     println!("{HELPER_KEY} = \"\" (git consults no helper configured before it for GitHub)");
     println!("{HELPER_KEY} = {helper}");
     Ok(())
 }
 
-/// Make [`USE_HTTP_PATH_KEY`] `true` in git's global configuration, saying so. With
-/// it git sends the repository path, which the helper needs to scope a token.
-fn set_use_http_path(configure: &impl Fn(&mut Command)) -> Result<()> {
+/// Make [`USE_HTTP_PATH_KEY`] `true` in git's global configuration, saying that it was
+/// `before`. With it git sends the repository path, which the helper needs to scope a token.
+fn set_use_http_path(configure: &impl Fn(&mut Command), before: &[String]) -> Result<()> {
+    let scope = Scope::Global;
+    for old in before {
+        println!("{USE_HTTP_PATH_KEY}: was {old}");
+    }
     check_git(
-        &git_config_with(configure, &["--replace-all", USE_HTTP_PATH_KEY, "true"])?,
+        &git_config_with(
+            configure,
+            scope,
+            &["--replace-all", USE_HTTP_PATH_KEY, "true"],
+        )?,
         &format!("--replace-all {USE_HTTP_PATH_KEY}"),
     )?;
     println!("{USE_HTTP_PATH_KEY} = true");
+    Ok(())
+}
+
+/// Refuse to call a setup done that git does not follow, now that `scope` is written. An
+/// entry that git reads after warden's still has its say, and may serve other hosts, so
+/// setup does not touch it: it moves its own settings after it where it can.
+fn ensure_in_force(scope: Scope) -> Result<()> {
+    use crate::doctor::github::{in_the_way, is_in, leftover_action};
+    let check = || {
+        in_the_way(scope)
+            .map_err(|reason| anyhow!("the settings were written, but not checked: {reason}"))
+    };
+    let mut left = check()?;
+    if left.iter().any(|entry| is_in(entry, scope)) {
+        write_again_at_the_end(scope)?;
+        left = check()?;
+        if !left.iter().any(|entry| is_in(entry, scope)) {
+            println!(
+                "{HELPER_KEY} and {USE_HTTP_PATH_KEY}: moved to the end of the file, as git goes \
+                 by what it reads last"
+            );
+        }
+    }
+    ensure!(
+        left.is_empty(),
+        "the settings above were written, but git does not take its GitHub credential from this \
+         warden alone. {}",
+        leftover_action(&left, scope)
+    );
+    Ok(())
+}
+
+/// Remove both settings from `scope` and add them again with the same values. Git drops a
+/// section left empty and adds a new one at the end of the file, but keeps one that holds
+/// another setting or a comment where it is. The helper is never there without
+/// `useHttpPath`, as [`local::undo`] relies on.
+fn write_again_at_the_end(scope: Scope) -> Result<()> {
+    let helpers = values(scope, HELPER_KEY)?;
+    let paths = use_http_path_values(&|_| {}, scope)?;
+    for (key, values) in [(HELPER_KEY, &helpers), (USE_HTTP_PATH_KEY, &paths)] {
+        replace_values(scope, key, values, &[])?;
+    }
+    for (key, values) in [(USE_HTTP_PATH_KEY, &paths), (HELPER_KEY, &helpers)] {
+        for value in values {
+            add_value(scope, key, value)?;
+        }
+    }
     Ok(())
 }
 
@@ -262,12 +412,20 @@ fn printable(path: &Path, what: &str) -> Result<String> {
 /// # Errors
 /// If `~/.local/bin/gh` exists and this command did not write it, or this program
 /// cannot be located, nothing is changed. If git refuses a value or the wrapper
-/// cannot be written, the message says so; what was changed before stays changed.
+/// cannot be written, the message says so; what was changed before stays changed. If
+/// another entry of git's configuration keeps it from asking warden alone, everything is
+/// written and the message names the entry.
 pub fn run() -> Result<()> {
+    write()?;
+    ensure_in_force(Scope::Global)
+}
+
+/// Write git's settings and the wrapper.
+fn write() -> Result<()> {
     let (exe, notice) = this_exe()?;
     let home = dirs::home_dir().context("cannot determine the home directory")?;
+    let wrapper = wrapper_path(&home);
     let bin = home.join(".local/bin");
-    let wrapper = bin.join("gh");
     if existing(&wrapper)? == Existing::Foreign {
         bail!(
             "{} exists and was not written by warden, so nothing was changed. Move it away, \
@@ -280,8 +438,12 @@ pub fn run() -> Result<()> {
         .map(|(index, gh)| printable(&gh, "gh").map(|text| (index, text)))
         .transpose()?;
 
-    set_helper(&helper_value(&exe))?;
-    set_use_http_path(&|_| {})?;
+    // Git refuses a value that is not a boolean, so this comes before any change.
+    let use_http_path =
+        use_http_path_values(&|_| {}, Scope::Global).context("nothing was changed")?;
+
+    set_helper(Scope::Global, Vec::new(), &helper_value(&exe))?;
+    set_use_http_path(&|_| {}, &use_http_path)?;
     if let Some(notice) = notice {
         println!("{notice}");
     }
@@ -321,7 +483,8 @@ mod tests {
 
     use super::{
         Existing, MARKER, USE_HTTP_PATH_KEY, existing, find_real_gh, helper_program, helper_value,
-        is_ours, position, set_use_http_path, shell_quote, wrapper_script, write_wrapper,
+        is_ours, position, set_use_http_path, shell_quote, wrapper_programs, wrapper_script,
+        write_wrapper,
     };
 
     #[test]
@@ -396,18 +559,40 @@ mod tests {
             String::from_utf8(out.stdout).unwrap()
         };
         assert_eq!(read(), "");
-        set_use_http_path(&isolated).unwrap();
+        set_use_http_path(&isolated, &[]).unwrap();
         assert_eq!(read(), "true\n");
         // Again, and over a value of another kind.
-        set_use_http_path(&isolated).unwrap();
+        set_use_http_path(&isolated, &[]).unwrap();
         assert_eq!(read(), "true\n");
         fs::write(
             &file,
             "[credential \"https://github.com\"]\n\tuseHttpPath = false\n",
         )
         .unwrap();
-        set_use_http_path(&isolated).unwrap();
+        set_use_http_path(&isolated, &[]).unwrap();
         assert_eq!(read(), "true\n");
+    }
+
+    #[test]
+    fn a_wrapper_gives_back_the_programs_it_runs() {
+        let current = wrapper_script("/a b/it's/warden", "/usr/bin/gh");
+        // As written before the wrapper passed on gh's arguments.
+        let older = current.replace(" --gh-args -- \"$@\"", "");
+        assert_ne!(current, older);
+        for script in [current, older] {
+            assert_eq!(
+                wrapper_programs(&script),
+                (
+                    Some("/a b/it's/warden".to_owned()),
+                    Some("/usr/bin/gh".to_owned())
+                ),
+                "{script}"
+            );
+        }
+        assert_eq!(
+            wrapper_programs("#!/bin/sh\nexec gh \"$1\"\n"),
+            (None, None)
+        );
     }
 
     #[test]
