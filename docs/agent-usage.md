@@ -1127,13 +1127,14 @@ Do not turn the helper off, give git another credential or ask for a token anoth
 past this. `warden doctor` checks the setup (the `github.token` check), and the owner sees
 every token minted in the audit log.
 
-**Revoking and tokens.** A grant that is revoked or ends stops new tokens at once, but a
-token already minted works until GitHub ends it, at most an hour later. Revocation
-stops broker reuse immediately. A token cached locally by a key or bearer login is
-served for the rest of its hour even after the owner revokes in the approval UI. `warden
+**Revoking, expiry and tokens.** A grant that is revoked or expires stops new tokens at
+once, but a token already minted works until GitHub ends it, an hour after it was minted:
+up to an hour past the grant's end. The broker stops reusing tokens immediately. A token
+cached locally by a key or bearer login is served while it has 5 minutes left, also after
+the grant expired or the owner revoked it in the approval UI. `warden
 revoke <grant>` on this machine deletes it. The owner is told a few days before a GitHub
 token grant ends and can renew it from the approval UI with a passkey; otherwise the next
-call after it ends asks the owner again, and approving a new grant ends the old one.
+call after it ends that needs a new token asks the owner again, and approving a new grant ends the old one.
 
 ## Ending a grant
 
@@ -1233,8 +1234,9 @@ never try to get around warden by any other route.
 - **Revoking a proxied call in flight cannot undo it.** The call stops, but the API
   may already have acted on it.
 - **Revoking commit signing does not undo a signature.** It stops new ones.
-- **Revoking a GitHub token grant does not recall a token already minted.** It stops new
-  ones. A token already out works for up to an hour, for its repository, and can still open new
+- **Revoking a GitHub token grant, or letting it expire, does not recall a token already
+  minted.** It stops new ones. A token already out works for up to an hour after the grant's
+  end, for its repository, and can still open new
   issues (and, to be assumed, comment) on public repositories, installed or not.
 - **Revoking does not invalidate an issued certificate** on the target
   ([issue #35][i35]).

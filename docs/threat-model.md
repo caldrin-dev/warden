@@ -50,7 +50,8 @@ warden does **not** protect against:
 - **A GitHub token an agent already holds.** A token lasts an hour, covers one
   repository of its grant, can still open issues (and, to be assumed, comment) on public
   repositories, including ones the GitHub App is not installed on, and is a bearer secret the agent has:
-  revoking its grant stops new tokens, not that one. See [GitHub tokens](#github-tokens).
+  revoking its grant, or the grant expiring, stops new tokens, not that one, so it can
+  work for up to an hour past the grant's end. See [GitHub tokens](#github-tokens).
 - **Keeping what warden covers from its own agents.** Any enrolled agent can list the
   targets and API secrets the owner has not hidden, with their addresses by default, and ask
   whether warden covers a repository it names. See
@@ -1227,9 +1228,11 @@ What an attacker gets, and what stops it:
   opening pull requests and editing issues. Pushes to a protected default branch are stopped
   by the repository's rules on GitHub, and not by warden. A repository whose content runs as
   the owner must not allow more than pull requests, and a pull request there is code to read.
-- **Revoking cannot recall a token already minted.** It stops the next mint at once,
-  including one finishing when the revocation lands: that token is not given out. A token
-  already out lives until GitHub ends it, at most an hour, and the agent may hold one for
+- **Neither revoking nor expiry recalls a token already minted.** The grant's end stops
+  the next mint at once, including one finishing when the grant is revoked or expires:
+  that token is not given out. A token already out lives until GitHub ends it, an hour
+  after it was minted, so one minted just before the grant expires or is revoked works
+  for up to an hour past that end. The agent may hold one for
   each repository it asked for. Device clients can request reuse in broker
   memory. The broker retains up to 256 audited tokens and sweeps those with
   less than five minutes left. It admits up to 32 pending scopes and 32
@@ -1238,7 +1241,8 @@ What an attacker gets, and what stops it:
   remains in memory. The server logs reuse without creating another mint
   audit event. Key and bearer logins keep the tokens in `github-token.json` in the CLI's
   state directory (mode 0600, for that agent and broker, one per repository and permission set), and
-  serves each for the rest of its hour after the owner revokes in the approval UI, as nothing
+  serves each without asking the broker while it has 5 minutes left, also after the grant
+  expired or the owner revoked it in the approval UI, as nothing
   tells the CLI. `warden revoke` on the agent's machine drops it. An owner who must end a
   token at once suspends the App or removes its installation on GitHub, which ends the tokens
   of every agent.

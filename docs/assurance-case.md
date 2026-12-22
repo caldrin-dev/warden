@@ -241,6 +241,38 @@ proxied call belong to the agent, and the commands of a relay session or
 certificate login are not inspected. The
 [threat model](threat-model.md#proxy-mode-residual-risks) records both.
 
+### SSH input before login
+
+The relay's port takes SSH from peers who have not logged in. **`russh` parses
+that input, not warden**: the version line, packet framing and decryption, key
+exchange, and the login requests, including public keys and certificates (it
+verifies a certificate's signature before warden refuses the login) and the
+password and keyboard-interactive forms, which warden does not offer. Channels
+and session requests are handled only after login.
+
+warden's own code sees two values from such a peer. The user name must be a
+target name (`TargetName`, which the `validated_names` fuzz target covers), and
+warden records only that name, or a fixed placeholder for one that is not valid. The
+public key, as `russh` decoded it, must be Ed25519 and match an approved grant.
+**Decision: warden has no fuzz target of its own for the SSH wire format**, as it
+would test `russh`, not code of warden's.
+
+What limits an attacker here:
+
+- at most 10 connections logging in at once, and 5 per address
+  ([one shared limit behind Tailscale Serve](threat-model.md#relay-mode-residual-risks));
+- 10 seconds to log in, version exchange included, and 3 refused attempts;
+- 64 KiB read ahead of `russh` per connection, and `russh`'s own packet size cap;
+- `russh` pinned to an exact version, checked for advisories by `cargo deny` in
+  CI and nightly;
+- the tailnet policy in front of the port, and the relay being optional.
+
+**What this does not cover:** a flaw in `russh` or the libraries under it that no
+advisory reports yet. warden does not fuzz them. These limits bound how long and
+how often a peer can try, not what a memory or CPU bug in the parser can use: a
+panic ends that connection's task, but a stack overflow or memory exhaustion
+would end the broker.
+
 ## 5. Common weaknesses
 
 Using [CWE](https://cwe.mitre.org/) names. "Not applicable" means the code has no
@@ -484,8 +516,10 @@ It too applies to new logins only.
   is bumped from the release's signed manifest, and the tap's required checks verify
   it against that manifest before it merges
   ([caldrin-dev/homebrew-tap](https://github.com/caldrin-dev/homebrew-tap)).
-- **Fuzzing and coverage**: a scheduled job fuzzes part of the code that parses
-  untrusted input ([#91](https://github.com/caldrin-dev/warden/issues/91)), and CI
+- **Fuzzing and coverage**: a scheduled job fuzzes the code of warden's own that
+  parses the input easiest to reach (the targets are in
+  [`fuzz/`](../fuzz/Cargo.toml)). The SSH wire format is
+  [`russh`'s to parse](#ssh-input-before-login). CI
   measures coverage and fails below 80% of lines
   ([#97](https://github.com/caldrin-dev/warden/issues/97)).
 - **Not yet in place**: an independent review.
