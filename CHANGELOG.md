@@ -11,13 +11,17 @@ All notable changes to this project are recorded here. The format follows
 - `warden-server audit accept` takes a new audit log after the old one was archived, or
   what is left after a loss. It first says what is missing, and the log then records it.
 - `warden-server audit verify` also checks that the log holds the last entry the database
-  knows, when `WARDEN_DB_PATH` is set.
+  knows, when `WARDEN_DB_PATH` is set. It fails if that database is missing or cannot be
+  read.
 
 ### Fixed
 
 - One waiting audit entry that cannot be written, for example after a downgrade, no
   longer keeps those after it out of the audit log. The grants page still warns about it.
   Later revocations that are on record no longer report that they are not.
+
+### Security
+
 - The release workflow passes image digests between jobs as job outputs
   and refuses to move the image tag of a published version.
   `scripts/sign-release.sh` also requires GitHub to hold the same signed
@@ -25,9 +29,6 @@ All notable changes to this project are recorded here. The format follows
 - The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
   (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
   change needs no database migration.
-
-### Security
-
 - The broker no longer adds to an audit log that was cut, emptied, moved, replaced or
   restored from an older copy. The database now keeps the last entry of the log (new
   migration 0018), and the server and every `warden-server` command that writes to the log

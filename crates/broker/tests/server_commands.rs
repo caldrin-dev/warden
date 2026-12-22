@@ -105,6 +105,52 @@ fn revoking_an_agent_is_on_record_when_the_log_works() {
     );
 }
 
+/// The command is a check, so it must not pass when it could not make all of it.
+#[test]
+fn verifying_fails_when_the_database_cannot_be_read() {
+    let server = Server::new();
+    server.succeeds(&["agent", "add", "build-agent"]);
+    let database = server.path("db.sqlite");
+    // With its WAL and SHM files, which `SQLite` would still read it from.
+    for suffix in ["", "-wal", "-shm"] {
+        match std::fs::remove_file(server.path(&format!("db.sqlite{suffix}"))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("{suffix}: {e}"),
+            _ => {}
+        }
+    }
+    let missing = server.run(&["audit", "verify"]);
+    assert!(!database.exists());
+    std::fs::write(&database, "not a database. ".repeat(16)).unwrap();
+    let unreadable = server.run(&["audit", "verify"]);
+    for (case, output) in [("missing", missing), ("unreadable", unreadable)] {
+        assert!(
+            !output.status.success(),
+            "{case}: {}{}",
+            stdout(&output),
+            stderr(&output)
+        );
+        assert!(
+            !stdout(&output).contains("audit log ok"),
+            "{}",
+            stdout(&output)
+        );
+        let said = stderr(&output);
+        assert!(said.contains("against the database"), "{said}");
+    }
+}
+
+#[test]
+fn verifying_says_when_the_database_knows_no_entry() {
+    let server = Server::new();
+    server.succeeds(&["agent", "list"]);
+    std::fs::write(server.path("audit.log"), "").unwrap();
+    let said = stdout(&server.succeeds(&["audit", "verify"]));
+    assert!(said.contains("knows no entry yet"), "{said}");
+    server.succeeds(&["agent", "add", "build-agent"]);
+    let said = stdout(&server.succeeds(&["audit", "verify"]));
+    assert!(!said.contains("knows no entry yet"), "{said}");
+}
+
 /// The first `n` lines of `log`.
 fn first_lines(log: &str, n: usize) -> String {
     log.split_inclusive('\n').take(n).collect()

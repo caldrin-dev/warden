@@ -956,7 +956,11 @@ docker compose run --rm warden audit accept --last-entry <number>
 docker compose start warden
 ```
 
-The number is the one `audit verify` counted: if it is not, stop and find out why.
+The number is the one `audit verify` counted: if it is not, stop and find out why. One
+case is normal: after a crash between the write to the log and the write to the database,
+the log is one entry ahead. Then put the file back, start and stop warden once, which
+brings them level, and begin again.
+
 `audit accept` creates the new file, whose chain starts again at entry 1. That entry,
 `audit_log_accepted`, holds the number and hash of the archive's last entry. Keep the
 archives somewhere the warden host cannot modify.
@@ -1011,7 +1015,8 @@ has the missing entries. Then move the damaged file away and accept a new log, a
 Restore the database and the audit log from the same backup. A database older than the log
 is accepted, because the log still holds the entry it knows. A log older than the database
 is refused, as above. So is the current log if the database is from before the log was last
-archived: check that `audit accept` names the last entry of that archive, then accept it.
+archived. `audit accept` then names the last entry known when that backup was made: check
+that the archive holds an entry with that number and hash, then accept it.
 
 ### Upgrades
 

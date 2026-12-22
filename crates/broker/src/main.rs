@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use sqlx::SqlitePool;
 use tokio::net::TcpListener;
@@ -106,7 +106,8 @@ enum PasskeyCommand {
 #[derive(Subcommand)]
 enum AuditCommand {
     /// Verify the audit log's hash chain and, with `WARDEN_DB_PATH`, that it
-    /// holds the last entry the database knows.
+    /// holds the last entry the database knows. Fails if that database cannot be
+    /// read.
     Verify,
     /// Accept a log without the last entry the database knows: a new one after
     /// archiving the old, or what is left after a loss. Stop warden first. Without
@@ -348,34 +349,42 @@ async fn agent(command: AgentCommand) -> Result<()> {
 }
 
 /// Verify the log and, if the database is configured, that it holds the last entry
-/// the database knows and that no entry is waiting there to be written. The database
-/// is optional and not changed.
+/// the database knows, and say if entries are waiting there to be written. A
+/// configured database that cannot be read fails the check. The database is not
+/// changed.
 async fn verify_audit() -> Result<()> {
     let path = audit_path()?;
-    let db = db_path().ok();
-    // Read before the log, which a running server may add to meanwhile.
-    let known = match &db {
-        Some(db) => audit::known_entry_read_only(db)
-            .await
-            .unwrap_or_else(|reason| {
-                eprintln!("could not check the log against the database: {reason}");
-                None
-            }),
-        None => None,
-    };
-    let count = audit::verify_holding(&path, known.as_ref())
-        .with_context(|| format!("verifying {}", path.display()))?;
-    println!("audit log ok: {count} entries");
-    let Some(db) = db else {
+    let verifying = || format!("verifying {}", path.display());
+    let Ok(db) = db_path() else {
+        let count = audit::verify_holding(&path, None).with_context(verifying)?;
+        println!("audit log ok: {count} entries");
         return Ok(());
     };
-    match requests::revocation::count_waiting_read_only(&db).await {
-        Ok(0) => {}
-        Ok(n) => eprintln!(
-            "warning: {n} entries are waiting in the database and are not in this log yet: a \
-             running server writes them once the log works"
-        ),
-        Err(reason) => eprintln!("could not check for entries waiting in the database: {reason}"),
+    // Read before the log, which a running server may add to meanwhile.
+    let known = audit::known_entry_read_only(&db).await;
+    // A damaged log is reported even when the database cannot be read.
+    let wanted = known.as_ref().ok().and_then(Option::as_ref);
+    let count = audit::verify_holding(&path, wanted).with_context(verifying)?;
+    let unchecked = |reason| {
+        anyhow!(
+            "the chain of {count} entries is intact, but it could not be checked against the \
+             database {}: {reason}",
+            db.display()
+        )
+    };
+    let known = known.map_err(unchecked)?;
+    let waiting = requests::revocation::count_waiting_read_only(&db)
+        .await
+        .map_err(unchecked)?;
+    println!("audit log ok: {count} entries");
+    if known.is_none() {
+        println!("the database knows no entry yet, so a log cut at the end of an entry would pass");
+    }
+    if waiting > 0 {
+        eprintln!(
+            "warning: {waiting} entries are waiting in the database and are not in this log yet: \
+             a running server writes them once the log works"
+        );
     }
     Ok(())
 }
