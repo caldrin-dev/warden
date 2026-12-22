@@ -26,6 +26,9 @@ All notable changes to this project are recorded here. The format follows
 
 - `warden list --json` writes control and invisible characters in the broker's
   answer as `\u` escapes, so they do not reach the terminal. The data is unchanged.
+- The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
+  (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
+  change needs no database migration.
 
 ## [0.27.0] - 2026-12-19
 
