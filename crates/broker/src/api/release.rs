@@ -7,21 +7,33 @@
 //! compare them with what the owner approved (409), run the read-only checks, claim
 //! the step (409), sign if the step signs, write `release_step_started` and check
 //! the grant again, act on GitHub, audit the result, and end the grant if that was
-//! its last step. A step that fails after its claim stays used. Nothing GitHub said, and nothing about
-//! the keys, appears in an error, a log line or the audit log.
+//! its last step. Nothing GitHub said, and nothing about the keys, appears in an error,
+//! a log line or the audit log.
+//!
+//! A step that fails after its claim stays used. The code after the claim returns only a
+//! [`StepFailure`], so that no such failure looks like one worth a repeat, and [`end`]
+//! records it. A step whose task dies after the claim is recorded by [`supervised()`]. The
+//! work before and after the claim is limited in time, so that the answer reaches a client
+//! that still waits for it.
 
+mod failure;
 mod manifest;
 mod publish;
+mod supervised;
 
+use self::failure::{StepError, StepFailure, end};
 pub(super) use self::manifest::manifest;
 pub(super) use self::publish::publish;
+use self::supervised::{Progress, Recorded, supervised};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
+use tokio::time::Instant;
+use warden_broker_proto::AgentName;
 use warden_broker_proto::release::{
-    NO_ACTIVE_GRANT, NOT_CONFIGURED, ReleaseTarget, STEP_DONE, STEP_NOT_IN_GRANT, TagResponse,
+    NO_ACTIVE_GRANT, NOT_CONFIGURED, ReleaseTarget, STEP_DONE, STEP_NOT_IN_GRANT, STEP_USED,
+    TagResponse,
 };
-use warden_broker_proto::{AgentName, Id};
 
 use super::{ApiJson, Failure, POLICY_CHANGED};
 use crate::AppState;
@@ -30,30 +42,37 @@ use crate::github_release::{CreateTag, GithubError, ReleaseClient};
 use crate::identity::AuthedAgent;
 use crate::policy::{PolicyError, ReleaseAppKey, ReleaseSigningKey};
 use crate::release_signing::{sign_tag, tag_object_id, tag_payload};
-use crate::requests::{ActiveRelease, ReleasePolicy, ReleaseStep, RequestError};
+use crate::requests::{ActiveRelease, ReleasePolicy, ReleaseStep, RequestError, RunningRelease};
 
-/// What the agent is told when GitHub could not do what was asked. Fixed: nothing
-/// GitHub said is passed on.
-const GITHUB_UNAVAILABLE: &str = "GitHub could not complete the step; try again later";
+/// What the agent is told when GitHub failed, or the time for the checks ran out, before
+/// the step was claimed. Reading the keys takes from that time too, so this does not blame
+/// GitHub alone. Fixed: nothing GitHub said is passed on.
+const NOT_CHECKED: &str = "the checks before the step did not finish: GitHub could not be read, or \
+                           the time ran out; nothing was used, try again later";
+/// Another step of the same grant is running. It may be the step asked for, whose
+/// caller stopped waiting.
+const STEP_RUNNING: &str = "another call for this release is still running, and this one used \
+                            nothing; once it has finished, check the release on GitHub before \
+                            you call again";
 /// The tag already exists, or is not at the commit the owner approved.
 const TAG_EXISTS: &str = "the tag already exists";
 /// The approved commit is no longer on the default branch.
 const COMMIT_MOVED: &str = "the approved commit is not on the repository's default branch";
-/// GitHub made a tag object other than the one the broker signed.
-const TAG_DIFFERS: &str = "GitHub did not create the tag that was signed";
 /// What the body of a step must be.
-pub(super) const BAD_BODY: &str = "the request body is not valid";
+const BAD_BODY: &str = "the request body is not valid";
 
-pub(super) fn refused(status: StatusCode, message: impl Into<String>) -> Failure {
+fn refused(status: StatusCode, message: impl Into<String>) -> Failure {
     Failure::Client(status, message.into())
 }
 
 /// A grant, the key and the App as they are now, once they agree with what the
-/// owner approved.
-pub(super) struct Ready {
-    pub(super) release: ActiveRelease,
-    pub(super) key: ReleaseSigningKey,
-    pub(super) app: ReleaseAppKey,
+/// owner approved. No other step of the grant runs while `release` is held.
+struct Ready {
+    release: RunningRelease,
+    key: ReleaseSigningKey,
+    app: ReleaseAppKey,
+    /// When the step must have been claimed.
+    claim_by: Instant,
 }
 
 /// `POST /v1/release/tag`: sign the tag and create it. Runs on its own task, so that
@@ -67,52 +86,28 @@ pub(super) async fn tag(
 ) -> Result<Json<TagResponse>, Failure> {
     let body = body.map(|ApiJson(target)| target);
     let key = identity.map(|axum::Extension(id)| id.0);
-    tokio::spawn(audited(state, agent, key, body))
-        .await
-        .map_err(|_| Failure::Request(RequestError::Internal("release step task failed")))?
-        .map(Json)
-}
-
-async fn audited(
-    state: AppState,
-    agent: AgentName,
-    key: Option<String>,
-    body: Result<ReleaseTarget, Failure>,
-) -> Result<TagResponse, Failure> {
-    let mut grant_id = None;
-    let result = create_tag(&state, &agent, key.as_deref(), body, &mut grant_id).await;
-    if let Err(failure) = &result {
-        record_refusal(&state, &agent, ReleaseStep::Tag, grant_id, failure).await;
-    }
-    result
-}
-
-/// Log and audit (throttled) that `failure` refused `step`.
-pub(super) async fn record_refusal(
-    state: &AppState,
-    agent: &AgentName,
-    step: ReleaseStep,
-    grant_id: Option<Id>,
-    failure: &Failure,
-) {
-    let reason = failure.outcome();
-    tracing::info!(agent = %agent, step = step.name(), reason = %reason, "release step refused");
-    state
-        .requests
-        .record_release_refusal(agent, grant_id, step.name(), reason)
-        .await;
+    supervised(
+        state,
+        agent,
+        ReleaseStep::Tag,
+        |state, agent, progress| async move {
+            create_tag(&state, &agent, key.as_deref(), body, &progress).await
+        },
+    )
+    .await
 }
 
 /// Find the grant `agent` holds for `target` and check that `step` may run under
-/// what is configured now. Sets `seen` as soon as a grant is found.
-pub(super) async fn prepare(
+/// what is configured now. Tells `progress` as soon as a grant is found.
+async fn prepare(
     state: &AppState,
     agent: &AgentName,
     authenticated_key: Option<&str>,
     target: Result<ReleaseTarget, Failure>,
     step: ReleaseStep,
-    seen: &mut Option<Id>,
+    progress: &Progress,
 ) -> Result<(ReleaseTarget, Ready), Failure> {
+    let claim_by = Instant::now() + state.github.step_limits().before_claim;
     // Fixed text, as it goes in the audit log: a parser's message can quote the body.
     let target = target.map_err(|failure| match failure {
         Failure::Client(status, _) => refused(status, BAD_BODY),
@@ -124,7 +119,7 @@ pub(super) async fn prepare(
         .active_release(agent, &target.repository, &target.tag)
         .await?
         .ok_or_else(|| refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT))?;
-    *seen = Some(release.grant_id().clone());
+    progress.found(release.grant_id().clone());
     if !state
         .requests
         .automatic_grant_key_matches(release.grant_id(), agent, authenticated_key)
@@ -135,6 +130,10 @@ pub(super) async fn prepare(
     if !step.covered_by(&release.grant().steps) {
         return Err(refused(StatusCode::CONFLICT, STEP_NOT_IN_GRANT));
     }
+    let release = state
+        .requests
+        .start_step(release)
+        .ok_or_else(|| refused(StatusCode::CONFLICT, STEP_RUNNING))?;
     let key = state
         .backend
         .release_signing(&release.grant().repository)
@@ -148,12 +147,18 @@ pub(super) async fn prepare(
     if ReleasePolicy::new(&key, &app, &release.grant().tag).digest() != release.grant().digest {
         return Err(refused(StatusCode::CONFLICT, POLICY_CHANGED));
     }
-    // Said before GitHub is asked anything: a step done is done, whatever GitHub
+    // Said before GitHub is asked anything: a step used is used, whatever GitHub
     // looks like now.
     if state.requests.step_claimed(&release, step).await? {
-        return Err(refused(StatusCode::CONFLICT, STEP_DONE));
+        return Err(used(state, &release, step).await?);
     }
-    Ok((target, Ready { release, key, app }))
+    let ready = Ready {
+        release,
+        key,
+        app,
+        claim_by,
+    };
+    Ok((target, ready))
 }
 
 fn not_configured(e: PolicyError) -> Failure {
@@ -165,21 +170,50 @@ fn not_configured(e: PolicyError) -> Failure {
     }
 }
 
-/// Claim `step` of `release`. A revocation since the grant was read gives the same
-/// refusal as no grant; any other reason the claim fails is that the step was used.
-pub(super) async fn claim(
+/// A client for the repository of `release`, whose calls end at `claim_by`.
+async fn connect<'a>(
+    state: &'a AppState,
+    agent: &AgentName,
+    release: &ActiveRelease,
+    app: ReleaseAppKey,
+    step: ReleaseStep,
+    claim_by: Instant,
+) -> Result<ReleaseClient<'a>, Failure> {
+    let repository = &release.grant().repository;
+    let connecting = ReleaseClient::connect(&state.github, &app, repository, state.clock.now());
+    tokio::time::timeout_at(claim_by, connecting)
+        .await
+        .unwrap_or(Err(GithubError::Unreachable))
+        .map(|github| github.until(claim_by))
+        .map_err(|e| github_failed(agent, step, &e))
+}
+
+/// Claim `step` of `release`, tell `progress`, and give back `github` with the time the
+/// claimed step has.
+/// A revocation since the grant was read gives the same refusal as no grant. Nothing is
+/// claimed once the time of `github` is over, as the caller may have stopped waiting; any
+/// other reason the claim fails is that the step was used.
+async fn claim<'a>(
     state: &AppState,
     agent: &AgentName,
     target: &ReleaseTarget,
     release: &ActiveRelease,
     step: ReleaseStep,
-) -> Result<(), Failure> {
+    github: ReleaseClient<'a>,
+    progress: &Progress,
+) -> Result<ReleaseClient<'a>, Failure> {
+    github
+        .in_time(async {})
+        .await
+        .map_err(|e| github_failed(agent, step, &e))?;
     if state
         .requests
         .claim_step(release, step, state.clock.now())
         .await?
     {
-        return Ok(());
+        progress.claimed(release.clone());
+        let deadline = Instant::now() + state.github.step_limits().after_claim;
+        return Ok(github.until(deadline));
     }
     let still_active = state
         .requests
@@ -187,7 +221,7 @@ pub(super) async fn claim(
         .await?
         .is_some_and(|active| active.grant_id() == release.grant_id());
     Err(if still_active {
-        refused(StatusCode::CONFLICT, STEP_DONE)
+        used(state, release, step).await?
     } else {
         refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT)
     })
@@ -197,14 +231,18 @@ pub(super) async fn claim(
 /// that the grant is still active: nothing signed leaves the broker, and GitHub is
 /// not changed, unless both hold. `signed` is what the release key signed for the
 /// step, if anything.
-pub(super) async fn record_start(
+async fn record_start(
     state: &AppState,
     agent: &AgentName,
     release: &ActiveRelease,
     step: ReleaseStep,
     signed: Option<String>,
-) -> Result<(), Failure> {
+) -> Result<(), StepFailure> {
     let grant = release.grant();
+    let not_started = |e: RequestError| {
+        tracing::error!(grant = %release.grant_id(), step = step.name(), error = %e, "could not start a claimed release step");
+        StepFailure::NotStarted
+    };
     state
         .audit
         .append(AuditEvent::ReleaseStepStarted {
@@ -216,24 +254,59 @@ pub(super) async fn record_start(
             signed,
         })
         .await
-        .map_err(RequestError::from)?;
+        .map_err(|e| not_started(e.into()))?;
     // Writing the log can take long, and a revocation does not wait for it.
     let still_active = state
         .requests
         .active_release(agent, &grant.repository, &grant.tag)
-        .await?
+        .await
+        .map_err(not_started)?
         .is_some_and(|active| active.grant_id() == release.grant_id());
     if still_active {
         Ok(())
     } else {
-        Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT))
+        Err(StepFailure::GrantEnded)
     }
 }
 
-pub(super) fn github_failed(agent: &AgentName, step: ReleaseStep, e: &GithubError) -> Failure {
+/// End the grant of `release` if every step it covers is used. If this fails the grant
+/// simply runs out its window, which gives no step back.
+async fn end_grant_if_done(state: &AppState, release: &ActiveRelease) {
+    if let Err(e) = state
+        .requests
+        .end_if_done(release.grant_id(), state.clock.now())
+        .await
+    {
+        tracing::warn!(error = %e, "could not end the release grant");
+    }
+}
+
+fn github_failed(agent: &AgentName, step: ReleaseStep, e: &GithubError) -> Failure {
     // The error's text is fixed and carries nothing GitHub said.
-    tracing::warn!(agent = %agent, step = step.name(), error = %e, "a release call to GitHub failed");
-    refused(StatusCode::SERVICE_UNAVAILABLE, GITHUB_UNAVAILABLE)
+    tracing::warn!(agent = %agent, step = step.name(), error = %e, "a release call to GitHub failed, or had no time left");
+    refused(StatusCode::SERVICE_UNAVAILABLE, NOT_CHECKED)
+}
+
+/// Like [`github_failed`], once the step is claimed: calling again cannot help.
+fn github_failed_after_claim(agent: &AgentName, step: ReleaseStep, e: &GithubError) -> StepFailure {
+    tracing::warn!(agent = %agent, step = step.name(), error = %e, "a release call to GitHub failed after the step was claimed");
+    StepFailure::Github
+}
+
+/// Why `step` of `release`, which is claimed, is refused. Only the manifest step
+/// leaves something in the database that says it finished; a finished publish ends the
+/// grant.
+async fn used(
+    state: &AppState,
+    release: &ActiveRelease,
+    step: ReleaseStep,
+) -> Result<Failure, RequestError> {
+    let is_done =
+        step == ReleaseStep::Manifest && state.requests.recorded_manifest(release).await?.is_some();
+    Ok(refused(
+        StatusCode::CONFLICT,
+        if is_done { STEP_DONE } else { STEP_USED },
+    ))
 }
 
 async fn create_tag(
@@ -241,54 +314,67 @@ async fn create_tag(
     agent: &AgentName,
     authenticated_key: Option<&str>,
     body: Result<ReleaseTarget, Failure>,
-    seen: &mut Option<Id>,
-) -> Result<TagResponse, Failure> {
+    progress: &Progress,
+) -> Result<TagResponse, StepError> {
     let step = ReleaseStep::Tag;
-    let (target, Ready { release, key, app }) =
-        prepare(state, agent, authenticated_key, body, step, seen).await?;
+    let (target, ready) = prepare(state, agent, authenticated_key, body, step, progress).await?;
+    let Ready {
+        release,
+        key,
+        app,
+        claim_by,
+    } = ready;
     let grant = release.grant();
-    let now = state.clock.now();
+    let tagged_at = jiff::Timestamp::from_second(state.clock.now())
+        .map_err(|_| RequestError::Internal("the clock is out of range"))?;
 
     // Read-only checks, before the step is claimed: a refusal here costs the owner
     // nothing.
-    let github = ReleaseClient::connect(&state.github, &app, &grant.repository, now)
-        .await
-        .map_err(|e| github_failed(agent, step, &e))?;
-    drop(app);
+    let github = connect(state, agent, &release, app, step, claim_by).await?;
     if github
         .tag_target(&grant.tag)
         .await
         .map_err(|e| github_failed(agent, step, &e))?
         .is_some()
     {
-        return Err(refused(StatusCode::CONFLICT, TAG_EXISTS));
+        return Err(refused(StatusCode::CONFLICT, TAG_EXISTS).into());
     }
     if !github
         .on_default_branch(&grant.commit)
         .await
         .map_err(|e| github_failed(agent, step, &e))?
     {
-        return Err(refused(StatusCode::CONFLICT, COMMIT_MOVED));
+        return Err(refused(StatusCode::CONFLICT, COMMIT_MOVED).into());
     }
-    claim(state, agent, &target, &release, step).await?;
+    let github = claim(state, agent, &target, &release, step, github, progress).await?;
+    let created = create_claimed(state, agent, &github, &release, key, tagged_at, progress).await;
+    end(state, agent, &release, step, created, progress).await
+}
 
+/// Sign and create the tag of `release`, whose tag step is claimed.
+async fn create_claimed(
+    state: &AppState,
+    agent: &AgentName,
+    github: &ReleaseClient<'_>,
+    release: &ActiveRelease,
+    key: ReleaseSigningKey,
+    tagged_at: jiff::Timestamp,
+    progress: &Progress,
+) -> Result<TagResponse, StepFailure> {
+    let step = ReleaseStep::Tag;
+    let grant = release.grant();
     let message = format!("{} {}", grant.repository.name(), grant.tag.version());
     let payload = tag_payload(
         &grant.commit,
         &grant.tag,
         key.tagger_name(),
         key.tagger_email(),
-        now,
+        tagged_at.as_second(),
         &message,
     );
-    let signature = sign_tag(&key, &payload).map_err(|_| {
-        tracing::error!(agent = %agent, "signing the release tag failed");
-        refused(StatusCode::INTERNAL_SERVER_ERROR, "signing the tag failed")
-    })?;
+    let signature = sign_tag(&key, &payload).map_err(|_| StepFailure::NotSigned)?;
     let expected = tag_object_id(&payload, &signature);
-    let tagged_at = jiff::Timestamp::from_second(now)
-        .map_err(|_| Failure::Request(RequestError::Internal("the clock is out of range")))?;
-    record_start(state, agent, &release, step, Some(expected.clone())).await?;
+    record_start(state, agent, release, step, Some(expected.clone())).await?;
     let created = github
         .create_tag(&CreateTag {
             tag: grant.tag.clone(),
@@ -299,19 +385,18 @@ async fn create_tag(
             tagged_at,
         })
         .await
-        .map_err(|e| github_failed(agent, step, &e))?;
+        .map_err(|e| github_failed_after_claim(agent, step, &e))?;
     drop(key);
     // The ref is made only for the object that was signed.
     if created != expected {
-        tracing::error!(agent = %agent, "GitHub made a different tag object than the one signed");
-        return Err(refused(StatusCode::BAD_GATEWAY, TAG_DIFFERS));
+        return Err(StepFailure::TagDiffers);
     }
     github
         .create_ref(&grant.tag, &created)
         .await
-        .map_err(|e| github_failed(agent, step, &e))?;
+        .map_err(|e| github_failed_after_claim(agent, step, &e))?;
 
-    state
+    let recorded = state
         .audit
         .append(AuditEvent::ReleaseTagCreated {
             grant_id: release.grant_id().clone(),
@@ -321,12 +406,14 @@ async fn create_tag(
             commit: grant.commit.clone(),
             object: created.clone(),
         })
-        .await
-        .map_err(RequestError::from)?;
-    // Every step it covers may be claimed now. If this fails the grant simply runs
-    // out its window, which gives no step back.
-    if let Err(e) = state.requests.end_if_done(release.grant_id(), now).await {
-        tracing::warn!(error = %e, "could not end the release grant");
+        .await;
+    if recorded.is_ok() {
+        progress.recorded(Recorded::Outcome);
+    }
+    end_grant_if_done(state, release).await;
+    if let Err(e) = recorded {
+        tracing::error!(grant = %release.grant_id(), error = %e, "could not audit a created release tag");
+        return Err(StepFailure::TagUnrecorded);
     }
     tracing::info!(agent = %agent, grant = %release.grant_id(), "release tag created");
     Ok(TagResponse {
