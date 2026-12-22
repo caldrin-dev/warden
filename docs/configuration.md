@@ -7,7 +7,7 @@ It is independent of which permissions agents can request.
 For 1Password Connect, `WARDEN_GITHUB_REQUEST_ALL=1` makes live read and
 write levels held by both the App and its installation requestable for
 every agent App. Admin still requires an explicit `extra_permissions`
-entry. Leave it unset to use the item limits. Existing fields must still
+entry. Leave it unset to use the item limits. Any value but `1` is refused. Existing fields must still
 parse. The default token set and release App are unchanged. See
 [installation rules](github-app.md#installation-rules).
 
@@ -25,6 +25,11 @@ and `warden` (the agent's CLI). For how to put them together, see
 `warden-server serve` reads its configuration from the environment and
 refuses to start, naming the variable, when one is missing or invalid.
 Values are never echoed in errors.
+
+A `WARDEN_*` variable that the server does not know, such as a misspelled one, has no
+effect, and a limit that is set but blank takes its default. The server logs a warning
+for each at start, and doctor reports them under `settings`. The variables of the
+`warden` CLI are known and not reported.
 
 The broker's own HTTP clients (1Password Connect, the notifiers and the health
 probe) ignore `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`: a proxy named
@@ -226,6 +231,7 @@ deployment exits 7 with `--strict`.
 | Check | Passes when | Reports `COULD NOT CHECK` when |
 |-------|-------------|--------------------------------|
 | `config` | The settings are present and valid. A failure names the first bad setting and links this page; there may be more. | Never. When it fails, everything below except `tailscale.*` is not checked. |
+| `settings` | No limit is blank, and every `WARDEN_*` variable is one that warden knows. | One is not: warden cannot tell a misspelled name from another program's. |
 | `plain-http` | Every service URL is `https`, or goes to a host that is clearly local or private; the detail names those that use plain `http`. | A variable in `WARDEN_ALLOW_PLAIN_HTTP` sends plain `http` to any other host: warden cannot see whether that path is safe. |
 | `connect.reachable` | Connect answers. | The vault name is unusable. |
 | `connect.token` | Connect accepts the token. | Connect gave no useful answer. |
@@ -244,6 +250,7 @@ deployment exits 7 with `--strict`.
 | `audit.waiting` | No audit log entries are waiting in the database. They wait there when the log could not take them; a running server writes them once it can. | The database exists but cannot be read. |
 | `listener.api`, `listener.approval`, `listener.relay` | A process accepts TCP connections on the address, and the address is not `0.0.0.0` or `::`. This does not prove the process is warden. The relay is checked only when it is on. | The connection neither succeeds nor is refused. |
 | `data.directory` | The database's directory belongs to doctor's user, with no group or other permissions (0700). | The path cannot be read. |
+| `data.audit-log-directory`, `data.audience-directory`, `data.relay-host-key-directory` | Only for a file in another directory than the ones before it: that directory belongs to doctor's user or root, and neither its group nor others can write to it. The server refuses to start otherwise. The relay's only when the relay is on. | The path cannot be read. |
 | `data.database`, `data.audit-log`, `data.audience` | Each is a regular file (not a symbolic link) of doctor's user, with no group or other permissions (0600). The server corrects the permissions when it starts, or refuses to start if it cannot. | The path cannot be read. |
 | `data.database-wal`, `data.database-shm` | The same, for each that exists. | The path cannot be read. |
 | `data.relay-host-key` | The same, and the server refuses to start rather than correct it. Only when the relay is on. | The path cannot be read. |
@@ -331,11 +338,16 @@ If warden leaves a directory with group or other permissions alone:
 
 | Others can | warden | Why |
 |---|---|---|
-| Write to it | Refuses to start, and says why | They could replace the files in it, whatever the files' modes. |
+| Write to it, or it belongs to a user other than warden's and root | Refuses to start, and says why | They could replace the files in it, whatever the files' modes. |
 | Only read it | Logs a warning, and starts | They can see the files' names, sizes and times, not their contents. |
 
 `warden-server doctor` fails `data.directory` in both cases. To fix it, give warden a
 directory of its own, or change this one's mode yourself: warden will not.
+
+If the audit log, the audience or, with the relay on, its host key is in another
+directory, warden never changes that directory. It refuses to start in the first case
+above, or if the directory does not exist, and says nothing in the second. Doctor
+checks each such directory for the same.
 
 ## Server endpoints
 

@@ -208,6 +208,10 @@ fn notify_channels_keep_the_configured_priority_order() {
         !shown.contains("secret-hook-id"),
         "Debug output of the config contains the webhook id"
     );
+    assert!(
+        !shown.contains("ntfy.example.com"),
+        "Debug output of the config contains the ntfy topic URL"
+    );
 }
 
 #[test]
@@ -225,7 +229,7 @@ fn notify_single_channel_works_alone() {
             channels.len()
         );
     };
-    assert_eq!(url.as_str(), "https://ntfy.example.com/warden");
+    assert_eq!(url.expose_url().as_str(), "https://ntfy.example.com/warden");
     assert!(token.is_none());
 }
 

@@ -1676,8 +1676,10 @@ warden keeps its files private to its user. The database and its `-wal`, `-shm` 
 warden creates them that way, corrects a loose file when it opens it, and refuses to
 start if it cannot, or if a symbolic link is in the file's place. The relay's host key
 is refused rather than corrected. warden also refuses to start if others can write to
-the data directory and warden cannot call it its own, as they could replace the files
-in it. [The data directory](configuration.md#the-data-directory) has the rules.
+the data directory and warden cannot call it its own, or to another directory holding
+the audit log, the audience or the relay's host key, and if one of these directories
+belongs to a user other than warden's and root: they could replace the files in it.
+The directories above those are not checked. [The data directory](configuration.md#the-data-directory) has the rules.
 
 This does not cover:
 
@@ -1694,9 +1696,9 @@ This does not cover:
 - **Names and sizes in a directory warden leaves alone.** If others can read the data
   directory, warden warns and starts: they can see the files' names, sizes and times,
   not their contents.
-- **A file system that misreports modes.** warden relies on the mode the file system
-  reports. A network or shared file system that reports one mode and enforces another
-  is outside what warden can see.
+- **A file system that misreports modes or owners.** warden relies on the mode and
+  owner the file system reports. A network or shared file system that reports one and
+  enforces another is outside what warden can see.
 
 ## Deployment assumptions
 

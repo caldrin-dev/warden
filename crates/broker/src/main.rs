@@ -530,11 +530,7 @@ async fn secret_backend(
                     connect.token.clone(),
                     connect.vault.clone(),
                 )
-                .with_requestable_permissions(
-                    (std::env::var_os("WARDEN_GITHUB_REQUEST_ALL").as_deref()
-                        == Some(std::ffi::OsStr::new("1")))
-                    .then(GithubApi::public),
-                ),
+                .with_requestable_permissions(config.github_request_all.then(GithubApi::public)),
             ),
             None,
         )),
@@ -553,14 +549,14 @@ async fn secret_backend(
 }
 
 /// Make the data directory private if it is clearly warden's, and say what
-/// happened if not. Refuses to go on if others can write to it.
-async fn report_data_directory(config: &Config) -> Result<()> {
-    let directory = private_files::data_directory(&config.db_path);
-    let others = [
-        config.audit_path.as_path(),
-        config.audience_path.as_path(),
-        config.relay.host_key_path.as_path(),
-    ];
+/// happened if not. Refuses to go on if someone else can replace the files in it,
+/// or in another directory that holds a file warden uses.
+async fn check_directories(config: &Config) -> Result<()> {
+    let directory = private_files::directory_of(&config.db_path);
+    let audit = config.audit_path.as_path();
+    let audience = config.audience_path.as_path();
+    let relay_key = config.relay.host_key_path.as_path();
+    let others = [audit, audience, relay_key];
     let state = private_files::tighten_data_directory(&config.db_path, &others).await?;
     match state {
         DirectoryState::Tightened => {
@@ -579,11 +575,15 @@ async fn report_data_directory(config: &Config) -> Result<()> {
         ),
         _ => {}
     }
+    private_files::check_directories(&[audit, audience]).await?;
+    if config.relay.public_addr.is_some() {
+        private_files::check_directories(&[relay_key]).await?;
+    }
     Ok(())
 }
 
 async fn build_app(config: &Arc<Config>) -> Result<App> {
-    report_data_directory(config).await?;
+    check_directories(config).await?;
     let pool = store::open(&config.db_path).await?;
     let audit = Arc::new(
         AuditLog::open(&config.audit_path)
@@ -703,6 +703,9 @@ async fn serve() -> Result<()> {
         .await
         .context("reading configuration")?
         .context("reading configuration")?;
+    for warning in &config.warnings {
+        tracing::warn!("{warning}");
+    }
     let config = Arc::new(config);
     let App {
         api,
