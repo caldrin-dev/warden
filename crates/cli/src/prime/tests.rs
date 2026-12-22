@@ -73,7 +73,13 @@ struct Fake {
 
 async fn broker(offers: Option<&Offers>, repository: Option<&RepositoryOffer>) -> Fake {
     let offers = offers.map(|o| serde_json::to_string(o).unwrap());
-    let repository = repository.map(|r| serde_json::to_string(r).unwrap());
+    let repository = repository.map(|r| (200, serde_json::to_string(r).unwrap()));
+    broker_answering(offers, repository).await
+}
+
+/// As [`broker`], with the repository answer as a status and a body.
+async fn broker_answering(offers: Option<String>, repository: Option<(u16, String)>) -> Fake {
+    let offers = offers.map(|body| (200, body));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
     let paths = Arc::new(Mutex::new(Vec::new()));
@@ -92,7 +98,7 @@ async fn broker(offers: Option<&Offers>, repository: Option<&RepositoryOffer>) -
                 None
             };
             seen.lock().unwrap().push(path);
-            let (status, body) = body.map_or((404, String::new()), |b| (200, b));
+            let (status, body) = body.unwrap_or((404, String::new()));
             let resp = format!(
                 "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n\
                  content-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -185,6 +191,28 @@ async fn prime_includes_repository_answer_in_github_checkout() {
             "/v1/offers/repository/example-org/example-repo"
         ]
     );
+}
+
+/// A broker that limits the repository questions still gets the whole text printed,
+/// without that repository's part.
+#[tokio::test]
+async fn limited_repository_question_leaves_the_rest() {
+    let mut offers = empty();
+    offers.ssh_targets = vec![target("web-01", "deploy")];
+    let refusal = serde_json::json!({
+        "error": warden_broker_proto::offers::REPOSITORY_QUESTIONS_LIMIT
+    });
+    let fake = broker_answering(
+        Some(serde_json::to_string(&offers).unwrap()),
+        Some((429, refusal.to_string())),
+    )
+    .await;
+    let checkout = github_checkout();
+    let text = prime(ready(&fake.url), Some(checkout.path()), false).await;
+    assert!(text.contains("web-01"), "{text}");
+    assert!(!text.contains("This repository ("), "{text}");
+    // Asked once: a refusal is not retried.
+    assert_eq!(fake.paths.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]

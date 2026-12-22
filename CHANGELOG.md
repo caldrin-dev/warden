@@ -6,13 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-**Before upgrading,** check who can write to the directories of the database,
-the audit log, the audience and the relay's host key. warden now refuses to
-start on some that it accepted. See
-[Directories of warden's files](docs/upgrading.md#directories-of-wardens-files).
-
 ### Changed
 
+- Each agent may ask what warden offers for a repository 60 times an hour, not
+  counting answers the broker still holds. Past that, `warden prime` leaves
+  the repository out, `warden list` says it could not be read, and both still
+  print everything else. The limit is separate from the one on GitHub tokens,
+  and names that differ only in case now share one answer (#254).
 - The server refuses to start when the audit log, the audience or, with the
   relay on, its host key is in a directory that others can write to. Before,
   only the database's directory was checked. `warden-server doctor` checks
@@ -25,16 +25,26 @@ start on some that it accepted. See
   about a limit that is set but blank. `warden-server doctor` reports both
   under `settings`.
 
+### Fixed
+
+- When GitHub refuses a token because the App's installation no longer holds
+  permissions of the grant, the refusal names them instead of saying that the
+  repository may be unreachable (#284).
+- A release published while the audit log cannot be written is still compared
+  with what was checked, and the owner is still told when it differs. When it
+  does not, the answer says that the release is out and only its audit entry is
+  missing.
+
 ### Security
 
-- The Connect and ntfy tokens read from `*_FILE` settings are no longer copied
-  into memory that is not wiped while the configuration is read.
-- The ntfy topic URL is redacted in debug output, like the webhook URL. Both
-  URLs are redacted, not wiped from memory.
 - The release workflow passes image digests between jobs as job outputs
   and refuses to move the image tag of a published version.
   `scripts/sign-release.sh` also requires GitHub to hold the same signed
   tag object and the image to be pullable without an account.
+- The Connect and ntfy tokens read from `*_FILE` settings are no longer copied
+  into memory that is not wiped while the configuration is read.
+- The ntfy topic URL is redacted in debug output, like the webhook URL. Both
+  URLs are redacted, not wiped from memory.
 - The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
   (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
   change needs no database migration.

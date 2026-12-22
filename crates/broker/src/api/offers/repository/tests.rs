@@ -1,10 +1,13 @@
 use axum::http::StatusCode;
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use ssh_key::{Algorithm, PrivateKey};
-use warden_broker_proto::offers::{GithubTokenStatus, ReleaseStatus, RepositoryOffer};
+use warden_broker_proto::offers::{
+    GithubTokenStatus, REPOSITORY_QUESTIONS_LIMIT, ReleaseStatus, RepositoryOffer,
+};
 use warden_broker_proto::release::RepoName;
 
 use crate::github_app::GithubApi;
+use crate::offers_cache::RepositoryOfferCache;
 use crate::policy::{ReleaseAppKey, ReleaseSigningKey};
 use crate::requests::Clock as _;
 use crate::testkit::github_app::{RSA2048_PKCS8, token_answer};
@@ -352,5 +355,64 @@ async fn another_owners_release_app_does_not_make_repository_ready() {
     assert_eq!(
         ask(&broker, &key).await.release,
         ReleaseStatus::NoReleaseApp
+    );
+}
+
+#[tokio::test]
+async fn names_differing_in_case_share_one_answer() {
+    let (broker, key, upstream) = on_fake().await;
+    upstream.script_github_token(resolved(&broker, REPO));
+    let first = ask(&broker, &key).await;
+
+    let resp = broker
+        .api_get(&key, "/v1/offers/repository/Example-Org/EXAMPLE-Repo")
+        .await;
+
+    assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
+    let got: RepositoryOffer = serde_json::from_str(&resp.body).unwrap();
+    // The answer carries the name as it was asked for.
+    assert_eq!(got.repository.as_str(), "Example-Org/EXAMPLE-Repo");
+    assert_eq!(
+        got,
+        RepositoryOffer {
+            repository: got.repository.clone(),
+            ..first
+        }
+    );
+    assert_eq!(github_calls(&upstream), 1);
+}
+
+#[tokio::test]
+async fn an_agent_past_its_limit_does_not_reach_github() {
+    let (broker, key, upstream) = on_fake().await;
+    let other = broker.add_agent("other").await;
+    let limit = usize::try_from(RepositoryOfferCache::QUESTIONS_PER_HOUR).unwrap();
+    let path = |i: usize| format!("/v1/offers/repository/example-org/repo-{i}");
+    for i in 0..limit {
+        upstream.script_github_token(Scripted::with_body(422, "{}"));
+        let resp = broker.api_get(&key, &path(i)).await;
+        assert_eq!(resp.status, StatusCode::OK, "{i}: {}", resp.body);
+    }
+    assert_eq!(github_calls(&upstream), limit);
+    let app_reads = broker.backend.github_app_reads();
+
+    let refused = broker.api_get(&key, &path(limit)).await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.json()["error"], REPOSITORY_QUESTIONS_LIMIT);
+    assert_eq!(github_calls(&upstream), limit);
+    assert_eq!(broker.backend.github_app_reads(), app_reads);
+
+    // A kept answer costs nothing, and another agent has its own allowance.
+    let kept = broker.api_get(&key, &path(0)).await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+    upstream.script_github_token(Scripted::with_body(422, "{}"));
+    let theirs = broker.api_get(&other, &path(limit)).await;
+    assert_eq!(theirs.status, StatusCode::OK, "{}", theirs.body);
+
+    broker.clock.advance(3600);
+    upstream.script_github_token(resolved(&broker, REPO));
+    assert_eq!(
+        ask(&broker, &key).await.github_token,
+        GithubTokenStatus::Covered
     );
 }

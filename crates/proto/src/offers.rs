@@ -155,6 +155,12 @@ pub struct RepositoryOffer {
     pub release: ReleaseStatus,
 }
 
+/// What the broker says, with `429`, when an agent has asked about as many
+/// repositories as it may for now. Repositories asked about in the last few
+/// minutes are still answered.
+pub const REPOSITORY_QUESTIONS_LIMIT: &str = "this agent has asked about too many repositories; \
+                                              try again within an hour";
+
 impl RepositoryOffer {
     /// The request path for `repo`, relative to the broker's base URL. Both
     /// parts are validated by [`RepoName`], so nothing needs encoding.
