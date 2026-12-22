@@ -62,6 +62,7 @@ fn context() -> Context {
         aliases,
         warden_socket_dir: PathBuf::from("/tmp/warden-501"),
         warden_socket_dir_real: None,
+        is_recorded_socket: Box::new(|_: &str| false),
         read_small_file: Box::new(|_: &Path| None),
         // A checkout whose `origin` is on github.com, with the owner's helper,
         // so that `owner-github` can fire.

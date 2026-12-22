@@ -253,7 +253,7 @@ The CLI always gets a terminal state: `approved`, `denied`, `expired`,
   request, so the certificate is for that exact key. The grant cannot mint further certificates; the grant id is
   not a bearer credential for issuance. The CLI keeps the key alive for the
   window in a dedicated per-grant ssh-agent process (lifetime = window,
-  socket under a 0700 runtime dir), which later `warden ssh` calls reuse. If
+  socket under a 0700 directory), which later `warden ssh` calls reuse. If
   the key is lost, a new request is needed.
 
 ### 8.2 SSH relay mode

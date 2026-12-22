@@ -68,6 +68,7 @@ impl Cli {
         cmd.env("XDG_CONFIG_HOME", self.root.path().join("config"))
             .env("XDG_STATE_HOME", self.root.path().join(STATE_DIR))
             .env("TMPDIR", self.root.path().join(TMP_DIR))
+            .env_remove("XDG_RUNTIME_DIR")
             .env("WARDEN_AGENT_KEY", &self.key)
             .env("HOME", self.root.path())
             .env("GIT_CONFIG_GLOBAL", self.root.path().join("gitconfig"))

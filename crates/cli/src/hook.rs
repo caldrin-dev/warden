@@ -10,6 +10,7 @@ pub mod git;
 pub mod include;
 pub mod session_start;
 pub mod settings;
+pub mod sockets;
 
 #[cfg(test)]
 mod tests;
