@@ -75,9 +75,12 @@ is not one: see [Sign-off](#sign-off-dco).
 ## Before you push
 
 ```sh
-scripts/gate.sh            # every check, stopping at the first that fails
-scripts/gate.sh lint deny  # only some: the script's header names them all
+scripts/gate.sh
+scripts/gate.sh lint deny
 ```
+
+The first runs every check and stops at the first that fails. The second runs only
+the groups it names; the script's header lists them all.
 
 Every check must pass. `ci.yml` calls the same script, so the list is there
 only, and a check added to one of its groups runs in CI too. `dco` and `zizmor`
@@ -189,9 +192,11 @@ included.
 
 ```sh
 cargo install cargo-fuzz --version 0.13.2 --locked
-scripts/fuzz.sh 60 redaction   # one target for 60 seconds
-scripts/fuzz.sh 60             # each target for 60 seconds
+scripts/fuzz.sh 60 redaction
+scripts/fuzz.sh 60
 ```
+
+The number is the seconds each target runs. Without a target name, every target runs.
 
 `.github/workflows/fuzz.yml` runs each target for 3 minutes, each in its own
 job, every night and on pull requests that change the fuzzing setup. It takes

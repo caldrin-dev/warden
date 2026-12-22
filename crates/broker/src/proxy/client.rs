@@ -82,8 +82,17 @@ pub enum ProxyError {
     #[error("response exceeds {0} bytes")]
     TooLarge(usize),
     /// The response is compressed, so redaction could not see into it.
-    #[error("compressed responses are not supported")]
+    #[error(
+        "compressed responses are not supported; the call may have taken effect: \
+         find out before repeating it"
+    )]
     Compressed,
+    /// The response declares a charset redaction cannot read.
+    #[error(
+        "the response's charset is not supported, ask for utf-8; the call may have taken effect: \
+         find out before repeating it"
+    )]
+    Charset,
     /// The policy's pinned CA could not be loaded.
     #[error("the pinned CA certificate is unusable")]
     PinnedCa,
@@ -103,9 +112,11 @@ impl ProxyError {
         match self {
             Self::Timeout => StatusCode::GATEWAY_TIMEOUT,
             Self::Credential | Self::Client => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::Unreachable | Self::TooLarge(_) | Self::Compressed | Self::PinnedCa => {
-                StatusCode::BAD_GATEWAY
-            }
+            Self::Unreachable
+            | Self::TooLarge(_)
+            | Self::Compressed
+            | Self::Charset
+            | Self::PinnedCa => StatusCode::BAD_GATEWAY,
         }
     }
 }
@@ -148,6 +159,9 @@ pub async fn forward(
         .body(prepared.body);
     let call = async {
         let mut response = request.send().await.map_err(failed)?;
+        // First, so that the audit entry has the status of a refused answer too.
+        let status = response.status();
+        progress.response_started(status);
         refuse_encoded(response.headers())?;
         let max = limits.max_response_bytes;
         if response
@@ -156,8 +170,6 @@ pub async fn forward(
         {
             return Err(ProxyError::TooLarge(max));
         }
-        let status = response.status();
-        progress.response_started(status);
         let headers = std::mem::take(response.headers_mut());
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(failed)? {
@@ -222,8 +234,12 @@ fn failed(e: reqwest::Error) -> ProxyError {
 
 /// Refuse a response whose body is encoded in a way redaction cannot see
 /// through: any `Content-Encoding` other than `identity`, or a
-/// `Transfer-Encoding` other than `chunked`/`identity`.
+/// `Transfer-Encoding` other than `chunked`/`identity`, or a declared charset
+/// it has no reading for.
 fn refuse_encoded(headers: &HeaderMap) -> Result<(), ProxyError> {
+    if !super::charset::is_redactable(headers) {
+        return Err(ProxyError::Charset);
+    }
     let only = |name: HeaderName, allowed: &[&str]| {
         headers.get_all(name).iter().all(|value| {
             value.to_str().is_ok_and(|text| {
@@ -348,6 +364,56 @@ mod tests {
     }
 
     #[test]
+    fn responses_in_charsets_redaction_cannot_read_are_refused() {
+        for ok in [
+            "application/json",
+            "application/json; charset=utf-8",
+            "text/html;charset=\"UTF8\"",
+            "text/html; charset='iso-8859-1'",
+            "text/plain; charset=Windows-1252; format=flowed",
+            "text/html; charset=Shift_JIS",
+            "text/html; charset=gb18030",
+            "text/html; charset=",
+            // Redaction reads these.
+            "text/plain; charset=utf-16",
+            "text/plain; charset=UTF-16BE",
+            "text/plain; charset=utf-32le",
+            "text/plain; charset=ucs-2",
+            "application/octet-stream",
+            "image/png",
+        ] {
+            assert_eq!(
+                refuse_encoded(&headers(&[("content-type", ok)])),
+                Ok(()),
+                "{ok}"
+            );
+        }
+        for bad in [
+            "text/plain; charset=utf-7",
+            "text/plain; charset=ibm037",
+            "text/plain; charset=IBM-1047",
+            "text/plain; CharSet=\"cp500\"",
+            "text/plain; charset=ebcdic-cp-us",
+            "text/plain; charset=x-made-up",
+            "text/plain; charset=hz-gb-2312",
+            "text/plain; charset*=us-ascii''ibm037",
+            "text/plain; charset=utf-8; charset=ibm037",
+        ] {
+            assert!(
+                refuse_encoded(&headers(&[("content-type", bad)])).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(
+            refuse_encoded(&headers(&[
+                ("content-type", "text/plain"),
+                ("content-type", "text/plain; charset=utf-7"),
+            ]))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn response_drops_hop_headers_and_redacts_everything() {
         let needles = Needles::new(SECRET, &format!("Bearer {SECRET}"));
         let upstream = Upstream {
@@ -438,7 +504,8 @@ mod tests {
         );
         assert_eq!(
             ProxyError::Compressed.to_string(),
-            "compressed responses are not supported"
+            "compressed responses are not supported; the call may have taken effect: \
+             find out before repeating it"
         );
     }
 }

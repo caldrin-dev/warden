@@ -8,6 +8,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- The owner gets a notification when warden refuses the audit log because it was cut,
+  replaced or changed: when it begins and once a day while it lasts, also from a server
+  that does not start because of it. Migration 0019 stores when that was last sent.
+- `warden-server doctor` has a new check, `audit.log`, which fails when warden refuses the
+  audit log and says what to do.
 - `warden status` shows the goal and session label of each of the agent's live
   grants, and the methods and path of an API grant. `GET /v1/grants` returns the
   `goal` and `session` for it; an older broker or CLI works without them.
@@ -20,17 +25,17 @@ All notable changes to this project are recorded here. The format follows
   setup again would replace, and names the command to run (#205).
 - `warden-server audit accept` takes a new audit log after the old one was archived, or
   what is left after a loss. It first says what is missing, and the log then records it.
-- The owner gets a notification when warden refuses the audit log because it was cut,
-  replaced or changed: when it begins and once a day while it lasts, also from a server
-  that does not start because of it. Migration 0019 stores when that was last sent.
-- `warden-server doctor` has a new check, `audit.log`, which fails when warden refuses the
-  audit log and says what to do.
 - `warden-server audit verify` also checks that the log holds the last entry the database
   knows, when `WARDEN_DB_PATH` is set. It fails if that database is missing or cannot be
   read.
 
 ### Changed
 
+- The passkey enrollment page says to enter the code from your terminal, which
+  holds for the local demo as well as for `warden-server enroll`.
+- The local demo guide and the README are shorter, and the commands in the
+  README and `docs/` carry no shell comments, which broke them when pasted into
+  zsh.
 - The `request_created` audit entry of a renewal the owner started says
   `"by":"owner"`, so the log tells it from a request the agent made.
 - The `commit_signed` audit entry records the committer as well as the author.
@@ -46,6 +51,12 @@ All notable changes to this project are recorded here. The format follows
   relay on, its host key is in a directory that others can write to. Before,
   only the database's directory was checked. `warden-server doctor` checks
   each separate directory too.
+- The log line for an item left out of the listing says why, naming the field
+  and never its value.
+- When a proxied call's answer is refused for its compression or charset, the
+  502 says that the call may have taken effect. The `proxy_call` audit entry
+  of any failed call has the upstream's status and the bytes received, if an
+  answer had started.
 - The server refuses to start when one of those directories, or the
   database's, belongs to a user other than warden's and root.
 - `warden hook check` now has one limit on the directory entries and files it
@@ -175,6 +186,17 @@ All notable changes to this project are recorded here. The format follows
 - `warden ssh` and `warden ssh-config` accept only the host keys pinned in the
   grant, and no longer also those in the machine's global `known_hosts`. The
   `ssh` commands in the agent protocol do the same.
+- Proxied calls and path prefixes refuse a `%` that is not followed by two
+  hex digits, and escapes that decode to a control character or not to UTF-8.
+  With the local backend, one entry this makes invalid stops the server from
+  starting: run the new version's `warden-server doctor` before switching.
+- Refused request headers are recognised in other punctuation spellings,
+  such as `X_Forwarded_Host`, which some servers read as the dashed name.
+- Agents cannot set `Accept-Charset`, or name a charset other than UTF-8 in
+  `Accept` or `Content-Type`. Redaction also reads responses as UTF-16 and
+  UTF-32, escaped and base64 forms of the secret included, and a response that
+  declares a charset redaction cannot read is refused with a 502. See
+  [upgrading](docs/upgrading.md#stricter-proxy-checks).
 - The Connect and ntfy tokens read from `*_FILE` settings are no longer copied
   into memory that is not wiped while the configuration is read.
 - The broker no longer adds to an audit log that was cut, emptied, moved, replaced or

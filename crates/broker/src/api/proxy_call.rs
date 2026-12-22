@@ -323,18 +323,17 @@ async fn call(
         result = proxy::forward(&policy, &secret, prepared, &limits, slot.progress()) => Ok(result),
     };
     drop(secret);
+    // How far the answer came, whether it was used, refused, broken off or stopped.
+    record.status = slot.progress().status();
+    record.response_bytes = slot.progress().bytes();
     let upstream = match forwarded {
         Ok(result) => result.map_err(|e| Failure::Client(e.status(), e.to_string()))?,
         Err(end) => {
             tracing::warn!(grant = %grant_id, reason = end.message(), "proxied call stopped");
-            record.status = slot.progress().status();
-            record.response_bytes = slot.progress().bytes();
             record.aborted = Some(end);
             return Err(end.into());
         }
     };
-    record.status = Some(upstream.status.as_u16());
-    record.response_bytes = u64::try_from(upstream.body.len()).unwrap_or(u64::MAX);
     // Redaction scans every needle over up to 1 MiB, then the result is
     // base64 encoded: both run off the async workers. The needles are
     // moved in and wiped when the work ends.

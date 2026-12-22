@@ -268,9 +268,8 @@ fn assert_all_rules(text: &str) {
 
 #[tokio::test]
 async fn broker_unreachable_prints_rules_and_exits_0() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
-    drop(listener);
+    let closed = warden_broker::testkit::ClosedPort::hold();
+    let url = closed.url();
     let text = prime(ready(&url), None, false).await;
     assert_all_rules(&text);
     assert!(text.contains(&format!("\n{UNREACHABLE}\n")), "{text}");

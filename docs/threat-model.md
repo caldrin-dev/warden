@@ -831,9 +831,17 @@ These were recorded during implementation and are accepted for this release.
   as narrow as the use needs, and use a token with the least scope the service
   offers.
 - **Redaction is defence in depth, not a guarantee.** It removes the secret
-  and the injected header value from responses in the raw, base64,
-  percent-encoded, JSON and HTML forms listed in the design, so a service that
-  echoes its input does not hand the secret to the agent. A response header
+  and the injected header value from responses in the raw, UTF-16, UTF-32,
+  base64, percent-encoded, JSON and HTML forms listed in the design, so a
+  service that echoes its input does not hand the secret to the agent. The
+  agent may not send the headers that ask for a compressed answer or another
+  charset (`Accept-Encoding`, `Accept-Charset`, a `charset` in `Accept` or
+  `Content-Type`), but a service can offer other ways, such as a query
+  parameter. So answers are also read as UTF-16 and UTF-32, declared or not, and
+  one that declares a charset redaction cannot read is refused. An answer in such
+  a charset (EBCDIC, UTF-7) that does not say so in `Content-Type` is not
+  recognised, and an echo in it passes. So does an occurrence written half in UTF-16 or
+  UTF-32 and half in another encoding. A response header
   whose name carries the secret is dropped, matched regardless of letter case.
   It cannot catch
   every transformation (encryption, hashing, other encodings, a secret split
@@ -895,7 +903,8 @@ These were recorded during implementation and are accepted for this release.
 - **The agent cannot widen a request.** The 1Password item is the ceiling. A
   request without `--methods` is read-only; requested methods or a path
   prefix outside the item's (including `CONNECT`, `TRACE`, `/apiary` for
-  `/api`, dot segments and encoded separators) are refused when the request
+  `/api`, dot segments, encoded separators and malformed, control or non-UTF-8 escapes)
+  are refused when the request
   is made, and nothing is notified. The broker stores the approved scope and
   checks it on every call; the agent never supplies it again, so a call
   outside the grant is refused even if the item allows it. Editing the item
@@ -909,7 +918,17 @@ These were recorded during implementation and are accepted for this release.
   goal justifies it. Prefer short write windows and a separate read-only grant
   for the rest.
 - **The query string and body are the agent's.** They are not restricted by
-  the policy, and the query is not written to the audit log.
+  the policy, and the query is not written to the audit log. An upstream that
+  takes the method from them (a `_method` query or form field, as some web
+  frameworks do on `POST`) lets an allowed `POST` act as `PUT`, `PATCH` or
+  `DELETE`: the override headers are refused, but this cannot be, as it depends
+  on the upstream. Allowing `POST` to such a service allows its overrides.
+- **A path can still be read differently upstream.** The path rules refuse
+  escapes that lenient servers turn into dots, slashes or nothing. They pass
+  valid UTF-8, so a server that maps lookalike characters to ASCII (such as a
+  fullwidth full stop or slash) or trims a trailing encoded space (`%20`) may
+  resolve a path outside the prefix. Do not rely on `path_prefix` alone with such
+  a server: use a token whose own scope is that narrow.
 - **Redirects and other origins.** Redirects are never followed, so the secret
   cannot be carried to another origin by a 3xx. The 3xx is returned to the
   agent, which cannot reuse the secret elsewhere.
