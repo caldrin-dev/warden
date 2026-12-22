@@ -8,10 +8,10 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize};
-use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
 use url::{Host, Url};
 
-use super::{FreeTextCheck, ParseError, check_new_free_text, check_stored_free_text};
+use super::ParseError;
+use super::free_text::{FreeTextCheck, check_new_free_text, check_stored_line};
 
 /// Longest session label, in characters.
 const LABEL_MAX: usize = 64;
@@ -34,20 +34,6 @@ const SCHEME: &str = "https://";
 pub struct SessionLabel(String);
 
 const LABEL_WHAT: &str = "session label";
-
-/// The rules a stored label is read with: those of earlier versions.
-fn check_stored_label(what: &'static str, text: &str) -> Result<(), ParseError> {
-    check_stored_free_text(what, text)?;
-    if text.chars().any(|c| {
-        matches!(
-            c.general_category(),
-            GeneralCategory::LineSeparator | GeneralCategory::ParagraphSeparator
-        )
-    }) {
-        return Err(ParseError::new(what, "must be one line"));
-    }
-    Ok(())
-}
 
 impl SessionLabel {
     fn parse(value: &str, check: FreeTextCheck) -> Result<Self, ParseError> {
@@ -77,7 +63,7 @@ impl TryFrom<String> for SessionLabel {
 impl<'de> Deserialize<'de> for SessionLabel {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = String::deserialize(deserializer)?;
-        Self::parse(&value, check_stored_label).map_err(serde::de::Error::custom)
+        Self::parse(&value, check_stored_line).map_err(serde::de::Error::custom)
     }
 }
 string_newtype!(SessionLabel);

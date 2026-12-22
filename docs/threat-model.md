@@ -710,10 +710,15 @@ These were recorded during implementation and are accepted for this release.
   read through one open handle, once, at startup.
 - **Goals are free text.** The goal is a single line of at most 500 characters
   without control characters, line or paragraph separators or invisible characters
-  (bidi overrides, zero-width characters, blank fillers), checked when a request
-  arrives; requests stored by an earlier version are read with its rules, so that one
-  cannot stop the pages, the relay or the CLI's lists, and the status lines the
-  CLI prints replace such characters. The owner decides on
+  (bidi overrides, zero-width characters, blank, unassigned or private-use
+  characters), with no space but U+0020, combining marks and presentation
+  selectors only on a visible character, and no more than 4 stacked marks, checked
+  when a request arrives. It therefore always shows something, and its spaces
+  collapse, so it cannot lay itself out like several lines. A refusal names the code point and its position, never the
+  text. The pages also clip an agent's text at its own box, so that it cannot draw
+  over the lines around it. Requests stored by an earlier version are read with its
+  rules, so that one cannot stop the pages, the relay or the CLI's lists, and the
+  status lines the CLI prints replace invisible characters. The owner decides on
   the goal alone, and a prompt-injected agent can write a misleading goal. The
   fingerprint check, the narrow user and the short window limit the damage.
 
@@ -1346,7 +1351,9 @@ This section covers the request, the approval and the tag, manifest and publish 
 - **The owner approves what GitHub says, not what the agent says.** The broker asks GitHub for
   the commit, its place on the default branch, the tag and the changelog before the owner is
   asked, and again as the owner decides. The page shows those facts, with the agent's text
-  escaped, control characters as escapes and the changelog cut at 16 KiB with a note. A request
+  escaped, control characters as escapes and the changelog cut at 16 KiB with a note. The
+  commit's title is made to follow the rules for a goal: other spaces become plain ones, and
+  what a goal may not hold is left out. A request
   for a commit off the default branch, or a tag that exists on another commit or under another
   key, is refused before it is made. The default branch's head is read from its own ref
   (`refs/heads/<branch>`) and compared with the commit by commit id. Nothing GitHub said is quoted in an error, a log line or an

@@ -32,7 +32,7 @@ pub(super) fn stated_fields(request: &CreateRequest, hosts: &LinkHosts) -> Html 
         @if let Some(session) = &request.session {
             div.field {
                 span.label { "Session · stated by the agent" }
-                span { bdi { (session) } }
+                span { bdi.said { (session) } }
                 span.detail { "Not verified: any session of this agent can state any name." }
             }
         }
@@ -59,7 +59,7 @@ pub(super) fn stated_fields(request: &CreateRequest, hosts: &LinkHosts) -> Html 
 pub(super) fn stated_lines(request: &CreateRequest, hosts: &LinkHosts) -> Html {
     html! {
         @if let Some(session) = &request.session {
-            span.detail.stated-line { "Session stated by the agent: " bdi { (session) } }
+            span.detail.stated-line { "Session stated by the agent: " bdi.said { (session) } }
         }
         @if let Some(link) = &request.link {
             @if hosts.allows(link) {

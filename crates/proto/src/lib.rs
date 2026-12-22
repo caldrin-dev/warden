@@ -3,24 +3,39 @@
 //! Validated newtypes reject invalid input both through `TryFrom<String>` and
 //! on deserialization.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
 
 /// A value failed validation.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid {what}: {reason}")]
 pub struct ParseError {
     what: &'static str,
-    reason: &'static str,
+    reason: Cow<'static, str>,
 }
 
 impl ParseError {
     const fn new(what: &'static str, reason: &'static str) -> Self {
-        Self { what, reason }
+        Self {
+            what,
+            reason: Cow::Borrowed(reason),
+        }
+    }
+
+    /// Text refused for its character `c`, the `position`th counted from 1. Names
+    /// the code point, so that it can be found, and never the text around it.
+    fn at(what: &'static str, reason: &'static str, c: char, position: usize) -> Self {
+        let code_point = u32::from(c);
+        Self {
+            what,
+            reason: Cow::Owned(format!(
+                "{reason}: U+{code_point:04X} at character {position}"
+            )),
+        }
     }
 }
 
@@ -59,6 +74,7 @@ macro_rules! string_newtype {
 
 pub mod commit_signing;
 pub mod doctor;
+mod free_text;
 pub mod github_permissions;
 pub mod github_token;
 mod grant;
@@ -71,6 +87,7 @@ mod window;
 mod wordlist;
 mod words;
 
+pub use self::free_text::{is_hidden_char, plain_line};
 pub use self::grant::{
     ApiGrant, GrantAccess, GrantView, ProxyRequest, ProxyResponse, RelayGrant, SshGrant,
 };
@@ -96,88 +113,6 @@ fn is_lower_hex(s: &str, len: usize) -> bool {
     s.len() == len
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// Whether `c` does not show as itself in text an agent writes for the owner to
-/// read: a control character, an invisible format character (general category
-/// Cf: bidirectional controls, zero-width characters, the soft hyphen, the byte
-/// order mark, the tag characters), a line or paragraph separator, or another
-/// default-ignorable or blank filler code point (the Hangul fillers, the
-/// combining grapheme joiner, the variation selectors, the blank braille
-/// pattern). The text and emoji presentation selectors, U+FE0E and U+FE0F, are
-/// not hidden: they only choose how the character before them is drawn, and
-/// emoji text holds them.
-///
-/// Every place that shows such text decides by this one function, so the lists
-/// cannot drift apart.
-#[must_use]
-pub fn is_hidden_char(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c.general_category(),
-            GeneralCategory::Format
-                | GeneralCategory::LineSeparator
-                | GeneralCategory::ParagraphSeparator
-        )
-        || matches!(
-            c,
-            '\u{34f}'
-                | '\u{115f}'..='\u{1160}'
-                | '\u{17b4}'..='\u{17b5}'
-                | '\u{180b}'..='\u{180f}'
-                | '\u{2065}'
-                | '\u{2800}'
-                | '\u{3164}'
-                | '\u{fe00}'..='\u{fe0d}'
-                | '\u{ffa0}'
-                | '\u{fff0}'..='\u{fff8}'
-                | '\u{e0000}'..='\u{e0fff}'
-        )
-}
-
-/// A check of free text: which field it is for, and the text.
-type FreeTextCheck = fn(&'static str, &str) -> Result<(), ParseError>;
-
-/// The rules free text is read with: no control characters and no invisible
-/// format characters (general category Cf). Stored requests and the broker's
-/// answers are read with these, the rules of earlier versions, so that a request
-/// accepted then still loads.
-fn check_stored_free_text(what: &'static str, text: &str) -> Result<(), ParseError> {
-    if text.chars().any(char::is_control) {
-        return Err(ParseError::new(what, "must not contain control characters"));
-    }
-    if text
-        .chars()
-        .any(|c| c.general_category() == GeneralCategory::Format)
-    {
-        return Err(ParseError::new(
-            what,
-            "must not contain invisible format characters",
-        ));
-    }
-    Ok(())
-}
-
-/// The rules free text an agent sends is checked with, for the owner to read as
-/// one line: those of [`check_stored_free_text`], and no line or paragraph
-/// separator or other character [`is_hidden_char`] names.
-fn check_new_free_text(what: &'static str, text: &str) -> Result<(), ParseError> {
-    check_stored_free_text(what, text)?;
-    if text.chars().any(|c| {
-        matches!(
-            c.general_category(),
-            GeneralCategory::LineSeparator | GeneralCategory::ParagraphSeparator
-        )
-    }) {
-        return Err(ParseError::new(what, "must be one line"));
-    }
-    if text.chars().any(is_hidden_char) {
-        return Err(ParseError::new(
-            what,
-            "must not contain invisible characters",
-        ));
-    }
-    Ok(())
 }
 
 /// What access is being requested.
@@ -286,10 +221,11 @@ pub struct CreateRequest {
 }
 
 impl CreateRequest {
-    /// Checks the free text in a request an agent sends now (the goal, the session
-    /// label and the directory of an automatic GitHub request) with the rules for
-    /// new text. Deserializing applies only the more lenient rules stored requests
-    /// are read with, so whatever takes a request from an agent calls this.
+    /// Checks a request an agent sends now with the rules for new requests: its
+    /// free text (the goal, the session label and the directory of an automatic
+    /// GitHub request) and the name of a release tag. Deserializing applies only
+    /// the more lenient rules stored requests are read with, so whatever takes a
+    /// request from an agent calls this.
     ///
     /// # Errors
     ///
@@ -299,8 +235,10 @@ impl CreateRequest {
         if let Some(session) = &self.session {
             session.check_new()?;
         }
-        if let Access::GithubToken(access) = &self.access {
-            access.check_new()?;
+        match &self.access {
+            Access::GithubToken(access) => access.check_new()?,
+            Access::Release { tag, .. } => tag.check_new()?,
+            Access::Ssh { .. } | Access::Api { .. } | Access::CommitSigning {} => {}
         }
         Ok(())
     }

@@ -36,6 +36,10 @@ display:flex;flex-direction:column;gap:14px}
 .who{font-size:17px;font-weight:600}
 .field>*{overflow-wrap:anywhere}
 .field code{word-break:normal}
+/* Text an agent wrote, in a box of its own: stacked marks stop at its edges instead of drawing over the lines around it. */
+.said{display:inline-block;max-width:100%;overflow:clip;vertical-align:top}
+a{color:var(--primary)}
+.text-link{display:inline-flex;align-items:center;align-self:flex-start;min-height:44px;font-weight:600}
 .detail{color:var(--muted);font-size:14px}
 .repos.headline{font-size:17px;font-weight:600}
 .repos.headline code{font-size:inherit}
@@ -192,7 +196,6 @@ background:var(--ground);color:var(--ink);font:inherit;font-size:17px}
   background:var(--surface);border:1px solid var(--line);border-radius:12px;font:inherit}
 .history-filter .btn,#set-up-rule{height:auto;min-height:44px;padding:8px 14px;text-align:center}
 .history-controls > summary,.rule-config > summary{cursor:pointer;font-weight:700;line-height:44px}
-.history a,.rule-review a{color:var(--primary)}
 .rule-config{display:block}
 .rule-form{grid-template-columns:minmax(0,1fr)}
 .rule-form select{min-width:0;max-width:100%}
