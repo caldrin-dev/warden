@@ -25,7 +25,7 @@ def workflow_files(directory: Path = WORKFLOWS) -> list[Path]:
     """
     found = sorted(path for path in directory.iterdir() if path.suffix in {".yml", ".yaml"})
     if not found:
-        raise FileNotFoundError(f"no workflow in {directory}")
+        raise FileNotFoundError(directory)
     return found
 
 
