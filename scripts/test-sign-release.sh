@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests scripts/sign-release.sh, which otherwise only runs during a release. It
 # copies the script into a throwaway repository with a throwaway key and replaces
-# `gh` and `warden` with stubs, so it touches neither GitHub, the broker nor this
-# machine's keys. The stub `warden` signs with the throwaway key, as the broker
+# `gh`, `warden` and `curl` with stubs, so it touches neither GitHub, the broker nor
+# this machine's keys. The stub `warden` signs with the throwaway key, as the broker
 # signs with its own, and "uploads" to the stub draft. The script reads the
 # signers from docs/release-signers of the repository it sits in, so the test
 # needs no override: its copy of the script sits in a repository with its own list.
@@ -31,7 +31,7 @@ export GH_TOKEN=test-token
 
 repo=$work/repo
 mkdir -p "$repo/scripts" "$repo/docs"
-cp "$root/scripts/sign-release.sh" "$repo/scripts/"
+cp "$root/scripts/sign-release.sh" "$root/scripts/check-image-public.sh" "$repo/scripts/"
 printf '%s namespaces="git,warden-release" %s\n' "$old_identity" "$(cat "$work/old-key.pub")" > "$repo/docs/release-signers"
 printf '%s namespaces="git,warden-release" %s\n' "$identity" "$(cat "$work/release-key.pub")" >> "$repo/docs/release-signers"
 printf '%s namespaces="git,warden-release" %s\n' "$identity" "$(cat "$work/rotated-key.pub")" >> "$repo/docs/release-signers"
@@ -50,7 +50,7 @@ cat > "$work/bin/gh" <<'STUB_GH'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1 ${2:-}" in
-  'api repos/'*) cat "$STUB/remote-commit" ;;
+  'api repos/caldrin-dev/warden/git/ref/tags/'*) cat "$STUB/remote-tag" ;;
   'release view')
     if [ "$7" = assets ]; then
       ls "$STUB/assets"
@@ -118,15 +118,35 @@ rm -rf "$dir"
 echo "manifest $(basename "$file")"
 STUB_WARDEN
 chmod +x "$work/bin/warden"
+
+# The stub registry gives an anonymous token, then the package's tags. Each answer
+# is the body, then the HTTP status on its own line, as the script asks curl for.
+cat > "$work/bin/curl" <<'STUB_CURL'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ -e "$STUB/registry-down" ]; then exit 7; fi
+case "$*" in
+  *'https://ghcr.io/token?service=ghcr.io&scope=repository:caldrin-dev/warden:pull') cat "$STUB/registry-token" ;;
+  *'Authorization: Bearer anonymous-token https://ghcr.io/v2/caldrin-dev/warden/tags/list?n=1') cat "$STUB/registry-tags" ;;
+  *)
+    echo "stub curl: unexpected call: $*" >&2
+    exit 64
+    ;;
+esac
+STUB_CURL
+chmod +x "$work/bin/curl"
 export PATH="$work/bin:$PATH"
 
 reset_stub() {
   rm -rf "$STUB/uploaded" "$STUB/unattested" "$STUB/assets" "$STUB/attested-as" "$STUB/attested-digest" \
-    "$STUB/warden-args" "$STUB/warden-manifest" "$STUB/signs-with" "$STUB/alters-manifest"
+    "$STUB/warden-args" "$STUB/warden-manifest" "$STUB/signs-with" "$STUB/alters-manifest" \
+    "$STUB/registry-down"
   cp "$work/release-key" "$STUB/signing-key"
   mkdir -p "$STUB/uploaded" "$STUB/assets"
-  git -C "$repo" rev-parse "$tag^{commit}" > "$STUB/remote-commit"
-  cp "$STUB/remote-commit" "$STUB/attested-commit"
+  echo "tag $(git -C "$repo" rev-parse "refs/tags/$tag")" > "$STUB/remote-tag"
+  git -C "$repo" rev-parse "$tag^{commit}" > "$STUB/attested-commit"
+  printf '{"token":"anonymous-token"}\n200\n' > "$STUB/registry-token"
+  printf '{"name":"caldrin-dev/warden","tags":["1.0.0"]}\n200\n' > "$STUB/registry-tags"
   : > "$STUB/also-listed"
   echo true > "$STUB/is-draft"
   echo "$image_digest" > "$STUB/image-digest"
@@ -188,8 +208,42 @@ must_refuse 'signed tag moved to another name' 'signed as' v6.6.6
 # new release's tag must come from the identity warden-release.
 must_refuse 'tag not signed by a listed warden-release key' 'no good signature' v5.5.5
 
-echo 0000000000000000000000000000000000000000 > "$STUB/remote-commit"
+echo 'tag 0000000000000000000000000000000000000000' > "$STUB/remote-tag"
 must_refuse 'tag that differs on GitHub' 'on GitHub' "$tag"
+
+# These two peel to the right commit, so only the tag object tells them apart.
+reset_stub
+echo "tag $(git -C "$repo" rev-parse refs/tags/v8.8.8)" > "$STUB/remote-tag"
+must_refuse 'another tag object on GitHub for the same commit' 'on GitHub' "$tag"
+
+reset_stub
+echo "commit $(git -C "$repo" rev-parse "$tag^{commit}")" > "$STUB/remote-tag"
+must_refuse 'lightweight tag on GitHub for the same commit' 'on GitHub' "$tag"
+
+reset_stub
+rm "$STUB/remote-tag"
+must_refuse 'tag that GitHub does not answer for' 'could not read' "$tag"
+
+# GHCR answers 403 alike for a private package and for one that does not exist.
+reset_stub
+printf '{"errors":[{"code":"DENIED"}]}\n403\n' > "$STUB/registry-token"
+must_refuse 'image package that is private' 'cannot be pulled without an account' "$tag"
+
+reset_stub
+printf '{"errors":[{"code":"UNAUTHORIZED"}]}\n401\n' > "$STUB/registry-tags"
+must_refuse 'image package whose tags need an account' 'cannot be pulled without an account' "$tag"
+
+reset_stub
+printf '{}\n200\n' > "$STUB/registry-token"
+must_refuse 'registry answer without a token' 'could not tell' "$tag"
+
+reset_stub
+printf 'unavailable\n503\n' > "$STUB/registry-tags"
+must_refuse 'registry error' 'could not tell' "$tag"
+
+reset_stub
+touch "$STUB/registry-down"
+must_refuse 'registry that cannot be reached' 'could not tell' "$tag"
 
 reset_stub
 echo false > "$STUB/is-draft"
