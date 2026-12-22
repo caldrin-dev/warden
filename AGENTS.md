@@ -151,6 +151,13 @@ fixed. Caches are written only from `main`, so pull requests do not evict
 `main`'s entries; a pull request's first run after a dependency change is
 slower.
 
+A new push to a pull request cancels the run that the previous push started in
+the same workflow, so its runners are free for the new one. No other run is
+ever cancelled or made to wait: each run on `main`, on a schedule or for a tag
+has a concurrency group of its own. A workflow that a pull request starts needs
+the same `concurrency` block, which `.github/scripts/test_workflows.py` checks.
+Rerunning an old run of a pull request by hand also cancels the current one.
+
 ## A red main
 
 A failed `ci.yml` run on `main` opens an issue titled "CI failed on main", or
@@ -287,8 +294,14 @@ advisory with no fixed release yet fails no check.
    `.deb` and `.rpm`, then the server's archives, then the demo's, and leaves a draft release for the tag, with the archives attached
    and the changelog section as its notes. If a later step fails, what came before it
    exists but no draft does, and the run's summary says so: rerun the
-   failed jobs. Once the release is published, a rerun is refused before it can move the
-   image's tag, but only for releases after 0.27.0: a rerun uses the workflow as it
+   failed jobs, never all jobs. A version's image tag is set once and never moves
+   (`scripts/tag-image.sh`), so that a manifest already signed on the draft always names
+   the image that users pull. A rerun of all jobs rebuilds the image, which then differs,
+   and is refused at the `merge` job; rerunning again cannot clear that. The draft and
+   its manifest are left as they were: if an earlier attempt finished the draft, go on
+   with step 3, or with step 4 if the script printed Signed for it. Otherwise release a
+   new version. Once the release is published, a rerun is refused too. Both
+   refusals exist only for releases after 0.27.0: a rerun uses the workflow as it
    was at its tag, so never rerun the release run of an older version. A refusal that the archives are not the ones attested is a possible
    compromise: investigate before rerunning.
 3. When the workflow has finished, the agent runs
@@ -302,8 +315,8 @@ advisory with no fixed release yet fails no check.
    with the same key as the tag, before it prints Signed. The key is the broker's and
    never on GitHub or on the agent's machine, so the workflow cannot do this step.
    The broker signs once per release grant. The script can be rerun until
-   `sign-manifest` has succeeded; after that, if the workflow is rerun (it removes the
-   manifest) or the script fails, ask for a new release grant for the same tag and
+   `sign-manifest` has succeeded; after that, if a rerun of the workflow replaces the draft's files (it
+   removes the manifest) or the script fails, ask for a new release grant for the same tag and
    commit, which covers only the steps left, and run the script again.
 4. Only after the script printed Signed for this tag, the agent checks the draft and
    publishes it: `warden release publish caldrin-dev/warden vx.y.z`. Never publish
