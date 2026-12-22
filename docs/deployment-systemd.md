@@ -381,8 +381,8 @@ until the drop-in allows what they need:**
   `503` "GitHub could not issue a token";
 - with [releases](github-app.md#the-release-app), also the addresses of
   `uploads.github.com`, where the manifest is attached to the draft release. Without
-  them the manifest step fails with `503` "GitHub could not complete the step; try again
-  later", and the step stays used.
+  them the manifest step fails with `409` "GitHub could not complete the step, and the step
+  is used".
 
 This differs from the Docker rules in three ways:
 

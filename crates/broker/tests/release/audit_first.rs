@@ -46,6 +46,12 @@ async fn publish(h: &Harness) -> TestResponse {
         .await
 }
 
+/// Assert that a step that was used is refused with `text`.
+fn assert_says(response: &TestResponse, text: &str) {
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+    assert!(response.body.contains(text), "{}", response.body);
+}
+
 /// The calls that change the repository, as `METHOD path`: token mints are not.
 fn github_writes(h: &Harness) -> Vec<String> {
     h.upstream
@@ -129,12 +135,7 @@ async fn the_tag_is_not_created_when_its_start_cannot_be_recorded() {
     let good = break_audit_log(&h);
     let response = tag(&h).await;
     repair_audit_log(&h, &good);
-    assert_eq!(
-        response.status,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "{}",
-        response.body
-    );
+    assert_says(&response, "GitHub was not changed, and the step is used");
     assert_eq!(github_writes(&h), [] as [String; 0]);
     assert!(
         h.upstream
@@ -159,12 +160,7 @@ async fn the_manifest_is_not_attached_when_its_start_cannot_be_recorded() {
     let good = break_audit_log(&h);
     let response = sign_manifest(&h).await;
     repair_audit_log(&h, &good);
-    assert_eq!(
-        response.status,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "{}",
-        response.body
-    );
+    assert_says(&response, "GitHub was not changed, and the step is used");
     assert_eq!(github_writes(&h), [] as [String; 0]);
 }
 
@@ -183,13 +179,53 @@ async fn the_draft_is_not_published_when_its_start_cannot_be_recorded() {
     let good = break_audit_log(&h);
     let response = publish(&h).await;
     repair_audit_log(&h, &good);
-    assert_eq!(
-        response.status,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "{}",
-        response.body
-    );
+    assert_says(&response, "GitHub was not changed, and the step is used");
     assert_eq!(github_writes(&h), [] as [String; 0]);
+}
+
+/// Run `call` with an audit log that breaks when the result of the step, the entry
+/// `result` picks, is about to be written.
+async fn without_result(
+    h: &Harness,
+    result: fn(&AuditEvent) -> bool,
+    call: impl Future<Output = TestResponse>,
+) -> TestResponse {
+    let stall = h.broker.state().audit.stall_appends(result);
+    let break_log = async {
+        stall.until_holding(1).await;
+        let good = break_audit_log(h);
+        drop(stall);
+        good
+    };
+    let (response, good) = tokio::join!(call, break_log);
+    repair_audit_log(h, &good);
+    response
+}
+
+/// A step that was done, and whose result cannot be recorded, says both.
+#[tokio::test]
+async fn a_result_that_cannot_be_recorded_is_told_to_the_agent() {
+    let h = harness(Shape::TagAndManifest).await;
+    let _release = approved(&h).await;
+    let github = h.upstream.github_release();
+    let _draft = github.add_release(&repo(REPO), TAG, true);
+    let tagged = without_result(
+        &h,
+        |event| matches!(event, AuditEvent::ReleaseTagCreated { .. }),
+        tag(&h),
+    )
+    .await;
+    assert_says(&tagged, "the tag was created");
+    assert_says(&tagged, "the step is used");
+    assert!(github.ref_target(&repo(REPO), TAG).is_some());
+    let signed = without_result(
+        &h,
+        |event| matches!(event, AuditEvent::ReleaseManifestSigned { .. }),
+        sign_manifest(&h),
+    )
+    .await;
+    assert_says(&signed, "the manifest was signed and attached");
+    assert_says(&signed, "the step is used");
 }
 
 /// A revocation while the start entry is being written stops the step: the tag
@@ -217,4 +253,7 @@ async fn revoked_while_the_start_is_recorded_changes_nothing() {
     let (response, ()) = tokio::join!(call, revoke);
     assert_eq!(response.status, StatusCode::FORBIDDEN, "{}", response.body);
     assert_eq!(github_writes(&h), [] as [String; 0]);
+    let failed = h.broker.audit_events("release_step_failed");
+    assert_eq!(failed.len(), 1, "the start has an outcome");
+    assert_eq!(failed[0]["step"], "tag");
 }

@@ -714,7 +714,7 @@ commit and signed by the repository's release key, leaves out the first.
 
 The broker takes each step itself, under the grant, when you ask. Each runs **once**: it is
 recorded as used before the broker acts, and a repeat is refused even when the first attempt
-failed, so ask the owner again. Each names the repository and tag, and fails closed with the
+failed. Each names the repository and tag, and fails closed with the
 broker's fixed message and a non-zero exit. With no active grant the message says to run
 `warden request release`.
 
@@ -754,6 +754,20 @@ published v1.2.3
   checked, the call fails with `409` after publishing, the broker tells the owner, and the
   release stays public: do not call again, tell the owner.
 
+The message of a step that failed says what to do next:
+
+- **It says that the step is used**, or was already used or done: do not call again. Check the
+  release on GitHub, and if something is left to do, ask for a new release for the same tag and
+  commit.
+- **It says that the release was or may have been published, or that the step may have taken
+  effect:** do not call again. Check the release on GitHub and tell the owner. The second one comes
+  from the CLI, when the broker's answer was lost, or from the broker, when it failed during the step.
+- **It says that another call is still running:** this call used nothing, but the other one may be
+  your own earlier call for the same step. Once it has finished, check the release on GitHub, and
+  call again only if the step is still to do.
+- **Any other refusal**, such as `the tag has no draft release` or `nothing was used`, came before
+  the step was used. Fix what it names, then call again under the same grant.
+
 An example session for a repository that only needs a signed tag (no `manifest` in its release
 item, and its own workflow publishes), where the approved step is to create the
 tag:
@@ -772,8 +786,9 @@ only the steps left. When the owner approves it, the earlier grant for that rele
 only the new one is active.
 
 For warden's own releases, `scripts/sign-release.sh` checks the signed manifest after
-`sign-manifest`: publish only after it printed Signed for the tag. If it fails after
-signing, do not publish; ask for a new release for the same tag and commit.
+`sign-manifest`: publish only after it printed Signed for the tag. If it fails
+after signing, do not publish; ask for a new release for the same tag and commit. If warden refused
+to sign, its message says whether the step is used, as above.
 
 A step refused for `policy changed; request access again` means the release item (the key, the
 tagger, the manifest's name and namespace, or the publish setting) or the release App changed
@@ -1023,7 +1038,7 @@ The broker refuses, with a message that names the rule (exit 1):
 - more than 100 headers;
 - headers you may not set: `Host`, `Content-Length`, `Connection` and other
   hop-by-hop headers, the secret's own header, `Accept-Encoding`, `Range`,
-  `If-Range`, `Accept-Charset` (and a `charset` other than `utf-8` in `Accept` or
+  `If-Range`, `Request-Range`, `A-IM`, `Accept-Charset` (and a `charset` other than `utf-8` in `Accept` or
   `Content-Type`), method or URL override headers, and forwarding or
   host-override headers (`Forwarded`, `Via`, `X-Forwarded-*`, `X-Original-*`,
   `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`, `X-Real-IP`, `X-Host`) and
@@ -1031,7 +1046,8 @@ The broker refuses, with a message that names the rule (exit 1):
   `*-Client-IP`). Punctuation does not matter: `X_Real_IP` is `X-Real-IP`.
 
 Redirects are not followed; a 3xx comes back to you as is. Responses over
-the broker's size limit (1 MiB by default), compressed or in a charset it cannot check are an error, and
+the broker's size limit (1 MiB by default), compressed, partial (a `206`, for example) or in a charset it cannot
+check are an error, and
 the secret is replaced by `[REDACTED]` wherever it shows up in a response. A
 call takes at most 30 seconds. An error of a call that may have reached the API, such as
 a timeout, a lost connection or a refused response, says that the call may have taken
@@ -1362,6 +1378,16 @@ too. GitHub token calls under an automatic approval have a limit of their own, a
 per 10 minutes, refused and failed ones included. The message says which limit it is and
 how long to wait. Do not retry sooner: reuse a grant
 or a pending request where you can.
+
+GitHub token calls under a live grant are limited too: 60 new tokens an hour, and 600 calls
+a minute that the broker's device cache may answer or that name no permissions, over all
+of the agent's sessions. The CLI reuses its token, so only a loop gets there.
+
+The SSH relay lets 5 connections of one address log in at once, and all agents can share
+one address. If connections keep coming without logging in, new ones wait for their turn,
+at most about 4 s, and are refused if 20 of the address wait already. If `warden ssh` fails
+before it logs in, for example because the host key does not match, do not run it in a
+loop: that delays every agent's sessions.
 
 An API grant has a daily limit of calls, 10000 by default. Past it, `warden http`
 fails with the broker's 429, `this grant made N calls today, its limit; calls fail until

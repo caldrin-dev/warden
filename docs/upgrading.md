@@ -42,6 +42,15 @@ From 0.28.0, the proxy refuses some calls and items it accepted before:
   the call may have taken effect, and the audit entry has the upstream's status.
   UTF-8, UTF-16, UTF-32 and the usual charsets that extend ASCII (ISO 8859, Windows
   125x, Shift_JIS, GB 18030, ...) still pass, as does an answer that declares none.
+- The request headers `Request-Range` and `A-IM`, which can ask for a part of an answer
+  as `Range` does. Leave them out.
+- A response that says it is a part of one: status 206 or 226, an `IM` header, a
+  `Content-Type` of `multipart/byteranges` or `multipart/x-byteranges`, or a
+  `Content-Range` in bytes or in a form the proxy does not know. The agent gets a 502 as
+  for a charset. A page of a listing still passes when its status is not 206 and its
+  `Content-Range` has another unit (`id a..b`) or is written as PostgREST does
+  (`0-14/*`). An API that answers a page with a 206 is refused: ask it for one that it
+  answers with a 200. PostgREST does so without `Prefer: count=...`.
 
 **Check your items before switching.**
 
@@ -131,6 +140,16 @@ From 0.28.0, warden refuses some vault contents that it may have served before:
 - **An SSH Key release signing item whose own key differs from a `private_key`
   field added to it**: all release signing is refused, and commit signing with
   it.
+- **A release App that is also an agents' App**, by its App id or its private key, or
+  an agents' App item whose `app_id` or `private_key` cannot be read to tell: every release
+  request and step is refused. Agents' tokens keep being issued from the agents' App, so
+  it must come off the tag ruleset's bypass list. Before you upgrade, create a
+  [second App](github-app.md#the-release-app) for releases, put it in the
+  `warden:github-release-app` item, and make it the tag ruleset's only bypass
+  actor in place of the agents' App. Open release grants end with the change of App.
+- **A relay target whose `password` is only spaces**: the field counts as blank, so
+  the target is refused unless it has a private key. The local backend refuses to start with such a
+  `password_file`.
 - **An item in a state that Connect does not document**: every request that
   reads items with its tag is refused.
 
@@ -144,8 +163,9 @@ Run the new version's `doctor` before you switch to it:
   [`warden_doctor` function](deployment-systemd.md#doctor) with its
   `/usr/local/bin/warden-server` replaced by the new binary's versioned path.
 
-Read the `connect.vault`, `connect.items`, `ssh-ca`, `github-app`, `commit-signing`
-and `release-signing` lines. A check that could not run is not a pass, even though
+Read the `connect.vault`, `connect.items`, `ssh-ca`, `github-app`, `commit-signing`,
+`release-signing` and `release-app` lines. `release-app` now also fails when a repository
+has a signing key and no release App covers its owner: its releases were already refused. A check that could not run is not a pass, even though
 `doctor` exits 0. The new `doctor` also reads
 every API secret item, so it shows the invalid ones before the switch.
 

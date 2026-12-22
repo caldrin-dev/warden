@@ -1190,11 +1190,16 @@ Which grant a token comes from, when several cover the repository (one per set o
   since the top of the hour (UTC) across all its grants. Reuse does not
   spend this budget. Once a new mint is needed under a grant, the
   broker charges the attempt before live App and permission checks,
-  even if verification later fails.
+  even if verification later fails. Only the App's default permissions, for a call that
+  names none, are read before that: if they cannot be read, nothing is charged.
 - `429` `{"error":"too many GitHub token calls under an automatic approval: …"}` with a
   `Retry-After` header: no live grant covers the call, and the agent has made 10 such
   calls (by default) in the last 10 minutes that checked an automatic approval, refused
   and failed ones included. This limit is apart from the one on new requests.
+- `429` `{"error":"too many GitHub token calls: …"}` with a `Retry-After` header: the agent
+  has made 600 calls that the device cache may answer (`?cache=reuse`, `?cache=refresh` or
+  `POST /v1/github-read-token`) or that name no permissions within a minute, over all its
+  sessions.
 - `503` `{"error":"GitHub could not issue a token; try again later"}`, or `{"error":"secret
   backend unavailable"}`. Nothing GitHub said is passed on.
 - `500`: no token, as with an entry that cannot be written to the audit log.
@@ -1305,7 +1310,7 @@ grant covers; pick the grant whose scope covers the call.
 |-------|------|---------|
 | `method` | string | HTTP method, one of the grant's `methods`. |
 | `url` | string | Absolute URL: `https`, exactly the grant's `origin`, a path under `path_prefix` on a segment boundary. Printable ASCII, no spaces, no user info, no fragment; the path has no `.` or `..` segments, `//`, `;`, `\` or encoded separators (`%2e`, `%2f`, `%5c`, `%3b`, `%25`, any case), no `%` without two hex digits and no escapes that decode to a control character or to other than UTF-8. The query is free. |
-| `headers` | array | Request headers, as `[name, value]` pairs: `[["Content-Type","application/json"]]`, at most 100. Not allowed: `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`, the grant's `header`, `Accept-Encoding`, `Range`, `If-Range`, `Accept-Charset`, a `charset` other than `utf-8`, `utf8` or `us-ascii` in `Accept` or `Content-Type`, method and URL override headers, forwarding, host-override and client-address headers (`Forwarded`, `Via`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`, `X-Real-IP`, `X-Host`, `X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `*-Client-IP`, `*-Connecting-IP`), and any name or value with CR, LF or NUL. Names are compared with every character but letters and digits read as `-`. |
+| `headers` | array | Request headers, as `[name, value]` pairs: `[["Content-Type","application/json"]]`, at most 100. Not allowed: `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`, the grant's `header`, `Accept-Encoding`, `Range`, `If-Range`, `Request-Range`, `A-IM`, `Accept-Charset`, a `charset` other than `utf-8`, `utf8` or `us-ascii` in `Accept` or `Content-Type`, method and URL override headers, forwarding, host-override and client-address headers (`Forwarded`, `Via`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`, `X-Real-IP`, `X-Host`, `X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `*-Client-IP`, `*-Connecting-IP`), and any name or value with CR, LF or NUL. Names are compared with every character but letters and digits read as `-`. |
 | `body_b64` | string or null | The request body, **standard base64** (RFC 4648 alphabet with `+` and `/`, `=` padding, no line breaks, no whitespace), at most 1 MiB once decoded. Absent or `null` for no body. |
 
 ```json
@@ -1352,10 +1357,14 @@ Errors:
   owner was told`: the grant has used its calls for this UTC day (10000 by default, set by
   the owner with `WARDEN_PROXY_MAX_CALLS_PER_DAY`). Every further call on it fails the same
   way until 00:00 UTC, so do not retry before then. Stop and tell the person. Other grants
-  are not affected. Only calls that were sent count; a call refused before it started (a
-  400, a 409 before it started, or the concurrent-call 429 above) does not use the budget.
+  are not affected. A call is counted once it has passed every check, just before its start
+  is recorded. One refused before that uses none of the budget: a 400, a changed secret, a
+  grant already over, a device's GET that is not the exact one approved (403), the secret
+  backend unavailable (503), or the concurrent-call 429 above. A counted call stays counted
+  even if it then fails before it reaches the API: its start could not be recorded, the
+  grant ended meanwhile, or the API could not be reached.
 - `502`, `504`: the upstream failed, timed out (30 s per call), sent a
-  compressed or oversized (over 1 MiB by default) response, or one in a charset the
+  compressed, partial or oversized (over 1 MiB by default) response, or one in a charset the
   broker cannot check for the secret; the message is
   fixed and never quotes the upstream.
 - `503` `grant state unavailable during the call`: the broker could not read the
@@ -1435,16 +1444,29 @@ answers `200` with `{"grant_id","tag","object","commit"}`, where `object` is the
 object. Each step is done once: the broker records it as used before it acts, and a repeat is
 refused even when the first attempt failed, so the agent asks the owner again.
 
+A step takes the broker up to 45 seconds, and a few more when it waits to write its audit log. A
+client waits at least 60 seconds for the answer of each of the three steps. The broker finishes a
+step whose client has gone. So a client that gets no answer, or one it cannot read, does not know
+whether the step was done: it checks the release on GitHub and does not repeat the step. The CLI up
+to 0.27.0 waits 50 seconds.
+
 | Status | Body | Meaning |
 |---|---|---|
 | `403` | `no active release grant for this agent` | No grant for this release, or it ended or was revoked |
-| `409` | `this step of the release was already done` | The tag step was used |
+| `409` | `this step of the release was already used, and it may not have finished; check the release on GitHub, and if the step is still to do, ask the owner for a new release grant` | The tag step was used, whatever became of it |
+| `409` | `another call for this release is still running, and this one used nothing; once it has finished, check the release on GitHub before you call again` | The steps of a grant run one at a time. The other call may be an earlier one for this same step |
 | `409` | `this step is not part of the approved release` | The tag was already in place when the owner approved |
 | `409` | `policy changed; request access again` | The release key or the release App is no longer the one the owner approved |
 | `409` | `the tag already exists`, `the approved commit is not on the repository's default branch` | GitHub no longer matches what the owner approved; nothing was used |
 | `400` | `releases are not configured on this broker` | No release key for the repository, or no release App |
-| `502` | `GitHub did not create the tag that was signed` | The tag object GitHub made had another id than the one signed; no ref was created |
-| `503` | `GitHub could not complete the step; try again later` | GitHub failed; if it failed after the claim, the step stays used |
+| `403` | `no active release grant for this agent: it ended before the step changed GitHub` | The grant was revoked or ended after the claim |
+| `409` | `the broker could not write the start of the step to its audit log, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | The step was claimed and stays used |
+| `409` | `the broker could not sign for the step, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | The step was claimed and stays used |
+| `409` | `GitHub did not create the tag that was signed, so no tag was put in place, and the step is used; do not call again, ask the owner for a new release grant` | The tag object GitHub made had another id than the one signed; no ref was created |
+| `409` | `the tag was created, but the broker could not write that to its audit log, and the step is used; do not call again, tell the owner` | The tag exists. Only its audit entry is missing |
+| `409` | `GitHub could not complete the step, and the step is used; do not call again, check on GitHub what was done, then ask the owner for a new release grant` | GitHub failed, or did not answer in time, after the claim. It may have done part of the step, or all of it |
+| `409` | `the broker failed during the step, which is used and may have taken effect; do not call again, check the release on GitHub and tell the owner` | An internal error of the broker after the claim. It records `release_step_failed` |
+| `503` | `the checks before the step did not finish: GitHub could not be read, or the time ran out; nothing was used, try again later` | GitHub failed, or the broker could not claim the step in time |
 
 #### `POST /v1/release/manifest`
 
@@ -1476,14 +1498,21 @@ uses nothing, so the agent may fix the manifest or create the draft and call aga
 | Status | Body | Meaning |
 |---|---|---|
 | `403` | `no active release grant for this agent` | No grant for this release, or it ended or was revoked |
-| `409` | `this step of the release was already done` | The manifest step was used |
+| `409` | `this step of the release was already done` | The manifest was signed and attached |
+| `409` | `this step of the release was already used, and it may not have finished; check the release on GitHub, and if the step is still to do, ask the owner for a new release grant` | The manifest step was used and did not finish |
+| `409` | `another call for this release is still running, and this one used nothing; once it has finished, check the release on GitHub before you call again` | The steps of a grant run one at a time. The other call may be an earlier one for this same step |
 | `409` | `this step is not part of the approved release` | The grant has no manifest step |
 | `409` | `policy changed; request access again` | The release key or the release App is no longer the one the owner approved |
 | `409` | `the tag has no draft release`, `the release is already published` | Nothing was used; create the draft, then call again |
 | `400` | `the request body is not valid`, or a message naming the rule the manifest broke (and a line number) | Nothing was used; the message never quotes the manifest |
 | `400` | `releases are not configured on this broker` | No release key for the repository, or no release App |
-| `500` | `signing the manifest failed` | The step was claimed and stays used |
-| `503` | `GitHub could not complete the step; try again later` | GitHub failed; if it failed after the claim, the step stays used |
+| `403` | `no active release grant for this agent: it ended before the step changed GitHub` | The grant was revoked or ended after the claim |
+| `409` | `the broker could not write the start of the step to its audit log, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | The step was claimed and stays used |
+| `409` | `the broker could not sign for the step, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | The step was claimed and stays used |
+| `409` | `the manifest was signed and attached to the draft, but the broker could not record that, and the step is used; do not call again, tell the owner` | Both files are on the draft. If the broker did not keep their digests, it refuses to publish them |
+| `409` | `GitHub could not complete the step, and the step is used; do not call again, check on GitHub what was done, then ask the owner for a new release grant` | GitHub failed, or did not answer in time, after the claim. It may have done part of the step, or all of it |
+| `409` | `the broker failed during the step, which is used and may have taken effect; do not call again, check the release on GitHub and tell the owner` | An internal error of the broker after the claim. It records `release_step_failed` |
+| `503` | `the checks before the step did not finish: GitHub could not be read, or the time ran out; nothing was used, try again later` | GitHub failed, or the broker could not claim the step in time |
 
 #### `POST /v1/release/publish`
 
@@ -1499,10 +1528,19 @@ broker recorded when it attached them. A file someone replaced, a missing file, 
 does not report refuse the call. A refusal before the claim uses nothing. The grant ends when its
 last step is done.
 
+The publish sets the release's tag name to the approved tag. When GitHub gives no usable answer to
+it, the broker reads the release again, up to 5 times over 15 seconds, within the time of the step: it waits at most 12 seconds for the
+answer to the publish itself. A release that is public then is handled as any other, so the call can still answer `200`.
+
+A broker up to 0.27.0 answers `503` `GitHub could not complete the step; try again later` also when
+the step was used, and `this step of the release was already done` also for a step that failed. With
+such a broker, check the release on GitHub before believing either.
+
 | Status | Body | Meaning |
 |---|---|---|
 | `403` | `no active release grant for this agent` | No grant for this release, or it ended or was revoked |
-| `409` | `this step of the release was already done` | The publish step was used |
+| `409` | `this step of the release was already used, and it may not have finished; check the release on GitHub, and if the step is still to do, ask the owner for a new release grant` | The publish step was used, and the broker did not see it finish |
+| `409` | `another call for this release is still running, and this one used nothing; once it has finished, check the release on GitHub before you call again` | The steps of a grant run one at a time. The other call may be an earlier one for this same step |
 | `409` | `this step is not part of the approved release` | The grant does not publish |
 | `409` | `policy changed; request access again` | The release key or the release App is no longer the one the owner approved |
 | `409` | `the tag has no draft release`, `the release is already published` | Nothing was used |
@@ -1510,11 +1548,16 @@ last step is done.
 | `409` | `the manifest has not been signed` | The grant has a manifest step that did not finish; nothing was used |
 | `409` | `the draft's files are not the ones signed` | The manifest or its signature is missing from the draft or differs from what the broker attached; nothing was used |
 | `409` | `GitHub did not report the files' digests` | The files cannot be compared; nothing was used |
-| `409` | `the release was published, but its files or tag changed after they were checked; do not call again, tell the owner` | The release is public, but read back after the publish, its manifest, its signature or its tag differed from what the broker checked; the broker records it and tells the owner. The step is used |
+| `409` | `the release was published, but its files or tag changed, or could not be compared, after they were checked; do not call again, tell the owner` | The release is public, but read back after the publish, its tag name, its manifest, its signature or its tag differed from what the broker checked, or the broker could not compare them; the broker records it and tells the owner. The step is used |
 | `409` | `the release was published, but the broker could not write that to its audit log; do not call again, tell the owner` | The release is public and was as it was checked. Only its audit entry is missing. |
 | `400` | `the request body is not valid` | Nothing was used |
 | `400` | `releases are not configured on this broker` | No release key for the repository, or no release App |
-| `503` | `GitHub could not complete the step; try again later` | GitHub failed; if it failed after the claim, the step stays used |
+| `403` | `no active release grant for this agent: it ended before the step changed GitHub` | The grant was revoked or ended after the claim |
+| `409` | `the broker could not write the start of the step to its audit log, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | The step was claimed and stays used |
+| `409` | `GitHub did not publish the release: it is still a draft, and the step is used; ask the owner for a new release grant` | GitHub refused, or gave no usable answer, and the release was still a draft when the broker read it again |
+| `409` | `the release may have been published: GitHub gave no usable answer and the release could not be read again; do not call again, tell the owner` | The broker cannot tell. It records `release_publish_unconfirmed` and tells the owner. The step is used |
+| `409` | `the broker failed during the step, which is used and may have taken effect; do not call again, check the release on GitHub and tell the owner` | An internal error of the broker after the claim. It records `release_publish_unconfirmed` and tells the owner |
+| `503` | `the checks before the step did not finish: GitHub could not be read, or the time ran out; nothing was used, try again later` | GitHub failed, or the broker could not claim the step in time |
 
 ### GitHub token grants (`"kind":"github_token"`)
 

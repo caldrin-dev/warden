@@ -16,25 +16,32 @@ use warden_broker_proto::offers::{GithubTokenStatus, Offers, ReleaseStatus, Repo
 use warden_broker_proto::release::RepoName;
 
 use crate::kept::Kept;
+use crate::per_agent::AgentPeriods;
 
 /// The most answers kept at once.
 const MAX_ENTRIES: usize = 256;
 
 /// The length of the period [`RepositoryOfferCache::QUESTIONS_PER_HOUR`] counts in.
-const HOUR_SECS: i64 = 3600;
+const HOUR_SECS: u32 = 3600;
 
 /// Recent answers per repository, each with the time it was stored, under the
 /// repository's lowercased name: GitHub ignores case.
 type Entries = HashMap<String, (i64, RepositoryOffer)>;
 
 /// Recent answers, and how many questions each agent asked that they did not cover.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct RepositoryOfferCache {
     entries: Mutex<Entries>,
-    /// Per agent, when its current hour began and the questions taken in it.
-    asked: Mutex<HashMap<AgentName, (i64, u32)>>,
+    /// The questions each agent took in its current hour.
+    asked: AgentPeriods,
     /// What `GET /v1/offers` answers, or why the backend could not be read.
     pub(crate) listing: Kept<Result<Offers, String>>,
+}
+
+impl Default for RepositoryOfferCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RepositoryOfferCache {
@@ -47,23 +54,18 @@ impl RepositoryOfferCache {
     /// An empty cache.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            entries: Mutex::default(),
+            asked: AgentPeriods::new(Self::QUESTIONS_PER_HOUR, HOUR_SECS),
+            listing: Kept::default(),
+        }
     }
 
     /// Takes one of `agent`'s questions for its current hour, which begins with the
     /// first one. False when it has none left, and then nothing is taken.
     #[must_use]
     pub fn take_question(&self, agent: &AgentName, now: i64) -> bool {
-        // As for `lock`: no step leaves the map half-written.
-        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        // Hours that are over go, so that the map holds only agents asking now.
-        asked.retain(|_, (began, _)| within(*began, now, HOUR_SECS));
-        let (_, count) = asked.entry(agent.clone()).or_insert((now, 0));
-        if *count >= Self::QUESTIONS_PER_HOUR {
-            return false;
-        }
-        *count += 1;
-        true
+        self.asked.take(agent, now).is_ok()
     }
 
     /// The cached answer, under the name as given in `repo`, if stored less than
@@ -117,12 +119,7 @@ fn key(repo: &RepoName) -> String {
 /// Whether an answer stored at `stored` may still be given at `now`. One stored
 /// "in the future", after the clock went back, is not.
 fn fresh(stored: i64, now: i64) -> bool {
-    within(stored, now, RepositoryOfferCache::TTL_SECS)
-}
-
-/// Whether `now` is less than `secs` after `start`, and not before it.
-fn within(start: i64, now: i64, secs: i64) -> bool {
-    (0..secs).contains(&now.saturating_sub(start))
+    (0..RepositoryOfferCache::TTL_SECS).contains(&now.saturating_sub(stored))
 }
 
 #[cfg(test)]
@@ -191,13 +188,11 @@ mod tests {
         for i in 0..RepositoryOfferCache::QUESTIONS_PER_HOUR {
             assert!(cache.take_question(&bot, NOW + i64::from(i)), "{i}");
         }
-        assert!(!cache.take_question(&bot, NOW + HOUR_SECS - 1));
-        assert!(cache.take_question(&other, NOW + HOUR_SECS - 1));
-        // A refused question does not put the next hour off, and an hour that is
-        // over leaves nothing behind.
-        assert!(cache.take_question(&other, NOW + HOUR_SECS));
-        assert_eq!(cache.asked.lock().unwrap().len(), 1);
-        assert!(cache.take_question(&bot, NOW + HOUR_SECS));
+        let hour = i64::from(HOUR_SECS);
+        assert!(!cache.take_question(&bot, NOW + hour - 1));
+        assert!(cache.take_question(&other, NOW + hour - 1));
+        // A refused question does not put the next hour off.
+        assert!(cache.take_question(&bot, NOW + hour));
     }
 
     #[test]

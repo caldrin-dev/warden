@@ -29,6 +29,7 @@ use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::audit_throttle::{Allowance, AuditThrottles, Summary, Throttle};
 use crate::github_app::GithubApi;
 use crate::notify::Notifier;
+use crate::per_agent::AgentPeriods;
 use crate::policy::{
     ApiSecretPolicy, CommitSigningPolicy, GithubTokenPolicy, PolicyError, SecretBackend, SshTarget,
 };
@@ -86,7 +87,7 @@ pub use self::link_hosts::LinkHosts;
 pub use self::pending::PendingEntry;
 pub use self::release::{ReleaseFacts, ReleasePolicy};
 pub use self::release_approval::ReleaseProgress;
-pub use self::release_steps::{ActiveRelease, RecordedManifest, ReleaseStep};
+pub use self::release_steps::{ActiveRelease, RecordedManifest, ReleaseStep, RunningRelease};
 
 mod create;
 mod decide;
@@ -434,6 +435,9 @@ pub struct Requests {
     /// is written in between, outside any transaction, and without this two racing
     /// changes would both pass the check and both be recorded.
     recorded_change: Arc<tokio::sync::Mutex<()>>,
+    /// Held while the rules are cut to what the GitHub permission file allows, so that
+    /// each pass sees what the one before it did. Never held while the log is written.
+    file_pass: Arc<tokio::sync::Mutex<()>>,
     /// How many requests each agent may make.
     limits: RequestLimits,
     /// What has been recorded and told about refusals under `limits`.
@@ -448,6 +452,8 @@ pub struct Requests {
     relay_sessions_per_day: u32,
     /// GitHub tokens per agent per hour.
     github_token_per_hour: u32,
+    /// Token calls per agent that the device cache may answer.
+    token_calls: Arc<AgentPeriods>,
     pub(crate) device_tokens: Arc<device_tokens::Cache>,
     /// Failed rule checks for permissions without a GitHub refusal record.
     automatic_refusals: Arc<Throttle<AgentName, u64>>,
@@ -457,6 +463,8 @@ pub struct Requests {
     github_refusals: Arc<Throttle<AgentName, u64>>,
     /// What has been recorded of refusals of release steps.
     release_refusals: Arc<Throttle<AgentName, u64>>,
+    /// The release grants with a step running.
+    running_steps: release_steps::RunningSteps,
     /// What has been recorded of proxied calls refused before they started.
     proxy_refusals: Arc<Throttle<AgentName, u64>>,
     /// Every limiter of audited entries, flushed together.
@@ -589,6 +597,7 @@ impl Requests {
             #[cfg(feature = "testkit")]
             write_wait: Arc::new(tokio::sync::RwLock::new(revocation::WRITE_WAIT)),
             recorded_change: Arc::default(),
+            file_pass: Arc::default(),
             limits: RequestLimits::default(),
             refusals: Arc::default(),
             commit_signing_per_day: SIGNATURES_PER_DAY,
@@ -596,11 +605,13 @@ impl Requests {
             proxy_calls_per_day: CALLS_PER_DAY,
             relay_sessions_per_day: SESSIONS_PER_DAY,
             github_token_per_hour: MINTS_PER_HOUR,
+            token_calls: Arc::new(github_token::token_calls()),
             device_tokens: Arc::default(),
             automatic_refusals,
             signing_refusals,
             github_refusals,
             release_refusals,
+            running_steps: release_steps::RunningSteps::default(),
             proxy_refusals,
             throttles,
             link_hosts: LinkHosts::default(),

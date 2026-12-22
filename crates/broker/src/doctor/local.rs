@@ -18,14 +18,7 @@ pub(super) fn checks(probe: LocalProbe, checks: &mut Vec<Check>) {
                 reason,
                 "Fix the policy file and its permissions: see docs/local-backend.md.",
             ));
-            for name in [
-                ENTRIES,
-                CA,
-                "commit-signing",
-                "github-app",
-                "release-signing",
-                "release-app",
-            ] {
+            for name in std::iter::once(ENTRIES).chain(super::KEY_CHECKS) {
                 checks.push(Check::could_not_check(
                     name,
                     "Not checked: the policy file is not usable.",
@@ -68,11 +61,8 @@ pub(super) fn checks(probe: LocalProbe, checks: &mut Vec<Check>) {
                 Some(GithubAppProbe::NotConfigured),
                 super::github_app::Backend::Local,
             ));
-            checks.push(super::release::signing_check(
+            checks.extend(super::release::checks(
                 Some(ReleaseSigningProbe::NotConfigured),
-                super::release::Backend::Local,
-            ));
-            checks.push(super::release::app_check(
                 Some(ReleaseAppProbe::NotConfigured),
                 super::release::Backend::Local,
             ));

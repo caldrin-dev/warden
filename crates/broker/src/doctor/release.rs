@@ -52,6 +52,64 @@ const FIX_NAMED: &str = "Fix what the message names, then run doctor again.";
 const FIX_ITEMS: &str = "Fix what the message names (the item, or the key it shares), then run doctor \
      again. The rules for each field are in docs/1password-items.md.";
 
+/// Both checks, and whether a release App serves every repository that has a signing
+/// key: a release request needs both. `None` when the backend could not be asked.
+pub(super) fn checks(
+    signing: Option<ReleaseSigningProbe>,
+    app: Option<ReleaseAppProbe>,
+    backend: Backend,
+) -> [Check; 2] {
+    let unserved = unserved(signing.as_ref(), app.as_ref());
+    let app = if unserved.is_empty() {
+        app_check(app, backend)
+    } else {
+        Check::fail(
+            APP,
+            format!(
+                "No release App covers {}: a signing key is configured, but every release \
+                 request is refused.",
+                unserved.join(", ")
+            ),
+            "Add an item tagged warden:github-release-app for each owner named, or remove the \
+             signing item of a repository warden does not release: see docs/1password-items.md.",
+        )
+    };
+    [signing_check(signing, backend), app]
+}
+
+/// The repositories with a signing key whose owner no release App serves. None when
+/// either probe did not load, which its own check reports.
+fn unserved<'a>(
+    signing: Option<&'a ReleaseSigningProbe>,
+    app: Option<&ReleaseAppProbe>,
+) -> Vec<&'a str> {
+    let Some(ReleaseSigningProbe::Loaded { repositories }) = signing else {
+        return Vec::new();
+    };
+    let served = |repository: &str| match app {
+        Some(ReleaseAppProbe::Accounts(accounts)) => {
+            repository.split_once('/').is_some_and(|(owner, _)| {
+                accounts
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case(owner))
+            })
+        }
+        Some(ReleaseAppProbe::NotConfigured) => false,
+        // An App without an owner serves them all.
+        Some(
+            ReleaseAppProbe::Loaded { .. }
+            | ReleaseAppProbe::Invalid(_)
+            | ReleaseAppProbe::Unknown(_),
+        )
+        | None => true,
+    };
+    repositories
+        .iter()
+        .map(String::as_str)
+        .filter(|repository| !served(repository))
+        .collect()
+}
+
 /// The release signing check; `None` when the backend could not be asked.
 pub(super) fn signing_check(probe: Option<ReleaseSigningProbe>, backend: Backend) -> Check {
     match probe {
