@@ -1,6 +1,6 @@
 //! The history page: recent requests, newest first.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 use warden_broker_proto::Access;
 
 use super::end_states::end_state;
@@ -13,7 +13,7 @@ use crate::requests::{HistoryEntry, LinkHosts};
 /// Read-only list of recent requests, newest first: a card per request on a
 /// phone, a table from 720 px.
 #[must_use]
-pub fn history(entries: &[HistoryEntry], hosts: &LinkHosts) -> Markup {
+pub fn history(entries: &[HistoryEntry], hosts: &LinkHosts) -> Html {
     filtered(entries, &[], hosts, &Filter::default(), u32::MAX)
 }
 
@@ -23,7 +23,7 @@ pub(in crate::approval) fn filtered(
     hosts: &LinkHosts,
     filter: &Filter,
     limit: u32,
-) -> Markup {
+) -> Html {
     if entries.is_empty() && limited.is_empty() && filter == &Filter::default() {
         let empty = end_state(
             &Chip {
@@ -112,7 +112,7 @@ pub(in crate::approval) fn filtered(
     layout("History", Some(Nav::History), false, &content)
 }
 
-fn access(access: &Access) -> Markup {
+fn access(access: &Access) -> Html {
     html! {
         @match access {
             Access::Ssh { target, user, .. } => { code { (user) "@" (target) } }
@@ -137,7 +137,7 @@ fn access(access: &Access) -> Markup {
     }
 }
 
-fn filter_form(filter: &Filter) -> Markup {
+fn filter_form(filter: &Filter) -> Html {
     html! {
         form.history-filter action="/history" method="get" {
             @if let Some(rule) = &filter.rule {
@@ -171,7 +171,7 @@ fn timestamp(value: i64) -> String {
     format!("{date} {time}")
 }
 
-fn decision(entry: &HistoryEntry) -> Markup {
+fn decision(entry: &HistoryEntry) -> Html {
     let details = &entry.details;
     html! {
         @if details.device_read { span.chip { "Automatic device GET" } } @else if let Some(automatic) = &details.automatic {

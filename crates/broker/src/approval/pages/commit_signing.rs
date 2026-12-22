@@ -2,7 +2,7 @@
 //! come away thinking that approving means reviewing, or that a signature means more
 //! than it does.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use super::{icon, warning_icon};
 
@@ -11,7 +11,7 @@ const MEANING: &str = "A signature means warden signed the commit for this agent
                        reviewed the change.";
 
 /// What approving commit signing gives, for the approval and pending pages.
-pub(super) fn access(key_fingerprint: &str) -> Markup {
+pub(super) fn access(key_fingerprint: &str) -> Html {
     html! {
         span { "Sign this agent's commits with key " code { (key_fingerprint) } }
         strong.badge.modify {
@@ -25,7 +25,7 @@ pub(super) fn access(key_fingerprint: &str) -> Markup {
 }
 
 /// What an active commit signing grant gives, for the grants page.
-pub(super) fn grant_access(key_fingerprint: &str) -> Markup {
+pub(super) fn grant_access(key_fingerprint: &str) -> Html {
     html! {
         span { "Signs this agent's commits with key " code { (key_fingerprint) } }
         span.detail { (MEANING) }
@@ -33,7 +33,7 @@ pub(super) fn grant_access(key_fingerprint: &str) -> Markup {
 }
 
 /// The grants page's note where other grants show what they are doing.
-pub(super) fn live_note() -> Markup {
+pub(super) fn live_note() -> Html {
     html! {
         p.detail {
             "Every signature is in the audit log. Revoking stops new signatures at once, and does \

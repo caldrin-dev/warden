@@ -1,5 +1,5 @@
 //! Passkey-bound review and management of remembered permissions.
-use maud::{Markup, html};
+use maud::{Html, html};
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, Id, Window};
 
@@ -14,7 +14,7 @@ pub(in crate::approval) fn page(
     edit: Option<&Rule>,
     now: i64,
     entries: Option<&[crate::requests::automatic::FileEntry]>,
-) -> Markup {
+) -> Html {
     let scope = edit.map(|rule| &rule.scope);
     let content = html! {
         main.wide {
@@ -101,7 +101,7 @@ pub(in crate::approval) fn page(
     layout("Automatic approvals", Some(Nav::Automatic), true, &content)
 }
 
-fn picker(installation: bool) -> Markup {
+fn picker(installation: bool) -> Html {
     let id = if installation {
         "install-picker"
     } else {
@@ -143,7 +143,7 @@ fn picker(installation: bool) -> Markup {
     }
 }
 
-pub(in crate::approval) fn saved(rules: &[Rule], now: i64) -> Markup {
+pub(in crate::approval) fn saved(rules: &[Rule], now: i64) -> Html {
     html! {
         @if rules.is_empty() {
             p.detail { "No saved rules." }
@@ -156,9 +156,9 @@ pub(in crate::approval) fn saved(rules: &[Rule], now: i64) -> Markup {
 }
 
 pub(in crate::approval) fn with_device_reads(
-    saved: &Markup,
+    saved: &Html,
     reads: &[(String, String, String)],
-) -> Markup {
+) -> Html {
     html! {
         (saved)
         @if !reads.is_empty() {
@@ -174,7 +174,7 @@ pub(in crate::approval) fn with_device_reads(
     }
 }
 
-fn cards(rules: &[Rule], now: i64) -> Markup {
+fn cards(rules: &[Rule], now: i64) -> Html {
     html! {
         @for rule in rules {
             @let enabled = rule.state == "enabled" && rule.scope.expires_at.is_none_or(|end| end > now);
@@ -234,7 +234,7 @@ pub(in crate::approval) fn review(
     digest: &str,
     input: &str,
     approval: Option<(Window, &PendingView, &str)>,
-) -> Markup {
+) -> Html {
     let content = html! {
         main.review {
             @let managed = plan.scopes.iter().any(|s| matches!(s.target, RuleTarget::Installation { file_owner: Some(_), .. }));
@@ -299,7 +299,7 @@ pub(in crate::approval) fn review(
     )
 }
 
-fn limits(cap: Window, expires_at: Option<i64>) -> Markup {
+fn limits(cap: Window, expires_at: Option<i64>) -> Html {
     html! {
         label.label for="rule-cap" { "Max per grant (up to 1 hour)" }
         input #rule-cap name="cap" type="text" value=(cap) required spellcheck="false" autocapitalize="off";
@@ -309,7 +309,7 @@ fn limits(cap: Window, expires_at: Option<i64>) -> Markup {
     }
 }
 
-fn duration(scope: &RuleScope) -> Markup {
+fn duration(scope: &RuleScope) -> Html {
     html! {
         p.detail {
             "Up to " (window_words(scope.cap)) " each time · "
@@ -321,7 +321,7 @@ fn duration(scope: &RuleScope) -> Markup {
     }
 }
 
-fn identity(scope: &RuleScope) -> Markup {
+fn identity(scope: &RuleScope) -> Html {
     html! {
         @if let RuleTarget::Exact(exact) = &scope.target
             && let ExactDetails::Ssh { host, port, .. } = &exact.details {
@@ -356,7 +356,7 @@ fn managed_heading(scope: &RuleScope) -> &'static str {
     }
 }
 
-fn permission(scope: &RuleScope) -> Markup {
+fn permission(scope: &RuleScope) -> Html {
     html! {
         h2 { bdi { (scope.agent) } }
         @if scope.key_fingerprint.starts_with("device:") {
@@ -424,7 +424,7 @@ fn permission(scope: &RuleScope) -> Markup {
     }
 }
 
-pub(in crate::approval) fn version(id: &Id, revision: i64, scope: &RuleScope) -> Markup {
+pub(in crate::approval) fn version(id: &Id, revision: i64, scope: &RuleScope) -> Html {
     let content = html! {
         main.wide {
             h1 { "Automatic approval rule version " (revision) }

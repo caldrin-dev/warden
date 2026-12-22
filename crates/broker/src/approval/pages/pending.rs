@@ -1,7 +1,7 @@
 //! The pending screen: every request waiting for the owner, each with a way to
 //! approve it (on the same approval page a notification links to) or deny it.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 use warden_broker_proto::Access;
 
 use super::{
@@ -13,7 +13,7 @@ use crate::requests::{LinkHosts, PendingEntry};
 /// What `entry` asks for when its current policy could not be read. It claims
 /// nothing about whether the access can modify anything: the approval page does
 /// that once it can read the policy, and refuses until then.
-fn stored_access(entry: &PendingEntry) -> Markup {
+fn stored_access(entry: &PendingEntry) -> Html {
     let subject = match &entry.request.access {
         Access::Ssh { target, user, .. } => format!("ssh {user}@{target}"),
         Access::Api { secret, .. } => format!("api {secret}"),
@@ -31,7 +31,7 @@ fn stored_access(entry: &PendingEntry) -> Markup {
 
 /// What the page says about itself. The script fills these in. In the list they
 /// are overlaid, so that a message appearing moves no card under the owner's finger.
-fn notices() -> Markup {
+fn notices() -> Html {
     html! {
         div.notices {
             p.result #result role="status" {}
@@ -43,7 +43,7 @@ fn notices() -> Markup {
 /// The card of one pending request. Both buttons are described by whose request
 /// it is and its fingerprint, since every card has the same two labels. The agent
 /// is a heading so that a screen reader can move from card to card.
-fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Markup {
+fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
     let who = format!("agent-{}", entry.id);
     let fingerprint = format!("fingerprint-{}", entry.id);
     let described_by = format!("{who} {fingerprint}");
@@ -98,7 +98,7 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Markup {
 /// what the script refreshes, from the empty state as well, so both forms have
 /// the notices, which it keeps when it replaces this `main`.
 #[must_use]
-pub fn pending(entries: &[PendingEntry], hosts: &LinkHosts, now: i64) -> Markup {
+pub fn pending(entries: &[PendingEntry], hosts: &LinkHosts, now: i64) -> Html {
     if entries.is_empty() {
         let parts = end_state_parts(
             &Chip {

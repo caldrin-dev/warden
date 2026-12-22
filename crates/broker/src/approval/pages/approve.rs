@@ -1,12 +1,12 @@
 //! The approval page for a pending request.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 use warden_broker_proto::{Access, Window};
 
 use super::{destination_access, github_token, icon, layout, release, stated_fields, window_words};
 use crate::requests::{Destination, LinkHosts, PendingView};
 
-fn question(view: &PendingView) -> Markup {
+fn question(view: &PendingView) -> Html {
     html! {
         h1 {
             span.prompt { "Allow " } em { bdi { (view.agent) } }
@@ -26,7 +26,7 @@ fn question(view: &PendingView) -> Markup {
 
 /// The request and reason scroll independently of the decision on phones.
 #[must_use]
-pub fn approve(view: &PendingView, hosts: &LinkHosts, now: i64) -> Markup {
+pub fn approve(view: &PendingView, hosts: &LinkHosts, now: i64) -> Html {
     for_identity(view, hosts, now, true)
 }
 
@@ -35,7 +35,7 @@ pub(in crate::approval) fn for_identity(
     hosts: &LinkHosts,
     now: i64,
     can_remember: bool,
-) -> Markup {
+) -> Html {
     let remaining = (view.expires_at - now).max(0);
     let not_approvable = github_token::not_approvable(view);
     // The script sends data-target back when approval begins, binding
@@ -103,7 +103,7 @@ pub(in crate::approval) fn for_identity(
 }
 
 /// The editable window starts at what the agent asked for.
-fn window_picker(view: &PendingView) -> Markup {
+fn window_picker(view: &PendingView) -> Html {
     let requested = view.request.window;
     html! {
         details.duration {

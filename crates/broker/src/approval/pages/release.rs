@@ -3,7 +3,7 @@
 //! what the agent said, and shows all of it as text: nothing a commit or a changelog
 //! contains can become markup, and nothing invisible can hide in it.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 use warden_broker_proto::release::{ReleaseGrant, ReleaseSteps};
 use warden_broker_proto::{Access, CreateRequest, is_hidden_char};
 
@@ -69,7 +69,7 @@ fn step_words(steps: &ReleaseSteps, tag: &str, progress: ReleaseProgress) -> Vec
 }
 
 /// What approving a release gives, for the approval and pending pages.
-pub(super) fn access(request: &CreateRequest, policy: &ReleasePolicy) -> Markup {
+pub(super) fn access(request: &CreateRequest, policy: &ReleasePolicy) -> Html {
     let (repository, tag, commit) = target(request).unwrap_or(("", "", ""));
     html! {
         span {
@@ -88,11 +88,7 @@ pub(super) fn access(request: &CreateRequest, policy: &ReleasePolicy) -> Markup 
 
 /// What warden read from GitHub about the release, for the approval page: the commit,
 /// the changelog, a link to compare it with the last release, and the steps.
-pub(super) fn facts(
-    request: &CreateRequest,
-    policy: &ReleasePolicy,
-    facts: &ReleaseFacts,
-) -> Markup {
+pub(super) fn facts(request: &CreateRequest, policy: &ReleasePolicy, facts: &ReleaseFacts) -> Html {
     let (repository, tag, commit) = target(request).unwrap_or(("", "", ""));
     let steps = policy.steps(facts.tag_in_place);
     let link = match &facts.previous_tag {
@@ -143,7 +139,7 @@ pub(super) fn facts(
 }
 
 /// What an active release grant gives and which steps it has used, for the grants page.
-pub(super) fn grant_access(grant: &ReleaseGrant, progress: Option<ReleaseProgress>) -> Markup {
+pub(super) fn grant_access(grant: &ReleaseGrant, progress: Option<ReleaseProgress>) -> Html {
     let progress = progress.unwrap_or(NOTHING_DONE);
     html! {
         span {
@@ -165,7 +161,7 @@ pub(super) fn grant_access(grant: &ReleaseGrant, progress: Option<ReleaseProgres
 }
 
 /// The grants page's note where other grants show what they are doing.
-pub(super) fn live_note() -> Markup {
+pub(super) fn live_note() -> Html {
     html! {
         p.detail {
             "Every step is in the audit log. Revoking stops the steps that are left at once, \

@@ -1,7 +1,7 @@
 //! Fixtures for the release pages, and the pages they make for the checks that
 //! render every page and for the screenshots.
 
-use maud::Markup;
+use maud::Html;
 use warden_broker_proto::release::{CommitId, ReleaseGrant, ReleaseTag, RepoName};
 use warden_broker_proto::{Access, CreateRequest, GrantAccess, Window};
 
@@ -103,7 +103,7 @@ fn pending_entry() -> PendingEntry {
 }
 
 /// The pages of a release request and grant.
-pub(super) fn release_pages() -> Vec<(&'static str, Markup)> {
+pub(super) fn release_pages() -> Vec<(&'static str, Html)> {
     let hosts = LinkHosts::default();
     let mut in_place = release_facts(Some(CHANGELOG));
     in_place.tag_in_place = true;

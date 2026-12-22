@@ -19,7 +19,7 @@ mod release_page;
 mod self_contained;
 
 use http::{HeaderName, Method};
-use maud::Markup;
+use maud::Html;
 use url::Url;
 use warden_broker_proto::{
     Access, AgentName, ApiGrant, CommitSigningGrant, CreateRequest, Fingerprint, Goal, GrantAccess,
@@ -388,7 +388,7 @@ fn stated_hosts() -> LinkHosts {
 }
 
 /// The pages that show a session label and a link, one on a host off the list.
-fn stated_pages() -> Vec<(&'static str, Markup)> {
+fn stated_pages() -> Vec<(&'static str, Html)> {
     let hosts = stated_hosts();
     let mut request = stated(ssh_request(goal("Deploy the nightly build"), Window::M30));
     let approve_page = approve(
@@ -434,7 +434,7 @@ fn stated_pages() -> Vec<(&'static str, Markup)> {
 }
 
 /// The pages of a commit signing grant.
-fn commit_signing_pages() -> Vec<(&'static str, Markup)> {
+fn commit_signing_pages() -> Vec<(&'static str, Html)> {
     vec![
         (
             "approve-commit-signing",
@@ -479,7 +479,7 @@ fn commit_signing_pages() -> Vec<(&'static str, Markup)> {
 
 /// Pages showing the longest spelling, five of the longest words: what the
 /// layouts must hold without clipping.
-fn longest_fingerprint_pages() -> Vec<(&'static str, Markup)> {
+fn longest_fingerprint_pages() -> Vec<(&'static str, Html)> {
     let longest = || Fingerprint::try_from("0522-b233-6c22".to_owned()).unwrap();
     let hosts = LinkHosts::default();
     let mut view = pending(
@@ -515,7 +515,7 @@ fn longest_fingerprint_pages() -> Vec<(&'static str, Markup)> {
 }
 
 /// The pages of each kind of access added after the first three.
-fn kind_pages() -> impl Iterator<Item = (&'static str, Markup)> {
+fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
     commit_signing_pages()
         .into_iter()
         .chain(github_fixtures::github_token_pages())
@@ -526,7 +526,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Markup)> {
         .chain(remembered_ssh_pages())
 }
 
-fn remembered_ssh_pages() -> Vec<(&'static str, Markup)> {
+fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
     use crate::requests::automatic::{ExactDetails, ExactScope, RuleTarget, page_fixture};
     let (mut rule, mut plan) = page_fixture();
     let mut grant = active_grants().pop().unwrap();
@@ -567,7 +567,7 @@ fn remembered_ssh_pages() -> Vec<(&'static str, Markup)> {
     ]
 }
 
-fn installation_review() -> Markup {
+fn installation_review() -> Html {
     let (_, mut plan) = crate::requests::automatic::page_fixture();
     plan.scopes[0].target = crate::requests::automatic::RuleTarget::Installation {
         file_owner: Some("example-owner".to_owned()),
@@ -581,14 +581,14 @@ fn installation_review() -> Markup {
     super::automatic::review(&plan, "reviewed", "{}", None)
 }
 
-fn file_settings() -> Markup {
+fn file_settings() -> Html {
     let entry: crate::requests::automatic::FileEntry = toml::from_str(
         "agent='build-agent'\nowner='example-owner'\nmode='selected'\npermissions='pull_requests:write'"
     ).unwrap();
     super::automatic::page(&[], &[], None, NOW, Some(&[entry]))
 }
 
-fn picked_review(mut picked: crate::requests::automatic::RulePlan) -> Markup {
+fn picked_review(mut picked: crate::requests::automatic::RulePlan) -> Html {
     if let crate::requests::automatic::RuleTarget::Github(target) = &mut picked.scopes[0].target {
         use warden_broker_proto::github_permissions::PermissionSet;
 
@@ -603,7 +603,7 @@ fn picked_review(mut picked: crate::requests::automatic::RulePlan) -> Markup {
     super::automatic::review(&picked, "reviewed", "{}", None)
 }
 
-fn automatic_pages() -> Vec<(&'static str, Markup)> {
+fn automatic_pages() -> Vec<(&'static str, Html)> {
     use crate::requests::history::AutomaticDecision;
 
     let (rule, plan) = crate::requests::automatic::page_fixture();
@@ -705,7 +705,7 @@ fn automatic_pages() -> Vec<(&'static str, Markup)> {
 }
 
 /// Every page with fixture data, named for the screenshot script.
-fn pages() -> Vec<(&'static str, Markup)> {
+fn pages() -> Vec<(&'static str, Html)> {
     let long = long_goal();
     // The editable field preserves a request outside the presets.
     let mut modify = api_request(long.clone(), &["GET", "POST", "DELETE"]);
