@@ -1049,8 +1049,9 @@ only when it has something to write.
 If the database cannot be written either, a server that does not start cannot remember since when
 the trouble lasts, or that it told you. It then stays up, for 5 minutes until it tells you and up
 to an hour after that, so that its own exits do not notify you each time. Its log says so. It
-tries the log again every 15 s and starts by itself once the log opens, so you need not restart
-it. If you do stop it, that takes effect at once.
+tries the log again every 15 s and starts by itself once the log opens and the database can be
+written too, so repair both; you need not restart it. If you do stop it, that takes effect at
+once.
 
 A server that waits for its log serves nothing, and answers no health check. `docker ps` shows
 the container as running and then unhealthy, and systemd shows the service as `active`, although

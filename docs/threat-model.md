@@ -387,11 +387,13 @@ change.
   each hour, and two refusals are never told less than an hour apart, also across a restart:
   the database keeps when the owner was last told. A server that does not start on such a log
   sends the same before it exits, once a day however often it is restarted. A notice that no
-  channel took is tried again only after an hour, and only if something restarts the server.
+  channel took is tried again only after an hour. A server that exited must be restarted for
+  that; one that is still up, because its log is still opening or for the reason that follows,
+  tries again by itself.
   If the database cannot store that the owner was told, the server stays up for up to an hour
-  instead of exiting, so that a supervisor that restarts it when it exits cannot make it flood
-  the owner. It tries the log again every 15 s meanwhile and starts if it opens; nothing
-  listens before that. This limit does not hold against something that stops the server during
+  after the notice instead of exiting, so that a supervisor that restarts it when it exits
+  cannot make it flood the owner. It tries the log again every 15 s meanwhile and starts if the
+  log opens and the database can be written; nothing listens before that. This limit does not hold against something that stops the server during
   that hour and starts it again, such as a monitor that acts on the health check, which a
   waiting server does not answer: each start can then tell the owner again.
   The text is fixed: it holds nothing from the log or from an agent, and no agent can cause it.

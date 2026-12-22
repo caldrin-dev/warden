@@ -12,7 +12,7 @@ use sqlx::SqlitePool;
 use url::Url;
 use warden_broker::audit::{AuditEvent, AuditLog, verify};
 use warden_broker::notify::{Doorbell, Notifier, NotifyError};
-use warden_broker::requests::{Clock as _, Teller};
+use warden_broker::requests::{Clock, Teller};
 use warden_broker::server_cli::{Wait, open_audit_or_tell};
 use warden_broker::testkit::{CapturingNotifier, ManualClock, TestBroker};
 use warden_broker::{store, test_wait};
@@ -269,11 +269,59 @@ async fn a_whole_log_ends_what_the_database_holds() {
     assert_eq!(left, [(None, Some(6), false), (None, Some(8), false)]);
 }
 
+/// What an earlier server stored holds a notice back also when it can only be read later.
+#[tokio::test]
+async fn a_notice_that_cannot_be_read_is_not_overwritten() {
+    let (broker, whole) = broker().await;
+    let pool = &broker.state().pool;
+    // Text in place of a time fails the read, not a write.
+    sqlx::query("INSERT INTO audit_notices VALUES ('refused', 'unreadable', ?, 1)")
+        .bind(broker.state().clock.now())
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(rung_after_check(&broker).await, 0);
+    sqlx::query("UPDATE audit_notices SET began_at = NULL")
+        .execute(pool)
+        .await
+        .unwrap();
+    write(&broker, &cut(&whole));
+    assert_eq!(rung_after_check(&broker).await, 0);
+    broker.clock.advance(HOUR);
+    assert_eq!(rung_after_check(&broker).await, 1);
+}
+
+/// A write that reports a failure may have been made all the same.
+#[tokio::test]
+async fn trouble_that_is_over_is_cleared_after_a_failed_store() {
+    let (broker, _) = broker().await;
+    let pool = &broker.state().pool;
+    assert_eq!(rung_after_check(&broker).await, 0);
+    sqlx::raw_sql(DROP_TABLE).execute(pool).await.unwrap();
+    let held = lock(&broker).await;
+    assert_eq!(rung_after_check(&broker).await, 0);
+    sqlx::raw_sql(CREATE_TABLE).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO audit_notices VALUES ('unavailable', ?, NULL, 0)")
+        .bind(broker.state().clock.now())
+        .execute(pool)
+        .await
+        .unwrap();
+    drop(held);
+    assert_eq!(rung_after_check(&broker).await, 0);
+    let began: Option<i64> = sqlx::query_scalar("SELECT began_at FROM audit_notices")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(began, None);
+}
+
 /// Takes each notice, and changes the database when the first arrives.
 struct Owner {
     capture: CapturingNotifier,
     pool: SqlitePool,
     change: Mutex<Option<&'static str>>,
+    /// Keeps anything else from being written until the first notice arrives.
+    writing: Mutex<Option<sqlx::Transaction<'static, sqlx::Sqlite>>>,
 }
 
 #[async_trait]
@@ -287,6 +335,10 @@ impl Notifier for Owner {
         if let Some(sql) = change {
             sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
         }
+        let writing = self.writing.lock().unwrap().take();
+        if let Some(writing) = writing {
+            writing.rollback().await.unwrap();
+        }
         self.capture.ring(bell).await
     }
 }
@@ -294,6 +346,16 @@ impl Notifier for Owner {
 /// Without this table, no notice can be stored.
 const DROP_TABLE: &str = "DROP TABLE audit_notices";
 const CREATE_TABLE: &str = include_str!("../migrations/0019_audit_notices.sql");
+
+/// A clock that moves by some seconds before each reading, as time passes between two.
+struct Passing<'a>(&'a ManualClock, i64);
+
+impl Clock for Passing<'_> {
+    fn now(&self) -> i64 {
+        self.0.advance(self.1);
+        self.0.now()
+    }
+}
 
 /// The start of a server, with a clock that the waits move.
 struct Start {
@@ -303,6 +365,8 @@ struct Start {
     owner: Owner,
     /// Whether opening the log, or failing to, takes no time on that clock.
     opens_at_once: bool,
+    /// How many seconds pass before the server reads that clock, each time.
+    between_readings: i64,
 }
 
 impl Start {
@@ -315,10 +379,12 @@ impl Start {
                 capture: CapturingNotifier::new(),
                 pool: pool.clone(),
                 change: Mutex::new(None),
+                writing: Mutex::new(None),
             },
             pool,
             clock: ManualClock::new(1_800_000_000),
             opens_at_once: true,
+            between_readings: 0,
         }
     }
 
@@ -355,7 +421,7 @@ impl Start {
         let teller = Teller {
             notifier: &self.owner,
             public_url: &url,
-            clock: &self.clock,
+            clock: &Passing(&self.clock, self.between_readings),
         };
         let began = self.clock.now();
         let log = self.place().join("audit.jsonl");
@@ -437,6 +503,68 @@ async fn an_unavailable_log_and_database_are_waited_for_before_the_owner_is_told
     let waited = PATIENCE + HOUR;
     assert_eq!(start.run(told_in_time).await, (false, waited));
     assert_eq!(start.told(), 1);
+}
+
+/// The 5 minutes can end while the database is asked, which is no reason to exit untold.
+#[tokio::test]
+async fn the_owner_is_told_however_long_the_database_takes() {
+    for between_readings in 1..=15 {
+        let mut start = Start::new().await;
+        start.between_readings = between_readings;
+        start.change_database(DROP_TABLE).await;
+        start.make_unavailable();
+        assert!(!start.run(async |_| ()).await.0);
+        assert_eq!(start.told(), 1, "{between_readings} s");
+    }
+}
+
+/// A store that took too long is given up, not made after the one that followed it.
+#[tokio::test]
+async fn a_store_that_came_too_late_does_not_replace_a_newer_one() {
+    let start = Start::new().await;
+    start.make_refused();
+    let writing = start.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    *start.owner.writing.lock().unwrap() = Some(writing);
+    assert_eq!(start.run(async |_| ()).await, (false, 0));
+    assert_eq!(start.told(), 1);
+    // A connection is free again only once it is done with what it was asked.
+    let mut all = Vec::new();
+    for _ in 0..start.pool.options().get_max_connections() {
+        all.push(start.pool.acquire().await.unwrap());
+    }
+    let delivered: bool = sqlx::query_scalar("SELECT delivered FROM audit_notices")
+        .fetch_one(&mut *all[0])
+        .await
+        .unwrap();
+    assert!(delivered);
+}
+
+/// What an opening that hangs told the owner does not stand for what it then finds.
+#[tokio::test]
+async fn a_log_found_to_be_refused_after_it_hung_for_hours_is_told() {
+    let mut start = Start::new().await;
+    start.opens_at_once = false;
+    start.make_refused();
+    let mut taken = Vec::new();
+    for _ in 0..start.pool.options().get_max_connections() {
+        taken.push(start.pool.acquire().await.unwrap());
+    }
+    let taken = Mutex::new(taken);
+    let answer = async |_| {
+        if start.told() == 0 {
+            start.clock.advance(PATIENCE);
+        } else {
+            start.clock.advance(HOUR);
+            taken.lock().unwrap().clear();
+            std::future::pending::<()>().await;
+        }
+    };
+    assert!(!start.run(answer).await.0);
+    let told = start.owner.capture.rung().into_iter();
+    let titles: Vec<_> = told.map(|bell| bell.title).collect();
+    let expected =
+        ["unavailable", "refused"].map(|t| format!("warden: not started, audit log {t}"));
+    assert_eq!(titles, expected);
 }
 
 /// Such as a database that a backup locked, or a disk that was full.

@@ -11,7 +11,7 @@
 //! database does not silence it. The database has a copy, read when a server starts, so
 //! that one restarted over and over does not tell the owner each time, and for
 //! `warden-server doctor`. A server that cannot open its log and cannot store that copy
-//! stays up for [`HOLD_SECS`] at most instead: see [`NotStarted`].
+//! stays up for [`HOLD_SECS`] after a notice instead: see [`NotStarted`].
 
 use std::path::Path;
 use std::time::Duration;
@@ -20,7 +20,7 @@ use sqlx::{Row as _, SqlitePool};
 use url::Url;
 
 use super::limits::due;
-use super::{Clock, Requests};
+use super::{Clock, Requests, begin};
 use crate::audit::{AuditError, DATABASE_LATE, DATABASE_WAIT};
 use crate::notify::{Doorbell, Notifier};
 use crate::store;
@@ -148,18 +148,27 @@ impl Notice {
     }
 
     /// Store it, and return whether that worked.
+    ///
+    /// `SQLite` goes on with a statement that is no longer waited for. In a transaction,
+    /// that one is then rolled back, so it cannot replace what is stored after it. A
+    /// commit that is no longer waited for has the write lock, so it comes first.
     async fn store(&self, pool: &SqlitePool, trouble: Trouble) -> bool {
-        let stored = sqlx::query(
-            "INSERT INTO audit_notices (trouble, began_at, tried_at, delivered) \
-             VALUES (?, ?, ?, ?) ON CONFLICT (trouble) DO UPDATE SET \
-             began_at = excluded.began_at, tried_at = excluded.tried_at, \
-             delivered = excluded.delivered",
-        )
-        .bind(trouble.name())
-        .bind(self.began_at)
-        .bind(self.tried_at)
-        .bind(self.delivered)
-        .execute(pool);
+        let stored = async {
+            let mut tx = begin(pool).await?;
+            sqlx::query(
+                "INSERT INTO audit_notices (trouble, began_at, tried_at, delivered) \
+                 VALUES (?, ?, ?, ?) ON CONFLICT (trouble) DO UPDATE SET \
+                 began_at = excluded.began_at, tried_at = excluded.tried_at, \
+                 delivered = excluded.delivered",
+            )
+            .bind(trouble.name())
+            .bind(self.began_at)
+            .bind(self.tried_at)
+            .bind(self.delivered)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await
+        };
         in_time(stored, "store").await.is_some()
     }
 
@@ -210,11 +219,19 @@ pub struct Teller<'a> {
 }
 
 impl Teller<'_> {
-    /// Tell the owner of `trouble` under `title`, and note that in `kept`. It is stored
-    /// before it is sent, so that a server killed meanwhile does not repeat it at once.
-    /// A database that does not take it does not keep the owner from being told.
-    async fn tell(&self, pool: &SqlitePool, trouble: Trouble, title: String, kept: &mut Kept) {
-        kept.notice.tried_at = Some(self.clock.now());
+    /// Tell the owner of `trouble` under `title`, as was due at `now`, and note that in
+    /// `kept`. It is stored before it is sent, so that a server killed meanwhile does not
+    /// repeat it at once. A database that does not take it does not keep the owner from
+    /// being told.
+    async fn tell(
+        &self,
+        pool: &SqlitePool,
+        trouble: Trouble,
+        title: String,
+        kept: &mut Kept,
+        now: i64,
+    ) {
+        kept.notice.tried_at = Some(now);
         kept.notice.delivered = false;
         kept.store(pool, trouble).await;
         let mut url = self.public_url.clone();
@@ -255,8 +272,6 @@ pub(crate) struct NotStarted<'a> {
     teller: Teller<'a>,
     refused: Kept,
     unavailable: Kept,
-    /// Whether what an earlier process stored was read.
-    is_loaded: bool,
     /// When this process last told the owner.
     told_at: Option<i64>,
 }
@@ -268,55 +283,42 @@ impl<'a> NotStarted<'a> {
             teller,
             refused: Kept::default(),
             unavailable: Kept::default(),
-            is_loaded: false,
             told_at: None,
         }
-    }
-
-    async fn load(&mut self) {
-        if self.is_loaded {
-            return;
-        }
-        let loaded = async {
-            self.refused.resume(self.pool, Trouble::Refused).await?;
-            let unavailable = &mut self.unavailable;
-            unavailable.resume(self.pool, Trouble::Unavailable).await
-        };
-        self.is_loaded = in_time(loaded, "read").await.is_some();
     }
 
     /// Opening the log failed because of `trouble`, after it began at `began`: tell the
     /// owner if they are due a notice, and return after how long to open it again, or
     /// `None` to exit. That is once the next start would know what this one does, or an
-    /// hour after this process told the owner.
+    /// hour after this process last told the owner, but not before `trouble` has lasted
+    /// long enough to tell them of it.
     pub(crate) async fn failed(&mut self, trouble: Trouble, began: i64) -> Option<Duration> {
+        // The one time all of this goes by: storing takes a while, and a notice that was
+        // not due before it could otherwise be found overdue after it, and never be sent.
         let now = self.teller.clock.now();
-        if self.told_at.is_some() && due(self.told_at, now, HOLD_SECS) {
-            return None;
-        }
-        self.note(trouble, began).await;
+        self.note(trouble, began, now).await;
         if self.refused.is_known_to_next() && self.unavailable.is_known_to_next() {
             return None;
         }
-        let now = self.teller.clock.now();
-        let left = match self.told_at {
-            Some(told) => HOLD_SECS - now.saturating_sub(told),
-            // Without any, the owner was told lately, which the database could still say.
-            None => trouble.patience() - self.kept(trouble).notice.lasted(now),
-        };
-        let left = u64::try_from(left).ok().filter(|left| *left > 0)?;
+        let until_told = trouble.patience() - self.kept(trouble).notice.lasted(now);
+        // A clock set back does not make the hour longer.
+        let told_at = self.told_at.filter(|told| *told <= now);
+        let hold = told_at.map_or(0, |told| HOLD_SECS - now.saturating_sub(told));
+        let left = u64::try_from(until_told.max(hold)).ok();
+        let left = left.filter(|left| *left > 0)?;
         Some(TRY_AGAIN.min(Duration::from_secs(left)))
     }
 
     /// The log has been opening since `began`. That returns no error on a disk that no
     /// longer answers, so tell the owner once it lasts.
     pub(crate) async fn still_opening(&mut self, began: i64) {
-        let lasted = self.teller.clock.now().saturating_sub(began);
+        let now = self.teller.clock.now();
+        let lasted = now.saturating_sub(began);
         if lasted < Trouble::Unavailable.patience() {
             return;
         }
         tracing::error!(seconds = lasted, "the audit log is still being opened");
-        self.note(Trouble::Unavailable, began).await;
+        self.note(Trouble::Unavailable, began, now).await;
     }
 
     const fn kept(&mut self, trouble: Trouble) -> &mut Kept {
@@ -326,27 +328,28 @@ impl<'a> NotStarted<'a> {
         }
     }
 
-    /// There has been `trouble` since `began`: tell the owner if they are due a notice.
-    async fn note(&mut self, trouble: Trouble, began: i64) {
-        self.load().await;
+    /// There has been `trouble` since `began`: tell the owner if they are due a notice at
+    /// `now`.
+    async fn note(&mut self, trouble: Trouble, began: i64, now: i64) {
+        let (pool, teller) = (self.pool, self.teller);
+        let loaded = async {
+            self.refused.resume(pool, Trouble::Refused).await?;
+            self.unavailable.resume(pool, Trouble::Unavailable).await
+        };
+        in_time(loaded, "read").await;
         if trouble == Trouble::Refused {
             // It could be read.
             self.unavailable.notice.end();
         }
-        let (pool, teller) = (self.pool, self.teller);
-        let now = teller.clock.now();
         let kept = self.kept(trouble);
         kept.notice.begin(began.min(now));
         if kept.notice.is_due(trouble, now) {
             let title = format!("warden: not started, audit log {}", trouble.name());
-            teller.tell(pool, trouble, title, kept).await;
-            self.told_at = self.kept(trouble).notice.tried_at;
+            teller.tell(pool, trouble, title, kept, now).await;
+            self.told_at = Some(now);
         }
-        // What the database has must be known before it is replaced.
-        if self.is_loaded {
-            for trouble in [Trouble::Refused, Trouble::Unavailable] {
-                self.kept(trouble).store_changes(pool, trouble).await;
-            }
+        for trouble in [Trouble::Refused, Trouble::Unavailable] {
+            self.kept(trouble).store_changes(pool, trouble).await;
         }
     }
 }
@@ -381,24 +384,33 @@ async fn lasting(pool: &SqlitePool) -> Result<Option<Trouble>, sqlx::Error> {
 #[derive(Debug, Default)]
 struct Kept {
     notice: Notice,
-    /// What the database says, as far as this process knows.
+    /// What the database says, as far as this process knows. `None` until it was read or
+    /// replaced.
     stored: Option<Notice>,
+    /// Whether the last store failed, which does not prove that it changed nothing.
+    is_unsure: bool,
 }
 
 impl Kept {
-    /// Take from the database when the owner was last told by an earlier process. That
-    /// one's trouble is over, as this server started, so all this can hold back is a
-    /// notice within the hour.
+    /// Take from the database, unless that was done, when the owner was last told by an
+    /// earlier process. That one's trouble is over, as this server started, so all this
+    /// can hold back is a notice within the hour.
     async fn load(&mut self, pool: &SqlitePool, trouble: Trouble) -> Result<(), sqlx::Error> {
+        if self.stored.is_some() {
+            return Ok(());
+        }
         let stored = Notice::load(pool, trouble).await?;
         self.notice.tried_at = self.notice.tried_at.or(stored.tried_at);
         self.stored = Some(stored);
         Ok(())
     }
 
-    /// Go on from what the database has, for a server that does not start: the trouble
-    /// of the start before is the same one.
+    /// Go on from what the database has, unless that was done, for a server that does not
+    /// start: the trouble of the start before is the same one.
     async fn resume(&mut self, pool: &SqlitePool, trouble: Trouble) -> Result<(), sqlx::Error> {
+        if self.stored.is_some() {
+            return Ok(());
+        }
         let stored = Notice::load(pool, trouble).await?;
         if let Some(began) = stored.began_at {
             self.notice.begin(began);
@@ -412,14 +424,17 @@ impl Kept {
     }
 
     async fn store(&mut self, pool: &SqlitePool, trouble: Trouble) {
-        if self.notice.store(pool, trouble).await {
+        self.is_unsure = !self.notice.store(pool, trouble).await;
+        if !self.is_unsure {
             self.stored = Some(self.notice);
         }
     }
 
-    /// Store it unless the database says the same.
+    /// Store it unless the database says the same, or was not read yet: when the owner
+    /// was last told would be lost.
     async fn store_changes(&mut self, pool: &SqlitePool, trouble: Trouble) {
-        if self.stored != Some(self.notice) {
+        let is_changed = |stored| self.is_unsure || stored != self.notice;
+        if self.stored.is_some_and(is_changed) {
             self.store(pool, trouble).await;
         }
     }
@@ -437,8 +452,6 @@ impl Kept {
 pub(super) struct LogWatch {
     refused: Kept,
     unavailable: Kept,
-    /// Whether what an earlier process stored was read.
-    is_loaded: bool,
     /// [`CHECK_WAIT`], unless a test shortened it.
     check_wait: Duration,
 }
@@ -448,7 +461,6 @@ impl Default for LogWatch {
         Self {
             refused: Kept::default(),
             unavailable: Kept::default(),
-            is_loaded: false,
             check_wait: CHECK_WAIT,
         }
     }
@@ -456,14 +468,11 @@ impl Default for LogWatch {
 
 impl LogWatch {
     async fn load(&mut self, pool: &SqlitePool) {
-        if self.is_loaded {
-            return;
-        }
         let loaded = async {
             self.refused.load(pool, Trouble::Refused).await?;
             self.unavailable.load(pool, Trouble::Unavailable).await
         };
-        self.is_loaded = in_time(loaded, "read").await.is_some();
+        in_time(loaded, "read").await;
     }
 }
 
@@ -522,7 +531,7 @@ impl Requests {
                 clock: self.clock.as_ref(),
             };
             let title = format!("warden: audit log {}", trouble.name());
-            teller.tell(&self.pool, trouble, title, kept).await;
+            teller.tell(&self.pool, trouble, title, kept, now).await;
         } else {
             kept.store_changes(&self.pool, trouble).await;
         }

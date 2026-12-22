@@ -55,7 +55,7 @@ pub async fn open_audit(path: &Path, pool: &SqlitePool) -> Result<AuditLog> {
 /// minutes, as on a disk that no longer answers, is told too, and goes on.
 ///
 /// If the database cannot store what the next start has to know, this opens the log again
-/// every few seconds instead of returning, until an hour after the owner was told at most:
+/// every few seconds instead of returning, until an hour after the owner was last told:
 /// a supervisor would otherwise start a server that tells the owner each time.
 ///
 /// Every wait goes through `pause`.
