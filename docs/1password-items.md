@@ -2,10 +2,11 @@
 
 warden reads its policy from a 1Password vault through a
 [1Password Connect](https://developer.1password.com/docs/connect/) server.
-No item is cached: every request reads the items afresh, so an edit in
-1Password takes effect on the next request. The one exception is the public half
-of the [commit signing key](#commit-signing-key), which agents can be shown for up
-to a minute after a change; signing always reads the item. The vault's id is also kept,
+Every request, approval and use reads the items afresh, so an edit in
+1Password takes effect on the next request. Only what `warden list` and
+`warden prime` show, `list` included, and the public half of the
+[commit signing key](#commit-signing-key) as agents see it can be up to a minute
+old; signing always reads the item. The vault's id is also kept,
 for up to a minute, so renaming or replacing the vault takes that long. While Connect
 cannot answer the lookup (no connection, a cut answer or a server error), the id
 is used for up to five minutes after Connect last gave it. Any other failed

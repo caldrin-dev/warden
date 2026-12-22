@@ -360,9 +360,10 @@ this CLI does not know is printed as `unknown` (an SSH mode) or `could not be
 read`.
 
 A target or secret the owner lists as `name` shows no host or origin; one
-listed as `hidden` does not show at all, but can still be requested. What the
-list shows is what the broker says today, and a request is still decided by
-the owner. Exit 0 on success, also when only the repository answer fails (its
+listed as `hidden` does not show at all, but can still be requested. The list
+can be up to a minute old, so an item the owner just changed may take that long
+to show, or to go. A request always uses the current policy and is still decided
+by the owner. Exit 0 on success, also when only the repository answer fails (its
 section says `could not be read`); 1 when the broker cannot be reached, refuses
 the login, fails or is too old to answer `GET /v1/offers` (it says to upgrade
 it), and 64 for a `--repo`
@@ -1295,7 +1296,10 @@ is reported once on stderr and never stops the command.
 
 A broker error includes being over the [request limits](configuration.md#request-limits):
 an agent can have 5 requests pending and make 10 new ones per 10 minutes by
-default. The message says how long to wait. Do not retry sooner: reuse a grant
+default. Requests that were cancelled, that the policy refused or that failed count
+too. GitHub token calls under an automatic approval have a limit of their own, also 10
+per 10 minutes, refused and failed ones included. The message says which limit it is and
+how long to wait. Do not retry sooner: reuse a grant
 or a pending request where you can.
 
 An API grant has a daily limit of calls, 10000 by default. Past it, `warden http`

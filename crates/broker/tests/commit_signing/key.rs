@@ -365,6 +365,24 @@ async fn a_key_that_cannot_be_read_is_not_read_again_for_a_few_seconds() {
     assert_eq!(status().await, StatusCode::OK);
 }
 
+/// The wait is the broker's, not each agent's: more agents cause no more reads.
+#[tokio::test]
+async fn every_agent_shares_the_wait_after_a_missing_key() {
+    let (broker, key, _) = granted().await;
+    let other = broker.add_agent("other").await;
+    approve(&broker, "other").await;
+    broker.backend.set_commit_signing_key(None);
+    let reads = broker.backend.commit_signing_reads();
+    for asked in 1..=2 {
+        for key in [&key, &other, &key, &other] {
+            let resp = broker.api_get(key, "/v1/commit-signing/key").await;
+            assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{}", resp.body);
+        }
+        assert_eq!(broker.backend.commit_signing_reads(), reads + asked);
+        broker.clock.advance(5);
+    }
+}
+
 #[tokio::test]
 async fn an_approval_does_not_wait_for_an_agents_read_nor_keep_what_it_found() {
     let (broker, key, _) = granted().await;

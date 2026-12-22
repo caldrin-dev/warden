@@ -16,6 +16,7 @@ use crate::policy::{
 };
 use crate::policy::{RelayCredential, SshMode};
 use crate::testkit::github_app::RSA2048_PKCS8;
+use crate::testkit::wait::until;
 use crate::testkit::{FakeBackend, TestBroker, github_app_key};
 
 const BACKEND_DOWN: &str = "connect down at 192.0.2.99";
@@ -26,7 +27,14 @@ async fn broker() -> (TestBroker, String) {
     (broker, key)
 }
 
+/// What the backend holds now: any answer kept from an earlier call has ended.
 async fn offers(broker: &TestBroker, key: &str) -> Offers {
+    broker.clock.advance(60);
+    offers_now(broker, key).await
+}
+
+/// The answer without moving the clock, so perhaps a kept one.
+async fn offers_now(broker: &TestBroker, key: &str) -> Offers {
     let resp = broker.api_get(key, "/v1/offers").await;
     assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
     serde_json::from_str(&resp.body).unwrap()
@@ -44,6 +52,156 @@ fn secret(name: &str, listing: Listing) -> ApiSecretPolicy {
     s.name = name.to_owned().try_into().unwrap();
     s.listing = listing;
     s
+}
+
+fn secret_names(offers: &Offers) -> Vec<&str> {
+    offers.api_secrets.iter().map(|s| s.name.as_str()).collect()
+}
+
+/// However often agents list, the backend is read once a minute, and no call is
+/// refused for asking too often.
+#[tokio::test]
+async fn every_agent_shares_one_read_a_minute() {
+    let (broker, key) = broker().await;
+    let other = broker.add_agent("other").await;
+    let first = offers_now(&broker, &key).await;
+    for _ in 0..100 {
+        assert_eq!(offers_now(&broker, &key).await, first);
+        assert_eq!(offers_now(&broker, &other).await, first);
+    }
+    broker.clock.advance(59);
+    offers_now(&broker, &other).await;
+    assert_eq!(broker.backend.api_lists(), 1);
+    broker.clock.advance(1);
+    offers_now(&broker, &other).await;
+    assert_eq!(broker.backend.api_lists(), 2);
+
+    // A kept answer is still for agents only.
+    let stranger = broker.api_get("wdn_nope", "/v1/offers").await;
+    assert_eq!(stranger.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_hidden_or_removed_item_is_gone_after_a_minute() {
+    let (broker, key) = broker().await;
+    for name in ["hidden-later", "removed-later", "stays"] {
+        broker
+            .backend
+            .set_api_secret(secret(name, Listing::Full), "value");
+    }
+    let before = ["hidden-later", "removed-later", "stays"];
+    assert_eq!(secret_names(&offers_now(&broker, &key).await), before);
+
+    broker
+        .backend
+        .set_api_secret(secret("hidden-later", Listing::Hidden), "value");
+    broker.backend.remove_api_secret("removed-later");
+    broker.clock.advance(59);
+    assert_eq!(secret_names(&offers_now(&broker, &key).await), before);
+    broker.clock.advance(1);
+    assert_eq!(secret_names(&offers_now(&broker, &key).await), ["stays"]);
+}
+
+/// The kept answer still lists the item, but nothing is decided from it: a request
+/// and an approval read the policy as it is.
+#[tokio::test]
+async fn a_kept_answer_only_lists() {
+    let (broker, key) = broker().await;
+    broker
+        .backend
+        .set_api_secret(FakeBackend::example_api_secret(), "value");
+    broker.enroll_soft_passkey().await;
+    let request = TestBroker::api_request("github", "list issues", Window::M15);
+    let (_, token) = broker.create_request("bot", request).await;
+    let digest = broker.page_target_digest(&token).await;
+    assert_eq!(secret_names(&offers_now(&broker, &key).await), ["github"]);
+
+    broker.backend.remove_api_secret("github");
+
+    // From another agent: a repeat of the pending request would be answered with it.
+    let other = broker.add_agent("other").await;
+    let another = TestBroker::api_request("github", "list the pulls", Window::M15);
+    let refused = broker
+        .api_post_json(
+            &other,
+            "/v1/requests",
+            &serde_json::to_value(another).unwrap(),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND, "{}", refused.body);
+    assert!(
+        refused.body.contains("unknown API secret"),
+        "{}",
+        refused.body
+    );
+    let begin = broker
+        .begin_approval_for(&token, Window::M15, &digest)
+        .await;
+    assert_eq!(
+        begin.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        begin.body
+    );
+    // The listing had not changed yet.
+    assert_eq!(secret_names(&offers_now(&broker, &key).await), ["github"]);
+
+    // Nor does it hold back an item that was just added.
+    broker
+        .backend
+        .set_api_secret(secret("added", Listing::Full), "value");
+    let added = TestBroker::api_request("added", "list issues", Window::M15);
+    broker.create_request("bot", added).await;
+}
+
+/// A partial answer and a failed one are read again after a few seconds, so that
+/// the end of an outage shows, and not at each call, which would add to it.
+#[tokio::test]
+async fn an_answer_with_a_part_missing_is_kept_for_five_seconds() {
+    let (broker, key) = broker().await;
+    let listed = async || broker.api_get(&key, "/v1/offers").await;
+    broker.backend.set_api_outage(Some(BACKEND_DOWN));
+    for _ in 0..3 {
+        let partial = offers_now(&broker, &key).await;
+        assert_eq!(partial.unavailable, [OfferPart::ApiSecrets]);
+    }
+    assert_eq!(broker.backend.api_lists(), 1);
+
+    broker.backend.set_target_outage(Some(BACKEND_DOWN));
+    broker.backend.set_commit_signing_outage(Some(BACKEND_DOWN));
+    broker.clock.advance(4);
+    assert_eq!(listed().await.status, StatusCode::OK);
+    broker.clock.advance(1);
+    for _ in 0..3 {
+        let failed = listed().await;
+        assert_eq!(failed.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!failed.body.contains("192.0.2.99"), "{}", failed.body);
+    }
+    assert_eq!(broker.backend.api_lists(), 2);
+
+    broker.backend.set_api_outage(None);
+    broker.backend.set_target_outage(None);
+    broker.backend.set_commit_signing_outage(None);
+    broker.clock.advance(5);
+    let whole = offers_now(&broker, &key).await;
+    assert_eq!(whole.unavailable, []);
+    assert_eq!(broker.backend.api_lists(), 3);
+}
+
+#[tokio::test]
+async fn an_agent_that_hangs_up_does_not_cause_another_read() {
+    let (broker, key) = broker().await;
+    let release = broker.backend.hold_next_api_list();
+    tokio::select! {
+        biased;
+        resp = broker.api_get(&key, "/v1/offers") => {
+            panic!("answered before the items were read: {}", resp.body)
+        }
+        () = until("the items read", || broker.backend.api_lists() > 0) => {}
+    }
+    release.send(()).unwrap();
+    offers_now(&broker, &key).await;
+    assert_eq!(broker.backend.api_lists(), 1);
 }
 
 #[tokio::test]

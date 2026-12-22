@@ -91,7 +91,7 @@ privileges include any elevation granted by the remote host.
 | Owner (phone, workstation) | Root of trust. Holds the passkey. Edits the 1Password vault. |
 | The warden host (its root, its container runtime) | Root of trust. Can read everything warden holds and act as warden. |
 | Agent (for example an AI coding agent on the owner's workstation) | Semi-trusted: well-intentioned but may be prompt-injected. Bounded by its stated goal, the approved window, and the targets and users the vault allows. It can request access and use what was granted, never approve it. |
-| warden server | Trusted. Holds a read-only 1Password Connect token in memory, and for short times what it reads with it: the SSH CA private key, from the read at an approval until the certificate is signed, the commit signing key while it signs (the release signing keys are read then too, to check that they are different keys, and dropped), the GitHub App's private key while it mints a token, API secrets during a call, and relay login credentials (see below). Answering an agent's question about a repository, it also reads the GitHub App's private key to mint a token it drops, and the release signing items, keys included; and for each `GET /v1/offers` it reads every target and API secret item, so every API secret value and relay credential is read and dropped unused. Compromise of the server is compromise of everything it brokers, so it is hardened accordingly. |
+| warden server | Trusted. Holds a read-only 1Password Connect token in memory, and for short times what it reads with it: the SSH CA private key, from the read at an approval until the certificate is signed, the commit signing key while it signs (the release signing keys are read then too, to check that they are different keys, and dropped), the GitHub App's private key while it mints a token, API secrets during a call, and relay login credentials (see below). Answering an agent's question about a repository, it also reads the GitHub App's private key to mint a token it drops, and the release signing items, keys included; and for a `GET /v1/offers` it holds no recent answer to, it reads every target and API secret item, so every API secret value and relay credential is read and dropped unused. Compromise of the server is compromise of everything it brokers, so it is hardened accordingly. |
 | 1Password Connect | Trusted secret backend. Reachable only from warden, on its own network, and unable to reach warden's listeners. |
 | Notifiers (Home Assistant Companion, ntfy, push providers) | Untrusted doorbells. They receive the goal text, the session label the agent stated, agent, target and a link to the approval page, and nothing else. They cannot approve anything. Which channels are used is fixed at startup from a compile-time set (`WARDEN_NOTIFY`); agents cannot influence it. |
 | Tailscale | Transport and network-level identity. The tailnet policy is the outer access control. |
@@ -720,16 +720,29 @@ These were recorded during implementation and are accepted for this release.
     tried again a minute later, so an audit outage does not flood the server log. The owner gets one notice per agent per hour at most, with the
     agent's name and no text the agent chose. A notice that cannot be delivered
     is audited and not retried until that hour has passed.
+  - **A request cannot make the broker read Connect without counting.** It takes a
+    place in its agent's window, in the database, before its policy is read, and keeps
+    it if it is refused or fails. A repeat of a pending request, or of a live device
+    read, is answered from the database. That answer can be older than the policy, but
+    it gives nothing new: approving a request and using a grant both check the policy
+    as it is then. A device whose policy changed is so given its old read until it
+    revokes it, as the refusal at use says, or it ends, within 15 minutes. The cost is
+    that an outage of the backend, or an agent's own mistakes, can use up its allowance
+    for one window.
+  - **Token calls under an automatic approval count apart.** A `POST /v1/github-token`
+    call that no live grant covers, by an agent with an installation rule, takes a place
+    before the broker reads the App to find the rule, and keeps it whatever comes of it.
+    A scheduled read takes one before its App is read. These places are an allowance of
+    the same size as the one for requests, in the same database, so an agent can cause
+    at most twice as many reads and stored rows as one allowance gives. In return, calls
+    that fail while GitHub is down do not stop the agent's requests, which several
+    sessions can share. These calls ring nobody. After a downgrade to 0.27.0 or earlier,
+    the broker drops the places of these calls, so this allowance starts afresh once.
   - **Refused requests are not free.** The limits are checked before the policy, so
     a request over them does not read 1Password Connect. It still reads the shared
     database and, for a signed request, verifies a signature and stores a nonce,
-    which takes the database's write lock. Three kinds of request still read
-    Connect as often as an agent sends them: a duplicate of its pending request,
-    except for a release, which is answered without Connect or GitHub; an
-    API request for a secret it already has a request pending or a live device read
-    for, as only the policy tells whether it repeats that one; and a request under
-    the limits that the policy rejects, as it stores nothing that counts. So a
-    flooding agent can still slow others through Connect and the database. This is
+    which takes the database's write lock. So a flooding agent can still slow others
+    through the database. This is
     bounded by who the tailnet policy lets reach the API, as for other refused
     requests. The server log has one warning per agent per minute at most.
 - **While the server's clock is wrong, access can be ended but not given.** This is
@@ -1614,11 +1627,20 @@ What it costs:
   drops unused, and reads the release signing items, keys included, as a release step does.
   None of it leaves the broker. Answers are kept in memory for 5 minutes per repository name, ignoring case,
   up to 256 of them; an answer the broker could not tell is not kept.
-- **Each offers listing reads every target and API secret item.** On 1Password,
+- **An offers listing that is not kept reads every target and API secret item.** On 1Password,
   `GET /v1/offers` lists the vault's items once and reads the body of each target and API
   secret item, its secret value or relay credential included, which the broker drops unused.
-  Nothing limits how often an agent key calls it, so a key that calls it in a loop keeps the
-  broker and Connect busy and keeps secrets passing through the broker's memory.
+  The answer is the same for every agent, so the broker keeps it in memory: for a minute from
+  the start of the read, or until 5 seconds after its end if that is later, and only for those
+  5 seconds when a part or all of it could not be read.
+  Calls at the same time share one read, and an agent that hangs up does not cause another. So
+  however many agents ask, and however often, about one read a minute reaches Connect, or one
+  every 5 seconds while something cannot be read. No call is refused for asking too often.
+  While the server's clock is unusable nothing is kept, and each call reads, one at a time.
+- **An item the owner hides or removes can stay listed for up to a minute.** Only the listing
+  is kept: each request, approval and use reads the policy itself, so a removed item stops
+  working at once. The kept answer holds what the listing shows and no secret. How long an
+  answer takes can tell an agent that some agent listed the offers within the last minute.
 - **Each agent may ask 60 uncached repository questions an hour.** Each one spends the agent
   App's rate limit at GitHub, which every agent shares, so past the limit the broker answers
   `429` before it reads a key or calls GitHub. Kept answers cost nothing. The limit is apart from
@@ -1743,8 +1765,9 @@ What holds, because the same code runs:
   field takes its default. At startup the whole policy and every secret it names are
   checked, and the server refuses to start on any problem, which 1Password items are
   not.
-- **Fresh reads.** Nothing is cached: a policy edit, a removed entry or a removed
-  secret applies at the next request. Destination digests work as before, so an edit
+- **Fresh reads.** Nothing access depends on is cached: a policy edit, a removed entry or
+  a removed secret applies at the next request. Only what `warden list` shows can be up to
+  a minute old. Destination digests work as before, so an edit
   invalidates a grant it no longer matches, but does not stop a proxied call already
   in flight. A certificate already issued behaves as described above.
 - **Fail closed, and audited.** A file that is invalid, unreadable, ambiguous or too

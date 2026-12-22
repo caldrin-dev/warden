@@ -182,17 +182,23 @@ All notable changes to this project are recorded here. The format follows
 ### Security
 
 - A request over the agent's limits is refused before the secret backend is
-  read. One that may repeat a pending API request still reads its policy.
-- The broker answers `GET /v1/commit-signing/key` from memory for up to a
-  minute instead of reading the signing key for each call. After a failed read
-  it waits 5 seconds before it tries again.
-- A system clock before 1970 now makes everything expired, instead of nothing.
-  While it lasts, nothing is marked expired or deleted for good. Requests,
-  approvals, enrollment and any use of a grant are refused with the reason.
-  Revoking, denying and cancelling still work, except for an agent that signs its
-  requests: `warden-server agent revoke` ends its access.
-- Automatic approval checks dated ahead of a corrected clock no longer count
-  towards an agent's limit.
+  read.
+- Every request that makes the broker read the secret backend counts towards the
+  agent's limit on new requests, including one that the policy refuses or that
+  fails. A repeat of a pending request, or of a live device read, is answered
+  without reading the backend and does not count; an API request must ask for the
+  same methods and path in the same words. A device that repeats a read after its
+  policy changed learns so when it uses the grant, and is told to revoke it and ask
+  again.
+- `POST /v1/github-token` calls that check an automatic approval rule have a limit
+  of their own, as large as the one on new requests and apart from it: calls that
+  fail do not hold back requests, nor requests such calls. A call counts before the
+  broker reads the GitHub App, also when the rule does not cover it, and one that
+  names no permission but `metadata:read` is refused without reading it. The `429`
+  says which limit it is.
+- A renewal the owner starts that a limit refuses is no longer recorded in the
+  audit log as a refused request of the agent, and an agent's refused requests,
+  those for a GitHub token included, do not hold a renewal back.
 - Commit signing refuses a key that is also a release signing key, at approval and for
   each signature. It also refuses while a release signing key cannot be read
   ([#217](https://github.com/caldrin-dev/warden/issues/217)). Check the
@@ -204,6 +210,22 @@ All notable changes to this project are recorded here. The format follows
   `connect.items` check of doctor says how many it ignored. An item in a state that
   Connect does not document refuses every request that reads items with its tag. See
   [upgrade notes](docs/upgrading.md#1password-items-and-signing-keys) before upgrading.
+- The broker answers `GET /v1/offers`, which `warden list`, `warden prime` and the
+  session-start hook call, from memory for up to a minute instead of reading every
+  target and API secret item for each call. When something could not be read, it
+  tries again after 5 seconds. An item the owner adds, changes, hides or removes
+  can take up to a minute to show in the list; requests, approvals and uses still
+  read the policy each time.
+- The broker answers `GET /v1/commit-signing/key` from memory for up to a
+  minute instead of reading the signing key for each call. After a failed read
+  it waits 5 seconds before it tries again.
+- A system clock before 1970 now makes everything expired, instead of nothing.
+  While it lasts, nothing is marked expired or deleted for good. Requests,
+  approvals, enrollment and any use of a grant are refused with the reason.
+  Revoking, denying and cancelling still work, except for an agent that signs its
+  requests: `warden-server agent revoke` ends its access.
+- Automatic approval checks dated ahead of a corrected clock no longer count
+  towards an agent's limit.
 - `warden ssh` and `warden ssh-config` accept only the host keys pinned in the
   grant, and no longer also those in the machine's global `known_hosts`. The
   `ssh` commands in the agent protocol do the same.
