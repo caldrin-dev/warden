@@ -17,6 +17,11 @@ All notable changes to this project are recorded here. The format follows
   made and exits 130.
 - `warden request` exits 3, not 1, when it stops waiting on a request that is
   still pending.
+- Each agent may ask what warden offers for a repository 60 times an hour, not
+  counting answers the broker still holds. Past that, `warden prime` leaves
+  the repository out, `warden list` says it could not be read, and both still
+  print everything else. The limit is separate from the one on GitHub tokens,
+  and names that differ only in case now share one answer (#254).
 
 ### Fixed
 
@@ -30,11 +35,6 @@ All notable changes to this project are recorded here. The format follows
 - `warden revoke` and the cleanup of ended grants stop a grant's `ssh-agent` also
   when its socket is gone.
 - A path containing `${` is refused in ssh options, because ssh would expand it.
-- Each agent may ask what warden offers for a repository 60 times an hour, not
-  counting answers the broker still holds. Past that, `warden prime` leaves
-  the repository out, `warden list` says it could not be read, and both still
-  print everything else. The limit is separate from the one on GitHub tokens,
-  and names that differ only in case now share one answer (#254).
 - When GitHub refuses a token because the App's installation no longer holds
   permissions of the grant, the refusal names them instead of saying that the
   repository may be unreachable (#284).
