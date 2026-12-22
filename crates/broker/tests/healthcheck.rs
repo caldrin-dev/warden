@@ -4,7 +4,7 @@
 use std::net::SocketAddr;
 
 use warden_broker::health;
-use warden_broker::testkit::TestBroker;
+use warden_broker::testkit::{ClosedPort, TestBroker};
 
 #[tokio::test]
 async fn probe_succeeds_against_a_live_api() {
@@ -22,11 +22,8 @@ async fn probe_succeeds_against_a_live_api() {
 
 #[tokio::test]
 async fn probe_fails_when_nothing_listens() {
-    // Bind then drop to obtain a loopback port with no listener.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
-    let err = health::probe(addr).await.unwrap_err();
+    let closed = ClosedPort::hold();
+    let err = health::probe(closed.addr()).await.unwrap_err();
     assert!(
         format!("{err:#}").contains("requesting http://127.0.0.1:"),
         "{err:#}"
