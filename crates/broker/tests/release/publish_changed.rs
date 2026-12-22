@@ -195,15 +195,17 @@ async fn a_moved_tag_rings_the_owner_when_the_publish_cannot_be_recorded() {
     );
 }
 
-/// A publish that went as checked but could not be recorded is still an error.
+/// A publish that went as checked but could not be recorded is still an error, and
+/// says that the release is out, so that nobody asks to publish it again.
 #[tokio::test]
 async fn an_unrecorded_publish_is_reported_as_a_failure() {
     let h = harness(Shape::PublishOnly).await;
     let draft = ready(&h).await;
     let response = publish_with_broken_audit_log(&h, draft, || {}).await;
-    assert_eq!(
-        response.status,
-        StatusCode::INTERNAL_SERVER_ERROR,
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+    assert!(
+        response.body.contains("the release was published")
+            && response.body.contains("do not call again"),
         "{}",
         response.body
     );

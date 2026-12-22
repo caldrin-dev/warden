@@ -45,6 +45,10 @@ const NO_DIGESTS: &str = "GitHub did not report the files' digests";
 /// A 409, not a 5xx: the step is done, and calling again cannot help.
 const PUBLISHED_CHANGED: &str = "the release was published, but its files or tag changed after \
                                  they were checked; do not call again, tell the owner";
+/// The release was published as checked, but its audit entry could not be
+/// written. A 409 for the same reason.
+const PUBLISHED_UNRECORDED: &str = "the release was published, but the broker could not write that \
+                                    to its audit log; do not call again, tell the owner";
 
 /// What can differ after the publish, as the audit entry and the owner's notice
 /// say it.
@@ -248,7 +252,9 @@ async fn run(
             .await;
         return Err(refused(StatusCode::CONFLICT, PUBLISHED_CHANGED));
     }
-    recorded_publish.map_err(RequestError::from)?;
+    if recorded_publish.is_err() {
+        return Err(refused(StatusCode::CONFLICT, PUBLISHED_UNRECORDED));
+    }
     tracing::info!(agent = %agent, grant = %release.grant_id(), "release published");
     Ok(PublishResponse {
         grant_id: release.grant_id().clone(),

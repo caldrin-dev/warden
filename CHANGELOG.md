@@ -20,7 +20,9 @@ All notable changes to this project are recorded here. The format follows
   permissions of the grant, the refusal names them instead of saying that the
   repository may be unreachable (#284).
 - A release published while the audit log cannot be written is still compared
-  with what was checked, and the owner is still told when it differs.
+  with what was checked, and the owner is still told when it differs. When it
+  does not, the answer says that the release is out and only its audit entry is
+  missing.
 
 ### Security
 
