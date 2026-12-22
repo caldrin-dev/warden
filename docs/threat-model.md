@@ -515,7 +515,12 @@ change.
     8 MiB of it (503 beyond either, before the body is read). The share is
     counted by the enrolled key, not by the name in `Warden-Agent`, so
     naming an agent takes nothing from its share, and made-up names have
-    none. An agent may
+    none. The broker also reads at most 32 bodies at once with one agent's
+    key before their signatures are verified (503 beyond that), so that small
+    slow bodies, which barely touch the byte share, cannot hold all
+    of the listener's connections. A body has its place until it is read, fails,
+    times out or its client goes away; a request without a body takes none,
+    nor does a verified request while it is handled or waits. An agent may
     have at most 16 status long-polls waiting at once (429 beyond that).
     Each listener caps its open connections, 256 for the agent API and 64
     for the approval UI, and closes any beyond its cap as soon as it is
@@ -525,16 +530,18 @@ change.
     ends idle keep-alive connections; behind Serve, which forwards only
     complete request heads, this matters only for a listener reached without
     it. What remains:
-    - A peer that has an agent's public key can use up that agent's share, so
-      that the agent gets 503s until it eases. Four agents' shares fill the
-      whole budget, so it takes four public keys, or four compromised agents,
-      to do that to every agent.
-    - The connection cap has no share per agent or per address. A compromised
-      agent, or a peer that has one agent's public key, can hold all 256
-      connections with slow small bodies, and other agents get 502s
-      meanwhile. warden sets no limit per source address: behind Tailscale
-      Serve or a reverse proxy every connection comes from the proxy, and
-      warden cannot check an address reported in a header.
+    - A peer that has an agent's public key can use up that agent's share or
+      its 32 places, so that the agent gets 503s for its requests with a body
+      until it eases. Four agents' shares fill the whole budget, so it takes
+      four public keys, or four compromised agents, to do that to every agent.
+    - The connection cap itself has no share per agent or per address. The
+      limits above count bodies and long-polls, not connections, so a
+      compromised agent, peers that have eight agents' public keys, or a
+      peer that reaches the listener without Serve can still fill it, and
+      other agents get 502s meanwhile. warden sets no limit per source
+      address: behind Tailscale Serve or a reverse proxy every connection
+      comes from the proxy, and warden cannot check an address reported in a
+      header.
 
     Both are availability of the agent API only, and fail closed: no access is
     given, and the owner can still open the approval UI and revoke.
