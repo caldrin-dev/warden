@@ -29,6 +29,7 @@ use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::audit_throttle::{Allowance, AuditThrottles, Summary, Throttle};
 use crate::github_app::GithubApi;
 use crate::notify::Notifier;
+use crate::per_agent::AgentPeriods;
 use crate::policy::{
     ApiSecretPolicy, CommitSigningPolicy, GithubTokenPolicy, PolicyError, SecretBackend, SshTarget,
 };
@@ -451,6 +452,8 @@ pub struct Requests {
     relay_sessions_per_day: u32,
     /// GitHub tokens per agent per hour.
     github_token_per_hour: u32,
+    /// Token calls per agent that the device cache may answer.
+    token_calls: Arc<AgentPeriods>,
     pub(crate) device_tokens: Arc<device_tokens::Cache>,
     /// Failed rule checks for permissions without a GitHub refusal record.
     automatic_refusals: Arc<Throttle<AgentName, u64>>,
@@ -600,6 +603,7 @@ impl Requests {
             proxy_calls_per_day: CALLS_PER_DAY,
             relay_sessions_per_day: SESSIONS_PER_DAY,
             github_token_per_hour: MINTS_PER_HOUR,
+            token_calls: Arc::new(github_token::token_calls()),
             device_tokens: Arc::default(),
             automatic_refusals,
             signing_refusals,

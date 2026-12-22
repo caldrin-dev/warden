@@ -263,16 +263,19 @@ What limits an attacker here:
 
 - at most 10 connections logging in at once, and 5 per address
   ([one shared limit behind Tailscale Serve](threat-model.md#relay-mode-residual-risks));
-- 10 seconds to log in, version exchange included, and 3 refused attempts;
-- 64 KiB read ahead of `russh` per connection, and `russh`'s own packet size cap;
+- connections that end without a login may come 100 at once and then 5 a second per
+  address, and 200 at once and then 10 a second overall: beyond that a new one waits, and
+  `russh` reads nothing from it before its turn; at most 40 wait at once, 20 per address;
+- 10 seconds to log in from its turn, version exchange included, and 3 refused attempts;
+- 64 KiB read ahead of `russh` per connection, 4 KiB before its turn, and `russh`'s own packet size cap;
 - `russh` pinned to an exact version, checked for advisories by `cargo deny` in
   CI and nightly;
 - the tailnet policy in front of the port, and the relay being optional.
 
 **What this does not cover:** a flaw in `russh` or the libraries under it that no
 advisory reports yet. warden does not fuzz them. These limits bound how long
-one connection can try and how many can try at once. They do not bound how often a
-peer reconnects, or what a memory or CPU bug in the parser can use: a panic ends
+one connection can try, how many can try at once and how often a connection without a login reaches `russh`.
+They do not bound what a memory or CPU bug in the parser can use: a panic ends
 that connection's task, but a stack overflow or memory exhaustion would end the
 broker.
 
@@ -303,7 +306,7 @@ such path, which was searched for on the date above.
 | Header injection (CWE-113) | CR, LF and NUL refused; reserved, routing, override and client-address headers refused (`check_headers`). | |
 | Log and terminal injection (CWE-117, CWE-150) | Goals have no control, separator or invisible characters. The CLI removes them from what it prints. Logs are structured fields. | |
 | Unsafe deserialization (CWE-502) | `serde` into typed structures; no code or type names in data. | |
-| Resource exhaustion (CWE-400, CWE-770) | Size and time limits on bodies, proxied calls and relay sessions, with counts per agent and overall; pre-login limits; a nonce is stored only after its signature verifies. A budget for bodies read before their signature is checked, with a share per agent and a limit on how many of one agent's are read at once, a cap on waiting long-polls per agent, a connection cap per listener and a header read timeout keep agents from using up what the approval UI needs. | **No limit on how many requests an agent makes or on how many notifications they cause, and the database and audit log grow without bound.** See [the assessment](security-assessment.md#findings-of-this-review). An agent may ask 60 uncached questions an hour about repositories with `GET /v1/offers/repository/{owner}/{name}`, each of which mints a token at GitHub. It may call `GET /v1/offers` as often as it likes: the broker reads every target and API secret item for it, values read and dropped, about once a minute for all agents together, or every 5 seconds while something cannot be read ([threat model](threat-model.md#what-an-agent-can-learn-about-what-warden-covers)). |
+| Resource exhaustion (CWE-400, CWE-770) | Size and time limits on bodies, proxied calls and relay sessions, with counts per agent and overall; pre-login limits, on how many connections there are and how often they come; GitHub token calls counted per agent before the App is read; a nonce is stored only after its signature verifies. A budget for bodies read before their signature is checked, with a share per agent and a limit on how many of one agent's are read at once, a cap on waiting long-polls per agent, a connection cap per listener and a header read timeout keep agents from using up what the approval UI needs. | **The database's request history and the audit log are never pruned, so they grow for as long as warden runs, at a bounded rate.** Access requests are limited per agent ([request limits](configuration.md#request-limits)): by default 5 pending and 10 new ones every 10 minutes, so up to 60 notifications an hour. Calls that only read warden's own state, such as listing grants, have no limit on how often they are made. See [the assessment](security-assessment.md#findings-of-this-review). An agent may ask 60 uncached questions an hour about repositories with `GET /v1/offers/repository/{owner}/{name}`, each of which mints a token at GitHub. It may call `GET /v1/offers` as often as it likes: the broker reads every target and API secret item for it, values read and dropped, about once a minute for all agents together, or every 5 seconds while something cannot be read ([threat model](threat-model.md#what-an-agent-can-learn-about-what-warden-covers)). |
 | Time-of-check to time-of-use (CWE-367) | One item read gives both policy and secret. The destination digest is checked at approval and at use. Approval is one conditional `UPDATE`. A public key's binding is checked inside the write transaction. | |
 | Hash truncation (CWE-328) | The 48-bit fingerprint is for people to compare and is not a security check: the approval is tied by token hash and ceremony. | An agent can find two requests with the same fingerprint, so a match proves little if the agent is the attacker. |
 | Timing leaks on secrets (CWE-208) | Bearer keys and approval tokens are looked up by SHA-256 hash, so no secret is compared byte by byte. A signed request is looked up by the key it carries, so its answer does not depend on whether the agent name exists. | A peer that has an agent's public key can tell [whether it is enrolled](threat-model.md#authentication-of-callers), which is accepted. |

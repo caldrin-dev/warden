@@ -3,7 +3,8 @@
 //! (a relayed session waiting on a target that does not read its input).
 //!
 //! What is read ahead is held in chunks whose bytes are counted against a
-//! fixed budget: [`PRE_LOGIN_BYTES`] until the agent has logged in, then
+//! fixed budget: [`WAITING_BYTES`] until the connection has its turn to log
+//! in, [`PRE_LOGIN_BYTES`] until the agent has logged in, then
 //! [`LOGGED_IN_BYTES`]. A chunk's room is given back as the library reads
 //! it, and its memory freed once read.
 
@@ -36,8 +37,14 @@ const LOGGED_IN_BYTES: usize = 4 * 1024 * 1024;
 /// unauthenticated peer can make the relay hold.
 const PRE_LOGIN_BYTES: usize = 64 * 1024;
 
-// Logging in raises the budget.
-const _: () = assert!(PRE_LOGIN_BYTES < LOGGED_IN_BYTES);
+/// Most bytes read ahead while the connection waits for its turn, when
+/// nothing reads them: room for a client's version line and first key
+/// exchange message, so that its leaving is seen after them. One that sends
+/// more is seen to leave only at its turn.
+const WAITING_BYTES: usize = 4 * 1024;
+
+// The turn and logging in raise the budget.
+const _: () = assert!(WAITING_BYTES < PRE_LOGIN_BYTES && PRE_LOGIN_BYTES < LOGGED_IN_BYTES);
 
 /// Most bytes taken from the socket in one read.
 const READ_BYTES: usize = 16 * 1024;
@@ -79,6 +86,19 @@ impl AgentGone {
         if self.0.wait_for(|gone| *gone).await.is_err() {
             std::future::pending::<()>().await;
         }
+    }
+}
+
+/// Raises the read-ahead's budget to [`PRE_LOGIN_BYTES`] once the connection
+/// has its turn to log in.
+#[derive(Debug)]
+pub(crate) struct Turn(Arc<Semaphore>);
+
+impl Turn {
+    /// The connection has its turn: the SSH library reads from now on.
+    pub(crate) fn raise(self) -> LoggedIn {
+        self.0.add_permits(PRE_LOGIN_BYTES - WAITING_BYTES);
+        LoggedIn(Some(self.0))
     }
 }
 
@@ -158,15 +178,15 @@ impl AsyncRead for AheadReader {
 
 /// Read `socket` ahead of the SSH library (see the module documentation):
 /// the stream for the library, whether the agent has gone, the handle
-/// raising the budget at login, and the read-ahead's lifetime.
-pub(crate) fn read_ahead(socket: TcpStream) -> (AgentStream, AgentGone, LoggedIn, ReadAhead) {
-    read_ahead_within(socket, PRE_LOGIN_BYTES)
+/// raising the budget at the connection's turn, and the read-ahead's lifetime.
+pub(crate) fn read_ahead(socket: TcpStream) -> (AgentStream, AgentGone, Turn, ReadAhead) {
+    read_ahead_within(socket, WAITING_BYTES)
 }
 
 fn read_ahead_within(
     socket: TcpStream,
     budget: usize,
-) -> (AgentStream, AgentGone, LoggedIn, ReadAhead) {
+) -> (AgentStream, AgentGone, Turn, ReadAhead) {
     let (from_agent, to_agent) = socket.into_split();
     let room = Arc::new(Semaphore::new(budget));
     let (tx, chunks) = mpsc::unbounded_channel();
@@ -186,7 +206,7 @@ fn read_ahead_within(
     (
         tokio::io::join(reader, to_agent),
         AgentGone(gone_rx),
-        LoggedIn(Some(room)),
+        Turn(room),
         ReadAhead(task),
     )
 }
@@ -201,7 +221,8 @@ async fn pump(
     let Ok(chunk_min) = u32::try_from(CHUNK_MIN_BYTES) else {
         return;
     };
-    let mut buf = vec![0_u8; READ_BYTES];
+    // Grows to what the budget lets one read take, at most READ_BYTES.
+    let mut buf = Vec::new();
     loop {
         // Room for at least a chunk, and for as much of a read as is free.
         let Ok(mut held) = Arc::clone(&room).acquire_many_owned(chunk_min).await else {
@@ -215,6 +236,9 @@ async fn pump(
             held.merge(extra);
         }
         let want = held.num_permits();
+        if buf.len() < want {
+            buf.resize(want, 0_u8);
+        }
         let read = match from_agent.read(&mut buf[..want]).await {
             Ok(0) | Err(_) => return,
             Ok(read) => read,
@@ -243,7 +267,7 @@ mod tests {
 
     use super::{
         AGENT_WINDOW_BYTES, AheadReader, CHUNK_MIN_BYTES, Chunk, LOGGED_IN_BYTES, PRE_LOGIN_BYTES,
-        read_ahead, read_ahead_within,
+        WAITING_BYTES, read_ahead, read_ahead_within,
     };
 
     #[test]
@@ -268,8 +292,8 @@ mod tests {
     #[tokio::test]
     async fn sees_the_agent_leave_while_nothing_is_read() {
         let (mut agent, socket) = pair().await;
-        let (mut stream, mut gone, mut logged_in, _reading) = read_ahead(socket);
-        logged_in.raise();
+        let (mut stream, mut gone, turn, _reading) = read_ahead(socket);
+        turn.raise().raise();
         // A window's worth of input, then the agent leaves; nothing reads
         // the stream meanwhile (the SSH library held up).
         let sent = pattern(2 * 1024 * 1024);
@@ -330,10 +354,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bounded_before_and_after_login() {
+    async fn bounded_before_the_turn_and_before_and_after_login() {
         let (mut agent, socket) = pair().await;
-        let (mut stream, mut gone, mut logged_in, _reading) = read_ahead(socket);
-        // Far more than either budget; the writer is held up by TCP.
+        let (mut stream, mut gone, turn, _reading) = read_ahead(socket);
+        // Far more than any budget; the writer is held up by TCP.
         let sent = pattern(16 * 1024 * 1024);
         let writing = {
             let sent = sent.clone();
@@ -343,6 +367,9 @@ mod tests {
             })
         };
         let mut chunks = Vec::new();
+        take_until_held(&mut stream, &mut chunks, WAITING_BYTES).await;
+        assert_full(&chunks, WAITING_BYTES);
+        let mut logged_in = turn.raise();
         take_until_held(&mut stream, &mut chunks, PRE_LOGIN_BYTES).await;
         assert_full(&chunks, PRE_LOGIN_BYTES);
         logged_in.raise();
@@ -400,7 +427,8 @@ mod tests {
     #[tokio::test]
     async fn login_resumes_a_read_ahead_waiting_with_room_left_over() {
         let (mut agent, socket) = pair().await;
-        let (mut stream, mut gone, mut logged_in, _reading) = read_ahead(socket);
+        let (mut stream, mut gone, turn, _reading) = read_ahead(socket);
+        let mut logged_in = turn.raise();
         let sent = pattern(2 * u32::try_from(PRE_LOGIN_BYTES).unwrap());
         let chunks =
             fill_leaving_under_a_chunk(&mut agent, &mut stream, &sent, PRE_LOGIN_BYTES).await;
