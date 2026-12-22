@@ -465,7 +465,8 @@ stands now (see "Changes during approval and use" below):
   `/apiary`; a prefix ending in `/` covers what is below it). The path is
   inspected as sent, before URL normalisation, and refused if it has `.` or
   `..` segments, `//`, `;`, `\`, or the encodings `%2e`, `%2f`, `%5c`, `%3b`,
-  `%25`, `%c0`, `%c1` and `%u` (any case). A path the URL parser would rewrite
+  `%25` (any case), a `%` not followed by two hex digits, and escapes that
+  decode to an ASCII control character or not to UTF-8 (overlong forms included). A path the URL parser would rewrite
   is refused too, so the path that was checked is the path that is sent. The
   query string is not restricted.
 - *Method:* one of the item's `methods` (default `GET`) and one of the
@@ -475,14 +476,17 @@ stands now (see "Changes during approval and use" below):
   (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`,
   `TE`, `Trailer`, `Upgrade`, `Proxy-*`), the header that carries the secret,
   `Accept-Encoding`, `Range`, `If-Range` (they could make the answer carry the
-  secret compressed or in fragments), the method and URL override headers
+  secret compressed or in fragments), `Accept-Charset` and any `charset` but
+  `utf-8` (also `utf8`, `us-ascii`) in `Accept` or `Content-Type` (another encoding of it), the method and URL override headers
   (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`,
   `X-Original-URL`, `X-Rewrite-URL`) or the forwarding and host-override
   headers (`Forwarded`, `Via`, `X-Forwarded-Host`, `-For`, `-Proto`, `-Port`,
   `-Server`, `-Prefix`, `-Uri`, `-Path`, ..., `X-Real-IP`, `X-Host`, `X-Original-*`,
   `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`) or the client-address headers
-  (`X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `*-Client-IP`). Names and
-  values with CR, LF or NUL are refused.
+  (`X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `*-Client-IP`). Names are
+  compared with every character but letters and digits read as `-`, so
+  `X_Forwarded_Host` is `X-Forwarded-Host`. Names and values with CR, LF or NUL
+  are refused.
 - *Body:* at most 1 MiB once decoded (the route accepts 2 MiB of JSON).
 
 A refusal is a 400 whose message names the rule, never the secret.
@@ -490,7 +494,9 @@ A refusal is a 400 whose message names the rule, never the secret.
 **The outbound call.** warden sends `Accept-Encoding: identity` and refuses a
 response with any other `Content-Encoding` or a `Transfer-Encoding` other than
 `chunked` or `identity` (502), because redaction cannot see inside compressed
-data. Redirects are **not followed** (a redirect to another origin would carry
+data. It also refuses (502) a response whose `Content-Type` declares a charset
+redaction cannot read: anything but UTF-8, a list of charsets that write ASCII as
+ASCII bytes, UTF-16 and UTF-32. A response that declares none passes. Redirects are **not followed** (a redirect to another origin would carry
 the header); the 3xx is returned to the agent. No outbound proxy is used and
 nothing is retried. Limits: request body 1 MiB, response body 1 MiB
 (`WARDEN_PROXY_MAX_RESPONSE_BYTES`, at most 64 MiB), 30 s for the whole call,
@@ -519,7 +525,11 @@ unpadded), including base64 inside a larger base64 blob at any of the three
 byte alignments; and, per character, the percent-encoded form (either hex
 case), `+` for a space, JSON `\/`, `\"`, `\\` and `\u00hh`, and HTML `&amp;`,
 `&quot;`, `&lt;`, `&gt;`, `&apos;`, `&#NN;` and `&#xHH;`, mixed freely within
-one occurrence. Overlapping matches merge into one marker. A header whose name
+one occurrence. Data with NUL bytes is also read as UTF-16 and UTF-32, in either
+byte order and from any offset, whatever charset the response declares, and every
+form above is replaced there too. Percent-encoded UTF-16 and UTF-32 bytes of the
+values themselves are matched as well; base64 of such bytes is not. The marker is
+always ASCII, so wide text after one can be unreadable. Overlapping matches merge into one marker. A header whose name
 contains the secret is dropped (the name cannot be redacted into a valid one)
 and counted; names are matched ASCII-case-insensitively, because the HTTP
 stack lowercases them. Hop-by-hop response headers and `Content-Length` are

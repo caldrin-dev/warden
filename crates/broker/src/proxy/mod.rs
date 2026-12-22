@@ -2,6 +2,7 @@
 //! secret's policy, sending it with the secret, and removing the secret
 //! from what comes back.
 
+mod charset;
 pub mod client;
 pub mod redact;
 pub mod rules;

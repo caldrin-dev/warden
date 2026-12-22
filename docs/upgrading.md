@@ -22,6 +22,39 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Stricter proxy checks
+
+From 0.28.0, the proxy refuses some calls and items it accepted before:
+
+- A path or `path_prefix` with a `%` not followed by two hex digits, or with
+  escapes that decode to a control character (`%00` to `%1F`, `%7F`) or do not
+  decode to UTF-8. Latin-1 escapes such as `%E9` are refused: an API that needs
+  them in the path cannot be called through the proxy. An item whose
+  `path_prefix` holds one is invalid, so fix it, writing `%C3%A9` rather than
+  `%E9` where the API reads UTF-8.
+- An item whose `header` reads as a reserved one once punctuation is `-`, such
+  as `Proxy_Token`. Rename the header.
+- A request header that differs from a refused one only in punctuation, such
+  as `X_Real_IP`, and `Accept-Charset` or a `charset` other than `utf-8` (or
+  `utf8`, `us-ascii`) in `Accept` or `Content-Type`.
+- A response whose `Content-Type` declares a charset redaction cannot read, such
+  as UTF-7, an EBCDIC code page or an unknown name. The agent gets a 502, and the
+  upstream may have acted on the call. UTF-8, UTF-16, UTF-32 and the usual
+  charsets that extend ASCII (ISO 8859, Windows 125x, Shift_JIS, GB 18030, ...)
+  still pass.
+
+**Check your items before switching.**
+
+- **Local backend:** one entry that is now invalid stops the whole broker, not only
+  that entry: the server refuses to start, and the error names the entry and the
+  field. Run the new version's `warden-server doctor` while the old version still
+  serves, and fix every entry it names.
+- **1Password:** the server starts, and only that item is refused and missing from
+  `warden list`. `warden-server doctor` does not read API secret items, so it does not
+  show this. After the upgrade, run `warden list`, then look in the server's log for
+  the warning `item left out of the listing`: it names the item, the field and the
+  reason, never a value.
+
 ## Upgrade the server
 
 Migration 0017 adds [native controllers](native-controller.md) with empty

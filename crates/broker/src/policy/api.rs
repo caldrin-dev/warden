@@ -25,16 +25,44 @@ pub(crate) fn parse_method(token: &str) -> Option<Method> {
 }
 
 /// Percent-encodings refused in a path, lowercase: `.`, `/`, `\` and `;`
-/// (which servers may decode into dot segments, separators or parameters),
-/// `%` (which a server decoding twice would turn into any of them), the
-/// overlong UTF-8 lead bytes `%c0`/`%c1` (decoded by lax servers as `.` or
-/// `/`) and IIS-style `%u` escapes.
-const ENCODED_SEPARATORS: [&str; 8] = ["%2e", "%2f", "%5c", "%3b", "%25", "%c0", "%c1", "%u"];
+/// (which servers may decode into dot segments, separators or parameters)
+/// and `%` (which a server decoding twice would turn into any of them).
+const ENCODED_SEPARATORS: [&str; 5] = ["%2e", "%2f", "%5c", "%3b", "%25"];
+
+/// Whether every `%` in `path` starts an escape of two hex digits, none of them
+/// is an ASCII control character, and the path with its escapes decoded once is
+/// UTF-8. A lenient server may read a lone `%` together with what decoding the
+/// next escape yields, may drop a control character or stop at it (which turns
+/// `..%00` or `.%09.` into `..`), and may read invalid UTF-8 (overlong forms
+/// above all) as `.` or `/`. IIS-style `%u` escapes are not two hex digits, so
+/// they fail too.
+fn well_formed_escapes(path: &str) -> bool {
+    let hex = |byte: Option<u8>| byte.and_then(|b| char::from(b).to_digit(16));
+    let mut bytes = path.bytes();
+    let mut decoded = Vec::with_capacity(path.len());
+    while let Some(byte) = bytes.next() {
+        if byte != b'%' {
+            decoded.push(byte);
+            continue;
+        }
+        let (Some(high), Some(low)) = (hex(bytes.next()), hex(bytes.next())) else {
+            return false;
+        };
+        let Ok(value) = u8::try_from(high * 16 + low) else {
+            return false;
+        };
+        if value.is_ascii_control() {
+            return false;
+        }
+        decoded.push(value);
+    }
+    std::str::from_utf8(&decoded).is_ok()
+}
 
 /// The one validator for paths the broker compares: an item's or a request's
 /// path prefix, and the path of a call. An absolute path without query,
-/// fragment, empty or dot segments, `;` parameters, encoded separators or
-/// characters that need quoting.
+/// fragment, empty or dot segments, `;` parameters, encoded separators,
+/// malformed, control or non-UTF-8 escapes, or characters that need quoting.
 pub(crate) fn check_path_prefix(prefix: &str) -> Result<(), &'static str> {
     if !prefix.starts_with('/') {
         return Err("must start with /");
@@ -51,6 +79,9 @@ pub(crate) fn check_path_prefix(prefix: &str) -> Result<(), &'static str> {
     let lower = prefix.to_ascii_lowercase();
     if ENCODED_SEPARATORS.iter().any(|enc| lower.contains(enc)) {
         return Err("must not contain encoded separators");
+    }
+    if !well_formed_escapes(prefix) {
+        return Err("must hold only %XX escapes that decode to UTF-8 without control characters");
     }
     // The leading "/" yields one empty first segment; a trailing "/" one
     // empty last segment. Any other empty segment is a "//".
@@ -143,12 +174,13 @@ pub(crate) fn is_header_text(c: char) -> bool {
 
 /// Headers that frame or route a request, which must never carry the secret
 /// (nor be set by an agent): `Host`, `Content-Length`, `Transfer-Encoding`,
-/// `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade` and `Proxy-*`.
+/// `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade` and `Proxy-*`,
+/// with any character but a letter or a digit read as `-`.
 #[must_use]
 pub fn is_reserved_header(name: &HeaderName) -> bool {
-    let name = name.as_str();
+    let name = folded_header_name(name.as_str());
     matches!(
-        name,
+        name.as_str(),
         "host"
             | "content-length"
             | "transfer-encoding"
@@ -158,6 +190,22 @@ pub fn is_reserved_header(name: &HeaderName) -> bool {
             | "trailer"
             | "upgrade"
     ) || name.starts_with("proxy-")
+}
+
+/// A header name as servers that build variables from headers read it: lower
+/// case, with every character but letters and digits as `-`. CGI, WSGI, Rack
+/// and PHP read `X_Forwarded_Host`, and some `X.Forwarded.Host`, as
+/// `X-Forwarded-Host`, so names are compared in this form.
+pub(crate) fn folded_header_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect()
 }
 
 /// An API secret as defined by its 1Password item: where the broker may send

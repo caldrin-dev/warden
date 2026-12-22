@@ -1,25 +1,36 @@
 //! Every target and API secret entry of the policy file, for the offers listing.
 
+use std::fmt;
+
 use warden_broker_proto::{SecretName, TargetName};
 
 use super::Files;
 use crate::policy::{ApiSecretPolicy, PolicyError, SshTarget};
 
+/// Log that the entry `key` is not listed, and why. Neither error quotes a value:
+/// one is a name's fixed rule, the other a [`PolicyError`] naming a field.
+fn left_out(key: &str, error: &dyn fmt::Display) {
+    tracing::warn!(item = %key, error = %error, "item left out of the listing");
+}
+
 impl Files {
     /// Every target entry that parses, in name order. One that does not is left
-    /// out and logged by name: the startup probe refuses a policy file with such
-    /// an entry, so this only happens when the file changed since.
+    /// out and logged by name with the reason: the startup probe refuses a policy
+    /// file with such an entry, so this only happens when the file changed since.
     pub(super) fn listed_targets(&self) -> Result<Vec<SshTarget>, PolicyError> {
         let policy = self.policy()?;
         let mut targets = Vec::new();
         for (key, entry) in &policy.targets {
-            let parsed = TargetName::try_from(key.clone())
-                .map_err(|_| ())
-                .and_then(|name| self.parse_target(&name, entry).map_err(|_| ()));
-            if let Ok((target, _credential)) = parsed {
-                targets.push(target);
-            } else {
-                tracing::warn!(item = %key, "item left out of the listing");
+            let name = match TargetName::try_from(key.clone()) {
+                Ok(name) => name,
+                Err(e) => {
+                    left_out(key, &e);
+                    continue;
+                }
+            };
+            match self.parse_target(&name, entry) {
+                Ok((target, _credential)) => targets.push(target),
+                Err(e) => left_out(key, &e),
             }
         }
         Ok(targets)
@@ -30,13 +41,16 @@ impl Files {
         let policy = self.policy()?;
         let mut secrets = Vec::new();
         for (key, entry) in &policy.api_secrets {
-            let parsed = SecretName::try_from(key.clone())
-                .map_err(|_| ())
-                .and_then(|name| self.parse_api(&name, entry).map_err(|_| ()));
-            if let Ok((policy, _value)) = parsed {
-                secrets.push(policy);
-            } else {
-                tracing::warn!(item = %key, "item left out of the listing");
+            let name = match SecretName::try_from(key.clone()) {
+                Ok(name) => name,
+                Err(e) => {
+                    left_out(key, &e);
+                    continue;
+                }
+            };
+            match self.parse_api(&name, entry) {
+                Ok((policy, _value)) => secrets.push(policy),
+                Err(e) => left_out(key, &e),
             }
         }
         Ok(secrets)

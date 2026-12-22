@@ -62,6 +62,16 @@ async fn compressed_response_is_refused() {
 }
 
 #[tokio::test]
+async fn response_in_an_unreadable_charset_is_refused() {
+    const MESSAGE: &str = "the response's charset is not supported; ask for utf-8";
+    let s = setup().await;
+    let resp = get(&s, "/ebcdic").await;
+    assert_eq!(resp.status, StatusCode::BAD_GATEWAY, "{}", resp.body);
+    assert_eq!(resp.body, format!(r#"{{"error":"{MESSAGE}"}}"#));
+    assert_eq!(proxy_calls(&s.broker)[0]["outcome"], MESSAGE);
+}
+
+#[tokio::test]
 async fn slow_upstream_times_out() {
     let limits = ProxyLimits {
         timeout: Duration::from_secs(1),
