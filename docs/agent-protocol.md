@@ -1355,15 +1355,27 @@ Errors:
 - `502`, `504`: the upstream failed, timed out (30 s per call), sent a
   compressed or oversized (over 1 MiB by default) response, or one in a charset the
   broker cannot check for the secret; the message is
-  fixed and never quotes the upstream. **The call may have taken effect**: a refused
-  answer means the upstream did answer, and one that timed out or broke off may have
-  been acted on. Do not repeat a call that changes something without finding out. The
-  messages for a compressed answer and for an unsupported charset say so.
+  fixed and never quotes the upstream.
 - `503` `grant state unavailable during the call`: the broker could not read the
   grant for 10 s while the call was out, so it stopped the call. Its outcome
-  upstream is unknown, as above. The grant may still be good, so a client that
+  upstream is unknown. The grant may still be good, so a client that
   retries 503s must not retry this one blindly. `warden http` exits 8 for it.
+- `503` `grant state unavailable`, without `during the call`: the broker could not read
+  the grant while it was still connecting to the upstream. Nothing was sent.
 - `500`, `503`, and section 5.
+
+**Whether the call may have taken effect.** Once the broker has connected to the
+upstream, the upstream may act on the call whatever the agent gets back. From then on,
+every error says so, whatever its status: it ends in `; the call may have taken effect:
+find out before repeating it`, or, for a grant that ended, in `during the call`. The
+broker says it for every method, because it cannot know what a request does: a call that
+only reads can simply be repeated. An error without either was given before anything was
+sent, such as `upstream unreachable`, or `grant revoked` or `grant state unavailable`
+while the broker was still connecting. A broker up to 0.27 adds the sentence to none of
+its errors, so there a `500`, `502`, `503` or `504` leaves it open. So does an answer
+that never reaches the client, one that is not in the format above, such as a gateway's
+error page, or a 5xx from a gateway between the client and the broker, whatever its
+format.
 
 Every call is recorded in the broker's audit log (method, origin and path,
 never the query; status, size, redactions).

@@ -23,7 +23,7 @@ use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, SshTarget};
 use crate::proxy::CallInfo;
 use crate::relay::{LiveSessionInfo, RelayEndpoint};
 use crate::requests::{
-    ActiveGrant, AuditOutcome, BACKEND_UNAVAILABLE, Destination, GITHUB_UNAVAILABLE, NotPending,
+    ActiveGrants, AuditOutcome, BACKEND_UNAVAILABLE, Destination, GITHUB_UNAVAILABLE, NotPending,
     PendingView, RELAY_NOT_CONFIGURED, RequestError, sha256_hex,
 };
 
@@ -246,10 +246,13 @@ struct Enrolled {
     passkey_id: String,
 }
 
-/// Body of `GET /grants/live`: every active grant with its live relay
-/// sessions and in-flight proxy calls.
+/// Body of `GET /grants/live`: every grant on the Access page with its live
+/// relay sessions and in-flight proxy calls.
 #[derive(Serialize)]
 struct LiveActivity<'a> {
+    /// The page is another one while the server's clock is wrong. Left out otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    clock_wrong: bool,
     grants: Vec<LiveGrant<'a>>,
 }
 
@@ -293,18 +296,18 @@ pub struct LiveProxyCall<'a> {
 /// to, one entry per grant in `grants` order; entries of any other grant are
 /// left out. `now` is the current time, Unix seconds.
 fn live_grants<'a>(
-    grants: &[ActiveGrant],
+    grants: &ActiveGrants,
     sessions: &[LiveSessionInfo],
     calls: &'a [CallInfo],
     now: i64,
 ) -> Vec<LiveGrant<'a>> {
     grants
-        .iter()
-        .map(|grant| LiveGrant {
-            grant_id: grant.grant_id.clone(),
+        .ids()
+        .map(|grant_id| LiveGrant {
+            grant_id: grant_id.clone(),
             relay_sessions: sessions
                 .iter()
-                .filter(|s| s.grant_id == grant.grant_id)
+                .filter(|s| s.grant_id == *grant_id)
                 .map(|s| LiveRelaySession {
                     started_at: s.started_at,
                     bytes_to_target: s.bytes_to_target,
@@ -315,7 +318,7 @@ fn live_grants<'a>(
                 .collect(),
             proxy_calls: calls
                 .iter()
-                .filter(|c| c.grant_id == grant.grant_id)
+                .filter(|c| c.grant_id == *grant_id)
                 .map(|c| LiveProxyCall {
                     method: &c.method,
                     path: &c.path,
@@ -412,7 +415,17 @@ fn passkey_error(e: &PasskeyError) -> Response {
 
 // --- pages ------------------------------------------------------------------
 
+/// The page behind an approval link while the server's clock is wrong. Every request
+/// looks expired by such a clock, which is not why this one cannot be approved.
+fn clock_wrong_page(state: &AppState) -> Option<Response> {
+    let wrong = state.clock.usable_now().is_none();
+    wrong.then(|| (StatusCode::SERVICE_UNAVAILABLE, pages::clock_wrong()).into_response())
+}
+
 async fn approve_page(State(state): State<AppState>, Path(token): Path<String>) -> Response {
+    if let Some(wrong) = clock_wrong_page(&state) {
+        return wrong;
+    }
     match state.requests.pending_for_token(&token).await {
         Ok(view) => {
             let can_remember = match state.requests.can_remember(&view.agent).await {
@@ -465,6 +478,10 @@ async fn grants_page(State(state): State<AppState>) -> Response {
     let unwritten = state.requests.unwritten_entry_count().await;
     match (grants, unwritten) {
         (Ok(grants), Ok(unwritten)) => {
+            for grant in &grants.unreadable {
+                // Without the parser's error, which can quote the record.
+                tracing::warn!(grant = %grant.grant_id, "the stored grant cannot be read");
+            }
             let sessions = state.requests.live_sessions().snapshot();
             let calls = state.requests.proxy_calls().snapshot();
             let now = state.clock.now();
@@ -486,7 +503,7 @@ async fn grants_page(State(state): State<AppState>) -> Response {
                 Ok(reads) => pages::automatic::with_device_reads(&rules, &reads),
                 Err(e) => return internal_page("device reads", &e),
             };
-            pages::access(&grants, &live, hosts, now, unwritten, &saved).into_response()
+            pages::access_page(&grants, &live, hosts, now, unwritten, &saved).into_response()
         }
         (Err(e), _) | (_, Err(e)) => internal_page("grants page", &e),
     }
@@ -502,6 +519,7 @@ async fn grants_live(State(state): State<AppState>) -> Response {
     let sessions = state.requests.live_sessions().snapshot();
     let calls = state.requests.proxy_calls().snapshot();
     let live = LiveActivity {
+        clock_wrong: state.clock.usable_now().is_none(),
         grants: live_grants(&grants, &sessions, &calls, state.clock.now()),
     };
     Json(live).into_response()
@@ -541,6 +559,7 @@ async fn history_page(
         state.requests.link_hosts(),
         &filter,
         HISTORY_LIMIT,
+        state.clock.now(),
     )
     .into_response()
 }

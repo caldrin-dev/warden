@@ -18,6 +18,7 @@ use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::{ApiGrant, Id, ProxyRequest, ProxyResponse, SecretName, under_prefix};
 
 use crate::agent::{private_dir, remove_stale_temps, state_dir, write_new_private};
+use crate::client::MAY_HAVE_TAKEN_EFFECT;
 
 /// Largest request body the CLI sends, in bytes.
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -334,9 +335,9 @@ pub struct Reply {
 /// # Errors
 /// If the body is not valid base64.
 pub fn decode(resp: &ProxyResponse) -> Result<Reply> {
-    let body = STANDARD
-        .decode(&resp.body_b64)
-        .context("the broker sent an invalid response body")?;
+    let body = STANDARD.decode(&resp.body_b64).with_context(|| {
+        format!("the broker sent an invalid response body{MAY_HAVE_TAKEN_EFFECT}")
+    })?;
     let head = resp
         .headers
         .iter()
@@ -537,12 +538,14 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         emit(&reply, false, &mut out, &mut err).unwrap();
         assert_eq!(err, [] as [u8; 0]);
-        assert!(
-            decode(&ProxyResponse {
-                body_b64: "!!".to_owned(),
-                ..resp
-            })
-            .is_err()
+        let garbled = decode(&ProxyResponse {
+            body_b64: "!!".to_owned(),
+            ..resp
+        });
+        assert_eq!(
+            garbled.unwrap_err().to_string(),
+            "the broker sent an invalid response body; the call may have taken effect: find \
+             out before repeating it"
         );
     }
 

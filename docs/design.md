@@ -499,8 +499,7 @@ data. It also refuses (502) a response whose `Content-Type` declares a charset
 redaction cannot read: anything but UTF-8, a list of charsets that write ASCII as
 ASCII bytes, UTF-16 and UTF-32. Names are compared without punctuation. A response
 that declares none passes, and so does an empty charset, `none`, `null` or
-`undefined`. The upstream has answered by then, so both messages say that the call may
-have taken effect, and the audit entry has the upstream's status. Redirects are **not followed** (a redirect to another origin would carry
+`undefined`. Redirects are **not followed** (a redirect to another origin would carry
 the header); the 3xx is returned to the agent. No outbound proxy is used and
 nothing is retried. Limits: request body 1 MiB, response body 1 MiB
 (`WARDEN_PROXY_MAX_RESPONSE_BYTES`, at most 64 MiB), 30 s for the whole call,
@@ -515,6 +514,15 @@ back. Over the response limit the agent gets a 502 and nothing partial.
 Upstream trouble is a 502 or 504 with a fixed message that never quotes
 upstream text. A secret that cannot be written into a header, or an HTTP
 client that cannot be built, is a 500.
+
+**A call that may have taken effect.** The HTTP client reports when TCP and TLS are up,
+just before the request is written. Every failure after that point, a 500 of the
+broker's own included, says that the call may have taken effect, to the agent and in the
+audit entry's outcome. No failure before it does: there was no connection to send the
+request on. The failure itself cannot tell, as a time limit can pass on either side. The
+broker errs towards saying it: a connection that breaks before the request is written
+counts as sent. A task that died says it too, as nobody knows how far it had come. The
+method makes no difference, because the broker cannot know what a request does.
 
 **TLS.** Strict verification with hostname checking always on, and no leaf
 pinning. By default the system roots are used. If the item has `ca_pem`,
@@ -561,7 +569,8 @@ CA), or the secret is gone or invalid, the call is a 409
 (`policy changed; request access again`) and the agent must request again. A
 grant that is revoked or expires while a call is in flight yields a 409
 (`grant revoked during the call` or `grant expired during the call`), and the
-call stops. The window and the secret value are not part of the digest.
+call stops. If it was still connecting, nothing was sent, and the message is that of a
+call refused at the start (`grant revoked` or `grant expired`). The window and the secret value are not part of the digest.
 
 **Ending a call in flight.** Each call holds a slot among the calls in flight,
 as a relay session holds its registration. Revoking a grant or an agent commits
@@ -722,6 +731,18 @@ unless a revoke is in progress, and only once for a given set of grants
 (remembered in session storage), so a reload cannot loop. The script builds
 the area with DOM text nodes only, never HTML from the answer.
 
+While the server's clock cannot be read as a date, the Access, Pending, History and
+Automatic approvals pages open with a warning that says so and what still works. Access
+then lists every grant not revoked, those that end last first and 100 at most, with
+the date each was set to end instead of the time left, and Pending every request not
+decided, with Deny only. A grant whose record cannot be read, such as an old one of a
+kind no longer known, is listed with its agent and Revoke alone, and logged. Rules can
+be paused or removed, but not added, changed or enabled. `/grants/live` and `/pending/live` carry `clock_wrong` while
+it is wrong: when that no longer matches the page, Access reloads and Pending takes its `main` from the
+server, with the buttons resting for a moment as for a new card. What was revoked or
+decided meanwhile has no time of its own, and History says "while the server's clock
+was wrong", also after the repair.
+
 A call is listed with the method and path its `proxy_call` audit entry
 records, from one sanitization: the path never carries userinfo, query string
 or fragment, and is `invalid` when the URL does not parse or is longer than
@@ -748,7 +769,9 @@ fetched from `/pending` itself, so all markup comes from the server, and goes at
 end, with its buttons disabled for its first second. Messages are overlaid at the
 bottom and take the taps on them, and a tap or the Escape key dismisses one. A plain
 "Denied." fades after 8 s; a warning stays. When one goes, the buttons it may have
-covered are disabled for a second too. No refresh moves focus or scrolls. The list says
+covered are disabled for a second too. No refresh scrolls, and one moves focus only
+when it replaces all of `main`, as when the server's clock goes wrong: back to the same
+details or the same Deny, else to the title. The list says
 so when polling or a refresh fails, or polling has stopped. The empty state polls as well, and what a denial said
 survives onto it. Without script, the page is what the server rendered. No refresh ever
 replaces a token: only pressing Approve… does.

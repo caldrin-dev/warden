@@ -47,6 +47,19 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Every error of an agent's proxied call that may have reached the API says that the call
+  may have taken effect: a timeout, a lost connection, an answer refused for its
+  size, compression or charset, and an internal error of the broker. An error from
+  before anything was sent does not say so. A connection lost after it was made is
+  now `upstream connection failed`, not `upstream unreachable`, and a grant that
+  ends while the broker is still connecting is `grant revoked` or `grant expired`,
+  without `during the call`. `warden http` says the same when the broker's own
+  answer is lost or unreadable, and when it cannot write the API's answer out. A
+  failure to remove the local record of a revoked or expired grant is added to what
+  it says about the grant, and no longer replaces it and its exit code. The
+  `proxy_call` audit entry of any failed call
+  has the same message, with the upstream's status and the bytes received if an
+  answer had started.
 - The passkey enrollment page says to enter the code from your terminal, which
   holds for the local demo as well as for `warden-server enroll`.
 - The local demo guide and the README are shorter, and the commands in the
@@ -64,6 +77,10 @@ All notable changes to this project are recorded here. The format follows
   it. Any other failed lookup drops the id at once.
 - A commit signature reads the item list once and at most four release signing items at
   a time, and is refused if reading the keys takes more than 20 seconds.
+- A native controller's commit requests, approvals and signatures read the item list
+  once, instead of four times, each time they read the commit signing key, so they make
+  fewer requests to 1Password Connect. Each of these reads is now refused if it takes
+  more than 20 seconds.
 - A request that carries the `Tailscale-User-Login` header more than once is
   refused as if it had none. Tailscale Serve sends it once, so only a reverse
   proxy that adds a second one is affected.
@@ -78,10 +95,6 @@ All notable changes to this project are recorded here. The format follows
   each separate directory too.
 - The log line for an item left out of the listing says why, naming the field
   and never its value.
-- When a proxied call's answer is refused for its compression or charset, the
-  502 says that the call may have taken effect. The `proxy_call` audit entry
-  of any failed call has the upstream's status and the bytes received, if an
-  answer had started.
 - The server refuses to start when one of those directories, or the
   database's, belongs to a user other than warden's and root.
 - `warden hook check` now has one limit on the directory entries and files it
@@ -130,6 +143,20 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- While the server's clock is wrong, the Pending, Access, History and Automatic
+  approvals pages say so and what still works. Pending and Access list everything that
+  has not been ended, Access the 100 grants that end last at most, so that it can be
+  denied or revoked; before, both were empty. An approval link says why it cannot be
+  used. Rules can be paused or removed but not added or changed, and those with an end
+  date are no longer shown as expired.
+- The history page says that access ended "while the server's clock was wrong"
+  instead of giving a time in the year 9999.
+- `warden-server passkey remove` says why a passkey cannot be removed while the
+  server's clock is wrong, and that it approves nothing until then.
+- Saving an edit of an automatic approval rule that was changed, paused or removed
+  meanwhile says so, instead of "this request was already decided" or "this ceremony
+  is not of the expected kind". Opening a rule that is gone says that it no longer
+  exists.
 - `warden request ssh` checks its local directories, and that `ssh-agent` can be
   run, before asking the owner, so a problem there no longer costs an approval.
 - An approved SSH grant that cannot be installed is revoked and named, rather

@@ -6,9 +6,9 @@ use warden_broker_proto::Access;
 
 use super::{
     Chip, Nav, clock, destination_access, empty_icon, end_state_parts, fingerprint_forms, icon,
-    key_icon, layout, stated_fields, window_words,
+    key_icon, layout, server_clock, stated_fields, window_words,
 };
-use crate::requests::{LinkHosts, PendingEntry};
+use crate::requests::{LinkHosts, PendingEntry, is_unusable};
 
 /// What `entry` asks for when its current policy could not be read. It claims
 /// nothing about whether the access can modify anything: the approval page does
@@ -40,14 +40,35 @@ fn notices() -> Html {
     }
 }
 
+/// When the request expires, and in how long unless the clock cannot tell. The
+/// script keeps the last part current, and writes there how a card ended.
+fn expiry(entry: &PendingEntry, now: i64) -> Html {
+    html! {
+        @if is_unusable(now) {
+            span {
+                "Set to expire " (server_clock::timestamp(entry.expires_at)) " "
+                span.remaining {}
+            }
+        } @else {
+            @let remaining = (entry.expires_at - now).max(0);
+            span {
+                "Expires " (clock(entry.expires_at)) " "
+                span.remaining data-remaining=(remaining) {
+                    "(in " ((remaining + 59) / 60) " min)"
+                }
+            }
+        }
+    }
+}
+
 /// The card of one pending request. Both buttons are described by whose request
 /// it is and its fingerprint, since every card has the same two labels. The agent
-/// is a heading so that a screen reader can move from card to card.
+/// is a heading so that a screen reader can move from card to card. While the clock
+/// is wrong nothing can be approved, so there is only Deny.
 fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
     let who = format!("agent-{}", entry.id);
     let fingerprint = format!("fingerprint-{}", entry.id);
     let described_by = format!("{who} {fingerprint}");
-    let remaining = (entry.expires_at - now).max(0);
     html! {
         section.card.pending data-request=(entry.id) {
             h2.who #(who) {
@@ -76,18 +97,14 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
             }
             div.meta {
                 span { "Asks for " (window_words(entry.request.window)) }
-                span {
-                    "Expires " (clock(entry.expires_at)) " "
-                    // The script keeps this phrase current.
-                    span.remaining data-remaining=(remaining) {
-                        "(in " ((remaining + 59) / 60) " min)"
-                    }
-                }
+                (expiry(entry, now))
             }
             div.btns {
                 button.btn.deny type="button" aria-describedby=(described_by) { "Deny" }
-                button.btn.approve type="button" aria-describedby=(described_by) {
-                    (icon(20, "2.2", &key_icon())) " Review"
+                @if !is_unusable(now) {
+                    button.btn.approve type="button" aria-describedby=(described_by) {
+                        (icon(20, "2.2", &key_icon())) " Review"
+                    }
                 }
             }
         }
@@ -110,19 +127,23 @@ pub fn pending(entries: &[PendingEntry], hosts: &LinkHosts, now: i64) -> Html {
             None,
         );
         let content = html! {
-            main.done data-pending="empty" {
+            main.done data-pending="empty" data-clock=[server_clock::mark(now)] {
                 // First, so that what a denial said is on screen on a small phone.
                 (notices())
+                (server_clock::warning(now, "You can still revoke grants under Access."))
                 (parts)
             }
         };
         return layout("Pending requests", Some(Nav::Pending), true, &content);
     }
     let content = html! {
-        main.wide data-pending="list" {
+        main.wide data-pending="list" data-clock=[server_clock::mark(now)] {
             h1 { "Pending requests" }
-            p.lead {
-                "Review replaces the link in the notification."
+            (server_clock::warning(now, "You can still deny these requests."))
+            @if !is_unusable(now) {
+                p.lead {
+                    "Review replaces the link in the notification."
+                }
             }
             (notices())
             @for entry in entries { (card(entry, hosts, now)) }

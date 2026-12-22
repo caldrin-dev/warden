@@ -6,7 +6,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use http::StatusCode;
@@ -60,13 +60,25 @@ pub enum CallEnd {
 }
 
 impl CallEnd {
-    /// What the agent is told, and the audit's `outcome`.
+    /// What the agent is told, and the audit's `outcome`, for a call that may have
+    /// reached the upstream. `during the call` is what tells the client so.
     #[must_use]
     pub const fn message(self) -> &'static str {
         match self {
             Self::Revoked => "grant revoked during the call",
             Self::Expired => "grant expired during the call",
             Self::GrantStateUnavailable => "grant state unavailable during the call",
+        }
+    }
+
+    /// Like [`message`](Self::message), for a call stopped before anything was
+    /// sent: what a call refused at the door is told.
+    #[must_use]
+    pub const fn message_unsent(self) -> &'static str {
+        match self {
+            Self::Revoked => "grant revoked",
+            Self::Expired => "grant expired",
+            Self::GrantStateUnavailable => "grant state unavailable",
         }
     }
 
@@ -81,16 +93,32 @@ impl CallEnd {
     }
 }
 
-/// How far the upstream's answer to a call has come, for the audit entry of
-/// a call that is stopped part-way. Holds counts only, never response data.
+/// How far a call has come: whether the upstream may have the request, for the
+/// agent's error, and how much of the answer is back, for the audit entry of a
+/// call that is stopped part-way. Holds counts only, never response data.
 #[derive(Debug, Default)]
 pub struct CallProgress {
+    /// Whether a connection to the upstream was made.
+    connected: AtomicBool,
     /// The status received, or 0 before one arrived.
     status: AtomicU16,
     bytes: AtomicU64,
 }
 
 impl CallProgress {
+    /// TCP and TLS are up: the request goes out next.
+    pub(crate) fn connected(&self) {
+        self.connected.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the request may have reached the upstream, which may then have
+    /// acted on it, whatever came back. `false` is certain: there was never a
+    /// connection to send it on.
+    #[must_use]
+    pub fn sent(&self) -> bool {
+        self.connected.load(Ordering::Relaxed)
+    }
+
     /// The response's head arrived, with `status`.
     pub(crate) fn response_started(&self, status: StatusCode) {
         self.status.store(status.as_u16(), Ordering::Relaxed);
@@ -342,9 +370,9 @@ impl CallSlot {
         }
     }
 
-    /// How far the upstream's answer has come.
+    /// How far the call has come.
     #[must_use]
-    pub fn progress(&self) -> &CallProgress {
+    pub const fn progress(&self) -> &Arc<CallProgress> {
         &self.progress
     }
 }
@@ -490,6 +518,9 @@ mod tests {
     fn progress_counts_the_answer_so_far() {
         let progress = CallProgress::default();
         assert_eq!((progress.status(), progress.bytes()), (None, 0));
+        assert!(!progress.sent());
+        progress.connected();
+        assert!(progress.sent());
         progress.response_started(StatusCode::CREATED);
         progress.received(10);
         progress.received(5);
