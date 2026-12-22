@@ -6,6 +6,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The log line for an item left out of the listing says why, naming the field
+  and never its value.
+- The release workflow passes image digests between jobs as job outputs
+  and refuses to move the image tag of a published version.
+  `scripts/sign-release.sh` also requires GitHub to hold the same signed
+  tag object and the image to be pullable without an account.
+- The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
+  (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
+  change needs no database migration.
+
 ### Security
 
 - Proxied calls and path prefixes refuse a `%` that is not followed by two
@@ -19,11 +31,6 @@ All notable changes to this project are recorded here. The format follows
   UTF-32, escaped and base64 forms of the secret included, and a response that
   declares a charset redaction cannot read is refused with a 502. See
   [upgrading](docs/upgrading.md#stricter-proxy-checks).
-
-### Changed
-
-- The log line for an item left out of the listing says why, naming the field
-  and never its value.
 
 ## [0.27.0] - 2026-12-19
 
