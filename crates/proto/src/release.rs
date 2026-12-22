@@ -123,9 +123,10 @@ impl ReleaseTag {
         &self.0[1..]
     }
 
-    /// Refuses a tag asked for now that git would not take as `refs/tags/<tag>`
-    /// (or that is not a `SemVer` pre-release), before the owner is asked and a
-    /// step of the grant is spent on it.
+    /// Refuses a tag asked for now that git would not take as `refs/tags/<tag>`,
+    /// or whose pre-release has an empty identifier, before the owner is asked and
+    /// a step of the grant is spent on it. This is not all `SemVer` asks: a number
+    /// with a leading zero, which git takes, passes.
     pub(crate) fn check_new(&self) -> Result<(), ParseError> {
         let empty_identifier = self
             .0

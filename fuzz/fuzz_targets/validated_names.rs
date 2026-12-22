@@ -6,6 +6,8 @@
 
 #![no_main]
 
+use std::iter;
+
 use libfuzzer_sys::fuzz_target;
 use warden_broker_proto::github_permissions::Permission;
 use warden_broker_proto::github_token::MAX_REPOSITORIES;
@@ -13,7 +15,7 @@ use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
 use warden_broker_proto::signing::{Audience, Nonce};
 use warden_broker_proto::{
     Access, AgentName, CreateRequest, Fingerprint, Goal, Id, SecretName, TargetName, UnixUser,
-    Window, fingerprint, is_read_only, modifying_methods,
+    Window, fingerprint, is_read_only, modifying_methods, plain_line,
 };
 
 /// `^[a-z0-9][a-z0-9-]{0,31}$`
@@ -133,6 +135,29 @@ fn is_wide_space(c: char) -> bool {
     )
 }
 
+/// Characters that draw nothing, or that fonts draw blank as no character is
+/// assigned to them: a subset, listed here like [`is_invisible`].
+fn is_blank(c: char) -> bool {
+    matches!(
+        c,
+        '\u{34f}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{181a}'..='\u{181f}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fff8}'
+            | '\u{fffc}'
+            | '\u{fffe}'..='\u{ffff}'
+            | '\u{13441}'..='\u{13442}'
+            | '\u{1d159}'
+    )
+}
+
+fn is_presentation_selector(c: char) -> bool {
+    matches!(c, '\u{fe0e}' | '\u{fe0f}')
+}
+
 /// Combining marks: a subset of categories Mn and Me.
 fn is_combining_mark(c: char) -> bool {
     matches!(c,
@@ -182,6 +207,16 @@ fn check_goal(text: &str) {
             !marks.windows(5).any(|run| run.iter().all(|&mark| mark)),
             "{text:?}"
         );
+        // Something shows, and nothing blank stands between two spaces: a mark or
+        // a selector is on a character, a selector right after it.
+        assert!(!stored.chars().any(is_blank), "{text:?}");
+        for (before, c) in iter::once(' ').chain(stored.chars()).zip(stored.chars()) {
+            assert!(!(before == ' ' && is_combining_mark(c)), "{text:?}");
+            assert!(
+                !(is_presentation_selector(c) && is_combining_mark(before)),
+                "{text:?}"
+            );
+        }
     } else {
         // Plain text of an allowed length is never refused.
         assert!(
@@ -201,6 +236,19 @@ fn check_goal(text: &str) {
             }
             Err(_) => assert!(parsed.is_err(), "{text:?}"),
         }
+    }
+}
+
+/// Text made plain follows the rules for a new goal, and text that follows them
+/// is left as it is.
+fn check_plain_line(text: &str) {
+    let plain: String = plain_line(text).collect();
+    let trimmed = plain.trim();
+    if (1..=500).contains(&trimmed.chars().count()) {
+        assert!(Goal::try_from(plain.clone()).is_ok(), "{text:?}");
+    }
+    if let Ok(goal) = Goal::try_from(text.to_owned()) {
+        assert_eq!(plain_line(goal.as_str()).collect::<String>(), goal.as_str());
     }
 }
 
@@ -334,5 +382,6 @@ fuzz_target!(|data: &[u8]| {
     check_exact!(Fingerprint, is_fingerprint, text);
     check_new_release_tag(text);
     check_goal(text);
+    check_plain_line(text);
     check_window(text);
 });

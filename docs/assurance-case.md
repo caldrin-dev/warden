@@ -219,7 +219,7 @@ constructed, so code holding the type does not check again.
 |---|---|---|
 | Agent, target and secret names | `^[a-z0-9][a-z0-9-]{0,31}$` | `AgentName`, `TargetName`, `SecretName` in [`proto/src/names.rs`](../crates/proto/src/names.rs) |
 | Unix user | `^[a-z_][a-z0-9_-]{0,31}$` | `UnixUser`, same file |
-| Goal | 1 to 500 characters, one line, no control, separator or invisible characters, no space but U+0020, at most 4 combining marks in a row | `Goal`, same file |
+| Goal | 1 to 500 characters, one line, no control, separator, invisible or blank characters, no space but U+0020, combining marks and presentation selectors only on a visible character, at most 4 marks in a row | `Goal`, same file; the rules in [`proto/src/free_text.rs`](../crates/proto/src/free_text.rs) |
 | Ids | 32 lowercase hex characters | `Id` in [`proto/src/lib.rs`](../crates/proto/src/lib.rs) |
 | Window | Whole minutes from `1m` through `365d` | `Window` in [`proto/src/window.rs`](../crates/proto/src/window.rs) |
 | SSH public key in a request | One OpenSSH `ssh-ed25519` key | `check_ed25519` in [`requests.rs`](../crates/broker/src/requests.rs) |

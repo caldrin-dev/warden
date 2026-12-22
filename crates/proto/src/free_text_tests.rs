@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use crate::{CreateRequest, Goal, SessionLabel, is_hidden_char};
+use crate::{CreateRequest, Goal, SessionLabel, is_hidden_char, plain_line};
 
 /// Accepted before line and paragraph separators and blank fillers were refused.
 const STORED_ONLY: [char; 6] = [
@@ -124,5 +124,117 @@ fn a_new_request_keeps_the_marks_that_writing_needs() {
             .to_owned(),
     ] {
         assert!(Goal::try_from(text.clone()).is_ok(), "{text:?}");
+    }
+}
+
+/// A character that draws nothing between two plain spaces keeps them from
+/// collapsing, so it would lay text out as a wide space does.
+#[test]
+fn a_new_request_refuses_what_draws_nothing_between_spaces() {
+    let blanks = [
+        // The presentation selectors, and marks with nothing to sit on.
+        "\u{fe0f}",
+        "\u{fe0e}",
+        "\u{301}",
+        "\u{2d7f}",
+        "\u{16fe4}",
+        "\u{20e3}",
+        // Blank symbols and letters, and code points no character is assigned to.
+        "\u{1d159}",
+        "\u{fffc}",
+        "\u{13441}",
+        "\u{13442}",
+        "\u{181a}",
+        "\u{fb0f}",
+        "\u{ffff}",
+    ];
+    for blank in blanks {
+        for text in [
+            blank.to_owned(),
+            blank.repeat(3),
+            format!("{blank}tidy"),
+            format!("tidy {blank} {blank} tests"),
+        ] {
+            assert!(Goal::try_from(text.clone()).is_err(), "{text:?}");
+            assert!(SessionLabel::try_from(text.clone()).is_err(), "{text:?}");
+            let stored: CreateRequest = serde_json::from_value(request(&text, None)).unwrap();
+            assert_eq!(stored.goal.as_str(), text);
+            assert!(stored.check_new().is_err(), "{text:?}");
+        }
+    }
+}
+
+/// Whatever the character and wherever it stands, plain text passes the check for
+/// new text, and text that passes is already plain.
+#[test]
+fn a_plain_line_follows_the_rules_for_new_text() {
+    // Planes 0, 1 and 14: the others hold only ideographs, private-use and
+    // unassigned code points.
+    for c in ('\0'..='\u{1ffff}').chain('\u{e0000}'..='\u{e0fff}') {
+        let text = format!("{c}x{c}{c} {c} {c}{c}{c}{c}{c}{c}y");
+        let plain: String = plain_line(&text).collect();
+        assert!(Goal::try_from(plain.clone()).is_ok(), "{text:?}");
+        assert!(plain_line(&plain).eq(plain.chars()), "{text:?}");
+        if Goal::try_from(text.clone()).is_ok_and(|goal| goal.as_str() == text) {
+            assert_eq!(plain, text);
+        }
+    }
+    let plain: String = plain_line("a\u{a0}b\u{200b}c \u{fe0f}\u{3164} \u{26a0}\u{fe0f}").collect();
+    assert_eq!(plain, "a bc  \u{26a0}\u{fe0f}");
+}
+
+/// A presentation selector says how the character right before it is drawn.
+#[test]
+fn a_presentation_selector_needs_its_character() {
+    for text in ["x\u{fe0f}\u{fe0f}", "x\u{fe0e}\u{fe0f}", "e\u{301}\u{fe0f}"] {
+        assert!(Goal::try_from(text.to_owned()).is_err(), "{text:?}");
+    }
+    for text in ["1\u{fe0f}\u{20e3} deploy", "\u{26a0}\u{fe0f} deploy"] {
+        assert!(Goal::try_from(text.to_owned()).is_ok(), "{text:?}");
+    }
+}
+
+/// An error names the first character to change and where it is, and quotes
+/// nothing else of the text.
+#[test]
+fn an_error_names_the_character_and_its_position() {
+    for (text, found) in [
+        ("tidy the\u{202f}tests", "U+202F at character 9"),
+        ("tidy \u{fe0f}", "U+FE0F at character 6"),
+        ("tidy \u{301}", "U+0301 at character 6"),
+        (
+            "e\u{301}\u{301}\u{301}\u{301}\u{301}",
+            "U+0301 at character 6",
+        ),
+        ("a\u{fffc}", "U+FFFC at character 2"),
+        ("a\u{3164}", "U+3164 at character 2"),
+        ("a\u{2028}b", "U+2028 at character 2"),
+        ("\u{e9}\u{200b}b", "U+200B at character 2"),
+        ("a\nb", "U+000A at character 2"),
+        ("a\u{1d159}", "U+1D159 at character 2"),
+        // The trimmed text is what is stored, and what is counted.
+        ("  a\u{a0}b", "U+00A0 at character 2"),
+    ] {
+        for error in [
+            Goal::try_from(text.to_owned()).unwrap_err().to_string(),
+            SessionLabel::try_from(text.to_owned())
+                .unwrap_err()
+                .to_string(),
+        ] {
+            assert!(error.ends_with(&format!(": {found}")), "{error}");
+            assert!(error.is_ascii() && !error.contains("tidy"), "{error}");
+        }
+    }
+    // The rules for stored text say so too.
+    let goal = serde_json::from_value::<Goal>(json!("ab\u{200b}"));
+    let label = serde_json::from_value::<SessionLabel>(json!("ab\u{2028}c"));
+    for (error, found) in [
+        (goal.unwrap_err(), "U+200B at character 3"),
+        (label.unwrap_err(), "U+2028 at character 3"),
+    ] {
+        assert!(
+            error.to_string().ends_with(&format!(": {found}")),
+            "{error}"
+        );
     }
 }

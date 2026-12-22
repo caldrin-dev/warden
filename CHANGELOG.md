@@ -9,15 +9,21 @@ All notable changes to this project are recorded here. The format follows
 ### Changed
 
 - New requests refuse free text (goal, session label, working directory) with
-  a space other than U+0020 or more than 4 combining marks in a row. Stored
-  requests still load.
+  a space other than U+0020, a blank or unassigned character, more than 4
+  combining marks in a row, or a combining mark or emoji presentation selector
+  that is not on a visible character. Stored requests still load.
+- A refusal of free text names the character to change and its position, such as
+  `U+202F at character 9`.
 - New release requests refuse a tag git would not accept: an empty
   pre-release identifier or a `.lock` suffix.
 
 ### Fixed
 
 - The approval pages clip an agent's text at its own box, so it cannot draw
-  over the lines around it.
+  over the lines around it. This includes the calls in flight that the Access
+  page refreshes.
+- The commit title on the release approval page keeps only plain spaces and at
+  most 4 combining marks in a row, like a goal.
 - The Back to Access and View rule history links on the automatic approvals
   pages are readable in dark appearance and are full-height touch targets.
 

@@ -6,9 +6,10 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ParseError;
+use crate::free_text::{FreeTextCheck, check_new_free_text, check_stored_free_text};
 use crate::github_permissions::{GrantedPermissions, PermissionSet};
 use crate::release::RepoName;
-use crate::{FreeTextCheck, ParseError, check_new_free_text, check_stored_free_text};
 
 /// The most repositories one request or grant may name.
 pub const MAX_REPOSITORIES: usize = 10;

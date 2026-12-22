@@ -872,6 +872,24 @@ fn free_text_from_an_agent_is_in_a_clipped_box() {
     }
 }
 
+/// What makes the class clip, and the script's rows that carry it.
+#[test]
+fn the_stylesheet_clips_free_text_and_the_script_uses_its_class() {
+    let css = include_str!("../warden.css");
+    let (_, rest) = css.split_once("\n.said{").unwrap();
+    let (rule, _) = rest.split_once('}').unwrap();
+    let declared: Vec<&str> = rule.split(';').collect();
+    // `overflow` does nothing on an inline box.
+    for declaration in ["display:inline-block", "max-width:100%", "overflow:clip"] {
+        assert!(declared.contains(&declaration), "{declaration}: {rule}");
+    }
+    let script = include_str!("../warden.js");
+    assert!(
+        script.contains("el('bdi', 'said', `${call.method} ${call.path}`)"),
+        "a call in flight is shown without the class"
+    );
+}
+
 /// The class that gives a link its colour in both schemes and a full-height target.
 #[test]
 fn standalone_links_on_the_automatic_pages_are_styled() {

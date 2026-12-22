@@ -4,8 +4,9 @@
 //!
 //! A path is built segment by segment (see `endpoint`), so a tag or a branch
 //! cannot add a segment to it. Nothing GitHub says is returned unchecked: ids,
-//! digests and names are validated, and a commit's title is cut and stripped of
-//! control and direction-changing characters, because it is shown to the owner.
+//! digests and names are validated, and a commit's title is cut and made one plain
+//! line (no control, invisible or direction-changing characters, no odd spaces or
+//! stacked marks), because it is shown to the owner.
 
 use http::{Method, StatusCode};
 use secrecy::ExposeSecret as _;
@@ -13,6 +14,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use url::Url;
+use warden_broker_proto::plain_line;
 use warden_broker_proto::release::{CommitId, ReleaseTag};
 use zeroize::Zeroizing;
 
@@ -36,8 +38,8 @@ const RELEASES_PER_PAGE: &str = "20";
 /// A commit's title and date, for the owner to read before approving.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitInfo {
-    /// The first line of the message, at most 200 characters, without control
-    /// characters.
+    /// The first line of the message, at most 200 characters, following the rules
+    /// for the text of a new goal.
     pub title: String,
     /// When it was committed, as `YYYY-MM-DDTHH:MM:SSZ`.
     pub date: String,
@@ -203,14 +205,10 @@ fn object_id(sha: String) -> Result<String, GithubError> {
         .map_err(|_| GithubError::Unreadable)
 }
 
-/// The first line of `message`, shown as one line of plain text.
+/// The first line of `message`, made to follow the rules for a new goal by
+/// [`plain_line`], as it is shown on the same page.
 fn title(message: &str) -> String {
-    message
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| !warden_broker_proto::is_hidden_char(*c))
+    plain_line(message.lines().next().unwrap_or_default())
         .take(MAX_TITLE_CHARS)
         .collect()
 }

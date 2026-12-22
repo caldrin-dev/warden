@@ -6,7 +6,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{FreeTextCheck, ParseError, check_new_free_text, check_stored_free_text};
+use crate::ParseError;
+use crate::free_text::{FreeTextCheck, check_new_free_text, check_stored_free_text};
 
 fn is_name(s: &str, first: impl Fn(u8) -> bool, rest: impl Fn(u8) -> bool) -> bool {
     let bytes = s.as_bytes();
@@ -137,11 +138,13 @@ string_newtype!(UnixUser);
 /// Unicode whitespace, single line (no control characters, no line or paragraph
 /// separators), and free of invisible characters (general category Cf: bidi
 /// overrides and isolates, zero-width characters, BOM, soft hyphen, tags, and
-/// the blank fillers, see [`is_hidden_char`](crate::is_hidden_char)), which could
-/// make the text the owner reads differ from what was sent. No space but U+0020,
-/// and no more than 4 nonspacing or enclosing marks in a row, so that the text
-/// cannot lay itself out like several lines or draw over its neighbours. The
-/// stored value is trimmed.
+/// the blank and unassigned characters, see
+/// [`is_hidden_char`](crate::is_hidden_char)), which could make the text the owner
+/// reads differ from what was sent. No space but U+0020, a combining mark or
+/// presentation selector only on a visible character, and no more than 4
+/// nonspacing or enclosing marks in a row, so that the text cannot lay itself out
+/// like several lines, draw over its neighbours or show nothing. The stored value
+/// is trimmed.
 ///
 /// [`TryFrom`] and [`FromStr`](std::str::FromStr) apply all of these rules, for a
 /// goal written now. Deserializing applies only the rules of earlier versions (no
