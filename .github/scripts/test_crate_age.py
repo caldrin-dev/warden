@@ -140,6 +140,17 @@ class AllowListTest(unittest.TestCase):
             with self.subTest(name=name, version=version), self.assertRaises(ValueError):
                 crate_age.load_allow_list(allow_list((name, version, other_reason)))
 
+    def test_the_approved_upstream_reports(self) -> None:
+        """Approving another crate version means changing this list on purpose."""
+        self.assertEqual(
+            crate_age.APPROVED_UPSTREAM_REPORTS,
+            {
+                Crate("pin-project-lite", "0.2.19"): (
+                    "https://github.com/taiki-e/pin-project-lite/issues/100"
+                ),
+            },
+        )
+
     def test_rejects_malformed_entries(self) -> None:
         """A reason without an advisory, unknown keys, wrong types and duplicates are errors."""
         cases = {

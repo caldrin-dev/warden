@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Runs warden-server under deploy/systemd/warden.service, with its bind and sandbox
 # rules enforced, and checks that it can start, resolve a name and make a TLS call,
-# and that the unit allows no other bind. A unit that looks right can still stop a
-# binary working: musl's resolver binds its UDP socket to port 0, which
-# SocketBindDeny=any refuses unless the unit allows it.
+# that the unit allows no other bind, and that warden reads its secrets from systemd's
+# credentials. A unit that looks right can still stop a binary working: musl's resolver
+# binds its UDP socket to port 0, which SocketBindDeny=any refuses unless the unit
+# allows it.
 #
-# It uses the local backend, so it needs no Connect, and the unit's own address rules
-# are widened to reach one public host. It does not cover Connect, Tailscale or an
-# approval.
+# It uses the local backend, except for the credentials, where a stand-in for Connect
+# and ntfy on loopback accepts only the secrets that systemd was given. The unit's own
+# address rules are widened to reach one public host. It does not cover a real
+# Connect, Tailscale or an approval.
 #
 # Usage: sudo scripts/test-systemd-unit.sh --throwaway-host <warden-server binary>
 # scripts/test-systemd-unit-docker.sh runs it in a container, which is usually what you
@@ -15,7 +17,7 @@
 #
 # It creates a user and writes under /etc, /usr/local and /var/lib, so it refuses to
 # run without that flag. It needs root, a running systemd with BPF_FRAMEWORK, libbpf,
-# python3 and ssh-keygen. systemd loads libbpf once: after installing it, run
+# python3, openssl and ssh-keygen. systemd loads libbpf once: after installing it, run
 # `systemctl daemon-reexec`. Without enforcement this fails rather than pass by testing
 # nothing.
 set -euo pipefail
@@ -64,6 +66,13 @@ printf '[ca]\nprivate_key_file = "ssh-ca"\n\n[end_of_policy]\n' > /etc/warden/po
 /usr/local/bin/warden-server seal-policy --from /etc/warden/policy.draft /etc/warden/policy.toml > /dev/null
 chmod 0644 /etc/warden/policy.toml
 
+# No Connect, so not its credential either.
+local_backend='LoadCredential=
+Environment=WARDEN_OP_CONNECT_TOKEN_FILE=
+Environment=WARDEN_SECRET_BACKEND=local
+Environment=WARDEN_LOCAL_POLICY_FILE=/etc/warden/policy.toml
+Environment=WARDEN_LOCAL_SECRETS_DIR=/var/lib/warden/secrets'
+
 # Installs the repository's unit under a name, changing only what is passed.
 install_unit() {
   local name=$1 command=$2 type=$3 extra=$4
@@ -72,11 +81,6 @@ install_unit() {
   install -d "/etc/systemd/system/$name.service.d"
   cat > "/etc/systemd/system/$name.service.d/test.conf" <<EOF
 [Service]
-LoadCredential=
-Environment=WARDEN_OP_CONNECT_TOKEN_FILE=
-Environment=WARDEN_SECRET_BACKEND=local
-Environment=WARDEN_LOCAL_POLICY_FILE=/etc/warden/policy.toml
-Environment=WARDEN_LOCAL_SECRETS_DIR=/var/lib/warden/secrets
 IPAddressAllow=any
 StandardOutput=truncate:$results/$name.out
 StandardError=inherit
@@ -108,8 +112,9 @@ for name, kind, port in (
 PROBE
 chmod 0644 /etc/warden/bind-probe.py
 install_unit warden-test-probe "/usr/bin/python3 /etc/warden/bind-probe.py" oneshot \
-  'ExecPaths=-/usr/bin -/bin
-MemoryDenyWriteExecute=no'
+  "$local_backend
+ExecPaths=-/usr/bin -/bin
+MemoryDenyWriteExecute=no"
 systemctl start warden-test-probe.service || fail "the bind probe did not run"
 expected='udp:0 allowed
 udp:53 refused
@@ -126,27 +131,31 @@ fi
 echo 'ok: the unit allows only its two ports and an ephemeral UDP socket'
 
 # 2. warden starts under the unit as it is, and answers.
-install_unit warden-test '/usr/local/bin/warden-server serve' exec ''
+install_unit warden-test '/usr/local/bin/warden-server serve' exec "$local_backend"
 trap 'systemctl stop warden-test.service' EXIT
 systemctl start warden-test.service
 set -a
 # shellcheck source=/dev/null
 . /etc/warden/warden.conf
 set +a
-for _ in $(seq 1 120); do
-  if runuser -u warden -- /usr/local/bin/warden-server healthcheck > /dev/null 2>&1; then
-    healthy=yes
-    break
-  fi
-  systemctl is-active --quiet warden-test.service || fail "warden-server stopped: $(systemctl status warden-test.service --no-pager | tail -n 5)"
-  sleep 0.5
-done
-[ "${healthy:-}" = yes ] || fail "warden-server did not answer its health check"
+wait_until_healthy() {
+  local service=$1
+  for _ in $(seq 1 120); do
+    if runuser -u warden -- /usr/local/bin/warden-server healthcheck > /dev/null 2>&1; then
+      return
+    fi
+    systemctl is-active --quiet "$service" \
+      || fail "warden-server stopped: $(tail -n 5 "$results/${service%.service}.out")"
+    sleep 0.5
+  done
+  fail "warden-server did not answer its health check"
+}
+wait_until_healthy warden-test.service
 echo 'ok: warden-server starts under the unit and answers'
 
 # 3. Under the same rules, it resolves a name and makes a TLS call. Doctor exits
 #    non-zero on this host for reasons of its own, so only this line counts.
-install_unit warden-test-doctor '/usr/local/bin/warden-server doctor --send-test-notification' oneshot ''
+install_unit warden-test-doctor '/usr/local/bin/warden-server doctor --send-test-notification' oneshot "$local_backend"
 systemctl start warden-test-doctor.service || true
 line=$(grep -E '(^|[[:space:]])notify\.ntfy[[:space:]]' "$results/warden-test-doctor.out" || true)
 [ -n "$line" ] || fail "doctor did not report the notifier: $(cat "$results/warden-test-doctor.out")"
@@ -155,3 +164,100 @@ case "$line" in
   *) fail "warden-server could not resolve a name and reach it under the unit: $line" ;;
 esac
 echo 'ok: warden-server resolves a name and makes a TLS call under the unit'
+
+# 4. With the unit's own LoadCredential, and one from a drop-in as the guide adds a
+#    notifier's, warden starts from the files systemd makes, and doctor, run as the guide
+#    says, reads the same ones. systemd may show them as root's, mode 0440, with an ACL
+#    for the service's user, so a check of the mode alone could refuse them. The stand-in
+#    accepts nothing but the two secrets, so a pass shows that they were read whole.
+systemctl stop warden-test.service
+install -d -m 0700 /etc/warden/credentials
+token=$(openssl rand -hex 24)
+topic=$(openssl rand -hex 24)
+(
+  umask 077
+  printf '%s\n' "$token" > /etc/warden/credentials/op-connect-token
+  printf 'http://127.0.0.1:18080/%s\n' "$topic" > /etc/warden/credentials/ntfy-url
+)
+cat > /etc/warden/credential.conf <<'EOF'
+WARDEN_PUBLIC_URL=https://warden.example.ts.net
+WARDEN_OWNER_LOGIN=owner@example.com
+WARDEN_OP_CONNECT_URL=http://127.0.0.1:18080
+WARDEN_NOTIFY=ntfy
+EOF
+cat > /etc/warden/stand-in.py <<'STAND_IN'
+import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+CREDENTIALS = Path("/etc/warden/credentials")
+TOKEN = (CREDENTIALS / "op-connect-token").read_text().strip()
+TOPIC = urlsplit((CREDENTIALS / "ntfy-url").read_text().strip()).path
+
+
+class StandIn(BaseHTTPRequestHandler):
+    def answer(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.headers["Authorization"] != f"Bearer {TOKEN}":
+            self.answer(401, {})
+        elif urlsplit(self.path).path == "/v1/vaults":
+            self.answer(200, [{"id": "vault0000000000000000000a1", "name": "Warden"}])
+        else:
+            self.answer(200, [])
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.answer(200 if self.path == TOPIC else 404, {})
+
+    def log_message(self, *_):
+        pass
+
+
+server = HTTPServer(("127.0.0.1", 18080), StandIn)
+print("listening", flush=True)
+server.serve_forever()
+STAND_IN
+coproc STAND_IN { exec python3 -I /etc/warden/stand-in.py; }
+stand_in=$STAND_IN_PID
+trap 'systemctl stop warden-test-credential.service; kill "$stand_in"' EXIT
+read -r _ <&"${STAND_IN[0]}" || fail "the stand-in for Connect and ntfy did not start"
+
+install_unit warden-test-credential '/usr/local/bin/warden-server serve' exec \
+  'EnvironmentFile=
+EnvironmentFile=/etc/warden/credential.conf
+LoadCredential=ntfy-url:/etc/warden/credentials/ntfy-url
+Environment=WARDEN_NOTIFY_NTFY_URL_FILE=%d/ntfy-url'
+systemctl start warden-test-credential.service
+wait_until_healthy warden-test-credential.service
+credentials=/run/credentials/warden-test-credential.service
+echo "systemd's credentials, for the record:"
+stat -c '%A %U:%G %n' "$credentials"/*
+# Doctor exits non-zero because no passkey is enrolled, so only the lines below count.
+# shellcheck disable=SC2016 # Expanded by the inner shell, not this one.
+report=$(runuser -u warden -- env -i sh -c 'umask 077; set -a; . /etc/warden/credential.conf
+  WARDEN_DB_PATH=/var/lib/warden/warden.db
+  WARDEN_AUDIT_PATH=/var/lib/warden/audit.jsonl
+  WARDEN_AUDIENCE_PATH=/var/lib/warden/audience
+  WARDEN_OP_CONNECT_TOKEN_FILE=$1/op-connect-token
+  WARDEN_NOTIFY_NTFY_URL_FILE=$1/ntfy-url
+  exec /usr/local/bin/warden-server doctor --send-test-notification' \
+  warden-doctor "$credentials" 2>&1) || true
+for secret in "$token" "$topic"; do
+  if grep -Fq "$secret" <<< "$report" \
+    || grep -Fq "$secret" "$results/warden-test-credential.out"; then
+    fail "warden-server printed a secret it read from a credential"
+  fi
+done
+for check in config connect.token connect.vault notify.ntfy; do
+  grep -Eq "^pass[[:space:]]+${check//./\\.}[[:space:]]" <<< "$report" \
+    || fail "doctor did not pass $check with systemd's credentials:"$'\n'"$report"
+done
+echo "ok: warden-server and doctor read their secrets from systemd's credentials"

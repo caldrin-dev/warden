@@ -17,7 +17,8 @@ mod channels;
 mod ha;
 mod ntfy;
 
-pub use channels::{ChannelKind, ChannelList, ChannelSettings, parse_channels};
+pub(crate) use channels::parse_channels;
+pub use channels::{ChannelKind, ChannelList, ChannelSettings};
 pub use ha::HaWebhook;
 pub use ntfy::Ntfy;
 

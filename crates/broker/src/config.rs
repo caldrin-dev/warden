@@ -1,16 +1,12 @@
 //! Server configuration, read from environment variables.
 
 use std::fmt;
-use std::fs::File;
-use std::io::{self, Read as _};
+use std::io;
 use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{Mode, OFlags};
 use secrecy::SecretString;
 use url::Url;
-use zeroize::Zeroizing;
 
 use crate::notify::{ChannelKind, ChannelList, parse_channels};
 use crate::policy::onepassword::parse_host_port;
@@ -19,8 +15,16 @@ use crate::requests::{LinkHosts, RequestLimits};
 use crate::signed::BodyReadTimeout;
 
 mod plain_http;
+mod sources;
+mod warnings;
 
 pub use plain_http::{ALLOW_PLAIN_HTTP, AllowedPlainHttp, UrlTransport, parse_service_url};
+pub(crate) use sources::Settings;
+pub use warnings::SettingWarning;
+
+/// Whether agents may request every read and write permission the GitHub App
+/// holds.
+const GITHUB_REQUEST_ALL: &str = "WARDEN_GITHUB_REQUEST_ALL";
 
 /// Largest value accepted for `WARDEN_RELAY_MAX_SESSIONS`: each session
 /// holds two SSH connections and their buffers.
@@ -41,10 +45,6 @@ const MAX_PROXY_CALLS_CAP: usize = 256;
 /// The Connect token's variable and the one naming a file that holds it.
 const CONNECT_TOKEN_VARIABLES: (&str, &str) =
     ("WARDEN_OP_CONNECT_TOKEN", "WARDEN_OP_CONNECT_TOKEN_FILE");
-
-/// Largest secret file accepted, in bytes. Far above any token or URL; it
-/// keeps a wrong path from being read into memory whole.
-const MAX_SECRET_FILE_BYTES: u16 = 32 * 1024;
 
 /// The Connect API's URL variable.
 const CONNECT_URL: &str = "WARDEN_OP_CONNECT_URL";
@@ -323,6 +323,13 @@ pub struct Config {
     /// `WARDEN_REQUEST_LINK_HOSTS`: the hosts a request may link to. Unset, no
     /// request may carry a link.
     pub link_hosts: LinkHosts,
+    /// `WARDEN_GITHUB_REQUEST_ALL`, on only for `1`: with the 1Password
+    /// backend, agents may request every read and write permission that the
+    /// GitHub App and its installation hold.
+    pub github_request_all: bool,
+    /// What is set and has no effect. Unknown names are found only by
+    /// [`Config::from_env`].
+    pub warnings: Vec<SettingWarning>,
     /// The SSH relay.
     pub relay: RelayConfig,
     /// How long the body of a signed request may take to arrive. Not set
@@ -514,83 +521,17 @@ fn daily_use_limits(
     Ok((calls, sessions))
 }
 
-/// The secret in the file at `path`, which `var` names: one line, without its
-/// line ending. It must be a regular file that other users cannot access; group
-/// access is allowed, as systemd shows a credential it grants through an ACL with
-/// group bits. The checks are on the open file and the read is from it, so the
-/// file checked is the file read.
-fn read_secret_file(var: &'static str, path: &Path) -> Result<Zeroizing<String>, ConfigError> {
-    let unreadable = |e: io::Error| ConfigError::SecretFile {
-        var,
-        kind: e.kind(),
-    };
-    let invalid = |reason| ConfigError::Invalid { var, reason };
-    // Never block opening something that is not a regular file, such as a
-    // FIFO: that is refused below.
-    let file = File::from(
-        rustix::fs::open(
-            path,
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|e| unreadable(e.into()))?,
-    );
-    let meta = file.metadata().map_err(unreadable)?;
-    if !meta.is_file() {
-        return Err(invalid("must name a regular file"));
+/// Whether `WARDEN_GITHUB_REQUEST_ALL` is on. Anything but `1` is refused, so
+/// that `true` is not taken for off, nor `0` for on.
+fn github_request_all(settings: &Settings<'_>) -> Result<bool, ConfigError> {
+    match settings.get(GITHUB_REQUEST_ALL).as_deref() {
+        None => Ok(false),
+        Some("1") => Ok(true),
+        Some(_) => Err(ConfigError::Invalid {
+            var: GITHUB_REQUEST_ALL,
+            reason: "must be 1, or unset to leave it off",
+        }),
     }
-    if meta.permissions().mode() & 0o007 != 0 {
-        return Err(invalid("the file must not be accessible to other users"));
-    }
-    // Allocated once at its largest, so that growing it leaves no copy of the
-    // secret behind for `Zeroizing` to miss.
-    let mut value = Zeroizing::new(String::with_capacity(
-        usize::from(MAX_SECRET_FILE_BYTES) + 1,
-    ));
-    file.take(u64::from(MAX_SECRET_FILE_BYTES) + 1)
-        .read_to_string(&mut value)
-        .map_err(|e| match e.kind() {
-            io::ErrorKind::InvalidData => invalid("the file is not valid UTF-8"),
-            _ => unreadable(e),
-        })?;
-    if value.len() > usize::from(MAX_SECRET_FILE_BYTES) {
-        return Err(invalid("the file is too large for a secret"));
-    }
-    let line_length = value.trim_end_matches(['\r', '\n']).len();
-    value.truncate(line_length);
-    if value.contains(['\r', '\n']) {
-        return Err(invalid("the file must hold a single line"));
-    }
-    if value.trim().is_empty() {
-        return Err(invalid("the file is empty"));
-    }
-    Ok(value)
-}
-
-/// The secrets configured through `*_FILE` variables, each under the name of
-/// the variable it stands for. Setting both forms of one secret is refused:
-/// neither can be assumed to be the one meant.
-fn read_secret_files(
-    lookup: &impl Fn(&str) -> Option<String>,
-) -> Result<Vec<(&'static str, Zeroizing<String>)>, ConfigError> {
-    let mut secrets = Vec::new();
-    let variables = ChannelKind::ALL
-        .iter()
-        .flat_map(|kind| kind.file_variables())
-        .chain([&CONNECT_TOKEN_VARIABLES]);
-    for &(var, file_var) in variables {
-        let Some(path) = lookup(file_var).filter(|v| !v.trim().is_empty()) else {
-            continue;
-        };
-        if lookup(var).is_some_and(|v| !v.trim().is_empty()) {
-            return Err(ConfigError::Invalid {
-                var: file_var,
-                reason: "set together with the variable it stands for; set only one",
-            });
-        }
-        secrets.push((var, read_secret_file(file_var, Path::new(&path))?));
-    }
-    Ok(secrets)
 }
 
 impl Config {
@@ -600,7 +541,10 @@ impl Config {
     ///
     /// [`ConfigError`] naming the first missing or invalid variable.
     pub fn from_env() -> Result<Self, ConfigError> {
-        Self::from_lookup(|var| std::env::var(var).ok())
+        let mut config = Self::from_lookup(|var| std::env::var(var).ok())?;
+        let names = std::env::vars_os().map(|(name, _)| name);
+        config.warnings.extend(warnings::unknown_settings(names));
+        Ok(config)
     }
 
     /// Read the configuration through `lookup` (variable name to value). This
@@ -612,15 +556,8 @@ impl Config {
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         // First, so that a refused combination reads no secret file.
         let local_backend = wants_local_backend(&lookup)?;
-        let secrets = read_secret_files(&lookup)?;
-        let lookup = |var: &str| {
-            secrets
-                .iter()
-                .find(|(name, _)| *name == var)
-                .map(|(_, value)| String::clone(value))
-                .or_else(|| lookup(var))
-        };
-        let get = |var: &'static str| lookup(var).filter(|v| !v.trim().is_empty());
+        let settings = Settings::read(&lookup)?;
+        let get = |var: &'static str| settings.get(var);
         let required = |var: &'static str| get(var).ok_or(ConfigError::Missing(var));
         let addr = |var: &'static str, default: &str| {
             get(var)
@@ -632,7 +569,11 @@ impl Config {
                 })
         };
 
-        let allowed_plain_http = AllowedPlainHttp::read(&lookup)?;
+        let github_request_all = github_request_all(&settings)?;
+        let allowed_plain_http =
+            AllowedPlainHttp::read(get(ALLOW_PLAIN_HTTP).as_deref(), &|var: &str| {
+                settings.is_set(var)
+            })?;
         let public_url = parse_public_url(&required("WARDEN_PUBLIC_URL")?)?;
         let backend = if local_backend {
             BackendSettings::Local(LocalSettings {
@@ -642,11 +583,13 @@ impl Config {
         } else {
             BackendSettings::OnePassword(ConnectSettings {
                 url: parse_service_url(CONNECT_URL, &required(CONNECT_URL)?, &allowed_plain_http)?,
-                token: SecretString::from(required("WARDEN_OP_CONNECT_TOKEN")?),
+                token: settings
+                    .with_secret(CONNECT_TOKEN_VARIABLES.0, |token| SecretString::from(token))
+                    .ok_or(ConfigError::Missing(CONNECT_TOKEN_VARIABLES.0))?,
                 vault: get("WARDEN_OP_VAULT").unwrap_or_else(|| "Warden".to_owned()),
             })
         };
-        let notify = parse_channels(&lookup, &allowed_plain_http)?;
+        let notify = parse_channels(&settings, &allowed_plain_http)?;
 
         let proxy = proxy_limits(&get)?;
         let requests = request_limits(&get)?;
@@ -702,6 +645,8 @@ impl Config {
             proxy_max_calls_per_day,
             relay_max_sessions_per_day,
             link_hosts,
+            github_request_all,
+            warnings: warnings::blank_limits(&settings),
             relay,
             body_read_timeout: BodyReadTimeout::default(),
         })

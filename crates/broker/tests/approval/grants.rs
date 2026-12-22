@@ -285,7 +285,7 @@ async fn history_lists_decided_requests_newest_first() {
         "expired",
         "approved",
         "denied",
-        "<bdi>second</bdi>",
+        "<bdi class=\"said\">second</bdi>",
         "alice@pi",
         "15m",
         // Date and time in separate spans, so a narrow column breaks only

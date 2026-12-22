@@ -19,6 +19,17 @@ All notable changes to this project are recorded here. The format follows
   `$XDG_RUNTIME_DIR/warden` when that path is too long for a socket. Grants
   already installed keep working with `warden ssh` and `warden ssh-config`, and
   `warden hook check` knows their sockets from the grants' own records.
+- The server refuses to start when the audit log, the audience or, with the
+  relay on, its host key is in a directory that others can write to. Before,
+  only the database's directory was checked. `warden-server doctor` checks
+  each separate directory too.
+- The server refuses to start when one of those directories, or the
+  database's, belongs to a user other than warden's and root.
+- `WARDEN_GITHUB_REQUEST_ALL` accepts only `1`, or nothing for off. Any
+  other value, such as `true`, was silently off and now stops the server.
+- The server warns at start about a `WARDEN_*` variable it does not know and
+  about a limit that is set but blank. `warden-server doctor` reports both
+  under `settings`.
 - `warden request` handles SIGTERM like Ctrl-C: it withdraws the request it
   made and exits 130.
 - `warden request` exits 3, not 1, when it stops waiting on a request that is
@@ -44,6 +55,16 @@ All notable changes to this project are recorded here. The format follows
 - The agent instructions let a session reuse another session's harmless grant
   only when its goal covers the work, and say that rerunning a workflow needs
   `actions:write` to be on offer.
+- New requests refuse free text (goal, session label, working directory) with
+  a space other than U+0020, a blank, unassigned or private-use character, more
+  than 4 combining marks in a row, or a combining mark or emoji presentation
+  selector that is not on a visible character. Stored requests still load.
+  A CLI from 0.27 or earlier whose working directory name holds a newly refused
+  character gets a 400 on automatic GitHub requests until it is upgraded too.
+- A refusal of free text names the character to change and its position, such as
+  `U+202F at character 9`.
+- New release requests refuse a tag git would not accept: an empty
+  pre-release identifier or a `.lock` suffix.
 
 ### Fixed
 
@@ -64,12 +85,25 @@ All notable changes to this project are recorded here. The format follows
   with what was checked, and the owner is still told when it differs. When it
   does not, the answer says that the release is out and only its audit entry is
   missing.
+- The approval pages clip an agent's text at its own box, so it cannot draw
+  over the lines around it. This includes the calls in flight that the Access
+  page refreshes.
+- The commit title on the release approval page keeps only plain spaces and at
+  most 4 combining marks in a row, like a goal. Tabs and every kind of line
+  break in it become spaces, so words stay apart, and the page says
+  "(no title)" when nothing visible is left.
+- The Back to Access and View rule history links on the automatic approvals
+  pages are readable in dark appearance and are full-height touch targets.
 
 ### Security
 
 - `warden ssh` and `warden ssh-config` accept only the host keys pinned in the
   grant, and no longer also those in the machine's global `known_hosts`. The
   `ssh` commands in the agent protocol do the same.
+- The Connect and ntfy tokens read from `*_FILE` settings are no longer copied
+  into memory that is not wiped while the configuration is read.
+- The ntfy topic URL is redacted in debug output, like the webhook URL. Both
+  URLs are redacted, not wiped from memory.
 - The signing key fingerprint printed after a commit signing approval is
   cleaned of control and bidirectional characters.
 - The documentation says not to use a bearer key with a loopback `http` URL on
