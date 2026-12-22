@@ -66,8 +66,7 @@ mod release_version;
 mod renewal;
 
 pub use self::bus::StatusBus;
-pub(crate) use self::clock::CLOCK_WRONG;
-use self::clock::over_by;
+pub(crate) use self::clock::{CLOCK_WRONG, LISTED_BY_WRONG_CLOCK, is_unusable, over_by};
 pub use self::clock::{Clock, FAR_FUTURE, SystemClock};
 pub use self::commit_signing::{ActiveCommitSigning, SIGNATURES_PER_DAY};
 pub(crate) use self::daily_use::DailyUse;

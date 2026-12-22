@@ -9,8 +9,8 @@ use warden_broker_proto::{
 use super::revocation::commit_with_entries;
 use super::transition::detached;
 use super::{
-    ActiveGrant, AuditOutcome, GrantEnd, RelayGrantRecord, ReleaseProgress, RequestError, Requests,
-    begin, over_by, parse,
+    ActiveGrant, AuditOutcome, GrantEnd, LISTED_BY_WRONG_CLOCK, RelayGrantRecord, ReleaseProgress,
+    RequestError, Requests, begin, is_unusable, over_by, parse,
 };
 use crate::agents::{self, AgentError};
 use crate::audit::AuditEvent;
@@ -158,21 +158,39 @@ impl Requests {
 
     /// Grants that are neither revoked nor expired, soonest expiry first.
     ///
+    /// An unusable clock cannot tell which have expired: these are then the grants not
+    /// revoked, latest expiry first, so that the live ones come before those that ran
+    /// out, and at most 100 of them (`LISTED_BY_WRONG_CLOCK`).
+    ///
     /// # Errors
     /// Storage failures or unreadable stored rows.
     pub async fn active_grants(&self) -> Result<Vec<ActiveGrant>, RequestError> {
-        let rows = sqlx::query(
+        let now = self.clock.now();
+        let wrong = is_unusable(now);
+        // SQLite takes a negative limit as none.
+        let limit = if wrong {
+            i64::from(LISTED_BY_WRONG_CLOCK)
+        } else {
+            -1
+        };
+        let mut rows = sqlx::query(
             "SELECT g.id, g.agent, g.not_before, g.not_after, g.view, r.body, r.fingerprint, d.rule_id, \
              (r.device_read OR r.approval_token_hash LIKE 'automatic:%') AS auto_approved, \
              s.tag_claimed_at, s.manifest_claimed_at, s.publish_claimed_at \
              FROM grants g JOIN requests r ON r.id = g.request_id \
              LEFT JOIN release_steps s ON s.grant_id = g.id \
              LEFT JOIN automatic_decisions d ON d.grant_id = g.id AND d.reused = 0 \
-             WHERE g.revoked_at IS NULL AND g.not_after > ? ORDER BY g.not_after, g.id",
+             WHERE g.id IN (SELECT id FROM grants WHERE revoked_at IS NULL AND not_after > ? \
+                            ORDER BY not_after DESC, id DESC LIMIT ?) \
+             ORDER BY g.not_after, g.id",
         )
-        .bind(self.clock.now())
+        .bind(over_by(now))
+        .bind(limit)
         .fetch_all(&self.pool)
         .await?;
+        if wrong {
+            rows.reverse();
+        }
         rows.iter()
             .map(|row| {
                 let body: String = row.try_get("body")?;

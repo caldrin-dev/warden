@@ -40,7 +40,7 @@ The broker’s rendered pages are the visual reference. Generate them with the
 | `--raised` | `#FFFFFF` | `#2B4180` | Selected segment's fill, lifted above its `--soft` track; its `--primary` border carries the 3:1 |
 | `--accent` | `#F5B800` | `#F5B800` | Mascot plume and keyhole, live dot; never text |
 | `--accent-edge` | `#9A6B00` | `#F5B800` | Edge of the live dot, so it keeps 3:1 against a light card |
-| `--warn-bg` / `--warn-ink` / `--warn-line` | `#FFF1D6` / `#7A3300` / `#C25100` | `#3A2306` / `#FFD08A` / `#E08A2C` | "Can modify" badge; the grants page's warning that audit log entries are waiting |
+| `--warn-bg` / `--warn-ink` / `--warn-line` | `#FFF1D6` / `#7A3300` / `#C25100` | `#3A2306` / `#FFD08A` / `#E08A2C` | "Can modify" badge; the warnings that the server's clock is wrong and that audit log entries are waiting |
 | `--deny` | `#B42318` | `#FF8A80` | Deny and Revoke buttons; a sensitive GitHub permission and its note |
 
 Dark mode follows `prefers-color-scheme`. (The reference pages switch with a
@@ -107,6 +107,11 @@ WCAG AA contrast in both modes.
 - **Automatic approval**. Use a secondary `--soft` button under the immediate
   decisions. The review shows the exact permission, current grant, future
   cap and rule lifetime before the passkey confirmation.
+- **Server clock warning** (`.warning`). While the server's clock is wrong, the first
+  thing under the title of Pending, Access, History and Automatic approvals (above
+  the mascot on an empty page). A bold line says what is wrong, then one sentence says
+  what does not work and one what still does. What cannot be done is left out, not
+  disabled: a pending card has Deny alone, across its width, and a grant no Renew.
 - **Access**. Active now lists grants, their expiry, reason and live use.
   Show Auto-approved for an automatic decision and Rule linked for the
   original grant approved alongside a rule. Always approved lists saved

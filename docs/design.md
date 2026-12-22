@@ -705,6 +705,16 @@ unless a revoke is in progress, and only once for a given set of grants
 (remembered in session storage), so a reload cannot loop. The script builds
 the area with DOM text nodes only, never HTML from the answer.
 
+While the server's clock cannot be read as a date, the Access, Pending, History and
+Automatic approvals pages open with a warning that says so and what still works. Access
+then lists every grant not revoked, those that end last first and 100 at most, with
+the date each was set to end instead of the time left, and Pending every request not
+decided, with Deny only. `/grants/live` and `/pending/live` carry `clock_wrong` while
+it is wrong: when that no longer matches the page, Access reloads and Pending takes its `main` from the
+server, with the buttons resting for a moment as for a new card. What was revoked or
+decided meanwhile has no time of its own, and History says "while the server's clock
+was wrong", also after the repair.
+
 A call is listed with the method and path its `proxy_call` audit entry
 records, from one sanitization: the path never carries userinfo, query string
 or fragment, and is `invalid` when the URL does not parse or is longer than

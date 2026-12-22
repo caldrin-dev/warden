@@ -86,6 +86,18 @@ All notable changes to this project are recorded here. The format follows
   answering "internal error".
 - An approval that waited behind another change checks the request's expiry
   after the wait, so an expired one no longer writes an `approved` entry.
+- While the server's clock is wrong, the Pending, Access, History and Automatic
+  approvals pages say so and what still works. Pending and Access list everything that
+  has not been ended, so that it can be denied or revoked; before, both were empty. An
+  approval link says why it cannot be used, and rules with an end date are no
+  longer shown as expired.
+- The history page says that access ended "while the server's clock was wrong"
+  instead of giving a time in the year 9999.
+- `warden-server passkey remove` says why a passkey cannot be removed while the
+  server's clock is wrong, and that it approves nothing until then.
+- Saving an edit of an automatic approval rule that was changed, paused or removed
+  meanwhile says so, instead of "this request was already decided" or "this ceremony
+  is not of the expected kind".
 - An enrollment code is spent only once the passkey prompt is ready. A failure
   before that leaves the code usable. Its expiry is checked after any wait for the
   database, so a code that expires during the wait is refused.

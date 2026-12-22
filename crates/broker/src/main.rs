@@ -379,7 +379,16 @@ async fn passkey(command: PasskeyCommand) -> Result<()> {
             let audit = open_audit().await?;
             passkeys::remove(&pool, &audit, &id)
                 .await
-                .with_context(|| format!("removing passkey {id}"))?;
+                .with_context(|| {
+                    // Its entry comes first, and the log cannot date one.
+                    let meanwhile = if SystemClock.usable_now().is_none() {
+                        "; it approves nothing until the server's clock is right, so set the \
+                         clock and remove it then"
+                    } else {
+                        ""
+                    };
+                    format!("passkey {id} was not removed{meanwhile}")
+                })?;
             eprintln!("passkey {id} removed");
         }
     }

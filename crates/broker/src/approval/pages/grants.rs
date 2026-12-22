@@ -8,9 +8,9 @@ use super::format::{bytes, idle_label};
 use super::stated::stated_lines;
 use super::{
     Nav, clock, commit_signing, ends, fingerprint_forms, github_token, grant_access, layout,
-    release,
+    release, server_clock,
 };
-use crate::requests::{ActiveGrant, LinkHosts, renewable};
+use crate::requests::{ActiveGrant, LISTED_BY_WRONG_CLOCK, LinkHosts, is_unusable, renewable};
 
 /// What warden can see of a grant's use, by its kind.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -136,6 +136,44 @@ fn unwritten_warning(unwritten: i64) -> Html {
     }
 }
 
+/// The heading of the grants. An unusable clock cannot tell which have run out.
+fn heading(grants: &[ActiveGrant], now: i64) -> Html {
+    let most = usize::try_from(LISTED_BY_WRONG_CLOCK).unwrap_or(usize::MAX);
+    html! {
+        @if !is_unusable(now) || grants.is_empty() {
+            h2 { "Active now" }
+            @if grants.is_empty() {
+                p.lead { "No active grants." }
+            }
+        } @else {
+            h2 { "May still be active" }
+            p.lead {
+                "warden cannot tell which of these have already ended: compare the end of each \
+                 with the real time."
+                @if grants.len() >= most {
+                    " Only the " (most) " that end last are listed; revoking some shows others."
+                }
+            }
+        }
+    }
+}
+
+/// When the grant ends, and how far off that is unless the clock cannot tell.
+fn end(not_after: i64, now: i64) -> Html {
+    html! {
+        @if is_unusable(now) {
+            span { "Set to end " (server_clock::timestamp(not_after)) }
+        } @else if not_after.saturating_sub(now) >= 86_400 {
+            (ends(not_after, now))
+        } @else {
+            span {
+                "Ends " (clock(not_after))
+                " (in " (((not_after - now).max(0) + 59) / 60) " min)"
+            }
+        }
+    }
+}
+
 /// Render the list without saved approvals for standalone page fixtures.
 #[cfg(test)]
 pub(in crate::approval) fn grants(
@@ -165,13 +203,11 @@ pub(in crate::approval) fn access(
     rules: &Html,
 ) -> Html {
     let content = html! {
-        main.access {
+        main.access data-clock=[server_clock::mark(now)] {
             h1 { "Access" }
+            (server_clock::warning(now, "You can still revoke grants, and pause or remove rules."))
             (unwritten_warning(unwritten))
-            h2 { "Active now" }
-            @if grants.is_empty() {
-                p.lead { "No active grants." }
-            }
+            (heading(grants, now))
             @for grant in grants {
                 (grant_card(grant, live.iter().find(|l| l.grant_id == grant.grant_id), hosts, now))
             }
@@ -198,14 +234,7 @@ fn grant_card(
                 } @else if grant.automatic_rule.is_some() {
                     span.chip { @if grant.auto_approved { "Auto-approved" } @else { "Rule linked" } }
                 }
-                @if grant.not_after.saturating_sub(now) >= 86_400 {
-                    (ends(grant.not_after, now))
-                } @else {
-                    span {
-                        "Ends " (clock(grant.not_after))
-                        " (in " (((grant.not_after - now).max(0) + 59) / 60) " min)"
-                    }
-                }
+                (end(grant.not_after, now))
             }
             div.field.tight {
                 span.who #(format!("agent-{}", grant.grant_id)) {
@@ -230,7 +259,7 @@ fn grant_card(
                         "Grant " code { (grant.grant_id) }
                     }
                 }
-                @if !grant.auto_approved && grant.automatic_rule.is_none() && renewable(&grant.access) {
+                @if !is_unusable(now) && !grant.auto_approved && grant.automatic_rule.is_none() && renewable(&grant.access) {
                     button.renew type="button" data-grant=(grant.grant_id)
                         aria-describedby=(description) { "Renew" }
                 }

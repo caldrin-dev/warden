@@ -6,7 +6,7 @@ use warden_broker_proto::{Access, Id, Window};
 use super::{Nav, layout, utc_parts, window_words};
 use crate::agents::AgentInfo;
 use crate::requests::automatic::{ExactDetails, Rule, RulePlan, RuleScope, RuleTarget};
-use crate::requests::{Destination, PendingView};
+use crate::requests::{Destination, PendingView, over_by};
 
 pub(in crate::approval) fn page(
     rules: &[Rule],
@@ -19,6 +19,7 @@ pub(in crate::approval) fn page(
     let content = html! {
         main.wide {
             h1 { "Automatic approvals" }
+            (super::server_clock::warning(now, "You can still pause or remove rules."))
             a.text-link href="/grants" { "Back to Access" }
             @if let Some(rows) = entries {
                 @if rows.is_empty() {
@@ -175,6 +176,8 @@ pub(in crate::approval) fn with_device_reads(
 }
 
 fn cards(rules: &[Rule], now: i64) -> Html {
+    // A rule is over only by a usable clock: until then it can still be paused.
+    let now = over_by(now);
     html! {
         @for rule in rules {
             @let enabled = rule.state == "enabled" && rule.scope.expires_at.is_none_or(|end| end > now);

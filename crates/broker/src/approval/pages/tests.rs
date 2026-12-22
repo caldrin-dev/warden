@@ -17,6 +17,7 @@ mod layout;
 mod release_fixtures;
 mod release_page;
 mod self_contained;
+mod wrong_clock_page;
 
 use http::{HeaderName, Method};
 use maud::Html;
@@ -524,6 +525,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(longest_fingerprint_pages())
         .chain(automatic_pages())
         .chain(remembered_ssh_pages())
+        .chain(wrong_clock_page::wrong_clock_pages())
 }
 
 fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {

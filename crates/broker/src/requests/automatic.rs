@@ -28,6 +28,12 @@ pub(crate) use scope::{
     ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleTarget,
 };
 
+/// What the owner is told when a rule they are saving is no longer what they reviewed:
+/// edited, paused or removed since, or its access is no longer the same.
+pub(crate) const REVIEWED_RULE_CHANGED: &str = "the rule or its access changed after you \
+                                                reviewed it, so nothing was saved; reload and \
+                                                review it again";
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuleInput {
@@ -249,7 +255,11 @@ impl Requests {
             if pending.is_some() || input.repositories.len() > 1 {
                 return Err(refused("edit one rule at a time"));
             }
-            Some(self.automatic_rule(id).await?)
+            let rule = self.automatic_rule(id).await.map_err(|e| match e {
+                RequestError::NotFound => refused(REVIEWED_RULE_CHANGED),
+                other => other,
+            })?;
+            Some(rule)
         } else {
             None
         };
@@ -578,7 +588,7 @@ async fn check_plan(
         .fetch_one(&mut *conn)
         .await?;
         if !exists {
-            return Err(RequestError::AlreadyDecided);
+            return Err(refused(REVIEWED_RULE_CHANGED));
         }
     }
     for scope in &plan.scopes {

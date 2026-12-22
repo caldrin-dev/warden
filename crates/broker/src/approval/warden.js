@@ -491,6 +491,13 @@
         if (acting()) return;
         const onPage = new Set(cards().map((card) => card.dataset.request));
         const incoming = [...fresh.querySelectorAll('section.pending')];
+        if (fresh.dataset.clock !== shown.dataset.clock) {
+          // The server's clock went wrong or was set right: every card changes what it
+          // offers. The new buttons wake up a moment later, like those of a new card.
+          for (const card of incoming) if (over.has(card.dataset.request)) card.remove();
+          swapMain(shown, fresh);
+          return;
+        }
         const added = incoming.filter(
           (card) => !onPage.has(card.dataset.request) && !over.has(card.dataset.request));
         if (!incoming.length) {
@@ -538,7 +545,10 @@
 
     const wireCard = (card, armed) => {
       const remaining = card.querySelector('.remaining');
-      if (remaining) setRemaining(card, Number(remaining.dataset.remaining));
+      // Without a time left, the server's clock is wrong: no countdown, and only Deny.
+      if (remaining && remaining.dataset.remaining) {
+        setRemaining(card, Number(remaining.dataset.remaining));
+      }
       const [approve, deny] = buttons(card);
       if (armed) arm(card);
       const act = (action, done) => async () => {
@@ -558,9 +568,11 @@
       };
       // Opening gives this request a new approval link, and the old one stops
       // working; the decision is made on the page it leads to.
-      approve.addEventListener('click', act('open', (opened) => {
-        window.location.assign(opened.link);
-      }));
+      if (approve) {
+        approve.addEventListener('click', act('open', (opened) => {
+          window.location.assign(opened.link);
+        }));
+      }
       deny.addEventListener('click', act('deny', (denied) => {
         // Anything more than this says something is wrong: it stays.
         say(denied.message, true, denied.message === 'Denied.');
@@ -571,7 +583,7 @@
     /** Keeps "(in N min)" true. A card whose time is up is marked by the clock alone
      *  until the next answer settles it, as this device's clock may be wrong. */
     const tick = () => {
-      for (const card of cards().filter(live)) {
+      for (const card of cards().filter((c) => live(c) && deadlines.has(c))) {
         const left = Math.ceil((deadlines.get(card) - Date.now()) / 1000);
         const remaining = card.querySelector('.remaining');
         if (left > 0) {
@@ -590,7 +602,8 @@
         if (!waiting.has(id)) {
           if (!over.has(id)) finish(card, card.dataset.byClock ? 'expired' : 'ended');
         } else if (!over.has(id)) {
-          setRemaining(card, waiting.get(id));
+          if (data.clock_wrong) deadlines.delete(card);
+          else setRemaining(card, waiting.get(id));
           if (card.dataset.byClock) {
             delete card.dataset.byClock;
             card.classList.remove('ended');
@@ -603,8 +616,9 @@
       const added = [...waiting.keys()].some((id) => !onPage.has(id) && !over.has(id));
       const shown = document.querySelector('main[data-pending]');
       const bare = shown && shown.dataset.pending === 'list' && !cards().some(live);
+      const turned = shown && Boolean(data.clock_wrong) !== (shown.dataset.clock === 'wrong');
       // A failure here reaches the poller, which reports it.
-      if (added || bare) await refresh();
+      if (added || bare || turned) await refresh();
     };
 
     // Back from the approval page must not show this page as it was left: the
@@ -778,6 +792,14 @@
     const apply = (data) => {
       // Keep the removal prompt in place until the owner has decided.
       if (document.querySelector('.rule-confirm[open], button[data-stop-rule]:disabled')) return;
+      // The server's clock went wrong or was set right: the whole page says so. Never
+      // under a revoke in progress (that one reloads itself).
+      const isWrong = document.querySelector('main.access').dataset.clock === 'wrong';
+      if (Boolean(data.clock_wrong) !== isWrong && !document.querySelector('button.revoke:disabled')) {
+        stop();
+        window.location.reload();
+        return;
+      }
       const byGrant = new Map((data.grants || []).map((live) => [live.grant_id, live]));
       const ended = [];
       for (const area of document.querySelectorAll('.live-area[data-grant]')) {

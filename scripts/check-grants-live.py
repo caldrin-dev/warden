@@ -12,6 +12,7 @@ Usage: scripts/playwright-run.sh scripts/check-grants-live.py <out-dir>
   - a grant missing from the answer loses its card, and polling goes on;
   - when two cards end in one poll, focus on the first one's Revoke button
     moves to the Revoke button of the card that stays;
+  - a server clock that goes wrong or is set right changes both pages to match;
   - a grant with no card makes the page reload exactly once, even when the
     answer keeps listing it (no reload loop);
   - a relay session's idle time follows the answer, and a certificate grant
@@ -69,6 +70,7 @@ NEW = f"{9:032x}"
 PENDING_PAGE = "/pending.html"
 PENDING_EMPTY_PAGE = "/pending-empty.html"
 # Request ids of the "pending" fixture.
+PENDING_WRONG_PAGE = "/pending-clock-wrong.html"
 PENDING_IDS = [f"{n:032x}" for n in (2, 5, 8, 9)]
 NEW_REQUEST = f"{10:032x}"
 FOCUS_PAGE = "/focus.html"
@@ -238,7 +240,7 @@ class CheckError(Exception):
     """A step of the check itself failed (not a behaviour under test)."""
 
 
-def live_body(*grant_ids, idle_secs=None):
+def live_body(*grant_ids, idle_secs=None, clock_wrong=False):
     """The answer listing `grant_ids`, with a session under RELAY if `idle_secs` is set."""
     def sessions(grant):
         if idle_secs is None or grant != RELAY:
@@ -252,12 +254,13 @@ def live_body(*grant_ids, idle_secs=None):
         f'{{"grant_id":"{g}","relay_sessions":[{sessions(g)}],"proxy_calls":[]}}'
         for g in grant_ids
     )
-    return f'{{"grants":[{grants}]}}'.encode()
+    return f'{{"clock_wrong":{str(clock_wrong).lower()},"grants":[{grants}]}}'.encode()
 
 
-def pending_body(*ids, remaining=300):
+def pending_body(*ids, remaining=300, clock_wrong=False):
+    remaining = "null" if clock_wrong else remaining
     requests = ",".join(f'{{"id":"{i}","remaining":{remaining}}}' for i in ids)
-    return f'{{"requests":[{requests}]}}'.encode()
+    return f'{{"clock_wrong":{str(clock_wrong).lower()},"requests":[{requests}]}}'.encode()
 
 
 class Mock:
@@ -448,6 +451,7 @@ def run():
         try:
             run_checks(browser, mock, origin, url, out, listed, with_new, empty, check)
             check_decisions(browser, origin, check)
+            check_wrong_clock(browser, mock, origin, url, out, listed, check)
         finally:
             browser.close()
             server.shutdown()
@@ -492,6 +496,37 @@ def check_decisions(browser, origin, check):
               and page.locator('#approval a[href="/pending"]').count() == 1
               and ("Jan 1, 2030" in receipt) == (action == "approve")
               and ("No rule added" in receipt) == (action == "approve"), receipt)
+    page.close()
+
+
+def check_wrong_clock(browser, mock, origin, url, out, listed, check):
+    """The server's clock goes wrong, or is set right, while a page is open."""
+    load = partial(load_dom, browser)
+    grants = (RELAY, API, CERT)
+    # Only the first answer differs from the page, as a reload would bring the other page.
+    mock.set(200, lambda: live_body(*grants, clock_wrong=mock.count("/grants/live") == 1))
+    load(url, 12_000)
+    loads = mock.count(PAGE)
+    check("a clock gone wrong reloads the access page", loads == 2, f"{loads} page loads")
+
+    wrong = (out / PENDING_WRONG_PAGE.lstrip("/")).read_text()
+    for name, page, body, fresh, reviews in [
+        ("gone wrong", PENDING_PAGE, pending_body(*PENDING_IDS, clock_wrong=True), wrong, 0),
+        ("still wrong", PENDING_WRONG_PAGE, pending_body(*PENDING_IDS, clock_wrong=True), wrong, 0),
+        ("set right", PENDING_WRONG_PAGE, pending_body(*PENDING_IDS), listed, 4),
+    ]:
+        mock.set(200, body, fresh.encode())
+        dom = load(origin + page, 17_000)
+        got = (pending_cards(dom) == PENDING_IDS, ended_cards(dom), dom.count(" Review</button>"),
+               "clock is wrong" in dom, mock.count(page), len(re.findall(r"<button[^>]*disabled", dom)))
+        check(f"pending: a clock {name} shows what works, in place",
+              got == (True, [], reviews, reviews == 0, 1, 0), got)
+
+    page = browser.new_page(viewport={"width": 320, "height": 568})
+    for path in sorted(out.glob("*clock-wrong.html")):
+        page.goto(f"{origin}/{path.name}")
+        check(f"{path.stem} does not scroll sideways at 320",
+              page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "it does")
     page.close()
 
 

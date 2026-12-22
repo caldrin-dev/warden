@@ -210,6 +210,114 @@ async fn the_owner_can_give_nothing() {
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
 }
 
+/// Revoking and denying work meanwhile, so the owner must be able to reach them.
+#[tokio::test]
+async fn the_owner_pages_say_so_and_list_what_can_be_ended() {
+    let (broker, _, _) = with_grant().await;
+    let grants = broker.state().requests.grants_for(&bot()).await.unwrap();
+    let grant = &grants[0].grant.grant_id;
+    let (waiting, token) = broker.create_request("bot", signing()).await;
+    let page = |path: String| {
+        let broker = &broker;
+        async move { broker.get(&path).await }
+    };
+    let revoke = format!(r#"class="revoke" type="button" data-grant="{grant}""#);
+    let request = format!(r#"data-request="{}""#, waiting.id);
+    let now = broker.clock.now();
+
+    broker.clock.set(FAR_FUTURE);
+    let pending = page("/pending".to_owned()).await.body;
+    assert!(pending.contains("The server's clock is wrong"), "{pending}");
+    assert!(pending.contains(&request), "{pending}");
+    assert!(pending.contains(">Deny</button>"), "{pending}");
+    assert!(!pending.contains("Review</button>"), "{pending}");
+    let live = page("/pending/live".to_owned()).await.json();
+    assert_eq!(live["clock_wrong"], true, "{live}");
+    assert_eq!(
+        live["requests"],
+        json!([{"id": waiting.id, "remaining": null}])
+    );
+
+    let access = page("/grants".to_owned()).await.body;
+    assert!(access.contains("The server's clock is wrong"), "{access}");
+    assert!(access.contains(&revoke), "{access}");
+    assert!(!access.contains(r#"class="renew""#), "{access}");
+    let live = page("/grants/live".to_owned()).await.json();
+    assert_eq!(live["clock_wrong"], true, "{live}");
+    assert_eq!(live["grants"][0]["grant_id"], json!(grant), "{live}");
+
+    let link = page(format!("/approve/{token}")).await;
+    assert_eq!(link.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        link.body.contains("The server's clock is wrong"),
+        "{}",
+        link.body
+    );
+
+    let ended = broker
+        .post_json(&format!("/grants/{grant}/revoke"), &json!({}))
+        .await;
+    assert_eq!(ended.status, StatusCode::OK, "{}", ended.body);
+    let access = page("/grants".to_owned()).await.body;
+    assert!(!access.contains(&revoke), "{access}");
+    for time in [FAR_FUTURE, now] {
+        broker.clock.set(time);
+        let history = page("/history".to_owned()).await.body;
+        assert_eq!(
+            history.contains("The server's clock is wrong"),
+            time == FAR_FUTURE,
+            "{history}"
+        );
+        assert!(
+            history.contains("Revoked while the server's clock was wrong"),
+            "{history}"
+        );
+        assert!(!history.contains("9999"), "{history}");
+    }
+
+    let pending = page("/pending".to_owned()).await.body;
+    assert!(!pending.contains("clock is wrong"), "{pending}");
+    assert!(pending.contains("Review</button>"), "{pending}");
+    for path in ["/pending/live", "/grants/live"] {
+        let live = page(path.to_owned()).await.json();
+        assert!(live.get("clock_wrong").is_none(), "{live}");
+    }
+}
+
+/// Every grant that ever ran out by itself looks live by such a clock. Those that end
+/// last come first, so that the ones really live are never the ones left out.
+#[tokio::test]
+async fn the_grants_that_end_last_are_listed_first_and_the_list_is_bounded() {
+    let (broker, _, _) = with_grant().await;
+    let state = broker.state();
+    let live = state.requests.active_grants().await.unwrap();
+    for sql in [
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 120)
+         INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
+                               status, created_at, expires_at)
+         SELECT printf('%032x', i), agent, fingerprint, 'old' || i, body, 'old' || i,
+                'approved', created_at, expires_at FROM requests, n",
+        "INSERT INTO grants (id, request_id, agent, not_before, not_after, window_secs, view)
+         SELECT r.id, r.id, g.agent, g.not_before - 100000, g.not_after - 100000 - r.rowid,
+                g.window_secs, g.view
+         FROM grants g JOIN requests r ON r.dedupe_key LIKE 'old%'",
+    ] {
+        sqlx::query(sql).execute(&state.pool).await.unwrap();
+    }
+    assert_eq!(state.requests.active_grants().await.unwrap().len(), 1);
+
+    broker.clock.set(FAR_FUTURE);
+    let listed = state.requests.active_grants().await.unwrap();
+    assert_eq!(listed.len(), 100);
+    assert_eq!(listed[0].grant_id, live[0].grant_id);
+    assert!(listed.is_sorted_by(|a, b| a.not_after >= b.not_after));
+    let page = broker.get("/grants").await.body;
+    assert!(
+        page.contains("Only the 100 that end last are listed"),
+        "{page}"
+    );
+}
+
 #[tokio::test]
 async fn no_enrollment_code_is_made_and_others_are_kept() {
     let broker = TestBroker::new().await;

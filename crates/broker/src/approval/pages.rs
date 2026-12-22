@@ -24,6 +24,7 @@ mod grants;
 mod history;
 mod pending;
 mod release;
+mod server_clock;
 mod stated;
 #[cfg(test)]
 mod stated_tests;
@@ -42,6 +43,7 @@ use self::grants::grants;
 pub(super) use self::history::filtered as history_filtered;
 pub use self::history::history;
 pub use self::pending::pending;
+pub use self::server_clock::clock_wrong;
 use self::stated::stated_fields;
 
 /// The page of the header navigation a page is, marked `aria-current`.

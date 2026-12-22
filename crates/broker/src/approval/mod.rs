@@ -250,6 +250,9 @@ struct Enrolled {
 /// sessions and in-flight proxy calls.
 #[derive(Serialize)]
 struct LiveActivity<'a> {
+    /// The page is another one while the server's clock is wrong. Left out otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    clock_wrong: bool,
     grants: Vec<LiveGrant<'a>>,
 }
 
@@ -413,6 +416,11 @@ fn passkey_error(e: &PasskeyError) -> Response {
 // --- pages ------------------------------------------------------------------
 
 async fn approve_page(State(state): State<AppState>, Path(token): Path<String>) -> Response {
+    // Every request looks expired by such a clock, which is not why this one cannot be
+    // approved.
+    if state.clock.usable_now().is_none() {
+        return (StatusCode::SERVICE_UNAVAILABLE, pages::clock_wrong()).into_response();
+    }
     match state.requests.pending_for_token(&token).await {
         Ok(view) => {
             let can_remember = match state.requests.can_remember(&view.agent).await {
@@ -502,6 +510,7 @@ async fn grants_live(State(state): State<AppState>) -> Response {
     let sessions = state.requests.live_sessions().snapshot();
     let calls = state.requests.proxy_calls().snapshot();
     let live = LiveActivity {
+        clock_wrong: state.clock.usable_now().is_none(),
         grants: live_grants(&grants, &sessions, &calls, state.clock.now()),
     };
     Json(live).into_response()
@@ -541,6 +550,7 @@ async fn history_page(
         state.requests.link_hosts(),
         &filter,
         HISTORY_LIMIT,
+        state.clock.now(),
     )
     .into_response()
 }

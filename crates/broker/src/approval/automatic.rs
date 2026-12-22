@@ -10,12 +10,13 @@ use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{Access, AgentName, Id, Window};
 use webauthn_rs::prelude::PublicKeyCredential;
 
+use super::passkeys::PasskeyError;
 use super::{
     CeremonyStarted, DESTINATION_CHANGED, check_policy, done, grant, internal_page, json_error,
     not_approved, pages, passkey_error, request_error,
 };
 use crate::AppState;
-use crate::requests::automatic::{RuleInput, RulePlan};
+use crate::requests::automatic::{REVIEWED_RULE_CHANGED, RuleInput, RulePlan};
 use crate::requests::{AuditOutcome, PendingView, RequestError, sha256_hex};
 
 #[derive(Deserialize, Default)]
@@ -376,6 +377,10 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
         .await
     {
         Ok(passkey) => passkey,
+        // The passkey prompt was for a review that no longer holds.
+        Err(PasskeyError::WrongCeremony) => {
+            return json_error(StatusCode::CONFLICT, REVIEWED_RULE_CHANGED);
+        }
         Err(e) => return passkey_error(&e),
     };
     let result = if let Some((approval, view)) = body.input.approval.zip(reviewed.pending) {
@@ -414,6 +419,8 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
     };
     match result {
         Ok(()) => done("Automatic approval enabled."),
+        // The owner's input was fine when reviewed: what it applies to changed since.
+        Err(RequestError::Rejected(message)) => json_error(StatusCode::CONFLICT, message),
         Err(e) => request_error(&e),
     }
 }
