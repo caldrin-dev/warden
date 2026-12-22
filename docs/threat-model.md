@@ -426,9 +426,10 @@ change.
     expired nonces are swept. Other `Warden-*` header names are reserved
     and refused.
   - Before a signed request is verified, its body is read capped in size
-    (the route's limit, 16 KiB or 2 MiB for proxied calls; 413) and in time
-    (the larger of 10 s and the limit at 128 KiB/s: 10 s, or 16 s for
-    proxied calls; 408), so a caller that has an agent's public key cannot
+    (the route's limit: 16 KiB, 128 KiB for a release manifest, or 2 MiB
+    for proxied calls and commit signing; 413) and in time (the larger of
+    10 s and the limit at 128 KiB/s: 10 s, or 16 s for the 2 MiB routes;
+    408), so a caller that has an agent's public key cannot
     hold a connection or memory beyond that without a valid signature. A
     caller whose signature carries no enrolled key is refused before its body
     is read, whatever agent it names.
@@ -1040,7 +1041,8 @@ What holds:
   calls cannot fill the log; the count is written as one entry per agent per minute, when
   the minute that held it is over, and at a clean shutdown. Counts are kept in memory, so a
   crash can lose up to about the last minute and a quarter of them. A body over the route's
-  2 MiB limit is refused before the caller is known, and is not recorded, as on every route.
+  2 MiB limit is refused before the signature is verified (413 with an enrolled key, otherwise
+  401), and is not recorded, as on every route.
 - **An agent cannot approve it, and nothing renews by itself.** The owner authorizes a grant or an exact rule with a passkey.
   The agent can request another grant under an enabled rule. warden notifies the owner a few days before a grant ends, and the
   notification names only the agent.
@@ -1324,7 +1326,8 @@ What holds:
   may disagree with the row that was stored, which is the first answer. Beyond 30
   refusals a minute per agent they are counted in `github_token_refusals_held`, through the
   limiter commit signing uses, so refused calls cannot fill the log. A body over the route's
-  16 KiB limit is refused before the caller is known, and is not recorded, as on every route.
+  16 KiB limit is refused before the signature is verified (413 with an enrolled key, otherwise
+  401), and is not recorded, as on every route.
 - **An agent cannot approve it, and nothing renews by itself.** The owner authorizes a grant or an exact rule with a passkey.
   The agent can request another grant under an enabled rule. An agent may hold several grants, but two with the same extra permissions never cover the same
   repository: approving one ends the agent's overlapping ones with the same extras. As for commit signing, warden notifies the owner a few days before a grant

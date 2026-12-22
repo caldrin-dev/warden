@@ -110,7 +110,9 @@ The signing key must be one of:
 The broker refuses at enrollment RSA keys, ECDSA keys on other curves,
 security keys (`sk-ssh-ed25519@openssh.com`,
 `sk-ecdsa-sha2-nistp256@openssh.com`: they need a touch for every signature,
-and every API call is signed) and certificates. See
+and every API call is signed) and certificates. A P-256 key's point must be in
+uncompressed form, the one OpenSSH writes, so that each key has one
+fingerprint. See
 [section 9](#9-where-to-keep-the-signing-key) for how to create a key.
 
 ### Registering the key
@@ -494,8 +496,10 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 - **JSON.** Request and response bodies are JSON (UTF-8). Send
   `Content-Type: application/json` with every JSON body; without it the
   broker answers 415. Unknown fields in a request body are ignored.
-- **Size limits.** A request body is at most 16 KiB, except
-  `POST /v1/grants/{id}/http` which accepts 2 MiB. Over the limit is 413
+- **Size limits.** A request body is at most 16 KiB, except on
+  `POST /v1/grants/{id}/http` and `POST /v1/commit-signing/sign`, which accept
+  2 MiB, and `POST /v1/release/manifest`, which accepts 128 KiB (a manifest of
+  at most 64 KiB, as base64 in JSON). Over the limit is 413
   `{"error":"request body rejected"}`. This is checked before the signature
   is verified, so an oversized request signed with an enrolled key gets a 413,
   not a 401. With a key that is not enrolled, or whose agent is revoked, it
@@ -503,8 +507,8 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 - **Time limit.** The body of a signed request must arrive within a time
   that scales with the endpoint's size limit: the larger of 10 seconds and
   the limit at 128 KiB per second, counted from when the broker starts
-  reading it. That is 10 seconds for the 16 KiB endpoints and 16 seconds for
-  `POST /v1/grants/{id}/http` (2 MiB). A body still incomplete then is
+  reading it. That is 10 seconds for the 16 KiB and 128 KiB endpoints and 16
+  seconds for the two 2 MiB ones. A body still incomplete then is
   `408 {"error":"request body timed out"}`, also before the signature is
   checked. Send the body at once: sign it buffered, not streamed slowly.
 - **Load limits.** The broker reads at most 32 MiB of signed request bodies

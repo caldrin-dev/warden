@@ -53,6 +53,12 @@ pub enum PublicKeyError {
     /// algorithm name as written.
     #[error("unsupported key type {0}; use ssh-ed25519 or ecdsa-sha2-nistp256")]
     Unsupported(String),
+    /// A P-256 key whose point is not in uncompressed form.
+    #[error(
+        "this P-256 key's point is not in uncompressed form: give the public key line as \
+         OpenSSH writes it (ssh-keygen -y, or the .pub file)"
+    )]
+    CompressedPoint,
     /// The key is the published test key of the protocol document.
     #[error("this is the published test key from the protocol document; generate your own")]
     PublishedTestKey,
@@ -65,6 +71,7 @@ impl From<SigningKeyError> for PublicKeyError {
             SigningKeyError::SecurityKey => Self::SecurityKey,
             SigningKeyError::Certificate => Self::Certificate,
             SigningKeyError::Unsupported(algorithm) => Self::Unsupported(algorithm),
+            SigningKeyError::CompressedPoint => Self::CompressedPoint,
             SigningKeyError::PublishedTestKey => Self::PublishedTestKey,
         }
     }

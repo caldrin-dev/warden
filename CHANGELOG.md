@@ -104,6 +104,9 @@ All notable changes to this project are recorded here. The format follows
   signature. A request whose key is not enrolled gets a 401 before its body is
   read, and the answer no longer depends on whether the agent it names exists.
   The log line of a refused signed request adds the key's fingerprint.
+- Enrollment refuses an `ecdsa-sha2-nistp256` public key whose point is not in
+  the uncompressed form OpenSSH writes, so a key has one fingerprint and stays
+  with one agent. `warden` refuses such a line too.
 - Bodies sent with one agent's key may take at most 8 MiB of the 32 MiB the
   broker reads before checking signatures, so one agent cannot use it all.
   Beyond that the agent gets a 503 and can try again (#260).
