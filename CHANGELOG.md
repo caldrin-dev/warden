@@ -29,6 +29,15 @@ All notable changes to this project are recorded here. The format follows
   relay on, its host key is in a directory that others can write to. Before,
   only the database's directory was checked. `warden-server doctor` checks
   each separate directory too.
+- The 1Password vault's id is looked up again after a minute, so a vault that was
+  renamed or replaced stops serving policy without a restart.
+- While 1Password Connect is failing, requests that wait for the same vault lookup share
+  its outcome instead of each trying in turn.
+- While Connect cannot answer the vault lookup (no connection, a cut answer or a server
+  error), warden keeps using the last vault id, for up to five minutes after Connect gave
+  it. Any other failed lookup drops the id at once.
+- A commit signature reads the item list once and at most four release signing items at
+  a time, and is refused if reading the keys takes more than 20 seconds.
 - The server refuses to start when one of those directories, or the
   database's, belongs to a user other than warden's and root.
 - `WARDEN_GITHUB_REQUEST_ALL` accepts only `1`, or nothing for off. Any
@@ -45,15 +54,6 @@ All notable changes to this project are recorded here. The format follows
   the repository out, `warden list` says it could not be read, and both still
   print everything else. The limit is separate from the one on GitHub tokens,
   and names that differ only in case now share one answer (#254).
-- The 1Password vault's id is looked up again after a minute, so a vault that was
-  renamed or replaced stops serving policy without a restart.
-- While 1Password Connect is failing, requests that wait for the same vault lookup share
-  its outcome instead of each trying in turn.
-- While Connect cannot answer the vault lookup (no connection, a cut answer or a server
-  error), warden keeps using the last vault id, for up to five minutes after Connect gave
-  it. Any other failed lookup drops the id at once.
-- A commit signature reads the item list once and at most four release signing items at
-  a time, and is refused if reading the keys takes more than 20 seconds.
 - New requests refuse free text (goal, session label, working directory) with
   a space other than U+0020, a blank, unassigned or private-use character, more
   than 4 combining marks in a row, or a combining mark or emoji presentation
@@ -108,6 +108,17 @@ All notable changes to this project are recorded here. The format follows
   requests: `warden-server agent revoke` ends its access.
 - Automatic approval checks dated ahead of a corrected clock no longer count
   towards an agent's limit.
+- Commit signing refuses a key that is also a release signing key, at approval and for
+  each signature. It also refuses while a release signing key cannot be read
+  ([#217](https://github.com/caldrin-dev/warden/issues/217)). Check the
+  `commit-signing` line of `warden-server doctor` after upgrading.
+- warden refuses every request while the Connect token sees more than one vault with
+  the configured name, and `connect.vault` fails in doctor. Before upgrading, check that
+  only one has it.
+- An item that Connect reports as archived or deleted counts as absent, and the
+  `connect.items` check of doctor says how many it ignored. An item in a state that
+  Connect does not document refuses every request that reads items with its tag. See
+  [upgrade notes](docs/upgrading.md#1password-items-and-signing-keys) before upgrading.
 - `warden ssh` and `warden ssh-config` accept only the host keys pinned in the
   grant, and no longer also those in the machine's global `known_hosts`. The
   `ssh` commands in the agent protocol do the same.
@@ -123,17 +134,6 @@ All notable changes to this project are recorded here. The format follows
   and refuses to move the image tag of a published version.
   `scripts/sign-release.sh` also requires GitHub to hold the same signed
   tag object and the image to be pullable without an account.
-- Commit signing refuses a key that is also a release signing key, at approval and for
-  each signature. It also refuses while a release signing key cannot be read
-  ([#217](https://github.com/caldrin-dev/warden/issues/217)). Check the
-  `commit-signing` line of `warden-server doctor` after upgrading.
-- warden refuses every request while the Connect token sees more than one vault with
-  the configured name, and `connect.vault` fails in doctor. Before upgrading, check that
-  only one has it.
-- An item that Connect reports as archived or deleted counts as absent, and the
-  `connect.items` check of doctor says how many it ignored. An item in a state that
-  Connect does not document refuses every request that reads items with its tag. See
-  [upgrade notes](docs/upgrading.md#1password-items-and-signing-keys) before upgrading.
 - The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
   (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
   change needs no database migration.
