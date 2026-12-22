@@ -273,10 +273,10 @@ pub(crate) enum SetupWhat {
         local: bool,
         /// Remove what this command wrote to the global configuration, or with --local
         /// to this repository's, and put back what it replaced. Leaves what was changed
-        /// since and, if git now goes by another signing program or format, the settings
-        /// that one needs to go on signing. Other repositories may rely on the global
-        /// ones: only the current one is named. What warden 0.27 or older replaced was
-        /// not recorded: it says so. Needs no grant.
+        /// since and, naming the file, what another signer may need that a configuration
+        /// file it can reach chooses. Other repositories may rely on the global settings:
+        /// it says how to check them. What warden 0.27 or older replaced was not
+        /// recorded: it says so. Needs no grant.
         #[arg(long)]
         undo: bool,
     },

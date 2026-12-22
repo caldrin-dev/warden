@@ -4,6 +4,7 @@
 //! `--local`, and records there what it wrote and replaced, which [`undo`] goes by (see
 //! [`record`]). It writes nothing else: no hook, no alias, no key.
 
+mod reach;
 mod record;
 mod signers;
 
@@ -12,12 +13,14 @@ use std::process::Command;
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use warden_broker_proto::commit_signing::NO_ACTIVE_GRANT;
 
-pub use self::record::finished_key;
 use self::record::{Record, Replaced};
+pub use self::record::{finished_key, wrote_key};
 use self::signers::{Chosen, relied_on_global};
 use crate::client::Client;
 use crate::doctor::github::{Entry, is_in, places, signing_entries};
-use crate::doctor::signing::{covers, later_action, not_in_force, own_choices, signs_commits};
+use crate::doctor::signing::{
+    covers, is_wardens_program, later_action, not_in_force, own_choices, signs_commits,
+};
 pub use crate::git_settings::Scope;
 use crate::git_settings::{
     bool_values, ensure_exists, ensure_readable, is_warden, left_elsewhere, matching, quoted,
@@ -289,9 +292,10 @@ fn write(scope: Scope, setting: Setting, value: &str, older: bool) -> Result<()>
 }
 
 /// Take out of `scope` what [`run`] wrote there, and put back what it replaced, as it
-/// recorded. A setting changed since is left as it is, and so are those that a signer
-/// chosen since needs, in whatever file git reads it: without them, git would stop signing
-/// with it. For a global undo, one that the current repository chose does not count.
+/// recorded. A setting changed since is left as it is. So are those that another signer may
+/// need, as without them git would stop signing with it: one that any file undo can reach
+/// chooses, whether or not git reads that file here (see [`reach`]). For a global undo, one
+/// that the current repository chose does not count.
 ///
 /// An older version of warden kept no record. It wrote all four settings, so those with
 /// the only value it ever gave them go, but the key, which could be anyone's, stays. What
@@ -309,14 +313,18 @@ pub fn undo(scope: Scope) -> Result<()> {
         signing_entries(&[]).map_err(|reason| anyhow!("{reason}, so nothing was changed"))?;
     let older = is_older(&current);
     let is_set_up = older || current.iter().any(|setting| !setting.record.is_gone());
-    let chosen = Chosen::anywhere(&current, older, &covered(&before, scope));
+    let chosen = if is_set_up {
+        Chosen::anywhere(scope, &current)?
+    } else {
+        Chosen::in_file(&current)
+    };
     // `commit.gpgsign` goes first: whether it is still needed depends on the others, which
     // an undo that is run again after an interruption must find as they are now.
     let mut in_order: Vec<&Setting> = current.iter().collect();
     in_order.sort_by_key(|setting| setting.name != SIGN_COMMITS);
     let mut lost = Vec::new();
     for setting in in_order {
-        if undo_setting(scope, setting, older, chosen)? && setting.is_unknown() {
+        if undo_setting(scope, setting, older, &chosen)? && setting.is_unknown() {
             lost.push(format!("{} {}", setting.name, quoted(&setting.values)));
         }
     }
@@ -331,7 +339,9 @@ pub fn undo(scope: Scope) -> Result<()> {
     // This file has none any more.
     let elsewhere: Vec<&Entry> = found
         .iter()
-        .filter(|entry| entry.key == PROGRAM && is_warden(&entry.value) && is_in(entry, scope))
+        .filter(|entry| entry.key == PROGRAM && is_in(entry, scope))
+        // By the record that was there before: it is gone from this file.
+        .filter(|entry| is_wardens_program(&before, &entry.value))
         .collect();
     if !elsewhere.is_empty() {
         println!("{}", left_elsewhere(scope, &places(&elsewhere)));
@@ -349,7 +359,15 @@ pub fn undo(scope: Scope) -> Result<()> {
     {
         println!("{relied}");
     }
-    say_what_signs(scope, signs_commits(&covered(&found, scope)), &lost);
+    let signs = signs_commits(&covered(&found, scope));
+    if scope == Scope::Global && !signs && signs_commits(&covered(&before, scope)) {
+        println!(
+            "A repository whose own configuration names another signer, but not commit.gpgsign, no \
+             longer signs every commit. To check, run `git config --get commit.gpgsign` there: \
+             unless it says true, set gpg.format and commit.gpgsign in that repository"
+        );
+    }
+    say_what_signs(scope, signs, &lost);
     Ok(())
 }
 
@@ -391,8 +409,8 @@ fn say_what_signs(scope: Scope, signs: bool, lost: &[String]) {
 }
 
 /// Undo one setting and say what became of it. Whether warden's value was removed, which
-/// it is not where the signer `chosen` since needs it.
-fn undo_setting(scope: Scope, setting: &Setting, older: bool, chosen: Chosen) -> Result<bool> {
+/// it is not where a signer that is `chosen` may need it.
+fn undo_setting(scope: Scope, setting: &Setting, older: bool, chosen: &Chosen) -> Result<bool> {
     let Setting {
         name,
         values,
@@ -408,7 +426,9 @@ fn undo_setting(scope: Scope, setting: &Setting, older: bool, chosen: Chosen) ->
         _ => None,
     };
     let undone = setting.undone(written.filter(|_| older));
-    let needed = chosen.needs(name).filter(|_| undone.is_some());
+    // Where what was replaced is the same, it is put back whoever needs it.
+    let changes = undone.as_ref().is_some_and(|undone| undone != values);
+    let needed = chosen.needs(name).filter(|_| changes);
     let undone = undone.filter(|_| needed.is_none());
     if let Some(undone) = &undone {
         set_values(scope, name, values, undone)?;
@@ -424,7 +444,7 @@ fn undo_setting(scope: Scope, setting: &Setting, older: bool, chosen: Chosen) ->
         if values.is_empty() {
             println!("{name}: already gone");
         } else {
-            let why = if let Some(needed) = needed {
+            let why = if let Some(needed) = &needed {
                 needed
             } else if record.is_none() {
                 "as an older version of warden did not record whether it wrote it"

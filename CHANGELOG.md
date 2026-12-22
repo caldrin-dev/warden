@@ -12,8 +12,10 @@ All notable changes to this project are recorded here. The format follows
   the setup out again. They put back what setup replaced, leave what was changed since and say
   what they did. `setup git` now records in the same git configuration file what it replaced,
   and `setup github` keeps the helpers and the `useHttpPath` it found, where git ignores them.
-  Someone who chose another signing program or format since, in whatever file, keeps signing with
-  it, and a global undo names the current repository if its own signer relied on what was removed.
+  `setup git --undo` leaves `gpg.format` and `commit.gpgsign`, and names the file, when any
+  configuration file it can reach may have another signer that relies on them, also one included
+  under a condition that does not hold there. A global undo cannot look into other repositories: it
+  says how to check them, and names the current one if its own signer relied on what was removed.
   Neither undo changes anything when a global configuration file cannot be read. A setup by 0.27 or
   earlier can be undone too, also after this version's setup ran over it, but what it replaced
   was not recorded: undo names what it removed and says when commits are now unsigned. It also

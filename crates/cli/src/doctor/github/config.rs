@@ -255,15 +255,31 @@ fn bool_values(configure: &impl Fn(&mut Command), key: &str) -> Result<Vec<Strin
 
 /// Git's settings for signing commits, every value of each in the order git reads them,
 /// `kind` being further options of `git config`. `commit.gpgsign` is `true` or `false`.
-/// With them comes warden's record of a finished setup, which is no setting of git's.
+/// With them comes warden's record of the program it wrote and of a finished setup, which
+/// are no settings of git's.
 pub fn signing_entries(kind: &[&str]) -> Result<Vec<Entry>, String> {
     let configure = |_: &mut Command| {};
     let mut found = entries(
         &configure,
         kind,
-        r"^(gpg\.format|gpg\.ssh\.program|user\.signingkey|warden\.gpg\.ssh\.program\.finished)$",
+        r"^(gpg\.format|gpg\.ssh\.program|user\.signingkey|warden\.gpg\.ssh\.program\.(wrote|finished))$",
     )?;
     let kind = [kind, &["--type=bool"]].concat();
     found.extend(entries(&configure, &kind, r"^commit\.gpgsign$")?);
     Ok(found)
+}
+
+/// Every setting that chooses what git signs with, in any format, and every include with
+/// its path, whether or not its condition holds: those of `file`, with `~` in a path
+/// resolved, or as written in each file that git starts from. No include is followed.
+pub fn signer_entries(file: Option<&str>) -> Result<Vec<Entry>, String> {
+    let mut kind = vec!["--no-includes"];
+    if let Some(file) = file {
+        kind.extend(["--type=path", "--file", file]);
+    }
+    entries(
+        &|_: &mut Command| {},
+        &kind,
+        r"^(include(if\..*)?\.path|gpg\.format|gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand|user\.signingkey)$",
+    )
 }

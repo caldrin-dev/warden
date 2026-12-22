@@ -9,7 +9,7 @@ use super::github::{Entry, READ_GIT, Source, places, signing_entries};
 use crate::client::CallError;
 use crate::exe_path::{self, Problem};
 use crate::git_settings::{Scope, is_warden};
-use crate::setup_git::{FORMAT, KEY, PROGRAM, SIGN_COMMITS, finished_key};
+use crate::setup_git::{FORMAT, KEY, PROGRAM, SIGN_COMMITS, finished_key, wrote_key};
 
 /// The name of the check of git's signing setup.
 pub const GIT_SIGNING: &str = "git.signing";
@@ -142,6 +142,14 @@ pub fn not_in_force<'a>(
         .collect()
 }
 
+/// Whether `program` is a warden, by its name or by a record of setup among `found`.
+pub fn is_wardens_program(found: &[Entry], program: &str) -> bool {
+    is_warden(program)
+        || found
+            .iter()
+            .any(|entry| entry.key == wrote_key(PROGRAM) && entry.value == program)
+}
+
 /// The current repository's own settings that git goes by instead of `wanted`, which a
 /// global setup wrote. Another warden is none: git signs through warden with it.
 pub fn own_choices<'a>(found: &'a [Entry], wanted: &[(&str, String)]) -> Vec<&'a Entry> {
@@ -151,7 +159,7 @@ pub fn own_choices<'a>(found: &'a [Entry], wanted: &[(&str, String)]) -> Vec<&'a
             in_force(found, name).filter(|entry| {
                 entry.source.is_repository()
                     && entry.value != *value
-                    && !(entry.key == PROGRAM && is_warden(&entry.value))
+                    && !(entry.key == PROGRAM && is_wardens_program(found, &entry.value))
             })
         })
         .collect()

@@ -1083,16 +1083,27 @@ repository itself with `--local`: then it fails, until `warden setup git --local
 `warden setup git --undo` takes it out again, or with `--local` out of the repository's
 configuration. It needs no grant. Setup records what it wrote and what it replaced in `[warden
 "<setting>"]` sections of the same file, which git ignores, and undo goes by that record: it puts
-the replaced values back, leaves a setting that was changed since, and says which. If git now goes
-by another `gpg.ssh.program` than warden, or by none, undo also leaves `gpg.format` and
-`commit.gpgsign`, which your own signer needs, so that your commits do not become unsigned. If
-`gpg.format` is no longer `ssh`, it leaves `commit.gpgsign`. Both hold wherever you chose the signer:
-in the same file, in one that it includes or in the other global file.
+the replaced values back, leaves a setting that was changed since, and says which.
 
-Other repositories may name a signer of their own and rely on the global `gpg.format` and
-`commit.gpgsign`: set both in each of them before a global undo, which names only the repository it
-is run in. What it says of whether commits are signed does not cover repositories with settings of
-their own.
+So that nobody's commits silently become unsigned, undo removes `gpg.format` and `commit.gpgsign`, or
+puts back what they were, only when no configuration it can reach may rely on them. It looks for a
+signing program, a `user.signingkey` or a `gpg.format` that is not warden's in:
+
+- the file it changes, where having no `gpg.ssh.program` or `gpg.format` any more counts too;
+- every file which that one includes, directly or through another, also under an `includeIf` that
+  does not hold where you run undo;
+- for a global undo, the system's file and both global ones, and for `--local`, the `config.worktree`
+  of each worktree, with what they include;
+- git's environment.
+
+Where it finds one, or cannot read one of those files, it leaves the settings that signer may need
+and names the file. That can be more than you want: if nothing there signs by them, remove them with
+`git config --global --unset commit.gpgsign` and the same for `gpg.format`, or with `--local`.
+
+A global undo cannot look into your other repositories. One that names a signer of its own but relies
+on the global `gpg.format` and `commit.gpgsign` no longer signs every commit after it, and undo names
+only the repository it is run in. To check another, run `git config --get commit.gpgsign` there:
+unless it says `true`, set both settings in that repository.
 
 Undo changes nothing and exits 1 when git's configuration cannot be read, also when a global file is
 there but you may not read it.

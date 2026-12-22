@@ -1,8 +1,10 @@
 //! Reading and changing one of git's configuration files with `git config`, for `warden
 //! setup`. A file that it includes is not read as part of it.
 
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -45,10 +47,18 @@ pub fn is_warden(program: &str) -> bool {
 /// Refuse outside a git repository when `scope` is one's, before anything is read or
 /// written.
 pub fn ensure_exists(scope: Scope) -> Result<()> {
-    if scope == Scope::Global {
-        return Ok(());
+    if scope == Scope::Local {
+        common_dir()?;
     }
-    let out = Command::new("git")
+    Ok(())
+}
+
+/// The directory of the current repository that its worktrees share.
+///
+/// # Errors
+/// If there is no repository here that git can use.
+pub fn common_dir() -> Result<PathBuf> {
+    let mut out = Command::new("git")
         .args(["rev-parse", "--git-common-dir"])
         .output()
         .context("cannot run git")?;
@@ -58,11 +68,15 @@ pub fn ensure_exists(scope: Scope) -> Result<()> {
          repository to set up: {}",
         String::from_utf8_lossy(&out.stderr).trim()
     );
-    Ok(())
+    if out.stdout.last() == Some(&b'\n') {
+        out.stdout.pop();
+    }
+    Ok(OsString::from_vec(out.stdout).into())
 }
 
-/// The files that git takes for its global configuration, there or not.
-fn global_files() -> Vec<PathBuf> {
+/// The files that git takes for its global configuration, there or not, in the order it
+/// reads them. The last one there is what `git config --global` changes.
+pub fn global_files() -> Vec<PathBuf> {
     let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
     if let Some(only) = std::env::var_os("GIT_CONFIG_GLOBAL") {
         return vec![only.into()];
@@ -86,21 +100,33 @@ pub fn ensure_readable(scope: Scope) -> Result<()> {
         return Ok(());
     }
     for path in global_files() {
-        let opened = File::open(&path).and_then(|file| file.metadata());
-        let why = match opened {
-            Ok(meta) if meta.is_dir() => "it is a directory".to_owned(),
-            Ok(_) => continue,
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                continue;
-            }
-            Err(e) => e.to_string(),
-        };
-        bail!(
-            "cannot read {}, which is git's global configuration, so nothing was changed: {why}",
-            path.display()
-        );
+        if let Err(why) = is_there(&path) {
+            bail!(
+                "cannot read {}, which is git's global configuration, so nothing was changed: \
+                 {why}",
+                path.display()
+            );
+        }
     }
     Ok(())
+}
+
+/// Whether there is a configuration file at `path`: git goes on without one that is not
+/// there. The error says why one that is there cannot be read.
+pub fn is_there(path: &Path) -> Result<bool, String> {
+    // Before it is opened, which would wait for whatever writes to a pipe.
+    let opened = match path.metadata() {
+        Ok(meta) if meta.is_dir() => return Err("it is a directory".to_owned()),
+        Ok(meta) if meta.is_file() => File::open(path),
+        Ok(_) if path == Path::new("/dev/null") => return Ok(false),
+        Ok(_) => return Err("it is not a regular file".to_owned()),
+        Err(e) => Err(e),
+    };
+    match opened {
+        Ok(_) => Ok(true),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn git_config(scope: Scope, args: &[&str]) -> Result<Output> {

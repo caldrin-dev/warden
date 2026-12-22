@@ -268,10 +268,12 @@ they replaced, so it cannot be put back:
 
 - `warden setup git --undo` lists what it removed and says if commits are now unsigned. If you
   signed over SSH before warden, set `gpg.format`, `user.signingkey`, `commit.gpgsign` and
-  `gpg.ssh.program` again. If git now goes by another signing program or format, it leaves the
-  settings that one needs. Other repositories may name a signer of their own and rely on the global
-  `gpg.format` and `commit.gpgsign`: set both there. It leaves `user.signingkey` as it is, unless this version's setup
-  found the broker's own key there: then it removes it.
+  `gpg.ssh.program` again. If a configuration file it can reach may have another signer that relies
+  on `gpg.format` or `commit.gpgsign`, it leaves them and names the file. It cannot look into your
+  other repositories: where one names a signer of its own, run `git config --get commit.gpgsign`
+  there, and unless it says `true`, set `gpg.format` and `commit.gpgsign` in it. It leaves
+  `user.signingkey` as it is, unless this version's setup found the broker's own key there: then it
+  removes it.
 - `warden setup github --undo` may remove a `useHttpPath = true` that was yours, as it looks the
   same as warden's. Set `credential.https://github.com.helper` and
   `credential.https://github.com.useHttpPath` again if you had them.

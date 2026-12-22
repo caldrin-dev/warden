@@ -50,7 +50,8 @@ pub(super) struct Replaced {
     pub(super) unknown: bool,
 }
 
-fn wrote_key(name: &str) -> String {
+/// The key that holds the values setup wrote to the setting `name`.
+pub fn wrote_key(name: &str) -> String {
     format!("warden.{name}.wrote")
 }
 
