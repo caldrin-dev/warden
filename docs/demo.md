@@ -6,7 +6,7 @@ you approve with a passkey, and the audit log shows it.
 **It is not secure for real use**: keep real secrets away from it.
 
 You need a browser on the same machine that can create a passkey.
-Allow under five minutes: seconds of measured machine time, the rest estimated reading.
+Allow about five minutes.
 
 ## Get it
 
@@ -43,6 +43,8 @@ gh attestation verify "warden-$version-$platform.tar.gz" --owner "$publisher" \
   --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
   --source-ref "refs/tags/v$version"
 ```
+
+If either check fails, run nothing from this folder.
 
 Then start the demo:
 

@@ -109,7 +109,8 @@ packages of the same binary, which bring in what it needs. Download one, check i
 same way, and install it. Nothing updates it for you, because there is no package
 repository, so install the next release's package yourself. The file is
 `warden_${version}_amd64.deb` or `..._arm64.deb`; on Fedora or RHEL it is
-`warden-$version-1.x86_64.rpm` or `...aarch64.rpm`, installed with `dnf install`.
+`warden-$version-1.x86_64.rpm` or `...aarch64.rpm`, and the last command is
+`sudo dnf install "./$file"`. If the check fails, install nothing.
 Releases up to 0.22.0 need `publisher=pecheriere`.
 
 ```sh
