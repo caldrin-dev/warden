@@ -8,6 +8,21 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- The owner gets a notification when warden refuses the audit log because it was cut,
+  replaced or changed, and another kind when the log could not be checked or written for
+  5 minutes, as with a full disk or a lock that is never released: when it begins and once
+  a day while it lasts, also from a server that does not start because of it. Migration
+  0019 stores when each was last sent. If the database cannot store that, a server that
+  cannot open its log stays up for up to an hour after the notification, so that its own
+  exits do not repeat it. It tries the log again every 15 s and starts once the log opens and
+  the database can be written. A stop signal ends it at once, and something that stops and
+  restarts it meanwhile, such as a monitor that acts on the health check, can still repeat the
+  notification at each start.
+- `warden-server doctor` has a new check, `audit.log`, which fails when warden refuses the
+  audit log, could not check, write or create it, or has no disk space for it, and says what
+  to do.
+- A running server now also refuses a symbolic link put in place of its audit log, as it
+  already did when it starts.
 - `warden status` shows the goal and session label of each of the agent's live
   grants, and the methods and path of an API grant. `GET /v1/grants` returns the
   `goal` and `session` for it; an older broker or CLI works without them.
