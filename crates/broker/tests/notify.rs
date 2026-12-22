@@ -10,6 +10,7 @@ use warden_broker::config::SecretUrl;
 use warden_broker::notify::{
     ChannelSettings, Doorbell, Fallback, HaWebhook, Notifier, NotifyError, Ntfy, doorbell,
 };
+use warden_broker::testkit::ClosedPort;
 use warden_broker::testkit::wait::HANG;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Goal, TargetName, UnixUser, Window};
 use wiremock::matchers::{body_json, header, method, path};
@@ -229,12 +230,9 @@ async fn webhook_url_not_in_error_messages() {
     let err = ha(&redirect).ring(&bell()).await.unwrap_err();
     assert!(matches!(err, NotifyError::Status { status: 302, .. }));
 
-    // Connection failure: the transport error must not echo the URL.
-    let dead = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}", l.local_addr().unwrap())
-    };
-    let url = Url::parse(&format!("{dead}/api/webhook/{HOOK_ID}")).unwrap();
+    // Connection refused: the transport error must not echo the URL.
+    let dead = ClosedPort::hold();
+    let url = dead.url().join(&format!("api/webhook/{HOOK_ID}")).unwrap();
     let n = HaWebhook::new(SecretUrl::new(url)).unwrap();
     let err = n.ring(&bell()).await.unwrap_err();
     assert!(matches!(err, NotifyError::Request { .. }));
