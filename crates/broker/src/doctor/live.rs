@@ -11,7 +11,10 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use tokio::net::TcpStream;
 use warden_broker_proto::doctor::Report;
 
-use super::{Environment, ListenerProbe, PasskeyProbe, PathFacts, examine, invalid_config_report};
+use super::{
+    AuditLogProbe, Environment, ListenerProbe, PasskeyProbe, PathFacts, audit_log, examine,
+    invalid_config_report,
+};
 use crate::approval::passkeys;
 use crate::config::{BackendSettings, Config};
 use crate::health::probe_target;
@@ -177,6 +180,10 @@ impl Environment for Live {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
             _ => count_waiting_read_only(db).await,
         }
+    }
+
+    async fn audit_log(&self, db: &Path, audit: &Path) -> AuditLogProbe {
+        audit_log::probe(db, audit).await
     }
 
     async fn listener(&self, addr: SocketAddr) -> ListenerProbe {

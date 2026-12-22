@@ -109,9 +109,9 @@ impl Requests {
     }
 }
 
-/// Expire due pending requests, forget expired nonces and record held-back
-/// limit refusals every `every` until `shutdown` changes (or its sender is
-/// dropped). Failures are logged and never end the loop.
+/// Expire due pending requests, forget expired nonces, record held-back
+/// limit refusals and check the audit log every `every` until `shutdown` changes (or
+/// its sender is dropped). Failures are logged and never end the loop.
 pub async fn sweep_loop(
     requests: Requests,
     every: Duration,
@@ -142,6 +142,9 @@ pub async fn sweep_loop(
                 // On its own task too: it waits for the notification channels.
                 let noticing = requests.clone();
                 drop(tokio::spawn(async move { noticing.notify_ending_grants().await }));
+                // And this waits for both.
+                let checking = requests.clone();
+                drop(tokio::spawn(async move { checking.check_audit_log().await }));
             }
             // Any change, or the sender going away, means stop.
             _ = shutdown.changed() => {

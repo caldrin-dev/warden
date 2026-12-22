@@ -252,8 +252,10 @@ impl Requests {
         let raw = serde_json::to_string(limit)?;
         let changed = sqlx::query("UPDATE automatic_rules SET file_limit = ?, generation = generation + 1 WHERE id = ? AND generation = ? AND state = 'enabled'")
             .bind(&raw).bind(rule.id.as_str()).bind(rule.generation).execute(&mut *tx).await?;
+        // The caller holds `recorded_change`, so no rule is enabled or reduced meanwhile:
+        // this one was stopped since it was read, and there is nothing left to reduce.
         if changed.rows_affected() != 1 {
-            return Err(RequestError::AlreadyDecided);
+            return Ok(());
         }
         let mut events = vec![AuditEvent::GithubRuleReduced {
             rule_id: rule.id.clone(),

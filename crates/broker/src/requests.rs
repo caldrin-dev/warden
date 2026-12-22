@@ -46,6 +46,7 @@ pub use self::revocation::{
 };
 pub(crate) use self::transition::{begin, detached, note_if_not_applied, record};
 
+mod audit_notices;
 pub(crate) mod automatic;
 mod bus;
 mod clock;
@@ -67,6 +68,8 @@ mod release_steps;
 mod release_version;
 mod renewal;
 
+pub use self::audit_notices::Teller;
+pub(crate) use self::audit_notices::{NotStarted, TRY_AGAIN, Trouble, trouble_read_only};
 pub use self::bus::StatusBus;
 pub(crate) use self::clock::{CLOCK_WRONG, LISTED_BY_WRONG_CLOCK, is_unusable, over_by};
 pub use self::clock::{Clock, FAR_FUTURE, SystemClock};
@@ -420,6 +423,9 @@ pub struct Requests {
     native_refusals: Arc<Throttle<DelegateName, u64>>,
     /// Held while writing the waiting audit entries to the log.
     entry_writer: Arc<tokio::sync::Mutex<()>>,
+    /// What is wrong with the audit log, and when the owner was told. Held while
+    /// checking the log and telling them.
+    log_watch: Arc<tokio::sync::Mutex<audit_notices::LogWatch>>,
     /// How long a change waits for its entries to be written, when a test has
     /// shortened it: see [`Requests::set_audit_write_wait`].
     #[cfg(feature = "testkit")]
@@ -581,6 +587,7 @@ impl Requests {
             ),
             proxy_calls: CallSlots::new(calls.max_calls_per_agent, calls.max_calls),
             entry_writer: Arc::default(),
+            log_watch: Arc::default(),
             #[cfg(feature = "testkit")]
             write_wait: Arc::new(tokio::sync::RwLock::new(revocation::WRITE_WAIT)),
             recorded_change: Arc::default(),
