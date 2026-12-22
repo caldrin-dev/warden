@@ -1,5 +1,18 @@
 # Security assessment
 
+**2026-12-22, notice of a refused or unavailable audit log.** The owner is now notified when
+warden refuses an audit log that was cut, replaced or changed, and when it could not check or
+write the log for 5 minutes, as with a full disk: when it begins and daily while it lasts, also
+by a server that does not start because of it. Before, both showed only as failing requests and
+in the server's log. Neither is sent more than once an hour while the database can store when
+the owner was last told, however often the server is restarted. If it cannot, a server that does
+not start stays up for up to an hour after a notice, so that its own exits do not repeat it. That
+limit does not hold against something that stops the server during that hour and starts it again,
+such as a monitor that restarts it because its health check fails: each start can then send the
+notice again. Risk 15 keeps its rating: the notice makes such a change harder to miss, but
+whoever controls the host can still
+[stop the server or change the database too](threat-model.md#what-the-audit-log-can-miss).
+
 **2026-12-22, number of unverified bodies.** The broker now reads at most 32
 bodies at once with one agent's key before their signatures are verified, so
 that small slow bodies sent with one key cannot hold all of the agent API's
@@ -318,7 +331,7 @@ decision by the maintainer, and stay open until then.
 | F1 | **The design overstated the approval binding.** It said the passkey signs a hash of the request and window. It signs a random challenge from `webauthn-rs`, and the binding is state on the server ([`approval/passkeys.rs`](../crates/broker/src/approval/passkeys.rs)). The threat model already said so. A broker that is trusted loses nothing, but the signature alone does not prove what was approved, so the audit trail cannot be checked that way either. | Document corrected. A signature over the request was [considered and not planned](design/passkey-binding.md). |
 | F2 | **The design said a CA rotation procedure was documented. It was not.** | [Added](assurance-case.md#the-ssh-ca-key). Not yet run against a live deployment. |
 | F3 | **Nothing limits how many requests an agent makes.** Dedupe is per target, and per secret and scope for API requests, so an agent can vary the path prefix, or cancel and ask again, and each new request notifies the owner. The `requests` table and audit log also grow without limit. No document mentioned it. | Fixed in [#113](https://github.com/caldrin-dev/warden/issues/113): [per-agent limits](configuration.md#request-limits), with what remains in the [threat model](threat-model.md#accepted-residual-risks). |
-| F4 | **A certificate's `cert_issued` entry can be missing.** The approval is committed and audited first, then the issue entry is written; if that write fails, it is logged and the grant stands (`approve_finish` in [`approval/mod.rs`](../crates/broker/src/approval/mod.rs)). The design says each issue is audited. The `approved` entry names the grant, so the loss is small. | Fixed in [#114](https://github.com/caldrin-dev/warden/issues/114): the entry is written with the approval, and the certificate is not given out if it cannot be. |
+| F4 | **A certificate's `cert_issued` entry can be missing.** The approval is committed and audited first, then the issue entry is written; if that write fails, it is logged and the grant stands (`approve_finish` in [`approval/decision.rs`](../crates/broker/src/approval/decision.rs)). The design says each issue is audited. The `approved` entry names the grant, so the loss is small. | Fixed in [#114](https://github.com/caldrin-dev/warden/issues/114): the entry is written with the approval, and the certificate is not given out if it cannot be. |
 | F5 | **Making an enrollment code is not audited**, though enrolling a passkey with one is. Only someone on the host can make one. | Fixed in [#114](https://github.com/caldrin-dev/warden/issues/114): `enrollment_code_created`, and no code without it. |
 | F4a | **Ending access depended on the audit log.** Found while fixing F4. A revocation needed its entry written first, and writing the log could hold up other changes. | Changed on purpose: stopping access matters more than recording it. The entry waits in the database and reaches the log once it works, and the owner is warned until then. See [the threat model](threat-model.md#what-the-audit-log-can-miss). |
 | F4b | **A proxied call or relay session did not check its grant again after recording its start.** A grant that ended during that write could still be used. | Fixed: both check again before anything goes out. |

@@ -8,6 +8,21 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- The owner gets a notification when warden refuses the audit log because it was cut,
+  replaced or changed, and another kind when the log could not be checked or written for
+  5 minutes, as with a full disk or a lock that is never released: when it begins and once
+  a day while it lasts, also from a server that does not start because of it. Migration
+  0019 stores when each was last sent. If the database cannot store that, a server that
+  cannot open its log stays up for up to an hour after the notification, so that its own
+  exits do not repeat it. It tries the log again every 15 s and starts once the log opens and
+  the database can be written. A stop signal ends it at once, and something that stops and
+  restarts it meanwhile, such as a monitor that acts on the health check, can still repeat the
+  notification at each start.
+- `warden-server doctor` has a new check, `audit.log`, which fails when warden refuses the
+  audit log, could not check, write or create it, or has no disk space for it, and says what
+  to do.
+- A running server now also refuses a symbolic link put in place of its audit log, as it
+  already did when it starts.
 - `warden status` shows the goal and session label of each of the agent's live
   grants, and the methods and path of an API grant. `GET /v1/grants` returns the
   `goal` and `session` for it; an older broker or CLI works without them.
@@ -143,6 +158,13 @@ All notable changes to this project are recorded here. The format follows
   command that revokes it.
 - A relay target's `password` that holds only spaces counts as blank, like every other
   field, and the target is refused unless it has a private key.
+- Pausing or deleting an automatic approval rule while warden applies a reduced GitHub
+  permission file to it no longer fails the page or agent request in progress with
+  "request already decided". A missing rule version or GitHub file entry is named as
+  such, not as a request that is no longer pending.
+- The approval and Access pages for GitHub tokens say that a token already issued also
+  expires on its own, at most an hour after it was issued, and that an expired grant,
+  like a revoked one, issues no new token.
 - While the server's clock is wrong, the Pending, Access, History and Automatic
   approvals pages say so and what still works. Pending and Access list everything that
   has not been ended, Access the 100 grants that end last at most, so that it can be

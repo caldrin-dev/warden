@@ -85,6 +85,13 @@ fi
 
 # The two schemes must actually differ, or the dark rendering is not working.
 probe="$shots/approve-api-modify-1280x800"
+# cmp also exits non-zero for a file that is not there, so look for both first.
+for shot in "$probe-light.png" "$probe-dark.png"; do
+    if [[ ! -f "$shot" ]]; then
+        echo "error: $shot was not written" >&2
+        exit 1
+    fi
+done
 if cmp -s "$probe-light.png" "$probe-dark.png"; then
     echo "error: light and dark screenshots are identical" >&2
     exit 1

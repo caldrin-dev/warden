@@ -10,6 +10,8 @@
 //! it. The stored entry only ever moves forward, except in
 //! [`AuditLog::accept`](super::AuditLog::accept).
 
+use std::fs::Metadata;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
 use sqlx::{Row as _, SqlitePool};
@@ -73,6 +75,28 @@ impl<'a> Search<'a> {
                 last,
             }),
             _ => Ok(()),
+        }
+    }
+}
+
+/// A search of the whole log that did not find its entry, and the file it read. The
+/// same search of the same file is not worth repeating: it holds up every entry for as
+/// long as reading the log takes.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Missed {
+    known: KnownEntry,
+    len: u64,
+    /// When the file was last modified, in seconds and nanoseconds.
+    modified: (i64, i64),
+}
+
+impl Missed {
+    /// A failed search for `known` in the file that `file` describes.
+    pub(super) fn new(known: &KnownEntry, file: &Metadata) -> Self {
+        Self {
+            known: known.clone(),
+            len: file.len(),
+            modified: (file.mtime(), file.mtime_nsec()),
         }
     }
 }

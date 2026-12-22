@@ -12,7 +12,10 @@ use warden_broker_proto::doctor::{
     Check, EXIT_COULD_NOT_CHECK, EXIT_FAILED, EXIT_NOTHING_FAILED, Report, Status,
 };
 
-use super::{Environment, ListenerProbe, PasskeyProbe, PathFacts, examine, invalid_config_report};
+use super::{
+    AuditLogProbe, Environment, ListenerProbe, PasskeyProbe, PathFacts, examine,
+    invalid_config_report,
+};
 use crate::config::{Config, ConfigError};
 use crate::notify::{ChannelSettings, Doorbell, NotifyError};
 use crate::policy::{
@@ -151,6 +154,10 @@ impl Environment for Fake {
 
     async fn waiting_entries(&self, _db: &Path) -> Result<i64, String> {
         self.waiting.clone()
+    }
+
+    async fn audit_log(&self, _db: &Path, _audit: &Path) -> AuditLogProbe {
+        AuditLogProbe::Whole
     }
 
     async fn listener(&self, _addr: SocketAddr) -> ListenerProbe {
