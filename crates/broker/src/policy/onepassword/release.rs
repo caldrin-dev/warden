@@ -15,7 +15,7 @@ use crate::policy::release_signing::{
     parse_item as parse_release_signing, parse_key as parse_release_key,
 };
 use crate::policy::{
-    CommitSigningKey, PolicyError, ReleaseAppKey, ReleaseSigningKey, check_distinct,
+    CaKey, CommitSigningKey, PolicyError, ReleaseAppKey, ReleaseSigningKey, check_distinct,
 };
 
 /// The most release signing items read from Connect at once.
@@ -23,8 +23,19 @@ const ITEMS_AT_ONCE: usize = 4;
 
 /// The longest the reads for one commit signature may take together. Each request has
 /// its own timeout, but a slow Connect could answer each just within it: the agent's
-/// client gives up after 50 seconds, and must hear the refusal before.
+/// client gives up after 50 seconds, and must hear the refusal before. A native
+/// controller's reads have it too, each of its own.
 const COMMIT_READ_LIMIT: Duration = Duration::from_secs(20);
+
+/// What one item list gave for a commit signature.
+pub(super) struct CommitKeys {
+    /// The commit signing key.
+    pub(super) key: CommitSigningKey,
+    /// The SSH CA key: `None` if it was not asked for or there is none.
+    pub(super) ca: Option<Result<CaKey, PolicyError>>,
+    /// The public half of every release signing key.
+    pub(super) release: Result<Vec<PublicKey>, PolicyError>,
+}
 
 impl OnePasswordConnect {
     /// Every release signing item, each parsed, and all of them checked to be kept
@@ -71,24 +82,32 @@ impl OnePasswordConnect {
         check_distinct(
             &keys,
             commit_signing.as_ref(),
-            ca.as_ref().map(crate::policy::CaKey::public_key),
+            ca.as_ref().map(CaKey::public_key),
         )
         .map_err(PolicyError::ReleaseKey)?;
         Ok(keys)
     }
 
-    /// The commit signing key and the release public keys to compare it with, from one
-    /// item list. Gives up after [`COMMIT_READ_LIMIT`].
-    pub(super) async fn keys_for_a_commit(
-        &self,
-    ) -> Result<(CommitSigningKey, Result<Vec<PublicKey>, PolicyError>), PolicyError> {
+    /// The commit signing key and the keys to compare it with, the SSH CA key only if
+    /// `with_ca`, all from one item list. Gives up after [`COMMIT_READ_LIMIT`].
+    pub(super) async fn keys_for_a_commit(&self, with_ca: bool) -> Result<CommitKeys, PolicyError> {
         let read = async {
             let items = self.summaries().await?;
+            let ca = async {
+                match with_ca.then(|| with_tag(&items, CA_TAG)) {
+                    None => None,
+                    Some(Ok(tagged)) if tagged.is_empty() => None,
+                    Some(Ok(_)) => Some(self.ssh_ca_among(&items).await),
+                    Some(Err(e)) => Some(Err(e)),
+                }
+            };
             // A commit signing key that cannot be read ends this without waiting for
-            // the release keys.
-            tokio::try_join!(self.commit_signing_key_among(&items), async {
-                Ok(self.release_public_keys_among(&items).await)
-            })
+            // the other keys.
+            let (key, (ca, release)) =
+                tokio::try_join!(self.commit_signing_key_among(&items), async {
+                    Ok(tokio::join!(ca, self.release_public_keys_among(&items)))
+                })?;
+            Ok(CommitKeys { key, ca, release })
         };
         tokio::time::timeout(COMMIT_READ_LIMIT, read)
             .await

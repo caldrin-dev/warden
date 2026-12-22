@@ -13,6 +13,7 @@ use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{SecretName, TargetName};
 use zeroize::Zeroizing;
 
+use super::commit_signing_key::{compare_with_ca, compare_with_release_keys};
 use super::{
     ApiSecretPolicy, CaKey, CommitSigningKey, GithubAppKey, GithubPermissionPolicy, PolicyError,
     RelayCredential, ReleaseAppKey, ReleaseSigningKey, SecretBackend, SecretValue, SshTarget,
@@ -696,7 +697,17 @@ impl SecretBackend for OnePasswordConnect {
         ),
         PolicyError,
     > {
-        self.keys_for_a_commit().await
+        let keys = self.keys_for_a_commit(false).await?;
+        Ok((keys.key, keys.release))
+    }
+
+    async fn commit_signing_key_of_its_own(&self) -> Result<CommitSigningKey, PolicyError> {
+        let keys = self.keys_for_a_commit(true).await?;
+        if let Some(ca) = keys.ca {
+            compare_with_ca(&keys.key, ca)?;
+        }
+        compare_with_release_keys(&keys.key, keys.release)?;
+        Ok(keys.key)
     }
 
     async fn release_app(&self, repository: &RepoName) -> Result<ReleaseAppKey, PolicyError> {
