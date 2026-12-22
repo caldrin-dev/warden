@@ -139,6 +139,12 @@ count as a new request. A call over this limit is recorded as `github_token_refu
 like any refused token call, without the `request_limited` entry and the notification
 described below.
 
+On a [trusted device](trusted-devices.md), the broker answers most
+`POST /v1/github-token` calls from its cache, and checks the App's item in 1Password each
+time. An agent may make 600 such calls a minute, over all its sessions, before the broker
+refuses them until the minute is over. Calls that name no permissions count too, on any
+machine. This is fixed, and recorded in the same way.
+
 An agent over a limit gets `429` with a `Retry-After` header and a message
 saying how long to wait. A request held back by the limit on new requests waits
 for the window at most, so 10 minutes by default and an hour at the highest
@@ -259,7 +265,7 @@ deployment exits 7 with `--strict`.
 | `commit-signing` | The commit signing key loads, or none is configured, which leaves signing off. A key that cannot be used, or that is also the SSH CA key or a release signing key, is a failure, and so is a CA or release signing key that cannot be read to compare. | Connect or the vault is not usable, or the key cannot be read. |
 | `github-app` | The GitHub App loads, or none is configured, which leaves GitHub tokens off. An item that cannot be used is a failure: duplicate owners or installation IDs, missing owners with multiple `warden:github-app` items, a missing or empty field, an `installation_id` that is not a positive number, a `default_permissions` or `extra_permissions` that is repeated, empty, or malformed, or a `default_permissions` that holds a sensitive permission (named, never quoted), an encrypted, non-RSA or short key, or a body Connect sent that cannot be read. The live broker checks GitHub’s level support, App and installation separately. | Connect or the vault is not usable, or Connect could not answer for the item. |
 | `release-signing` | The release signing keys load and differ from one another, the commit signing key and the SSH CA key, or none is configured. It names each repository, never a key. An item that cannot be used is a failure, and so is a key shared with another item, with the commit signing key or with the CA, or, once there is at least one release item, a commit signing key or CA that exists but cannot be read. It cannot tell whether GitHub trusts a key. | Connect or the vault is not usable, or Connect could not answer for an item. |
-| `release-app` | The release GitHub App loads, or none is configured. An item that cannot be used is a failure: duplicate owners or missing owners among multiple `warden:github-release-app` items, a missing or empty field, or an encrypted, non-RSA or short key. It cannot tell whether GitHub still accepts the App. | Connect or the vault is not usable, or Connect could not answer for the item. |
+| `release-app` | The release GitHub App loads, or none is configured. An item that cannot be used is a failure: duplicate owners or missing owners among multiple `warden:github-release-app` items, a missing or empty field, or an encrypted, non-RSA or short key. So is an App that is also an agents' App (the same App id or private key), an agents' App whose id or key cannot be read to compare, and a repository with a release signing key whose owner no release App covers, which it names. It cannot tell whether GitHub still accepts the App, or that two items name one App by different ids and keys. | Connect or the vault is not usable, or Connect could not answer for the item. |
 | `local.policy`, `local.entries`, `local.host-boundary` | Instead of `connect.*`, with `WARDEN_SECRET_BACKEND=local`. See [Checking it](local-backend.md#checking-it). | |
 | `notify` | Never. | Without `--send-test-notification`: nothing was sent. |
 | `notify.<channel>` | With the flag: the channel accepts the message. | Never. |

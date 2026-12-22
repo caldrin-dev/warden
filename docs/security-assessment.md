@@ -10,6 +10,14 @@ steps of one release grant run one at a time. What remains is in
 rating: this makes detection more complete and does not prevent a write between
 the checks and the publish.
 
+**2026-12-22, token calls and relay reconnections.** GitHub token calls under a live
+grant are now counted per agent before the App's item is read, those the device cache
+answers included, so one agent key can no longer make the broker read it without a limit
+(risk 13, rating unchanged). The policy is still read at each use. The relay also paces
+connections that do not log in, per address and overall: beyond a burst, new ones wait for
+their turn. This bounds how much input from peers without a grant reaches the SSH library. A flaw there
+that takes a single connection is not affected. No rating changes.
+
 **2026-12-22, second audit pass.** A change to the
 [GitHub rules file](github-app.md#file-managed-approvals) now ends access even while the
 audit log is stalled, as every other way of ending access does, and expiry no longer

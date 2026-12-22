@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::KeyPair;
-use aws_lc_rs::signature::RSA_PKCS1_SHA256;
+use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use sha2::{Digest as _, Sha256};
 
 use super::PolicyError;
@@ -49,6 +49,15 @@ impl ReleaseAppKey {
     #[must_use]
     pub fn app_id(&self) -> &str {
         &self.app_id
+    }
+
+    /// Whether this is known to be the App that agents' tokens come from: the id is
+    /// the same, or the key is. An App has a number and a client id, and may have
+    /// several keys, so two items can name one App and share neither. Only GitHub
+    /// could tell then.
+    pub(super) fn is_agents_app(&self, agents: &Self) -> bool {
+        self.app_id.eq_ignore_ascii_case(&agents.app_id)
+            || self.key.public_key().as_ref() == agents.key.public_key().as_ref()
     }
 
     /// An RSASSA-PKCS1-v1_5 signature of `msg` with SHA-256 (JWT `RS256`).

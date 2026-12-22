@@ -91,7 +91,7 @@ privileges include any elevation granted by the remote host.
 | Owner (phone, workstation) | Root of trust. Holds the passkey. Edits the 1Password vault. |
 | The warden host (its root, its container runtime) | Root of trust. Can read everything warden holds and act as warden. |
 | Agent (for example an AI coding agent on the owner's workstation) | Semi-trusted: well-intentioned but may be prompt-injected. Bounded by its stated goal, the approved window, and the targets and users the vault allows. It can request access and use what was granted, never approve it. |
-| warden server | Trusted. Holds a read-only 1Password Connect token in memory, and for short times what it reads with it: the SSH CA private key, from the read at an approval until the certificate is signed, the commit signing key while it signs (the release signing keys are read then too, to check that they are different keys, and dropped), the GitHub App's private key while it mints a token, API secrets during a call, and relay login credentials (see below). Answering an agent's question about a repository, it also reads the GitHub App's private key to mint a token it drops, and the release signing items, keys included; and for a `GET /v1/offers` it holds no recent answer to, it reads every target and API secret item, so every API secret value and relay credential is read and dropped unused. Compromise of the server is compromise of everything it brokers, so it is hardened accordingly. |
+| warden server | Trusted. Holds a read-only 1Password Connect token in memory, and for short times what it reads with it: the SSH CA private key, from the read at an approval until the certificate is signed, the commit signing key while it signs (the release signing keys are read then too, to check that they are different keys, and dropped), the GitHub App's private key while it mints a token (every agents' App key is also read at each release request, approval check and step, to compare with the release App's, and dropped), API secrets during a call, and relay login credentials (see below). Answering an agent's question about a repository, it also reads the GitHub App's private key to mint a token it drops, and the release signing items, keys included, and where one names the repository, every release App key and every agents' App key to compare them; and for a `GET /v1/offers` it holds no recent answer to, it reads every target and API secret item, so every API secret value and relay credential is read and dropped unused. Compromise of the server is compromise of everything it brokers, so it is hardened accordingly. |
 | 1Password Connect | Trusted secret backend. Reachable only from warden, on its own network, and unable to reach warden's listeners. |
 | Notifiers (Home Assistant Companion, ntfy, push providers) | Untrusted doorbells. They receive the goal text, the session label the agent stated, agent, target and a link to the approval page, and nothing else. They cannot approve anything. Which channels are used is fixed at startup from a compile-time set (`WARDEN_NOTIFY`); agents cannot influence it. |
 | Tailscale | Transport and network-level identity. The tailnet policy is the outer access control. |
@@ -801,6 +801,19 @@ These were recorded during implementation and are accepted for this release.
     that fail while GitHub is down do not stop the agent's requests, which several
     sessions can share. These calls ring nobody. After a downgrade to 0.27.0 or earlier,
     the broker drops the places of these calls, so this allowance starts afresh once.
+  - **Token calls under a live grant are counted before the App is read.** A token is
+    given out only under the policy as it is then, one from the
+    [device cache](trusted-devices.md) included, so every such call reads the App's item
+    in 1Password. The policy is not kept to save those reads: a kept one would let a token
+    out after the App was removed or its permissions changed. Instead, a call the
+    cache may answer, or that names no permissions, takes one of 600 a minute per agent
+    before the first read, and any other takes one of the 60 mints an hour before it. Both
+    bound the reads one agent can cause, at a few for each call. A call that names no
+    permissions reads the App's default first and takes its mint after that, so while
+    1Password is down such calls use up at most the minute's 600, not the hour's mints. The 600 are counted in memory, so a restart of the
+    broker resets them, and a fixed minute lets an agent make up to twice as many around
+    the end of one. The refusal says when to try again and is audited as
+    `github_token_refused`, written one by one up to 30 a minute and counted beyond that.
   - **Refused requests are not free.** The limits are checked before the policy, so
     a request over them does not read 1Password Connect. It still reads the shared
     database and, for a signed request, verifies a signature and stores a nonce,
@@ -1090,11 +1103,13 @@ These were recorded during implementation and are accepted for this release.
   failure, and the session ends. An agent that disconnects meanwhile is
   still seen, through a read-ahead on its connection, and its session ends
   about 2 s later (`client closed`); its input still held is dropped. The
-  read-ahead is bounded: the bytes it counts are capped at 64 KiB before
-  login (640 KiB across 10 unauthenticated connections) and 4 MiB per
-  session after; heap use stays within a small constant factor of that
-  (each chunk counts for at least 128 bytes), plus a 16 KiB read buffer and
-  at most one partly read 16 KiB chunk per connection. With the session's
+  read-ahead is bounded: the bytes it counts are capped at 4 KiB while a
+  connection waits for its turn to log in (160 KiB across 40), 64 KiB while
+  it logs in (640 KiB across 10), so 800 KiB in all before login, and 4 MiB
+  per session after; heap use stays within a small constant factor of that
+  (each chunk counts for at least 128 bytes), plus a read buffer (4 KiB
+  while waiting, then 16 KiB) and at most one partly read 16 KiB chunk per
+  connection. With the session's
   queues (2 MiB towards the target, 8 MiB towards the agent) a session
   counts for at most 14 MiB, so the total scales with
   `WARDEN_RELAY_MAX_SESSIONS`: 224 MiB at the default of 16 sessions, 64 MiB
@@ -1103,13 +1118,40 @@ These were recorded during implementation and are accepted for this release.
   packets (no client does), only fills the read-ahead; its session ends by
   the 60 s stall rule.
 - **The per-address pre-login limit is global behind Tailscale Serve.** The
-  relay allows 5 connections per source address and 10 overall that have not
-  logged in. Serve forwards every TCP stream from one address (the node's
+  relay lets 5 connections per source address and 10 overall log in at
+  once. Serve forwards every TCP stream from one address (the node's
   loopback in the sidecar layout), so every peer has the same address and the
   per-address limit acts as a global one: a peer that can reach the relay port
   can fill the login slots for a few seconds at a time (10 s login timeout, 3
   attempts). It does not let anyone in. The tailnet policy decides who can
   reach the port; grant it to the agent machines only.
+- **Reconnecting without logging in is paced.** Connections that end without a login may
+  come 100 at once and then 5 a second from one address, and 200 at once and then 10 a
+  second overall. Beyond that a new connection waits for its turn, and the SSH library
+  reads nothing from it until then. This bounds how much input a peer without a grant can
+  have parsed. It does not stop a flaw that one connection is enough for. A connection
+  that logs in gives its turn back, so agents that open many sessions, such as `scp` or
+  Ansible runs, do not use up the pace.
+  At most 20 connections of one address and 40 overall wait at once, apart from the 5
+  and 10 that log in. At its turn a connection takes a place among those, or is
+  refused if there is none. So a connection is refused only while 5 others of its
+  address, or 10 overall, are logging in, or while the waiting room is full. Both can
+  still be done on purpose by a peer that reaches the port, and behind Tailscale Serve
+  one peer's connections then count against every agent.
+  Turns go to the connection that came first of those whose address may have one, so the
+  longest wait is about 4 s, with a full waiting room. The 10 s to log in start after it.
+  Measured with OpenSSH from one address, against clients in a loop whose `ssh` refuses
+  the relay's host key: with one such client, 100 of 100 logins made 5 at a time worked,
+  each within 0.9 s; with five, 20 of 20 logins made one at a time worked, each within
+  1.3 s.
+  A peer that leaves while it waits frees its place, and takes no turn. One that filled
+  the 4 KiB read ahead of its turn is seen to leave only at its turn. A waiting
+  connection holds two open files, so 80 in all. The broker logs one warning when the pace
+  starts to hold connections back, and the next only after the burst was whole again.
+  IPv6 addresses are paced one by one, not per /64 network: all
+  nodes of a tailnet can share one, so that one node could use up the pace of the others.
+  A peer that has many addresses still meets the overall pace, which also keeps
+  the addresses held in memory to a few hundred.
 - **Fail closed when state cannot be read.** The relay checks the grants of
   its live sessions every second, each check bounded to 1.5 s. If none
   succeeds for 10 s, every relayed session ends (reason
@@ -1668,6 +1710,11 @@ This section covers the request, the approval and the tag, manifest and publish 
   the broker finds the agent's active grant for them, and a call that matches none is refused.
   The tag ruleset should list this App as its only bypass actor (see
   [the release App](github-app.md#the-release-app)); warden does not check the ruleset.
+  A release App with the App id or the private key of an agents' App is refused, and so are
+  releases while the id or key of an agents' App item cannot be read to compare. This stops
+  releases only: agents' tokens are still issued from the agents' App, so where it is on the
+  ruleset's bypass list the owner must take it off. Items that name one App by its numeric id
+  and by its client id, with two of its keys, are not detected.
 - **Accepted: the agent's routine token can publish a draft early.** The broker's publish step
   refuses until the manifest it signed is on the draft, but that guards the broker's step only.
   The agent's [GitHub token](#github-tokens) has `contents` write, so the agent can publish or
@@ -1731,7 +1778,8 @@ What it exposes, and why that is accepted:
   names a repository and the broker says whether the agent App's installation covers it,
   whether commit signing is available, and whether a release signing key names it with a
   release App configured for its owner. When a signing key matches, the broker reads
-  and validates all release App keys without minting a release token. Nothing asks GitHub for the installation's list of repositories,
+  and validates all release App keys, and reads every agents' App key to compare with them,
+  without minting a release token. Nothing asks GitHub for the installation's list of repositories,
   and no route lists the repositories warden covers. The answer is the same for every agent.
 - **Neither route is audited.** They decide no access, create no request and notify no one,
   and the audit log records decisions and grants. The server log records each call with the

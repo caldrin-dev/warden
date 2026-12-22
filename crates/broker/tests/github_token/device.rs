@@ -120,3 +120,59 @@ async fn failed_device_mint_releases_its_reservation_and_blocks_overlapping_refr
     assert_eq!(get().await.status, StatusCode::OK);
     assert_eq!(broker.audit_events("github_token_minted").len(), 1);
 }
+
+/// Every answer from the device cache reads the App's item again, so that it follows
+/// the policy; how often one agent can cause that is bounded.
+#[tokio::test]
+async fn cached_answers_are_limited_per_agent_before_the_app_is_read() {
+    const PER_MINUTE: usize = 600;
+    let (broker, _, upstream) = super::configured_on_fake().await;
+    let state = broker.state();
+    warden_broker::agents::add_device(&state.pool, &state.audit, &AGENT.parse().unwrap())
+        .await
+        .unwrap();
+    super::approve(&broker, &upstream, AGENT, Window::D7).await;
+    upstream.script_github_token(minted_answer(
+        "ghs_device_0123456789",
+        broker.clock.now() + 3600,
+        &[(1001, REPO)],
+    ));
+    let get = || ask(&broker, REUSE, json!({"repository": REPO}));
+    for call in 0..PER_MINUTE {
+        let response = get().await;
+        assert_eq!(response.status, StatusCode::OK, "{call}: {}", response.body);
+    }
+
+    broker.clock.advance(20);
+    let reads = broker.backend.github_item_reads();
+    let says = "too many GitHub token calls: at most 600 every 60 s for all of this agent's \
+                sessions. Try again in 40 s";
+    for path in [REUSE, REFRESH] {
+        let limited = ask(&broker, path, json!({"repository": REPO})).await;
+        assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(limited.header("retry-after"), "40");
+        assert_eq!(limited.json()["error"], says);
+    }
+    assert_eq!(broker.backend.github_item_reads(), reads);
+    let refused = broker.audit_events("github_token_refused");
+    assert_eq!(refused.len(), 2, "{refused:?}");
+    assert_eq!(refused[0]["reason"], says);
+
+    // Another agent has its own allowance, and this one is let through when it was told.
+    let other = broker.add_agent("other").await;
+    super::approve_repositories(&broker, &upstream, "other", Window::D7, &[(1001, REPO)]).await;
+    upstream.script_github_token(minted_answer(
+        "ghs_other_0123456789",
+        broker.clock.now() + 3600,
+        &[(1001, REPO)],
+    ));
+    let minted = broker
+        .api_post_json(&other, "/v1/github-token", &json!({"repository": REPO}))
+        .await;
+    assert_eq!(minted.status, StatusCode::OK, "{}", minted.body);
+    broker.clock.advance(40);
+    assert_eq!(get().await.status, StatusCode::OK);
+    // The policy is still read at each use.
+    broker.backend.set_github_app(None);
+    assert_ne!(get().await.status, StatusCode::OK);
+}

@@ -68,6 +68,14 @@ All notable changes to this project are recorded here. The format follows
   another was still running.
 - The broker reads up to 1 MiB of GitHub's answers about commits, tags and releases,
   instead of 64 KiB for most of them, so a commit with a long message can be released.
+- GitHub token calls that the broker's device cache may answer, and those that name no
+  permissions, are limited to 600 a minute per agent. Past that they get a `429` that
+  says when to try again.
+- The SSH relay paces connections that do not log in: after 100 at once from an
+  address, one gets its turn every 0.2 s, and after 200 overall, one every 0.1 s. New
+  connections wait for their turn, about 4 s at most. Up to 20 of an address and 40
+  overall wait at once, apart from the 5 and 10 that may log in at once; more are
+  refused. Connections that log in do not count.
 - Every error of an agent's proxied call that may have reached the API says that the call
   may have taken effect: a timeout, a lost connection, an answer refused for its
   size, compression or charset, and an internal error of the broker. An error from
@@ -164,6 +172,21 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `warden-server doctor` fails `release-app` when a repository has a release signing key
+  but no release App covers its owner, and names the repository. It passed, though every
+  release request for it was refused.
+- `warden-server doctor` lists every check it did not run when the configuration is
+  invalid. It left out the signing keys, the GitHub Apps, the local backend and the
+  waiting audit entries. The listeners are now listed as `listener`, not `listeners`.
+- The broker refuses a FIFO at `WARDEN_RELAY_HOST_KEY_PATH` instead of waiting on it
+  forever at startup.
+- `warden` shows the real error when it cannot reach the broker, or the broker fails,
+  before a GitHub request or token. It said to upgrade the broker.
+- `warden request github` no longer leaves an approved grant that is not the one it asked
+  for unnamed. It revokes one that its own request created, and names any other with the
+  command that revokes it.
+- A relay target's `password` that holds only spaces counts as blank, like every other
+  field, and the target is refused unless it has a private key.
 - Pausing or deleting an automatic approval rule while warden applies a reduced GitHub
   permission file to it no longer fails the page or agent request in progress with
   "request already decided". A missing rule version or GitHub file entry is named as
@@ -251,6 +274,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Security
 
+- A release App that is also the agents' GitHub App is refused, and `warden-server doctor`
+  fails: warden compares the App ids and the private keys. Agents' tokens are still issued
+  from that App, so take the agents' App off the tag ruleset's bypass list. See [Upgrading](docs/upgrading.md#1password-items-and-signing-keys).
+- The broker removes the second link to the relay's host key that a crash during its
+  creation could leave next to it, at a later start.
 - A change to the GitHub rules file (`WARDEN_GITHUB_RULES_FILE`) that removes or reduces
   a rule ends its grants even while the audit log is stalled, and no longer holds up the
   expiry of requests.
