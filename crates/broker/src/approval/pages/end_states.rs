@@ -18,7 +18,7 @@ const TO_GRANTS: Link = Link {
 };
 
 /// The link from an end state to what is still waiting for the owner.
-const TO_PENDING: Link = Link {
+pub(super) const TO_PENDING: Link = Link {
     href: "/pending",
     text: "View pending requests",
 };

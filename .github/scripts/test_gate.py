@@ -23,6 +23,7 @@ LINT = [
     "check-no-reqwest-decompression.sh",
     "check-demo-not-shipped.sh",
     "check-plugin-version.sh",
+    "python3 -I .github/scripts/docs_blocks.py",
     "test-sign-release.sh",
     "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
     "RUSTDOCFLAGS=-D warnings cargo doc --workspace --all-features --no-deps --locked",
@@ -33,6 +34,7 @@ LINT_NAMES = [
     "reqwest",
     "demo",
     "plugin-version",
+    "docs-blocks",
     "sign-release",
     "clippy",
     "doc",
@@ -85,7 +87,7 @@ class GateTest(unittest.TestCase):
         self.root = Path(directory.name)
         (self.root / "scripts").mkdir()
         shutil.copy(ROOT / "scripts/gate.sh", self.root / "scripts/gate.sh")
-        for name in LINT[2:6]:
+        for name in (*LINT[2:5], LINT[6]):
             self.tool(f"scripts/{name}")
         (self.root / "bin").mkdir()
         for name in ("cargo", "docker", "uvx"):

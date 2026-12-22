@@ -12,7 +12,9 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod api;
 mod ca;
+mod commit_signing;
 mod connect;
+mod controller;
 mod github_app;
 mod listing;
 mod relay;

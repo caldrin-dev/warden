@@ -652,11 +652,12 @@ agent, in one of two ways:
   enrolled with `warden-server agent add <name> --public-key '<line>'`. The
   SSHSIG covers the broker's audience, the agent, method, request target,
   timestamp, a single-use nonce and the body's SHA-256. The broker checks the
-  headers (any other `Warden-*` name is reserved and refused), the agent, the
+  headers (any other `Warden-*` name is reserved and refused), that the key in
+  the signature is enrolled and its agent not revoked, the
   clock (±60 s), the body (within the route's size limit, 413, and within
   a time that scales with that limit, the larger of 10 s and the limit at
   128 KiB/s: 10 s for 16 KiB, 16 s for the 2 MiB of a proxied call; 408),
-  the signature and then the nonce, in that
+  the signature and that the key is the named agent's, and then the nonce, in that
   order; it records a nonce only once the signature
   verified, keeps it 10 minutes and sweeps it with the request sweeper. A
   key in hardware cannot be copied off the agent's machine, a key in a file can,
@@ -730,6 +731,18 @@ unless a revoke is in progress, and only once for a given set of grants
 (remembered in session storage), so a reload cannot loop. The script builds
 the area with DOM text nodes only, never HTML from the answer.
 
+While the server's clock cannot be read as a date, the Access, Pending, History and
+Automatic approvals pages open with a warning that says so and what still works. Access
+then lists every grant not revoked, those that end last first and 100 at most, with
+the date each was set to end instead of the time left, and Pending every request not
+decided, with Deny only. A grant whose record cannot be read, such as an old one of a
+kind no longer known, is listed with its agent and Revoke alone, and logged. Rules can
+be paused or removed, but not added, changed or enabled. `/grants/live` and `/pending/live` carry `clock_wrong` while
+it is wrong: when that no longer matches the page, Access reloads and Pending takes its `main` from the
+server, with the buttons resting for a moment as for a new card. What was revoked or
+decided meanwhile has no time of its own, and History says "while the server's clock
+was wrong", also after the repair.
+
 A call is listed with the method and path its `proxy_call` audit entry
 records, from one sanitization: the path never carries userinfo, query string
 or fragment, and is `invalid` when the URL does not parse or is longer than
@@ -756,7 +769,9 @@ fetched from `/pending` itself, so all markup comes from the server, and goes at
 end, with its buttons disabled for its first second. Messages are overlaid at the
 bottom and take the taps on them, and a tap or the Escape key dismisses one. A plain
 "Denied." fades after 8 s; a warning stays. When one goes, the buttons it may have
-covered are disabled for a second too. No refresh moves focus or scrolls. The list says
+covered are disabled for a second too. No refresh scrolls, and one moves focus only
+when it replaces all of `main`, as when the server's clock goes wrong: back to the same
+details or the same Deny, else to the title. The list says
 so when polling or a refresh fails, or polling has stopped. The empty state polls as well, and what a denial said
 survives onto it. Without script, the page is what the server rendered. No refresh ever
 replaces a token: only pressing Approve… does.
@@ -804,9 +819,17 @@ warden reads policy from Connect on each request; an item without required
 fields is unusable (fail closed). Only the owner, in 1Password, can change
 where a secret may go.
 
-Only the vault id is cached. When Connect answers 404 for a vault-scoped
-request, warden resolves the vault by name again (concurrent callers share
-one lookup) and, if the vault now has a different id, repeats the request
+No item is cached, only the public half of the commit signing key, for a minute and
+only to show it to agents: each signature reads the items. The vault id is
+cached for a minute, so a vault that was renamed or
+replaced stops serving policy. When a lookup gets no answer from Connect (no
+connection, a cut answer or a server error), the id is used until five minutes
+after Connect last gave it, and the lookup is retried every 15 seconds. Any other
+failed lookup drops the id at once. A name that several visible vaults have
+resolves to none of them. Concurrent callers share one lookup, and its failure
+too, so an outage does not make them wait one after another. When Connect
+answers 404 for a vault-scoped request, warden resolves the vault by name
+again and, if the vault now has a different id, repeats the request
 once with it. A 404 for a missing item in an unchanged vault, a vault that
 no longer resolves, or a second 404 is reported as unavailable: no retry loop.
 

@@ -20,12 +20,31 @@ All notable changes to this project are recorded here. The format follows
   setup again would replace, and names the command to run (#205).
 - `warden-server audit accept` takes a new audit log after the old one was archived, or
   what is left after a loss. It first says what is missing, and the log then records it.
+- `warden-server doctor` has a `connect.items` check: it validates every SSH target and
+  API secret item in 1Password and names each unusable item and field, never a value
+  ([#249](https://github.com/caldrin-dev/warden/issues/249)).
+- A release signing item can be a 1Password SSH Key item: warden reads the item's own
+  private key field. A custom `private_key` field still works. An item with two
+  different keys is refused ([#226](https://github.com/caldrin-dev/warden/issues/226)).
 - `warden-server audit verify` also checks that the log holds the last entry the database
   knows, when `WARDEN_DB_PATH` is set. It fails if that database is missing or cannot be
   read.
 
 ### Changed
 
+- Every error of an agent's proxied call that may have reached the API says that the call
+  may have taken effect: a timeout, a lost connection, an answer refused for its
+  size, compression or charset, and an internal error of the broker. An error from
+  before anything was sent does not say so. A connection lost after it was made is
+  now `upstream connection failed`, not `upstream unreachable`, and a grant that
+  ends while the broker is still connecting is `grant revoked` or `grant expired`,
+  without `during the call`. `warden http` says the same when the broker's own
+  answer is lost or unreadable, and when it cannot write the API's answer out. A
+  failure to remove the local record of a revoked or expired grant is added to what
+  it says about the grant, and no longer replaces it and its exit code. The
+  `proxy_call` audit entry of any failed call
+  has the same message, with the upstream's status and the bytes received if an
+  answer had started.
 - The passkey enrollment page says to enter the code from your terminal, which
   holds for the local demo as well as for `warden-server enroll`.
 - The local demo guide and the README are shorter, and the commands in the
@@ -34,6 +53,19 @@ All notable changes to this project are recorded here. The format follows
 - The `request_created` audit entry of a renewal the owner started says
   `"by":"owner"`, so the log tells it from a request the agent made.
 - The `commit_signed` audit entry records the committer as well as the author.
+- The 1Password vault's id is looked up again after a minute, so a vault that was
+  renamed or replaced stops serving policy without a restart.
+- While 1Password Connect is failing, requests that wait for the same vault lookup share
+  its outcome instead of each trying in turn.
+- While Connect cannot answer the vault lookup (no connection, a cut answer or a server
+  error), warden keeps using the last vault id, for up to five minutes after Connect gave
+  it. Any other failed lookup drops the id at once.
+- A commit signature reads the item list once and at most four release signing items at
+  a time, and is refused if reading the keys takes more than 20 seconds.
+- A native controller's commit requests, approvals and signatures read the item list
+  once, instead of four times, each time they read the commit signing key, so they make
+  fewer requests to 1Password Connect. Each of these reads is now refused if it takes
+  more than 20 seconds.
 - A request that carries the `Tailscale-User-Login` header more than once is
   refused as if it had none. Tailscale Serve sends it once, so only a reverse
   proxy that adds a second one is affected.
@@ -48,19 +80,6 @@ All notable changes to this project are recorded here. The format follows
   each separate directory too.
 - The log line for an item left out of the listing says why, naming the field
   and never its value.
-- Every error of an agent's proxied call that may have reached the API says that the call
-  may have taken effect: a timeout, a lost connection, an answer refused for its
-  size, compression or charset, and an internal error of the broker. An error from
-  before anything was sent does not say so. A connection lost after it was made is
-  now `upstream connection failed`, not `upstream unreachable`, and a grant that
-  ends while the broker is still connecting is `grant revoked` or `grant expired`,
-  without `during the call`. `warden http` says the same when the broker's own
-  answer is lost or unreadable, and when it cannot write the API's answer out. A
-  failure to remove the local record of a revoked or expired grant is added to what
-  it says about the grant, and no longer replaces it and its exit code. The
-  `proxy_call` audit entry of any failed call
-  has the same message, with the upstream's status and the bytes received if an
-  answer had started.
 - The server refuses to start when one of those directories, or the
   database's, belongs to a user other than warden's and root.
 - `warden hook check` now has one limit on the directory entries and files it
@@ -109,6 +128,20 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- While the server's clock is wrong, the Pending, Access, History and Automatic
+  approvals pages say so and what still works. Pending and Access list everything that
+  has not been ended, Access the 100 grants that end last at most, so that it can be
+  denied or revoked; before, both were empty. An approval link says why it cannot be
+  used. Rules can be paused or removed but not added or changed, and those with an end
+  date are no longer shown as expired.
+- The history page says that access ended "while the server's clock was wrong"
+  instead of giving a time in the year 9999.
+- `warden-server passkey remove` says why a passkey cannot be removed while the
+  server's clock is wrong, and that it approves nothing until then.
+- Saving an edit of an automatic approval rule that was changed, paused or removed
+  meanwhile says so, instead of "this request was already decided" or "this ceremony
+  is not of the expected kind". Opening a rule that is gone says that it no longer
+  exists.
 - `warden request ssh` checks its local directories, and that `ssh-agent` can be
   run, before asking the owner, so a problem there no longer costs an approval.
 - An approved SSH grant that cannot be installed is revoked and named, rather
@@ -175,6 +208,16 @@ All notable changes to this project are recorded here. The format follows
 
 ### Security
 
+- The broker finds the agent of a signed request by the public key in its
+  signature. A request whose key is not enrolled gets a 401 before its body is
+  read, and the answer no longer depends on whether the agent it names exists.
+  The log line of a refused signed request adds the key's fingerprint.
+- Enrollment refuses an `ecdsa-sha2-nistp256` public key whose point is not in
+  the uncompressed form OpenSSH writes, so a key has one fingerprint and stays
+  with one agent. `warden` refuses such a line too.
+- Bodies sent with one agent's key may take at most 8 MiB of the 32 MiB the
+  broker reads before checking signatures, so one agent cannot use it all.
+  Beyond that the agent gets a 503 and can try again (#260).
 - A request over the agent's limits is refused before the secret backend is
   read.
 - Every request that makes the broker read the secret backend counts towards the
@@ -193,6 +236,17 @@ All notable changes to this project are recorded here. The format follows
 - A renewal the owner starts that a limit refuses is no longer recorded in the
   audit log as a refused request of the agent, and an agent's refused requests,
   those for a GitHub token included, do not hold a renewal back.
+- Commit signing refuses a key that is also a release signing key, at approval and for
+  each signature. It also refuses while a release signing key cannot be read
+  ([#217](https://github.com/caldrin-dev/warden/issues/217)). Check the
+  `commit-signing` line of `warden-server doctor` after upgrading.
+- warden refuses every request while the Connect token sees more than one vault with
+  the configured name, and `connect.vault` fails in doctor. Before upgrading, check that
+  only one has it.
+- An item that Connect reports as archived or deleted counts as absent, and the
+  `connect.items` check of doctor says how many it ignored. An item in a state that
+  Connect does not document refuses every request that reads items with its tag. See
+  [upgrade notes](docs/upgrading.md#1password-items-and-signing-keys) before upgrading.
 - The broker answers `GET /v1/offers`, which `warden list`, `warden prime` and the
   session-start hook call, from memory for up to a minute instead of reading every
   target and API secret item for each call. When something could not be read, it

@@ -608,15 +608,8 @@ async fn e2e_request_cancel() {
     let history = s.broker.state().requests.history(10).await.unwrap();
     let statuses: Vec<&str> = history.iter().map(|e| e.status.as_str()).collect();
     assert_eq!(statuses, ["cancelled", "cancelled"]);
-    assert!(
-        s.broker
-            .state()
-            .requests
-            .active_grants()
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let live = s.broker.state().requests.active_grants().await.unwrap();
+    assert_eq!(live.ids().count(), 0);
 }
 
 /// A harness ends a command with SIGTERM: like Ctrl-C, it withdraws the request

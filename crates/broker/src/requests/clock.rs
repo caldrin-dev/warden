@@ -33,10 +33,20 @@ pub trait Clock: Send + Sync {
 /// can be shown and added to.
 pub const FAR_FUTURE: i64 = 253_402_300_799;
 
+/// The most grants the owner is shown while the clock is unusable: every grant that ran
+/// out by itself then looks live.
+pub(crate) const LISTED_BY_WRONG_CLOCK: u32 = 100;
+
+/// Whether `time` came from an unusable clock, so is no time to show or compare with.
+pub(crate) const fn is_unusable(time: i64) -> bool {
+    time >= FAR_FUTURE
+}
+
 /// The time by which whatever ends access, at `now`, takes a grant or a request to be
-/// over already and leaves it alone. By an unusable clock, none is.
+/// over already and leaves it alone. By an unusable clock, none is. The owner's lists
+/// of what can be ended go by it too.
 pub(crate) const fn over_by(now: i64) -> i64 {
-    if now < FAR_FUTURE { now } else { i64::MIN }
+    if is_unusable(now) { i64::MIN } else { now }
 }
 
 /// `time` in Unix seconds. A time that cannot be one, such as a clock before 1970,

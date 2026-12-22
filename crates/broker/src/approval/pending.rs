@@ -33,6 +33,9 @@ struct Opened {
 /// Body of `GET /pending/live`.
 #[derive(Serialize)]
 struct LivePending {
+    /// The page is another one while the server's clock is wrong. Left out otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    clock_wrong: bool,
     requests: Vec<LiveRequest>,
 }
 
@@ -40,8 +43,8 @@ struct LivePending {
 #[derive(Serialize)]
 struct LiveRequest {
     id: Id,
-    /// Seconds until it expires.
-    remaining: i64,
+    /// Seconds until it expires, unless the server's clock cannot tell.
+    remaining: Option<i64>,
 }
 
 fn refusal(error: &RequestError) -> Response {
@@ -65,14 +68,15 @@ pub(super) async fn page(State(state): State<AppState>) -> Response {
 /// refresh without reloading. Reads the database only: it changes nothing, and it
 /// reads no policy, so polling costs the secret backend nothing.
 pub(super) async fn live(State(state): State<AppState>) -> Response {
-    let now = state.clock.now();
+    let now = state.clock.usable_now();
     match state.requests.pending_expiries().await {
         Ok(expiries) => Json(LivePending {
+            clock_wrong: now.is_none(),
             requests: expiries
                 .into_iter()
                 .map(|(id, expires_at)| LiveRequest {
                     id,
-                    remaining: (expires_at - now).max(0),
+                    remaining: now.map(|now| (expires_at - now).max(0)),
                 })
                 .collect(),
         })

@@ -336,7 +336,7 @@ async fn cert_grant_is_never_an_active_relay_grant() {
     let approved = broker.approve(&token, Window::M15).await;
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
     let grants = broker.state().requests.active_grants().await.unwrap();
-    let Access::Ssh { public_key, .. } = &grants[0].request.access else {
+    let Access::Ssh { public_key, .. } = &grants.readable[0].request.access else {
         panic!("expected an ssh request");
     };
     let key = PublicKey::from_openssh(public_key).unwrap();

@@ -405,7 +405,7 @@ minute to show it.
 
 6. **Optional: create a commit signing key**, for
    [signing commits](threat-model.md#commit-signing). Its own key, used for nothing
-   else (warden refuses the SSH CA key here), in an SSH Key item tagged `warden:commit-signing` (exactly one such item):
+   else (warden refuses the SSH CA key and any release signing key here), in an SSH Key item tagged `warden:commit-signing` (exactly one such item):
 
    ```sh
    op item create --vault Warden --category "SSH Key" \
@@ -961,17 +961,18 @@ once nothing adds to it any more:
 
 ```sh
 docker compose stop warden
-docker compose run --rm warden audit verify   # note the number of entries
+docker compose run --rm warden audit verify
 sudo mv ./data/audit.jsonl /backup/audit-2026-01-31.jsonl
-docker compose run --rm warden audit accept   # shows the last entry, changes nothing
+docker compose run --rm warden audit accept
 docker compose run --rm warden audit accept --last-entry <number>
 docker compose start warden
 ```
 
-The number is the one `audit verify` counted: if it is not, stop and find out why. One
-case is normal: after a crash between the write to the log and the write to the database,
-the log is one entry ahead. Then put the file back, start and stop warden once, which
-brings them level, and begin again.
+Note the number of entries that `audit verify` prints. The first `audit accept` shows the
+last entry and changes nothing. The number is the one `audit verify` counted: if it is
+not, stop and find out why. One case is normal: after a crash between the write to the
+log and the write to the database, the log is one entry ahead. Then put the file back,
+start and stop warden once, which brings them level, and begin again.
 
 `audit accept` creates the new file, whose chain starts again at entry 1. That entry,
 `audit_log_accepted`, holds the number and hash of the archive's last entry. Keep the
@@ -1068,7 +1069,10 @@ migrated. So for every upgrade:
    ```
 
 3. Stop warden and back up `/data` (above).
-4. Pin the new digest in `compose.yaml` and run `docker compose up -d`.
+4. Pin the new digest in `compose.yaml`, run the new version's doctor with
+   `docker compose run --rm warden doctor`, and then run `docker compose up -d`.
+   The listener checks fail while warden is stopped.
+   [Upgrading](upgrading.md#1password-items-and-signing-keys) says what else to read.
 5. To roll back, restore the backup of `/data` together with the previous
    image. Never start the previous image on a migrated database.
 

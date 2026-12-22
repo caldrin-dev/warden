@@ -35,7 +35,8 @@ pub struct PendingEntry {
 impl Requests {
     /// Every request still waiting for a decision, soonest expiry first. Their
     /// number is bounded by the agents' pending limit. One past its expiry that
-    /// no sweep has reached yet is left out.
+    /// no sweep has reached yet is left out, except by an unusable clock, which cannot
+    /// tell.
     ///
     /// # Errors
     /// Storage failures or unreadable stored rows. A policy that cannot be read
@@ -45,7 +46,7 @@ impl Requests {
             "SELECT id, agent, fingerprint, body, expires_at FROM requests \
              WHERE status = 'pending' AND expires_at > ? ORDER BY expires_at, rowid",
         )
-        .bind(self.clock.now())
+        .bind(over_by(self.clock.now()))
         .fetch_all(&self.pool)
         .await?;
         let mut entries = Vec::with_capacity(rows.len());
@@ -89,7 +90,7 @@ impl Requests {
             "SELECT id, expires_at FROM requests \
              WHERE status = 'pending' AND expires_at > ? ORDER BY expires_at, rowid",
         )
-        .bind(self.clock.now())
+        .bind(over_by(self.clock.now()))
         .fetch_all(&self.pool)
         .await?;
         rows.iter()
