@@ -349,9 +349,8 @@ async fn stop_relay_completes_with_wedged_session() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_not_reading_output_ends_session() {
-    // The wedge watchdog is kept out of the way: this is the stall rule.
-    // The output is held before the input, which `cat` stops reading only
-    // once its output is held, so it stalls first whatever the timeout.
+    // The wedge watchdog is kept out of the way: this is the stall rule. The agent
+    // sends no input, so only its output can stall, however slow the target is.
     let s = key_target_with(RelayLimits {
         stall_timeout: Duration::from_secs(1),
         wedge_timeout: Duration::from_secs(600),
@@ -360,15 +359,53 @@ async fn agent_not_reading_output_ends_session() {
     .await;
     let agent = approved_agent(&s.broker, "bot").await;
     let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
-    let started = Instant::now();
-    let (mut child, _stdout, fed) = wedge(&ssh).await;
+    let mut child = ssh
+        .command(TARGET, &[], &["cat", "/dev/zero"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // Both stay open and unused, as a stuck agent's would.
+    let _input = child.stdin.take().unwrap();
+    let _stdout = child.stdout.take().unwrap();
     // The stuck output ends the session, while the agent is still there.
     let ended = await_events(&s.broker, "relay_session_ended", 1).await;
     assert_eq!(
-        ended[0]["reason"],
-        "flow control: output to the agent not drained",
-        "after {:?}",
-        started.elapsed()
+        ended[0]["reason"], "flow control: output to the agent not drained",
+        "{}",
+        ended[0]
+    );
+    // And the agent's connection is closed.
+    let status = wait::within_hang("ssh exited", child.wait()).await.unwrap();
+    assert!(!status.success());
+    assert_each_start_ended(&s.broker).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_feeding_input_and_not_reading_output_is_held_back() {
+    // `cat` stops reading once its output is held, so the output usually stalls
+    // first. On a busy machine the target can also stop reading for the timeout
+    // before that, which is a stalled input. Which of two stalls is reported when the
+    // output is held first is a unit test of the watchdog.
+    let s = key_target_with(RelayLimits {
+        stall_timeout: Duration::from_secs(1),
+        wedge_timeout: Duration::from_secs(600),
+        ..RelayLimits::default()
+    })
+    .await;
+    let agent = approved_agent(&s.broker, "bot").await;
+    let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
+    let (mut child, _stdout, fed) = wedge(&ssh).await;
+    let ended = await_events(&s.broker, "relay_session_ended", 1).await;
+    assert!(
+        [
+            "flow control: output to the agent not drained",
+            "flow control: input to the target not drained",
+        ]
+        .contains(&ended[0]["reason"].as_str().unwrap()),
+        "{}",
+        ended[0]
     );
     // The agent's input was held back by its window once the queues were
     // full: well short of the 96 MiB it tried to send. What it got rid of

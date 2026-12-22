@@ -29,6 +29,23 @@ refused on Access if the broker no longer holds a GitHub App.
 warden tells you too if a commit signing grant reaches its limit of signatures for the day:
 once that day per grant, with one try. Its commits fail until 00:00 UTC.
 
+warden also tells you if its audit log was cut, replaced or changed by something else, which
+may mean that someone tampered with it. Whatever must be recorded first has then stopped. You
+get one notification when it begins, also if the server does not start because of it, and one a
+day while it lasts. It says where to look and holds nothing an agent wrote. See
+[what to do](deployment.md#if-the-audit-log-was-cut-or-replaced). A running server rereads only
+the last entry it knows, so an earlier entry edited in place is found, and you are told, at the
+next start; `warden-server audit verify` and `warden-server doctor` find it too.
+
+A different notification says that the log could not be checked or written for 5 minutes,
+whatever the reason, such as a full disk or a file that another program keeps locked. It too
+comes once a day while it lasts. See
+[what to do then](deployment.md#if-the-audit-log-cannot-be-written). Each of the two is sent at
+most once an hour, however often the trouble or the server comes and goes. The one exception is
+a server that cannot start, whose database cannot store that you were told: it stays up for up
+to an hour so as not to repeat itself, but if something else stops and restarts it meanwhile,
+each start can notify you again.
+
 If you let a GitHub token grant end instead, the agent's next `git` or `gh` call to GitHub
 asks you for a new one, which arrives as a request like any other and ends the old grant
 when you approve it.

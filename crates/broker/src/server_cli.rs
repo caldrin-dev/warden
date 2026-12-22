@@ -1,6 +1,7 @@
 //! Steps shared by `warden-server`'s operator commands.
 
 use std::path::Path;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,12 +9,34 @@ use anyhow::{Context as _, Result, bail};
 use sqlx::SqlitePool;
 use warden_broker_proto::output::{eprintln, println};
 
-use crate::audit::{AuditLog, Standing};
-use crate::requests::{self, AuditOutcome, Clock, StoredEntries, SystemClock};
+use crate::audit::{AuditError, AuditLog, Standing};
+use crate::private_files;
+use crate::requests::{
+    self, AuditOutcome, Clock, NotStarted, StoredEntries, SystemClock, TRY_AGAIN, Teller, Trouble,
+};
 
 /// Longest a revocation command waits to open the audit log, which verifies
 /// all of it.
 const AUDIT_OPEN_WAIT: Duration = Duration::from_secs(30);
+
+/// What [`open_audit_or_tell`] waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    /// The log to open. Cut short when it does, or fails to.
+    ForOpening(Duration),
+    /// The time to open the log again.
+    ToTryAgain(Duration),
+}
+
+impl Wait {
+    /// How long.
+    #[must_use]
+    pub const fn duration(self) -> Duration {
+        match self {
+            Self::ForOpening(wait) | Self::ToTryAgain(wait) => wait,
+        }
+    }
+}
 
 /// Open the audit log at `path`, which must hold the last entry `pool` knows.
 ///
@@ -23,6 +46,64 @@ pub async fn open_audit(path: &Path, pool: &SqlitePool) -> Result<AuditLog> {
     AuditLog::open_with_database(path, pool)
         .await
         .with_context(|| format!("opening audit log {}", path.display()))
+}
+
+/// [`open_audit`] for the server, which does not start without its log, nor if someone
+/// else can replace the files in the log's directory. The owner is told first, through
+/// `teller`: at once if the log was cut, replaced or changed, and once it has lasted some
+/// minutes, over several starts, if it could not be opened for another reason. That is
+/// once a day at most, however often the server is started. An opening that takes some
+/// minutes, as on a disk that no longer answers, is told too, and goes on.
+///
+/// If the database cannot store what the next start has to know, this opens the log again
+/// every few seconds instead of returning, until an hour after the owner was last told:
+/// a supervisor would otherwise start a server that tells the owner each time.
+///
+/// Every wait goes through `pause`.
+///
+/// # Errors
+/// As for [`open_audit`], or the directory cannot be used.
+pub async fn open_audit_or_tell(
+    path: &Path,
+    pool: &SqlitePool,
+    teller: Teller<'_>,
+    pause: impl AsyncFn(Wait),
+) -> Result<AuditLog> {
+    let mut not_started = NotStarted::new(pool, teller);
+    loop {
+        let began = teller.clock.now();
+        let mut opening = pin!(open_audit_for_server(path, pool));
+        let opened = loop {
+            tokio::select! {
+                biased;
+                opened = &mut opening => break opened,
+                () = pause(Wait::ForOpening(TRY_AGAIN)) => not_started.still_opening(began).await,
+            }
+        };
+        let e = match opened {
+            Ok(audit) => return Ok(audit),
+            Err(e) => e,
+        };
+        let trouble = e
+            .downcast_ref::<AuditError>()
+            .map_or(Trouble::Unavailable, Trouble::from);
+        let Some(wait) = not_started.failed(trouble, began).await else {
+            return Err(e);
+        };
+        tracing::error!(
+            error = %format_args!("{e:#}"),
+            seconds = wait.as_secs(),
+            "warden has not started: it cannot open the audit log, and the database cannot store \
+             what it told the owner. It stays up, as each restart could tell them again, and \
+             tries again"
+        );
+        pause(Wait::ToTryAgain(wait)).await;
+    }
+}
+
+async fn open_audit_for_server(path: &Path, pool: &SqlitePool) -> Result<AuditLog> {
+    private_files::check_directories(&[path]).await?;
+    open_audit(path, pool).await
 }
 
 /// `warden-server audit accept`: take the log at `path` although it does not hold

@@ -30,7 +30,7 @@ use warden_broker::policy::{LocalBackend, OnePasswordConnect, SecretBackend};
 use warden_broker::private_files::{self, DirectoryState};
 use warden_broker::relay::host_key::RelayHostKey;
 use warden_broker::relay::{RelayEndpoint, RelayLimits, RelayServer, host_key};
-use warden_broker::requests::{self, Clock, Requests, SystemClock};
+use warden_broker::requests::{self, Clock, Requests, SystemClock, Teller};
 use warden_broker::serve::{self as listen, ServeLimits};
 use warden_broker::{AppState, agents, audience, audit, build_routers, enrollment, store};
 use warden_broker::{doctor, health, server_cli};
@@ -545,9 +545,9 @@ async fn start_relay(
     Ok(tokio::spawn(server.serve(listener, stop)))
 }
 
-/// The SIGTERM and Ctrl-C handlers. Installing them before the first
-/// listener opens means a signal that arrives once the server accepts
-/// connections stops it cleanly instead of killing it.
+/// The SIGTERM and Ctrl-C handlers. Installing them before anything else starts means
+/// that a signal ends a server that waits to start, and one that arrives once the
+/// server accepts connections stops it cleanly instead of killing it.
 struct Termination {
     term: Signal,
     interrupt: Signal,
@@ -565,7 +565,7 @@ impl Termination {
 
     /// Resolves on SIGTERM or Ctrl-C, including one received before this is
     /// awaited.
-    async fn requested(mut self) {
+    async fn requested(&mut self) {
         tokio::select! {
             _ = self.term.recv() => {}
             _ = self.interrupt.recv() => {}
@@ -649,7 +649,8 @@ async fn check_directories(config: &Config) -> Result<()> {
         ),
         _ => {}
     }
-    private_files::check_directories(&[audit, audience]).await?;
+    // The audit log's is checked when the log is opened, so that the owner is told.
+    private_files::check_directories(&[audience]).await?;
     if config.relay.public_addr.is_some() {
         private_files::check_directories(&[relay_key]).await?;
     }
@@ -659,11 +660,15 @@ async fn check_directories(config: &Config) -> Result<()> {
 async fn build_app(config: &Arc<Config>) -> Result<App> {
     check_directories(config).await?;
     let pool = store::open(&config.db_path).await?;
-    let audit = Arc::new(
-        AuditLog::open_with_database(&config.audit_path, &pool)
-            .await
-            .with_context(|| format!("opening audit log {}", config.audit_path.display()))?,
-    );
+    let notifier = build_notifier(config)?;
+    let teller = Teller {
+        notifier: notifier.as_ref(),
+        public_url: &config.public_url,
+        clock: &SystemClock,
+    };
+    let pause = |wait: server_cli::Wait| tokio::time::sleep(wait.duration());
+    let audit =
+        Arc::new(server_cli::open_audit_or_tell(&config.audit_path, &pool, teller, pause).await?);
     let (backend, backend_throttle) = secret_backend(config, &audit).await?;
     let audience = audience::load_or_create(config.audience_path.clone())
         .await
@@ -676,7 +681,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
         pool.clone(),
         audit.clone(),
         backend.clone(),
-        build_notifier(config)?,
+        notifier,
         config.public_url.clone(),
         clock.clone(),
         relay,
@@ -733,6 +738,20 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
         audit,
         relay_key,
     })
+}
+
+/// [`build_app`], ending the process at once if it is told to stop meanwhile: a server
+/// that cannot open its audit log may wait an hour before it exits.
+async fn build_app_or_stop(config: &Arc<Config>, termination: &mut Termination) -> Result<App> {
+    tokio::select! {
+        app = build_app(config) => app,
+        () = termination.requested() => {
+            tracing::info!("shutdown requested before the server started");
+            // Not by returning: the runtime waits for blocking work when it shuts down,
+            // and a large audit log may still be being read.
+            std::process::exit(0);
+        }
+    }
 }
 
 /// Log the addresses the HTTP listeners bound, which differ from the
@@ -798,6 +817,7 @@ async fn serve() -> Result<()> {
         tracing::warn!("{warning}");
     }
     let config = Arc::new(config);
+    let mut termination = Termination::install()?;
     let App {
         api,
         approval,
@@ -805,9 +825,7 @@ async fn serve() -> Result<()> {
         backend,
         audit,
         relay_key,
-    } = build_app(&config).await?;
-
-    let termination = Termination::install()?;
+    } = build_app_or_stop(&config, &mut termination).await?;
     let api_listener = TcpListener::bind(config.api_listen)
         .await
         .with_context(|| format!("binding the agent API on {}", config.api_listen))?;

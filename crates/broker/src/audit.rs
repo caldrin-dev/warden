@@ -20,10 +20,11 @@ use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 
-use self::known::Search;
+use self::known::{Missed, Search};
 use crate::requests::{Clock, SystemClock};
 
 mod accept;
+mod check;
 mod known;
 mod open;
 #[cfg(feature = "testkit")]
@@ -210,10 +211,10 @@ const LOCK_BACKOFF_MAX: Duration = Duration::from_millis(50);
 /// database that hangs must not hold up the log: refusals and the ends of sessions
 /// are recorded while it does. Waiting for a connection alone could otherwise take
 /// 30 s.
-const DATABASE_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const DATABASE_WAIT: Duration = Duration::from_secs(2);
 
 /// Why an entry could not be read or stored within [`DATABASE_WAIT`].
-const DATABASE_LATE: &str = "the database did not answer in time";
+pub(crate) const DATABASE_LATE: &str = "the database did not answer in time";
 
 /// Bytes read from the end of the file per step when looking for the last line.
 const TAIL_WINDOW: u64 = 4096;
@@ -486,10 +487,14 @@ enum Failure {
 
 /// Append `event` under the file lock, first re-syncing from the file, and return
 /// the position after it. Blocking.
-fn append_blocking(state: &State, event: &AuditEvent) -> Result<Head, Failure> {
+fn append_blocking(
+    state: &State,
+    missed: &mut Option<Missed>,
+    event: &AuditEvent,
+) -> Result<Head, Failure> {
     let file = &state.file;
     let _lock = FileLock::acquire_within(file, state.lock_wait).map_err(Failure::NotWritten)?;
-    let (head, rest) = read_since(state).map_err(|e| {
+    let (head, rest) = read_since(state, missed).map_err(|e| {
         tracing::error!(
             target: "audit",
             last_entry = state.head.seq,
@@ -516,11 +521,16 @@ fn is_still_at_path(open: &Metadata, at_path: &Metadata) -> bool {
 
 /// Verify what other writers added since this process's last known entry, after
 /// checking that the log is still the file at its path and still holds that entry,
-/// and check that it holds the last entry the database knows. Changes nothing.
-/// Blocking; call under the file lock.
-fn read_since(state: &State) -> Result<(Head, open::Rest), AuditError> {
+/// and check that it holds the last entry the database knows. Changes nothing in the
+/// file, and keeps in `missed` a search of all of it that failed. Blocking; call under
+/// the file lock.
+fn read_since(
+    state: &State,
+    missed: &mut Option<Missed>,
+) -> Result<(Head, open::Rest), AuditError> {
     let open = state.file.metadata()?;
-    match std::fs::metadata(&state.path) {
+    // Not following a link, which is not the file warden opened wherever it leads.
+    match std::fs::symlink_metadata(&state.path) {
         Ok(at_path) if is_still_at_path(&open, &at_path) => {}
         Ok(_) => return Err(AuditError::Replaced),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(AuditError::Replaced),
@@ -536,10 +546,23 @@ fn read_since(state: &State) -> Result<(Head, open::Rest), AuditError> {
     let mut search = Search::new(state.known.as_ref());
     search.see(&state.head);
     let (head, rest) = open::read_on(&state.file, state.head.clone(), &mut search)?;
-    if search.finish(head.seq).is_err() {
-        // Neither the last entry known here nor a later one: read the earlier ones.
+    if let Err(missing) = search.finish(head.seq)
+        && let Some(known) = &state.known
+    {
+        // Neither the last entry known here nor a later one. An earlier one has an
+        // earlier number.
+        if known.seq >= state.head.seq {
+            return Err(missing);
+        }
+        let this_search = Some(Missed::new(known, &open));
+        if *missed == this_search {
+            return Err(missing);
+        }
         open::verify_prefix(&state.file, &mut search)?;
-        search.finish(head.seq)?;
+        if let Err(missing) = search.finish(head.seq) {
+            *missed = this_search;
+            return Err(missing);
+        }
     }
     Ok((head, rest))
 }
@@ -569,6 +592,8 @@ struct State {
     known: Option<KnownEntry>,
     /// Whether the log was seen to hold `known`.
     holds_known: bool,
+    /// The last search of the whole log for `known`, if it failed.
+    missed: Option<Missed>,
 }
 
 impl State {
@@ -585,6 +610,7 @@ impl State {
             database: None,
             known: None,
             holds_known: true,
+            missed: None,
         }
     }
 
@@ -795,7 +821,9 @@ impl AuditLog {
             // Before the log is read, as when opening it.
             state.ask_known().await;
             let (mut state, written) = tokio::task::spawn_blocking(move || {
-                let written = append_blocking(&state, &event);
+                let mut missed = state.missed.take();
+                let written = append_blocking(&state, &mut missed, &event);
+                state.missed = missed;
                 (state, written)
             })
             .await
