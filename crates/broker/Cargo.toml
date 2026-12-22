@@ -23,6 +23,8 @@ testkit = [
     "dep:tempfile",
     "dep:tokio-rustls",
     "dep:webauthn-authenticator-rs",
+    # Copies a migrated database out of memory.
+    "sqlx/sqlite-deserialize",
 ]
 # The private parsing steps of signed requests, for the fuzz targets in `fuzz/`.
 # Adds no dependency, and nothing that ships enables it.

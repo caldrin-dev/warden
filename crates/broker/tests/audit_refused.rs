@@ -8,13 +8,14 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use sqlx::SqlitePool;
+use sqlx::pool::PoolConnection;
+use sqlx::{Sqlite, SqlitePool};
 use url::Url;
 use warden_broker::audit::{AuditEvent, AuditLog, verify};
 use warden_broker::notify::{Doorbell, Notifier, NotifyError};
 use warden_broker::requests::{Clock, Teller};
 use warden_broker::server_cli::{Wait, open_audit_or_tell};
-use warden_broker::testkit::{CapturingNotifier, ManualClock, TestBroker};
+use warden_broker::testkit::{CapturingNotifier, ManualClock, TestBroker, new_database};
 use warden_broker::{store, test_wait};
 use warden_broker_proto::Id;
 use wiremock::matchers::path;
@@ -369,10 +370,21 @@ struct Start {
     between_readings: i64,
 }
 
+/// All the connections of a database.
+struct Hung(Mutex<Vec<PoolConnection<Sqlite>>>);
+
+impl Hung {
+    /// Let the database answer again, in real time.
+    fn answer(&self) {
+        tokio::time::resume();
+        self.0.lock().unwrap().clear();
+    }
+}
+
 impl Start {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
+        let pool = new_database(&dir.path().join("warden.db")).await;
         Self {
             dir,
             owner: Owner {
@@ -411,6 +423,18 @@ impl Start {
 
     async fn change_database(&self, sql: &'static str) {
         sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
+    }
+
+    /// Take every connection, so that the database does not answer until
+    /// [`Hung::answer`]. No query can be under way until then, so tokio's clock is
+    /// paused: each wait for the database runs to its limit without taking that long.
+    async fn hang_database(&self) -> Hung {
+        let mut taken = Vec::new();
+        for _ in 0..self.pool.options().get_max_connections() {
+            taken.push(self.pool.acquire().await.unwrap());
+        }
+        tokio::time::pause();
+        Hung(Mutex::new(taken))
     }
 
     /// Start, calling `meanwhile` at each wait with the seconds waited so far. Returns
@@ -545,17 +569,13 @@ async fn a_log_found_to_be_refused_after_it_hung_for_hours_is_told() {
     let mut start = Start::new().await;
     start.opens_at_once = false;
     start.make_refused();
-    let mut taken = Vec::new();
-    for _ in 0..start.pool.options().get_max_connections() {
-        taken.push(start.pool.acquire().await.unwrap());
-    }
-    let taken = Mutex::new(taken);
+    let database = start.hang_database().await;
     let answer = async |_| {
         if start.told() == 0 {
             start.clock.advance(PATIENCE);
         } else {
             start.clock.advance(HOUR);
-            taken.lock().unwrap().clear();
+            database.answer();
             std::future::pending::<()>().await;
         }
     };
@@ -609,15 +629,11 @@ async fn a_log_that_never_finishes_opening_is_told_and_still_waited_for() {
     let mut start = Start::new().await;
     start.opens_at_once = false;
     std::fs::create_dir(start.place()).unwrap();
-    let mut taken = Vec::new();
-    for _ in 0..start.pool.options().get_max_connections() {
-        taken.push(start.pool.acquire().await.unwrap());
-    }
-    let taken = Mutex::new(taken);
+    let database = start.hang_database().await;
     let answer = async |waited| {
         assert_eq!(start.told(), usize::from(waited > PATIENCE), "{waited}");
         if waited > PATIENCE {
-            taken.lock().unwrap().clear();
+            database.answer();
             std::future::pending::<()>().await;
         }
     };
