@@ -10,17 +10,25 @@ All notable changes to this project are recorded here. The format follows
 
 - The log line for an item left out of the listing says why, naming the field
   and never its value.
-- The release workflow passes image digests between jobs as job outputs
-  and refuses to move the image tag of a published version.
-  `scripts/sign-release.sh` also requires GitHub to hold the same signed
-  tag object and the image to be pullable without an account.
-- The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
-  (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
-  change needs no database migration.
 - When a proxied call's answer is refused for its compression or charset, the
   502 says that the call may have taken effect. The `proxy_call` audit entry
   of any failed call has the upstream's status and the bytes received, if an
   answer had started.
+- Each agent may ask what warden offers for a repository 60 times an hour, not
+  counting answers the broker still holds. Past that, `warden prime` leaves
+  the repository out, `warden list` says it could not be read, and both still
+  print everything else. The limit is separate from the one on GitHub tokens,
+  and names that differ only in case now share one answer (#254).
+
+### Fixed
+
+- When GitHub refuses a token because the App's installation no longer holds
+  permissions of the grant, the refusal names them instead of saying that the
+  repository may be unreachable (#284).
+- A release published while the audit log cannot be written is still compared
+  with what was checked, and the owner is still told when it differs. When it
+  does not, the answer says that the release is out and only its audit entry is
+  missing.
 
 ### Security
 
@@ -35,6 +43,13 @@ All notable changes to this project are recorded here. The format follows
   UTF-32, escaped and base64 forms of the secret included, and a response that
   declares a charset redaction cannot read is refused with a 502. See
   [upgrading](docs/upgrading.md#stricter-proxy-checks).
+- The release workflow passes image digests between jobs as job outputs
+  and refuses to move the image tag of a published version.
+  `scripts/sign-release.sh` also requires GitHub to hold the same signed
+  tag object and the image to be pullable without an account.
+- The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
+  (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
+  change needs no database migration.
 
 ## [0.27.0] - 2026-12-19
 
