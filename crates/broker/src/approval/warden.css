@@ -166,7 +166,11 @@ code.sensitive{color:var(--deny);font-weight:700;text-decoration:underline doubl
 /* Dimmed, yet the labels and the word saying how it ended keep their 4.5:1. */
 .pending.ended .field,.pending.ended .meta{opacity:.85}
 .pending .btns{grid-template-columns:repeat(2,minmax(0,1fr))}
+.pending .btns .btn:only-child{grid-column:1/-1}
 /* What the page says, above the empty state, across its columns on a short screen. */
+main.done>.warning{grid-column:1/-1;width:auto;margin:0 0 16px;text-align:left;color:var(--warn-ink)}
+main.done>.warning strong{color:inherit}
+main.access>.warning{margin:0;width:auto;max-width:none}
 main.done .notices{grid-column:1/-1;display:flex;flex-direction:column;gap:6px}
 .live-state{margin:0;font-weight:600;text-align:center;color:var(--warn-ink)}
 .live-state:empty{display:none}
@@ -249,6 +253,7 @@ background:var(--surface);border:1px solid var(--line);border-radius:18px}
 .history tr+tr td{border-top:1px solid var(--line)}
 .history td.who{min-width:12ch}
 .history td[data-label="Access"]{min-width:18ch}
+.history td:is([data-label="Status"],[data-label="Details"]){min-width:17ch}
 .history td[data-label="Access"] code{overflow-wrap:anywhere}}
 /* Keep tall screens in reading order. Short folded landscape still needs two panes. */
 @media (min-width:800px), (min-width:600px) and (orientation:landscape){

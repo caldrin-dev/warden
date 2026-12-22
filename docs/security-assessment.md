@@ -50,7 +50,8 @@ this change. Signing requires GitHub to hold the same
 tag object that was verified. Risk 12 is updated and its rating stays.
 
 **2026-12-22, unusable server clock.** While the clock cannot be read as a date,
-nothing is requested, approved or used, and ending access still works. A release
+nothing is requested, approved or used, and ending access still works, from the
+owner's pages too: they say what is wrong and list what can be ended. A release
 request over an agent's limits no longer reads the secret backend. No rating changes.
 
 **2026-12-22, bundled SQLite 3.54.1.** The broker and the demo move from

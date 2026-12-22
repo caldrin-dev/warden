@@ -399,6 +399,18 @@ pub trait SecretBackend: Send + Sync + 'static {
         Ok((key, release_keys))
     }
 
+    /// The commit signing key, checked by [`check_separate_from_other_keys`] to be a
+    /// key of its own. A backend that has a list of items reads it once for the three
+    /// keys.
+    ///
+    /// # Errors
+    /// As [`SecretBackend::commit_signing_key`] and [`check_separate_from_other_keys`].
+    async fn commit_signing_key_of_its_own(&self) -> Result<CommitSigningKey, PolicyError> {
+        let key = self.commit_signing_key().await?;
+        check_separate_from_other_keys(self, &key).await?;
+        Ok(key)
+    }
+
     /// Load the release App selected by the repository owner. Only the
     /// 1Password backend can hold release Apps.
     ///

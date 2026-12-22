@@ -62,6 +62,10 @@ All notable changes to this project are recorded here. The format follows
   it. Any other failed lookup drops the id at once.
 - A commit signature reads the item list once and at most four release signing items at
   a time, and is refused if reading the keys takes more than 20 seconds.
+- A native controller's commit requests, approvals and signatures read the item list
+  once, instead of four times, each time they read the commit signing key, so they make
+  fewer requests to 1Password Connect. Each of these reads is now refused if it takes
+  more than 20 seconds.
 - A request that carries the `Tailscale-User-Login` header more than once is
   refused as if it had none. Tailscale Serve sends it once, so only a reverse
   proxy that adds a second one is affected.
@@ -137,6 +141,20 @@ All notable changes to this project are recorded here. The format follows
   doctor fails, also when the signing program was changed since.
 - `warden doctor` and `warden setup github` no longer report that they could not check when
   `useHttpPath` for a host other than GitHub is not a boolean.
+- While the server's clock is wrong, the Pending, Access, History and Automatic
+  approvals pages say so and what still works. Pending and Access list everything that
+  has not been ended, Access the 100 grants that end last at most, so that it can be
+  denied or revoked; before, both were empty. An approval link says why it cannot be
+  used. Rules can be paused or removed but not added or changed, and those with an end
+  date are no longer shown as expired.
+- The history page says that access ended "while the server's clock was wrong"
+  instead of giving a time in the year 9999.
+- `warden-server passkey remove` says why a passkey cannot be removed while the
+  server's clock is wrong, and that it approves nothing until then.
+- Saving an edit of an automatic approval rule that was changed, paused or removed
+  meanwhile says so, instead of "this request was already decided" or "this ceremony
+  is not of the expected kind". Opening a rule that is gone says that it no longer
+  exists.
 - `warden request ssh` checks its local directories, and that `ssh-agent` can be
   run, before asking the owner, so a problem there no longer costs an approval.
 - An approved SSH grant that cannot be installed is revoked and named, rather

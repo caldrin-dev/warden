@@ -41,7 +41,7 @@ fn field(label: &str, value: &str) -> Value {
     json!({"id": format!("x{}", label.len()), "type": "CONCEALED", "label": label, "value": value})
 }
 
-fn signing_item(id: &str, repository: &str, private: &str) -> Value {
+pub(crate) fn signing_item(id: &str, repository: &str, private: &str) -> Value {
     json!({
         "id": id, "title": format!("item-{id}"), "vault": {"id": VAULT_ID},
         "tags": ["warden:release-signing"],

@@ -119,9 +119,27 @@ Everything comes through the standard tool for each ecosystem, pinned:
 |---|---|---|
 | Crates | Cargo, from crates.io only: `deny.toml` refuses other registries and Git sources | Version and checksum in [`Cargo.lock`](../Cargo.lock) |
 | Rust toolchain | rustup | [`rust-toolchain.toml`](../rust-toolchain.toml) |
-| Base images | Docker | Digest in the [`Dockerfile`](../Dockerfile) |
+| Base images | Docker Hub and gcr.io | Digest in the [`Dockerfile`](../Dockerfile) |
 | GitHub Actions | GitHub | Full commit SHA in each [workflow](../.github/workflows) |
 | Lint tools for CI | pip | Hash in [`.github/requirements-lint.txt`](../.github/requirements-lint.txt) |
+
+CI pulls Docker Hub images through Google's mirror, `mirror.gcr.io`, because Docker
+Hub limits unauthenticated pulls by address and hosted runners share theirs.
+[`scripts/docker-mirror.sh`](../scripts/docker-mirror.sh) sets this for Docker, and for
+BuildKit with [`.github/buildkitd.toml`](../.github/buildkitd.toml). It first asks the
+mirror for its API, for at most 10 seconds, and leaves Docker Hub in place when there is
+no answer, so a lasting outage of the mirror needs no change and no new release. Docker
+and BuildKit also ask Docker Hub when a request to the mirror fails: an error answer, a
+missing image or a failed connection. A transfer that stalls is not such a failure, and
+lasts until the job's timeout; rerunning the job asks the mirror again. Every image these
+jobs pull is pinned by digest, so the mirror can refuse one but not change it. Keep it
+that way: a tag alone would let the mirror choose the image.
+[`.github/scripts/test_workflows.py`](../.github/scripts/test_workflows.py) checks the
+pins and the order of the steps, and lists each action whose image a runner would pull
+before the mirror is set. For cargo-deny's action it cannot read the base image's pin,
+which its Dockerfile holds at the commit that
+[`advisories.yml`](../.github/workflows/advisories.yml) names, so CI builds it in a step
+after the mirror step.
 
 A new crate version must be at least 3 days old, with one exception for security
 fixes. See [Dependency age](../README.md#dependency-age).

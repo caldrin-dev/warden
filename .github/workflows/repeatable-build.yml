@@ -16,6 +16,8 @@ on:
       - .github/workflows/repeatable-build.yml
       - .github/workflows/release.yml
       - .github/workflows/build-archives.yml
+      - .github/buildkitd.toml
+      - scripts/docker-mirror.sh
       - scripts/package-binary.sh
       - scripts/package-linux.sh
       - packaging/nfpm.yaml
@@ -98,6 +100,11 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add "$TARGET"
+      # Docker Hub limits pulls by address, and runners share theirs. The builder is
+      # pinned by digest, so the mirror cannot change it. The macOS runners have no Docker.
+      - name: Pull Docker Hub images through a mirror
+        if: runner.os == 'Linux'
+        run: scripts/docker-mirror.sh
       - name: Build and pack the binary
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/public-docker
@@ -151,9 +158,13 @@ jobs:
         with:
           persist-credentials: false
           path: ${{ matrix.attempt.checkout }}
+      - name: Pull Docker Hub images through a mirror, like the release
+        working-directory: ${{ matrix.attempt.checkout }}
+        run: scripts/docker-mirror.sh
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: image=moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
+          buildkitd-config: ${{ runner.temp }}/buildkitd.toml
       - id: epoch
         name: Use the commit's time for the image
         working-directory: ${{ matrix.attempt.checkout }}

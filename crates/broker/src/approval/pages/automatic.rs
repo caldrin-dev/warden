@@ -6,7 +6,7 @@ use warden_broker_proto::{Access, Id, Window};
 use super::{Nav, layout, utc_parts, window_words};
 use crate::agents::AgentInfo;
 use crate::requests::automatic::{ExactDetails, Rule, RulePlan, RuleScope, RuleTarget};
-use crate::requests::{Destination, PendingView};
+use crate::requests::{Destination, PendingView, is_unusable, over_by};
 
 pub(in crate::approval) fn page(
     rules: &[Rule],
@@ -15,6 +15,9 @@ pub(in crate::approval) fn page(
     now: i64,
     entries: Option<&[crate::requests::automatic::FileEntry]>,
 ) -> Html {
+    if is_unusable(now) {
+        return stoppable(rules, now);
+    }
     let scope = edit.map(|rule| &rule.scope);
     let content = html! {
         main.wide {
@@ -101,6 +104,22 @@ pub(in crate::approval) fn page(
     layout("Automatic approvals", Some(Nav::Automatic), true, &content)
 }
 
+/// The page while the server's clock is wrong: no rule can be added, changed or
+/// enabled, only paused or removed.
+fn stoppable(rules: &[Rule], now: i64) -> Html {
+    let content = html! {
+        main.wide {
+            h1 { "Automatic approvals" }
+            (super::server_clock::warning(now, "You can still pause or remove rules."))
+            a.text-link href="/grants" { "Back to Access" }
+            @if rules.is_empty() { p.detail { "No saved rules." } }
+            (cards(rules, now))
+            p.result #result role="status" {}
+        }
+    };
+    layout("Automatic approvals", Some(Nav::Automatic), true, &content)
+}
+
 fn picker(installation: bool) -> Html {
     let id = if installation {
         "install-picker"
@@ -175,6 +194,10 @@ pub(in crate::approval) fn with_device_reads(
 }
 
 fn cards(rules: &[Rule], now: i64) -> Html {
+    // A rule is over only by a usable clock: until then it can still be paused, but
+    // neither changed nor enabled.
+    let changeable = !is_unusable(now);
+    let now = over_by(now);
     html! {
         @for rule in rules {
             @let enabled = rule.state == "enabled" && rule.scope.expires_at.is_none_or(|end| end > now);
@@ -194,7 +217,7 @@ fn cards(rules: &[Rule], now: i64) -> Html {
                     button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/pause", rule.id)) { "Turn off and revoke" }
                 }
                 div.btns {
-                    @if !matches!(rule.scope.target, RuleTarget::Installation {file_owner: Some(_), ..}) {
+                    @if changeable && !matches!(rule.scope.target, RuleTarget::Installation {file_owner: Some(_), ..}) {
                         a.btn.ghost href=(format!("/automatic?edit={}", rule.id)) {
                             @if enabled { "Edit rule" } @else { "Review and enable" }
                         }

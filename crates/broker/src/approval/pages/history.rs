@@ -3,29 +3,36 @@
 use maud::{Html, html};
 use warden_broker_proto::Access;
 
-use super::end_states::end_state;
+use super::end_states::end_state_parts;
 use super::format::secs_label;
+use super::server_clock::{timestamp, warning};
 use super::stated::stated_lines;
 use super::{Chip, Nav, empty_icon, fingerprint_forms, layout, utc_parts};
 use crate::requests::history::{Filter, Limited, OUTCOMES};
-use crate::requests::{HistoryEntry, LinkHosts};
+use crate::requests::{HistoryEntry, LinkHosts, is_unusable};
+
+/// What still works while the clock is wrong. Nothing can be ended from this page.
+const STILL: &str = "You can still revoke grants under Access and deny requests under Pending.";
 
 /// Read-only list of recent requests, newest first: a card per request on a
-/// phone, a table from 720 px.
+/// phone, a table from 720 px. Without filters, and as a usable clock shows it.
 #[must_use]
 pub fn history(entries: &[HistoryEntry], hosts: &LinkHosts) -> Html {
-    filtered(entries, &[], hosts, &Filter::default(), u32::MAX)
+    filtered(entries, &[], hosts, &Filter::default(), u32::MAX, 0)
 }
 
+/// [`history`] with `filter` applied, at most `limit` entries, as the clock `now`
+/// shows it.
 pub(in crate::approval) fn filtered(
     entries: &[HistoryEntry],
     limited: &[Limited],
     hosts: &LinkHosts,
     filter: &Filter,
     limit: u32,
+    now: i64,
 ) -> Html {
     if entries.is_empty() && limited.is_empty() && filter == &Filter::default() {
-        let empty = end_state(
+        let parts = end_state_parts(
             &Chip {
                 icon: empty_icon(),
                 text: "Nothing yet",
@@ -34,17 +41,25 @@ pub(in crate::approval) fn filtered(
             &html! { "No requests yet." },
             None,
         );
+        let empty = html! { main.done { (warning(now, STILL)) (parts) } };
         return layout("History", Some(Nav::History), false, &empty);
     }
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
     let content = html! {
         main.wide {
             h1 { "History" }
+            (warning(now, STILL))
             details.history-controls open[
                 !filter.agent.is_empty() || !filter.repository.is_empty() || !filter.outcome.is_empty() || filter.rule.is_some()
             ] {
                 summary { "Filter requests" }
                 (filter_form(filter))
+            }
+            @if is_unusable(now) && filter.outcome == "expired" {
+                p.detail {
+                    "Grants that ran out by themselves may be missing: the server's clock \
+                     cannot tell."
+                }
             }
             @if entries.is_empty() && limited.is_empty() {
                 p { "No requests match." }
@@ -69,7 +84,7 @@ pub(in crate::approval) fn filtered(
                             }
                             td data-label="Access" { (access(&entry.request.access)) }
                             td data-label="Goal" { bdi.said { (entry.request.goal) } }
-                            td data-label="Status" { (decision(entry)) }
+                            td data-label="Status" { (decision(entry, is_unusable(now))) }
                             td data-label="Details" {
                                 details.disclosure {
                                     summary { "Request details" }
@@ -166,13 +181,17 @@ fn filter_form(filter: &Filter) -> Html {
     }
 }
 
-fn timestamp(value: i64) -> String {
-    let (date, time) = utc_parts(value);
-    format!("{date} {time}")
-}
-
-fn decision(entry: &HistoryEntry) -> Html {
+/// How `entry` was decided and how its access ended or will. While the clock is
+/// wrong, whether the end of a grant has passed cannot be told.
+fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
     let details = &entry.details;
+    let end = if clock_wrong {
+        "Set to end "
+    } else if details.grant_expired {
+        "Expired "
+    } else {
+        "Expires "
+    };
     html! {
         @if details.device_read { span.chip { "Automatic device GET" } } @else if let Some(automatic) = &details.automatic {
             span.chip { @if automatic.reused { "Reused grant" } @else { "Automatically approved" } }
@@ -202,7 +221,7 @@ fn decision(entry: &HistoryEntry) -> Html {
                 @if let Some(by) = &details.revoked_by { " · " (by) }
             }
         } @else if let Some(expires) = details.grant_expires {
-            span { @if details.grant_expired { "Expired " } @else { "Expires " } (timestamp(expires)) }
+            span { (end) (timestamp(expires)) }
         }
         @if let Some(grant) = &details.grant {
             details {
