@@ -24,6 +24,10 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## Upgrade the server
 
+**Free text.** New requests refuse more characters. A 0.27 or earlier CLI whose
+working directory name holds a newly refused one gets a 400 on automatic GitHub
+requests until the CLI is upgraded too.
+
 Migration 0017 adds [native controllers](native-controller.md) with empty
 authorization tables. The ordinary client requires no change. Stop new
 controller launches, close outstanding generations and revoke the

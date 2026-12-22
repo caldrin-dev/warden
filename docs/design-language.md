@@ -126,7 +126,8 @@ WCAG AA contrast in both modes.
   scrolls inside the card, with every character escaped; control, direction-changing
   and invisible characters (zero-width, soft hyphen, line and paragraph separators,
   tag characters, blank and unassigned characters) other than the line feed and the tab
-  are written out as `\u{..}`. The commit's title is one plain line in `bdi.said`.
+  are written out as `\u{..}`. The commit's title is one plain line in `bdi.said`,
+  or warden's own muted "(no title)" when nothing visible is left of it.
   A section cut at 16 KiB says so. The release steps note that the grant can
   end early when its last step is done. On the
   grants page a release card lists its steps as "used" or "not yet": a step is used

@@ -154,6 +154,12 @@ fn is_blank(c: char) -> bool {
     )
 }
 
+/// Private-use characters, which only some fonts draw.
+fn is_private_use(c: char) -> bool {
+    matches!(c,
+        '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{ffffd}' | '\u{100000}'..='\u{10fffd}')
+}
+
 fn is_presentation_selector(c: char) -> bool {
     matches!(c, '\u{fe0e}' | '\u{fe0f}')
 }
@@ -210,6 +216,7 @@ fn check_goal(text: &str) {
         // Something shows, and nothing blank stands between two spaces: a mark or
         // a selector is on a character, a selector right after it.
         assert!(!stored.chars().any(is_blank), "{text:?}");
+        assert!(!stored.chars().any(is_private_use), "{text:?}");
         for (before, c) in iter::once(' ').chain(stored.chars()).zip(stored.chars()) {
             assert!(!(before == ' ' && is_combining_mark(c)), "{text:?}");
             assert!(
@@ -243,6 +250,11 @@ fn check_goal(text: &str) {
 /// is left as it is.
 fn check_plain_line(text: &str) {
     let plain: String = plain_line(text).collect();
+    assert!(
+        !plain.chars().any(|c| c != ' ' && c.is_whitespace()),
+        "{text:?}"
+    );
+    assert!(!plain.chars().any(is_private_use), "{text:?}");
     let trimmed = plain.trim();
     if (1..=500).contains(&trimmed.chars().count()) {
         assert!(Goal::try_from(plain.clone()).is_ok(), "{text:?}");

@@ -703,11 +703,11 @@ These were recorded during implementation and are accepted for this release.
   read through one open handle, once, at startup.
 - **Goals are free text.** The goal is a single line of at most 500 characters
   without control characters, line or paragraph separators or invisible characters
-  (bidi overrides, zero-width characters, blank or unassigned characters), with no
-  space but U+0020, combining marks and presentation selectors only on a visible
-  character, and no more than 4 stacked marks, checked when a request arrives. It
-  therefore always shows something, and its spaces collapse, so it cannot lay itself
-  out like several lines. A refusal names the code point and its position, never the
+  (bidi overrides, zero-width characters, blank, unassigned or private-use
+  characters), with no space but U+0020, combining marks and presentation
+  selectors only on a visible character, and no more than 4 stacked marks, checked
+  when a request arrives. It therefore always shows something, and its spaces
+  collapse, so it cannot lay itself out like several lines. A refusal names the code point and its position, never the
   text. The pages also clip an agent's text at its own box, so that it cannot draw
   over the lines around it. Requests stored by an earlier version are read with its
   rules, so that one cannot stop the pages, the relay or the CLI's lists, and the

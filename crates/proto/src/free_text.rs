@@ -130,8 +130,17 @@ impl Line {
         if let Some(reason) = stored_refusal(c).or_else(|| separator_refusal(c)) {
             return Err(reason);
         }
+        // Before the hidden characters, which count these in: the sender may see
+        // one that only a newer version of the tables knows.
+        if c.general_category() == GeneralCategory::Unassigned {
+            return Err("must not contain a character this version of warden does not know");
+        }
         if is_hidden_char(c) {
             return Err("must not contain invisible or blank characters");
+        }
+        // Only the fonts at hand say how one is drawn, if at all.
+        if c.general_category() == GeneralCategory::PrivateUse {
+            return Err("must not contain private-use characters");
         }
         if is_odd_space(c) {
             return Err("must not contain spaces other than the plain space");
@@ -163,20 +172,20 @@ impl Line {
 
 /// The rules free text an agent sends is checked with, for the owner to read as
 /// one line: those of [`check_stored_line`], no other character
-/// [`is_hidden_char`] names, no space but U+0020, a combining mark (general
-/// categories Mn and Me) or presentation selector only on a visible character,
-/// and no more than [`MARK_RUN_MAX`] marks in a row.
+/// [`is_hidden_char`] names, no private-use character, no space but U+0020, a
+/// combining mark (general categories Mn and Me) or presentation selector only on
+/// a visible character, and no more than [`MARK_RUN_MAX`] marks in a row.
 pub(crate) fn check_new_free_text(what: &'static str, text: &str) -> Result<(), ParseError> {
     let mut line = Line::default();
     check_chars(what, text, |c| line.push(c).err())
 }
 
 /// `text`, which is not an agent's to correct, made to follow the rules for new
-/// free text: every other space becomes U+0020, and what the rules refuse is left
-/// out.
+/// free text: all whitespace, tabs and line breaks included, becomes U+0020, so
+/// that words stay apart, and what the rules refuse is left out.
 pub fn plain_line(text: &str) -> impl Iterator<Item = char> {
     let mut line = Line::default();
     text.chars()
-        .map(|c| if is_odd_space(c) { ' ' } else { c })
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
         .filter(move |c| line.push(*c).is_ok())
 }

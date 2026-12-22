@@ -106,7 +106,12 @@ pub(super) fn facts(request: &CreateRequest, policy: &ReleasePolicy, facts: &Rel
         div.field {
             span.label { "Commit · read from GitHub" }
             code { (commit) }
-            span { bdi.said { (visible(&facts.commit_title)) } }
+            // warden's own words are never in the style of the commit's.
+            @if facts.commit_title.trim().is_empty() {
+                span.detail { "(no title)" }
+            } @else {
+                span { bdi.said { (visible(&facts.commit_title)) } }
+            }
             span.detail {
                 (facts.commit_date)
                 @if facts.on_default_branch { " · on the default branch" }

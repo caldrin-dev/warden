@@ -149,6 +149,32 @@ async fn commit_title_keeps_its_place_on_the_page() {
     }
 }
 
+/// Words stay apart whatever divides them, leading blanks do not use up the
+/// length, and a title that shows nothing is empty.
+#[tokio::test]
+async fn commit_title_keeps_words_apart_and_drops_outer_spaces() {
+    let (upstream, api, repo) = fixture().await;
+    let padded = format!("{}Fix", "\t".repeat(300));
+    let cases = [
+        ("do not\u{85}merge", "do not merge"),
+        ("do not\tmerge", "do not merge"),
+        ("do not\u{2028}merge\u{2029}yet", "do not merge yet"),
+        (padded.as_str(), "Fix"),
+        (" \t\u{200b}\u{e000}\u{3000} ", ""),
+    ];
+    let client = connect(&api).await;
+    for (digit, (message, shown)) in ('1'..='9').zip(cases) {
+        upstream.github_release().add_commit(
+            &repo,
+            &sha(digit),
+            message,
+            "2026-11-07T10:00:00Z",
+            &[],
+        );
+        assert_eq!(client.commit(&id(digit)).await.unwrap().title, shown);
+    }
+}
+
 #[tokio::test]
 async fn commit_unknown_to_github_is_not_found() {
     let (_upstream, api, _repo) = fixture().await;

@@ -168,9 +168,12 @@ fn a_new_request_refuses_what_draws_nothing_between_spaces() {
 /// new text, and text that passes is already plain.
 #[test]
 fn a_plain_line_follows_the_rules_for_new_text() {
-    // Planes 0, 1 and 14: the others hold only ideographs, private-use and
-    // unassigned code points.
-    for c in ('\0'..='\u{1ffff}').chain('\u{e0000}'..='\u{e0fff}') {
+    // Planes 0, 1 and 14 and the ends of the private-use planes: the rest holds
+    // only ideographs, private-use and unassigned code points.
+    for c in ('\0'..='\u{1ffff}')
+        .chain('\u{e0000}'..='\u{e0fff}')
+        .chain(['\u{f0000}', '\u{ffffd}', '\u{100000}', '\u{10fffd}'])
+    {
         let text = format!("{c}x{c}{c} {c} {c}{c}{c}{c}{c}{c}y");
         let plain: String = plain_line(&text).collect();
         assert!(Goal::try_from(plain.clone()).is_ok(), "{text:?}");
@@ -181,6 +184,58 @@ fn a_plain_line_follows_the_rules_for_new_text() {
     }
     let plain: String = plain_line("a\u{a0}b\u{200b}c \u{fe0f}\u{3164} \u{26a0}\u{fe0f}").collect();
     assert_eq!(plain, "a bc  \u{26a0}\u{fe0f}");
+}
+
+/// Whitespace keeps words apart in text warden makes plain.
+#[test]
+fn a_plain_line_turns_all_whitespace_into_plain_spaces() {
+    for c in ('\0'..=char::MAX).filter(|c| c.is_whitespace()) {
+        let plain: String = plain_line(&format!("do not{c}merge")).collect();
+        assert_eq!(plain, "do not merge", "U+{:04X}", u32::from(c));
+    }
+}
+
+/// A private-use character has no drawing of its own, so it may show nothing.
+#[test]
+fn a_new_request_refuses_private_use_characters() {
+    for c in [
+        '\u{e000}',
+        '\u{f8ff}',
+        '\u{f0000}',
+        '\u{ffffd}',
+        '\u{100000}',
+        '\u{10fffd}',
+    ] {
+        let text = format!("tidy {c} tests");
+        let error = Goal::try_from(text.clone()).unwrap_err().to_string();
+        assert!(
+            error.ends_with(&format!(
+                "must not contain private-use characters: U+{:04X} at character 6",
+                u32::from(c)
+            )),
+            "{error}"
+        );
+        assert!(SessionLabel::try_from(text.clone()).is_err(), "{text:?}");
+        assert_eq!(plain_line(&text).collect::<String>(), "tidy  tests");
+        let goal: Goal = serde_json::from_value(json!(text)).unwrap();
+        assert_eq!(goal.as_str(), text);
+    }
+}
+
+/// A character newer than this version's Unicode tables is refused for what it
+/// is to warden, not as an invisible one.
+#[test]
+fn an_unassigned_character_has_its_own_reason() {
+    let error = Goal::try_from("a\u{378}".to_owned())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.ends_with(
+            "must not contain a character this version of warden does not know: \
+             U+0378 at character 2"
+        ),
+        "{error}"
+    );
 }
 
 /// A presentation selector says how the character right before it is drawn.

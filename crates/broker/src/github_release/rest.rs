@@ -206,11 +206,12 @@ fn object_id(sha: String) -> Result<String, GithubError> {
 }
 
 /// The first line of `message`, made to follow the rules for a new goal by
-/// [`plain_line`], as it is shown on the same page.
+/// [`plain_line`], as it is shown on the same page, without outer spaces. Empty
+/// when the line shows nothing.
 fn title(message: &str) -> String {
-    plain_line(message.lines().next().unwrap_or_default())
-        .take(MAX_TITLE_CHARS)
-        .collect()
+    let line: String = plain_line(message.lines().next().unwrap_or_default()).collect();
+    let cut: String = line.trim().chars().take(MAX_TITLE_CHARS).collect();
+    cut.trim_end().to_owned()
 }
 
 /// Whether `name` is a branch name that is safe to put in a ref path, one segment

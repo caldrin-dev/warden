@@ -9,9 +9,11 @@ All notable changes to this project are recorded here. The format follows
 ### Changed
 
 - New requests refuse free text (goal, session label, working directory) with
-  a space other than U+0020, a blank or unassigned character, more than 4
-  combining marks in a row, or a combining mark or emoji presentation selector
-  that is not on a visible character. Stored requests still load.
+  a space other than U+0020, a blank, unassigned or private-use character, more
+  than 4 combining marks in a row, or a combining mark or emoji presentation
+  selector that is not on a visible character. Stored requests still load.
+  A CLI from 0.27 or earlier whose working directory name holds a newly refused
+  character gets a 400 on automatic GitHub requests until it is upgraded too.
 - A refusal of free text names the character to change and its position, such as
   `U+202F at character 9`.
 - New release requests refuse a tag git would not accept: an empty
@@ -28,7 +30,9 @@ All notable changes to this project are recorded here. The format follows
   over the lines around it. This includes the calls in flight that the Access
   page refreshes.
 - The commit title on the release approval page keeps only plain spaces and at
-  most 4 combining marks in a row, like a goal.
+  most 4 combining marks in a row, like a goal. Tabs and every kind of line
+  break in it become spaces, so words stay apart, and the page says
+  "(no title)" when nothing visible is left.
 - The Back to Access and View rule history links on the automatic approvals
   pages are readable in dark appearance and are full-height touch targets.
 - When GitHub refuses a token because the App's installation no longer holds
