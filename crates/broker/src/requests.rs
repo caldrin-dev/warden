@@ -11,7 +11,6 @@
 //! grants are ended.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -47,6 +46,7 @@ pub(crate) use self::transition::{begin, note_if_not_applied, record};
 
 pub(crate) mod automatic;
 mod bus;
+mod clock;
 mod commit_signing;
 mod daily_use;
 mod device_read;
@@ -66,6 +66,9 @@ mod release_version;
 mod renewal;
 
 pub use self::bus::StatusBus;
+pub(crate) use self::clock::CLOCK_WRONG;
+use self::clock::over_by;
+pub use self::clock::{Clock, FAR_FUTURE, SystemClock};
 pub use self::commit_signing::{ActiveCommitSigning, SIGNATURES_PER_DAY};
 pub(crate) use self::daily_use::DailyUse;
 pub use self::daily_use::{CALLS_PER_DAY, SESSIONS_PER_DAY};
@@ -91,42 +94,6 @@ pub use self::grants::revoke_agent;
 
 /// How long a request waits for the owner, in seconds.
 const PENDING_TTL_SECS: i64 = 600;
-
-/// Source of the current time, Unix seconds.
-pub trait Clock: Send + Sync {
-    /// Now, Unix seconds.
-    fn now(&self) -> i64;
-
-    /// Now, or `None` while the clock is unusable. Everything has then expired, but
-    /// only until the clock is repaired: whatever would outlast that, such as
-    /// deleting what has expired, asks here and waits.
-    fn usable_now(&self) -> Option<i64> {
-        Some(self.now()).filter(|now| *now < FAR_FUTURE)
-    }
-}
-
-/// 9999-12-31T23:59:59Z: later than any end the broker stores, and still a date that
-/// can be shown and added to.
-pub const FAR_FUTURE: i64 = 253_402_300_799;
-
-/// `time` in Unix seconds. A time that cannot be one, such as a clock before 1970,
-/// gives [`FAR_FUTURE`]: everything has then expired, instead of nothing.
-fn unix_secs(time: SystemTime) -> i64 {
-    time.duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .map_or(FAR_FUTURE, |secs| secs.min(FAR_FUTURE))
-}
-
-/// The system clock.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> i64 {
-        unix_secs(SystemTime::now())
-    }
-}
 
 /// Why a relay target cannot be requested or approved on a broker without
 /// `WARDEN_RELAY_PUBLIC_ADDR`.

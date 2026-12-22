@@ -167,8 +167,8 @@ impl Requests {
         let (Access::Release { .. }, Some(shown)) = (&view.request.access, &view.release) else {
             return Err(RequestError::Internal("not a release request"));
         };
-        let slot = self.release_slot(&view.request.access, &view.agent).await?;
-        let now = self.check_release(&slot).await?;
+        let candidate = self.release_candidate(&view.request.access).await?;
+        let now = self.check_release(&candidate).await?;
         if now.tag_in_place != shown.tag_in_place
             || now.on_default_branch != shown.on_default_branch
         {

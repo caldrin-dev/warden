@@ -18,7 +18,7 @@ use super::transition::detached;
 use super::{
     PENDING_TTL_SECS, RELAY_NOT_CONFIGURED, ReleaseFacts, RequestError, Requests, Scope,
     approval_token, begin, check_ed25519, github_scope, limits, note_if_not_applied, parse, record,
-    sha256_hex,
+    release, sha256_hex,
 };
 use crate::audit::{AuditEvent, bounded_text};
 use crate::notify::{Doorbell, doorbell};
@@ -411,21 +411,23 @@ impl Requests {
             Access::GithubToken(github) => {
                 return self.check_github_token(agent, github).await;
             }
-            Access::Release { .. } => {
-                let slot = self.release_slot(&req.access, agent).await?;
-                // GitHub is asked only for a request that would be stored.
-                let existing = self
-                    .release_answered_locally(agent, &slot.dedupe_key)
-                    .await?;
+            Access::Release {
+                repository, tag, ..
+            } => {
+                let dedupe_key = release::slot(agent, repository, tag);
+                // The backend is read, and GitHub asked, only for a request that would
+                // be stored.
+                let existing = self.release_answered_locally(agent, &dedupe_key).await?;
                 let release = if existing.is_some() {
                     None
                 } else {
-                    Some(self.check_release(&slot).await?)
+                    let candidate = self.release_candidate(&req.access).await?;
+                    Some(self.check_release(&candidate).await?)
                 };
                 return Ok(Checked {
                     read: None,
-                    dedupe_key: slot.dedupe_key,
-                    subject: slot.subject,
+                    dedupe_key,
+                    subject: format!("release {repository} {tag}"),
                     release,
                     existing,
                     permissions: None,

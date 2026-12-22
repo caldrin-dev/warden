@@ -117,7 +117,9 @@ notifications or grow the database. With the defaults, one agent can have 5
 requests waiting and make 10 new ones every 10 minutes. Every request stored
 counts towards the 10, whatever became of it, including cancelled ones. A
 duplicate of a request already pending is answered with that request and does
-not count, and neither does a request that the policy refuses.
+not count, and neither does a request that the policy refuses. A request over the
+limits is refused before the secret backend is read for it, unless it may repeat a
+pending API request, as only the policy tells.
 
 An agent over a limit gets `429` with a `Retry-After` header and a message
 saying how long to wait. A request held back by the limit on new requests waits

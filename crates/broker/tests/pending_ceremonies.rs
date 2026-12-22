@@ -212,7 +212,7 @@ async fn no_ceremony_begins_on_an_unusable_clock() {
     broker.clock.set(FAR_FUTURE);
     let refused = passkeys.begin_approval(binding()).await;
     assert!(
-        matches!(refused, Err(PasskeyError::Internal(_))),
+        matches!(refused, Err(PasskeyError::ClockWrong)),
         "{refused:?}"
     );
     broker.clock.set(now);

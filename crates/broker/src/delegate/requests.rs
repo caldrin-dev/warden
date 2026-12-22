@@ -275,7 +275,14 @@ pub(super) async fn decide(
     if entry.state == target {
         return Ok(entry);
     }
-    if matches!(d.choice, Choice::Deny | Choice::Approve) && entry.state != "pending" {
+    // By an unusable clock everything has expired, but only until it is repaired. So
+    // a denial goes on, and the update below finds out whether it was pending.
+    let clock_wrong = state.clock.usable_now().is_none();
+    if clock_wrong && d.choice == Choice::Approve {
+        return Err(Failure::ClockWrong);
+    }
+    let may_be_pending = entry.state == "pending" || (clock_wrong && entry.state == "expired");
+    if matches!(d.choice, Choice::Deny | Choice::Approve) && !may_be_pending {
         return Err(Failure::Conflict);
     }
     if d.choice == Choice::Approve {

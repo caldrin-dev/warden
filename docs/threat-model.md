@@ -677,13 +677,29 @@ These were recorded during implementation and are accepted for this release.
     a request over them does not read 1Password Connect. It still reads the shared
     database and, for a signed request, verifies a signature and stores a nonce,
     which takes the database's write lock. Three kinds of request still read
-    Connect as often as an agent sends them: a duplicate of its pending request; an
+    Connect as often as an agent sends them: a duplicate of its pending request,
+    except for a release, which is answered without Connect or GitHub; an
     API request for a secret it already has a request pending or a live device read
     for, as only the policy tells whether it repeats that one; and a request under
     the limits that the policy rejects, as it stores nothing that counts. So a
     flooding agent can still slow others through Connect and the database. This is
     bounded by who the tailnet policy lets reach the API, as for other refused
     requests. The server log has one warning per agent per minute at most.
+- **While the server's clock is wrong, access can be ended but not given.** This is
+  about a clock that cannot be read as a date, such as one before 1970: a clock that
+  is merely off cannot be told from a right one. Everything then counts as expired,
+  but nothing is marked so, as that would last after the repair. Requests,
+  approvals, enrollment, renewals and any use of a grant are refused with 503 and the
+  reason, and an approved request's status does not hand over what it gave. Revoking,
+  denying, cancelling and stopping a rule act on everything not already ended. Three
+  limits remain:
+  - An agent that signs its requests cannot end its own access, as its timestamp
+    cannot be judged. The owner can.
+  - The owner's pages list no pending requests or live grants meanwhile.
+    `warden-server agent revoke` ends everything an agent holds.
+  - A grant that had run out by itself can be recorded as revoked, as nothing tells it
+    from a live one. The audit entries of these changes wait in the database until the
+    clock is repaired, and a note then says that their time is not that of the change.
 - **Certificate logins are not audited.** They go straight to the target. warden
   records the approval and the certificate, and the target's `sshd` logs the login
   with the certificate's key id. Ship those logs if you need that trail. The

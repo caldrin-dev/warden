@@ -24,8 +24,10 @@ log that holds the new audit fields below. See
   minute instead of reading the signing key for each call. After a failed read
   it waits 5 seconds before it tries again.
 - A system clock before 1970 now makes everything expired, instead of nothing.
-  While it lasts, nothing is marked expired or deleted for good, and no passkey
-  prompt can begin.
+  While it lasts, nothing is marked expired or deleted for good. Requests,
+  approvals, enrollment and any use of a grant are refused with the reason.
+  Revoking, denying and cancelling still work, except for an agent that signs its
+  requests: `warden-server agent revoke` ends its access.
 - Automatic approval checks dated ahead of a corrected clock no longer count
   towards an agent's limit.
 - The release workflow passes image digests between jobs as job outputs

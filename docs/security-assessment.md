@@ -6,6 +6,10 @@ could replace. A rerun cannot move the image tag of a published version
 whose tag includes this change. Signing requires GitHub to hold the same
 tag object that was verified. Risk 12 is updated and its rating stays.
 
+**2026-12-22, unusable server clock.** While the clock cannot be read as a date,
+nothing is requested, approved or used, and ending access still works. A release
+request over an agent's limits no longer reads the secret backend. No rating changes.
+
 **2026-12-22, bundled SQLite 3.54.1.** The broker and the demo move from
 SQLite 3.51.3 to 3.54.1, which fixes RUSTSEC-2026-0459. The exemption is
 gone and finding F23 is closed. The database schema does not change.

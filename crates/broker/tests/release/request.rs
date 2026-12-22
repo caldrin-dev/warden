@@ -393,13 +393,15 @@ async fn second_request_for_same_release_is_deduplicated() {
     assert_eq!(count(&h, "release_facts").await, 1);
 }
 
-/// A duplicate is answered from the stored request: GitHub is not asked, so an
-/// outage does not turn a retry into a refusal and a looping agent costs the App
-/// nothing.
+/// A duplicate is answered from the stored request: neither GitHub nor the backend is
+/// asked, so an outage does not turn a retry into a refusal and a looping agent costs
+/// the App nothing. Reading a release key reads the commit signing key too.
 #[tokio::test]
-async fn duplicate_release_request_does_not_ask_github() {
+async fn duplicate_release_request_asks_neither_github_nor_the_backend() {
     let h = harness(Shape::Everything).await;
     let (first, _) = h.broker.create_request("build-agent", release(HEAD)).await;
+    let reads = h.broker.backend.commit_signing_reads();
+    assert!(reads > 0);
     let github = h.upstream.github_release();
     let asked = github.record().len();
     github.answer_everything_with(Scripted::with_body(500, "down"));
@@ -413,6 +415,7 @@ async fn duplicate_release_request_does_not_ask_github() {
     assert_eq!(second.id, first.id);
     assert_eq!(second.created, Some(false));
     assert_eq!(github.record().len(), asked);
+    assert_eq!(h.broker.backend.commit_signing_reads(), reads);
 }
 
 /// The slot is the same for a repository spelled in another case.

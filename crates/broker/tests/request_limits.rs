@@ -3,8 +3,11 @@
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use ssh_key::Algorithm;
 use warden_broker::notify::Doorbell;
+use warden_broker::policy::ReleaseSigningKey;
 use warden_broker::requests::RequestLimits;
+use warden_broker::test_keys::random_key;
 use warden_broker::testkit::{CapturingNotifier, TestBroker, TestResponse};
 use warden_broker_proto::Window;
 
@@ -202,8 +205,23 @@ async fn a_request_over_the_limit_is_refused_without_reading_the_backend() {
     for slot in 0..2 {
         created_id(&broker, &key, slot).await;
     }
+    // Reading a release key reads the commit signing key too, to compare them.
+    broker.backend.add_release_key(ReleaseSigningKey::for_tests(
+        "example-owner/repo",
+        random_key(Algorithm::Ed25519),
+        None,
+        false,
+    ));
     break_the_backend(&broker);
+    let reads = broker.backend.commit_signing_reads();
     let over = [
+        TestBroker::release_request(
+            "release the new version",
+            "example-owner/repo",
+            "v1.2.3",
+            &"a".repeat(40),
+            Window::H1,
+        ),
         TestBroker::pi_request("restart the job", Window::M15),
         TestBroker::api_request("another-secret", "read status", Window::M15),
         TestBroker::commit_signing_request("sign my commits", Window::D30),
@@ -219,6 +237,7 @@ async fn a_request_over_the_limit_is_refused_without_reading_the_backend() {
             .await;
         assert_eq!(resp.status, StatusCode::TOO_MANY_REQUESTS, "{}", resp.body);
     }
+    assert_eq!(broker.backend.commit_signing_reads(), reads);
     assert_eq!(request_count(&broker).await, 2);
     // Each refusal is counted once.
     broker.state().requests.flush_refusals(true).await;
@@ -226,7 +245,7 @@ async fn a_request_over_the_limit_is_refused_without_reading_the_backend() {
         limited_entries(&broker),
         [
             ("build-agent".to_owned(), 1, 0),
-            ("build-agent".to_owned(), 3, 0)
+            ("build-agent".to_owned(), 4, 0)
         ]
     );
 }

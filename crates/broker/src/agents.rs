@@ -8,7 +8,6 @@
 //! the request-signing layer; this module only stores and validates the keys.
 
 use std::fmt;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -21,7 +20,7 @@ use warden_broker_proto::signing::{SigningKeyError, SigningPublicKey};
 use zeroize::Zeroizing;
 
 use crate::audit::{AuditError, AuditEvent, AuditLog};
-use crate::requests::{begin, note_if_not_applied, record};
+use crate::requests::{Clock as _, SystemClock, begin, note_if_not_applied, record};
 
 /// Prefix of every agent key.
 const KEY_PREFIX: &str = "wdn_";
@@ -267,10 +266,12 @@ pub(crate) fn key_hash(key: &str) -> String {
     hex::encode(Sha256::digest(key.as_bytes()))
 }
 
-fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+/// The creation time of a new agent. An unusable clock makes none: its audit entry
+/// could not be written either.
+fn created_at() -> Result<i64, AgentError> {
+    SystemClock
+        .usable_now()
+        .ok_or(AgentError::Audit(AuditError::Clock))
 }
 
 /// A single literal, parameterless GET approved during device enrolment.
@@ -340,7 +341,7 @@ pub async fn add_device_with_reads(
         let result = sqlx::query("INSERT INTO agents(name, key_hash, created_at) VALUES (?, ?, ?)")
             .bind(name.as_str())
             .bind(format!("device:{name}"))
-            .bind(unix_now())
+            .bind(created_at()?)
             .execute(&mut *tx)
             .await;
         match result {
@@ -380,7 +381,7 @@ pub async fn add(pool: &SqlitePool, name: &AgentName) -> Result<AgentKey, AgentE
     )
     .bind(name.as_str())
     .bind(key_hash(key.expose()))
-    .bind(unix_now())
+    .bind(created_at()?)
     .execute(pool)
     .await;
     match result {
@@ -408,7 +409,7 @@ pub async fn add_audited(
         agent: name.clone(),
     };
     if let Err(audit_error) = audit.append(added).await {
-        return Err(match revoke(pool, name, unix_now()).await {
+        return Err(match revoke(pool, name, SystemClock.now()).await {
             Ok(()) => AgentError::Unaudited(audit_error),
             Err(revoke_error) => AgentError::UnauditedNotRevoked {
                 audit: audit_error,
@@ -491,7 +492,7 @@ pub async fn add_key_audited(
         .bind(name.as_str())
         .bind(key.openssh())
         .bind(key.fingerprint())
-        .bind(unix_now())
+        .bind(created_at()?)
         .execute(&mut *tx)
         .await;
         match inserted {
