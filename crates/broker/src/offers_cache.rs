@@ -1,25 +1,42 @@
 //! The answers of `GET /v1/offers/repository/{owner}/{name}`, kept in memory for a
 //! few minutes so that repeated `warden prime` runs in one checkout do not each
 //! mint a token to ask GitHub. An answer that could not be told is not kept.
+//!
+//! It also counts, per agent, the questions it could not answer, since each spends
+//! the rate limit at GitHub that every agent shares. The count is lost at a restart,
+//! which an agent cannot cause.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
+use warden_broker_proto::AgentName;
 use warden_broker_proto::offers::{GithubTokenStatus, ReleaseStatus, RepositoryOffer};
 use warden_broker_proto::release::RepoName;
 
 /// The most answers kept at once.
 const MAX_ENTRIES: usize = 256;
 
-/// Recent answers per repository, each with the time it was stored.
+/// The length of the period [`RepositoryOfferCache::QUESTIONS_PER_HOUR`] counts in.
+const HOUR_SECS: i64 = 3600;
+
+/// Recent answers per repository, each with the time it was stored, under the
+/// repository's lowercased name: GitHub ignores case.
+type Entries = HashMap<String, (i64, RepositoryOffer)>;
+
+/// Recent answers, and how many questions each agent asked that they did not cover.
 #[derive(Debug, Default)]
 pub struct RepositoryOfferCache {
-    entries: Mutex<HashMap<RepoName, (i64, RepositoryOffer)>>,
+    entries: Mutex<Entries>,
+    /// Per agent, when its current hour began and the questions taken in it.
+    asked: Mutex<HashMap<AgentName, (i64, u32)>>,
 }
 
 impl RepositoryOfferCache {
     /// How long an answer is kept, in seconds.
     pub const TTL_SECS: i64 = 300;
+
+    /// How many questions the cache could not answer one agent may ask per hour.
+    pub const QUESTIONS_PER_HOUR: u32 = 60;
 
     /// An empty cache.
     #[must_use]
@@ -27,13 +44,33 @@ impl RepositoryOfferCache {
         Self::default()
     }
 
-    /// The cached answer if stored less than [`Self::TTL_SECS`] before `now`.
+    /// Takes one of `agent`'s questions for its current hour, which begins with the
+    /// first one. False when it has none left, and then nothing is taken.
+    #[must_use]
+    pub fn take_question(&self, agent: &AgentName, now: i64) -> bool {
+        // As for `lock`: no step leaves the map half-written.
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        // Hours that are over go, so that the map holds only agents asking now.
+        asked.retain(|_, (began, _)| within(*began, now, HOUR_SECS));
+        let (_, count) = asked.entry(agent.clone()).or_insert((now, 0));
+        if *count >= Self::QUESTIONS_PER_HOUR {
+            return false;
+        }
+        *count += 1;
+        true
+    }
+
+    /// The cached answer, under the name as given in `repo`, if stored less than
+    /// [`Self::TTL_SECS`] before `now`.
     pub fn get(&self, repo: &RepoName, now: i64) -> Option<RepositoryOffer> {
         let entries = self.lock();
         entries
-            .get(repo)
+            .get(&key(repo))
             .filter(|(stored, _)| fresh(*stored, now))
-            .map(|(_, offer)| offer.clone())
+            .map(|(_, offer)| RepositoryOffer {
+                repository: repo.clone(),
+                ..offer.clone()
+            })
     }
 
     /// Stores `offer` unless its `github_token` or `release` is `Unavailable`.
@@ -43,8 +80,9 @@ impl RepositoryOfferCache {
         {
             return;
         }
+        let key = key(&offer.repository);
         let mut entries = self.lock();
-        if !entries.contains_key(&offer.repository) && entries.len() >= MAX_ENTRIES {
+        if !entries.contains_key(&key) && entries.len() >= MAX_ENTRIES {
             entries.retain(|_, (stored, _)| fresh(*stored, now));
             if entries.len() >= MAX_ENTRIES {
                 let oldest = entries
@@ -56,20 +94,29 @@ impl RepositoryOfferCache {
                 }
             }
         }
-        entries.insert(offer.repository.clone(), (now, offer));
+        entries.insert(key, (now, offer));
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<RepoName, (i64, RepositoryOffer)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Entries> {
         // Each step under the lock leaves the map whole, so a panic elsewhere
         // while it was held cannot have left a half-written entry behind.
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
+fn key(repo: &RepoName) -> String {
+    repo.as_str().to_ascii_lowercase()
+}
+
 /// Whether an answer stored at `stored` may still be given at `now`. One stored
 /// "in the future", after the clock went back, is not.
 fn fresh(stored: i64, now: i64) -> bool {
-    (0..RepositoryOfferCache::TTL_SECS).contains(&now.saturating_sub(stored))
+    within(stored, now, RepositoryOfferCache::TTL_SECS)
+}
+
+/// Whether `now` is less than `secs` after `start`, and not before it.
+fn within(start: i64, now: i64, secs: i64) -> bool {
+    (0..secs).contains(&now.saturating_sub(start))
 }
 
 #[cfg(test)]
@@ -128,6 +175,23 @@ mod tests {
         not_covered.github_token = GithubTokenStatus::NotCovered;
         cache.put(not_covered.clone(), NOW);
         assert_eq!(cache.get(&repo("not-covered"), NOW), Some(not_covered));
+    }
+
+    #[test]
+    fn questions_are_counted_per_agent_and_hour() {
+        let cache = RepositoryOfferCache::new();
+        let agent = |name: &str| AgentName::try_from(name.to_owned()).unwrap();
+        let (bot, other) = (agent("bot"), agent("other"));
+        for i in 0..RepositoryOfferCache::QUESTIONS_PER_HOUR {
+            assert!(cache.take_question(&bot, NOW + i64::from(i)), "{i}");
+        }
+        assert!(!cache.take_question(&bot, NOW + HOUR_SECS - 1));
+        assert!(cache.take_question(&other, NOW + HOUR_SECS - 1));
+        // A refused question does not put the next hour off, and an hour that is
+        // over leaves nothing behind.
+        assert!(cache.take_question(&other, NOW + HOUR_SECS));
+        assert_eq!(cache.asked.lock().unwrap().len(), 1);
+        assert!(cache.take_question(&bot, NOW + HOUR_SECS));
     }
 
     #[test]
