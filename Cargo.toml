@@ -19,6 +19,10 @@ pedantic = { level = "deny", priority = -1 }
 # and only with its reason.
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
+# The standard print macros panic when the output is closed: use those of
+# warden_broker_proto::output.
+print_stdout = "deny"
+print_stderr = "deny"
 
 # Line tables keep file:line in backtraces and panics, and leave out the
 # variable and type information that the 38 broker test binaries would each

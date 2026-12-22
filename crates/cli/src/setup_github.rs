@@ -19,6 +19,7 @@ use std::io::Read as _;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use warden_broker_proto::output::{eprintln, println};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 pub use warden_agent_hook::context::helper_program;

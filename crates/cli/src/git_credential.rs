@@ -16,6 +16,7 @@
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead as _, Write as _};
 use std::process::ExitCode;
+use warden_broker_proto::output::eprintln;
 
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::release::RepoName;

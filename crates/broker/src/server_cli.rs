@@ -1,14 +1,20 @@
-//! Steps shared by `warden-server`'s operator commands.
+//! Steps of `warden-server`'s commands.
 
+use std::io::IsTerminal as _;
 use std::path::Path;
 use std::pin::pin;
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use sqlx::SqlitePool;
+use tracing_subscriber::EnvFilter;
+use warden_broker_proto::AgentName;
+use warden_broker_proto::output::{self, Log, Stream, eprintln, println};
 
 use crate::audit::{AuditError, AuditLog, Standing};
+use crate::config::{Config, UrlTransport};
 use crate::private_files;
 use crate::requests::{
     self, AuditOutcome, Clock, NotStarted, StoredEntries, SystemClock, TRY_AGAIN, Teller, Trouble,
@@ -35,6 +41,66 @@ impl Wait {
             Self::ForOpening(wait) | Self::ToTryAgain(wait) => wait,
         }
     }
+}
+
+/// Prints what the command line parser has to say and gives the exit code: 0 for the
+/// help and version output it reports as errors, and otherwise 2.
+#[must_use]
+pub fn parse_failure_exit(e: &clap::Error) -> ExitCode {
+    let (stream, code) = if e.use_stderr() {
+        (Stream::Stderr, 2)
+    } else {
+        (Stream::Stdout, 0)
+    };
+    stream.check(e.print());
+    ExitCode::from(output::exit_code(code))
+}
+
+/// Sends the server's log to stdout, at the level `RUST_LOG` says.
+pub fn start_logging() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        // Colour only for a person at a terminal: under Docker/systemd the
+        // lines go to a log pipeline, where escape codes are noise.
+        .with_ansi(std::io::stdout().is_terminal())
+        // A line that cannot be written must not end the server or fail its stop.
+        .with_writer(|| Log(Stream::Stdout))
+        .init();
+}
+
+/// Say at startup which service URLs send tokens and secrets without TLS. Only
+/// the variable, because a URL can hold a secret.
+pub fn log_plain_http(config: &Config) {
+    for (variable, transport) in config.plain_http_urls() {
+        if transport == UrlTransport::PlainRemote {
+            tracing::warn!(
+                variable,
+                "plain http to a host that is not clearly local or private: tokens and secrets \
+                 cross that path in clear"
+            );
+        } else {
+            tracing::info!(variable, "plain http to a local or private host");
+        }
+    }
+}
+
+/// Prints the bearer `key` of the new agent `name`, the only time it can be.
+///
+/// # Errors
+/// If it cannot be written, saying how to go on: a revoked name stays taken, so
+/// giving the agent a signing key comes first.
+pub fn show_key(name: &AgentName, key: &str) -> Result<()> {
+    eprintln!("warning: this key is shown once and cannot be recovered; store it now.");
+    output::result(format_args!("{key}")).with_context(|| {
+        format!(
+            "cannot write the key of agent {name}: the agent exists and its key cannot be shown \
+             again. Give it a signing key with `warden-server agent set-key {name} '<public \
+             key>'`, or else revoke it with `warden-server agent revoke {name}` and add it under \
+             a new name, as a revoked name stays taken"
+        )
+    })
 }
 
 /// Open the audit log at `path`, which must hold the last entry `pool` knows.
