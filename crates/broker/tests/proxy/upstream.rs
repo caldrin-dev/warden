@@ -79,6 +79,19 @@ async fn response_in_an_unreadable_charset_is_refused() {
     assert_eq!(call["status"], 200);
 }
 
+#[tokio::test]
+async fn partial_response_is_refused() {
+    const MESSAGE: &str = "partial responses are not supported; the call may have taken effect: \
+                           find out before repeating it";
+    let s = setup().await;
+    let resp = get(&s, "/status/206").await;
+    assert_eq!(resp.status, StatusCode::BAD_GATEWAY, "{}", resp.body);
+    assert_eq!(resp.body, format!(r#"{{"error":"{MESSAGE}"}}"#));
+    let call = &proxy_calls(&s.broker)[0];
+    assert_eq!(call["outcome"], MESSAGE);
+    assert_eq!(call["status"], 206);
+}
+
 /// The request was sent and the time limit passes, before any answer or in the
 /// middle of one. The clock is moved once the call is that far, so the limit
 /// cannot pass while it still connects.

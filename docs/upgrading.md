@@ -42,6 +42,15 @@ From 0.28.0, the proxy refuses some calls and items it accepted before:
   the call may have taken effect, and the audit entry has the upstream's status.
   UTF-8, UTF-16, UTF-32 and the usual charsets that extend ASCII (ISO 8859, Windows
   125x, Shift_JIS, GB 18030, ...) still pass, as does an answer that declares none.
+- The request headers `Request-Range` and `A-IM`, which can ask for a part of an answer
+  as `Range` does. Leave them out.
+- A response that says it is a part of one: status 206 or 226, an `IM` header, a
+  `Content-Type` of `multipart/byteranges` or `multipart/x-byteranges`, or a
+  `Content-Range` in bytes or in a form the proxy does not know. The agent gets a 502 as
+  for a charset. A page of a listing still passes when its status is not 206 and its
+  `Content-Range` has another unit (`id a..b`) or is written as PostgREST does
+  (`0-14/*`). An API that answers a page with a 206 is refused: ask it for one that it
+  answers with a 200. PostgREST does so without `Prefer: count=...`.
 
 **Check your items before switching.**
 
