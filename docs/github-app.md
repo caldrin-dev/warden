@@ -199,7 +199,8 @@ Existing web-only installation rules stop when file management starts.
 Repository-specific rules, scheduled reads and independent grants remain separate.
 
 The broker reads the file before installation use and token delivery, and
-during its 15-second sweep. Publish edits by atomic rename. On a reduction,
+during its 15-second sweep. Ending access this way does not wait for
+the audit log. Publish edits by atomic rename. On a reduction,
 the broker revokes live grants from the rule and retains the intersection
 of approved and desired rights. Additional rights wait for another passkey.
 Changing the file back cannot undo an observed reduction. Issued tokens

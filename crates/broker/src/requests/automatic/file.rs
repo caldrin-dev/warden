@@ -1,8 +1,8 @@
 //! File changes may cut an approved scope. Only the passkey path may reset it.
 use super::{
-    AgentName, AuditEvent, InstallationPermissions, PermissionSet, RepoName, RequestError,
-    Requests, Rule, RuleInput, RuleScope, RuleTarget, Window, begin, commit_with_entries,
-    end_rule_grants, refused,
+    AgentName, AuditEvent, AuditOutcome, Id, InstallationPermissions, PermissionSet, RepoName,
+    RequestError, Requests, Rule, RuleInput, RuleScope, RuleTarget, StoredEntries, Window, begin,
+    commit_with_entries, detached, end_rule_grants, refused,
 };
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -169,57 +169,98 @@ impl Requests {
         Ok(())
     }
 
+    /// The entries of the permission file, or `None` without one, once every rule that
+    /// gives more than they do is reduced or stopped.
+    ///
+    /// This only ends access, so it takes no `recorded_change`, which is held while the
+    /// log is written. A caller that gives access on the strength of the entries holds
+    /// that lock itself.
     pub(crate) async fn github_entries(&self) -> Result<Option<Vec<FileEntry>>, RequestError> {
-        let _change = self.recorded_change.lock().await;
-        self.reconcile_locked().await
-    }
-
-    pub(super) async fn reconcile_locked(&self) -> Result<Option<Vec<FileEntry>>, RequestError> {
-        let Some(path) = self.github_rules.get() else {
+        let Some(path) = self.github_rules.get().cloned() else {
             return Ok(None);
         };
+        let this = self.clone();
+        detached(async move { this.reconcile_file(&path).await.map(Some) }).await
+    }
+
+    async fn reconcile_file(&self, path: &Path) -> Result<Vec<FileEntry>, RequestError> {
+        let mut stopped = Vec::new();
+        let mut stored = Vec::new();
+        let pass = self.cut_rules(path, &mut stopped, &mut stored).await;
+        // Only now, so that the log delays neither the next rule nor the next pass, and
+        // before a failed pass returns: the rules cut before it failed stay cut.
+        if !stored.is_empty()
+            && self.settle_entries(&StoredEntries::all(stored)).await == AuditOutcome::Missing
+        {
+            for id in stopped {
+                self.tell_owner_unaudited(format!("Stopping automatic approval rule {id}"));
+            }
+        }
+        let entries = pass?;
+        if entries.is_none() {
+            tracing::error!(
+                "GitHub permission file missing or invalid. Installation rules disabled"
+            );
+        }
+        Ok(entries.unwrap_or_default())
+    }
+
+    /// Cut the enabled rules to what the file at `path` allows, up to the first error.
+    /// Returns the file's entries, or `None` if it is missing or invalid. Adds the rules
+    /// it stopped to `stopped` and the audit entries it stored to `stored`, which the
+    /// caller settles even after an error.
+    async fn cut_rules(
+        &self,
+        path: &Path,
+        stopped: &mut Vec<Id>,
+        stored: &mut Vec<StoredEntries>,
+    ) -> Result<Option<Vec<FileEntry>>, RequestError> {
+        let _pass = self.file_pass.lock().await;
+        // The rules first: one approved from a newer file than the one read here
+        // then has another generation, and is left alone.
+        let rules = self.automatic_rules().await?;
         let entries = read(path).await;
-        for rule in self.automatic_rules().await? {
+        for rule in rules {
             let RuleTarget::Installation { permissions, .. } = &rule.scope.target else {
                 continue;
             };
             if rule.state != "enabled" {
                 continue;
             }
-            let Some(entry) = entries
+            let reduced = entries
                 .iter()
                 .flatten()
                 .find(|entry| entry.matches(&rule.scope))
-            else {
-                self.mark_rule_for_review(rule).await?;
-                continue;
-            };
-            let reduced = intersect(permissions, &entry.desired());
-            if &reduced != permissions {
-                if let InstallationPermissions::Selected(set) = &reduced
-                    && set.is_only_metadata()
+                .map(|entry| intersect(permissions, &entry.desired()))
+                .filter(|reduced| {
+                    !matches!(reduced, InstallationPermissions::Selected(set)
+                        if set.is_only_metadata())
+                });
+            match reduced {
+                Some(reduced) if reduced == *permissions => {}
+                Some(reduced) => stored.extend(self.reduce_rule(&rule, &reduced).await?),
+                None => match self
+                    .stop_rule(&rule.id, "needs_review", Some(rule.generation))
+                    .await
                 {
-                    self.mark_rule_for_review(rule).await?;
-                } else {
-                    self.reduce_rule(&rule, &reduced).await?;
-                }
+                    Ok(entries) => {
+                        stopped.push(rule.id);
+                        stored.push(entries);
+                    }
+                    Err(RequestError::NotFound) => {}
+                    Err(error) => return Err(error),
+                },
             }
         }
-        if entries.is_none() {
-            tracing::error!(
-                "GitHub permission file missing or invalid. Installation rules disabled"
-            );
-        }
-        Ok(Some(entries.unwrap_or_default()))
+        Ok(entries)
     }
 
     pub(crate) async fn sync_github_file(&self) -> Result<(), RequestError> {
-        if self.github_rules.get().is_none() {
-            return Ok(());
-        }
         self.github_entries().await.map(drop)
     }
 
+    /// Whether the file still proposes what `plan` enables. The caller holds
+    /// `recorded_change`.
     pub(super) async fn check_file_plan(&self, plan: &super::RulePlan) -> Result<(), RequestError> {
         for scope in &plan.scopes {
             if let RuleTarget::Installation {
@@ -228,7 +269,7 @@ impl Requests {
                 ..
             } = &scope.target
             {
-                let Some(entries) = self.reconcile_locked().await? else {
+                let Some(entries) = self.github_entries().await? else {
                     return Err(refused("GitHub file disabled"));
                 };
                 if !entries
@@ -242,20 +283,23 @@ impl Requests {
         Ok(())
     }
 
+    /// Reduce `rule` to `limit` and end its grants. Returns the stored audit entries, or
+    /// `None` if the rule has changed since it was read.
     async fn reduce_rule(
         &self,
         rule: &Rule,
         limit: &InstallationPermissions,
-    ) -> Result<(), RequestError> {
+    ) -> Result<Option<StoredEntries>, RequestError> {
         let mut tx = begin(&self.pool).await?;
         let now = self.clock.now();
         let raw = serde_json::to_string(limit)?;
         let changed = sqlx::query("UPDATE automatic_rules SET file_limit = ?, generation = generation + 1 WHERE id = ? AND generation = ? AND state = 'enabled'")
             .bind(&raw).bind(rule.id.as_str()).bind(rule.generation).execute(&mut *tx).await?;
-        // The caller holds `recorded_change`, so no rule is enabled or reduced meanwhile:
-        // this one was stopped since it was read, and there is nothing left to reduce.
+        // The caller holds `file_pass`, so no other pass reduced it meanwhile. It was
+        // stopped since it was read, and there is nothing left to reduce, or the owner
+        // approved it again, which checks the file itself.
         if changed.rows_affected() != 1 {
-            return Ok(());
+            return Ok(None);
         }
         let mut events = vec![AuditEvent::GithubRuleReduced {
             rule_id: rule.id.clone(),
@@ -265,8 +309,7 @@ impl Requests {
         let affected = end_rule_grants(&mut tx, &rule.id, now, &mut events).await?;
         let entries = commit_with_entries(tx, events, now).await?;
         self.end_rule_activity(affected);
-        self.settle_entries(&entries).await;
-        Ok(())
+        Ok(Some(entries))
     }
 
     pub(super) async fn installation_target(

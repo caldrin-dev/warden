@@ -1038,7 +1038,7 @@ The broker refuses, with a message that names the rule (exit 1):
 - more than 100 headers;
 - headers you may not set: `Host`, `Content-Length`, `Connection` and other
   hop-by-hop headers, the secret's own header, `Accept-Encoding`, `Range`,
-  `If-Range`, `Accept-Charset` (and a `charset` other than `utf-8` in `Accept` or
+  `If-Range`, `Request-Range`, `A-IM`, `Accept-Charset` (and a `charset` other than `utf-8` in `Accept` or
   `Content-Type`), method or URL override headers, and forwarding or
   host-override headers (`Forwarded`, `Via`, `X-Forwarded-*`, `X-Original-*`,
   `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`, `X-Real-IP`, `X-Host`) and
@@ -1046,7 +1046,8 @@ The broker refuses, with a message that names the rule (exit 1):
   `*-Client-IP`). Punctuation does not matter: `X_Real_IP` is `X-Real-IP`.
 
 Redirects are not followed; a 3xx comes back to you as is. Responses over
-the broker's size limit (1 MiB by default), compressed or in a charset it cannot check are an error, and
+the broker's size limit (1 MiB by default), compressed, partial (a `206`, for example) or in a charset it cannot
+check are an error, and
 the secret is replaced by `[REDACTED]` wherever it shows up in a response. A
 call takes at most 30 seconds. An error of a call that may have reached the API, such as
 a timeout, a lost connection or a refused response, says that the call may have taken
