@@ -160,6 +160,16 @@ pub fn api_call_stopped(grant: &Id, name: &SecretName, broker: &str) -> String {
     )
 }
 
+/// The error for a call that was made and answered with `status`, whose answer
+/// could not be written out because of `error`.
+pub fn api_answer_not_written(status: u16, error: &str) -> String {
+    format!(
+        "the call was made and the server answered with status {status}, but the answer could \
+         not be written out ({error}). The call may have taken effect: find out before \
+         repeating it"
+    )
+}
+
 /// The error for a call refused because `grant` ran out, which the local
 /// clock did not expect or which happened while the call was out. `broker` is
 /// the broker's message.

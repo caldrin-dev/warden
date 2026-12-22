@@ -233,6 +233,11 @@ async fn a_proxied_call_whose_answer_is_lost_says_it_may_have_taken_effect() {
         ("no answer", dropping),
         ("a garbled answer", answering(200, "garbage").await),
         ("a gateway's error page", answering(504, "<html>").await),
+        ("a gateway's conflict page", answering(409, "<html>").await),
+        (
+            "a truncated conflict",
+            answering(409, r#"{"error":"grant rev"#).await,
+        ),
     ] {
         let lost = client(&broker).proxy(&id, &call).await.unwrap_err();
         assert!(lost.to_string().ends_with(WARNING), "{what}: {lost}");

@@ -57,6 +57,8 @@ trap cleanup EXIT
 # The server picks a free port itself, so that no other process can take it first, and
 # prints it once it listens.
 server_log="$out/server.log"
+# The loop below may read the log before the background shell has opened it.
+: >"$server_log"
 python3 -I -u -m http.server 0 --bind 127.0.0.1 --directory "$out" >"$server_log" 2>&1 &
 server_pid=$!
 
@@ -69,7 +71,11 @@ for _ in $(seq 1 100); do
     sleep 0.1
 done
 if [[ -z "$port" ]]; then
-    echo "error: the local HTTP server did not start within 10 seconds:" >&2
+    if kill -0 "$server_pid" 2>/dev/null; then
+        echo "error: the local HTTP server did not start within 10 seconds:" >&2
+    else
+        echo "error: the local HTTP server stopped before it was ready:" >&2
+    fi
     cat "$server_log" >&2
     exit 1
 fi

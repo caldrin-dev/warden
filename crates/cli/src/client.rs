@@ -476,7 +476,9 @@ async fn failure(resp: Response) -> CallError {
 }
 
 /// Like [`failure`], with `if_sent` added to an answer without the broker's words,
-/// such as a gateway's error page. A 4xx is a refusal whoever gave it, so it gets none.
+/// such as a gateway's error page or a body cut off, when it leaves open whether the
+/// call was made: a 5xx, and a 409, which the broker also answers for a grant that
+/// ended while the call was out. Any other 4xx refuses the call before it is sent.
 async fn failure_noting(resp: Response, if_sent: &str) -> CallError {
     let status = resp.status();
     let what = if status.is_server_error() {
@@ -487,7 +489,9 @@ async fn failure_noting(resp: Response, if_sent: &str) -> CallError {
     let body = resp.json::<ApiError>().await.ok();
     let message = match &body {
         Some(body) => format!("{what} ({status}): {}", sanitize(&body.error)),
-        None if status.is_client_error() => format!("{what} ({status})"),
+        None if status.is_client_error() && status != StatusCode::CONFLICT => {
+            format!("{what} ({status})")
+        }
         None => format!("{what} ({status}){if_sent}"),
     };
     let error = body.map_or_else(String::new, |b| b.error);

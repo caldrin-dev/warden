@@ -48,14 +48,17 @@ All notable changes to this project are recorded here. The format follows
   each separate directory too.
 - The log line for an item left out of the listing says why, naming the field
   and never its value.
-- Every error of a proxied call that may have reached the API says that the call
+- Every error of an agent's proxied call that may have reached the API says that the call
   may have taken effect: a timeout, a lost connection, an answer refused for its
   size, compression or charset, and an internal error of the broker. An error from
   before anything was sent does not say so. A connection lost after it was made is
   now `upstream connection failed`, not `upstream unreachable`, and a grant that
   ends while the broker is still connecting is `grant revoked` or `grant expired`,
   without `during the call`. `warden http` says the same when the broker's own
-  answer is lost or unreadable. The `proxy_call` audit entry of any failed call
+  answer is lost or unreadable, and when it cannot write the API's answer out. A
+  failure to remove the local record of a revoked or expired grant is added to what
+  it says about the grant, and no longer replaces it and its exit code. The
+  `proxy_call` audit entry of any failed call
   has the same message, with the upstream's status and the bytes received if an
   answer had started.
 - The server refuses to start when one of those directories, or the

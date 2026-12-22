@@ -16,6 +16,9 @@ use warden_broker::testkit::upstream::BINARY_BODY;
 use warden_broker::testkit::{CapturingNotifier, HttpsUpstream, TestBroker};
 use warden_broker_proto::Window;
 
+#[path = "e2e_http/local_failures.rs"]
+mod local_failures;
+
 const SECRET_NAME: &str = "svc";
 const SECRET: &str = "s3cr3t-api-token-0123456789";
 
