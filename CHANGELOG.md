@@ -14,6 +14,20 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- On Linux, the sockets of per-grant agents move from the shared temporary
+  directory to `sockets` in the CLI's state directory, or to
+  `$XDG_RUNTIME_DIR/warden` when that path is too long for a socket. Grants
+  already installed keep working with `warden ssh` and `warden ssh-config`, and
+  `warden hook check` knows their sockets from the grants' own records.
+- `warden request` handles SIGTERM like Ctrl-C: it withdraws the request it
+  made and exits 130.
+- `warden request` exits 3, not 1, when it stops waiting on a request that is
+  still pending.
+- Each agent may ask what warden offers for a repository 60 times an hour, not
+  counting answers the broker still holds. Past that, `warden prime` leaves
+  the repository out, `warden list` says it could not be read, and both still
+  print everything else. The limit is separate from the one on GitHub tokens,
+  and names that differ only in case now share one answer (#254).
 - `warden revoke` refuses a grant that another session of the agent asked for,
   because a revoke ends it for every session, and says which session that is.
   Pass `--session` with the label used on the request, or `--other-session` to
@@ -30,20 +44,6 @@ All notable changes to this project are recorded here. The format follows
 - The agent instructions let a session reuse another session's harmless grant
   only when its goal covers the work, and say that rerunning a workflow needs
   `actions:write` to be on offer.
-- On Linux, the sockets of per-grant agents move from the shared temporary
-  directory to `sockets` in the CLI's state directory, or to
-  `$XDG_RUNTIME_DIR/warden` when that path is too long for a socket. Grants
-  already installed keep working with `warden ssh` and `warden ssh-config`, and
-  `warden hook check` knows their sockets from the grants' own records.
-- `warden request` handles SIGTERM like Ctrl-C: it withdraws the request it
-  made and exits 130.
-- `warden request` exits 3, not 1, when it stops waiting on a request that is
-  still pending.
-- Each agent may ask what warden offers for a repository 60 times an hour, not
-  counting answers the broker still holds. Past that, `warden prime` leaves
-  the repository out, `warden list` says it could not be read, and both still
-  print everything else. The limit is separate from the one on GitHub tokens,
-  and names that differ only in case now share one answer (#254).
 
 ### Fixed
 
@@ -67,8 +67,6 @@ All notable changes to this project are recorded here. The format follows
 
 ### Security
 
-- `warden list --json` writes control and invisible characters in the broker's
-  answer as `\u` escapes, so they do not reach the terminal. The data is unchanged.
 - `warden ssh` and `warden ssh-config` accept only the host keys pinned in the
   grant, and no longer also those in the machine's global `known_hosts`. The
   `ssh` commands in the agent protocol do the same.
@@ -83,6 +81,8 @@ All notable changes to this project are recorded here. The format follows
 - The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
   (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
   change needs no database migration.
+- `warden list --json` writes control and invisible characters in the broker's
+  answer as `\u` escapes, so they do not reach the terminal. The data is unchanged.
 
 ## [0.27.0] - 2026-12-19
 
