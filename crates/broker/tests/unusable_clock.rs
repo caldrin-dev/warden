@@ -138,6 +138,7 @@ async fn access_ends_on_a_refused_log_an_unusable_clock_and_both() {
         let (broker, key, revoked) = with_grant().await;
         let requests = &broker.state().requests;
         let grant = requests.grants_for(&bot()).await.unwrap()[0]
+            .grant
             .grant_id
             .clone();
         let (denied, _) = broker.create_request("bot", signing()).await;
