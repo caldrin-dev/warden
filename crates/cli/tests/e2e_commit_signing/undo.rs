@@ -297,7 +297,7 @@ async fn undo_never_turns_off_signing_with_a_signer_chosen_since() {
                 ],
                 "{said}"
             );
-            assert!(said.contains("Git still signs every commit"), "{said}");
+            assert!(said.contains("commit.gpgsign is still on"), "{said}");
             if !again {
                 for name in ["gpg.format", "commit.gpgsign"] {
                     assert!(said.contains(&format!("{name}: left as ")), "{said}");

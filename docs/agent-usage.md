@@ -1085,20 +1085,25 @@ configuration. It needs no grant. Setup records what it wrote and what it replac
 "<setting>"]` sections of the same file, which git ignores, and undo goes by that record: it puts
 the replaced values back, leaves a setting that was changed since, and says which.
 
-So that nobody's commits silently become unsigned, undo removes `gpg.format` and `commit.gpgsign`, or
-puts back what they were, only when no configuration it can reach may rely on them. It looks for a
-signing program, a `user.signingkey` or a `gpg.format` that is not warden's in:
+With nothing changed since setup, undo restores what was there. A signer that you chose since may
+rely on warden's `gpg.format` and `commit.gpgsign`, though, and without them its commits would
+silently be unsigned. So setup also records, as digests, which signing programs, keys and formats it
+could reach, and undo keeps those two settings when it finds another one now, and names its file. It
+looks in:
 
-- the file it changes, where having no `gpg.ssh.program` or `gpg.format` any more counts too;
-- every file which that one includes, directly or through another, also under an `includeIf` that
-  does not hold where you run undo;
+- the file it changes, where a program or format that is gone since counts too;
+- every file that one includes, also under an `includeIf` that does not hold where you run it;
 - for a global undo, the system's file and both global ones, and for `--local`, the `config.worktree`
   of each worktree, with what they include;
 - git's environment.
 
-Where it finds one, or cannot read one of those files, it leaves the settings that signer may need
-and names the file. That can be more than you want: if nothing there signs by them, remove them with
-`git config --global --unset commit.gpgsign` and the same for `gpg.format`, or with `--local`.
+A file that it cannot read counts as another signer, unless setup could not read it either: undo then
+says that it did not look there. Only additions and changes count: undo does not notice when a signer
+from before setup has lost its own `gpg.format` or `commit.gpgsign` since.
+
+When undo keeps the settings, commits fail wherever nothing can sign by them. Its last lines give the
+command that turns signing off: `git config --global --replace-all commit.gpgsign false`, or the same
+with `--local`.
 
 A global undo cannot look into your other repositories. One that names a signer of its own but relies
 on the global `gpg.format` and `commit.gpgsign` no longer signs every commit after it, and undo names
@@ -1113,7 +1118,8 @@ ssh` and `commit.gpgsign = true`, and leaves `user.signingkey`, which may be you
 version's setup ran over it before the undo, the key goes too where it was the broker's key at that
 time. What the older version replaced is lost either way: the last line of the undo lists what it
 removed and says if commits are now unsigned. If you signed over SSH before warden, set all four
-settings again.
+settings again. Nor is it known which signers were there before, so undo keeps `gpg.format` and
+`commit.gpgsign` for any that it finds.
 
 Git reads both `~/.gitconfig` and `$XDG_CONFIG_HOME/git/config`, but `git config --global` changes
 only the first where there is one, and never a file that another includes. When git still reads

@@ -1,6 +1,6 @@
 //! `warden setup git --undo` where a file that git reads elsewhere, or under a condition
 //! that does not hold where undo is run, may have someone sign with something other than
-//! warden: what that relies on stays, and undo names the file.
+//! warden since setup: what that relies on stays, and undo names the file.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
@@ -35,12 +35,42 @@ fn get(machine: &Machine, config: &Path, name: &str) -> String {
 }
 
 /// Sets git up over `own`, undoes it, and checks that the settings in `kept` are still
-/// warden's and that undo names `because`, or that all is as before if none is.
-fn check(machine: &Machine, own: &str, kept: &[&str], because: &str) -> String {
+/// warden's and that undo names `because`, or that all is as before if none is: `files`
+/// say what they do since setup. Had they said so before, all is as before.
+fn check(
+    machine: &Machine,
+    own: &str,
+    files: &[(&Path, &str)],
+    kept: &[&str],
+    because: &str,
+) -> String {
+    let write = |blank: bool| {
+        for (file, contents) in files {
+            fs::write(file, if blank { "" } else { contents }).unwrap();
+        }
+    };
+    write(false);
+    let said = check_since(machine, own, || {}, &[], "");
+    if files.is_empty() {
+        return said;
+    }
+    write(true);
+    check_since(machine, own, || write(false), kept, because)
+}
+
+/// The same, where `since` changes something between setup and undo.
+fn check_since(
+    machine: &Machine,
+    own: &str,
+    since: impl FnOnce(),
+    kept: &[&str],
+    because: &str,
+) -> String {
     let global = file(machine, "--global");
     fs::write(&global, own).unwrap();
     let before = all_in(machine, &global);
     succeeded(&run(machine, &[]));
+    since();
     let said = succeeded(&run(machine, &["--undo"]));
     for (name, wardens) in [("commit.gpgsign", "true"), ("gpg.format", "ssh")] {
         let is_kept = get(machine, &global, name) == wardens;
@@ -68,10 +98,10 @@ async fn undo_keeps_what_a_signer_under_a_condition_that_does_not_hold_needs() {
     for condition in CONDITIONS {
         for path in ["~/work.inc", "work.inc", named] {
             for own in [NAME, NOT_SIGNING] {
-                fs::write(&work, SIGNER).unwrap();
                 check(
                     machine,
                     &format!("{own}{}", include_if(condition, path)),
+                    &[(&work, SIGNER)],
                     &BOTH,
                     named,
                 );
@@ -83,7 +113,8 @@ async fn undo_keeps_what_a_signer_under_a_condition_that_does_not_hold_needs() {
     let repo = home(machine, "work/repo");
     fs::create_dir_all(&repo).unwrap();
     let include = include_if(CONDITIONS[0], "~/work.inc");
-    check(machine, &format!("{NAME}{include}"), &BOTH, named);
+    let own = format!("{NAME}{include}");
+    check(machine, &own, &[(&work, SIGNER)], &BOTH, named);
     let git = |args: &[&str]| {
         let args = [&["-C", repo.to_str().unwrap()], args].concat();
         machine.git_ok(&args)
@@ -124,8 +155,8 @@ async fn undo_keeps_no_more_than_the_file_may_need() {
         ("[gpg]\n\tformat = ssh\n", &[]),
         ("[gpg \"ssh\"]\n\tprogram = /opt/other/warden\n", &[]),
     ] {
-        fs::write(&work, contents).unwrap();
-        check(machine, &own, kept, work.to_str().unwrap());
+        let named = work.to_str().unwrap();
+        check(machine, &own, &[(&work, contents)], kept, named);
     }
 }
 
@@ -151,17 +182,73 @@ async fn undo_follows_nested_includes_and_cycles() {
     );
     fs::write(sub.join("a"), a).unwrap();
     fs::write(sub.join("b"), &b).unwrap();
-    check(machine, &own, &[], "");
-    fs::write(sub.join("b"), format!("{b}{SIGNER}")).unwrap();
-    check(machine, &own, &BOTH, "/sub/b");
+    check(machine, &own, &[], &[], "");
+    let with_signer = format!("{b}{SIGNER}");
+    let since = || fs::write(sub.join("b"), &with_signer).unwrap();
+    check_since(machine, &own, since, &BOTH, "/sub/b");
 
     // More files than undo follows.
-    for n in 0..120 {
-        let next = include_if(CONDITIONS[0], &format!("n{}", n + 1));
-        fs::write(sub.join(format!("n{n}")), next).unwrap();
-    }
     let own = format!("{NAME}{}", include_if(CONDITIONS[0], "sub/n0"));
-    check(machine, &own, &BOTH, "more than 100 files");
+    let since = || {
+        for n in 0..120 {
+            let next = include_if(CONDITIONS[0], &format!("n{}", n + 1));
+            fs::write(sub.join(format!("n{n}")), next).unwrap();
+        }
+    };
+    check_since(machine, &own, since, &BOTH, "more than 100 files");
+}
+
+/// Git runs once for a file, however often it is included.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_included_many_times_is_read_once() {
+    let s = with_grant().await;
+    let machine = &s.machine;
+    let work = home(machine, "work.inc");
+    let own = format!("{NAME}{}", include_if(CONDITIONS[0], "work.inc"));
+    fs::write(file(machine, "--global"), own).unwrap();
+    fs::write(&work, "[include]\n\tpath = work.inc\n".repeat(200)).unwrap();
+    succeeded(&run(machine, &[]));
+
+    let shim = machine.root.path().join("shim");
+    let calls = shim.join("calls");
+    fs::create_dir_all(&shim).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\nPATH='{path}' exec git \"$@\"\n",
+        calls.display()
+    );
+    let git = shim.join("git");
+    fs::write(&git, script).unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cmd = machine.warden();
+    cmd.args(["setup", "git", "--undo"])
+        .env("PATH", format!("{}:{path}", shim.display()));
+    succeeded(&cmd.output().unwrap());
+    let calls = fs::read_to_string(&calls).unwrap();
+    let reads = calls.lines().filter(|call| call.contains("/work.inc"));
+    assert_eq!(reads.count(), 1, "{calls}");
+}
+
+/// A condition is any text, also where git runs in a locale in which it is none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_condition_that_is_not_valid_utf_8_is_followed() {
+    let s = with_grant().await;
+    let machine = &s.machine;
+    let global = file(machine, "--global");
+    let work = home(machine, "work.inc");
+    fs::write(
+        &global,
+        b"[includeIf \"gitdir:~/w\xffrk/\"]\n\tpath = work.inc\n",
+    )
+    .unwrap();
+    succeeded(&run(machine, &[]));
+    fs::write(&work, SIGNER).unwrap();
+    let mut cmd = machine.warden();
+    cmd.args(["setup", "git", "--undo"])
+        .env("LC_ALL", "en_US.UTF-8");
+    let said = succeeded(&cmd.output().unwrap());
+    assert_eq!(get(machine, &global, "commit.gpgsign"), "true", "{said}");
+    assert!(said.contains(work.to_str().unwrap()), "{said}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -171,24 +258,29 @@ async fn undo_keeps_what_a_file_it_cannot_read_may_need() {
     let work = home(machine, "work.inc");
     let own = format!("{NAME}{}", include_if(CONDITIONS[0], "work.inc"));
     // Git ignores one that is not there.
-    check(machine, &own, &[], "");
+    check(machine, &own, &[], &[], "");
 
     fs::write(&work, NAME).unwrap();
-    fs::set_permissions(&work, fs::Permissions::from_mode(0o000)).unwrap();
+    let mode = |mode| fs::set_permissions(&work, fs::Permissions::from_mode(mode)).unwrap();
     let because = format!("{} cannot be read", work.display());
-    check(machine, &own, &BOTH, &because);
-    fs::set_permissions(&work, fs::Permissions::from_mode(0o600)).unwrap();
-    check(machine, &own, &[], "");
-    fs::write(&work, "[not a section\n").unwrap();
-    check(machine, &own, &BOTH, &because);
+    check_since(machine, &own, || mode(0o000), &BOTH, &because);
+    mode(0o600);
+    check(machine, &own, &[], &[], "");
+    let broken = [(work.as_path(), "[not a section\n")];
+    check(machine, &own, &broken, &BOTH, &because);
     fs::remove_file(&work).unwrap();
-    fs::create_dir(&work).unwrap();
-    check(machine, &own, &BOTH, &because);
+    let since = || fs::create_dir(&work).unwrap();
+    check_since(machine, &own, since, &BOTH, &because);
+    // It could not be read before setup either.
+    check(machine, &own, &[], &[], "");
 
     // A path that only git can say is wrong, and does once the condition holds.
-    let own = format!("{NAME}{}", include_if(CONDITIONS[0], "~no-such-user/x"));
-    let because = format!("{} cannot be read", file(machine, "--global").display());
-    check(machine, &own, &BOTH, &because);
+    let include = include_if(CONDITIONS[0], "~no-such-user/x");
+    let global = file(machine, "--global");
+    let because = format!("{} cannot be read", global.display());
+    let since = || append(&global, &include);
+    check_since(machine, NAME, since, &BOTH, &because);
+    check(machine, &format!("{NAME}{include}"), &[], &[], "");
 }
 
 /// Git's environment can choose a signer too, or include a file.
@@ -234,14 +326,17 @@ async fn undo_looks_at_the_system_file_and_what_it_includes() {
         succeeded(&cmd.output().unwrap())
     };
     let include = include_if(CONDITIONS[0], "~/signer");
-    for (contents, named) in [
-        (SIGNER, Some(&system)),
-        (&include, Some(&signer)),
-        (NAME, None),
+    for (contents, since, named) in [
+        (SIGNER, true, Some(&system)),
+        (&include, true, Some(&signer)),
+        (NAME, true, None),
+        (SIGNER, false, None),
+        (&include, false, None),
     ] {
-        fs::write(&system, contents).unwrap();
+        fs::write(&system, if since { "" } else { contents }).unwrap();
         fs::write(&global, NAME).unwrap();
         run(&[]);
+        fs::write(&system, contents).unwrap();
         let said = run(&["--undo"]);
         let kept = get(machine, &global, "commit.gpgsign");
         assert_eq!(kept == "true", named.is_some(), "{said}");
@@ -273,10 +368,13 @@ async fn a_local_undo_looks_at_every_worktree_and_include() {
         (other, nested.as_str(), "home/x"),
         (machine.repo().join(".git/more"), SIGNER, ".git/more"),
     ] {
-        for signs in [true, false] {
+        // Chosen since setup, before it, and not at all.
+        for (at_setup, at_undo) in [("", contents), (contents, contents), ("", "")] {
+            let signs = at_setup != at_undo;
             fs::write(&config, &start).unwrap();
-            fs::write(&at, if signs { contents } else { "" }).unwrap();
+            fs::write(&at, at_setup).unwrap();
             succeeded(&run(machine, &["--local"]));
+            fs::write(&at, at_undo).unwrap();
             // Also from a directory below, where git gives other relative paths.
             let below = machine.repo().join("below");
             fs::create_dir_all(&below).unwrap();
@@ -301,7 +399,7 @@ async fn a_global_undo_says_how_to_check_other_repositories() {
     const CHECK: &str = "`git config --get commit.gpgsign`";
     let s = with_grant().await;
     let machine = &s.machine;
-    let said = check(machine, NAME, &[], "");
+    let said = check(machine, NAME, &[], &[], "");
     let lines = said.lines().filter(|line| line.contains(CHECK));
     assert_eq!(lines.count(), 1, "{said}");
     succeeded(&run(machine, &["--local"]));

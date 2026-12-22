@@ -1,18 +1,20 @@
 //! Whether something other than warden may sign by the settings that `warden setup git`
 //! wrote. Someone who chose another signer relies on them, though warden wrote them: taken
 //! away, that person's commits would silently be unsigned. They go only where nothing that
-//! undo can reach may rely on them.
+//! undo can reach may rely on them. A signer from before setup does not: the settings it
+//! had then come back.
 
 use anyhow::Result;
 
-use super::reach::{Reliance, reliances};
-use super::{FORMAT, PROGRAM, SIGN_COMMITS, Setting, is_older};
+use super::reach::{Reliance, reach};
+use super::snapshot::Snapshot;
+use super::{FORMAT, PROGRAM, SIGN_COMMITS, Setting};
 use crate::doctor::github::{Entry, places};
 use crate::doctor::signing::{in_force, is_wardens_program, signs_commits};
 use crate::git_settings::Scope;
 
 /// The settings that any program signing over SSH needs as warden does.
-const SHARED: [&str; 2] = [FORMAT, SIGN_COMMITS];
+pub(super) const SHARED: [&str; 2] = [FORMAT, SIGN_COMMITS];
 
 /// The `gpg.format` that warden signs in.
 pub(super) const SSH: &str = "ssh";
@@ -28,6 +30,8 @@ pub(super) struct Chosen {
     format: bool,
     /// Those that other files may choose.
     elsewhere: Vec<Reliance>,
+    /// Why there may be more, where that was so before setup, too.
+    pub(super) not_looked_at: Vec<String>,
 }
 
 impl Chosen {
@@ -40,18 +44,33 @@ impl Chosen {
         };
         let is_wardens =
             last(PROGRAM).is_some_and(|(setting, value)| setting.is_wardens(value, None));
+        // One that setup recorded and was killed before it replaced was not chosen since.
+        let is_yet_to_be_replaced = settings.iter().any(|setting| {
+            let record = &setting.record;
+            setting.name == PROGRAM
+                && !record.is_none()
+                && !record.finished
+                && setting.values == record.replaced.values
+        });
         Self {
-            program: (is_finished(settings) || is_older(settings)) && !is_wardens,
+            program: !is_wardens && !is_yet_to_be_replaced,
             format: last(FORMAT).is_none_or(|(_, value)| value != SSH),
             elsewhere: Vec::new(),
+            not_looked_at: Vec::new(),
         }
     }
 
     /// The signers that `settings`, those of the file of `scope`, name, or any other file
-    /// that undo can reach.
-    pub(super) fn anywhere(scope: Scope, settings: &[Setting]) -> Result<Self> {
+    /// that undo can reach, if they were not there `before` setup.
+    pub(super) fn anywhere(
+        scope: Scope,
+        settings: &[Setting],
+        before: Option<&Snapshot>,
+    ) -> Result<Self> {
+        let reach = reach(scope, settings, before)?;
         Ok(Self {
-            elsewhere: reliances(scope, settings)?,
+            elsewhere: reach.relying,
+            not_looked_at: reach.not_looked_at,
             ..Self::in_file(settings)
         })
     }
@@ -85,14 +104,6 @@ impl Chosen {
             )
         })
     }
-}
-
-/// Whether a setup got to its end in the file of `settings`, by its record. Before that, a
-/// program that is not a warden is one that setup had yet to replace.
-fn is_finished(settings: &[Setting]) -> bool {
-    settings
-        .iter()
-        .any(|setting| setting.name == PROGRAM && setting.record.finished)
 }
 
 /// What to say where the current repository names a signer of its own, but had git sign

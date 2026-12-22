@@ -32,7 +32,11 @@ fn assert_signs_with_signer(machine: &Machine, said: &str) {
     ] {
         assert_eq!(in_force(machine, name), value, "{name}: {said}");
     }
-    assert!(said.contains("Git still signs every commit"), "{said}");
+    assert!(said.contains("commit.gpgsign is still on"), "{said}");
+    // It cannot be known that they sign everywhere, least of all without a record.
+    assert!(said.contains("commits fail"), "{said}");
+    let turn_off = "--replace-all commit.gpgsign false";
+    assert!(said.contains(turn_off), "{said}");
 }
 
 /// The global configuration `contents` with, at its end, an include of a file of `more`.
@@ -95,7 +99,7 @@ async fn undo_keeps_what_a_signer_in_the_other_global_file_needs() {
     fs::create_dir_all(xdg.parent().unwrap()).unwrap();
     fs::write(&xdg, signer_config()).unwrap();
     let said = run(&["--undo"]);
-    assert!(said.contains("Git still signs every commit"), "{said}");
+    assert!(said.contains("commit.gpgsign is still on"), "{said}");
     for (name, value) in [("gpg.format", "ssh"), ("commit.gpgsign", "true")] {
         let now = machine.git_ok(&["config", "--file", own, "--get", name]);
         assert_eq!(now, value, "{said}");
@@ -200,13 +204,13 @@ async fn a_global_undo_is_not_judged_by_the_repository_it_is_run_in() {
     fs::write(&global, OLDER).unwrap();
     let said = succeeded(&run(machine, &["--undo"]));
     assert!(said.contains("Commits are now unsigned"), "{said}");
-    assert!(!said.contains("still signs"), "{said}");
+    assert!(!said.contains("commit.gpgsign is still on"), "{said}");
 
     fs::write(&global, NAME).unwrap();
     succeeded(&run(machine, &[]));
     let said = succeeded(&run(machine, &["--undo"]));
     assert!(said.contains("Git no longer signs every commit"), "{said}");
-    assert!(!said.contains("still signs"), "{said}");
+    assert!(!said.contains("commit.gpgsign is still on"), "{said}");
 }
 
 /// A repository can name its own signer and leave the rest to the global configuration.

@@ -18,6 +18,7 @@ use warden_broker_proto::Window;
 mod interrupted;
 mod other_signers;
 mod reachable;
+mod restored;
 mod undo;
 
 const AGENT: &str = "build-agent";

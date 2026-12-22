@@ -351,7 +351,7 @@ git push
 ```
 
 `warden setup github --undo` and `warden setup git --undo` take the setup out again, and leave
-what you changed since and what another signer you chose needs.
+what you changed since and what a signer you chose since needs.
 [Upgrading](docs/upgrading.md#undoing-the-git-setup-of-an-older-version) says what they cannot put
 back after a setup by 0.27 or older.
 

@@ -272,13 +272,18 @@ pub fn signing_entries(kind: &[&str]) -> Result<Vec<Entry>, String> {
 /// Every setting that chooses what git signs with, in any format, and every include with
 /// its path, whether or not its condition holds: those of `file`, with `~` in a path
 /// resolved, or as written in each file that git starts from. No include is followed.
+///
+/// Git runs in the C locale: in another, a key whose condition is not valid text there
+/// matches no pattern.
 pub fn signer_entries(file: Option<&str>) -> Result<Vec<Entry>, String> {
     let mut kind = vec!["--no-includes"];
     if let Some(file) = file {
         kind.extend(["--type=path", "--file", file]);
     }
     entries(
-        &|_: &mut Command| {},
+        &|cmd: &mut Command| {
+            cmd.env("LC_ALL", "C");
+        },
         &kind,
         r"^(include(if\..*)?\.path|gpg\.format|gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand|user\.signingkey)$",
     )

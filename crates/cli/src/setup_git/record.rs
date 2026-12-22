@@ -14,16 +14,16 @@
 //! `setup github` leaves those of a credential helper: with two values in it, `git config
 //! commit.gpgsign false` is refused.
 //!
-//! `wrote` is written before the setting is, and holds both the old and the new value
-//! while warden replaces its own. A command killed at any point therefore leaves a record
-//! that is right about the setting as it is.
+//! `wrote` is written for all of the settings before the first of them is, and holds both the
+//! old and the new value while warden replaces its own. A command killed at any point
+//! therefore leaves a record that is right about the settings as they are.
 //!
 //! `unknown = true` is there instead of `replaced` where warden's value was already there
 //! without a record, from an older version: what that one replaced is lost.
 //!
 //! `finished = true` is on the program alone, the last setting written. With it, a program
-//! that is not a warden is one that somebody chose since, and not one that setup had yet to
-//! replace when it was killed.
+//! that is the one replaced is one that somebody chose again since, and not one that setup
+//! had yet to replace when it was killed.
 
 use anyhow::Result;
 
