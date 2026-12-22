@@ -447,7 +447,7 @@ impl Requests {
         let prepared = PreparedRules::new(plan, passkey_id)?;
         let transition = "enabling automatic approval rules";
         record(&self.audit, prepared.events().collect(), transition).await?;
-        let applied: Result<Vec<Revoked>, RequestError> = async {
+        let applied: Result<_, RequestError> = async {
             self.check_file_plan(plan).await?;
             let mut tx = begin(&self.pool).await?;
             let now = self.clock.now();
@@ -460,13 +460,14 @@ impl Requests {
                 None => Vec::new(),
             };
             prepared.store(&mut tx, now).await?;
-            commit_with_entries(tx, revocations, now).await?;
-            Ok(affected)
+            let entries = commit_with_entries(tx, revocations, now).await?;
+            Ok((affected, entries))
         }
         .await;
         note_if_not_applied(&self.audit, &applied, transition).await;
-        self.end_rule_activity(applied?);
-        self.settle_entries().await;
+        let (affected, entries) = applied?;
+        self.end_rule_activity(affected);
+        self.settle_entries(&entries).await;
         Ok(())
     }
 
@@ -507,9 +508,9 @@ impl Requests {
             needs_review: state == "needs_review",
         }];
         let affected = end_rule_grants(&mut tx, id, now, &mut events).await?;
-        commit_with_entries(tx, events, now).await?;
+        let entries = commit_with_entries(tx, events, now).await?;
         self.end_rule_activity(affected);
-        let outcome = self.settle_entries().await;
+        let outcome = self.settle_entries(&entries).await;
         if outcome == AuditOutcome::Missing {
             self.tell_owner_unaudited(format!("Stopping automatic approval rule {id}"));
         }

@@ -218,6 +218,12 @@ pub fn directory_of(path: &Path) -> &Path {
     }
 }
 
+/// Make the name of a new file at `path` durable: syncing a file does not sync
+/// the directory entry that leads to it.
+pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
+    File::open(directory_of(path))?.sync_all()
+}
+
 /// Make the open `file`, found at `path`, private to warden's user.
 fn make_private(file: &File, path: &Path) -> Result<(), PrivateFileError> {
     make_private_with(file, path, |file| {
@@ -263,10 +269,17 @@ pub(crate) fn make_existing_private(path: &Path) -> Result<(), PrivateFileError>
 }
 
 /// Open the audit log at `path` for reading and appending, creating it if it is
-/// missing, and make it private.
+/// missing, and make it private. A new file's name is synced too.
 pub(crate) fn open_private_log(path: &Path) -> Result<File, PrivateFileError> {
-    let flags = OFlags::RDWR | OFlags::APPEND | OFlags::CREATE;
-    let file = open(path, flags, Mode::RUSR | Mode::WUSR)?;
+    let flags = OFlags::RDWR | OFlags::APPEND;
+    let file = match open(path, flags, Mode::empty()) {
+        Err(PrivateFileError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            let file = open(path, flags | OFlags::CREATE, Mode::RUSR | Mode::WUSR)?;
+            sync_parent(path).map_err(io_error(directory_of(path)))?;
+            file
+        }
+        other => other?,
+    };
     make_private(&file, path)?;
     Ok(file)
 }

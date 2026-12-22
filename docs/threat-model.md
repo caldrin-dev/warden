@@ -249,8 +249,13 @@ change.
     can then reach the log out of order. An entry written meanwhile by a change that
     does wait for the log, such as a new request, can also come before it: the log's
     order is the order of writing, and only the entries that wait in the database
-    can trail their change. A crash just after writing one can write it
-    twice, and its claim holds it back for up to 5 minutes.
+    can trail their change. One can be written more than once:
+    after a crash just after writing it, or when the database is too slow or busy to record
+    that it is in the log or to remove it. Its claim can hold it back for up to 5 minutes,
+    and a write that takes longer than that lets another writer take it too. An entry that cannot be
+    written on its own account, because this version cannot read it back (after a
+    downgrade) or it is too long for the log, stays in the database with the warnings
+    below, and those after it are written.
   - The owner sees it. The grants page warns for as long as any entry is waiting,
     whatever the page reloads for. A revocation also sends a notification, with the
     grant id or agent name, because an agent can revoke its own grant with no owner
@@ -326,7 +331,8 @@ change.
   ` (truncated)`: the reason of `commit_signing_refused`, `github_token_refused`,
   `release_refused` and `notify_failed`, and the message of an `error` entry. The one
   exception is the `error` entry that follows an entry written late, which quotes that entry
-  whole and so takes at most about twice its size. The rest of the text in entries is bounded
+  whole and so takes at most about twice its size (or gives its length and SHA-256, for an entry
+  over 64 KiB). The rest of the text in entries is bounded
   where it is accepted: names, ids, digests and fingerprints of a fixed form, fixed phrases,
   a request's summary (a goal of at most 500 characters without control characters, so at
   most 2000 bytes, and a session label of at most 64 characters), and a signed commit's
@@ -362,6 +368,38 @@ change.
   in the unlocked pass is read again under the lock, which alone decides, so a torn tail
   repaired meanwhile is not taken for corruption. Reading and `audit verify` keep at most
   one line in memory, and refuse a line over 16 MiB.
+- **warden does not follow a log that was cut or replaced.** After each entry, its number and
+  hash are stored in the database. The server and every `warden-server` command that writes to
+  the log check, when they open it and before each entry, that it holds the entry the database
+  knows. A running server also checks, before each entry and
+  under the file lock, that the file at the log's path is the one it has open, that
+  the last entry it knows is still where it was, and that whatever follows, such as the entries of
+  a `warden-server` command, continues the chain from there. Otherwise it refuses the entry,
+  changes nothing in the file and logs an error, and what gives access stops as above.
+  It goes on by itself if the log is put back. A server does not start on such a log. A command
+  that revokes still revokes, and its entries stay in the database rather than go to a log that
+  may be replaced again. Only the owner can take another log, with `warden-server audit accept`
+  on the host, which records the missing entry. See
+  [what to do](deployment.md#if-the-audit-log-was-cut-or-replaced).
+- **These cuts are still accepted**, and only a copy of the log off the host shows them:
+  - One made with a matching change to the database: an older copy of both, or an edit of the
+    stored entry. Whoever controls the host can do that.
+  - One made while the database knows no entry: before the first start with a version that
+    stores it, or with a new database or one restored from before then. That start takes the
+    log as it is.
+  - One that removes only entries the database does not know yet: those written just before a
+    crash that came between the two writes, or while the database could not be written, which
+    the server's log reports as an error. A running server still knows them. An entry that
+    waited in the database is deleted there only once the later of the two writes succeeded.
+  - After an older database is restored, one that removes only entries later than that copy.
+
+  An earlier entry edited in place is not a cut: a running server rereads the last entry, not
+  the whole file, so `audit verify` or the next start finds it, not the next entry. If the
+  database cannot be read when an entry is written, or does not answer within 2 s, the log is
+  checked against the last entry
+  read or written before, and in full once the database answers. And a log file mounted into a
+  container on its own and then renamed on the host is still the file the server has open:
+  mount its directory instead.
 - **warden does not write an entry it could not read back.** An entry whose line would
   be over 16 MiB is refused before any byte reaches the log: the action that needed it
   fails as for any entry that cannot be written, the log stays usable for the next one,
