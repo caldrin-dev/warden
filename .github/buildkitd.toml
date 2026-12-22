@@ -1,5 +1,7 @@
 # The configuration of CI's BuildKit builders. A builder runs in a container and
 # does not use the Docker daemon's mirrors, which scripts/docker-mirror.sh sets.
-# BuildKit asks Docker Hub itself when the mirror fails or lacks an image.
+# That script hands this file to the workflows only when the mirror answers.
+# BuildKit asks Docker Hub itself after an error answer or a failed connection; a
+# transfer that stalls lasts until the job's timeout.
 [registry."docker.io"]
 mirrors = ["mirror.gcr.io"]

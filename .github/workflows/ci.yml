@@ -239,18 +239,9 @@ jobs:
         name: Pull Docker Hub images through a mirror
         if: runner.os == 'Linux'
         run: scripts/docker-mirror.sh
-      # The runner builds Docker actions before step environment variables
-      # take effect. Build the same pinned action here under DOCKER_CONFIG. The
-      # commit is read from advisories.yml, which Dependabot updates, so that the
-      # nightly check and this one cannot run different versions.
+      # Not `uses:` the action: the runner would build it before these steps.
       - name: Build cargo-deny-action
-        run: |
-          pin=$(sed -nE 's|^ *- uses: EmbarkStudios/cargo-deny-action@([^ ]*).*|\1|p' .github/workflows/advisories.yml)
-          if ! [[ $pin =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::advisories.yml does not pin cargo-deny-action to one commit"
-            exit 1
-          fi
-          docker build -t warden-deny "https://github.com/EmbarkStudios/cargo-deny-action.git#$pin"
+        run: scripts/build-cargo-deny.sh
       - name: Check the workspace and fuzz dependencies
         run: scripts/gate.sh deny
         env:
@@ -424,7 +415,7 @@ jobs:
           # The BuildKit that release.yml uses. Without a pin, the action takes a moving
           # tag, which the mirror would then choose the image for.
           driver-opts: image=moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
-          buildkitd-config: .github/buildkitd.toml
+          buildkitd-config: ${{ runner.temp }}/buildkitd.toml
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .

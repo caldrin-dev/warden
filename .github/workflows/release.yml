@@ -120,7 +120,7 @@ jobs:
           # The same BuildKit as repeatable-build.yml: a different version can
           # compress layers differently, which changes the image's digest.
           driver-opts: image=moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
-          buildkitd-config: .github/buildkitd.toml
+          buildkitd-config: ${{ runner.temp }}/buildkitd.toml
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -323,7 +323,7 @@ jobs:
         with:
           # Pinned: BuildKit runs privileged, beside this job's attestation identity.
           driver-opts: image=moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
-          buildkitd-config: .github/buildkitd.toml
+          buildkitd-config: ${{ runner.temp }}/buildkitd.toml
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
