@@ -47,6 +47,27 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- `warden release publish` sets the release's tag name to the approved tag. When GitHub
+  does not confirm the publish, the broker reads the release again: a release that is
+  public is recorded and compared with what was checked, as any other. When the broker
+  cannot tell, it writes a `release_publish_unconfirmed` audit entry, tells the owner and
+  answers that the release may have been published.
+- A release step that fails once it is used answers `409` and says that the step is used,
+  and that the tag or the files are in place when they are, instead of a `5xx` or "try again
+  later". Its outcome is always written to the audit log, as a new `release_step_failed`
+  entry: `release_refused` is now only for a call that did not use the step. A repeat of
+  a step that is not known to have finished says so, instead of "already done". The same
+  holds when the broker itself fails during a step: the outcome is recorded, the owner is
+  told if it was a publish, and the answer says that the step may have taken effect.
+- A release step takes the broker at most 45 seconds, and one it cannot start within 15 is
+  refused with nothing used. The publish call may take 12 of them, which leaves time to
+  read the release again. `warden release` waits 60 seconds, and when the answer is lost it
+  says that the step may have taken effect and what to check.
+- The steps of one release grant run one at a time: a call made while another runs is
+  refused, with nothing used. Before, the end of one step could end the grant while
+  another was still running.
+- The broker reads up to 1 MiB of GitHub's answers about commits, tags and releases,
+  instead of 64 KiB for most of them, so a commit with a long message can be released.
 - GitHub token calls that the broker's device cache may answer, and those that name no
   permissions, are limited to 600 a minute per agent. Past that they get a `429` that
   says when to try again.

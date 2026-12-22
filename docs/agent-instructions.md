@@ -263,9 +263,17 @@ warden release sign-manifest <owner/name> <tag> <manifest-file>
 warden release publish <owner/name> <tag>
 ```
 
-Run `sign-manifest` once the draft release exists. A refusal is final for that step: tell the
-person what it said instead of trying another way, and never publish the draft
-yourself with another credential.
+Run `sign-manifest` once the draft release exists. When a step fails, its message decides:
+
+- It says that the step is used or done, that it may have taken effect, or that the
+  release was or may have been published: never repeat the step. Check the release on
+  GitHub and tell the person.
+- It says that another call is still running: once that call has finished, check the
+  release on GitHub, and call again only if the step is still to do.
+- Any other refusal used nothing: fix what it names, then call again. If you cannot, tell
+  the person what it said.
+
+Never try another way, and never publish the draft yourself with another credential.
 <!-- warden:end -->
 
 ### When you are finished

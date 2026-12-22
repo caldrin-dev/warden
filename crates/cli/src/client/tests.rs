@@ -1,5 +1,6 @@
 //! Tests of the broker client.
 
+use warden_broker_proto::release::{ReleaseTag, RepoName, SignManifestRequest};
 use warden_broker_proto::{Id, RequestStatus};
 use zeroize::Zeroizing;
 
@@ -265,6 +266,40 @@ async fn a_proxied_call_whose_answer_is_lost_says_it_may_have_taken_effect() {
         .unwrap_err()
         .to_string();
     assert_eq!(told.matches("taken effect").count(), 1, "{told}");
+}
+
+/// The same holds for the three steps of a release, which are never repeated.
+#[tokio::test]
+async fn a_release_step_whose_answer_is_lost_says_what_to_check() {
+    const WARNING: &str = "; the step may have taken effect: check the release on GitHub, and do \
+                           not repeat the step";
+    let repository: RepoName = "example-owner/example-repo".to_owned().try_into().unwrap();
+    let tag: ReleaseTag = "v1.2.3".to_owned().try_into().unwrap();
+    let manifest = SignManifestRequest {
+        repository: repository.clone(),
+        tag: tag.clone(),
+        name: "SHA256SUMS".to_owned(),
+        content_b64: String::new(),
+    };
+    let closed = warden_broker::testkit::ClosedPort::hold();
+    let refused = r#"{"error":"the tag already exists"}"#;
+    for (broker, warns) in [
+        (answering(504, "<html>").await, true),
+        (answering(200, "garbage").await, true),
+        (answering(409, refused).await, false),
+        (closed.url(), false),
+    ] {
+        let client = client(&broker);
+        for error in [
+            client.release_tag(&repository, &tag).await.unwrap_err(),
+            client.release_manifest(&manifest).await.unwrap_err(),
+            client.release_publish(&repository, &tag).await.unwrap_err(),
+        ] {
+            let said = error.to_string();
+            assert_eq!(said.ends_with(WARNING), warns, "{said}");
+            assert_eq!(said.contains("taken effect"), warns, "{said}");
+        }
+    }
 }
 
 /// The broker's words reach the terminal only with control, format and

@@ -461,7 +461,8 @@ pub enum AuditEvent {
         tag: ReleaseTag,
     },
     /// The broker published a release, then found it is not what it checked just
-    /// before: GitHub has no conditional publish, so a write can land in between.
+    /// before, or could not compare the two: GitHub has no conditional publish, so a
+    /// write can land in between.
     /// The owner is told.
     ReleasePublishedChanged {
         /// The grant it was done under.
@@ -482,8 +483,46 @@ pub enum AuditEvent {
         /// Name of the channel that delivered the notification.
         channel: String,
     },
-    /// The broker refused a step of a release, or could not finish one it had
-    /// claimed.
+    /// The broker started to publish a draft release, and could find out neither from
+    /// GitHub's answer nor by reading the release whether GitHub did, or failed itself
+    /// before it knew. The owner is told.
+    ReleasePublishUnconfirmed {
+        /// The grant it was done under.
+        grant_id: Id,
+        /// The agent.
+        agent: AgentName,
+        /// The repository.
+        repository: RepoName,
+        /// The tag of the release.
+        tag: ReleaseTag,
+    },
+    /// The owner was told that a release may have been published.
+    ReleasePublishUnconfirmedNotified {
+        /// The grant.
+        grant_id: Id,
+        /// Name of the channel that delivered the notification.
+        channel: String,
+    },
+    /// A step of a release that the broker had claimed ended without its usual entry:
+    /// it was not done, was done in part, or its result could not be recorded. The step
+    /// stays used. Never throttled, as each step is claimed once.
+    ReleaseStepFailed {
+        /// The grant it was claimed under.
+        grant_id: Id,
+        /// The agent.
+        agent: AgentName,
+        /// The repository.
+        repository: RepoName,
+        /// The tag.
+        tag: ReleaseTag,
+        /// The step: `tag`, `manifest` or `publish`.
+        step: String,
+        /// What the agent was told (a fixed phrase, never anything GitHub said).
+        reason: String,
+    },
+    /// The broker refused a call for a step of a release and did not claim the step
+    /// for it. Not the outcome of a step: an earlier call may have used that step. Up
+    /// to 0.27.0 it was also written for a claimed step that failed.
     ReleaseRefused {
         /// The agent.
         agent: AgentName,

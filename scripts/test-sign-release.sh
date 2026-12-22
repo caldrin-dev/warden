@@ -101,6 +101,7 @@ cat > "$work/bin/warden" <<'STUB_WARDEN'
 #!/usr/bin/env bash
 set -euo pipefail
 [ "$1 $2" = 'release sign-manifest' ] || { echo "stub warden: unexpected call: $*" >&2; exit 64; }
+if [ -e "$STUB/refuses" ]; then echo 'the tag has no draft release' >&2; exit 1; fi
 printf '%s\n' "$*" > "$STUB/warden-args"
 file=$5
 cp "$file" "$STUB/warden-manifest"
@@ -140,7 +141,7 @@ export PATH="$work/bin:$PATH"
 reset_stub() {
   rm -rf "$STUB/uploaded" "$STUB/unattested" "$STUB/assets" "$STUB/attested-as" "$STUB/attested-digest" \
     "$STUB/warden-args" "$STUB/warden-manifest" "$STUB/signs-with" "$STUB/alters-manifest" \
-    "$STUB/registry-down"
+    "$STUB/registry-down" "$STUB/refuses"
   cp "$work/release-key" "$STUB/signing-key"
   mkdir -p "$STUB/uploaded" "$STUB/assets"
   echo "tag $(git -C "$repo" rev-parse "refs/tags/$tag")" > "$STUB/remote-tag"
@@ -337,12 +338,19 @@ reset_stub
 echo not-a-digest > "$STUB/image-digest"
 must_refuse 'malformed image digest' 'unexpected digest' "$tag"
 
+# A refusal of warden may have used the step or not, and only its message says which.
+reset_stub
+touch "$STUB/refuses"
+must_refuse 'signing step that warden refused' 'if its message above does not say that the step is used' "$tag"
+
 # warden returns, and the draft holds, a signature that does not verify.
 reset_stub
 echo "$work/other-key" > "$STUB/signs-with"
 output=$(sign "$tag" 2>&1) && { echo "FAIL: refuses_when_returned_signature_does_not_verify: it signed" >&2; exit 1; }
 grep -Fq 'does not verify' <<< "$output" \
   || { echo "FAIL: refuses_when_returned_signature_does_not_verify: wrong reason: $output" >&2; exit 1; }
+grep -Fq 'ask for a new release grant' <<< "$output" \
+  || { echo "FAIL: refuses_when_returned_signature_does_not_verify: no word of a new grant: $output" >&2; exit 1; }
 grep -Fq 'Signed' <<< "$output" && { echo "FAIL: refuses_when_returned_signature_does_not_verify: said Signed" >&2; exit 1; }
 echo 'ok: refuses_when_returned_signature_does_not_verify'
 
