@@ -149,7 +149,10 @@ same key is enrolled. Fetch it once, when you set the client up:
 
 ```sh
 curl -sS https://warden.example.ts.net/v1/info
-# {"protocols":["warden-request-v1"],"audience":"40ad20029e94984d193159667b296d8a"}
+```
+
+```json
+{"protocols":["warden-request-v1"],"audience":"40ad20029e94984d193159667b296d8a"}
 ```
 
 Store the audience in the client's configuration with the broker URL, the
@@ -472,9 +475,13 @@ U1NIU0lHAAAAAQAAAGgAAAATZWNkc2Etc2hhMi1uaXN0cDI1NgAAAAhuaXN0cDI1NgAAAEEEL5Co4/15
 
 ```sh
 printf 'warden-request-v1\naudience:40ad20029e94984d193159667b296d8a\nagent:build-bot\nmethod:GET\ntarget:/v1/requests/0b8f4c1e9d2a47f3a5c6e7d8f9a0b1c2?wait=30\ntimestamp:1793091600\nnonce:4a445d4dbb87ff887c7ee560e015dadb\nbody-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n' > message
-openssl dgst -sha256 -r message      # 2303c5f7…50a2568 *message
+openssl dgst -sha256 -r message
+```
 
-# Re-armor a Warden-Signature value ($SIG) and verify it against the key.
+The hash is `2303c5f7…50a2568`. Then re-armor a `Warden-Signature` value
+(`$SIG`) and verify it against the key:
+
+```sh
 { echo '-----BEGIN SSH SIGNATURE-----'; printf '%s' "$SIG" | fold -w 70; echo
   echo '-----END SSH SIGNATURE-----'; } > message.sig
 echo 'build-bot ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFtEYSaZPFM5lYU6qb0mU18GImVC77EbHBHD9eXvkSjX' > allowed_signers
@@ -693,8 +700,9 @@ can hash what you sent:
 
 ```sh
 printf '["build-bot",%s]' "$(cat body.json)" | openssl dgst -sha256 -r | cut -c1-12
-# 42d5403cc2f0  ->  fingerprint 42d5-403c-c2f0
 ```
+
+This prints `42d5403cc2f0`, the fingerprint `42d5-403c-c2f0`.
 
 On a mismatch, do not wait on the other request: it is not yours to use.
 Compare the hex: the API never carries the words.
@@ -1277,8 +1285,8 @@ grant covers; pick the grant whose scope covers the call.
 | Field | Type | Meaning |
 |-------|------|---------|
 | `method` | string | HTTP method, one of the grant's `methods`. |
-| `url` | string | Absolute URL: `https`, exactly the grant's `origin`, a path under `path_prefix` on a segment boundary. Printable ASCII, no spaces, no user info, no fragment; the path has no `.` or `..` segments, `//`, `;`, `\` or encoded separators (`%2e`, `%2f`, `%5c`, `%3b`, `%25`, `%c0`, `%c1`, `%u`, any case). The query is free. |
-| `headers` | array | Request headers, as `[name, value]` pairs: `[["Content-Type","application/json"]]`, at most 100. Not allowed: `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`, the grant's `header`, `Accept-Encoding`, `Range`, `If-Range`, method and URL override headers, forwarding, host-override and client-address headers (`Forwarded`, `Via`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`, `X-Real-IP`, `X-Host`, `X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `*-Client-IP`, `*-Connecting-IP`), and any name or value with CR, LF or NUL. |
+| `url` | string | Absolute URL: `https`, exactly the grant's `origin`, a path under `path_prefix` on a segment boundary. Printable ASCII, no spaces, no user info, no fragment; the path has no `.` or `..` segments, `//`, `;`, `\` or encoded separators (`%2e`, `%2f`, `%5c`, `%3b`, `%25`, any case), no `%` without two hex digits and no escapes that decode to a control character or to other than UTF-8. The query is free. |
+| `headers` | array | Request headers, as `[name, value]` pairs: `[["Content-Type","application/json"]]`, at most 100. Not allowed: `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`, the grant's `header`, `Accept-Encoding`, `Range`, `If-Range`, `Accept-Charset`, a `charset` other than `utf-8`, `utf8` or `us-ascii` in `Accept` or `Content-Type`, method and URL override headers, forwarding, host-override and client-address headers (`Forwarded`, `Via`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`, `X-Real-IP`, `X-Host`, `X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `*-Client-IP`, `*-Connecting-IP`), and any name or value with CR, LF or NUL. Names are compared with every character but letters and digits read as `-`. |
 | `body_b64` | string or null | The request body, **standard base64** (RFC 4648 alphabet with `+` and `/`, `=` padding, no line breaks, no whitespace), at most 1 MiB once decoded. Absent or `null` for no body. |
 
 ```json
@@ -1326,8 +1334,12 @@ Errors:
   are not affected. Only calls that were sent count; a call refused before it started (a
   400, a 409 before it started, or the concurrent-call 429 above) does not use the budget.
 - `502`, `504`: the upstream failed, timed out (30 s per call), sent a
-  compressed or oversized (over 1 MiB by default) response; the message is
-  fixed and never quotes the upstream.
+  compressed or oversized (over 1 MiB by default) response, or one in a charset the
+  broker cannot check for the secret; the message is
+  fixed and never quotes the upstream. **The call may have taken effect**: a refused
+  answer means the upstream did answer, and one that timed out or broke off may have
+  been acted on. Do not repeat a call that changes something without finding out. The
+  messages for a compressed answer and for an unsupported charset say so.
 - `503` `grant state unavailable during the call`: the broker could not read the
   grant for 10 s while the call was out, so it stopped the call. Its outcome
   upstream is unknown, as above. The grant may still be good, so a client that
@@ -1602,31 +1614,31 @@ change the hash), `--path-as-is` stops curl from normalising the path, and
 `--globoff` keeps `[]{}` literal. warden's tests run this script, exactly as
 shown here, against a broker with Ed25519 and P-256 keys in an `ssh-agent`.
 
-A session with it (`jq` only for reading the answers):
+A session with it (`jq` only for reading the answers). Read the audience once, at
+setup, store it and check it is unchanged from then on. `warden-call GET /v1/grants`
+confirms enrollment with `[]`, the loop long-polls until the request is decided
+(each call is signed anew), and the last call ends the grant:
 
 ```sh
 export WARDEN_URL=https://warden.example.ts.net WARDEN_AGENT=build-bot
 export WARDEN_PUBKEY="$HOME/.ssh/warden-build-bot.pub"
-# Once, at setup; store it and check it is unchanged from then on:
 export WARDEN_AUDIENCE=$(curl -sS "$WARDEN_URL/v1/info" | jq -r .audience)
 
-warden-call GET /v1/grants                  # confirms enrollment: []
+warden-call GET /v1/grants
 
 printf '%s' '{"goal":"list open pull requests to triage issue 42","access":{"kind":"api","secret":"github"},"window":"15m"}' > req.json
 id=$(warden-call POST /v1/requests req.json | jq -r .id)
 
-# Long-poll until decided (each call is signed anew).
 while :; do
   state=$(warden-call GET "/v1/requests/$id?wait=30")
   [ "$(printf '%s' "$state" | jq -r .status)" = pending ] || break
 done
 grant=$(printf '%s' "$state" | jq -r .grant_id)
 
-# One API call through the grant.
 printf '%s' '{"method":"GET","url":"https://api.github.com/repos/alice/widgets/pulls","headers":[["Accept","application/vnd.github+json"]],"body_b64":null}' > call.json
 warden-call POST "/v1/grants/$grant/http" call.json | jq -r .body_b64 | openssl base64 -d -A
 
-warden-call POST "/v1/grants/$grant/revoke"  # done: end the grant
+warden-call POST "/v1/grants/$grant/revoke"
 ```
 
 A real client also handles `denied`, `expired`, `cancelled` and `error`

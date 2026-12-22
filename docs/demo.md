@@ -1,63 +1,60 @@
 # Local demo
 
-`warden-demo` runs a throwaway warden on one machine, so you can see the idea
-work before you set up a deployment: an agent asks for access, you approve with
-a passkey in a browser, the agent uses the grant, and the audit log shows it.
+`warden-demo` is a throwaway warden on one machine: an agent asks for access,
+you approve with a passkey, and the audit log shows it.
 
-**It is not secure for real use.** Everyone on the machine counts as the owner,
-and it serves plain HTTP on loopback. Do not put real secrets near it. A real
-deployment is described in [deployment.md](deployment.md).
+**It is not secure for real use**: keep real secrets away from it.
+
+You need a browser on the same machine that can create a passkey.
+Allow about five minutes.
 
 ## Get it
 
-You need a browser that can create a passkey, and one of these two ways to get
-the binaries. There is no Docker version: reaching a container from the browser
-means listening on something other than loopback inside it, which the demo
-refuses.
-
 ### With the release binaries
 
-Releases after v0.9.0 attach `warden-demo-<version>-<platform>.tar.gz` for macOS
-arm64, Linux amd64 and Linux arm64, next to the `warden` CLI. Pick a release that
-lists them on the [releases page](https://github.com/caldrin-dev/warden/releases).
-The name, a `NOT-FOR-REAL-USE.txt` in the archive and the program's own output
-all say that it is a demo. It is attested and signed like the other files, so you
-can [verify where it came from](verifying-releases.md), which says nothing about
-whether it is safe for real use: it is not.
+On a minimal Linux, first install `curl` and `ca-certificates`.
 
-Checking the attestation needs a logged-in [`gh`](https://cli.github.com/). In a
-first terminal:
+Set `platform` from what `uname -sm` prints: `linux-amd64` (`Linux x86_64`),
+`linux-arm64` (`Linux aarch64`) or `macos-arm64` (`Darwin arm64`). Releases up to
+0.22.0 need `publisher=pecheriere`.
+
+In a first terminal:
 
 ```sh
-version=x.y.z         # the release you picked
-publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
-platform=linux-amd64  # or linux-arm64, macos-arm64
+version=0.27.0
+publisher=caldrin-dev
+platform=linux-amd64
 base="https://github.com/caldrin-dev/warden/releases/download/v$version"
 mkdir warden-try && cd warden-try
 for name in warden-demo warden; do
   file="$name-$version-$platform.tar.gz"
   curl -fLO "$base/$file"
-  gh attestation verify "$file" --owner "$publisher" \
-    --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
-    --source-ref "refs/tags/v$version"
   tar -xzf "$file" --strip-components=1
 done
+```
+
+Optional, with a logged-in [`gh`](https://cli.github.com/), check the archives:
+
+```sh
+gh attestation verify "warden-demo-$version-$platform.tar.gz" --owner "$publisher" \
+  --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
+  --source-ref "refs/tags/v$version"
+gh attestation verify "warden-$version-$platform.tar.gz" --owner "$publisher" \
+  --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
+  --source-ref "refs/tags/v$version"
+```
+
+If either check fails, run nothing from this folder.
+
+Then start the demo:
+
+```sh
 ./warden-demo
 ```
 
-On macOS, download with `curl` as above rather than a browser: the binaries are
-not notarized, and macOS may block one that a browser downloaded. On a minimal
-Linux system, install the `ca-certificates` package: the `warden` CLI refuses to
-start without the system's CA certificates.
-
 ### From source
 
-- Rust, through [rustup](https://rustup.rs): the repository pins its version,
-  and rustup installs that for you.
-- A C toolchain. On Debian or Ubuntu, install `build-essential`.
-- The first build takes a few minutes.
-
-In a first terminal:
+With Rust and a C toolchain (the first build takes a few minutes):
 
 ```sh
 git clone https://github.com/caldrin-dev/warden && cd warden
@@ -67,55 +64,74 @@ target/debug/warden-demo
 
 ## Run it
 
-The demo prints these steps with the real ports, paths and enrollment code. The
-ports change on every run, and it names the `warden` beside it, or the one on your
-`PATH` if there is none beside it. Use what it prints where these steps say
-`warden`.
+Copy each command from the demo's output, which has the real ports and paths.
 
-1. **Enroll a passkey.** Open the printed `http://localhost:<port>/enroll`,
-   enter the printed code and any name. Use `localhost`, as printed: `WebAuthn`
-   does not work on an IP address.
+1. **Enroll a passkey.** Open the printed `http://localhost:<port>/enroll`, keeping
+   `localhost`, then enter the printed code and any name. The code lasts 10
+   minutes: restart the demo if it expires. A request (step 2) also expires after
+   10 minutes.
 
-2. **Be the agent.** In a second terminal:
+   To avoid saving a real passkey, first add a virtual authenticator in Chrome's
+   DevTools (More tools, WebAuthn). It works only in that tab while DevTools is
+   open, so use the same tab in step 3.
+
+2. **Be the agent.** Open a second terminal and keep it for steps 3 and 4:
 
    ```sh
    source '<the printed path>/agent.env'
-   warden request api demo-api --for 15m --goal "try the warden demo"
+   '<the printed path>/warden' request api demo-api --for 15m --goal "try the warden demo"
    ```
 
-   It waits for your decision, and the first terminal prints an approval link
-   where a real server would notify your phone. `agent.env` points the CLI at
-   the temporary directory, so a real warden configuration on this machine is
-   neither used nor changed, and the Keychain is not touched. Close this
-   terminal when you are done, because those settings stay in its environment.
+   The first terminal prints an approval link.
 
-3. **Approve.** Open the link, check the goal and the fingerprint against what
-   the agent printed, and approve with your passkey. Then, as the agent:
+3. **Approve.** Open the link, check that the goal and fingerprint match what the
+   agent printed, and approve with your passkey. The second terminal prints:
+
+   ```text
+   approved: grant <id> until <time>
+   scope: read-only; methods GET; https://localhost:<port>/
+   ```
+
+   Call the API there:
 
    ```sh
-   warden http demo-api GET https://localhost:<port>/v1/hello
+   '<the printed path>/warden' http demo-api GET https://localhost:<port>/v1/hello
    ```
 
-   The answer shows `"authorization_received": "[REDACTED]"`. The demo API
-   really received the token and echoed it, and the broker removed it before
-   the agent could see it. Calling before the approval, or with `POST`, is
-   refused.
+   The answer shows `"authorization_received":"[REDACTED]"`: the demo API
+   received the token and echoed it, and the broker removed it. A `POST`, or any
+   call without an approved grant, is refused.
 
-4. **Read the audit log.**
+4. **Read the audit log** in the second terminal, before stopping the demo:
 
    ```sh
    cat "$WARDEN_DEMO_DIR/audit.jsonl"
    ```
 
-   The approval UI's `/history` and `/grants` pages show the same request.
+5. **Stop.** Press Ctrl-C in the first terminal: it verifies the audit log and
+   deletes its data. Close the second terminal, and delete the `localhost` passkey
+   from your password manager.
 
-5. **Stop it** with Ctrl-C in the first terminal. It verifies the audit log's
-   hash chain and deletes the temporary directory.
+## About the download and the second terminal
 
-The passkey stays with your authenticator, listed under `localhost`, and is
-useless afterwards: delete it from your password manager. To avoid creating one,
-use a virtual authenticator from Chrome's DevTools (More tools, WebAuthn). If
-the enrollment code expires after its 10 minutes, restart the demo.
+Releases after v0.9.0 attach `warden-demo-<version>-<platform>.tar.gz` for macOS
+arm64, Linux amd64 and Linux arm64, next to the `warden` CLI: see the
+[releases page](https://github.com/caldrin-dev/warden/releases). The name, a
+`NOT-FOR-REAL-USE.txt` in the archive and the program's own output all say that it
+is a demo. It is attested and signed like the other files, so you can
+[verify where it came from](verifying-releases.md), which says nothing about
+whether it is safe for real use: it is not.
+
+The `warden` CLI refuses to start without the system's CA certificates, hence
+`ca-certificates`. On macOS, download with `curl` as above rather than a browser:
+the binaries are not notarized, and macOS may block one that a browser downloaded.
+There is no Docker version: reaching a container from the browser means listening
+on something other than loopback inside it, which the demo refuses.
+
+`agent.env` points the CLI at the temporary directory, so a real warden
+configuration on this machine is neither used nor changed, and the Keychain is not
+touched. Those settings stay in that terminal's environment. The demo's
+`/history` and `/grants` pages show the same request as the audit log.
 
 ## What is real and what is not
 

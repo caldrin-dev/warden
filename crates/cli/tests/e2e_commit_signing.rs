@@ -12,7 +12,7 @@ use std::process::{Child, Command, Output, Stdio};
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
-use warden_broker::testkit::{CapturingNotifier, TestBroker};
+use warden_broker::testkit::{CapturingNotifier, ClosedPort, TestBroker};
 use warden_broker_proto::Window;
 
 const AGENT: &str = "build-agent";
@@ -346,10 +346,11 @@ async fn an_unreachable_broker_fails_the_commit_and_says_so() {
     let s = setup().await;
     get_grant(&s).await;
     assert_eq!(s.machine.setup().status.code(), Some(0));
-    // Port 9 on loopback: nothing listens, and the connection is refused at once.
+    // Nothing listens there, so the connection is refused at once.
+    let closed = ClosedPort::hold();
     fs::write(
         s.machine.root.path().join("config/warden/config.toml"),
-        format!("server = \"http://127.0.0.1:9/\"\nagent = \"{AGENT}\"\n"),
+        format!("server = \"{}\"\nagent = \"{AGENT}\"\n", closed.url()),
     )
     .unwrap();
     let out = s.machine.commit("not signed");
