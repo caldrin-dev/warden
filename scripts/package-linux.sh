@@ -62,7 +62,7 @@ esac
 nfpm_file=nfpm_${nfpm_version}_Linux_${nfpm_arch}.tar.gz
 # GitHub is out of reach for a minute or two now and then: try for about 4 minutes.
 # The checksum below decides what is accepted, whatever the retries fetched.
-curl -fsSL --proto '=https' --connect-timeout 15 --retry 8 --retry-delay 15 \
+curl -fsSL --proto '=https' --connect-timeout 15 --max-time 60 --retry 8 --retry-delay 15 \
   --retry-max-time 240 --retry-all-errors -o "$work/$nfpm_file" \
   "https://github.com/goreleaser/nfpm/releases/download/v$nfpm_version/$nfpm_file"
 (cd "$work" && printf '%s  %s\n' "$nfpm_sha256" "$nfpm_file" | sha256sum -c --quiet -) \
