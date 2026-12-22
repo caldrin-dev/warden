@@ -11,7 +11,8 @@
 #           is origin/main.
 #
 # Groups:
-#   lint     fmt fuzz-lock reqwest demo plugin-version sign-release clippy doc
+#   lint     fmt fuzz-lock reqwest demo plugin-version docs-blocks sign-release
+#            clippy doc
 #   test     nextest doctest
 # Other checks:
 #   deny scripts crate-age dco zizmor
@@ -73,6 +74,7 @@ run() {
     reqwest) scripts/check-no-reqwest-decompression.sh ;;
     demo) scripts/check-demo-not-shipped.sh ;;
     plugin-version) scripts/check-plugin-version.sh ;;
+    docs-blocks) python .github/scripts/docs_blocks.py ;;
     sign-release) scripts/test-sign-release.sh ;;
     clippy) cargo clippy --workspace --all-targets --all-features --locked -- -D warnings ;;
     doc) RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked ;;
@@ -101,9 +103,9 @@ fi
 checks=()
 for name in "$@"; do
   case "$name" in
-    lint) checks+=(fmt fuzz-lock reqwest demo plugin-version sign-release clippy doc) ;;
+    lint) checks+=(fmt fuzz-lock reqwest demo plugin-version docs-blocks sign-release clippy doc) ;;
     test) checks+=(nextest doctest) ;;
-    fmt | fuzz-lock | reqwest | demo | plugin-version | sign-release | clippy | doc | \
+    fmt | fuzz-lock | reqwest | demo | plugin-version | docs-blocks | sign-release | clippy | doc | \
       nextest | doctest | deny | scripts | crate-age | dco | zizmor) checks+=("$name") ;;
     *)
       echo "error: no such check: $name" >&2
