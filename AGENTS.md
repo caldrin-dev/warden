@@ -152,9 +152,9 @@ fixed. Caches are written only from `main`, so pull requests do not evict
 slower.
 
 A new push to a pull request cancels the run that the previous push started in
-the same workflow, so its runners are free for the new one. No other run is
-ever cancelled or made to wait: each run on `main`, on a schedule or for a tag
-has a concurrency group of its own. A workflow that a pull request starts needs
+the same workflow, so its runners are free for the new one. No other run of
+those workflows is ever cancelled or made to wait: each run on `main`, on a
+schedule or for a tag has a concurrency group of its own. A workflow that a pull request starts needs
 the same `concurrency` block, which `.github/scripts/test_workflows.py` checks.
 Rerunning an old run of a pull request by hand also cancels the current one.
 

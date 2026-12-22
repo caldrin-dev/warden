@@ -27,7 +27,7 @@ DOCKER = """#!/usr/bin/env bash
 echo "$*" >> "$STUB/docker-calls"
 case "$*" in
   *' create --dry-run '*) cat "$STUB/planned" ;;
-  *' create '*) ;;
+  *' create '*) [ ! -e "$STUB/push-fails" ] ;;
   *' inspect '*) cat "$STUB/inspected" ;;
   *) exit 64 ;;
 esac
@@ -100,6 +100,13 @@ class TagImageTest(unittest.TestCase):
         """The first run tags the image and prints its digest."""
         self.assertEqual(self.tag(), (0, f"{TAGGED}\n", ""))
         self.assertTrue(self.created())
+
+    def test_stops_when_the_tag_cannot_be_written(self) -> None:
+        """A failed push prints no digest, so nothing is attested."""
+        (self.stub / "push-fails").touch()
+        status, output, _ = self.tag()
+        self.assertNotEqual(status, 0)
+        self.assertEqual(output, "")
 
     def test_leaves_a_tag_that_already_names_this_image(self) -> None:
         """A rerun of this job alone goes on, and writes nothing."""
