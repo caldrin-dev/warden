@@ -405,7 +405,7 @@ minute to show it.
 
 6. **Optional: create a commit signing key**, for
    [signing commits](threat-model.md#commit-signing). Its own key, used for nothing
-   else (warden refuses the SSH CA key here), in an SSH Key item tagged `warden:commit-signing` (exactly one such item):
+   else (warden refuses the SSH CA key and any release signing key here), in an SSH Key item tagged `warden:commit-signing` (exactly one such item):
 
    ```sh
    op item create --vault Warden --category "SSH Key" \
@@ -1068,7 +1068,10 @@ migrated. So for every upgrade:
    ```
 
 3. Stop warden and back up `/data` (above).
-4. Pin the new digest in `compose.yaml` and run `docker compose up -d`.
+4. Pin the new digest in `compose.yaml`, run the new version's doctor with
+   `docker compose run --rm warden doctor`, and then run `docker compose up -d`.
+   The listener checks fail while warden is stopped.
+   [Upgrading](upgrading.md#1password-items-and-signing-keys) says what else to read.
 5. To roll back, restore the backup of `/data` together with the previous
    image. Never start the previous image on a migrated database.
 

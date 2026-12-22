@@ -13,7 +13,7 @@ use super::Failure;
 use super::intent::{self, Action, Intent};
 use crate::audit::{AuditEvent, AuditLog};
 use crate::requests::{StoredEntries, begin, revocation::commit_with_entries};
-use crate::{AppState, policy::check_separate_from_ca};
+use crate::{AppState, policy::check_separate_from_other_keys};
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -337,7 +337,7 @@ pub(super) async fn destination(state: &AppState, intent: &Intent) -> Result<Str
         }
         Action::Commit {} => {
             let key = backend.commit_signing_key().await?;
-            check_separate_from_ca(backend, &key).await?;
+            check_separate_from_other_keys(backend, &key).await?;
             Ok(key.policy()?.destination_digest())
         }
         github => {

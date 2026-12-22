@@ -20,6 +20,12 @@ All notable changes to this project are recorded here. The format follows
   setup again would replace, and names the command to run (#205).
 - `warden-server audit accept` takes a new audit log after the old one was archived, or
   what is left after a loss. It first says what is missing, and the log then records it.
+- `warden-server doctor` has a `connect.items` check: it validates every SSH target and
+  API secret item in 1Password and names each unusable item and field, never a value
+  ([#249](https://github.com/caldrin-dev/warden/issues/249)).
+- A release signing item can be a 1Password SSH Key item: warden reads the item's own
+  private key field. A custom `private_key` field still works. An item with two
+  different keys is refused ([#226](https://github.com/caldrin-dev/warden/issues/226)).
 - `warden-server audit verify` also checks that the log holds the last entry the database
   knows, when `WARDEN_DB_PATH` is set. It fails if that database is missing or cannot be
   read.
@@ -41,6 +47,15 @@ All notable changes to this project are recorded here. The format follows
 - The `request_created` audit entry of a renewal the owner started says
   `"by":"owner"`, so the log tells it from a request the agent made.
 - The `commit_signed` audit entry records the committer as well as the author.
+- The 1Password vault's id is looked up again after a minute, so a vault that was
+  renamed or replaced stops serving policy without a restart.
+- While 1Password Connect is failing, requests that wait for the same vault lookup share
+  its outcome instead of each trying in turn.
+- While Connect cannot answer the vault lookup (no connection, a cut answer or a server
+  error), warden keeps using the last vault id, for up to five minutes after Connect gave
+  it. Any other failed lookup drops the id at once.
+- A commit signature reads the item list once and at most four release signing items at
+  a time, and is refused if reading the keys takes more than 20 seconds.
 - A request that carries the `Tailscale-User-Login` header more than once is
   refused as if it had none. Tailscale Serve sends it once, so only a reverse
   proxy that adds a second one is affected.
@@ -173,6 +188,16 @@ All notable changes to this project are recorded here. The format follows
 
 ### Security
 
+- The broker finds the agent of a signed request by the public key in its
+  signature. A request whose key is not enrolled gets a 401 before its body is
+  read, and the answer no longer depends on whether the agent it names exists.
+  The log line of a refused signed request adds the key's fingerprint.
+- Enrollment refuses an `ecdsa-sha2-nistp256` public key whose point is not in
+  the uncompressed form OpenSSH writes, so a key has one fingerprint and stays
+  with one agent. `warden` refuses such a line too.
+- Bodies sent with one agent's key may take at most 8 MiB of the 32 MiB the
+  broker reads before checking signatures, so one agent cannot use it all.
+  Beyond that the agent gets a 503 and can try again (#260).
 - A request over the agent's limits is refused before the secret backend is
   read.
 - Every request that makes the broker read the secret backend counts towards the
@@ -191,6 +216,17 @@ All notable changes to this project are recorded here. The format follows
 - A renewal the owner starts that a limit refuses is no longer recorded in the
   audit log as a refused request of the agent, and an agent's refused requests,
   those for a GitHub token included, do not hold a renewal back.
+- Commit signing refuses a key that is also a release signing key, at approval and for
+  each signature. It also refuses while a release signing key cannot be read
+  ([#217](https://github.com/caldrin-dev/warden/issues/217)). Check the
+  `commit-signing` line of `warden-server doctor` after upgrading.
+- warden refuses every request while the Connect token sees more than one vault with
+  the configured name, and `connect.vault` fails in doctor. Before upgrading, check that
+  only one has it.
+- An item that Connect reports as archived or deleted counts as absent, and the
+  `connect.items` check of doctor says how many it ignored. An item in a state that
+  Connect does not document refuses every request that reads items with its tag. See
+  [upgrade notes](docs/upgrading.md#1password-items-and-signing-keys) before upgrading.
 - The broker answers `GET /v1/offers`, which `warden list`, `warden prime` and the
   session-start hook call, from memory for up to a minute instead of reading every
   target and API secret item for each call. When something could not be read, it

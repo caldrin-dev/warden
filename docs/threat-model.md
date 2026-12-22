@@ -91,7 +91,7 @@ privileges include any elevation granted by the remote host.
 | Owner (phone, workstation) | Root of trust. Holds the passkey. Edits the 1Password vault. |
 | The warden host (its root, its container runtime) | Root of trust. Can read everything warden holds and act as warden. |
 | Agent (for example an AI coding agent on the owner's workstation) | Semi-trusted: well-intentioned but may be prompt-injected. Bounded by its stated goal, the approved window, and the targets and users the vault allows. It can request access and use what was granted, never approve it. |
-| warden server | Trusted. Holds a read-only 1Password Connect token in memory, and for short times what it reads with it: the SSH CA private key, from the read at an approval until the certificate is signed, the commit signing key while it signs, the GitHub App's private key while it mints a token, API secrets during a call, and relay login credentials (see below). Answering an agent's question about a repository, it also reads the GitHub App's private key to mint a token it drops, and the release signing items, keys included; and for a `GET /v1/offers` it holds no recent answer to, it reads every target and API secret item, so every API secret value and relay credential is read and dropped unused. Compromise of the server is compromise of everything it brokers, so it is hardened accordingly. |
+| warden server | Trusted. Holds a read-only 1Password Connect token in memory, and for short times what it reads with it: the SSH CA private key, from the read at an approval until the certificate is signed, the commit signing key while it signs (the release signing keys are read then too, to check that they are different keys, and dropped), the GitHub App's private key while it mints a token, API secrets during a call, and relay login credentials (see below). Answering an agent's question about a repository, it also reads the GitHub App's private key to mint a token it drops, and the release signing items, keys included; and for a `GET /v1/offers` it holds no recent answer to, it reads every target and API secret item, so every API secret value and relay credential is read and dropped unused. Compromise of the server is compromise of everything it brokers, so it is hardened accordingly. |
 | 1Password Connect | Trusted secret backend. Reachable only from warden, on its own network, and unable to reach warden's listeners. |
 | Notifiers (Home Assistant Companion, ntfy, push providers) | Untrusted doorbells. They receive the goal text, the session label the agent stated, agent, target and a link to the approval page, and nothing else. They cannot approve anything. Which channels are used is fixed at startup from a compile-time set (`WARDEN_NOTIFY`); agents cannot influence it. |
 | Tailscale | Transport and network-level identity. The tailnet policy is the outer access control. |
@@ -446,16 +446,19 @@ change.
     stopping at the first failure: the four `Warden-*` headers are present
     once each and well formed, `Warden-Signature` is at most 4096
     characters (refused before decoding), and no `Authorization` header
-    comes with them; the agent exists, is not revoked and has a registered
-    key; the timestamp is within 60 s of the broker's clock; the body fits
-    the route's limit (413 otherwise, before any signature work); the
+    comes with them; the public key embedded in the signature is registered to
+    an agent that is not revoked; the timestamp is within 60 s of the broker's
+    clock; there is room to read the body now (503 otherwise) and it fits
+    the route's limit (413 otherwise, before the signature is verified); the
     SSHSIG verifies in namespace `warden-request-v1`, with hash `sha512` or
     `sha256`, by exactly the registered key (the key embedded in the
     signature must equal it), over the canonical message rebuilt from the
     request as received (audience, agent, method, path and query, timestamp,
-    nonce, body SHA-256); and the `(agent, nonce)` pair is new. Every other
+    nonce, body SHA-256); `Warden-Agent` names the agent the key is registered
+    to; and the `(agent, nonce)` pair is new. Every other
     failure is a 401 with a fixed body (a database failure is a 500); the reason
-    is logged without key material or signature bytes. A captured request cannot be replayed (the nonce is
+    is logged with the key's fingerprint, without private key material or
+    signature bytes. A captured request cannot be replayed (the nonce is
     single use and remembered for 10 minutes, longer than the ±60 s window),
     sent to another broker (the audience), or altered (method, target and
     body are signed). The nonce is recorded only after the signature
@@ -463,17 +466,24 @@ change.
     expired nonces are swept. Other `Warden-*` header names are reserved
     and refused.
   - Before a signed request is verified, its body is read capped in size
-    (the route's limit, 16 KiB or 2 MiB for proxied calls; 413) and in time
-    (the larger of 10 s and the limit at 128 KiB/s: 10 s, or 16 s for
-    proxied calls; 408), so a caller naming a known agent cannot hold a
-    connection or memory beyond that without a valid signature.
+    (the route's limit: 16 KiB, 128 KiB for a release manifest, or 2 MiB
+    for proxied calls and commit signing; 413) and in time (the larger of
+    10 s and the limit at 128 KiB/s: 10 s, or 16 s for the 2 MiB routes;
+    408), so a caller that has an agent's public key cannot
+    hold a connection or memory beyond that without a valid signature. A
+    caller whose signature carries no enrolled key is refused before its body
+    is read, whatever agent it names.
   - **Many connections at once.** The bounds above hold per connection; these
-    bound how many, so that agents, or a peer naming a known agent without
-    its key, cannot use up the file descriptors and memory the approval UI
+    bound how many, so that agents, or a peer that has only an agent's public
+    key, cannot use up the file descriptors and memory the approval UI
     shares with the agent API in one process, at the moment the owner wants
     to revoke. Bodies read before their signature is verified share one
     budget of 32 MiB over all callers, counted at their declared length or
-    the route's limit (503 beyond it, before the body is read). An agent may
+    the route's limit, and those sent with one agent's key may take at most
+    8 MiB of it (503 beyond either, before the body is read). The share is
+    counted by the enrolled key, not by the name in `Warden-Agent`, so
+    naming an agent takes nothing from its share, and made-up names have
+    none. An agent may
     have at most 16 status long-polls waiting at once (429 beyond that).
     Each listener caps its open connections, 256 for the agent API and 64
     for the approval UI, and closes any beyond its cap as soon as it is
@@ -482,20 +492,34 @@ change.
     limit of 1024 open files (raise it if you raise those limits a lot). Request headers must arrive within 120 s, which also
     ends idle keep-alive connections; behind Serve, which forwards only
     complete request heads, this matters only for a listener reached without
-    it. What remains: a compromised agent, or a peer naming a known agent,
-    can fill the agent API's share (the body budget, for one, takes 16 slow
-    bodies declared at the 2 MiB limit of a proxied call), and other agents get 502s or 503s until
-    it eases. That is availability of the agent API only, and fails closed:
-    no access is given, and the owner can still open the approval UI and
-    revoke.
-  - **Agent names are not secret.** An unauthenticated peer that can reach
-    the API can learn whether a name belongs to an enrolled, unrevoked
-    key-signed agent: such a name gets a 413 or 408 for an oversized or slow
-    body, or a 503 when the body budget is used up, any other name a 401. This is accepted: agent names appear in
-    notifications and logs, and knowing one gives no way to sign.
+    it. What remains:
+    - A peer that has an agent's public key can use up that agent's share, so
+      that the agent gets 503s until it eases. Four agents' shares fill the
+      whole budget, so it takes four public keys, or four compromised agents,
+      to do that to every agent.
+    - The connection cap has no share per agent or per address. A compromised
+      agent, or a peer that has one agent's public key, can hold all 256
+      connections with slow small bodies, and other agents get 502s
+      meanwhile. warden sets no limit per source address: behind Tailscale
+      Serve or a reverse proxy every connection comes from the proxy, and
+      warden cannot check an address reported in a header.
+
+    Both are availability of the agent API only, and fail closed: no access is
+    given, and the owner can still open the approval UI and revoke.
+  - **A signed request does not tell whether an agent name exists.** Until the
+    signature is verified, the answer, the time it takes and the budget it
+    counts in depend on the public key the signature carries, never on the
+    name in `Warden-Agent`: a live agent, a revoked one, one with a bearer key
+    and a made-up name get the same. What remains: a peer that already has a
+    public key can tell whether that key is enrolled and not revoked, because
+    only then is a body read (413, 408 or 503 instead of 401), but not to
+    which name it belongs. This is accepted: a public key gives no way to
+    sign. Agent names are still not secrets: they appear in notifications and
+    logs.
   - Each refused signed request is logged at warn level with its reason
-    (and the agent name once it parsed). A caller can therefore add log
-    lines at the rate it can send requests; this is bounded by who the
+    (and, once its headers parsed, the agent name it claims and the
+    fingerprint of its key), and not in the audit log. A caller can therefore
+    add log lines at the rate it can send requests; this is bounded by who the
     tailnet policy lets reach the API port, and accepted.
   - **Bearer keys** (legacy): `wdn_` followed by 256 random bits, shown once
     and stored only as a SHA-256 hash, accepted only with the owner's
@@ -1113,7 +1137,8 @@ What holds:
   calls cannot fill the log; the count is written as one entry per agent per minute, when
   the minute that held it is over, and at a clean shutdown. Counts are kept in memory, so a
   crash can lose up to about the last minute and a quarter of them. A body over the route's
-  2 MiB limit is refused before the caller is known, and is not recorded, as on every route.
+  2 MiB limit is refused before the signature is verified (413 with an enrolled key, otherwise
+  401), and is not recorded, as on every route.
 - **An agent cannot approve it, and nothing renews by itself.** The owner authorizes a grant or an exact rule with a passkey.
   The agent can request another grant under an enabled rule. warden notifies the owner a few days before a grant ends, and the
   notification names only the agent.
@@ -1124,12 +1149,19 @@ What holds:
   but more often than the CA key. The owner causes the first; an agent causes the others only
   with an active grant, and a signature only within its daily limit. An agent with no grant
   cannot make the broker read it: asking for a grant only checks that a key is configured.
-- **It must not be the SSH CA key.** warden compares the public keys and refuses to approve a
-  grant while they are the same, or while a configured CA cannot be read to tell: several
-  items, a malformed key or an outage. Only a broker with no CA at all has nothing to compare. Doctor fails on it, and
-  with the local backend so does the server's start. With 1Password nothing is read at
+- **It must not be the SSH CA key or a release signing key.** warden compares the public keys
+  and refuses to approve a
+  grant while they are the same, or while a configured CA or release signing key cannot be read to tell: several
+  CA items, a malformed key or an outage. Only a broker with neither has nothing to compare. Doctor fails on it, and
+  with the local backend, which holds no release keys, so does the server's start on the CA key. With 1Password nothing is read at
   start, so this is caught at approval and by doctor. A grant is bound to the key it was
-  approved for, so it cannot come to use the CA key later.
+  approved for, so it cannot come to use another key later. But a release signing item can be
+  given the commit signing key during a grant, so each signature also compares the
+  release keys, and a refusal is in the audit log. This has a cost: each approval page and
+  each signature reads every release signing item, private keys included, and drops them.
+  One release signing key that cannot be read stops commit signing until the item is fixed.
+  An archived or deleted release item is no longer compared, though verifiers may still trust
+  its key: remove the key from them before reusing it.
 - **A grant has a daily limit of signatures**, 5000 per UTC day by default
   (`WARDEN_COMMIT_SIGNING_MAX_PER_DAY`), far more than rebases need. Without it an agent with a
   grant could loop for the life of the grant, writing an entry of a few KB for each signature
@@ -1400,7 +1432,8 @@ What holds:
   may disagree with the row that was stored, which is the first answer. Beyond 30
   refusals a minute per agent they are counted in `github_token_refusals_held`, through the
   limiter commit signing uses, so refused calls cannot fill the log. A body over the route's
-  16 KiB limit is refused before the caller is known, and is not recorded, as on every route.
+  16 KiB limit is refused before the signature is verified (413 with an enrolled key, otherwise
+  401), and is not recorded, as on every route.
 - **An agent cannot approve it, and nothing renews by itself.** The owner authorizes a grant or an exact rule with a passkey.
   The agent can request another grant under an enabled rule. An agent may hold several grants, but two with the same extra permissions never cover the same
   repository: approving one ends the agent's overlapping ones with the same extras. As for commit signing, warden notifies the owner a few days before a grant
@@ -1943,8 +1976,9 @@ warden's guarantees depend on its environment being set up as follows.
   the tap's workflows. A compromised maintainer account, or the maintainer's commit key, can
   change the tap, as it can a release.
 - **Operator commands run as the broker's user, with its secrets.**
-  `warden-server doctor` reads the vault with the Connect token, loads the CA key
-  and drops it, and prints no secret; with `--send-test-notification` it sends a
+  `warden-server doctor` reads the vault with the Connect token, loads the keys and
+  every SSH target and API secret item, relay credentials and secret values
+  included, drops them, and prints no secret; with `--send-test-notification` it sends a
   fixed text that holds no request data and no approval link. `warden-server agent
   add` prints a bearer key once, alone on stdout, and sends the instructions for
   the agent's machine to stderr, so that a pipe takes the key and a log of the

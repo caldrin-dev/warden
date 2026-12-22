@@ -14,16 +14,17 @@ use warden_broker_proto::release::RepoName;
 use super::onepassword::{SecretField, parse_private_key, values_by_label};
 use super::{CommitSigningKey, PolicyError};
 
-/// Item fields, by label.
+/// The key's field: the label of a custom field, and the id of the private key field an
+/// SSH Key item comes with.
 const PRIVATE_KEY_FIELD: &str = "private_key";
+/// The other item fields, by label.
 const REPOSITORY_FIELD: &str = "repository";
 const TAGGER_NAME_FIELD: &str = "tagger_name";
 const TAGGER_EMAIL_FIELD: &str = "tagger_email";
 const MANIFEST_FIELD: &str = "manifest";
 const NAMESPACE_FIELD: &str = "manifest_namespace";
 const PUBLISH_FIELD: &str = "publish";
-const LABELS: [&str; 7] = [
-    PRIVATE_KEY_FIELD,
+const LABELS: [&str; 6] = [
     REPOSITORY_FIELD,
     TAGGER_NAME_FIELD,
     TAGGER_EMAIL_FIELD,
@@ -307,6 +308,48 @@ impl ReleaseSigningProbe {
     }
 }
 
+/// Read only the private key from the fields of a release signing item: an SSH Key
+/// item's own field, a custom one, or both if they hold the same key. `title` names the
+/// item in reasons; no reason quotes a field value.
+///
+/// # Errors
+/// A reason, if the key is missing, repeated or unusable, or if there are two.
+pub(super) fn parse_key(title: &str, fields: &[SecretField]) -> Result<PrivateKey, String> {
+    let bad = |why: &str| format!("item \"{title}\": field \"{PRIVATE_KEY_FIELD}\" {why}");
+    values_by_label(fields, &[PRIVATE_KEY_FIELD]).map_err(|_| bad("appears more than once"))?;
+    let mut found: Option<PrivateKey> = None;
+    let texts = fields
+        .iter()
+        .filter(|f| f.id == PRIVATE_KEY_FIELD || f.label.as_deref() == Some(PRIVATE_KEY_FIELD))
+        .filter_map(|f| f.value.as_deref())
+        .filter(|text| !text.trim().is_empty());
+    for text in texts {
+        let key = parse_private_key(text)
+            .ok_or_else(|| bad("is not a readable OpenSSH or PKCS#8 Ed25519 key"))?;
+        if key.is_encrypted() {
+            return Err(bad(
+                "is passphrase-protected; an unencrypted ssh-ed25519 key is required",
+            ));
+        }
+        if key.algorithm() != Algorithm::Ed25519 {
+            return Err(bad(
+                "is not an ssh-ed25519 key; only ssh-ed25519 keys are accepted",
+            ));
+        }
+        // Compared as keys: 1Password can hold one key in two formats.
+        if found
+            .as_ref()
+            .is_some_and(|other| other.public_key().key_data() != key.public_key().key_data())
+        {
+            return Err(bad(
+                "and the SSH Key item's own private key are two different keys; remove one",
+            ));
+        }
+        found = Some(key);
+    }
+    found.ok_or_else(|| bad("is missing or empty"))
+}
+
 /// Read a release signing key from the fields of its item. `title` names the item
 /// in reasons; no reason quotes a field value.
 ///
@@ -332,24 +375,7 @@ pub fn parse_item(title: &str, fields: &[SecretField]) -> Result<ReleaseSigningK
 
     let repository = RepoName::try_from(required(REPOSITORY_FIELD)?.to_owned())
         .map_err(|_| bad(REPOSITORY_FIELD, "must be owner/name"))?;
-    let key = parse_private_key(required(PRIVATE_KEY_FIELD)?).ok_or_else(|| {
-        bad(
-            PRIVATE_KEY_FIELD,
-            "is not a readable OpenSSH or PKCS#8 Ed25519 key",
-        )
-    })?;
-    if key.is_encrypted() {
-        return Err(bad(
-            PRIVATE_KEY_FIELD,
-            "is passphrase-protected; an unencrypted ssh-ed25519 key is required",
-        ));
-    }
-    if key.algorithm() != Algorithm::Ed25519 {
-        return Err(bad(
-            PRIVATE_KEY_FIELD,
-            "is not an ssh-ed25519 key; only ssh-ed25519 keys are accepted",
-        ));
-    }
+    let key = parse_key(title, fields)?;
     let tagger_name = required(TAGGER_NAME_FIELD)?;
     if !is_tag_text(tagger_name, MAX_TAGGER_NAME_CHARS) {
         return Err(bad(

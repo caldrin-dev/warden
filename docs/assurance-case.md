@@ -165,9 +165,10 @@ falls short.
     ([`proto/src/doctor.rs`](../crates/proto/src/doctor.rs)).
 - **Complete mediation.** Every API call is authenticated by an extractor the
   handler cannot run without. Policy is read from 1Password again at request, at
-  approval, and at each call or session start; the vault id is cached, and so, for a
-  minute at most, are two answers that only show something: the offers and the public
-  commit signing key. The relay checks live grants every second.
+  approval, and at each call or session start; the vault id is cached, for a minute (up to
+  five while Connect cannot look it up), and so, for a minute at most, are two answers that
+  only show something: the offers and the public commit signing key. The relay checks live
+  grants every second.
 - **Open design.** All of this is public. The only secrets are keys and tokens,
   all of which [can be replaced](#7-replacing-credentials).
 - **Separation of privilege.** Approving takes the owner's Tailscale identity
@@ -224,9 +225,9 @@ constructed, so code holding the type does not check again.
 | Ids | 32 lowercase hex characters | `Id` in [`proto/src/lib.rs`](../crates/proto/src/lib.rs) |
 | Window | Whole minutes from `1m` through `365d` | `Window` in [`proto/src/window.rs`](../crates/proto/src/window.rs) |
 | SSH public key in a request | One OpenSSH `ssh-ed25519` key | `check_ed25519` in [`requests.rs`](../crates/broker/src/requests.rs) |
-| Agent signing key | `ssh-ed25519` or `ecdsa-sha2-nistp256`; not `sk-*`, not a certificate, not a published test key | `SigningPublicKey` in [`proto/src/signing.rs`](../crates/proto/src/signing.rs) |
+| Agent signing key | `ssh-ed25519` or `ecdsa-sha2-nistp256`; not `sk-*`, not a certificate, not a published test key; a P-256 point only in uncompressed form | `SigningPublicKey` in [`proto/src/signing.rs`](../crates/proto/src/signing.rs) |
 | Signature headers | Exactly four, each once; visible ASCII; timestamp digits only; nonce 32 hex; signature at most 4096 characters | `SignatureHeaders::parse` in [`signed.rs`](../crates/broker/src/signed.rs) |
-| Request bodies | 16 KiB, or 2 MiB for a proxied call, on the agent API; 64 KiB on the approval UI; JSON into typed structures | `BODY_LIMIT`, `PROXY_BODY_LIMIT` in [`api.rs`](../crates/broker/src/api.rs); `BODY_LIMIT` in [`approval/mod.rs`](../crates/broker/src/approval/mod.rs) |
+| Request bodies | 16 KiB, 128 KiB for a release manifest, or 2 MiB for a proxied call or a commit to sign, on the agent API; 64 KiB on the approval UI; JSON into typed structures | `BODY_LIMIT`, `MANIFEST_BODY_LIMIT`, `PROXY_BODY_LIMIT` in [`api.rs`](../crates/broker/src/api.rs); `BODY_LIMIT` in [`approval/mod.rs`](../crates/broker/src/approval/mod.rs) |
 | Proxied URL, method, headers, body | The rules in [the design](design.md#83-http-proxy-mode-secret-injection), inspected as sent | `check` in [`proxy/rules.rs`](../crates/broker/src/proxy/rules.rs) |
 | Relay session requests | `pty-req`, `env` (`LANG`, `LC_*`, `TERM`), `window-change`, `signal`, `shell`, `exec`; limits before start | [`relay/server/handler/protocol.rs`](../crates/broker/src/relay/server/handler/protocol.rs), `admit_before_start` in [`relay/server/handler.rs`](../crates/broker/src/relay/server/handler.rs) |
 | 1Password items | Every field parsed, an item with an invalid field refused | [`policy/onepassword/items.rs`](../crates/broker/src/policy/onepassword/items.rs) |
@@ -304,10 +305,10 @@ such path, which was searched for on the date above.
 | Header injection (CWE-113) | CR, LF and NUL refused; reserved, routing, override and client-address headers refused (`check_headers`). | |
 | Log and terminal injection (CWE-117, CWE-150) | Goals have no control, separator or invisible characters. The CLI removes them from what it prints. Logs are structured fields. | |
 | Unsafe deserialization (CWE-502) | `serde` into typed structures; no code or type names in data. | |
-| Resource exhaustion (CWE-400, CWE-770) | Size and time limits on bodies, proxied calls and relay sessions, with counts per agent and overall; pre-login limits, on how many connections there are and how often they come; GitHub token calls counted per agent before the App is read; a nonce is stored only after its signature verifies. A budget for bodies read before their signature is checked, a cap on waiting long-polls per agent, a connection cap per listener and a header read timeout keep agents from using up what the approval UI needs. | **No limit on how many requests an agent makes or on how many notifications they cause, and the database and audit log grow without bound.** See [the assessment](security-assessment.md#findings-of-this-review). An agent may ask 60 uncached questions an hour about repositories with `GET /v1/offers/repository/{owner}/{name}`, each of which mints a token at GitHub. It may call `GET /v1/offers` as often as it likes: the broker reads every target and API secret item for it, values read and dropped, about once a minute for all agents together, or every 5 seconds while something cannot be read ([threat model](threat-model.md#what-an-agent-can-learn-about-what-warden-covers)). |
+| Resource exhaustion (CWE-400, CWE-770) | Size and time limits on bodies, proxied calls and relay sessions, with counts per agent and overall; pre-login limits, on how many connections there are and how often they come; GitHub token calls counted per agent before the App is read; a nonce is stored only after its signature verifies. A budget for bodies read before their signature is checked, with a share per agent, a cap on waiting long-polls per agent, a connection cap per listener and a header read timeout keep agents from using up what the approval UI needs. | **No limit on how many requests an agent makes or on how many notifications they cause, and the database and audit log grow without bound.** See [the assessment](security-assessment.md#findings-of-this-review). An agent may ask 60 uncached questions an hour about repositories with `GET /v1/offers/repository/{owner}/{name}`, each of which mints a token at GitHub. It may call `GET /v1/offers` as often as it likes: the broker reads every target and API secret item for it, values read and dropped, about once a minute for all agents together, or every 5 seconds while something cannot be read ([threat model](threat-model.md#what-an-agent-can-learn-about-what-warden-covers)). |
 | Time-of-check to time-of-use (CWE-367) | One item read gives both policy and secret. The destination digest is checked at approval and at use. Approval is one conditional `UPDATE`. A public key's binding is checked inside the write transaction. | |
 | Hash truncation (CWE-328) | The 48-bit fingerprint is for people to compare and is not a security check: the approval is tied by token hash and ceremony. | An agent can find two requests with the same fingerprint, so a match proves little if the agent is the attacker. |
-| Timing leaks on secrets (CWE-208) | Bearer keys and approval tokens are looked up by SHA-256 hash, so no secret is compared byte by byte. | Agent names [can be probed](threat-model.md#authentication-of-callers), which is accepted. |
+| Timing leaks on secrets (CWE-208) | Bearer keys and approval tokens are looked up by SHA-256 hash, so no secret is compared byte by byte. A signed request is looked up by the key it carries, so its answer does not depend on whether the agent name exists. | A peer that has an agent's public key can tell [whether it is enrolled](threat-model.md#authentication-of-callers), which is accepted. |
 
 ## 6. Cryptography
 

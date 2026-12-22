@@ -643,11 +643,12 @@ agent, in one of two ways:
   enrolled with `warden-server agent add <name> --public-key '<line>'`. The
   SSHSIG covers the broker's audience, the agent, method, request target,
   timestamp, a single-use nonce and the body's SHA-256. The broker checks the
-  headers (any other `Warden-*` name is reserved and refused), the agent, the
+  headers (any other `Warden-*` name is reserved and refused), that the key in
+  the signature is enrolled and its agent not revoked, the
   clock (±60 s), the body (within the route's size limit, 413, and within
   a time that scales with that limit, the larger of 10 s and the limit at
   128 KiB/s: 10 s for 16 KiB, 16 s for the 2 MiB of a proxied call; 408),
-  the signature and then the nonce, in that
+  the signature and that the key is the named agent's, and then the nonce, in that
   order; it records a nonce only once the signature
   verified, keeps it 10 minutes and sweeps it with the request sweeper. A
   key in hardware cannot be copied off the agent's machine, a key in a file can,
@@ -795,9 +796,17 @@ warden reads policy from Connect on each request; an item without required
 fields is unusable (fail closed). Only the owner, in 1Password, can change
 where a secret may go.
 
-Only the vault id is cached. When Connect answers 404 for a vault-scoped
-request, warden resolves the vault by name again (concurrent callers share
-one lookup) and, if the vault now has a different id, repeats the request
+No item is cached, only the public half of the commit signing key, for a minute and
+only to show it to agents: each signature reads the items. The vault id is
+cached for a minute, so a vault that was renamed or
+replaced stops serving policy. When a lookup gets no answer from Connect (no
+connection, a cut answer or a server error), the id is used until five minutes
+after Connect last gave it, and the lookup is retried every 15 seconds. Any other
+failed lookup drops the id at once. A name that several visible vaults have
+resolves to none of them. Concurrent callers share one lookup, and its failure
+too, so an outage does not make them wait one after another. When Connect
+answers 404 for a vault-scoped request, warden resolves the vault by name
+again and, if the vault now has a different id, repeats the request
 once with it. A 404 for a missing item in an unchanged vault, a vault that
 no longer resolves, or a second 404 is reported as unavailable: no retry loop.
 

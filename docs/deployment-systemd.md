@@ -546,7 +546,11 @@ updater should replace the binary, as it would migrate without a backup.
    sudo install -m 0755 warden-server /usr/local/lib/warden/warden-server-<new version>
    ```
 
-3. Stop warden and back up its data under the old version's name:
+3. While warden still runs, run the new version's `doctor`: the
+   [`warden_doctor` function](#doctor) with its `/usr/local/bin/warden-server` replaced
+   by the new binary's path. It shows the 1Password items that the new version would
+   refuse, as [the upgrade notes](upgrading.md#1password-items-and-signing-keys) explain.
+4. Stop warden and back up its data under the old version's name:
 
    ```sh
    sudo systemctl stop warden.service
@@ -554,7 +558,7 @@ updater should replace the binary, as it would migrate without a backup.
    sudo rsync -a /var/lib/warden/ /var/backups/warden/before-<new version>/
    ```
 
-4. Move the link, take any changes to the unit from the new tag, and start:
+5. Move the link, take any changes to the unit from the new tag, and start:
 
    ```sh
    sudo ln -sfn /usr/local/lib/warden/warden-server-<new version> /usr/local/bin/warden-server

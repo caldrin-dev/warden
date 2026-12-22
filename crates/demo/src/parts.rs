@@ -4,6 +4,7 @@
 
 use async_trait::async_trait;
 use axum::http::{HeaderMap, header};
+use ssh_key::PublicKey;
 use tokio::sync::mpsc;
 use warden_broker::identity::IdentitySource;
 use warden_broker::notify::{Doorbell, Notifier, NotifyError};
@@ -108,6 +109,10 @@ impl SecretBackend for DemoBackend {
         _repository: &RepoName,
     ) -> Result<ReleaseSigningKey, PolicyError> {
         Err(PolicyError::NoReleaseKey)
+    }
+
+    async fn release_signing_public_keys(&self) -> Result<Vec<PublicKey>, PolicyError> {
+        Ok(Vec::new())
     }
 
     async fn release_app(&self, _repository: &RepoName) -> Result<ReleaseAppKey, PolicyError> {
