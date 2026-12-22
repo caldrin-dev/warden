@@ -221,7 +221,7 @@ pub fn invalid_config_report(error: &ConfigError) -> Report {
     let names = ["settings", "plain-http", "connect", "local"]
         .into_iter()
         .chain(KEY_CHECKS)
-        .chain(["notify", "passkey", "audit.waiting", "listener", "data"]);
+        .chain(["notify", "passkey", "audit", "listener", "data"]);
     for name in names {
         checks.push(Check::could_not_check(
             name,
