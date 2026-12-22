@@ -1530,7 +1530,8 @@ the App is installed on, though GitHub still lets it open a new issue on a publi
 the App is installed on, and to be assumed, open issues and comment on any public repository,
 installed or not. A client chooses the repository, and gets an extra permission only by naming it
 in `permissions`; it can never widen the grant's. Unlike the other kinds, this grant gives the agent a credential that outlives
-the grant: tokens last an hour, and revoking does not recall one. A client should keep the
+the grant: tokens last an hour, and neither revoking the grant nor its expiry recalls one,
+so a token can work for up to an hour past the grant's end. A client should keep the
 token only in memory or in a file only its user can read, mint another when less than 5
 minutes of it remain, and never log it. `warden` is a client of this:
 [GitHub tokens](agent-usage.md#github-tokens). Git runs it as `warden git-credential get`.
