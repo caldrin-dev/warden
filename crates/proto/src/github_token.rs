@@ -31,6 +31,12 @@ pub const REPOSITORY_UNREACHABLE: &str = "GitHub would not issue a token for thi
                                           the App may no longer reach it, or it was deleted \
                                           or replaced";
 
+/// What the broker says when GitHub will not issue a token because the App's
+/// installation no longer holds permissions the grant was approved with. They
+/// follow, as `name:level` joined with `,`.
+pub const INSTALLATION_LOST: &str = "GitHub would not issue a token with this grant's \
+                                     permissions: the App's installation no longer holds ";
+
 /// What the broker says when two active grants approved with the same extra
 /// permissions cover the repository, which approving never leaves, so that it cannot
 /// tell which one to mint under. Grants with different extras covering one

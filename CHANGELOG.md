@@ -16,6 +16,11 @@ All notable changes to this project are recorded here. The format follows
   `U+202F at character 9`.
 - New release requests refuse a tag git would not accept: an empty
   pre-release identifier or a `.lock` suffix.
+- Each agent may ask what warden offers for a repository 60 times an hour, not
+  counting answers the broker still holds. Past that, `warden prime` leaves
+  the repository out, `warden list` says it could not be read, and both still
+  print everything else. The limit is separate from the one on GitHub tokens,
+  and names that differ only in case now share one answer (#254).
 
 ### Fixed
 
@@ -26,6 +31,13 @@ All notable changes to this project are recorded here. The format follows
   most 4 combining marks in a row, like a goal.
 - The Back to Access and View rule history links on the automatic approvals
   pages are readable in dark appearance and are full-height touch targets.
+- When GitHub refuses a token because the App's installation no longer holds
+  permissions of the grant, the refusal names them instead of saying that the
+  repository may be unreachable (#284).
+- A release published while the audit log cannot be written is still compared
+  with what was checked, and the owner is still told when it differs. When it
+  does not, the answer says that the release is out and only its audit entry is
+  missing.
 
 ### Security
 
