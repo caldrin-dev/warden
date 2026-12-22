@@ -105,8 +105,9 @@ impl Identity {
 /// The token for `repository` asked for `asked`, cached at `path` if it was minted
 /// for `identity` and is good for at least [`MIN_REMAINING_SECS`] at `now`, or else
 /// one from `mint`, which then joins the cache under `asked` and replaces any there.
-/// With `fresh`, the cache is not looked at, so `mint` always runs. A cache that cannot be written is reported on stderr
-/// and does not stop the token. The answer of `mint` must be for `repository`.
+/// With `fresh`, the cache is not looked at, so `mint` always runs. A cache that
+/// cannot be written is reported on stderr and does not stop the token. The answer of
+/// `mint` must be for `repository`.
 ///
 /// # Errors
 /// What `mint` failed with; a token that is not well formed; or

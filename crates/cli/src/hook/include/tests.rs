@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 
@@ -140,7 +141,7 @@ fn a_glob_lists_regular_files_only() {
     let ssh = home.path().join(".ssh");
     fs::write(ssh.join("a"), "A\n").unwrap();
     fs::create_dir(ssh.join("b")).unwrap();
-    let names = super::list(&ssh);
+    let names = super::list(&ssh, &Cell::new(10));
     assert!(names.contains(&"a".to_owned()));
     assert!(!names.contains(&"b".to_owned()));
     let status = std::process::Command::new("mkfifo")
@@ -148,5 +149,27 @@ fn a_glob_lists_regular_files_only() {
         .status()
         .unwrap();
     assert!(status.success());
-    assert!(!super::list(&ssh).contains(&"pipe".to_owned()));
+    assert!(!super::list(&ssh, &Cell::new(10)).contains(&"pipe".to_owned()));
+}
+
+/// One budget of directory entries and files covers every directory, so more
+/// `Include` directories do not mean more lookups on the disk.
+#[test]
+fn directories_share_one_lookup_budget() {
+    let home = home();
+    for dir in ["a", "b"] {
+        fs::create_dir(home.path().join(".ssh").join(dir)).unwrap();
+        for file in ["1", "2", "3"] {
+            fs::write(home.path().join(".ssh").join(dir).join(file), "").unwrap();
+        }
+    }
+    let read = Cell::new(0);
+    let counting = |path: &Path| {
+        read.set(read.get() + 1);
+        read_small(path)
+    };
+    // Three entries listed and three files read in `a`, one entry left for `b`.
+    let includes = Includes::with_lookups(home.path(), 7);
+    includes.text("a/* b/*", &counting);
+    assert_eq!(read.get(), 3);
 }

@@ -6,6 +6,17 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `warden hook check` now has one limit on the directory entries and files it
+  looks at for all the `Include` lines of `~/.ssh/config`, instead of one per
+  directory.
+
+### Fixed
+
+- `warden hook session-start` removes the temporary offers-cache files that an
+  interrupted run left behind.
+
 ## [0.27.0] - 2026-12-19
 
 Back up the broker before upgrading. This release has no database
