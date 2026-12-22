@@ -558,8 +558,17 @@ fn kill(socket: &Path, pid: u32) -> Result<()> {
 }
 
 /// Whether an agent answers on `socket`.
-pub(crate) fn is_listening(socket: &Path) -> bool {
+fn is_listening(socket: &Path) -> bool {
     std::os::unix::net::UnixStream::connect(socket).is_ok()
+}
+
+/// Whether no agent listens on `socket` any more. Any other failure to connect,
+/// such as a sandbox that refuses it, says nothing about the agent: the grant
+/// can still be live for other processes.
+pub(crate) fn is_gone(socket: &Path) -> bool {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    std::os::unix::net::UnixStream::connect(socket)
+        .is_err_and(|e| matches!(e.kind(), ConnectionRefused | NotFound))
 }
 
 /// Stop a grant's agent and delete its directory.

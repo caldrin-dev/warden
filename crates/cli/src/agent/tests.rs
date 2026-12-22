@@ -8,9 +8,9 @@ use warden_broker_proto::Id;
 
 use super::process::is_agent_command;
 use super::{
-    GrantRecord, Route, add_key, choose_socket_dir, cleanup_expired_in, is_listening, is_safe_host,
-    kill, load_grants, parse_agent_pid, prepare_in, record, remove_stale_temps, socket_dir,
-    socket_path, start_in, write_known_hosts, write_new_private,
+    GrantRecord, Route, add_key, choose_socket_dir, cleanup_expired_in, is_gone, is_listening,
+    is_safe_host, kill, load_grants, parse_agent_pid, prepare_in, record, remove_stale_temps,
+    socket_dir, socket_path, start_in, write_known_hosts, write_new_private,
 };
 
 fn host_key() -> String {
@@ -452,6 +452,19 @@ fn stale_socket(path: &Path) {
     use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, socket};
     let fd = socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();
     bind(&fd, &SocketAddrUnix::new(path).unwrap()).unwrap();
+}
+
+#[test]
+fn an_agent_is_gone_only_when_nothing_listens() {
+    let root = roots();
+    let stale = root.path().join("stale.sock");
+    stale_socket(&stale);
+    assert!(is_gone(&stale));
+    assert!(is_gone(&root.path().join("missing.sock")));
+
+    // Not allowed to connect, as in a sandbox: that says nothing about the agent.
+    std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(!is_gone(&stale));
 }
 
 #[test]

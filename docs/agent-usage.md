@@ -891,7 +891,7 @@ Host web-01
   HostName 192.0.2.10
   Port 22
   User deploy
-  IdentityAgent "/tmp/warden-501/0123456789ab.sock"
+  IdentityAgent "/home/agent/.local/state/warden/sockets/0123456789ab.sock"
   IdentityFile none
   IdentitiesOnly no
   UserKnownHostsFile "/home/agent/.local/state/warden/grants/<id>/known_hosts"

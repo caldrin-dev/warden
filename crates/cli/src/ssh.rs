@@ -8,7 +8,7 @@ use std::process::Command;
 use anyhow::{Context as _, Result, ensure};
 use warden_broker_proto::{Id, TargetName, UnixUser};
 
-use crate::agent::{GrantRecord, Route, is_listening, is_safe_host, load_grants};
+use crate::agent::{GrantRecord, Route, is_gone, is_safe_host, load_grants};
 use crate::{EXIT_NO_GRANT, Exit, guidance};
 
 /// A grant this machine can use now.
@@ -21,8 +21,9 @@ pub struct ActiveGrant {
 }
 
 /// The grant for `target` that is valid at `now`, stays valid longest and whose
-/// agent answers. A socket alone is not enough: a reboot ends the agent and can
-/// leave its socket behind.
+/// agent is not gone. A socket alone is not enough: a reboot ends the agent and
+/// can leave its socket behind. When this process may not connect to the socket,
+/// the grant is still returned, so that ssh reports why.
 ///
 /// # Errors
 /// [`Exit`] with [`EXIT_NO_GRANT`] when there is none. The message names the
@@ -37,7 +38,7 @@ pub fn active_grant(grants: &Path, target: &TargetName, now: i64) -> Result<Acti
             })
         })
         .filter(|g| &g.record.target == target && g.record.not_after > now)
-        .partition(|g| is_listening(&g.record.socket));
+        .partition(|g| !is_gone(&g.record.socket));
     active
         .into_iter()
         .max_by_key(|g| g.record.not_after)
