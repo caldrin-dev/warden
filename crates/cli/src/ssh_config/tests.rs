@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -20,10 +21,11 @@ fn target() -> TargetName {
 }
 
 /// A grants directory under a path with a space and a `%`, as a state
-/// directory may have, holding one grant for `pi` whose socket exists.
+/// directory may have, holding one grant for `pi` whose agent answers.
 struct Fixture {
     root: TempDir,
     record: GrantRecord,
+    _agent: UnixListener,
 }
 
 impl Fixture {
@@ -32,7 +34,7 @@ impl Fixture {
         let sockets = root.path().join("my tmp");
         fs::create_dir_all(&sockets).unwrap();
         let socket = sockets.join("abc.sock");
-        fs::write(&socket, b"").unwrap();
+        let agent = UnixListener::bind(&socket).unwrap();
         let record = GrantRecord {
             grant_id: Id::random(),
             target: target(),
@@ -44,7 +46,11 @@ impl Fixture {
             socket,
             pid: 1,
         };
-        let fixture = Self { root, record };
+        let fixture = Self {
+            root,
+            record,
+            _agent: agent,
+        };
         let dir = fixture.grant_dir();
         fs::create_dir_all(&dir).unwrap();
         fs::write(
@@ -86,7 +92,8 @@ fn block_has_the_contract_text() {
         "# warden grant {id} for pi, not_after={end} (2027-01-15T09:00:00Z)\n\
          Host pi\n  HostName 192.0.2.10\n  Port 2222\n  User alice\n\
          \x20 IdentityAgent \"{socket}\"\n  IdentityFile none\n  IdentitiesOnly no\n\
-         \x20 UserKnownHostsFile \"{kh}\"\n  StrictHostKeyChecking yes\n\
+         \x20 UserKnownHostsFile \"{kh}\"\n  GlobalKnownHostsFile /dev/null\n\
+         \x20 StrictHostKeyChecking yes\n\
          \x20 PasswordAuthentication no\n  KbdInteractiveAuthentication no\n\
          \x20 ForwardAgent no\n",
         end = NOW + 3600,
@@ -155,16 +162,16 @@ fn block_and_ssh_args_carry_the_same_options() {
         let block: BTreeSet<_> = from_block.into_iter().collect();
         let args: BTreeSet<_> = from_args.into_iter().collect();
         assert_eq!(block, args, "{route:?}");
-        assert_eq!(block.len(), 11, "{route:?}");
+        assert_eq!(block.len(), 12, "{route:?}");
     }
 }
 
 #[test]
 fn refuses_a_socket_path_quoting_cannot_carry() {
-    for bad in ["a\"b.sock", "a\\b.sock", "a\nb.sock"] {
+    for bad in ["a\"b.sock", "a\\b.sock", "a\nb.sock", "a${B}.sock"] {
         let mut f = Fixture::new(Route::Direct, NOW + 60);
         let socket = f.root.path().join(bad);
-        fs::write(&socket, b"").unwrap();
+        let _agent = UnixListener::bind(&socket).unwrap();
         f.record.socket = socket;
         fs::write(
             f.grant_dir().join("grant.json"),
@@ -463,6 +470,7 @@ fn hook_accepts_the_rendered_block() {
             aliases: SshAliases::default(),
             warden_socket_dir: dir,
             warden_socket_dir_real: real,
+            is_recorded_socket: Box::new(|_: &str| false),
             read_small_file: Box::new(crate::hook::files::read_small),
             git: None,
             gh_wrapped: false,
@@ -501,6 +509,7 @@ fn hook_flags_the_rendered_block_outside_the_socket_dir() {
         aliases: SshAliases::default(),
         warden_socket_dir: PathBuf::from("/nonexistent/warden-0"),
         warden_socket_dir_real: None,
+        is_recorded_socket: Box::new(|_: &str| false),
         read_small_file: Box::new(crate::hook::files::read_small),
         git: None,
         gh_wrapped: false,
