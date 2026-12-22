@@ -114,6 +114,12 @@ All notable changes to this project are recorded here. The format follows
 - The broker answers `GET /v1/commit-signing/key` from memory for up to a
   minute instead of reading the signing key for each call. After a failed read
   it waits 5 seconds before it tries again.
+- The broker answers `GET /v1/offers`, which `warden list`, `warden prime` and the
+  session-start hook call, from memory for up to a minute instead of reading every
+  target and API secret item for each call. When something could not be read, it
+  tries again after 5 seconds. An item the owner adds, changes, hides or removes
+  can take up to a minute to show in the list; requests, approvals and uses still
+  read the policy each time.
 - A system clock before 1970 now makes everything expired, instead of nothing.
   While it lasts, nothing is marked expired or deleted for good. Requests,
   approvals, enrollment and any use of a grant are refused with the reason.

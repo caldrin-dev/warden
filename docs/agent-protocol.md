@@ -862,6 +862,12 @@ What this agent may ask for. Signed; no body. It decides no access, asks no one,
 notifies no one and creates no request, and the audit log does not record it: the log
 holds decisions and grants. The broker's own log notes that an agent listed offers.
 
+The answer is the same for every agent and can be up to a minute old: an item the owner
+adds, changes, hides or removes shows as such within 60 seconds. An answer with something
+in `unavailable`, and the `503`, are given again for 5 seconds before the broker reads
+again. This is only the list: a request, an approval and a use each read the policy as it
+is. There is no limit on how often an agent asks, so this call is never answered `429`.
+
 `200`:
 
 ```json

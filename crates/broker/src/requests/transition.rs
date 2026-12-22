@@ -60,9 +60,10 @@ async fn record_not_committed(audit: &AuditLog, transition: &str, cause: &str) {
     }
 }
 
-/// Run a state transition to completion on its own task, so dropping the
-/// caller (for example a disconnected HTTP client) never stops it halfway.
-pub(super) async fn detached<T>(
+/// Run `work`, a state transition or a read whose answer is kept, to completion on
+/// its own task, so dropping the caller (for example a disconnected HTTP client)
+/// never stops it halfway.
+pub(crate) async fn detached<T>(
     work: impl Future<Output = Result<T, RequestError>> + Send + 'static,
 ) -> Result<T, RequestError>
 where
@@ -70,7 +71,7 @@ where
 {
     tokio::spawn(work)
         .await
-        .map_err(|_| RequestError::Internal("state transition task failed"))?
+        .map_err(|_| RequestError::Internal("detached task failed"))?
 }
 
 /// Start a write transaction that takes the write lock up front, so

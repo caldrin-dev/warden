@@ -352,9 +352,10 @@ this CLI does not know is printed as `unknown` (an SSH mode) or `could not be
 read`.
 
 A target or secret the owner lists as `name` shows no host or origin; one
-listed as `hidden` does not show at all, but can still be requested. What the
-list shows is what the broker says today, and a request is still decided by
-the owner. Exit 0 on success, also when only the repository answer fails (its
+listed as `hidden` does not show at all, but can still be requested. The list
+can be up to a minute old, so an item the owner just changed may take that long
+to show, or to go. A request always uses the current policy and is still decided
+by the owner. Exit 0 on success, also when only the repository answer fails (its
 section says `could not be read`); 1 when the broker cannot be reached, refuses
 the login, fails or is too old to answer `GET /v1/offers` (it says to upgrade
 it), and 64 for a `--repo`

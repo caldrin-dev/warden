@@ -42,7 +42,7 @@ pub(crate) use self::renewal::renewable;
 #[cfg(feature = "testkit")]
 pub use self::revocation::write_entries_within;
 pub use self::revocation::{AuditOutcome, EntriesWritten, unwritten_entries, write_entries};
-pub(crate) use self::transition::{begin, note_if_not_applied, record};
+pub(crate) use self::transition::{begin, detached, note_if_not_applied, record};
 
 pub(crate) mod automatic;
 mod bus;
