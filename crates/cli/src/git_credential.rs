@@ -347,7 +347,8 @@ mod tests {
         assert!(odd.is_github());
     }
 
-    async fn answered(input: &str) -> (Option<String>, Option<String>) {
+    /// What `answer` gave for `input`, and the repository it asked a token for.
+    async fn answered(input: &str) -> (Answer, Option<String>) {
         let received = std::cell::RefCell::new(None);
         let outcome = answer(&asked(input).unwrap(), |repo| {
             *received.borrow_mut() = Some(repo.to_string());
@@ -355,11 +356,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let token = match outcome {
-            Answer::Token(t) => Some(t.to_string()),
-            Answer::Nothing | Answer::NoPath => None,
-        };
-        (token, received.into_inner())
+        (outcome, received.into_inner())
     }
 
     #[tokio::test]
@@ -369,8 +366,11 @@ mod tests {
             "example-owner/example-repo.git",
         ] {
             let input = format!("protocol=https\nhost=github.com\npath={path}\n\n");
-            let (token, repo) = answered(&input).await;
-            assert_eq!(token.as_deref(), Some("ghs_t"), "{path}");
+            let (outcome, repo) = answered(&input).await;
+            assert!(
+                matches!(outcome, Answer::Token(token) if token.as_str() == "ghs_t"),
+                "{path}"
+            );
             assert_eq!(
                 repo.as_deref(),
                 Some("example-owner/example-repo"),
@@ -381,15 +381,9 @@ mod tests {
 
     #[tokio::test]
     async fn get_without_path_answers_nothing() {
-        let (token, repo) = answered("protocol=https\nhost=github.com\n\n").await;
-        assert_eq!((token, repo), (None, None));
-        let outcome = answer(
-            &asked("protocol=https\nhost=github.com\n\n").unwrap(),
-            |_| std::future::ready(Ok(zeroize::Zeroizing::new(String::new()))),
-        )
-        .await
-        .unwrap();
+        let (outcome, repo) = answered("protocol=https\nhost=github.com\n\n").await;
         assert!(matches!(outcome, Answer::NoPath));
+        assert_eq!(repo, None);
     }
 
     #[tokio::test]
@@ -400,14 +394,9 @@ mod tests {
             "example-owner",
         ] {
             let input = format!("protocol=https\nhost=github.com\npath={path}\n\n");
-            let (token, repo) = answered(&input).await;
-            assert_eq!((token, repo), (None, None), "{path}");
-            let outcome = answer(&asked(&input).unwrap(), |_| {
-                std::future::ready(Ok(zeroize::Zeroizing::new(String::new())))
-            })
-            .await
-            .unwrap();
+            let (outcome, repo) = answered(&input).await;
             assert!(matches!(outcome, Answer::Nothing), "{path}");
+            assert_eq!(repo, None, "{path}");
         }
     }
 

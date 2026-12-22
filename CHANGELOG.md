@@ -38,6 +38,9 @@ All notable changes to this project are recorded here. The format follows
   each separate directory too.
 - The server refuses to start when one of those directories, or the
   database's, belongs to a user other than warden's and root.
+- `warden hook check` now has one limit on the directory entries and files it
+  looks at for all the `Include` lines of `~/.ssh/config`, instead of one per
+  directory.
 - `WARDEN_GITHUB_REQUEST_ALL` accepts only `1`, or nothing for off. Any
   other value, such as `true`, was silently off and now stops the server.
 - The server warns at start about a `WARDEN_*` variable it does not know and
@@ -102,6 +105,8 @@ All notable changes to this project are recorded here. The format follows
 - `warden ssh` and `warden ssh-config` skip a grant whose agent no longer
   answers, such as after a reboot, and exit 5. The message names the grant to
   revoke before asking again.
+- `warden hook session-start` removes the temporary offers-cache files that an
+  interrupted run left behind.
 - `warden revoke` and the cleanup of ended grants stop a grant's `ssh-agent` also
   when its socket is gone.
 - A path containing `${` is refused in ssh options, because ssh would expand it.
