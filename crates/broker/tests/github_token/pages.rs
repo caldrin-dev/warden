@@ -35,7 +35,7 @@ async fn approval_page_names_app_installation_and_permissions() {
         "issues: write",
         "metadata: read",
         "Can push and merge on <bdi>example-owner/example-repo</bdi>",
-        "tokens last 1 hour and cannot be recalled when revoked",
+        "it works until it expires, at most 1 hour after it was issued",
         "30 days",
     ] {
         assert!(page.body.contains(says), "{says}: {}", page.body);

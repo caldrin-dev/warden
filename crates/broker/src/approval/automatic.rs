@@ -97,7 +97,10 @@ pub(super) async fn page(State(state): State<AppState>, Query(form): Query<Setti
     };
     if let Some(index) = form.review {
         let Some(entry) = entries.as_ref().and_then(|rows| rows.get(index)) else {
-            return request_error(&RequestError::NotFound);
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "this entry is not in a readable GitHub file; reload the page",
+            );
         };
         return render_review(
             &state,
@@ -134,6 +137,9 @@ pub(super) async fn version(
 ) -> Response {
     match state.requests.automatic_version(&id, revision).await {
         Ok(scope) => pages::automatic::version(&id, revision, &scope).into_response(),
+        Err(RequestError::NotFound) => {
+            json_error(StatusCode::NOT_FOUND, "this rule version does not exist")
+        }
         Err(e) => request_error(&e),
     }
 }

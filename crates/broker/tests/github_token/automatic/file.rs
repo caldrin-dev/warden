@@ -213,6 +213,76 @@ async fn file_reduction_revokes_and_rollback_requires_a_new_passkey_after_restar
     );
 }
 
+/// The owner pauses or deletes a rule between the reconciliation's read of the rules
+/// and its reduction of that one. The trigger does it at exactly that moment: reducing
+/// either rule stops the other.
+#[tokio::test]
+async fn a_rule_stopped_while_the_file_is_reconciled_needs_no_reduction() {
+    for state in ["paused", "deleted"] {
+        let (broker, upstream, _) = start().await;
+        upstream.answer_github_installation(Some(super::super::installation(
+            super::super::INSTALLATION,
+        )));
+        broker
+            .add_signing_agent("other-agent", ssh_key::Algorithm::Ed25519)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rules.toml");
+        let both = |entry: &str| {
+            let other = entry.replace(AGENT, "other-agent");
+            format!("{entry}{other}")
+        };
+        std::fs::write(&path, both(ALL)).unwrap();
+        broker
+            .state()
+            .requests
+            .configure_github_file(Some(path.clone()))
+            .await
+            .unwrap();
+        for (index, agent) in [AGENT, "other-agent"].into_iter().enumerate() {
+            let review = broker.get(&format!("/automatic?review={index}")).await;
+            let mut form = input();
+            form["rule"]["agent"] = json!(agent);
+            form["rule"]["repositories"] = json!([]);
+            form["rule"]["installation"] = json!("example-owner");
+            enable_review(&broker, None, form, &review).await;
+        }
+        let stop = format!(
+            "CREATE TRIGGER stop_the_other BEFORE UPDATE OF file_limit ON automatic_rules
+             BEGIN UPDATE automatic_rules SET state = '{state}', generation = generation + 1
+             WHERE id != NEW.id; END"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(stop))
+            .execute(&broker.state().pool)
+            .await
+            .unwrap();
+        std::fs::write(&path, both(SELECTED)).unwrap();
+        let page = broker.get("/automatic").await;
+        assert_eq!(page.status, StatusCode::OK, "{state}: {}", page.body);
+        assert_eq!(broker.audit_events("github_rule_reduced").len(), 1);
+    }
+}
+
+/// An answer about a rule's version or file entry names that, not a request.
+#[tokio::test]
+async fn a_missing_version_or_file_entry_is_not_answered_as_a_request() {
+    let (broker, _, _) = start().await;
+    for (path, error) in [
+        (
+            "/automatic?review=0".to_owned(),
+            "this entry is not in a readable GitHub file; reload the page",
+        ),
+        (
+            format!("/automatic/{}/versions/1", "3".repeat(32)),
+            "this rule version does not exist",
+        ),
+    ] {
+        let missing = broker.get(&path).await;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(missing.json()["error"], error, "{path}");
+    }
+}
+
 #[tokio::test]
 async fn file_cut_during_github_lookup_rejects_stale_review_and_issuance() {
     for reviewing in [true, false] {

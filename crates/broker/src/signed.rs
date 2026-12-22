@@ -14,7 +14,8 @@
 //! 3. the timestamp is within [`MAX_CLOCK_SKEW_SECS`] of the broker's clock;
 //! 4. the body fits what is left of the [`BodyBudget`] for bodies read before
 //!    their signature is verified and of the key's agent's [`BodyShares`]
-//!    share of it (503 if not), and is read within the
+//!    share of it, and the agent does not have as many bodies being read as it
+//!    may (503 if not); the body is then read within the
 //!    route's body limit (413 beyond it) and within the time
 //!    [`BodyReadTimeout`] allows for that limit (408 beyond it);
 //! 5. the SSHSIG verifies: namespace [`NAMESPACE`], hash `sha512` or
@@ -192,8 +193,9 @@ enum Refusal {
     Body(StatusCode),
     /// The body did not arrive within the route's [`BodyReadTimeout`].
     BodyTimeout,
-    /// The [`BodyBudget`] or the agent's [`BodyShares`] share has no room for
-    /// the body now; which one is only logged.
+    /// The [`BodyBudget`], the agent's [`BodyShares`] share or its number of
+    /// bodies being read has no room for the body now; which one is only
+    /// logged.
     Busy(&'static str),
     /// The broker's clock is unusable: no timestamp can be judged, and a nonce
     /// dated by it would be kept for good.
@@ -492,15 +494,25 @@ async fn authenticate(
     // time allowed for it, and only if the budget of bodies read before their
     // signature is verified, and the signer's share of it, have room for it:
     // as much as its length says, or the route's limit when it has none. The
-    // reservations end with this function. The body is read through a request
-    // carrying the same extensions, so the limit applies exactly as it would
-    // to the handler's extractor.
+    // reservations end with this function. A body also takes one of the
+    // signer's places while it is read, so that small slow ones cannot hold
+    // the listener's connections; an empty one has nothing to wait for and
+    // takes none. The body is read through a request carrying the same
+    // extensions, so the limit applies exactly as it would to the handler's
+    // extractor.
     let (mut parts, body) = req.into_parts();
     let size = body
         .size_hint()
         .upper()
         .and_then(|upper| usize::try_from(upper).ok())
         .map_or(route.body_limit, |upper| upper.min(route.body_limit));
+    let place = (size > 0)
+        .then(|| {
+            route.shares.try_place(&signer).ok_or(Refusal::Busy(
+                "the signing key's agent has as many bodies being read as it may",
+            ))
+        })
+        .transpose()?;
     let _share = route
         .shares
         .try_reserve(&signer, size)
@@ -518,6 +530,8 @@ async fn authenticate(
         .await
         .map_err(|_| Refusal::BodyTimeout)?
         .map_err(|rejection| Refusal::Body(rejection.status()))?;
+    // Read: what follows must not keep the agent's next body out.
+    drop(place);
 
     // 5. The signature, over the request as received: the original target
     // (not one a nested router stripped), byte for byte.

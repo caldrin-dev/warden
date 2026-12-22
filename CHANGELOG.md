@@ -128,6 +128,13 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- Pausing or deleting an automatic approval rule while warden applies a reduced GitHub
+  permission file to it no longer fails the page or agent request in progress with
+  "request already decided". A missing rule version or GitHub file entry is named as
+  such, not as a request that is no longer pending.
+- The approval and Access pages for GitHub tokens say that a token already issued also
+  expires on its own, at most an hour after it was issued, and that an expired grant,
+  like a revoked one, issues no new token.
 - While the server's clock is wrong, the Pending, Access, History and Automatic
   approvals pages say so and what still works. Pending and Access list everything that
   has not been ended, Access the 100 grants that end last at most, so that it can be
@@ -218,6 +225,9 @@ All notable changes to this project are recorded here. The format follows
   its connection to the target. It could stay open until its keepalives failed.
 - A relay login refused by the limit on sessions writes a `relay_session_refused` audit
   entry, within the limit on such entries.
+- The broker reads at most 32 request bodies at once with one agent's key
+  before their signatures are verified, and answers 503 beyond that, so that
+  slow bodies sent with one key cannot hold all of the agent API's connections.
 - The broker finds the agent of a signed request by the public key in its
   signature. A request whose key is not enrolled gets a 401 before its body is
   read, and the answer no longer depends on whether the agent it names exists.
