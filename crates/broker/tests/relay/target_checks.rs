@@ -19,7 +19,7 @@ use super::{
 
 #[tokio::test(flavor = "multi_thread")]
 async fn relay_refuses_unbound_key_and_inactive_grant() {
-    let s = key_target_with(without_refusal_pause()).await;
+    let s = key_target_with(&without_refusal_pause()).await;
     let agent = approved_agent(&s.broker, "bot").await;
     let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
     let refused = |out: &Output| {

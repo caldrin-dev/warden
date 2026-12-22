@@ -38,6 +38,7 @@ pub struct FakeBackend {
     github_permissions: Mutex<Option<GithubPermissionPolicy>>,
     github_permissions_outage: Mutex<Option<String>>,
     github_app_reads: std::sync::atomic::AtomicUsize,
+    github_permission_reads: std::sync::atomic::AtomicUsize,
     release_keys: Mutex<Vec<ReleaseSigningKey>>,
     release_app: Mutex<Vec<(Option<String>, ReleaseAppKey)>>,
     release_signing_outage: Mutex<Option<String>>,
@@ -90,6 +91,7 @@ impl FakeBackend {
             github_permissions: Mutex::new(None),
             github_permissions_outage: Mutex::new(None),
             github_app_reads: std::sync::atomic::AtomicUsize::new(0),
+            github_permission_reads: std::sync::atomic::AtomicUsize::new(0),
             release_keys: Mutex::new(Vec::new()),
             release_app: Mutex::new(Vec::new()),
             release_signing_outage: Mutex::new(None),
@@ -530,11 +532,21 @@ impl FakeBackend {
             .expect("outage lock poisoned") = detail.map(str::to_owned);
     }
 
-    /// How many times the GitHub App has been read.
+    /// How many times the GitHub App has been read, with its key.
     #[must_use]
     pub fn github_app_reads(&self) -> usize {
         self.github_app_reads
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// How many times the GitHub App's item has been read: as
+    /// [`FakeBackend::github_app_reads`], or only for its permissions or their default.
+    #[must_use]
+    pub fn github_item_reads(&self) -> usize {
+        self.github_app_reads()
+            + self
+                .github_permission_reads
+                .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The SSH CA's private key, to configure the same key for something else.
@@ -695,6 +707,8 @@ impl SecretBackend for FakeBackend {
     ) -> Result<GithubPermissionPolicy, PolicyError> {
         Self::outage(&self.github_app_outage)?;
         Self::outage(&self.github_permissions_outage)?;
+        self.github_permission_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(self.selected_app(owner)?.permissions().clone())
     }
 

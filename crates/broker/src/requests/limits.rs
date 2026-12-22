@@ -174,6 +174,18 @@ pub enum LimitRefusal {
         /// When another will be accepted, in seconds.
         retry_after_secs: u32,
     },
+    /// Too many of its token calls that the device cache may answer.
+    #[error(
+        "too many GitHub token calls: at most {max} every {period_secs} s for all of this agent's sessions. Try again in {retry_after_secs} s"
+    )]
+    TokenCalls {
+        /// The limit.
+        max: u32,
+        /// Length of the period, in seconds.
+        period_secs: u32,
+        /// When another will be accepted, in seconds.
+        retry_after_secs: u32,
+    },
 }
 
 impl LimitRefusal {
@@ -188,6 +200,9 @@ impl LimitRefusal {
                 retry_after_secs, ..
             }
             | Self::Mints {
+                retry_after_secs, ..
+            }
+            | Self::TokenCalls {
                 retry_after_secs, ..
             } => retry_after_secs,
         }
@@ -490,7 +505,9 @@ impl Refusals {
                 pending: 1,
                 rate: 0,
             },
-            LimitRefusal::Rate { .. } | LimitRefusal::Mints { .. } => Tally {
+            LimitRefusal::Rate { .. }
+            | LimitRefusal::Mints { .. }
+            | LimitRefusal::TokenCalls { .. } => Tally {
                 pending: 0,
                 rate: 1,
             },

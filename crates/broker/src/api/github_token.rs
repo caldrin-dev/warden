@@ -238,6 +238,7 @@ async fn attempt(
     let (request, active) = authorize(state, agent, authenticated_key, body, seen).await?;
     let wanted = request.permissions.as_ref();
     let owner = request.repository.owner();
+    charge(state, agent, mode, wanted)?;
     let mint = state.requests.github_mint_set(&active, wanted).await?;
     let permissions = narrowed(wanted, mint)?;
     let default = wanted.is_none().then_some(&permissions);
@@ -270,9 +271,7 @@ async fn attempt(
     } else {
         // Request-all can contact GitHub while loading the App or its policy.
         // Charge before either lookup, after ruling out a device cache hit.
-        if !state.requests.take_mint(agent).await? {
-            return Err(refused(StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT));
-        }
+        take_mint(state, agent).await?;
         if active.grant.scheduled.is_some() {
             check_read_policy(state, owner, &permissions).await?;
         }
@@ -335,6 +334,32 @@ async fn attempt(
         repository_id: repository.id,
         permissions: Some(minted.granted.clone().into()),
     })
+}
+
+/// Count a call of `agent` that can read the App's item before its mint is taken, or
+/// refuse it: one the device cache may answer, as the policy is read at each use, and one
+/// that names no permissions, which reads the default first. Not charged as a mint, so
+/// that calls that fail while 1Password is down do not use up the hour's. Any other reads
+/// nothing before its mint is taken.
+fn charge(
+    state: &AppState,
+    agent: &AgentName,
+    mode: Mode,
+    wanted: Option<&PermissionSet>,
+) -> Result<(), Failure> {
+    if mode != Mode::Direct || wanted.is_none() {
+        state.requests.take_token_call(agent)?;
+    }
+    Ok(())
+}
+
+/// Take one of `agent`'s mints for this hour, or refuse.
+async fn take_mint(state: &AppState, agent: &AgentName) -> Result<(), Failure> {
+    if state.requests.take_mint(agent).await? {
+        Ok(())
+    } else {
+        Err(refused(StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT))
+    }
 }
 
 async fn check_read_policy(
