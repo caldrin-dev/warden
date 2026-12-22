@@ -108,14 +108,16 @@ Run the new version's `doctor` before you switch to it:
   [`warden_doctor` function](deployment-systemd.md#doctor) with its
   `/usr/local/bin/warden-server` replaced by the new binary's versioned path.
 
-Read the `connect.vault`, `connect.items`, `commit-signing` and `release-signing`
-lines. A check that could not run is not a pass. The new `doctor` also reads
+Read the `connect.vault`, `connect.items`, `ssh-ca`, `github-app`, `commit-signing`
+and `release-signing` lines. A check that could not run is not a pass, even though
+`doctor` exits 0. The new `doctor` also reads
 every API secret item, so it shows the invalid ones before the switch.
 
 If warden refuses after the switch, fix the item or the vault name in 1Password:
 the next request reads it. A vault renamed or replaced while warden is serving it
-can take up to a minute to be noticed. This change has no database migration. Other changes in the same release
-may have one, so follow the usual rollback for your setup.
+can take up to a minute to be noticed, or five while Connect cannot answer. This
+change has no database migration. Other changes in the same release may have one, so
+follow the usual rollback for your setup.
 
 ## Trusted devices
 
