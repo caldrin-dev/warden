@@ -8,17 +8,59 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- On Linux, the sockets of per-grant agents move from the shared temporary
+  directory to `sockets` in the CLI's state directory, or to
+  `$XDG_RUNTIME_DIR/warden` when that path is too long for a socket. Grants
+  already installed keep working with `warden ssh` and `warden ssh-config`, and
+  `warden hook check` knows their sockets from the grants' own records.
+- `warden request` handles SIGTERM like Ctrl-C: it withdraws the request it
+  made and exits 130.
+- `warden request` exits 3, not 1, when it stops waiting on a request that is
+  still pending.
 - `warden hook check` now has one limit on the directory entries and files it
   looks at for all the `Include` lines of `~/.ssh/config`, instead of one per
   directory.
+- Each agent may ask what warden offers for a repository 60 times an hour, not
+  counting answers the broker still holds. Past that, `warden prime` leaves
+  the repository out, `warden list` says it could not be read, and both still
+  print everything else. The limit is separate from the one on GitHub tokens,
+  and names that differ only in case now share one answer (#254).
 
 ### Fixed
 
+- `warden request ssh` checks its local directories, and that `ssh-agent` can be
+  run, before asking the owner, so a problem there no longer costs an approval.
+- An approved SSH grant that cannot be installed is revoked and named, rather
+  than left live.
+- `warden ssh` and `warden ssh-config` skip a grant whose agent no longer
+  answers, such as after a reboot, and exit 5. The message names the grant to
+  revoke before asking again.
 - `warden hook session-start` removes the temporary offers-cache files that an
   interrupted run left behind.
+- `warden revoke` and the cleanup of ended grants stop a grant's `ssh-agent` also
+  when its socket is gone.
+- A path containing `${` is refused in ssh options, because ssh would expand it.
+- When GitHub refuses a token because the App's installation no longer holds
+  permissions of the grant, the refusal names them instead of saying that the
+  repository may be unreachable (#284).
+- A release published while the audit log cannot be written is still compared
+  with what was checked, and the owner is still told when it differs. When it
+  does not, the answer says that the release is out and only its audit entry is
+  missing.
 
 ### Security
 
+- `warden ssh` and `warden ssh-config` accept only the host keys pinned in the
+  grant, and no longer also those in the machine's global `known_hosts`. The
+  `ssh` commands in the agent protocol do the same.
+- The signing key fingerprint printed after a commit signing approval is
+  cleaned of control and bidirectional characters.
+- The documentation says not to use a bearer key with a loopback `http` URL on
+  a shared machine.
+- The release workflow passes image digests between jobs as job outputs
+  and refuses to move the image tag of a published version.
+  `scripts/sign-release.sh` also requires GitHub to hold the same signed
+  tag object and the image to be pullable without an account.
 - The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
   (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
   change needs no database migration.

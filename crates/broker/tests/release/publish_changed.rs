@@ -4,6 +4,8 @@
 use axum::http::StatusCode;
 use warden_broker::testkit::TestResponse;
 use warden_broker::testkit::github_release::signed_tag_object;
+use warden_broker::testkit::upstream::{Gate, Scripted};
+use warden_broker::testkit::wait::within_hang;
 
 use super::{HEAD, Harness, PARENT, REPO, Shape, TAG, approved, harness, repo};
 
@@ -125,4 +127,86 @@ async fn a_tag_that_cannot_be_read_back_is_recorded_and_refused() {
         response.body
     );
     assert_eq!(reasons(&h), ["its tag could not be read back"]);
+}
+
+/// Publish while GitHub holds its answer; once GitHub has the call, make every
+/// append to the audit log fail and run `meanwhile`, then let GitHub answer.
+async fn publish_with_broken_audit_log(
+    h: &Harness,
+    draft: u64,
+    meanwhile: impl FnOnce(),
+) -> TestResponse {
+    let gate = Gate::new();
+    let route = format!("/releases/{draft}");
+    let answer = serde_json::json!({"id": draft, "tag_name": TAG, "draft": false, "assets": []});
+    h.upstream.github_release().answer_path_with(
+        &route,
+        Scripted::with_body(200, answer.to_string()).held_by(&gate),
+    );
+    let reached = async {
+        while !h
+            .upstream
+            .github_release()
+            .record()
+            .iter()
+            .any(|call| call.path_and_query.ends_with(&route))
+        {
+            tokio::task::yield_now().await;
+        }
+        let mut log = std::fs::read(h.broker.audit_path()).unwrap();
+        log.extend_from_slice(b"not an audit line\n");
+        std::fs::write(h.broker.audit_path(), log).unwrap();
+        meanwhile();
+        gate.open();
+    };
+    within_hang("the publish", async { tokio::join!(publish(h), reached).0 }).await
+}
+
+/// The check after the publish does not depend on the entry that records it: a
+/// tag moved meanwhile still reaches the owner when the log cannot be written.
+#[tokio::test]
+async fn a_moved_tag_rings_the_owner_when_the_publish_cannot_be_recorded() {
+    let h = harness(Shape::PublishOnly).await;
+    let draft = ready(&h).await;
+    let response = publish_with_broken_audit_log(&h, draft, || {
+        h.upstream
+            .github_release()
+            .add_lightweight_tag(&repo(REPO), TAG, PARENT);
+    })
+    .await;
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+    assert!(
+        response.body.contains("do not call again"),
+        "{}",
+        response.body
+    );
+    let bell = within_hang("the owner's notice", async {
+        loop {
+            let bell = h.broker.capture.next().await;
+            if bell.title.contains("published unlike it was checked") {
+                break bell;
+            }
+        }
+    })
+    .await;
+    assert!(
+        bell.message.contains("its tag is not the one checked"),
+        "{bell:?}"
+    );
+}
+
+/// A publish that went as checked but could not be recorded is still an error, and
+/// says that the release is out, so that nobody asks to publish it again.
+#[tokio::test]
+async fn an_unrecorded_publish_is_reported_as_a_failure() {
+    let h = harness(Shape::PublishOnly).await;
+    let draft = ready(&h).await;
+    let response = publish_with_broken_audit_log(&h, draft, || {}).await;
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+    assert!(
+        response.body.contains("the release was published")
+            && response.body.contains("do not call again"),
+        "{}",
+        response.body
+    );
 }

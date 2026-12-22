@@ -98,7 +98,8 @@ pub enum MintError {
     /// The answer is encoded in a way the broker does not read.
     #[error("GitHub's answer was compressed")]
     Compressed,
-    /// GitHub says the App cannot reach a repository asked for.
+    /// GitHub says the App cannot reach a repository asked for. A mint for a
+    /// permission the installation lacks can end here too.
     #[error("GitHub says the App cannot reach that repository")]
     NotAccessible,
     /// The token's answer shows it was not limited as asked.

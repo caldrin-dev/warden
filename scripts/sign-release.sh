@@ -11,12 +11,13 @@
 # `warden release sign-manifest` signs the manifest and attaches it, with its
 # signature, to the draft. The script refuses to ask for that unless the tag carries
 # a good signature from a key docs/release-signers lists under the identity
-# warden-release, the draft holds exactly the expected files, and each archive, under
+# warden-release and is the same tag object on GitHub, anyone can pull the image
+# (scripts/check-image-public.sh), the draft holds exactly the expected files, and each archive, under
 # its own name, and the image have a build attestation from the release workflow at
 # that tag and commit. It then fetches the draft's manifest and signature and checks
 # them against docs/release-signers before it says Signed. It never publishes. It
 # needs gh (with a token from `warden github token`, in GH_TOKEN: it refuses to run
-# without one, so that gh never falls back to a stored login), warden, git,
+# without one, so that gh never falls back to a stored login), warden, git, curl, jq,
 # ssh-keygen and shasum.
 #
 # A rerun is safe only until `warden release sign-manifest` has succeeded: the broker
@@ -72,12 +73,20 @@ tag_key=${tag_verdict##* }
 # A signed tag object can be moved to another ref, so its signed name must match.
 signed_name=$(sed -n 's/^tag //p' "$work/tag.payload" | head -n 1)
 [ "$signed_name" = "$tag" ] || fail "the tag at $tag was signed as $signed_name"
+# The signature was checked on this clone's tag, so GitHub must hold that very tag
+# object: an unsigned or lightweight tag could point at the same commit.
 local_commit=$(git rev-parse "refs/tags/$tag^{commit}")
-remote_commit=$(gh api "repos/$repo/commits/refs/tags/$tag" --jq .sha)
-[ "$local_commit" = "$remote_commit" ] || fail "$tag is $local_commit here but $remote_commit on GitHub"
+local_tag="tag $(git rev-parse "refs/tags/$tag")"
+remote_tag=$(gh api "repos/$repo/git/ref/tags/$tag" --jq '"\(.object.type) \(.object.sha)"') \
+  || fail "could not read $tag on GitHub"
+[ "$local_tag" = "$remote_tag" ] || fail "$tag is $local_tag here but $remote_tag on GitHub"
 
 is_draft=$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft) || fail "no release for $tag yet"
 [ "$is_draft" = true ] || fail "$tag is already published, so it cannot gain files"
+
+# Before the downloads, because the attestation check below would report a private
+# image only as one without an attestation.
+scripts/check-image-public.sh || fail "the image is not known to be public, so $tag must not be signed"
 
 # Only the archives are downloaded, so anything else on the draft must be refused
 # here: publishing the draft would ship it, outside the manifest.
