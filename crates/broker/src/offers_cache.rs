@@ -5,13 +5,17 @@
 //! It also counts, per agent, the questions it could not answer, since each spends
 //! the rate limit at GitHub that every agent shares. The count is lost at a restart,
 //! which an agent cannot cause.
+//!
+//! The last answer of `GET /v1/offers`, the same for every agent, is kept here too.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use warden_broker_proto::AgentName;
-use warden_broker_proto::offers::{GithubTokenStatus, ReleaseStatus, RepositoryOffer};
+use warden_broker_proto::offers::{GithubTokenStatus, Offers, ReleaseStatus, RepositoryOffer};
 use warden_broker_proto::release::RepoName;
+
+use crate::kept::Kept;
 
 /// The most answers kept at once.
 const MAX_ENTRIES: usize = 256;
@@ -29,6 +33,8 @@ pub struct RepositoryOfferCache {
     entries: Mutex<Entries>,
     /// Per agent, when its current hour began and the questions taken in it.
     asked: Mutex<HashMap<AgentName, (i64, u32)>>,
+    /// What `GET /v1/offers` answers, or why the backend could not be read.
+    pub(crate) listing: Kept<Result<Offers, String>>,
 }
 
 impl RepositoryOfferCache {
