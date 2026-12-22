@@ -16,6 +16,7 @@ mod automatic;
 mod manifest;
 mod publish;
 mod publish_changed;
+mod publish_outcome;
 mod request;
 mod steps;
 mod tag;
@@ -44,6 +45,8 @@ enum Shape {
     TagOnly,
     /// Publish the draft, with no manifest.
     PublishOnly,
+    /// Tag and sign a manifest, without publishing.
+    TagAndManifest,
 }
 
 /// A broker with the release App and a release key for [`REPO`], a fake GitHub
@@ -74,6 +77,7 @@ async fn harness(shape: Shape) -> Harness {
         Shape::Everything => (Some(MANIFEST), true),
         Shape::TagOnly => (None, false),
         Shape::PublishOnly => (None, true),
+        Shape::TagAndManifest => (Some(MANIFEST), false),
     };
     broker.backend.add_release_key(ReleaseSigningKey::for_tests(
         REPO,

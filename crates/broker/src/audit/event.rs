@@ -482,6 +482,26 @@ pub enum AuditEvent {
         /// Name of the channel that delivered the notification.
         channel: String,
     },
+    /// The broker asked GitHub to publish a draft release, and could find out neither
+    /// from the answer nor by reading the release whether GitHub did. The owner is
+    /// told.
+    ReleasePublishUnconfirmed {
+        /// The grant it was done under.
+        grant_id: Id,
+        /// The agent.
+        agent: AgentName,
+        /// The repository.
+        repository: RepoName,
+        /// The tag of the release.
+        tag: ReleaseTag,
+    },
+    /// The owner was told that a release may have been published.
+    ReleasePublishUnconfirmedNotified {
+        /// The grant.
+        grant_id: Id,
+        /// Name of the channel that delivered the notification.
+        channel: String,
+    },
     /// The broker refused a step of a release, or could not finish one it had
     /// claimed.
     ReleaseRefused {

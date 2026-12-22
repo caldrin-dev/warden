@@ -290,7 +290,9 @@ impl std::fmt::Debug for ReleaseClient<'_> {
     }
 }
 
-pub use rest::{Asset, ChangelogSection, CommitInfo, CreateTag, ExistingTag, Release};
+pub use rest::{
+    Asset, ChangelogSection, CommitInfo, CreateTag, ExistingTag, Release, ReleaseState,
+};
 
 #[cfg(test)]
 mod tests;

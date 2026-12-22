@@ -250,14 +250,19 @@ async fn publish_clears_the_draft_flag() {
         .github_release()
         .add_asset(&repo, release, "warden-1.2.3.tar.gz", b"archive");
     let client = connect(&api).await;
-    let published = client.publish(release, &tag("v1.2.3")).await.unwrap();
-    assert_eq!(published.id, release);
+    let commit = super::rest::id('1');
+    let published = client
+        .publish(release, &tag("v1.2.3"), &commit)
+        .await
+        .unwrap();
     assert!(!published.draft);
+    assert!(published.has_tag_name);
     // The assets it was published with, as the answer to the publish lists them.
-    assert_eq!(published.assets.len(), 1);
-    assert_eq!(published.assets[0].name, "warden-1.2.3.tar.gz");
+    let assets = published.assets.unwrap();
+    assert_eq!(assets.len(), 1);
+    assert_eq!(assets[0].name, "warden-1.2.3.tar.gz");
     assert_eq!(
-        published.assets[0].digest.as_deref(),
+        assets[0].digest.as_deref(),
         Some(format!("sha256:{}", hex::encode(Sha256::digest(b"archive"))).as_str())
     );
     assert!(
@@ -275,7 +280,7 @@ async fn publish_clears_the_draft_flag() {
     );
     assert_eq!(
         serde_json::from_slice::<Value>(&calls[2].body).unwrap(),
-        json!({"draft": false})
+        json!({"draft": false, "tag_name": "v1.2.3", "target_commitish": commit.as_str()})
     );
 }
 
@@ -287,17 +292,46 @@ async fn publish_refuses_answer_still_draft() {
     for body in [
         json!({"id": release, "tag_name": "v1.2.3", "draft": true, "assets": []}),
         json!({"id": release + 1, "tag_name": "v1.2.3", "draft": false, "assets": []}),
-        json!({"id": release, "tag_name": "v1.2.4", "draft": false, "assets": []}),
-        json!({"id": release, "tag_name": "v1.2.3", "draft": false, "assets": [{"id": 1, "name": "a/b", "digest": null}]}),
         json!({"id": release, "draft": false}),
     ] {
         upstream
             .github_release()
             .answer_everything_with(Scripted::with_body(200, body.to_string()));
         assert_eq!(
-            client.publish(release, &tag("v1.2.3")).await.unwrap_err(),
+            client
+                .publish(release, &tag("v1.2.3"), &super::rest::id('1'))
+                .await
+                .unwrap_err(),
             GithubError::Unreadable,
             "{body}"
         );
+    }
+}
+
+/// A release that is public says so even when its tag name is another one or its
+/// assets are not understood: neither is an error, which would hide it.
+#[tokio::test]
+async fn a_public_release_with_another_tag_or_bad_assets_is_not_an_error() {
+    let (upstream, api, repo) = fixture().await;
+    let release = upstream.github_release().add_release(&repo, "v1.2.3", true);
+    let client = connect(&api).await;
+    let bad = json!([{"id": 1, "name": "a/b", "digest": null}]);
+    for (name, assets, has_tag_name, is_understood) in [
+        ("v1.2.4", json!([]), false, true),
+        ("v1.2.3", bad, true, false),
+    ] {
+        let body = json!({"id": release, "tag_name": name, "draft": false, "assets": assets});
+        upstream
+            .github_release()
+            .answer_everything_with(Scripted::with_body(200, body.to_string()));
+        let state = client
+            .publish(release, &tag("v1.2.3"), &super::rest::id('1'))
+            .await
+            .unwrap();
+        assert!(!state.draft);
+        assert_eq!(state.has_tag_name, has_tag_name);
+        assert_eq!(state.assets.is_some(), is_understood);
+        let read = client.release_state(release, &tag("v1.2.3")).await.unwrap();
+        assert_eq!(read, state);
     }
 }

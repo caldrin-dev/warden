@@ -1,5 +1,14 @@
 # Security assessment
 
+**2026-12-22, outcome of a publish.** The broker's publish step sets the
+approved tag itself. When GitHub does not confirm the publish, the broker reads
+the release again, so that a release that went out is recorded and compared with
+what was checked. When it cannot tell, it records that and tells the owner. The
+steps of one release grant run one at a time. What remains is in
+[the threat model](threat-model.md#phone-approved-releases). Risk 12 keeps its
+rating: this makes detection more complete and does not prevent a write between
+the checks and the publish.
+
 **2026-12-22, number of unverified bodies.** The broker now reads at most 32
 bodies at once with one agent's key before their signatures are verified, so
 that small slow bodies sent with one key cannot hold all of the agent API's

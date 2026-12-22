@@ -32,6 +32,19 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- `warden release publish` sets the release's tag name to the approved tag. When GitHub
+  does not confirm the publish, the broker reads the release again: a release that is
+  public is recorded and compared with what was checked, as any other. When the broker
+  cannot tell, it writes a `release_publish_unconfirmed` audit entry, tells the owner and
+  answers that the release may have been published.
+- A release step that GitHub fails once it is used answers `409` and says that the step is
+  used and needs a new release grant, instead of `503` and "try again later". A repeat of
+  a step that is not known to have finished says so, instead of "already done".
+- The steps of one release grant run one at a time: a call made while another runs is
+  refused, with nothing used. Before, the end of one step could end the grant while
+  another was still running.
+- The broker reads up to 1 MiB of GitHub's answers about commits, tags and releases,
+  instead of 64 KiB for most of them, so a commit with a long message can be released.
 - Every error of an agent's proxied call that may have reached the API says that the call
   may have taken effect: a timeout, a lost connection, an answer refused for its
   size, compression or charset, and an internal error of the broker. An error from

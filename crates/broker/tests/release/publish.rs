@@ -10,7 +10,7 @@ use warden_broker::testkit::github_release::{signed_tag_object, unsigned_tag_obj
 use warden_broker::testkit::upstream::Scripted;
 use warden_broker_proto::Id;
 use warden_broker_proto::release::{
-    NO_ACTIVE_GRANT, PublishResponse, STEP_DONE, STEP_NOT_IN_GRANT,
+    NO_ACTIVE_GRANT, PublishResponse, STEP_NOT_IN_GRANT, STEP_USED,
 };
 
 use super::{HEAD, Harness, NOW, PARENT, REPO, Shape, TAG, approved, harness, repo};
@@ -371,18 +371,14 @@ async fn publish_that_fails_at_github_after_the_claim_stays_used() {
         Scripted::with_body(500, "{}".to_owned()),
     );
     let response = call(&h).await;
-    assert_eq!(
-        response.status,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "{}",
-        response.body
-    );
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+    assert!(error(&response).contains("may have been published"));
     assert!(claimed(&h, release.grant_id()).await);
     assert!(types(&h).contains(&"release_refused".to_owned()));
     github.answer_normally();
     let again = call(&h).await;
     assert_eq!(again.status, StatusCode::CONFLICT);
-    assert_eq!(error(&again), STEP_DONE);
+    assert_eq!(error(&again), STEP_USED);
     assert!(is_draft(&h, id));
 }
 

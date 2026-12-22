@@ -83,7 +83,7 @@ pub use self::link_hosts::LinkHosts;
 pub use self::pending::PendingEntry;
 pub use self::release::{ReleaseFacts, ReleasePolicy};
 pub use self::release_approval::ReleaseProgress;
-pub use self::release_steps::{ActiveRelease, RecordedManifest, ReleaseStep};
+pub use self::release_steps::{ActiveRelease, RecordedManifest, ReleaseStep, RunningRelease};
 
 mod create;
 mod decide;
@@ -451,6 +451,8 @@ pub struct Requests {
     github_refusals: Arc<Throttle<AgentName, u64>>,
     /// What has been recorded of refusals of release steps.
     release_refusals: Arc<Throttle<AgentName, u64>>,
+    /// The release grants with a step running.
+    running_steps: release_steps::RunningSteps,
     /// What has been recorded of proxied calls refused before they started.
     proxy_refusals: Arc<Throttle<AgentName, u64>>,
     /// Every limiter of audited entries, flushed together.
@@ -594,6 +596,7 @@ impl Requests {
             signing_refusals,
             github_refusals,
             release_refusals,
+            running_steps: release_steps::RunningSteps::default(),
             proxy_refusals,
             throttles,
             link_hosts: LinkHosts::default(),

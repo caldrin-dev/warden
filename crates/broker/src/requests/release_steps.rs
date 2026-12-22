@@ -4,6 +4,10 @@
 //! A step is claimed before it is done and a claim is never given back, so a step
 //! that fails after its claim stays used: the agent asks the owner again.
 
+use std::collections::HashSet;
+use std::ops::Deref;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
 use sqlx::Row as _;
 use warden_broker_proto::release::{ReleaseGrant, ReleaseSteps, ReleaseTag, RepoName};
 use warden_broker_proto::{AgentName, GrantAccess, Id};
@@ -268,6 +272,9 @@ impl Requests {
     /// tag if the grant creates it, the manifest if it signs one, the publish if it
     /// publishes. The window only ever gets shorter.
     ///
+    /// The caller holds the grant's [`RunningRelease`], so a step that is claimed is
+    /// not still running: it finished, it failed, or the broker stopped during it.
+    ///
     /// # Errors
     /// Storage failures or an unreadable stored grant: the caller refuses.
     pub async fn end_if_done(&self, grant: &Id, now: i64) -> Result<(), RequestError> {
@@ -341,58 +348,156 @@ impl Requests {
             tag: grant.tag.clone(),
             reason: reason.to_owned(),
         };
-        if let Err(e) = self.audit.append(event).await {
-            tracing::error!(grant = %release.grant_id, error = %e, "could not audit a changed release");
-        }
-        let this = self.clone();
-        let (grant_id, repository, tag) = (
-            release.grant_id.clone(),
-            grant.repository.clone(),
-            grant.tag.clone(),
-        );
-        tokio::spawn(async move {
-            this.notify_published_changed(&grant_id, &repository, &tag, reason)
-                .await;
-        });
+        let notice = ReleaseNotice {
+            kind: "changed release notice",
+            title: format!(
+                "warden: {} {} was published unlike it was checked",
+                grant.repository, grant.tag
+            ),
+            message: format!(
+                "The broker published it, then found that {reason}. Check the release on \
+                 GitHub before anyone installs it."
+            ),
+            delivered: |grant_id, channel| AuditEvent::ReleasePublishedChangedNotified {
+                grant_id,
+                channel,
+            },
+        };
+        self.record_and_tell(release, event, notice).await;
     }
 
-    async fn notify_published_changed(
+    /// Record that the release of `release` may have been published, which the broker
+    /// could not find out, and tell the owner. Nothing here fails the caller.
+    pub(crate) async fn release_publish_unconfirmed(
         &self,
-        grant: &Id,
-        repository: &RepoName,
-        tag: &ReleaseTag,
-        reason: &str,
+        agent: &AgentName,
+        release: &ActiveRelease,
     ) {
+        let grant = release.grant();
+        let event = AuditEvent::ReleasePublishUnconfirmed {
+            grant_id: release.grant_id.clone(),
+            agent: agent.clone(),
+            repository: grant.repository.clone(),
+            tag: grant.tag.clone(),
+        };
+        let notice = ReleaseNotice {
+            kind: "unconfirmed publish notice",
+            title: format!(
+                "warden: {} {} may have been published",
+                grant.repository, grant.tag
+            ),
+            message: "The broker asked GitHub to publish it, got no usable answer and could \
+                      not read the release afterwards. Check the release on GitHub before \
+                      anyone installs it."
+                .to_owned(),
+            delivered: |grant_id, channel| AuditEvent::ReleasePublishUnconfirmedNotified {
+                grant_id,
+                channel,
+            },
+        };
+        self.record_and_tell(release, event, notice).await;
+    }
+
+    /// Write `event`, then send `notice` without waiting for it, whatever became of
+    /// the entry.
+    async fn record_and_tell(
+        &self,
+        release: &ActiveRelease,
+        event: AuditEvent,
+        notice: ReleaseNotice,
+    ) {
+        if let Err(e) = self.audit.append(event).await {
+            tracing::error!(grant = %release.grant_id, error = %e, kind = notice.kind, "could not audit what became of a release");
+        }
+        let this = self.clone();
+        let grant_id = release.grant_id.clone();
+        tokio::spawn(async move { this.tell_of_release(grant_id, notice).await });
+    }
+
+    async fn tell_of_release(&self, grant: Id, notice: ReleaseNotice) {
+        let ReleaseNotice {
+            kind,
+            title,
+            message,
+            delivered,
+        } = notice;
         let mut url = self.public_url.clone();
         let Ok(mut path) = url.path_segments_mut() else {
-            tracing::error!("public URL cannot be a base; not sending a changed release notice");
+            tracing::error!(kind, "public URL cannot be a base; not sending the notice");
             return;
         };
         path.pop_if_empty().push("grants");
         drop(path);
         let bell = Doorbell {
-            title: format!("warden: {repository} {tag} was published unlike it was checked"),
-            message: format!(
-                "The broker published it, then found that {reason}. Check the release on \
-                 GitHub before anyone installs it."
-            ),
+            title,
+            message,
             url,
         };
         let event = match self.notifier.ring(&bell).await {
-            Ok(channel) => AuditEvent::ReleasePublishedChangedNotified {
-                grant_id: grant.clone(),
-                channel: channel.to_owned(),
-            },
+            Ok(channel) => delivered(grant.clone(), channel.to_owned()),
             Err(e) => {
-                tracing::warn!(grant = %grant, error = %e, "changed release notice failed");
+                tracing::warn!(grant = %grant, error = %e, kind, "a release notice failed");
                 AuditEvent::Error {
-                    context: "changed release notice".to_owned(),
+                    context: kind.to_owned(),
                     message: bounded_text(format!("grant {grant}: {e}")),
                 }
             }
         };
         if let Err(e) = self.audit.append(event).await {
-            tracing::error!(grant = %grant, error = %e, "could not audit a changed release notice");
+            tracing::error!(grant = %grant, error = %e, kind, "could not audit a release notice");
         }
+    }
+
+    /// Run a step under `release`, until what is returned is dropped. `None` while
+    /// another step of the same grant runs: one at a time, so that the end of one never
+    /// ends the grant under another.
+    #[must_use]
+    pub fn start_step(&self, release: ActiveRelease) -> Option<RunningRelease> {
+        let running = self.running_steps.clone();
+        let is_first = running.grants().insert(release.grant_id.clone());
+        is_first.then(|| RunningRelease { release, running })
+    }
+}
+
+/// What the owner is told about a release.
+struct ReleaseNotice {
+    /// Names the notice in the log and the audit log.
+    kind: &'static str,
+    title: String,
+    message: String,
+    /// The entry for the notice sent for a grant, through a channel.
+    delivered: fn(Id, String) -> AuditEvent,
+}
+
+/// The release grants with a step running. Kept in memory only: after a restart, no
+/// step runs.
+#[derive(Debug, Clone, Default)]
+pub(super) struct RunningSteps(Arc<Mutex<HashSet<Id>>>);
+
+impl RunningSteps {
+    fn grants(&self) -> MutexGuard<'_, HashSet<Id>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// An active release grant under which one step runs. No other step of the grant
+/// starts until this is dropped.
+#[derive(Debug)]
+pub struct RunningRelease {
+    release: ActiveRelease,
+    running: RunningSteps,
+}
+
+impl Deref for RunningRelease {
+    type Target = ActiveRelease;
+
+    fn deref(&self) -> &ActiveRelease {
+        &self.release
+    }
+}
+
+impl Drop for RunningRelease {
+    fn drop(&mut self) {
+        self.running.grants().remove(&self.release.grant_id);
     }
 }

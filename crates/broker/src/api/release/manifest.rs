@@ -134,16 +134,16 @@ async fn sign(
         github
             .delete_asset(old.id)
             .await
-            .map_err(|e| github_failed(agent, step, &e))?;
+            .map_err(|e| super::github_failed_after_claim(agent, step, &e))?;
     }
     github
         .upload_asset(draft.id, &expected_name, &bytes)
         .await
-        .map_err(|e| github_failed(agent, step, &e))?;
+        .map_err(|e| super::github_failed_after_claim(agent, step, &e))?;
     github
         .upload_asset(draft.id, &signature_name, signature.as_bytes())
         .await
-        .map_err(|e| github_failed(agent, step, &e))?;
+        .map_err(|e| super::github_failed_after_claim(agent, step, &e))?;
 
     let signature_sha256 = hex::encode(Sha256::digest(signature.as_bytes()));
     state

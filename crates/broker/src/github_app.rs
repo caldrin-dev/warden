@@ -3,6 +3,8 @@
 //! limited to a [`PermissionSet`]. Neither the JWT nor the token is ever logged,
 //! and no error carries text from GitHub, which could echo them.
 
+use std::time::Duration;
+
 use http::{Method, StatusCode};
 use reqwest::Client;
 use serde_json::json;
@@ -22,7 +24,19 @@ pub struct GithubApi {
     base: Url,
     uploads: Url,
     ca_pem: Option<Vec<u8>>,
+    reread_waits: [Duration; 5],
 }
+
+/// The waits before each read of a release whose publish got no usable answer. They
+/// add up to more than the 10 seconds after which GitHub ends a request it has not
+/// answered, so that a release still a draft at the last read stays one.
+const REREAD_WAITS: [Duration; 5] = [
+    Duration::ZERO,
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+];
 
 impl GithubApi {
     /// `https://api.github.com` and `https://uploads.github.com`, trusting the
@@ -37,10 +51,12 @@ impl GithubApi {
             base: Url::parse("https://api.github.com").expect("constant URL"),
             uploads: Url::parse("https://uploads.github.com").expect("constant URL"),
             ca_pem: None,
+            reread_waits: REREAD_WAITS,
         }
     }
 
-    /// `base` and `uploads`, trusting only the CAs in `ca_pem`. For tests.
+    /// `base` and `uploads`, trusting only the CAs in `ca_pem`, with no wait between
+    /// the reads of [`Self::reread_waits`]. For tests.
     #[must_use]
     pub fn pinned(base: Url, uploads: Url, ca_pem: Vec<u8>) -> Self {
         Self {
@@ -48,7 +64,15 @@ impl GithubApi {
             base,
             uploads,
             ca_pem: Some(ca_pem),
+            reread_waits: [Duration::ZERO; 5],
         }
+    }
+
+    /// How long to wait before each read of a release whose publish got no usable
+    /// answer.
+    #[must_use]
+    pub const fn reread_waits(&self) -> &[Duration] {
+        &self.reread_waits
     }
 
     /// The API's origin, where tokens, tags and releases are.

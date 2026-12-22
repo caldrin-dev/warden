@@ -74,6 +74,13 @@ advisory with no fixed release yet fails no check.
    page or with `gh release edit` or `gh release create` and admin rights, can skip it,
    so never publish that way: releases are immutable, so a release published without
    the files can never gain them, including the signed manifest.
+   A step is used once it starts to change GitHub, whatever becomes of it. When a step
+   fails and says that it is used, or that it may not have finished, never repeat it:
+   check the tag and the release on GitHub, then ask for a new release grant for the
+   same tag and commit, which covers only the steps left. When `publish` says that the
+   release was or may have been published, tell the owner and check the release on
+   GitHub before anything else. A broker up to 0.27.0 says "try again later" and "already
+   done" for such failures too.
 5. Right after publishing, the agent starts the `bump` workflow in
    [caldrin-dev/homebrew-tap](https://github.com/caldrin-dev/homebrew-tap). Unless
    `warden status` shows a live grant with `+actions:write` on the tap, it first asks

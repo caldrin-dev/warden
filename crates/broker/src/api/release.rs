@@ -19,7 +19,8 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use warden_broker_proto::release::{
-    NO_ACTIVE_GRANT, NOT_CONFIGURED, ReleaseTarget, STEP_DONE, STEP_NOT_IN_GRANT, TagResponse,
+    NO_ACTIVE_GRANT, NOT_CONFIGURED, ReleaseTarget, STEP_DONE, STEP_NOT_IN_GRANT, STEP_USED,
+    TagResponse,
 };
 use warden_broker_proto::{AgentName, Id};
 
@@ -30,11 +31,19 @@ use crate::github_release::{CreateTag, GithubError, ReleaseClient};
 use crate::identity::AuthedAgent;
 use crate::policy::{PolicyError, ReleaseAppKey, ReleaseSigningKey};
 use crate::release_signing::{sign_tag, tag_object_id, tag_payload};
-use crate::requests::{ActiveRelease, ReleasePolicy, ReleaseStep, RequestError};
+use crate::requests::{ActiveRelease, ReleasePolicy, ReleaseStep, RequestError, RunningRelease};
 
-/// What the agent is told when GitHub could not do what was asked. Fixed: nothing
-/// GitHub said is passed on.
-const GITHUB_UNAVAILABLE: &str = "GitHub could not complete the step; try again later";
+/// What the agent is told when GitHub failed before the step was claimed. Fixed:
+/// nothing GitHub said is passed on.
+const GITHUB_UNAVAILABLE: &str =
+    "GitHub could not be read before the step, and nothing was used; try again later";
+/// What the agent is told when GitHub failed after the step was claimed. A 409, not a
+/// 5xx: calling again cannot help.
+const STEP_FAILED: &str = "GitHub could not complete the step, and the step is used; do not call \
+                           again, ask the owner for a new release grant";
+/// Another step of the same grant is running.
+const STEP_RUNNING: &str = "another call for this release is still running; nothing was used, \
+                            call again once it has finished";
 /// The tag already exists, or is not at the commit the owner approved.
 const TAG_EXISTS: &str = "the tag already exists";
 /// The approved commit is no longer on the default branch.
@@ -49,9 +58,9 @@ pub(super) fn refused(status: StatusCode, message: impl Into<String>) -> Failure
 }
 
 /// A grant, the key and the App as they are now, once they agree with what the
-/// owner approved.
+/// owner approved. No other step of the grant runs while `release` is held.
 pub(super) struct Ready {
-    pub(super) release: ActiveRelease,
+    pub(super) release: RunningRelease,
     pub(super) key: ReleaseSigningKey,
     pub(super) app: ReleaseAppKey,
 }
@@ -135,6 +144,10 @@ pub(super) async fn prepare(
     if !step.covered_by(&release.grant().steps) {
         return Err(refused(StatusCode::CONFLICT, STEP_NOT_IN_GRANT));
     }
+    let release = state
+        .requests
+        .start_step(release)
+        .ok_or_else(|| refused(StatusCode::CONFLICT, STEP_RUNNING))?;
     let key = state
         .backend
         .release_signing(&release.grant().repository)
@@ -148,10 +161,10 @@ pub(super) async fn prepare(
     if ReleasePolicy::new(&key, &app, &release.grant().tag).digest() != release.grant().digest {
         return Err(refused(StatusCode::CONFLICT, POLICY_CHANGED));
     }
-    // Said before GitHub is asked anything: a step done is done, whatever GitHub
+    // Said before GitHub is asked anything: a step used is used, whatever GitHub
     // looks like now.
     if state.requests.step_claimed(&release, step).await? {
-        return Err(refused(StatusCode::CONFLICT, STEP_DONE));
+        return Err(used(state, &release, step).await?);
     }
     Ok((target, Ready { release, key, app }))
 }
@@ -187,7 +200,7 @@ pub(super) async fn claim(
         .await?
         .is_some_and(|active| active.grant_id() == release.grant_id());
     Err(if still_active {
-        refused(StatusCode::CONFLICT, STEP_DONE)
+        used(state, release, step).await?
     } else {
         refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT)
     })
@@ -234,6 +247,32 @@ pub(super) fn github_failed(agent: &AgentName, step: ReleaseStep, e: &GithubErro
     // The error's text is fixed and carries nothing GitHub said.
     tracing::warn!(agent = %agent, step = step.name(), error = %e, "a release call to GitHub failed");
     refused(StatusCode::SERVICE_UNAVAILABLE, GITHUB_UNAVAILABLE)
+}
+
+/// Like [`github_failed`], once the step is claimed: calling again cannot help.
+pub(super) fn github_failed_after_claim(
+    agent: &AgentName,
+    step: ReleaseStep,
+    e: &GithubError,
+) -> Failure {
+    tracing::warn!(agent = %agent, step = step.name(), error = %e, "a release call to GitHub failed after the step was claimed");
+    refused(StatusCode::CONFLICT, STEP_FAILED)
+}
+
+/// Why `step` of `release`, which is claimed, is refused. Only the manifest step
+/// leaves something in the database that says it finished; a finished publish ends the
+/// grant.
+async fn used(
+    state: &AppState,
+    release: &ActiveRelease,
+    step: ReleaseStep,
+) -> Result<Failure, RequestError> {
+    let is_done =
+        step == ReleaseStep::Manifest && state.requests.recorded_manifest(release).await?.is_some();
+    Ok(refused(
+        StatusCode::CONFLICT,
+        if is_done { STEP_DONE } else { STEP_USED },
+    ))
 }
 
 async fn create_tag(
@@ -299,7 +338,7 @@ async fn create_tag(
             tagged_at,
         })
         .await
-        .map_err(|e| github_failed(agent, step, &e))?;
+        .map_err(|e| github_failed_after_claim(agent, step, &e))?;
     drop(key);
     // The ref is made only for the object that was signed.
     if created != expected {
@@ -309,7 +348,7 @@ async fn create_tag(
     github
         .create_ref(&grant.tag, &created)
         .await
-        .map_err(|e| github_failed(agent, step, &e))?;
+        .map_err(|e| github_failed_after_claim(agent, step, &e))?;
 
     state
         .audit

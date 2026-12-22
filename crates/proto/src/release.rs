@@ -178,9 +178,16 @@ string_newtype!(CommitId);
 /// one, or it ended or was revoked. The CLI recognises it to say how to ask.
 pub const NO_ACTIVE_GRANT: &str = "no active release grant for this agent";
 
-/// What the broker says when a step was already done under the grant. A step
-/// is claimed once: a repeat is refused, whatever became of the first attempt.
+/// What the broker says when a step is known to have been done under the grant.
+/// Brokers up to 0.27.0 said it of every step that was used, also of one that failed.
 pub const STEP_DONE: &str = "this step of the release was already done";
+
+/// What the broker says when a step was used under the grant and it cannot tell that
+/// the step finished. A step is claimed once: a repeat is refused, whatever became
+/// of the first attempt.
+pub const STEP_USED: &str = "this step of the release was already used, and it may not have \
+                             finished; check the release on GitHub, and if the step is still \
+                             to do, ask the owner for a new release grant";
 
 /// What the broker says when the grant the owner approved does not include the
 /// step asked for, such as the tag when it was already in place.

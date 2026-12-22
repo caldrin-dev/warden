@@ -361,18 +361,14 @@ async fn manifest_step_that_fails_at_github_after_the_claim_stays_used() {
     let _id = github.add_release(&repo(REPO), TAG, true);
     github.answer_path_with("/assets", Scripted::with_body(500, "{}".to_owned()));
     let response = call(&h).await;
-    assert_eq!(
-        response.status,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "{}",
-        response.body
-    );
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+    assert!(error(&response).contains("the step is used; do not call again"));
     assert!(claimed(&h, release.grant_id()).await);
     assert!(types(&h).contains(&"release_refused".to_owned()));
     github.answer_normally();
     let again = call(&h).await;
     assert_eq!(again.status, StatusCode::CONFLICT);
-    assert_eq!(error(&again), STEP_DONE);
+    assert_eq!(error(&again), warden_broker_proto::release::STEP_USED);
 }
 
 #[tokio::test]
