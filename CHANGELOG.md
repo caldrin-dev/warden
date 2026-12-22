@@ -6,15 +6,26 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-Back up the broker before upgrading. An older broker cannot read an audit
-log that holds the new audit fields below. See
-[Audit entries](docs/upgrading.md#audit-entries).
-
 ### Changed
 
 - The `request_created` audit entry of a renewal the owner started says
   `"by":"owner"`, so the log tells it from a request the agent made.
 - The `commit_signed` audit entry records the committer as well as the author.
+- Each agent may ask what warden offers for a repository 60 times an hour, not
+  counting answers the broker still holds. Past that, `warden prime` leaves
+  the repository out, `warden list` says it could not be read, and both still
+  print everything else. The limit is separate from the one on GitHub tokens,
+  and names that differ only in case now share one answer (#254).
+
+### Fixed
+
+- When GitHub refuses a token because the App's installation no longer holds
+  permissions of the grant, the refusal names them instead of saying that the
+  repository may be unreachable (#284).
+- A release published while the audit log cannot be written is still compared
+  with what was checked, and the owner is still told when it differs. When it
+  does not, the answer says that the release is out and only its audit entry is
+  missing.
 
 ### Security
 
