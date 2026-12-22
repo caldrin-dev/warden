@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context as _, Result, ensure};
-use warden_broker_proto::{TargetName, UnixUser};
+use warden_broker_proto::{Id, TargetName, UnixUser};
 
-use crate::agent::{GrantRecord, Route, is_safe_host, load_grants};
+use crate::agent::{GrantRecord, Route, is_gone, is_safe_host, load_grants};
+use crate::{EXIT_NO_GRANT, Exit, guidance};
 
 /// A grant this machine can use now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,10 +21,15 @@ pub struct ActiveGrant {
 }
 
 /// The grant for `target` that is valid at `now`, stays valid longest and whose
-/// agent socket exists.
-#[must_use]
-pub fn active_grant(grants: &Path, target: &TargetName, now: i64) -> Option<ActiveGrant> {
-    load_grants(grants)
+/// agent is not gone. A socket alone is not enough: a reboot ends the agent and
+/// can leave its socket behind. When this process may not connect to the socket,
+/// the grant is still returned, so that ssh reports why.
+///
+/// # Errors
+/// [`Exit`] with [`EXIT_NO_GRANT`] when there is none. The message names the
+/// grants that are still valid but whose agent is gone.
+pub fn active_grant(grants: &Path, target: &TargetName, now: i64) -> Result<ActiveGrant, Exit> {
+    let (active, lost): (Vec<_>, Vec<_>) = load_grants(grants)
         .into_iter()
         .filter_map(|(dir, record)| {
             Some(ActiveGrant {
@@ -31,10 +37,20 @@ pub fn active_grant(grants: &Path, target: &TargetName, now: i64) -> Option<Acti
                 record: record.ok()?,
             })
         })
-        .filter(|g| {
-            &g.record.target == target && g.record.not_after > now && g.record.socket.exists()
-        })
+        .filter(|g| &g.record.target == target && g.record.not_after > now)
+        .partition(|g| !is_gone(&g.record.socket));
+    active
+        .into_iter()
         .max_by_key(|g| g.record.not_after)
+        .ok_or_else(|| {
+            let lost: Vec<Id> = lost.into_iter().map(|g| g.record.grant_id).collect();
+            let message = if lost.is_empty() {
+                guidance::no_ssh_grant(target)
+            } else {
+                guidance::ssh_agent_gone(target, &lost)
+            };
+            Exit::new(EXIT_NO_GRANT, message)
+        })
 }
 
 /// How ssh reaches a target through a grant, checked: what `warden ssh` passes
@@ -60,7 +76,9 @@ pub struct Connection {
 
 /// The [`Connection`] for `grant`. The grant's agent is the only identity
 /// source: `IdentityFile none` keeps ssh from also offering `~/.ssh/id_*`, and
-/// `ForwardAgent no` keeps the agent on this machine. Host, port and user come
+/// `ForwardAgent no` keeps the agent on this machine. The grant's `known_hosts`
+/// is the only source of host keys: `GlobalKnownHostsFile /dev/null` keeps ssh
+/// from also accepting the machine's `/etc/ssh/ssh_known_hosts`. Host, port and user come
 /// from the server-signed grant and are validated again here. A relay grant
 /// connects to the relay's address and logs in as the target's name (the relay
 /// then logs in to the target as the user); every other option is the same.
@@ -91,6 +109,7 @@ pub fn connection(grant: &ActiveGrant) -> Result<Connection> {
             "UserKnownHostsFile",
             quote_path("UserKnownHostsFile", &known_hosts)?,
         ),
+        ("GlobalKnownHostsFile", "/dev/null".to_owned()),
         ("StrictHostKeyChecking", "yes".to_owned()),
         ("PasswordAuthentication", "no".to_owned()),
         ("KbdInteractiveAuthentication", "no".to_owned()),
@@ -139,16 +158,18 @@ fn utf8<'a>(key: &str, path: &'a Path) -> Result<&'a str> {
 /// ssh splits option values on whitespace, honours double quotes and
 /// backslash escapes, and expands `%` tokens in both path options used here,
 /// so the path is quoted with `%` doubled. Paths that quoting cannot carry
-/// safely are refused.
+/// safely are refused: among them one with `${`, which starts an environment
+/// variable ssh expands and cannot be escaped.
 ///
 /// # Errors
-/// If the path is not UTF-8 or contains `"`, `\` or a control character.
-fn quote_path(key: &str, path: &Path) -> Result<String> {
+/// If the path is not UTF-8 or contains `"`, `\`, `${` or a control character.
+pub(crate) fn quote_path(key: &str, path: &Path) -> Result<String> {
     let text = utf8(key, path)?;
     ensure!(
-        !text
-            .chars()
-            .any(|c| c == '"' || c == '\\' || c.is_control()),
+        !text.contains("${")
+            && !text
+                .chars()
+                .any(|c| c == '"' || c == '\\' || c.is_control()),
         "{key} path \"{}\" contains a character ssh cannot take in an option",
         text.escape_debug()
     );
@@ -164,11 +185,12 @@ pub fn exec(args: &[OsString]) -> std::io::Error {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+    use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
 
     use warden_broker_proto::Id;
 
-    use super::{ActiveGrant, active_grant, quote_path, ssh_args};
+    use super::{ActiveGrant, EXIT_NO_GRANT, active_grant, quote_path, ssh_args};
     use crate::agent::{GrantRecord, Route};
 
     fn grant(host: &str, port: u16) -> ActiveGrant {
@@ -212,6 +234,8 @@ mod tests {
                 "IdentitiesOnly=no",
                 "-o",
                 "UserKnownHostsFile=\"/state/grants/g/known_hosts\"",
+                "-o",
+                "GlobalKnownHostsFile=/dev/null",
                 "-o",
                 "StrictHostKeyChecking=yes",
                 "-o",
@@ -284,6 +308,20 @@ mod tests {
         }
     }
 
+    /// ssh expands `${NAME}` in both path options and has no escape for it. A
+    /// `$` alone is an ordinary character to it.
+    #[test]
+    fn quote_path_rejects_environment_variables() {
+        for bad in ["/a/${HOME}/x", "/a/${", "/a$${B}"] {
+            let refused = quote_path("IdentityAgent", Path::new(bad)).unwrap_err();
+            assert!(refused.to_string().contains(bad), "{refused}");
+        }
+        assert_eq!(
+            quote_path("IdentityAgent", Path::new("/a/$HOME/{x}")).unwrap(),
+            "\"/a/$HOME/{x}\""
+        );
+    }
+
     #[test]
     fn ssh_args_reject_option_like_host() {
         assert!(ssh_args(&grant("-oProxyCommand=evil", 22), &[]).is_err());
@@ -302,7 +340,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let grants = root.path().join("grants");
         let socket = root.path().join("live.sock");
-        std::fs::write(&socket, b"").unwrap();
+        let _agent = UnixListener::bind(&socket).unwrap();
+        // The socket of an agent that is gone, as a reboot leaves it.
+        let stale = root.path().join("stale.sock");
+        drop(UnixListener::bind(&stale).unwrap());
+        assert!(stale.exists());
         let mut base = grant("h", 22).record;
         base.socket.clone_from(&socket);
 
@@ -333,7 +375,13 @@ mod tests {
             socket: root.path().join("gone.sock"),
             ..base.clone()
         };
-        for rec in [&older, &newer, &expired, &other, &dead] {
+        let rebooted = GrantRecord {
+            grant_id: Id::random(),
+            not_after: 99,
+            socket: stale,
+            ..base.clone()
+        };
+        for rec in [&older, &newer, &expired, &other, &dead, &rebooted] {
             write_grant(&grants, rec);
         }
         std::fs::create_dir_all(grants.join("junk")).unwrap();
@@ -341,7 +389,22 @@ mod tests {
         let found = active_grant(&grants, &"pi".parse().unwrap(), 20).unwrap();
         assert_eq!(found.record, newer);
         assert_eq!(found.dir, grants.join(newer.grant_id.as_str()));
-        assert!(active_grant(&grants, &"pi".parse().unwrap(), 80).is_none());
-        assert!(active_grant(&grants, &"web".parse().unwrap(), 0).is_none());
+
+        // Past the end of the usable ones, the two whose agent is gone are named,
+        // and once they end too there is nothing to name.
+        let refused = |target: &str, now| {
+            let exit = active_grant(&grants, &target.parse().unwrap(), now).unwrap_err();
+            assert_eq!(exit.code, EXIT_NO_GRANT);
+            exit.message
+        };
+        let gone = refused("pi", 80);
+        for rec in [&dead, &rebooted] {
+            let revoke = format!("warden revoke {}", rec.grant_id);
+            assert!(gone.contains(&revoke), "{gone}");
+        }
+        assert!(!gone.contains(newer.grant_id.as_str()), "{gone}");
+        for none in [refused("pi", 99), refused("web", 0)] {
+            assert!(none.contains("none was requested"), "{none}");
+        }
     }
 }

@@ -616,6 +616,33 @@ async fn e2e_request_cancel() {
     );
 }
 
+/// A harness ends a command with SIGTERM: like Ctrl-C, it withdraws the request
+/// rather than leave the owner one nobody waits for.
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_sigterm_withdraws_the_request_like_ctrl_c() {
+    use std::io::Read as _;
+
+    let s = setup().await;
+    let mut child = spawn_request(&s.cli, &[]);
+    let mut stderr = wait_for_waiting_line(&mut child).await;
+    rustix::process::kill_process(
+        rustix::process::Pid::from_child(&child),
+        rustix::process::Signal::TERM,
+    )
+    .unwrap();
+    let out = tokio::task::spawn_blocking(move || child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut rest = String::new();
+    stderr.read_to_string(&mut rest).unwrap();
+    assert_eq!(out.status.code(), Some(130), "{rest}");
+    assert!(rest.contains("cancelled"), "{rest}");
+    let history = s.broker.state().requests.history(10).await.unwrap();
+    let statuses: Vec<&str> = history.iter().map(|e| e.status.as_str()).collect();
+    assert_eq!(statuses, ["cancelled"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn e2e_request_refused_by_a_pending_one_prints_a_working_cancel() {
     let s = setup().await;
