@@ -95,7 +95,7 @@ async fn grants_can_be_revoked_and_requests_denied_or_cancelled() {
     };
 
     broker.clock.set(FAR_FUTURE);
-    let path = format!("/v1/grants/{}/revoke", grants[0].grant_id);
+    let path = format!("/v1/grants/{}/revoke", grants[0].grant.grant_id);
     let revoked = broker.api_post(&key, &path).await;
     assert_eq!(revoked.status, StatusCode::NO_CONTENT, "{}", revoked.body);
     broker.clock.set(now);
