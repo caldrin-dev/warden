@@ -208,6 +208,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Security
 
+- The broker reads at most 32 request bodies at once with one agent's key
+  before their signatures are verified, and answers 503 beyond that, so that
+  slow bodies sent with one key cannot hold all of the agent API's connections.
 - The broker finds the agent of a signed request by the public key in its
   signature. A request whose key is not enrolled gets a 401 before its body is
   read, and the answer no longer depends on whether the agent it names exists.
