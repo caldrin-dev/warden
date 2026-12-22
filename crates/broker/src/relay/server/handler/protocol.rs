@@ -74,7 +74,9 @@ impl server::Handler for RelayHandler {
         &mut self,
         session: &mut Session,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        self.preauth = None;
+        if let Some(permit) = self.preauth.take() {
+            permit.logged_in();
+        }
         let _ = self.conn.logged_in.send(true);
         async move {
             let Some(login) = &self.login else {
