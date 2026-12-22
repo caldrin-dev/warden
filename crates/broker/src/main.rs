@@ -628,10 +628,15 @@ async fn check_directories(config: &Config) -> Result<()> {
 async fn build_app(config: &Arc<Config>) -> Result<App> {
     check_directories(config).await?;
     let pool = store::open(&config.db_path).await?;
+    let notifier = build_notifier(config)?;
     let audit = Arc::new(
-        AuditLog::open_with_database(&config.audit_path, &pool)
-            .await
-            .with_context(|| format!("opening audit log {}", config.audit_path.display()))?,
+        server_cli::open_audit_or_tell(
+            &config.audit_path,
+            &pool,
+            notifier.as_ref(),
+            &config.public_url,
+        )
+        .await?,
     );
     let (backend, backend_throttle) = secret_backend(config, &audit).await?;
     let audience = audience::load_or_create(config.audience_path.clone())
@@ -645,7 +650,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
         pool.clone(),
         audit.clone(),
         backend.clone(),
-        build_notifier(config)?,
+        notifier,
         config.public_url.clone(),
         clock.clone(),
         relay,

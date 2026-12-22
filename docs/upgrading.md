@@ -323,7 +323,8 @@ After 0.27.0, the database keeps the last entry of the audit log, and warden ref
 that was moved, emptied, cut or replaced: access stops, and the server does not start,
 until the log is put back or you accept another one.
 
-- Migration 0018 adds the table, empty. The first start, or the first `warden-server`
+- Migration 0018 adds the table for it, empty, and 0019 one that remembers when the owner
+  was told of a refused log. The first start, or the first `warden-server`
   command that writes to the log, verifies the log as before and stores its last entry. It
   cannot tell if the log was cut earlier, so run `warden-server audit verify` before the
   upgrade and compare the number of entries with your off-host copy.

@@ -61,6 +61,7 @@ mod github_token;
 mod limits;
 mod link_hosts;
 mod pending;
+mod refused_log;
 mod release;
 mod release_approval;
 mod release_steps;
@@ -82,6 +83,8 @@ use self::limits::Refusals;
 pub use self::limits::{LimitRefusal, RequestLimits};
 pub use self::link_hosts::LinkHosts;
 pub use self::pending::PendingEntry;
+pub(crate) use self::refused_log::is_refused_read_only;
+pub use self::refused_log::tell_not_started;
 pub use self::release::{ReleaseFacts, ReleasePolicy};
 pub use self::release_approval::ReleaseProgress;
 pub use self::release_steps::{ActiveRelease, RecordedManifest, ReleaseStep};
@@ -421,6 +424,9 @@ pub struct Requests {
     native_refusals: Arc<Throttle<DelegateName, u64>>,
     /// Held while writing the waiting audit entries to the log.
     entry_writer: Arc<tokio::sync::Mutex<()>>,
+    /// Whether the audit log is refused, and when the owner was told. Held while
+    /// checking the log and telling them.
+    log_refusal: Arc<tokio::sync::Mutex<refused_log::Refusal>>,
     /// How long a change waits for its entries to be written, when a test has
     /// shortened it: see [`Requests::set_audit_write_wait`].
     #[cfg(feature = "testkit")]
@@ -580,6 +586,7 @@ impl Requests {
             ),
             proxy_calls: CallSlots::new(calls.max_calls_per_agent, calls.max_calls),
             entry_writer: Arc::default(),
+            log_refusal: Arc::default(),
             #[cfg(feature = "testkit")]
             write_wait: Arc::new(tokio::sync::RwLock::new(revocation::WRITE_WAIT)),
             recorded_change: Arc::default(),

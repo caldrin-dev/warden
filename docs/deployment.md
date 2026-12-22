@@ -984,6 +984,10 @@ an error, `the audit log does not follow the last entry known here`, with the re
 that entry's number in `last_entry`. A server that is restarted does not start, and says
 which entry is missing.
 
+warden sends you a notification when this begins, within about 15 s, and once a day while it
+lasts, also from a server that does not start. `warden-server doctor` fails `audit.log` and says
+why. If the server does not start, run it with `docker compose run --rm warden doctor`.
+
 **Do not run `audit accept` to clear it** before you know what happened: it gives up what
 is missing. Instead:
 

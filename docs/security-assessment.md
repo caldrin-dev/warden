@@ -1,5 +1,12 @@
 # Security assessment
 
+**2026-12-22, notice of a refused audit log.** The owner is now notified when warden refuses
+an audit log that was cut, replaced or changed, when it begins and daily while it lasts, also
+by a server that does not start on it. Before, it showed only as failing requests and in the
+server's log. Risk 15 keeps its rating: the notice makes such a change harder to miss, but
+whoever controls the host can still
+[stop the server or change the database too](threat-model.md#what-the-audit-log-can-miss).
+
 **2026-12-22, audit log cuts.** Risk 15 is lower for cuts. The database now keeps the
 number and hash of the log's last entry, and the server and the commands that write to the
 log refuse one without it, so a log cut at the end of an entry is no longer accepted after

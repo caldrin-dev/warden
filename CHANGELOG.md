@@ -20,6 +20,11 @@ All notable changes to this project are recorded here. The format follows
   setup again would replace, and names the command to run (#205).
 - `warden-server audit accept` takes a new audit log after the old one was archived, or
   what is left after a loss. It first says what is missing, and the log then records it.
+- The owner gets a notification when warden refuses the audit log because it was cut,
+  replaced or changed: when it begins and once a day while it lasts, also from a server
+  that does not start because of it. Migration 0019 stores when that was last sent.
+- `warden-server doctor` has a new check, `audit.log`, which fails when warden refuses the
+  audit log and says what to do.
 - `warden-server audit verify` also checks that the log holds the last entry the database
   knows, when `WARDEN_DB_PATH` is set. It fails if that database is missing or cannot be
   read.

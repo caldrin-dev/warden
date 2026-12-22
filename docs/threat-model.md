@@ -381,6 +381,17 @@ change.
   may be replaced again. Only the owner can take another log, with `warden-server audit accept`
   on the host, which records the missing entry. See
   [what to do](deployment.md#if-the-audit-log-was-cut-or-replaced).
+- **The owner is told when the log is refused.** A running server also makes these checks
+  every 15 s, so it finds a cut without an agent asking for anything. It then sends a
+  notification, and another each day while it lasts. One that no channel took is tried again
+  each hour, and two refusals are never told less than an hour apart. A server that does not
+  start on such a log sends the same before it exits, once a day however often it is restarted.
+  The text is fixed: it holds nothing from the log or from an agent, and no agent can cause it.
+  A running server remembers by itself when it last told the owner, so changing the database
+  does not silence it. A server that does not start has only the database to go by: whoever can
+  change it can keep that notice from being sent, or make the cut one of those below. They can
+  also stop the server, which tells nobody. A log that only cannot be read or written, as with
+  a full disk, is not reported this way.
 - **These cuts are still accepted**, and only a copy of the log off the host shows them:
   - One made with a matching change to the database: an older copy of both, or an edit of the
     stored entry. Whoever controls the host can do that.

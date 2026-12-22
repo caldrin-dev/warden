@@ -24,6 +24,7 @@ use self::known::Search;
 use crate::requests::{Clock, SystemClock};
 
 mod accept;
+mod check;
 mod known;
 mod open;
 #[cfg(feature = "testkit")]

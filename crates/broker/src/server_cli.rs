@@ -6,8 +6,10 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use sqlx::SqlitePool;
+use url::Url;
 
-use crate::audit::{AuditLog, Standing};
+use crate::audit::{AuditError, AuditLog, Standing};
+use crate::notify::Notifier;
 use crate::requests::{self, AuditOutcome, Clock, StoredEntries, SystemClock};
 
 /// Longest a revocation command waits to open the audit log, which verifies
@@ -22,6 +24,27 @@ pub async fn open_audit(path: &Path, pool: &SqlitePool) -> Result<AuditLog> {
     AuditLog::open_with_database(path, pool)
         .await
         .with_context(|| format!("opening audit log {}", path.display()))
+}
+
+/// [`open_audit`] for the server, which does not start without its log. If the log is
+/// refused because it was cut, replaced or changed, the owner is told through
+/// `notifier` first, once a day at most however often the server is started.
+///
+/// # Errors
+/// As for [`open_audit`].
+pub async fn open_audit_or_tell(
+    path: &Path,
+    pool: &SqlitePool,
+    notifier: &dyn Notifier,
+    public_url: &Url,
+) -> Result<AuditLog> {
+    let opened = open_audit(path, pool).await;
+    if let Err(e) = &opened
+        && e.downcast_ref().is_some_and(AuditError::is_refusal)
+    {
+        requests::tell_not_started(pool, notifier, public_url, &SystemClock).await;
+    }
+    opened
 }
 
 /// `warden-server audit accept`: take the log at `path` although it does not hold
