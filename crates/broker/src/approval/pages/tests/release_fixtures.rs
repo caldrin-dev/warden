@@ -112,7 +112,13 @@ pub(super) fn release_pages() -> Vec<(&'static str, Html)> {
     ));
     hostile.changelog_cut = true;
     hostile.commit_title = "<b>Fix</b> \u{1b}[2J the build".to_owned();
+    let mut untitled = release_facts(None);
+    untitled.commit_title = String::new();
     vec![
+        (
+            "approve-release-no-title",
+            approve(&release_view(untitled), &hosts, NOW),
+        ),
         (
             "approve-release",
             approve(&release_view(release_facts(Some(CHANGELOG))), &hosts, NOW),

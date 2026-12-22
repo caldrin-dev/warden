@@ -64,7 +64,7 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
             }
             div.field.reason {
                 span { "Agent’s reason" }
-                bdi { (entry.request.goal) }
+                bdi.said { (entry.request.goal) }
             }
             details.disclosure {
                 summary { "Request details" }

@@ -704,7 +704,7 @@
     }
     for (const call of calls) {
       list.append(el('li', '',
-        el('code', '', el('bdi', '', `${call.method} ${call.path}`)),
+        el('code', '', el('bdi', 'said', `${call.method} ${call.path}`)),
         el('span', '', 'since ', clock(call.started_at))));
     }
     area.replaceChildren(el('p', 'live', parts.join(' · ')), list);
