@@ -17,7 +17,7 @@ use crate::client::{Client, fetch_info, require_permissions, require_scoped, sco
 use crate::config::Config;
 use crate::github_token;
 use crate::request_context::RequestContext;
-use crate::{EXIT_USAGE, Exit, client, local_time};
+use crate::{EXIT_USAGE, Exit, client, local_time, revoke};
 
 /// What completes "a request …" for a GitHub token request.
 const SUBJECT: &str = "for a github token";
@@ -43,8 +43,8 @@ pub(crate) async fn request_github(
         eprintln!("{notice}");
     }
     let req = github_request(goal, window, access, session, link);
-    let grant = request_grant(&config, &client, &req, SUBJECT, Pending::Same).await?;
-    checked_or_revoked(&client, &req, &grant, &repositories).await?;
+    let (grant, created) = request_grant(&config, &client, &req, SUBJECT, Pending::Same).await?;
+    checked_or_revoked(&client, &req, &grant, created, &repositories).await?;
     announce(&grant);
     // Tokens minted before the approval were cut to the permissions the grant then
     // had: they are not served in place of one that may hold more now.
@@ -112,10 +112,11 @@ pub(crate) async fn request_github_for_tool(
         "warden: this agent has no active GitHub token grant for {repository}; asking the owner \
          for one"
     );
-    let grant = request_grant(config, client, &req, SUBJECT, Pending::AnyOfKind)
+    let (grant, created) = request_grant(config, client, &req, SUBJECT, Pending::AnyOfKind)
         .await
         .map_err(not_granted)?;
-    checked_or_revoked(client, &req, &grant, std::slice::from_ref(repository)).await?;
+    let asked = std::slice::from_ref(repository);
+    checked_or_revoked(client, &req, &grant, created, asked).await?;
     eprintln!(
         "warden: approved: grant {} until {}",
         grant.grant_id,
@@ -160,24 +161,34 @@ fn github_request(
     }
 }
 
-/// Check `grant`, approved for `req`, as [`check_github_grant`] does, and revoke one
-/// that fails: nothing here would use it, and it would stay live.
+/// Check `grant`, approved for `req`, as [`check_github_grant`] does. One that fails
+/// is revoked if this command's request created it (`created_here`): nothing here
+/// would use it, and it would stay live. One reused from an earlier request, or made
+/// elsewhere, may be in use and is left live.
 ///
 /// # Errors
-/// Those of [`check_github_grant`], with the grant and whether it is gone.
+/// Those of [`check_github_grant`], with the grant and whether it is gone, or the
+/// command that revokes it.
 async fn checked_or_revoked(
     client: &Client,
     req: &CreateRequest,
     grant: &GrantView,
+    created_here: bool,
     repositories: &[RepoName],
 ) -> Result<()> {
-    match check_github_grant(grant, repositories) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let session = req.session.as_ref();
-            Err(super::revoke_uninstalled(client, &grant.grant_id, session, &e).await)
-        }
+    let Err(e) = check_github_grant(grant, repositories) else {
+        return Ok(());
+    };
+    let session = req.session.as_ref();
+    if created_here {
+        return Err(super::revoke_uninstalled(client, &grant.grant_id, session, &e).await);
     }
+    bail!(
+        "{e:#}; grant {} cannot be used here and was left live, as this command's request did \
+         not create it: if it is not wanted, revoke it with `{}`",
+        grant.grant_id,
+        revoke::command(&grant.grant_id, session)
+    )
 }
 
 /// Whether `grant` is a GitHub token grant that covers every one of `repositories`,

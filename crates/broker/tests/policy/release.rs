@@ -534,8 +534,16 @@ async fn the_release_app_probe_reports_the_app_id() {
     ));
 }
 
-/// A vault with one release App and one agents' App, each an App id and a private key.
-async fn release_and_agent_app(release: (&str, &str), agent: (&str, &str)) -> MockServer {
+/// The field an agents' App item has beside its id and key, unless a test says another.
+const INSTALLATION: (&str, &str) = ("installation_id", "456");
+
+/// A vault with one release App and one agents' App, each an App id and a private key,
+/// the latter with the field `also` too.
+async fn release_and_agent_app(
+    release: (&str, &str),
+    agent: (&str, &str),
+    also: (&str, &str),
+) -> MockServer {
     let server = connect_mock().await;
     let list = json!([
         summaries("warden:github-release-app", &["ra1"])[0],
@@ -550,7 +558,7 @@ async fn release_and_agent_app(release: (&str, &str), agent: (&str, &str)) -> Mo
     )
     .await;
     let mut fields = ids(agent);
-    fields.push(field("installation_id", "456"));
+    fields.push(field(also.0, also.1));
     mount_item(&server, "ga1", &json!({"id": "ga1", "fields": fields})).await;
     server
 }
@@ -582,7 +590,7 @@ async fn the_agents_app_is_refused_as_the_release_app() {
         // One item holds the App's number and the other its client id.
         ("same key", ("123", key), ("Iv1.ab", key)),
     ] {
-        let server = release_and_agent_app(release, agent).await;
+        let server = release_and_agent_app(release, agent, INSTALLATION).await;
         let reason = release_app_refusal(&server).await;
         assert!(reason.contains("agents"), "{what}: {reason}");
         assert!(!reason.contains("PRIVATE KEY"), "{what}: {reason}");
@@ -592,7 +600,8 @@ async fn the_agents_app_is_refused_as_the_release_app() {
 #[tokio::test]
 async fn an_agents_app_that_cannot_be_read_refuses_the_release_app() {
     let key = std::str::from_utf8(RSA2048_PKCS8).unwrap();
-    let server = release_and_agent_app(("123", key), ("456", "invalid-pem-marker")).await;
+    let agent = ("456", "invalid-pem-marker");
+    let server = release_and_agent_app(("123", key), agent, INSTALLATION).await;
     let reason = release_app_refusal(&server).await;
     assert!(reason.contains("cannot be read"), "{reason}");
     assert!(!reason.contains("invalid-pem-marker"), "{reason}");
@@ -601,10 +610,35 @@ async fn an_agents_app_that_cannot_be_read_refuses_the_release_app() {
 #[tokio::test]
 async fn a_release_app_apart_from_the_agents_app_loads() {
     let key = std::str::from_utf8(RSA2048_PKCS8).unwrap();
-    let server = release_and_agent_app(("123", key), ("456", THROWAWAY_RSA_PKCS8)).await;
+    let agent = ("456", THROWAWAY_RSA_PKCS8);
+    let server = release_and_agent_app(("123", key), agent, INSTALLATION).await;
     let policy = backend(&server);
     let app = policy.release_app(&repo("example-owner/one")).await;
     assert_eq!(app.unwrap().app_id(), "123");
+}
+
+/// Only the id and the key are compared: what else is wrong with the agents' item is
+/// for token requests to refuse.
+#[tokio::test]
+async fn an_agents_app_item_wrong_elsewhere_still_compares() {
+    let key = std::str::from_utf8(RSA2048_PKCS8).unwrap();
+    for also in [
+        ("extra_permissions", ""),
+        ("default_permissions", "no-such-permission"),
+        ("installation_id", "not-a-number"),
+    ] {
+        let agent = ("456", THROWAWAY_RSA_PKCS8);
+        let server = release_and_agent_app(("123", key), agent, also).await;
+        let app = backend(&server)
+            .release_app(&repo("example-owner/one"))
+            .await;
+        assert_eq!(app.expect(also.0).app_id(), "123");
+
+        let agent = ("123", THROWAWAY_RSA_PKCS8);
+        let server = release_and_agent_app(("123", key), agent, also).await;
+        let reason = release_app_refusal(&server).await;
+        assert!(reason.contains("also the agents'"), "{}: {reason}", also.0);
+    }
 }
 
 async fn routed_apps(entries: &[(&str, &[&str], &str)]) -> MockServer {

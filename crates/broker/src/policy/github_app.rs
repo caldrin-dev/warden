@@ -186,11 +186,6 @@ impl GithubAppKey {
         self.installation_id
     }
 
-    /// The public half of the private key, as DER.
-    pub(super) fn public_key(&self) -> &[u8] {
-        aws_lc_rs::signature::KeyPair::public_key(&*self.key).as_ref()
-    }
-
     /// An RSASSA-PKCS1-v1_5 signature of `message` with SHA-256 (JWT `RS256`).
     ///
     /// # Errors

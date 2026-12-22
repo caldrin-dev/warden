@@ -132,13 +132,14 @@ From 0.28.0, warden refuses some vault contents that it may have served before:
   field added to it**: all release signing is refused, and commit signing with
   it.
 - **A release App that is also an agents' App**, by its App id or its private key, or
-  an agents' App item that cannot be read to tell: every release request and step is
-  refused. Before you upgrade, create a
+  an agents' App item whose `app_id` or `private_key` cannot be read to tell: every release
+  request and step is refused. Agents' tokens keep being issued from the agents' App, so
+  it must come off the tag ruleset's bypass list. Before you upgrade, create a
   [second App](github-app.md#the-release-app) for releases, put it in the
   `warden:github-release-app` item, and make it the tag ruleset's only bypass
   actor in place of the agents' App. Open release grants end with the change of App.
 - **A relay target whose `password` is only spaces**: the field counts as blank, so
-  the target is refused. The local backend refuses to start with such a
+  the target is refused unless it has a private key. The local backend refuses to start with such a
   `password_file`.
 - **An item in a state that Connect does not document**: every request that
   reads items with its tag is refused.

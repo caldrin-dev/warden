@@ -249,7 +249,9 @@ An invalid item blocks all releases.
 It must be another App than every one in [GitHub App](#github-app), whichever owner each serves:
 agents' tokens would otherwise come from the App that may bypass your tag ruleset. warden refuses
 all releases when a release App has the same `app_id` or the same private key as an agents' App, or
-when an agents' App item cannot be read to compare. It asks GitHub nothing for this, so it cannot
+when the `app_id` or `private_key` of an agents' App item cannot be read to compare. That refuses
+releases only: agents' tokens keep being issued from that App, so take the agents' App off the
+ruleset's bypass list and list a second App there instead. warden asks GitHub nothing for this, so it cannot
 tell when one item holds the App's numeric id and the other its client id, each with a different
 private key of that App. Use the same kind of id in both items.
 

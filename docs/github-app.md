@@ -439,7 +439,9 @@ publishes the draft with it, and drops it. So this App has none of the risks of
 is the only thing that holds its key.
 
 It must not be the agents' App. warden refuses releases, and `warden-server doctor` fails, when the
-two items share an App id or a private key. It
+two items share an App id or a private key, or when the id or key of an agents' App item cannot
+be read to compare. Agents' tokens keep being issued from the agents' App all the same, so never
+list it as a bypass actor on the tag ruleset. warden
 [cannot tell](1password-items.md#release-github-app) when they hold different ids and different
 keys of one App.
 

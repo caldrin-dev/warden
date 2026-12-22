@@ -13,9 +13,9 @@ use aws_lc_rs::rsa::KeyPair;
 use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use sha2::{Digest as _, Sha256};
 
+use super::PolicyError;
 use super::github_app::{check_app_id, parse_rsa_key};
 use super::onepassword::{SecretField, values_by_label};
-use super::{GithubAppKey, PolicyError};
 
 const APP_ID_FIELD: &str = "app_id";
 const PRIVATE_KEY_FIELD: &str = "private_key";
@@ -55,9 +55,9 @@ impl ReleaseAppKey {
     /// the same, or the key is. An App has a number and a client id, and may have
     /// several keys, so two items can name one App and share neither. Only GitHub
     /// could tell then.
-    pub(super) fn is_agents_app(&self, agents: &GithubAppKey) -> bool {
-        self.app_id.eq_ignore_ascii_case(agents.app_id())
-            || self.key.public_key().as_ref() == agents.public_key()
+    pub(super) fn is_agents_app(&self, agents: &Self) -> bool {
+        self.app_id.eq_ignore_ascii_case(&agents.app_id)
+            || self.key.public_key().as_ref() == agents.key.public_key().as_ref()
     }
 
     /// An RSASSA-PKCS1-v1_5 signature of `msg` with SHA-256 (JWT `RS256`).

@@ -3,7 +3,7 @@
 
 use warden_broker_proto::github_token::{AutomaticCaller, GrantRepository, GrantScope};
 use warden_broker_proto::release::RepoName;
-use warden_broker_proto::{GithubTokenGrant, GrantAccess, GrantView, Id};
+use warden_broker_proto::{GithubTokenGrant, GrantAccess, GrantView, Id, RequestStatus};
 
 use super::{
     Client, check_github_grant, checked_or_revoked, several_notice, tool_access, tool_window,
@@ -147,11 +147,11 @@ fn check_grant_refuses_another_kind() {
     assert!(check_github_grant(&other, &[repo("example-owner/example-repo")]).is_err());
 }
 
-/// An approved grant that is not the one asked for is not left live and unnamed.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_grant_that_fails_the_check_is_named_and_revoked() {
+/// What `checked_or_revoked` says of an approved grant that is not the one asked for,
+/// and what the broker then holds: an SSH grant answers a GitHub token request.
+async fn refused_grant(created_here: bool) -> (String, Id, RequestStatus) {
     use warden_broker::testkit::{CapturingNotifier, TestBroker};
-    use warden_broker_proto::{RequestStatus, Window};
+    use warden_broker_proto::Window;
 
     let broker = TestBroker::new().await;
     let key = zeroize::Zeroizing::new(broker.add_agent("bot").await);
@@ -167,18 +167,33 @@ async fn a_grant_that_fails_the_check_is_named_and_revoked() {
     };
 
     let asked = [repo("example-owner/example-repo")];
-    let refused = checked_or_revoked(&client, &req, &grant, &asked).await;
+    let refused = checked_or_revoked(&client, &req, &grant, created_here, &asked).await;
     let said = refused.unwrap_err().to_string();
     assert!(
         said.starts_with("the broker returned another kind"),
         "{said}"
     );
-    assert!(said.contains(&grant.grant_id.to_string()), "{said}");
+    let status = client.status(&created.id, 0).await.unwrap();
+    (said, grant.grant_id, status)
+}
+
+/// A grant this command's request made is not left live and unnamed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_that_fails_the_check_is_named_and_revoked() {
+    let (said, id, status) = refused_grant(true).await;
+    assert!(said.contains(&id.to_string()), "{said}");
     assert!(said.contains("was revoked"), "{said}");
-    assert_eq!(
-        client.status(&created.id, 0).await,
-        Ok(RequestStatus::Revoked)
-    );
+    assert_eq!(status, RequestStatus::Revoked);
+}
+
+/// One reused from an earlier request, or made elsewhere, may be in use: it is only
+/// named, with the command that revokes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_made_elsewhere_that_fails_the_check_is_named_and_left_live() {
+    let (said, id, status) = refused_grant(false).await;
+    assert!(said.contains(&format!("`warden revoke {id}`")), "{said}");
+    assert!(!said.contains("was revoked"), "{said}");
+    assert!(matches!(status, RequestStatus::Approved(_)), "{status:?}");
 }
 
 #[test]

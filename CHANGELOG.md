@@ -138,10 +138,11 @@ All notable changes to this project are recorded here. The format follows
   forever at startup.
 - `warden` shows the real error when it cannot reach the broker, or the broker fails,
   before a GitHub request or token. It said to upgrade the broker.
-- `warden request github` revokes and names an approved grant that is not the one it
-  asked for, rather than leaving it live.
+- `warden request github` no longer leaves an approved grant that is not the one it asked
+  for unnamed. It revokes one that its own request created, and names any other with the
+  command that revokes it.
 - A relay target's `password` that holds only spaces counts as blank, like every other
-  field, and the target is refused.
+  field, and the target is refused unless it has a private key.
 - While the server's clock is wrong, the Pending, Access, History and Automatic
   approvals pages say so and what still works. Pending and Access list everything that
   has not been ended, Access the 100 grants that end last at most, so that it can be
@@ -223,8 +224,8 @@ All notable changes to this project are recorded here. The format follows
 ### Security
 
 - A release App that is also the agents' GitHub App is refused, and `warden-server doctor`
-  fails: agents' tokens would come from the App that may bypass the tag ruleset. warden
-  compares the App ids and the private keys. See [Upgrading](docs/upgrading.md#1password-items-and-signing-keys).
+  fails: warden compares the App ids and the private keys. Agents' tokens are still issued
+  from that App, so take the agents' App off the tag ruleset's bypass list. See [Upgrading](docs/upgrading.md#1password-items-and-signing-keys).
 - The broker removes the second link to the relay's host key that a crash during its
   creation could leave next to it, at a later start.
 - The broker reads at most 32 request bodies at once with one agent's key
