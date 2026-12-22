@@ -223,19 +223,7 @@ async fn run(cmd: Cmd) -> Result<()> {
             login_with_key(login).await
         }
         Cmd::Request { kind } => run_request(kind).await,
-        Cmd::Setup {
-            what: SetupWhat::Git { local },
-        } => run_setup_git(local).await,
-        Cmd::Setup {
-            what: SetupWhat::Github { local, undo },
-        } => match (local, undo) {
-            (_, true) => setup_github::local::undo(),
-            (true, false) => setup_github::local::run(),
-            (false, false) => setup_github::run(),
-        },
-        Cmd::Setup {
-            what: SetupWhat::Claude { dry_run },
-        } => setup_claude::run(dry_run),
+        Cmd::Setup { what } => run_setup(what).await,
         Cmd::Github { what } => run_github(what).await,
         Cmd::Http {
             secret,
@@ -294,6 +282,19 @@ async fn run(cmd: Cmd) -> Result<()> {
             session,
             other_session,
         } => revoke::revoke(&grant, session, other_session).await,
+    }
+}
+
+/// `warden setup`: points a program of this machine at warden.
+async fn run_setup(what: SetupWhat) -> Result<()> {
+    match what {
+        SetupWhat::Git { local } => run_setup_git(local).await,
+        SetupWhat::Github { local, undo } => match (local, undo) {
+            (_, true) => setup_github::local::undo(),
+            (true, false) => setup_github::local::run(),
+            (false, false) => setup_github::run(),
+        },
+        SetupWhat::Claude { dry_run } => setup_claude::run(dry_run),
     }
 }
 
