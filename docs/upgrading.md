@@ -50,10 +50,9 @@ From 0.28.0, the proxy refuses some calls and items it accepted before:
   field. Run the new version's `warden-server doctor` while the old version still
   serves, and fix every entry it names.
 - **1Password:** the server starts, and only that item is refused and missing from
-  `warden list`. `warden-server doctor` does not read API secret items, so it does not
-  show this. After the upgrade, run `warden list`, then look in the server's log for
-  the warning `item left out of the listing`: it names the item, the field and the
-  reason, never a value.
+  `warden list`. Run the new version's `warden-server doctor` first here too: it reads
+  the API secret items and names each invalid one, the field and the reason, never a
+  value. The server's log says the same with the warning `item left out of the listing`.
 
 ## Upgrade the server
 
@@ -119,6 +118,42 @@ Then follow the steps for your setup, which include how to roll back:
 
 Do not let an automatic updater upgrade warden, because it would migrate the
 database without a backup.
+
+## 1Password items and signing keys
+
+From 0.28.0, warden refuses some vault contents that it may have served before:
+
+- **Two vaults with the configured name** that the Connect token can see: every
+  request is refused.
+- **A commit signing key that is also a release signing key**, or a release
+  signing key that cannot be read to tell: no commit signing grant is approved
+  and nothing is signed.
+- **An SSH Key release signing item whose own key differs from a `private_key`
+  field added to it**: all release signing is refused, and commit signing with
+  it.
+- **An item in a state that Connect does not document**: every request that
+  reads items with its tag is refused.
+
+Run the new version's `doctor` before you switch to it:
+
+- **Docker:** stop warden, pin the new image in your Compose file and run
+  `docker compose run --rm warden doctor`. The listener checks fail because
+  warden is stopped, as under [Private files](#private-files).
+- **systemd:** install the new binary next to the old one, and leave warden
+  running, as `doctor` reads the unit's credentials. Run the
+  [`warden_doctor` function](deployment-systemd.md#doctor) with its
+  `/usr/local/bin/warden-server` replaced by the new binary's versioned path.
+
+Read the `connect.vault`, `connect.items`, `ssh-ca`, `github-app`, `commit-signing`
+and `release-signing` lines. A check that could not run is not a pass, even though
+`doctor` exits 0. The new `doctor` also reads
+every API secret item, so it shows the invalid ones before the switch.
+
+If warden refuses after the switch, fix the item or the vault name in 1Password:
+the next request reads it. A vault renamed or replaced while warden is serving it
+can take up to a minute to be noticed, or five while Connect cannot answer. This
+change has no database migration. Other changes in the same release may have one, so
+follow the usual rollback for your setup.
 
 ## Audit entries
 

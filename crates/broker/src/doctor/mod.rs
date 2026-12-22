@@ -25,14 +25,15 @@ use warden_broker_proto::doctor::{Check, Report};
 use crate::config::{ALLOW_PLAIN_HTTP, BackendSettings, Config, ConfigError, UrlTransport};
 use crate::notify::{ChannelSettings, Doorbell, NotifyError};
 use crate::policy::{
-    CaProbe, CommitSigningProbe, GithubAppProbe, LocalProbe, ReleaseAppProbe, ReleaseSigningProbe,
-    VaultProbe,
+    CaProbe, CommitSigningProbe, GithubAppProbe, ItemsProbe, LocalProbe, ReleaseAppProbe,
+    ReleaseSigningProbe, VaultProbe,
 };
 use crate::private_files;
 use crate::proxy::{Needles, redact};
 
 mod audit_log;
 mod commit_signing;
+mod connect_items;
 mod directories;
 mod github_app;
 pub mod live;
@@ -99,6 +100,8 @@ pub struct PathFacts {
 pub trait Environment: Send + Sync {
     /// Ask Connect for the configured vault.
     async fn vault(&self) -> VaultProbe;
+    /// Validate every SSH target and API secret item in the vault.
+    async fn items(&self) -> ItemsProbe;
     /// Load the SSH CA key and drop it.
     async fn ca(&self) -> CaProbe;
     /// Load the commit signing key and drop it.
@@ -261,6 +264,11 @@ pub async fn examine(
     match &config.backend {
         BackendSettings::OnePassword(connect) => {
             let vault_found = connect_checks(env.vault().await, &connect.vault, &mut checks);
+            checks.push(connect_items::check(if vault_found {
+                Some(env.items().await)
+            } else {
+                None
+            }));
             checks.push(ca_check(if vault_found {
                 Some(env.ca().await)
             } else {
@@ -396,6 +404,16 @@ fn connect_checks(probe: VaultProbe, vault: &str, checks: &mut Vec<Check>) -> bo
                 format!("The token cannot see a vault named \"{vault}\"."),
                 "Check WARDEN_OP_VAULT, that the vault exists, and that the Connect server and \
                  this token were given access to it.",
+            ));
+        }
+        VaultProbe::Ambiguous => {
+            checks.push(Check::pass(REACHABLE, "Connect answered."));
+            checks.push(Check::pass(TOKEN, "Connect accepted the token."));
+            checks.push(Check::fail(
+                VAULT,
+                format!("The token sees more than one vault named \"{vault}\"."),
+                "Rename the others, or give this token access to warden's vault only. warden \
+                 refuses every request until one vault has the name.",
             ));
         }
         VaultProbe::TokenRefused { status } => {
