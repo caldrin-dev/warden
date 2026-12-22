@@ -3,7 +3,7 @@
 
 use sqlx::{Row as _, SqlitePool};
 use warden_broker_proto::{
-    Access, AgentName, CreateRequest, GrantAccess, GrantView, Id, TargetName,
+    Access, AgentName, CreateRequest, GrantAccess, GrantView, Id, ListedGrant, TargetName,
 };
 
 use super::revocation::{StoredEntries, commit_with_entries};
@@ -202,14 +202,17 @@ impl Requests {
     }
 
     /// The usable grants (neither revoked nor expired) of `agent`, soonest
-    /// expiry first.
+    /// expiry first, each with the goal and session label of its request. A request
+    /// that cannot be read leaves both out: it decides no access, and the agent must
+    /// still be able to see its grants and end them.
     ///
     /// # Errors
-    /// Storage failures or unreadable stored rows.
-    pub async fn grants_for(&self, agent: &AgentName) -> Result<Vec<GrantView>, RequestError> {
+    /// Storage failures or unreadable stored grants.
+    pub async fn grants_for(&self, agent: &AgentName) -> Result<Vec<ListedGrant>, RequestError> {
         let rows = sqlx::query(
-            "SELECT view FROM grants WHERE agent = ? AND revoked_at IS NULL AND not_after > ? \
-             ORDER BY not_after, id",
+            "SELECT g.view, r.body FROM grants g JOIN requests r ON r.id = g.request_id \
+             WHERE g.agent = ? AND g.revoked_at IS NULL AND g.not_after > ? \
+             ORDER BY g.not_after, g.id",
         )
         .bind(agent.as_str())
         .bind(self.clock.now())
@@ -218,7 +221,22 @@ impl Requests {
         rows.iter()
             .map(|row| {
                 let view: String = row.try_get("view")?;
-                Ok(serde_json::from_str(&view)?)
+                let body: String = row.try_get("body")?;
+                let grant: GrantView = serde_json::from_str(&view)?;
+                let request = serde_json::from_str::<CreateRequest>(&body).ok();
+                if request.is_none() {
+                    // Without the parser's error, which can quote the request.
+                    tracing::warn!(
+                        grant = %grant.grant_id,
+                        "the stored request of a live grant cannot be read"
+                    );
+                }
+                let (goal, session) = request.map_or((None, None), |r| (Some(r.goal), r.session));
+                Ok(ListedGrant {
+                    grant,
+                    goal,
+                    session,
+                })
             })
             .collect()
     }

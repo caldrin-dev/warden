@@ -393,15 +393,13 @@ pub(super) fn lock(path: &Path) -> Result<fs::File> {
 }
 
 /// Delete the cached tokens minted under `grant`, as when the grant is revoked from
-/// here. Returns whether there were any.
+/// here. Returns whether there were any. Blocks while another `warden` holds the
+/// cache.
 ///
 /// # Errors
 /// If the state directory is unusable or the file cannot be rewritten or removed.
-pub async fn discard(grant: &Id) -> Result<bool> {
-    let path = cache_path()?;
-    let grant = grant.clone();
-    tokio::task::spawn_blocking(move || rewrite_without(&path, |cache| cache.discard(&grant)))
-        .await?
+pub fn discard(grant: &Id) -> Result<bool> {
+    rewrite_without(&cache_path()?, |cache| cache.discard(grant))
 }
 
 /// Delete the cached tokens of `repositories`, whatever grant they were minted

@@ -9,9 +9,29 @@ use warden_broker_proto::offers::{
 };
 use zeroize::Zeroizing;
 
-use super::{Fetched, Repository, checkout_repository, fetch, json_output, render, run};
+use super::{Fetched, Repository, checkout_repository, fetch, json_output, json_text, render, run};
 use crate::client::{Auth, Client, OffersError, read_offer};
 use crate::{EXIT_ERROR, EXIT_USAGE, Exit};
+
+#[test]
+fn json_text_escapes_what_a_terminal_would_act_on_and_keeps_the_data() {
+    let value = serde_json::json!({
+        "na\u{202e}me": "a\u{9b}2Jb\u{7f}\u{e0041}\u{1b}\n",
+        "plain": "café",
+    });
+    // The serializer alone lets these through.
+    assert!(
+        serde_json::to_string_pretty(&value)
+            .unwrap()
+            .contains('\u{202e}')
+    );
+    let text = json_text(&value).unwrap();
+    let hidden = |c| c != '\n' && warden_broker_proto::is_hidden_char(c);
+    assert!(!text.chars().any(hidden), "{text:?}");
+    assert!(text.contains("café"), "{text}");
+    let back: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, value);
+}
 
 fn empty() -> Offers {
     Offers {
