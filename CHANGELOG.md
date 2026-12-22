@@ -6,6 +6,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The SSH code uses the stable `ssh-key` 0.7.1, with russh 0.66.2. The relay
+  offers the same algorithms as before, and a test now fixes that list.
+  `chrono`, which is unmaintained, is no longer in the build.
+
+### Security
+
+- An SSH request, or an agent's signing key, that carries a certificate under a
+  plain key's type name is refused. The type check read the certificate as the
+  Ed25519 key it is for.
+
 ## [0.27.0] - 2026-12-19
 
 Back up the broker before upgrading. This release has no database

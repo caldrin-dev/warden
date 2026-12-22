@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use russh::client::{self, AuthResult};
-use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::keys::{Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, Disconnect};
 use warden_broker_proto::UnixUser;
 
@@ -88,12 +88,6 @@ struct OnwardHandler {
     mismatch: Arc<AtomicBool>,
 }
 
-/// `key` (russh's ssh-key) as warden's ssh-key type, via its OpenSSH text.
-fn ours(key: &russh::keys::PublicKey) -> Option<ssh_key::PublicKey> {
-    let text = key.to_openssh().ok()?;
-    ssh_key::PublicKey::from_openssh(&text).ok()
-}
-
 impl client::Handler for OnwardHandler {
     type Error = russh::Error;
 
@@ -103,11 +97,10 @@ impl client::Handler for OnwardHandler {
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
         // Pinned keys only: a host certificate is not trusted here.
         let trusted = match server_public_key {
-            PublicKeyOrCertificate::PublicKey { key, .. } => ours(key).is_some_and(|key| {
-                self.pinned
-                    .iter()
-                    .any(|pinned| pinned.key_data() == key.key_data())
-            }),
+            PublicKeyOrCertificate::PublicKey { key, .. } => self
+                .pinned
+                .iter()
+                .any(|pinned| pinned.key_data() == key.key_data()),
             PublicKeyOrCertificate::Certificate(_) => false,
         };
         if !trusted {
@@ -197,42 +190,23 @@ impl client::Handler for OnwardHandler {
 /// keys, in pinned order, each once, so the target proves the key that is
 /// pinned (a target with several host keys would otherwise be asked for
 /// the relay's favourite one). RSA keys are asked for as `rsa-sha2-512` then
-/// `rsa-sha2-256`, never SHA-1 `ssh-rsa`. (russh 0.65 does not check that
-/// the target's signature uses the negotiated hash, so a holder of the
-/// pinned key could still sign with SHA-1; the key itself is pinned.) Key
-/// types the relay cannot
-/// verify (DSA, security keys) are left out.
+/// `rsa-sha2-256`, never SHA-1 `ssh-rsa`; russh refuses a signature that does
+/// not use the negotiated algorithm. Key types the relay cannot verify (DSA,
+/// security keys) are left out.
 #[must_use]
-fn host_key_algorithms(pinned: &[ssh_key::PublicKey]) -> Vec<russh::keys::Algorithm> {
-    use russh::keys::{Algorithm, EcdsaCurve, HashAlg};
+fn host_key_algorithms(pinned: &[ssh_key::PublicKey]) -> Vec<Algorithm> {
     let mut algorithms = Vec::new();
     for key in pinned {
-        let wanted: &[Algorithm] = match key.algorithm() {
-            ssh_key::Algorithm::Ed25519 => &[Algorithm::Ed25519],
-            ssh_key::Algorithm::Ecdsa { curve } => match curve {
-                ssh_key::EcdsaCurve::NistP256 => &[Algorithm::Ecdsa {
-                    curve: EcdsaCurve::NistP256,
-                }],
-                ssh_key::EcdsaCurve::NistP384 => &[Algorithm::Ecdsa {
-                    curve: EcdsaCurve::NistP384,
-                }],
-                ssh_key::EcdsaCurve::NistP521 => &[Algorithm::Ecdsa {
-                    curve: EcdsaCurve::NistP521,
-                }],
-            },
-            ssh_key::Algorithm::Rsa { .. } => &[
-                Algorithm::Rsa {
-                    hash: Some(HashAlg::Sha512),
-                },
-                Algorithm::Rsa {
-                    hash: Some(HashAlg::Sha256),
-                },
-            ],
-            _ => &[],
+        let wanted = match key.algorithm() {
+            own @ (Algorithm::Ed25519 | Algorithm::Ecdsa { .. }) => vec![own],
+            Algorithm::Rsa { .. } => [HashAlg::Sha512, HashAlg::Sha256]
+                .map(|hash| Algorithm::Rsa { hash: Some(hash) })
+                .to_vec(),
+            _ => Vec::new(),
         };
         for algorithm in wanted {
-            if !algorithms.contains(algorithm) {
-                algorithms.push(algorithm.clone());
+            if !algorithms.contains(&algorithm) {
+                algorithms.push(algorithm);
             }
         }
     }
@@ -280,6 +254,33 @@ pub(crate) async fn connect(
     timeout: Duration,
 ) -> Result<Onward, OnwardError> {
     connect_with(target, user, Login::Relay(credential), timeout).await
+}
+
+/// Offer the target `credential` for `user`, once.
+async fn log_in(
+    handle: &mut client::Handle<OnwardHandler>,
+    user: &UnixUser,
+    credential: &Login,
+) -> Result<AuthResult, OnwardError> {
+    let user = user.as_str();
+    let answer = match credential {
+        Login::Relay(RelayCredential::Key(text)) => {
+            let key = russh::keys::PrivateKey::from_openssh(text.as_str())
+                .map_err(|_| OnwardError::BadCredential)?;
+            let key = PrivateKeyWithHashAlg::new(Arc::new(key), None);
+            handle.authenticate_publickey(user, key).await
+        }
+        Login::Relay(RelayCredential::Password(password)) => {
+            handle.authenticate_password(user, password.as_str()).await
+        }
+        Login::Certificate(key, cert) => {
+            let key = PrivateKeyWithHashAlg::new(Arc::clone(key), None);
+            handle
+                .authenticate_openssh_cert(user, key, cert.as_ref().clone())
+                .await
+        }
+    };
+    answer.map_err(|_| OnwardError::Unreachable)
 }
 
 pub(crate) async fn connect_with(
@@ -341,30 +342,7 @@ pub(crate) async fn connect_with(
         Ok(Err(e)) => return Err(e),
         Ok(Ok((Err(_), _))) | Err(_) => return Err(OnwardError::Unreachable),
     };
-    let login = tokio::time::timeout(timeout, async {
-        match &credential {
-            Login::Relay(RelayCredential::Key(text)) => {
-                let key = russh::keys::PrivateKey::from_openssh(text.as_str())
-                    .map_err(|_| OnwardError::BadCredential)?;
-                handle
-                    .authenticate_publickey(
-                        user.as_str(),
-                        PrivateKeyWithHashAlg::new(Arc::new(key), None),
-                    )
-                    .await
-                    .map_err(|_| OnwardError::Unreachable)
-            }
-            Login::Relay(RelayCredential::Password(password)) => handle
-                .authenticate_password(user.as_str(), password.as_str())
-                .await
-                .map_err(|_| OnwardError::Unreachable),
-            Login::Certificate(key, cert) => handle
-                .authenticate_openssh_cert(user.as_str(), key.clone(), cert.as_ref().clone())
-                .await
-                .map_err(|_| OnwardError::Unreachable),
-        }
-    })
-    .await;
+    let login = tokio::time::timeout(timeout, log_in(&mut handle, user, &credential)).await;
     drop(credential);
     match login {
         Ok(Ok(AuthResult::Success)) => {}

@@ -52,9 +52,6 @@ pub enum HostKeyError {
     /// The blocking file work could not run to completion.
     #[error("relay host key: loading task failed")]
     Task,
-    /// The key could not be handed to the SSH server.
-    #[error("relay host key: cannot be loaded into the SSH server")]
-    Server,
 }
 
 impl From<ssh_key::Error> for HostKeyError {
@@ -87,11 +84,9 @@ impl RelayHostKey {
         Ok(self.key.public_key().to_openssh()?)
     }
 
-    /// The key as the SSH server library's type, converted through its
-    /// OpenSSH text (held in a wiped buffer).
-    pub(crate) fn russh_private_key(&self) -> Result<russh::keys::PrivateKey, HostKeyError> {
-        let text = self.key.to_openssh(LineEnding::LF)?;
-        russh::keys::PrivateKey::from_openssh(text.as_str()).map_err(|_| HostKeyError::Server)
+    /// The private key, for the SSH server. The copy is wiped on drop too.
+    pub(crate) fn private_key(&self) -> PrivateKey {
+        self.key.clone()
     }
 
     /// The public key's SHA-256 fingerprint (`SHA256:…`), for logs.

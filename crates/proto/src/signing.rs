@@ -124,6 +124,10 @@ impl SigningPublicKey {
         }
         let parsed =
             ssh_key::PublicKey::from_openssh(line).map_err(|_| SigningKeyError::Malformed)?;
+        // A certificate also parses under its key's type name.
+        if parsed.key_data().certificate().is_some() {
+            return Err(SigningKeyError::Certificate);
+        }
         // The written type and the encoded key agree (`from_openssh`
         // checks), so this only catches a type the checks above let pass.
         match parsed.algorithm() {

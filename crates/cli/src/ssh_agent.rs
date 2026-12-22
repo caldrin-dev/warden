@@ -12,7 +12,7 @@
 //! one that cannot be parsed exactly is an error.
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use ssh_encoding::{Decode, Encode, Reader as _};
+use ssh_encoding::{Decode, Decoder, Encode};
 use ssh_key::certificate::Certificate;
 use ssh_key::private::Ed25519Keypair;
 use ssh_key::public::KeyData;
@@ -71,7 +71,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AgentClient<S> {
         let reply = self
             .round_trip(&frame(REQUEST_IDENTITIES, 0, |_| Ok(()))?)
             .await?;
-        let mut body = expect(&reply, IDENTITIES_ANSWER)?;
+        let mut body = decoder(expect(&reply, IDENTITIES_ANSWER)?)?;
         let count = u32::decode(&mut body).map_err(|_| malformed())?;
         let mut identities = Vec::new();
         // Each one is read from the bounded message, so `count` cannot make
@@ -96,10 +96,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AgentClient<S> {
             0_u32.encode(out)
         })?;
         let reply = self.round_trip(&request).await?;
-        let mut body = expect(&reply, SIGN_RESPONSE)?;
+        let mut body = decoder(expect(&reply, SIGN_RESPONSE)?)?;
         let blob = Vec::<u8>::decode(&mut body).map_err(|_| malformed())?;
         ensure!(body.is_finished(), malformed());
-        let mut blob = blob.as_slice();
+        let mut blob = decoder(&blob)?;
         let signature = Signature::decode(&mut blob).map_err(|_| malformed())?;
         ensure!(blob.is_finished(), malformed());
         Ok(signature)
@@ -199,6 +199,10 @@ fn expect(reply: &[u8], wanted: u8) -> Result<&[u8]> {
         Some((&message_type, _)) => bail!("the agent answered with message type {message_type}"),
         None => Err(malformed()),
     }
+}
+
+fn decoder(bytes: &[u8]) -> Result<Decoder<&[u8]>> {
+    Decoder::from_bytes(bytes).map_err(|_| malformed())
 }
 
 fn malformed() -> anyhow::Error {

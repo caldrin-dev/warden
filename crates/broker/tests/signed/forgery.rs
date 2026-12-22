@@ -4,7 +4,7 @@
 use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use ssh_encoding::Decode as _;
+use ssh_encoding::{Decode as _, Decoder};
 use ssh_key::{Algorithm, HashAlg, PrivateKey, SshSig};
 use warden_broker::agents;
 use warden_broker::test_keys::P256;
@@ -211,7 +211,7 @@ async fn wrong_agent_or_key_refused() {
     // A blob naming bot's key around a valid signature by another key.
     let mut parts = head(broker.signed_request(&other, "bot", "GET", "/v1/grants", Vec::new()));
     let blob = STANDARD.decode(header(&parts, SIGNATURE_HEADER)).unwrap();
-    let by_other = SshSig::decode(&mut blob.as_slice()).unwrap();
+    let by_other = SshSig::decode(&mut Decoder::from_bytes(&blob).unwrap()).unwrap();
     let relabelled = SshSig::new(
         bot.public_key().key_data().clone(),
         NAMESPACE,
