@@ -522,6 +522,63 @@ def check_wrong_clock(browser, mock, origin, url, out, listed, check):
         check(f"pending: a clock {name} shows what works, in place",
               got == (True, [], reviews, reviews == 0, 1, 0), got)
 
+    # In real time, as focus and the moment the buttons rest are what is checked.
+    mock.set(200, pending_body(*PENDING_IDS, clock_wrong=True), wrong.encode())
+    page = browser.new_page()
+    page.goto(origin + PENDING_PAGE)
+    card = f'section.pending[data-request="{PENDING_IDS[1]}"]'
+    page.locator(f"{card} details").first.evaluate("(node) => { node.open = true; }")
+    page.locator(f"{card} button.deny").focus()
+    page.locator('main[data-clock="wrong"]').wait_for()
+    check("pending: details stay open when the clock goes wrong",
+          page.locator("section.pending details[open]").count() == 1
+          and page.locator(f"{card} details[open]").count() == 1, "not that one alone")
+    try:
+        page.wait_for_function(
+            "(card) => document.activeElement === document.querySelector(`${card} button.deny`)",
+            arg=card, timeout=5000)
+        focused = True
+    except PlaywrightTimeout:
+        focused = False
+    check("pending: focus stays on Deny of the same request", focused,
+          page.evaluate("document.activeElement.outerHTML.slice(0, 80)"))
+    page.goto(origin + PENDING_PAGE)
+    page.locator(f"{card} summary").first.focus()
+    page.locator('main[data-clock="wrong"]').wait_for()
+    # Past the moment after which Deny would take focus.
+    page.wait_for_function("(card) => !document.querySelector(`${card} button.deny`).disabled", arg=card)
+    page.wait_for_timeout(200)
+    check("pending: focus stays on the details of the same request, not on Deny",
+          page.evaluate("(card) => document.activeElement === document.querySelector(`${card} summary`)", card),
+          page.evaluate("document.activeElement.outerHTML.slice(0, 80)"))
+    mock.set(200, pending_body(*PENDING_IDS[1:], clock_wrong=True),
+             wrong.replace(PENDING_IDS[0], NEW_REQUEST).encode())
+    page.goto(origin + PENDING_PAGE)
+    page.locator("section.pending button.deny").first.focus()
+    page.locator('main[data-clock="wrong"]').wait_for()
+    check("pending: focus moves to the title when its request is gone",
+          page.evaluate("document.activeElement.tagName") == "H1",
+          page.evaluate("document.activeElement.outerHTML.slice(0, 80)"))
+    page.close()
+
+    mock.set(200, lambda: live_body(*grants, clock_wrong=mock.count("/grants/live") == 1))
+    page = browser.new_page()
+    page.add_init_script("""document.addEventListener('DOMContentLoaded', () => setTimeout(() => {
+      const buttons = [...document.querySelectorAll(
+        'button.revoke, button.renew, button[data-stop-rule], button[data-remove-rule]')];
+      window.resting = [buttons.filter((button) => button.disabled).length, buttons.length];
+    }));""")
+    page.goto(url)
+    page.wait_for_function("window.resting !== undefined")
+    first = page.evaluate("window.resting")
+    page.wait_for_function(
+        "performance.getEntriesByType('navigation')[0].type === 'reload' && window.resting !== undefined")
+    rested = page.evaluate("window.resting")
+    page.wait_for_function("!document.querySelector('button.revoke:disabled')")
+    check("access: the buttons rest for a moment after the clock reloads the page",
+          first[0] == 0 and rested[0] == rested[1] >= len(grants), (first, rested))
+    page.close()
+
     page = browser.new_page(viewport={"width": 320, "height": 568})
     for path in sorted(out.glob("*clock-wrong.html")):
         page.goto(f"{origin}/{path.name}")

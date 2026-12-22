@@ -2,11 +2,11 @@
 
 use maud::Html;
 
-use super::super::{access, automatic, clock_wrong, history_filtered};
+use super::super::{access, access_page, automatic, clock_wrong, history_filtered};
 use super::{NOW, active_grants, history_entries, id, idle, pending_entries};
 use crate::requests::automatic::{Rule, page_fixture};
 use crate::requests::history::{Details, Filter};
-use crate::requests::{FAR_FUTURE, HistoryEntry, LinkHosts};
+use crate::requests::{ActiveGrants, FAR_FUTURE, HistoryEntry, LinkHosts, UnreadableGrant};
 
 /// A rule with an end date, which such a clock takes to be past.
 fn rule() -> Rule {
@@ -47,7 +47,14 @@ fn history(entries: &[HistoryEntry], now: i64) -> Html {
 /// Each state, for the screenshots.
 pub(super) fn wrong_clock_pages() -> Vec<(&'static str, Html)> {
     let hosts = LinkHosts::default();
-    let grants = active_grants();
+    let grants = ActiveGrants {
+        readable: active_grants(),
+        unreadable: vec![UnreadableGrant {
+            grant_id: id(9),
+            agent: "build-agent".to_owned(),
+            not_after: NOW + 3600,
+        }],
+    };
     let rules = automatic::saved(&[rule()], FAR_FUTURE);
     vec![
         (
@@ -60,7 +67,14 @@ pub(super) fn wrong_clock_pages() -> Vec<(&'static str, Html)> {
         ),
         (
             "grants-clock-wrong",
-            access(&grants, &idle(&grants), &hosts, FAR_FUTURE, 0, &rules),
+            access_page(
+                &grants,
+                &idle(&grants.readable),
+                &hosts,
+                FAR_FUTURE,
+                0,
+                &rules,
+            ),
         ),
         (
             "automatic-clock-wrong",
@@ -117,6 +131,58 @@ fn a_rule_with_an_end_date_can_still_be_paused() {
     assert!(html.contains("Pause rule and revoke"), "{html}");
     let over = automatic::saved(&[rule()], NOW + 86_400).into_string();
     assert!(over.contains("Expired"), "{over}");
+}
+
+#[test]
+fn rules_can_be_stopped_but_not_added_or_changed() {
+    let page = |now| automatic::page(&[rule()], &[], None, now, None).into_string();
+    let saved = |now| automatic::saved(&[rule()], now).into_string();
+    for offer in ["rule-form", "Add a GitHub rule", "Edit rule"] {
+        assert!(page(NOW).contains(offer), "{offer}");
+        assert!(!page(FAR_FUTURE).contains(offer), "{offer}");
+        assert!(!saved(FAR_FUTURE).contains(offer), "{offer}");
+    }
+    for html in [page(FAR_FUTURE), saved(FAR_FUTURE)] {
+        assert!(html.contains("Pause rule and revoke"), "{html}");
+        assert!(html.contains("Remove rule"), "{html}");
+    }
+    let empty = automatic::page(&[], &[], None, FAR_FUTURE, None).into_string();
+    assert!(empty.contains("No saved rules."), "{empty}");
+}
+
+#[test]
+fn waiting_audit_entries_are_put_down_to_the_clock() {
+    let hosts = LinkHosts::default();
+    let html = super::grants(&[], &[], &hosts, FAR_FUTURE, 2).into_string();
+    assert!(html.contains("2 audit log entries"), "{html}");
+    assert!(
+        html.contains("cannot be dated while the server's clock is wrong"),
+        "{html}"
+    );
+    assert!(!html.contains("disk"), "{html}");
+}
+
+/// Its filter leaves out the grants that ran out by themselves, or it would name live
+/// ones too.
+#[test]
+fn history_filtered_by_expired_says_what_it_leaves_out() {
+    let filter = |outcome: &str| Filter {
+        outcome: outcome.to_owned(),
+        ..Filter::default()
+    };
+    let hosts = LinkHosts::default();
+    for (now, outcome, says) in [
+        (FAR_FUTURE, "expired", true),
+        (FAR_FUTURE, "denied", false),
+        (NOW, "expired", false),
+    ] {
+        let html = history_filtered(&[], &[], &hosts, &filter(outcome), 100, now).into_string();
+        assert_eq!(
+            html.contains("Grants that ran out by themselves may be missing"),
+            says,
+            "{outcome}: {html}"
+        );
+    }
 }
 
 #[test]

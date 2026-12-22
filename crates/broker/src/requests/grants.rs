@@ -1,6 +1,7 @@
 //! Grants and history: the owner's and the relay's views of them, and
 //! revoking a grant or an agent.
 
+use sqlx::sqlite::SqliteRow;
 use sqlx::{Row as _, SqlitePool};
 use warden_broker_proto::{
     Access, AgentName, CreateRequest, GrantAccess, GrantView, Id, ListedGrant, TargetName,
@@ -37,6 +38,61 @@ pub(super) const ENDED_GRANTS: &str = "\
     SELECT id, revoked_at IS NOT NULL AS revoked FROM grants \
     WHERE id IN (SELECT value FROM json_each(?2)) \
     AND (revoked_at IS NOT NULL OR not_after <= ?1)";
+
+/// The grants the owner can end.
+#[derive(Debug, Clone, Default)]
+pub struct ActiveGrants {
+    /// Those whose record can be read.
+    pub readable: Vec<ActiveGrant>,
+    /// The others. Only an unusable clock lists any.
+    pub unreadable: Vec<UnreadableGrant>,
+}
+
+impl ActiveGrants {
+    /// The id of every grant, the readable ones first.
+    pub fn ids(&self) -> impl Iterator<Item = &Id> {
+        let unreadable = self.unreadable.iter().map(|grant| &grant.grant_id);
+        self.readable
+            .iter()
+            .map(|grant| &grant.grant_id)
+            .chain(unreadable)
+    }
+}
+
+/// A grant whose record this version cannot read, such as an old one of a kind it no
+/// longer knows: what is needed to end it.
+#[derive(Debug, Clone)]
+pub struct UnreadableGrant {
+    /// Grant id.
+    pub grant_id: Id,
+    /// The agent holding it, as stored.
+    pub agent: String,
+    /// End of validity, Unix seconds.
+    pub not_after: i64,
+}
+
+fn read_active(row: &SqliteRow) -> Result<ActiveGrant, RequestError> {
+    let body: String = row.try_get("body")?;
+    let view: String = row.try_get("view")?;
+    let view = super::stored_view(&view)?;
+    Ok(ActiveGrant {
+        grant_id: parse(row, "id")?,
+        agent: parse(row, "agent")?,
+        fingerprint: parse(row, "fingerprint")?,
+        request: serde_json::from_str(&body)?,
+        release: matches!(view.access, GrantAccess::Release(_))
+            .then(|| ReleaseProgress::of(row))
+            .transpose()?,
+        access: view.access,
+        not_before: row.try_get("not_before")?,
+        not_after: row.try_get("not_after")?,
+        auto_approved: row.try_get("auto_approved")?,
+        automatic_rule: row
+            .try_get::<Option<String>, _>("rule_id")?
+            .map(|_| parse(row, "rule_id"))
+            .transpose()?,
+    })
+}
 
 impl Requests {
     /// Which of `grant_ids` are revoked or past their window now.
@@ -160,11 +216,12 @@ impl Requests {
     ///
     /// An unusable clock cannot tell which have expired: these are then the grants not
     /// revoked, latest expiry first, so that the live ones come before those that ran
-    /// out, and at most 100 of them (`LISTED_BY_WRONG_CLOCK`).
+    /// out, and at most 100 of them (`LISTED_BY_WRONG_CLOCK`). Among so many old ones,
+    /// one that cannot be read must not hide the others, so it is listed apart.
     ///
     /// # Errors
-    /// Storage failures or unreadable stored rows.
-    pub async fn active_grants(&self) -> Result<Vec<ActiveGrant>, RequestError> {
+    /// Storage failures or, by a usable clock, unreadable stored rows.
+    pub async fn active_grants(&self) -> Result<ActiveGrants, RequestError> {
         let now = self.clock.now();
         let wrong = is_unusable(now);
         // SQLite takes a negative limit as none.
@@ -191,30 +248,19 @@ impl Requests {
         if wrong {
             rows.reverse();
         }
-        rows.iter()
-            .map(|row| {
-                let body: String = row.try_get("body")?;
-                let view: String = row.try_get("view")?;
-                let view = super::stored_view(&view)?;
-                Ok(ActiveGrant {
+        let mut grants = ActiveGrants::default();
+        for row in &rows {
+            match read_active(row) {
+                Ok(grant) => grants.readable.push(grant),
+                Err(_) if wrong => grants.unreadable.push(UnreadableGrant {
                     grant_id: parse(row, "id")?,
-                    agent: parse(row, "agent")?,
-                    fingerprint: parse(row, "fingerprint")?,
-                    request: serde_json::from_str(&body)?,
-                    release: matches!(view.access, GrantAccess::Release(_))
-                        .then(|| ReleaseProgress::of(row))
-                        .transpose()?,
-                    access: view.access,
-                    not_before: row.try_get("not_before")?,
+                    agent: row.try_get("agent")?,
                     not_after: row.try_get("not_after")?,
-                    auto_approved: row.try_get("auto_approved")?,
-                    automatic_rule: row
-                        .try_get::<Option<String>, _>("rule_id")?
-                        .map(|_| parse(row, "rule_id"))
-                        .transpose()?,
-                })
-            })
-            .collect()
+                }),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(grants)
     }
 
     /// The usable grants (neither revoked nor expired) of `agent`, soonest

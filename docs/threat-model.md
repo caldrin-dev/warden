@@ -704,6 +704,8 @@ These were recorded during implementation and are accepted for this release.
   to approve or renew. Some limits remain:
   - An agent that signs its requests cannot end its own access, as its timestamp
     cannot be judged. The owner can.
+  - SSH certificates and GitHub tokens already issued work until they end, as at any
+    other time: their targets and GitHub check them, not warden. The Access page says so.
   - The Access page then also lists grants that ran out by themselves, as nothing
     tells them from live ones. It lists the 100 that end last, so the live ones come
     first; revoking some makes room for others, and `warden-server agent revoke` ends

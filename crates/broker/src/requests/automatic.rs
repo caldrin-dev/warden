@@ -255,11 +255,7 @@ impl Requests {
             if pending.is_some() || input.repositories.len() > 1 {
                 return Err(refused("edit one rule at a time"));
             }
-            let rule = self.automatic_rule(id).await.map_err(|e| match e {
-                RequestError::NotFound => refused(REVIEWED_RULE_CHANGED),
-                other => other,
-            })?;
-            Some(rule)
+            Some(self.automatic_rule(id).await?)
         } else {
             None
         };

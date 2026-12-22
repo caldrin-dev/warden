@@ -37,9 +37,9 @@ use self::end_states::{Chip, empty_icon, end_state_parts};
 pub use self::end_states::{cancelled, internal_error, not_found, not_pending, unavailable};
 pub use self::enroll::enroll;
 use self::format::{clock, ends, utc_parts, window_words};
-pub(super) use self::grants::access;
+pub(super) use self::grants::access_page;
 #[cfg(test)]
-use self::grants::grants;
+use self::grants::{access, grants};
 pub(super) use self::history::filtered as history_filtered;
 pub use self::history::history;
 pub use self::pending::pending;

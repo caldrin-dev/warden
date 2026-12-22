@@ -55,6 +55,12 @@ pub(in crate::approval) fn filtered(
                 summary { "Filter requests" }
                 (filter_form(filter))
             }
+            @if is_unusable(now) && filter.outcome == "expired" {
+                p.detail {
+                    "Grants that ran out by themselves may be missing: the server's clock \
+                     cannot tell."
+                }
+            }
             @if entries.is_empty() && limited.is_empty() {
                 p { "No requests match." }
             }

@@ -15,7 +15,8 @@ pub(super) fn warning(now: i64, still: &str) -> Html {
         @if is_unusable(now) {
             p.warning role="alert" {
                 strong { (WRONG) }
-                "Until it is set right on the server, nothing can be requested, approved or used. "
+                "Until it is set right on the server, warden lets nothing be requested, approved \
+                 or used. "
                 (still)
             }
         }
@@ -48,8 +49,8 @@ pub fn clock_wrong() -> Html {
         },
         "Nothing can be approved right now",
         &html! {
-            (WRONG) "Set it right on the server, then open this link again. You can still deny "
-            "the request under Pending."
+            (WRONG) "Set it right on the server, then open this link again. If the request is "
+            "still waiting, you can deny it under Pending."
         },
         Some(&TO_PENDING),
     );

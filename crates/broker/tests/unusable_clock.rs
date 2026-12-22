@@ -284,6 +284,82 @@ async fn the_owner_pages_say_so_and_list_what_can_be_ended() {
     }
 }
 
+/// Grants that ran out years ago are listed too, and one may be of a kind that this
+/// version no longer knows. It must not hide the others, and can be ended like them.
+#[tokio::test]
+async fn an_unreadable_old_grant_hides_nothing_and_can_be_revoked() {
+    let (broker, _, _) = with_grant().await;
+    let state = broker.state();
+    let old = "e".repeat(32);
+    for sql in [
+        "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
+                               status, created_at, expires_at)
+         SELECT ?, agent, fingerprint, 'old', body, 'old', 'approved', created_at, expires_at
+         FROM requests",
+        "INSERT INTO grants (id, request_id, agent, not_before, not_after, window_secs, view)
+         SELECT ?1, ?1, agent, not_before - 100000, not_after - 100000, window_secs,
+                json_set(view, '$.access.kind', 'withdrawn')
+         FROM grants",
+    ] {
+        sqlx::query(sql)
+            .bind(&old)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+    let live = state.requests.grants_for(&bot()).await.unwrap();
+    let live = live[0].grant.grant_id.clone();
+    let revoke = |id: &str| format!(r#"class="revoke" type="button" data-grant="{id}""#);
+
+    broker.clock.set(FAR_FUTURE);
+    let access = broker.get("/grants").await;
+    assert_eq!(access.status, StatusCode::OK, "{}", access.body);
+    for id in [live.as_str(), &old] {
+        assert!(access.body.contains(&revoke(id)), "{id}: {}", access.body);
+    }
+    assert!(access.body.contains("cannot be read"), "{}", access.body);
+    let answer = broker.get("/grants/live").await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let answer = answer.json();
+    assert_eq!(answer["grants"][0]["grant_id"], json!(live), "{answer}");
+    assert_eq!(answer["grants"][1]["grant_id"], json!(old), "{answer}");
+
+    let ended = broker
+        .post_json(&format!("/grants/{old}/revoke"), &json!({}))
+        .await;
+    assert_eq!(ended.status, StatusCode::OK, "{}", ended.body);
+    let access = broker.get("/grants").await.body;
+    assert!(!access.contains(&old), "{access}");
+    assert!(access.contains(&revoke(live.as_str())), "{access}");
+}
+
+/// A review would end in a button that can only be refused.
+#[tokio::test]
+async fn no_rule_can_be_reviewed() {
+    let broker = TestBroker::new().await;
+    broker.add_agent("bot").await;
+    let (_, token) = broker.create_request("bot", signing()).await;
+    let gone = "f".repeat(32);
+    broker.clock.set(FAR_FUTURE);
+    let link = broker.get(&format!("/approve/{token}/automatic")).await;
+    assert_eq!(link.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        link.body.contains("Nothing can be approved right now"),
+        "{}",
+        link.body
+    );
+    for path in [
+        format!("/automatic/review?agent=bot&repositories=&extras=&cap=10m&replace={gone}"),
+        format!("/automatic?edit={gone}"),
+        "/automatic?review=0".to_owned(),
+    ] {
+        let page = broker.get(&path).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}: {}", page.body);
+        assert!(page.body.contains("The server's clock is wrong"), "{path}");
+        assert!(!page.body.contains("<form class=\"rule-form"), "{path}");
+    }
+}
+
 /// Every grant that ever ran out by itself looks live by such a clock. Those that end
 /// last come first, so that the ones really live are never the ones left out.
 #[tokio::test]
@@ -304,12 +380,14 @@ async fn the_grants_that_end_last_are_listed_first_and_the_list_is_bounded() {
     ] {
         sqlx::query(sql).execute(&state.pool).await.unwrap();
     }
-    assert_eq!(state.requests.active_grants().await.unwrap().len(), 1);
+    assert_eq!(live.ids().count(), 1);
+    let still = state.requests.active_grants().await.unwrap();
+    assert!(still.ids().eq(live.ids()));
 
     broker.clock.set(FAR_FUTURE);
-    let listed = state.requests.active_grants().await.unwrap();
+    let listed = state.requests.active_grants().await.unwrap().readable;
     assert_eq!(listed.len(), 100);
-    assert_eq!(listed[0].grant_id, live[0].grant_id);
+    assert_eq!(listed[0].grant_id, live.readable[0].grant_id);
     assert!(listed.is_sorted_by(|a, b| a.not_after >= b.not_after));
     let page = broker.get("/grants").await.body;
     assert!(

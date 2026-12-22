@@ -709,7 +709,9 @@ While the server's clock cannot be read as a date, the Access, Pending, History 
 Automatic approvals pages open with a warning that says so and what still works. Access
 then lists every grant not revoked, those that end last first and 100 at most, with
 the date each was set to end instead of the time left, and Pending every request not
-decided, with Deny only. `/grants/live` and `/pending/live` carry `clock_wrong` while
+decided, with Deny only. A grant whose record cannot be read, such as an old one of a
+kind no longer known, is listed with its agent and Revoke alone, and logged. Rules can
+be paused or removed, but not added, changed or enabled. `/grants/live` and `/pending/live` carry `clock_wrong` while
 it is wrong: when that no longer matches the page, Access reloads and Pending takes its `main` from the
 server, with the buttons resting for a moment as for a new card. What was revoked or
 decided meanwhile has no time of its own, and History says "while the server's clock
@@ -741,7 +743,9 @@ fetched from `/pending` itself, so all markup comes from the server, and goes at
 end, with its buttons disabled for its first second. Messages are overlaid at the
 bottom and take the taps on them, and a tap or the Escape key dismisses one. A plain
 "Denied." fades after 8 s; a warning stays. When one goes, the buttons it may have
-covered are disabled for a second too. No refresh moves focus or scrolls. The list says
+covered are disabled for a second too. No refresh scrolls, and one moves focus only
+when it replaces all of `main`, as when the server's clock goes wrong: back to the same
+details or the same Deny, else to the title. The list says
 so when polling or a refresh fails, or polling has stopped. The empty state polls as well, and what a denial said
 survives onto it. Without script, the page is what the server rendered. No refresh ever
 replaces a token: only pressing Approve… does.

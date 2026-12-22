@@ -90,7 +90,7 @@ mod grants;
 pub(crate) mod history;
 
 pub use self::expiry::sweep_loop;
-pub use self::grants::revoke_agent;
+pub use self::grants::{ActiveGrants, UnreadableGrant, revoke_agent};
 
 /// How long a request waits for the owner, in seconds.
 const PENDING_TTL_SECS: i64 = 600;

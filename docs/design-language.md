@@ -111,7 +111,9 @@ WCAG AA contrast in both modes.
   thing under the title of Pending, Access, History and Automatic approvals (above
   the mascot on an empty page). A bold line says what is wrong, then one sentence says
   what does not work and one what still does. What cannot be done is left out, not
-  disabled: a pending card has Deny alone, across its width, and a grant no Renew.
+  disabled: a pending card has Deny alone, across its width, a grant no Renew, and a
+  rule only pause and remove. Access adds that certificates and tokens already issued
+  work until they end.
 - **Access**. Active now lists grants, their expiry, reason and live use.
   Show Auto-approved for an automatic decision and Rule linked for the
   original grant approved alongside a rule. Always approved lists saved

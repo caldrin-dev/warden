@@ -265,6 +265,50 @@ impl Interruption {
     }
 }
 
+/// The rule is paused or removed between the owner's review and their tap on Enable, or
+/// was already gone when they opened the review.
+#[tokio::test]
+async fn a_review_of_a_rule_that_changed_or_is_gone_is_about_the_rule() {
+    for change in ["pause", "delete"] {
+        let (broker, key) = start().await;
+        let request = TestBroker::pi_request("Check backups", Window::M15);
+        let (_, rule) = enable(&broker, &key, &request).await;
+        broker.enroll_soft_passkey().await;
+        let path =
+            format!("/automatic/review?agent={AGENT}&repositories=&extras=&cap=10m&replace={rule}");
+        let review = broker.get(&path).await;
+        let digest = review.body.split_once("data-digest=\"").unwrap().1;
+        let digest = digest.split_once('"').unwrap().0;
+        let changed = broker
+            .post_json(&format!("/automatic/{rule}/{change}"), &json!({}))
+            .await;
+        assert_eq!(changed.status, StatusCode::OK, "{}", changed.body);
+        let input = json!({"rule": {"agent": AGENT, "repositories": [], "cap": "10m",
+            "extras": null, "expires_at": null, "replace": rule}, "approval": null});
+        let begin = json!({"input": input, "digest": digest});
+        let refused = broker.post_json("/automatic/begin", &begin).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+        assert_eq!(
+            refused.json()["error"],
+            "the rule or its access changed after you reviewed it, so nothing was saved; reload \
+             and review it again",
+            "{change}"
+        );
+        if change == "delete" {
+            for path in [path, format!("/automatic?edit={rule}")] {
+                let gone = broker.get(&path).await;
+                assert_eq!(gone.status, StatusCode::NOT_FOUND, "{path}: {}", gone.body);
+                assert_eq!(gone.json()["error"], "this rule no longer exists", "{path}");
+            }
+            let again = broker
+                .post_json(&format!("/automatic/{rule}/pause"), &json!({}))
+                .await;
+            assert_eq!(again.status, StatusCode::NOT_FOUND, "{}", again.body);
+            assert_eq!(again.json()["error"], "this rule no longer exists");
+        }
+    }
+}
+
 /// The rule is paused between the owner's review and their passkey, or while the edit
 /// is being recorded.
 #[tokio::test]
