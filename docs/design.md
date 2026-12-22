@@ -499,8 +499,7 @@ data. It also refuses (502) a response whose `Content-Type` declares a charset
 redaction cannot read: anything but UTF-8, a list of charsets that write ASCII as
 ASCII bytes, UTF-16 and UTF-32. Names are compared without punctuation. A response
 that declares none passes, and so does an empty charset, `none`, `null` or
-`undefined`. The upstream has answered by then, so both messages say that the call may
-have taken effect, and the audit entry has the upstream's status. Redirects are **not followed** (a redirect to another origin would carry
+`undefined`. Redirects are **not followed** (a redirect to another origin would carry
 the header); the 3xx is returned to the agent. No outbound proxy is used and
 nothing is retried. Limits: request body 1 MiB, response body 1 MiB
 (`WARDEN_PROXY_MAX_RESPONSE_BYTES`, at most 64 MiB), 30 s for the whole call,
@@ -515,6 +514,15 @@ back. Over the response limit the agent gets a 502 and nothing partial.
 Upstream trouble is a 502 or 504 with a fixed message that never quotes
 upstream text. A secret that cannot be written into a header, or an HTTP
 client that cannot be built, is a 500.
+
+**A call that may have taken effect.** The HTTP client reports when TCP and TLS are up,
+just before the request is written. Every failure after that point, a 500 of the
+broker's own included, says that the call may have taken effect, to the agent and in the
+audit entry's outcome. No failure before it does: there was no connection to send the
+request on. The failure itself cannot tell, as a time limit can pass on either side. The
+broker errs towards saying it: a connection that breaks before the request is written
+counts as sent. A task that died says it too, as nobody knows how far it had come. The
+method makes no difference, because the broker cannot know what a request does.
 
 **TLS.** Strict verification with hostname checking always on, and no leaf
 pinning. By default the system roots are used. If the item has `ca_pem`,
@@ -561,7 +569,8 @@ CA), or the secret is gone or invalid, the call is a 409
 (`policy changed; request access again`) and the agent must request again. A
 grant that is revoked or expires while a call is in flight yields a 409
 (`grant revoked during the call` or `grant expired during the call`), and the
-call stops. The window and the secret value are not part of the digest.
+call stops. If it was still connecting, nothing was sent, and the message is that of a
+call refused at the start (`grant revoked` or `grant expired`). The window and the secret value are not part of the digest.
 
 **Ending a call in flight.** Each call holds a slot among the calls in flight,
 as a relay session holds its registration. Revoking a grant or an agent commits

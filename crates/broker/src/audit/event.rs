@@ -201,8 +201,9 @@ pub enum AuditEvent {
         /// Why the broker stopped the upstream call before it finished, if it
         /// did. Absent for a call that ran to its end, including one whose
         /// response was then withheld. `status` and `response_bytes` then say
-        /// how far the answer had come, and the upstream may have acted on the
-        /// call all the same.
+        /// how far the answer had come. If `outcome` ends in `during the call`,
+        /// the upstream may have acted on the call all the same; otherwise it
+        /// was stopped before it was sent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         aborted: Option<CallEnd>,
     },

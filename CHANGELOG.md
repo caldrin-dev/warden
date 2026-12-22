@@ -32,6 +32,19 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Every error of an agent's proxied call that may have reached the API says that the call
+  may have taken effect: a timeout, a lost connection, an answer refused for its
+  size, compression or charset, and an internal error of the broker. An error from
+  before anything was sent does not say so. A connection lost after it was made is
+  now `upstream connection failed`, not `upstream unreachable`, and a grant that
+  ends while the broker is still connecting is `grant revoked` or `grant expired`,
+  without `during the call`. `warden http` says the same when the broker's own
+  answer is lost or unreadable, and when it cannot write the API's answer out. A
+  failure to remove the local record of a revoked or expired grant is added to what
+  it says about the grant, and no longer replaces it and its exit code. The
+  `proxy_call` audit entry of any failed call
+  has the same message, with the upstream's status and the bytes received if an
+  answer had started.
 - The passkey enrollment page says to enter the code from your terminal, which
   holds for the local demo as well as for `warden-server enroll`.
 - The local demo guide and the README are shorter, and the commands in the
@@ -67,10 +80,6 @@ All notable changes to this project are recorded here. The format follows
   each separate directory too.
 - The log line for an item left out of the listing says why, naming the field
   and never its value.
-- When a proxied call's answer is refused for its compression or charset, the
-  502 says that the call may have taken effect. The `proxy_call` audit entry
-  of any failed call has the upstream's status and the bytes received, if an
-  answer had started.
 - The server refuses to start when one of those directories, or the
   database's, belongs to a user other than warden's and root.
 - `warden hook check` now has one limit on the directory entries and files it
@@ -119,6 +128,20 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `warden-server doctor` fails `release-app` when a repository has a release signing key
+  but no release App covers its owner, and names the repository. It passed, though every
+  release request for it was refused.
+- `warden-server doctor` lists every check it did not run when the configuration is
+  invalid. It left out the signing keys, the GitHub Apps, the local backend and the
+  waiting audit entries. The listeners are now listed as `listener`, not `listeners`.
+- The broker refuses a FIFO at `WARDEN_RELAY_HOST_KEY_PATH` instead of waiting on it
+  forever at startup.
+- `warden` shows the real error when it cannot reach the broker, or the broker fails,
+  before a GitHub request or token. It said to upgrade the broker.
+- `warden request github` revokes and names an approved grant that is not the one it
+  asked for, rather than leaving it live.
+- A relay target's `password` that holds only spaces counts as blank, like every other
+  field, and the target is refused.
 - While the server's clock is wrong, the Pending, Access, History and Automatic
   approvals pages say so and what still works. Pending and Access list everything that
   has not been ended, Access the 100 grants that end last at most, so that it can be
@@ -194,20 +217,6 @@ All notable changes to this project are recorded here. The format follows
   cannot read the value that is there.
 - `warden hook check` and the documentation suggest `token=$(warden github token …) &&
   GH_TOKEN=$token gh …`, so that `gh` does not run with its own login when warden refuses.
-- `warden-server doctor` fails `release-app` when a repository has a release signing key
-  but no release App covers its owner, and names the repository. It passed, though every
-  release request for it was refused.
-- `warden-server doctor` lists every check it did not run when the configuration is
-  invalid. It left out the signing keys, the GitHub Apps, the local backend and the
-  waiting audit entries. The listeners are now listed as `listener`, not `listeners`.
-- The broker refuses a FIFO at `WARDEN_RELAY_HOST_KEY_PATH` instead of waiting on it
-  forever at startup.
-- `warden` shows the real error when it cannot reach the broker, or the broker fails,
-  before a GitHub request or token. It said to upgrade the broker.
-- `warden request github` revokes and names an approved grant that is not the one it
-  asked for, rather than leaving it live.
-- A relay target's `password` that holds only spaces counts as blank, like every other
-  field, and the target is refused.
 - The Back to Access and View rule history links on the automatic approvals
   pages are readable in dark appearance and are full-height touch targets.
 
@@ -218,6 +227,9 @@ All notable changes to this project are recorded here. The format follows
   compares the App ids and the private keys. See [Upgrading](docs/upgrading.md#1password-items-and-signing-keys).
 - The broker removes the second link to the relay's host key that a crash during its
   creation could leave next to it, at a later start.
+- The broker reads at most 32 request bodies at once with one agent's key
+  before their signatures are verified, and answers 503 beyond that, so that
+  slow bodies sent with one key cannot hold all of the agent API's connections.
 - The broker finds the agent of a signed request by the public key in its
   signature. A request whose key is not enrolled gets a 401 before its body is
   read, and the answer no longer depends on whether the agent it names exists.

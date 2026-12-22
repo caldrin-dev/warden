@@ -90,7 +90,7 @@ impl Sshd {
     /// an Ed25519 host key.
     ///
     /// # Panics
-    /// If `sshd` is missing or does not start listening within 10 s.
+    /// If `sshd` is missing or does not start listening within [`HANG`].
     #[must_use]
     pub fn start(login: &SshdLogin) -> Self {
         Self::start_with(login, &[HostKeyType::Ed25519])
@@ -102,7 +102,7 @@ impl Sshd {
     ///
     /// # Panics
     /// If `sshd` or `ssh-keygen` is missing or fails, or `sshd` does not
-    /// start listening within 10 s.
+    /// start listening within [`HANG`].
     #[must_use]
     pub fn start_with(login: &SshdLogin, host_keys: &[HostKeyType]) -> Self {
         assert!(!host_keys.is_empty(), "an sshd needs a host key");
