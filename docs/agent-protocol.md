@@ -1182,6 +1182,9 @@ Which grant a token comes from, when several cover the repository (one per set o
   `Retry-After` header: no live grant covers the call, and the agent has made 10 such
   calls (by default) in the last 10 minutes that checked an automatic approval, refused
   and failed ones included. This limit is apart from the one on new requests.
+- `429` `{"error":"too many GitHub token calls: …"}` with a `Retry-After` header: the agent
+  has made 600 calls that the device cache may answer (`?cache=reuse`, `?cache=refresh` or
+  `POST /v1/github-read-token`) within a minute, over all its sessions.
 - `503` `{"error":"GitHub could not issue a token; try again later"}`, or `{"error":"secret
   backend unavailable"}`. Nothing GitHub said is passed on.
 - `500`: no token, as with an entry that cannot be written to the audit log.

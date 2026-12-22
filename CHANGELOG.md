@@ -26,6 +26,13 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- GitHub token calls that the broker's device cache may answer are limited to 600 a
+  minute per agent. Past that they get a `429` that says when to try again.
+- A GitHub token call past the hourly limit no longer reads the App's item. One
+  that names no permissions counts towards that limit even if 1Password cannot be read.
+- The SSH relay limits how often connections that do not log in may come: 100 at
+  once and then 5 a second per address, 200 and then 10 a second overall. Connections
+  that log in do not count.
 - The passkey enrollment page says to enter the code from your terminal, which
   holds for the local demo as well as for `warden-server enroll`.
 - The local demo guide and the README are shorter, and the commands in the

@@ -1,5 +1,13 @@
 # Security assessment
 
+**2026-12-22, token calls and relay reconnections.** GitHub token calls under a live
+grant are now counted per agent before the App's item is read, those the device cache
+answers included, so one agent key can no longer make the broker read it without a limit
+(risk 13, rating unchanged). The policy is still read at each use. The relay also limits
+how often connections that do not log in may come, per address and overall, which
+bounds how much input from peers without a grant reaches the SSH library. A flaw there
+that takes a single connection is not affected. No rating changes.
+
 **2026-12-22, offers listing.** The broker keeps the answer of
 `GET /v1/offers` for a minute, or 5 seconds when something could not be
 read, and shares it between agents. An agent key can no longer make it read

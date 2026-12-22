@@ -738,6 +738,17 @@ These were recorded during implementation and are accepted for this release.
     that fail while GitHub is down do not stop the agent's requests, which several
     sessions can share. These calls ring nobody. After a downgrade to 0.27.0 or earlier,
     the broker drops the places of these calls, so this allowance starts afresh once.
+  - **Token calls under a live grant are counted before the App is read.** A token is
+    given out only under the policy as it is then, one from the
+    [device cache](trusted-devices.md) included, so every such call reads the App's item
+    in 1Password. The policy is not kept to save those reads: a kept one would let a token
+    out after the App was removed or its permissions changed. Instead, a call the
+    cache may answer takes one of 600 a minute per agent before the first read, and any
+    other takes one of the 60 mints an hour before it. Both bound the reads one agent
+    can cause, at a few for each call. The 600 are counted in memory, so a restart of the
+    broker resets them, and a fixed minute lets an agent make up to twice as many around
+    the end of one. The refusal says when to try again and is audited as
+    `github_token_refused`, written one by one up to 30 a minute and counted beyond that.
   - **Refused requests are not free.** The limits are checked before the policy, so
     a request over them does not read 1Password Connect. It still reads the shared
     database and, for a signed request, verifies a signature and stores a nonce,
@@ -1032,6 +1043,19 @@ These were recorded during implementation and are accepted for this release.
   can fill the login slots for a few seconds at a time (10 s login timeout, 3
   attempts). It does not let anyone in. The tailnet policy decides who can
   reach the port; grant it to the agent machines only.
+- **Reconnecting without logging in is paced.** Connections that end without a login may
+  come 100 at once and then 5 a second from one address, and 200 at once and then 10 a
+  second overall; any beyond that are closed before the SSH library reads a byte. This
+  bounds how much input a peer without a grant can have parsed. It does not stop a flaw
+  that one connection is enough for. A connection that logs in does not count, so agents
+  that open many sessions, such as `scp` or Ansible runs, never reach the pace, however
+  many share an address. It makes shutting others out no easier: holding the 5 places of
+  one address takes one connection every 2 seconds, and using up its pace takes 5 a second.
+  Both ease within seconds of the peer stopping. Refused connections do not count, so
+  they cannot prolong it. IPv6 addresses are paced one by one, not per /64 network: all
+  nodes of a tailnet can share one, so that one node could use up the pace of the others.
+  A peer that has many addresses still meets the overall pace, which also keeps
+  the addresses held in memory to a few hundred.
 - **Fail closed when state cannot be read.** The relay checks the grants of
   its live sessions every second, each check bounded to 1.5 s. If none
   succeeds for 10 s, every relayed session ends (reason

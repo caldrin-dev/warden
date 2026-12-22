@@ -655,6 +655,28 @@ async fn unreachable_repository_costs_the_hourly_budget() {
     assert_eq!(mint_calls(&upstream).len(), 1);
 }
 
+/// Past the hour's tokens, a call is refused before the App's item is read, whether
+/// or not it names permissions.
+#[tokio::test]
+async fn mints_over_the_hourly_limit_read_no_app() {
+    let upstream = fake_github().await;
+    let (broker, key) =
+        configured(TestBroker::with_github(super::api_of(&upstream), 1).await).await;
+    approve(&broker, &upstream, "bot", Window::D30).await;
+    upstream.script_github_token(created(&broker, TOKEN));
+    assert_eq!(mint(&broker, &key).await.status, StatusCode::OK);
+
+    let reads = broker.backend.github_item_reads();
+    for body in [
+        json!({"repository": REPO_A}),
+        json!({"repository": REPO_A, "permissions": "contents:read"}),
+    ] {
+        let resp = broker.api_post_json(&key, "/v1/github-token", &body).await;
+        assert_refused(&broker, &resp, StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT);
+    }
+    assert_eq!(broker.backend.github_item_reads(), reads);
+}
+
 #[tokio::test]
 async fn old_cli_body_says_upgrade() {
     let (broker, upstream, key, _) = granted().await;

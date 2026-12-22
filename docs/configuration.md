@@ -139,6 +139,11 @@ count as a new request. A call over this limit is recorded as `github_token_refu
 like any refused token call, without the `request_limited` entry and the notification
 described below.
 
+On a [trusted device](trusted-devices.md), the broker answers most
+`POST /v1/github-token` calls from its cache, and checks the App's item in 1Password each
+time. An agent may make 600 such calls a minute, over all its sessions, before the broker
+refuses them until the minute is over. This is fixed, and recorded in the same way.
+
 An agent over a limit gets `429` with a `Retry-After` header and a message
 saying how long to wait. A request held back by the limit on new requests waits
 for the window at most, so 10 minutes by default and an hour at the highest

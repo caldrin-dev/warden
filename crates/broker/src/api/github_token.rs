@@ -238,6 +238,7 @@ async fn attempt(
     let (request, active) = authorize(state, agent, authenticated_key, body, seen).await?;
     let wanted = request.permissions.as_ref();
     let owner = request.repository.owner();
+    let mint_taken = charge(state, agent, mode, wanted).await?;
     let mint = state.requests.github_mint_set(&active, wanted).await?;
     let permissions = narrowed(wanted, mint)?;
     let default = wanted.is_none().then_some(&permissions);
@@ -270,8 +271,8 @@ async fn attempt(
     } else {
         // Request-all can contact GitHub while loading the App or its policy.
         // Charge before either lookup, after ruling out a device cache hit.
-        if !state.requests.take_mint(agent).await? {
-            return Err(refused(StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT));
+        if !mint_taken {
+            take_mint(state, agent).await?;
         }
         if active.grant.scheduled.is_some() {
             check_read_policy(state, owner, &permissions).await?;
@@ -335,6 +336,37 @@ async fn attempt(
         repository_id: repository.id,
         permissions: Some(minted.granted.clone().into()),
     })
+}
+
+/// Charge `agent` for a call before it first reads the App's item, or refuse it. The
+/// policy is read at each use, a reused token's included, so every call that can read it
+/// is charged for something. True if the call's mint is taken: one that no cache answers
+/// always mints, and reads the default at once if it names no permissions. One that names
+/// some reads nothing before its mint is taken.
+async fn charge(
+    state: &AppState,
+    agent: &AgentName,
+    mode: Mode,
+    wanted: Option<&PermissionSet>,
+) -> Result<bool, Failure> {
+    if mode != Mode::Direct {
+        state.requests.take_token_call(agent)?;
+        return Ok(false);
+    }
+    if wanted.is_some() {
+        return Ok(false);
+    }
+    take_mint(state, agent).await?;
+    Ok(true)
+}
+
+/// Take one of `agent`'s mints for this hour, or refuse.
+async fn take_mint(state: &AppState, agent: &AgentName) -> Result<(), Failure> {
+    if state.requests.take_mint(agent).await? {
+        Ok(())
+    } else {
+        Err(refused(StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT))
+    }
 }
 
 async fn check_read_policy(
