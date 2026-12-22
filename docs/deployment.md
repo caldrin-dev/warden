@@ -940,6 +940,84 @@ The Connect data directory (`connect-data`) is a cache that Connect
 rebuilds; the credentials file can be reissued with
 `op connect server create`. Back up neither with warden's data.
 
+### Archive the audit log
+
+warden never rotates `audit.jsonl`, and refuses a log that was moved,
+emptied or cut, also after a restart, so **keep `logrotate` and similar tools away from
+it**, `copytruncate` included. To start a new file, stop warden first, and check the log
+once nothing adds to it any more:
+
+```sh
+docker compose stop warden
+docker compose run --rm warden audit verify   # note the number of entries
+sudo mv ./data/audit.jsonl /backup/audit-2026-01-31.jsonl
+docker compose run --rm warden audit accept   # shows the last entry, changes nothing
+docker compose run --rm warden audit accept --last-entry <number>
+docker compose start warden
+```
+
+The number is the one `audit verify` counted: if it is not, stop and find out why. One
+case is normal: after a crash between the write to the log and the write to the database,
+the log is one entry ahead. Then put the file back, start and stop warden once, which
+brings them level, and begin again.
+
+`audit accept` creates the new file, whose chain starts again at entry 1. That entry,
+`audit_log_accepted`, holds the number and hash of the archive's last entry. Keep the
+archives somewhere the warden host cannot modify.
+
+Mount the data directory into the container, as this guide does, not `audit.jsonl` on its
+own: a file mounted alone stays in the container when the host moves or replaces it. The
+server then notices a file that was deleted or replaced, but not one that was only renamed.
+
+### If the audit log was cut or replaced
+
+The database keeps the number and hash of the last entry in the log. The server and the
+`warden-server` commands that write to the log check, when they open it and before each
+entry they add, that it holds that entry. A running server also checks that the file at
+`WARDEN_AUDIT_PATH` is still the one it opened.
+If not, it adds nothing. No request can be created or approved, and no proxied call or
+relay session can start; [revoking still works](threat-model.md#what-the-audit-log-can-miss),
+also with `warden-server agent revoke`, and its entries wait in the database. The grants
+page then warns that entries are not in the log. The server's log has
+an error, `the audit log does not follow the last entry known here`, with the reason and
+that entry's number in `last_entry`. A server that is restarted does not start, and says
+which entry is missing.
+
+**Do not run `audit accept` to clear it** before you know what happened: it gives up what
+is missing. Instead:
+
+1. Save the server's log, which has every entry it wrote, and a copy of the file as it is
+   now. If the file was moved, save that one too.
+2. Find what changed it: a rotation tool, a restored backup, a person. If nothing explains
+   it, treat the host as compromised: whoever can write this file can also read warden's
+   database.
+3. Stop warden and put the whole log back: the file that was moved, or the copy that was
+   shipped off the host. A restored copy must belong to warden's user, 65532 in the image,
+   and be private to it:
+
+   ```sh
+   sudo chown 65532:65532 ./data/audit.jsonl
+   sudo chmod 0600 ./data/audit.jsonl
+   ```
+
+4. `docker compose run --rm warden audit verify` must pass: it checks the chain and that the
+   log holds the last entry the database knows.
+5. Start warden. It writes the entries that waited in the database, with a note that they
+   are late.
+
+If no whole copy is left, keep these together, off the host: the damaged file, the server's
+log, the number in `last_entry` and the date. The server's log is then the only place that
+has the missing entries. Then move the damaged file away and accept a new log, as in
+[Archive the audit log](#archive-the-audit-log).
+
+### Restoring an older backup
+
+Restore the database and the audit log from the same backup. A database older than the log
+is accepted, because the log still holds the entry it knows. A log older than the database
+is refused, as above. So is the current log if the database is from before the log was last
+archived. `audit accept` then names the last entry known when that backup was made: check
+that the archive holds an entry with that number and hash, then accept it.
+
 ### Upgrades
 
 For [file-managed GitHub approvals](github-app.md#file-managed-approvals),

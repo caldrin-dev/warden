@@ -643,6 +643,27 @@ async fn e2e_sigterm_withdraws_the_request_like_ctrl_c() {
     assert_eq!(statuses, ["cancelled"]);
 }
 
+/// The harness may be gone, and its end of stderr with it, when the signal comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_sigterm_withdraws_the_request_when_stderr_is_closed() {
+    let s = setup().await;
+    let mut child = spawn_request(&s.cli, &[]);
+    drop(wait_for_waiting_line(&mut child).await);
+    rustix::process::kill_process(
+        rustix::process::Pid::from_child(&child),
+        rustix::process::Signal::TERM,
+    )
+    .unwrap();
+    let out = tokio::task::spawn_blocking(move || child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(130));
+    let history = s.broker.state().requests.history(10).await.unwrap();
+    let statuses: Vec<&str> = history.iter().map(|e| e.status.as_str()).collect();
+    assert_eq!(statuses, ["cancelled"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn e2e_request_refused_by_a_pending_one_prints_a_working_cancel() {
     let s = setup().await;

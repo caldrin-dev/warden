@@ -368,10 +368,11 @@ These rules keep the owner's approval meaningful and the audit trail true.
   for what is already granted teaches them to approve without reading. A session
   uses a grant its own request printed when that grant's goal covers the work. It
   uses another session's grant only when that grant cannot do harm (see
-  [Ending a grant](#ending-a-grant)) and is for the same target and user, or the
-  same repository: `warden status` shows neither goals nor an API grant's methods
-  and path, so the session cannot check more than that. It never uses another
-  session's grant that can do harm, and asks for its own. Otherwise it requests
+  [Ending a grant](#ending-a-grant)), its goal covers the work, and it is for the
+  same target and user, the same repository, or an API secret with the methods
+  and path needed. `warden status` shows all of these; an older broker does not
+  give the goal, and then a session uses only its own grants. It never uses
+  another session's grant that can do harm, and asks for its own. Otherwise it requests
   access for the task in front of it, right before it needs it, and never "in
   case it is needed".
 - **Revoke what can do harm, let the rest run out.** See
@@ -559,8 +560,9 @@ Ctrl-C after approval, while the CLI installs the grant, exits 130 at once
 and names the grant: run `warden revoke <grant>` if you do not want it.
 
 SIGTERM, which a harness sends to end a command, does what Ctrl-C does
-throughout, exit code included. SIGKILL cannot be handled: the request it
-leaves expires on its own.
+throughout, exit code included. Closing the terminal (SIGHUP) or SIGKILL ends
+`warden request` at once, without withdrawing anything: the request it leaves
+stays pending until the owner answers it, you cancel it, or it expires.
 
 `warden request ssh` checks the local directories it needs, and that it can run
 `ssh-agent`, before it asks the owner, and exits 1 without making a request if it
@@ -655,6 +657,9 @@ cached one, or `--fresh`) the CLI refuses a broker that does not announce
 for the default set; a set that names an extra the grant does not hold is then refused, so
 ask with `warden request github --extra-permissions` first. The CLI caches a narrowed token apart from the
 default-set one, and `--fresh` mints a new token instead of serving the cached one.
+
+Rerunning a workflow, the second example below, works only if `warden list` offers `actions:write`
+and the grant was requested with it. Otherwise tell the owner.
 
 A plain `git push` or `gh` call gets the default set, never an extra permission: name the extra on
 the command that needs it. For git, the credential helper reads `WARDEN_GITHUB_PERMISSIONS`, in the
@@ -798,6 +803,31 @@ two are bound to what the owner approves.
 OS user with the same key, so any of them can state any label, and it does not stop
 one session from using another's grant ([issue #49][i49]). Separating sessions
 takes separate OS users and agent keys.
+
+**Grants are shared, so a revoke ends one for every session.** Grants belong to the
+agent. `warden status` shows, for each grant under `broker grants:`, the session label
+and the goal of the request, and for an API grant its methods and path. `warden revoke`
+refuses, with exit 1 and the holder's label, a grant requested under another label than
+this session's (`--session`, or `WARDEN_SESSION`), or under none when this session has
+one, or the reverse:
+
+- A session that named itself with `--session` on the request gives the same
+  `--session` to `warden revoke`. So does one whose label has changed since.
+- `--other-session` ends the grant whatever its label. Use it for a grant that was
+  misused, and for one that can do harm, that only this session used and that shows no
+  session: a grant the owner renewed or a rule issued automatically has no label, even
+  if the session that uses it has one.
+- An invalid `WARDEN_SESSION` stops `warden revoke` too (exit 64), with the grant still
+  live. Either option gets past it, as neither reads the variable.
+
+This prevents accidents only, as a label is a claim. `warden revoke` goes ahead if the
+broker cannot say who asked, because it cannot be reached, is older than these fields or
+cannot read the stored request. It also goes ahead if there is no answer within 3 seconds,
+as when the Keychain or `ssh-agent` that holds the agent's key waits for a person.
+
+Ctrl-C, SIGTERM or closing the terminal (SIGHUP) while `warden revoke` waits still removes
+the grant from this machine, then exits 130. The message says if something could not be
+removed. The broker may still have the grant: run the same command again.
 
 **Only one request per agent and target can be pending, whatever the label.** A
 second session asking for the same thing gets the first one's request back. Its
@@ -1150,6 +1180,10 @@ Revoke a grant right after use, also when the task failed, when it can do harm:
 warden revoke <grant-id>
 ```
 
+A revoke ends the grant for every session of the agent, so `warden revoke` refuses
+one that another session asked for. See
+[Telling sessions apart](#telling-sessions-apart).
+
 Let the other grants run out on their own: SSH as a user that cannot run `sudo`,
 read-only API grants, commit signing and GitHub grants with no sensitive
 permission. Their window bounds them, and revoking one only makes the owner
@@ -1158,13 +1192,18 @@ each approval needs.
 
 Grants belong to the agent, not to a session: every session of the agent uses the
 same ones (see [Known limits](#known-limits)), and a revoke ends the grant for all
-of them. A session revokes only a grant its own request printed, with one
-exception: any grant used by mistake, or that someone else may have misused, is
-revoked at once, whoever asked for it, and the owner is told.
+of them. A session revokes only a grant its own request printed, with two
+exceptions. A grant that can do harm, that only this session used and that shows no
+session label is revoked after use. Any grant used by mistake, or that someone else may
+have misused, is revoked at once, whoever asked for it, and the owner is told.
 
 This revokes the grant on the broker, stops its local `ssh-agent` and
 removes the local record of an `api` grant. Relay sessions on the grant end
-within seconds.
+within seconds. If the local record of an SSH grant is missing or damaged, the CLI cannot
+tell which process its `ssh-agent` is: it makes that agent forget the key instead of
+stopping it, removes the rest, and exits 1 saying what may be left. It does the same when
+it may not connect to the agent, as in a sandbox, except that the agent may then keep the
+key until the grant's end.
 
 - **Certificates already issued stay valid on the target** until they
   expire: the target checks them offline. Short windows limit that, so
@@ -1195,7 +1234,7 @@ is reported once on stderr and never stops the command.
 | 8 | The broker stopped a `warden http` call that was out, because it could not read the grant's state. No response came back, and the API may have acted on the call: find out before repeating one that changes something. The grant stays; if this repeats, tell the owner. |
 | 22 | `warden http --fail` got an upstream status of 400 or more. The body is still written to stdout. |
 | 64 | Wrong arguments: nothing ran. The message on stderr shows the usage. Fix the command and run it again. |
-| 130 | Interrupted with Ctrl-C or SIGTERM while `warden request` waited; the pending request it made was cancelled, or left to expire if the broker did not answer in time or a second interruption came; a request made elsewhere is left pending. Also an interruption while an approved grant was being installed; the message names the grant to revoke. |
+| 130 | Interrupted with Ctrl-C or SIGTERM while `warden request` waited; the pending request it made was cancelled, or left to expire if the broker did not answer in time or a second interruption came; a request made elsewhere is left pending. Also an interruption while an approved grant was being installed; the message names the grant to revoke. A closed terminal ends `warden request` without this code and without cancelling. `warden revoke` exits 130 after Ctrl-C, SIGTERM or a closed terminal, once it has removed what this machine keeps of the grant. The broker may still have the grant: run the same command again. |
 
 A broker error includes being over the [request limits](configuration.md#request-limits):
 an agent can have 5 requests pending and make 10 new ones per 10 minutes by

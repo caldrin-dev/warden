@@ -569,6 +569,34 @@ async fn live_grant_whose_agent_is_gone_is_named_to_be_revoked() {
     assert!(refused("ssh").contains("none was requested"));
 }
 
+/// Where the CLI put the agent's socket is all that leads to it once the grant's
+/// record is damaged. The key goes all the same, and the broker's grant with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn revoke_with_a_damaged_record_finds_the_agent() {
+    let s = setup().await;
+    let grant = request_and_approve(&s).await;
+    let dir = s.cli.root.path().join(STATE_DIR).join("warden/grants");
+    let file = dir.join(&grant).join("grant.json");
+    let record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let socket = PathBuf::from(record["socket"].as_str().unwrap());
+    assert_eq!(socket.parent(), Some(socket_dir(&s.cli).as_path()));
+    fs::write(&file, "{").unwrap();
+
+    let revoked = s.cli.run(&["revoke", &grant]);
+    // The CLI does not know the agent's process, so it leaves it running.
+    let pid = i32::try_from(record["pid"].as_i64().unwrap()).unwrap();
+    let pid = rustix::process::Pid::from_raw(pid).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+
+    let said = String::from_utf8(revoked.stderr).unwrap();
+    assert_eq!(revoked.status.code(), Some(1), "{said}");
+    assert!(said.contains("the broker revoked the grant"), "{said}");
+    assert!(said.contains("holds no key"), "{said}");
+    assert!(!socket.exists() && !dir.join(&grant).exists(), "{said}");
+    let live = s.broker.state().requests.active_grants().await.unwrap();
+    assert!(live.is_empty(), "the grant is still live");
+}
+
 /// A grant that cannot be installed once approved is of no use to anyone, as its
 /// key is gone: the command revokes it and names it.
 #[tokio::test(flavor = "multi_thread")]

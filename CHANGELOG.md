@@ -14,6 +14,14 @@ All notable changes to this project are recorded here. The format follows
 - A release signing item can be a 1Password SSH Key item: warden reads the item's own
   private key field. A custom `private_key` field still works. An item with two
   different keys is refused ([#226](https://github.com/caldrin-dev/warden/issues/226)).
+- `warden status` shows the goal and session label of each of the agent's live
+  grants, and the methods and path of an API grant. `GET /v1/grants` returns the
+  `goal` and `session` for it; an older broker or CLI works without them.
+- `warden-server audit accept` takes a new audit log after the old one was archived, or
+  what is left after a loss. It first says what is missing, and the log then records it.
+- `warden-server audit verify` also checks that the log holds the last entry the database
+  knows, when `WARDEN_DB_PATH` is set. It fails if that database is missing or cannot be
+  read.
 
 ### Changed
 
@@ -54,6 +62,22 @@ All notable changes to this project are recorded here. The format follows
   the repository out, `warden list` says it could not be read, and both still
   print everything else. The limit is separate from the one on GitHub tokens,
   and names that differ only in case now share one answer (#254).
+- `warden revoke` refuses a grant that another session of the agent asked for,
+  because a revoke ends it for every session, and says which session that is.
+  Pass `--session` with the label used on the request, or `--other-session` to
+  revoke it all the same. It spends at most 3 seconds finding out whose grant it
+  is, then goes ahead.
+- Ctrl-C, SIGTERM or a closed terminal during `warden revoke` still removes the
+  grant from this machine, then exits 130.
+- `warden revoke` removes an SSH grant whose local record is missing or damaged: it
+  makes the grant's `ssh-agent` forget the key and says what may be left. When the
+  broker call and the local cleanup both fail, it reports both.
+- A command that is done no longer waits for work that is still blocked, such as a
+  Keychain prompt or a name lookup.
+- `warden status` shows a session label in quotes.
+- The agent instructions let a session reuse another session's harmless grant
+  only when its goal covers the work, and say that rerunning a workflow needs
+  `actions:write` to be on offer.
 - New requests refuse free text (goal, session label, working directory) with
   a space other than U+0020, a blank, unassigned or private-use character, more
   than 4 combining marks in a row, or a combining mark or emoji presentation
@@ -80,6 +104,9 @@ All notable changes to this project are recorded here. The format follows
 - When GitHub refuses a token because the App's installation no longer holds
   permissions of the grant, the refusal names them instead of saying that the
   repository may be unreachable (#284).
+- One waiting audit entry that cannot be written, for example after a downgrade, no
+  longer keeps those after it out of the audit log. The grants page still warns about it.
+  Later revocations that are on record no longer report that they are not.
 - A release published while the audit log cannot be written is still compared
   with what was checked, and the owner is still told when it differs. When it
   does not, the answer says that the release is out and only its audit entry is
@@ -124,6 +151,14 @@ All notable changes to this project are recorded here. The format follows
   `ssh` commands in the agent protocol do the same.
 - The Connect and ntfy tokens read from `*_FILE` settings are no longer copied
   into memory that is not wiped while the configuration is read.
+- The broker no longer adds to an audit log that was cut, emptied, moved, replaced or
+  restored from an older copy. The database now keeps the last entry of the log (new
+  migration 0018), and the server and every `warden-server` command that writes to the log
+  refuse one without it, also after a restart. What gives access is refused until the log
+  is put back; revoking still works, and its entries wait in the database. Do not rotate
+  the log while warden runs: the deployment guide now says how to
+  [archive it](docs/deployment.md#archive-the-audit-log) and
+  [recover](docs/deployment.md#if-the-audit-log-was-cut-or-replaced).
 - The ntfy topic URL is redacted in debug output, like the webhook URL. Both
   URLs are redacted, not wiped from memory.
 - The signing key fingerprint printed after a commit signing approval is
@@ -137,6 +172,8 @@ All notable changes to this project are recorded here. The format follows
 - The broker and the demo now bundle SQLite 3.54.1, which fixes RUSTSEC-2026-0459
   (CVE-2026-119375), and `cargo deny` no longer exempts that advisory (#197). This
   change needs no database migration.
+- `warden list --json` writes control and invisible characters in the broker's
+  answer as `\u` escapes, so they do not reach the terminal. The data is unchanged.
 
 ## [0.27.0] - 2026-12-19
 

@@ -195,7 +195,8 @@ there.
 | `agent set-key <name> '<line>'` | Switches a non-device agent to key-signed requests, or replaces its signing key. Its bearer key or previous key stops working at once. | same as `agent add <name>` |
 | `agent list` | Lists agents: name, creation time, `active` or `revoked@<time>`, the authentication kind and its identity (`device:<name>`, an SSH fingerprint or `-` for a bearer key). | `WARDEN_DB_PATH` |
 | `agent revoke <name>` | Disables the agent, ends its pending requests and grants, and ends its relay sessions. A running server notices within about 30 seconds for waiting clients and within seconds for relay sessions. It revokes even if the audit log cannot be used, then prints the entries that could not be written and exits with an error; a running server writes them once the log works. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` |
-| `audit verify` | Checks the audit log's hash chain and prints the number of entries. | `WARDEN_AUDIT_PATH` |
+| `audit verify` | Checks the audit log's hash chain and prints the number of entries. With `WARDEN_DB_PATH`, also checks that the log holds the last entry the database knows, and says if entries are waiting there. It fails if that database is missing or cannot be read, and says so if the database knows no entry yet. Without it, a log cut at the end of an entry passes. | `WARDEN_AUDIT_PATH`, `WARDEN_DB_PATH` (optional) |
+| `audit accept [--last-entry <number>]` | Accepts a log that does not hold the last entry the database knows: a new one after you [archived the old](deployment.md#archive-the-audit-log), or what is left after a loss. Stop warden first. Without `--last-entry` it changes nothing, says what is missing and exits with an error. With the number it showed, it adds an `audit_log_accepted` entry naming the missing one. It creates the log if there is none, and refuses one that does not verify. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` |
 | `healthcheck` | Requests `/healthz` on `WARDEN_API_LISTEN` (loopback when it is `0.0.0.0`); exits 0 when healthy, 1 otherwise. For container health checks. | `WARDEN_API_LISTEN` (optional) |
 
 Agent names match `^[a-z0-9][a-z0-9-]{0,31}$`. A key belongs to one agent,
@@ -309,7 +310,7 @@ on a private network. Any other scheme is refused.
 | Path (default) | Holds |
 |----------------|-------|
 | `WARDEN_DB_PATH` (with `-wal` and `-shm` files) | Requests, grants, agents, passkeys, enrollment codes, nonces. SQLite in WAL mode. |
-| `WARDEN_AUDIT_PATH` | The audit log: one JSON object per line, each with the hash of the previous one. Every entry is also logged on stdout. |
+| `WARDEN_AUDIT_PATH` | The audit log: one JSON object per line, each with the hash of the previous one. Every entry is also logged on stdout. Do not rotate, truncate or replace it while warden runs: see [Archive the audit log](deployment.md#archive-the-audit-log). |
 | `/data/audience` | The audience id. |
 | `/data/relay_host_ed25519` | The relay's host key. |
 
@@ -409,8 +410,8 @@ requires a reachable broker and a live grant.
 | `warden prime [--brief]` | Prints instructions for an agent: when and how to ask warden for access, from the copy of [Instructions for an agent](agent-instructions.md) built into the CLI, with what this broker offers in place of the list and only the sections for what it offers. In a checkout whose `origin` is on `github.com` it adds what applies to that repository. `--brief` prints the short form for a session-start hook and does not ask about the repository. Gives the broker 3 seconds in all and always exits 0: when the broker cannot be reached, does not answer in time, cannot read its policy, refuses the call or is too old, it prints the rules and a line saying which; with no configuration, one line saying warden is not set up. See [Instructions to give an agent](agent-usage.md#instructions-to-give-an-agent). |
 | `warden hook check` | Reads a Claude Code `PreToolUse` event on standard input and, when the shell command goes around warden, prints the hook's answer (deny, ask or a note), by the `[hook]` settings. Makes no network call, reads the offers cache and answers within the hook's 2 s timeout, and exits 0 whatever happens. See [The `[hook]` table](#the-hook-table) and [Agent hooks](agent-usage.md#agent-hooks). |
 | `warden hook session-start` | Prints what `warden prime --brief` prints, then the owner's rules file, and saves what the broker offers for `warden hook check`. Keeps `prime`'s 3 s broker limit and always exits 0. See [Agent hooks](agent-usage.md#agent-hooks). |
-| `warden status` | Lists the grants on this machine, and the broker's view of this agent's grants and pending requests. |
-| `warden revoke <grant>` | Revokes a grant on the broker and stops its local `ssh-agent`. |
+| `warden status` | Lists the grants on this machine, and the broker's view of this agent's grants and pending requests: for each grant, the session and goal of its request and, for an API grant, the methods and path. |
+| `warden revoke <grant> [--session <label>] [--other-session]` | Revokes a grant on the broker and stops its local `ssh-agent`. Refuses, with exit 1, a grant whose request had another session label than `--session` or `WARDEN_SESSION`; `--other-session` ends it all the same. An invalid `WARDEN_SESSION` exits 64 without revoking, unless one of the two options is given. Spends at most 3 seconds finding out whose grant it is, then goes ahead. Ctrl-C, SIGTERM or SIGHUP exits 130 once the local state is removed, and the broker may still have the grant. See [Telling sessions apart](agent-usage.md#telling-sessions-apart). |
 
 Every grant accepts a duration from `1m` through `365d` in whole minutes.
 Use lowercase units in descending order, as in `45m`, `2h30m` or `7d`. The

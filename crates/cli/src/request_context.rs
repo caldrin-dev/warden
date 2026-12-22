@@ -38,15 +38,27 @@ impl RequestContext {
         self,
         env: Option<OsString>,
     ) -> Result<(Option<SessionLabel>, Option<SessionLink>), String> {
-        let session = match self.session {
-            Some(session) => Some(session),
-            None => session_from_env(env)?,
-        };
+        let session = resolve_session(self.session, env)?;
         let link = self
             .link
             .map(|link| SessionLink::try_from(link).map_err(|e| format!("--link: {e}")))
             .transpose()?;
         Ok((session, link))
+    }
+}
+
+/// This session's label: the one the `option` gave, or the one in `env` (the
+/// value of [`SESSION_ENV`]).
+///
+/// # Errors
+/// What is wrong with the variable, without quoting its value.
+pub fn resolve_session(
+    option: Option<SessionLabel>,
+    env: Option<OsString>,
+) -> Result<Option<SessionLabel>, String> {
+    match option {
+        Some(session) => Ok(Some(session)),
+        None => session_from_env(env),
     }
 }
 

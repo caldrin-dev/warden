@@ -526,6 +526,116 @@ async fn a_log_whose_last_line_was_altered_takes_no_more_entries() {
     assert_eq!(fs::read_to_string(&path).unwrap(), forged);
 }
 
+/// The first `n` lines of `log`.
+fn first_lines(log: &[u8], n: usize) -> Vec<u8> {
+    log.split_inclusive(|b| *b == b'\n')
+        .take(n)
+        .collect::<Vec<_>>()
+        .concat()
+}
+
+/// The valid log that `start` becomes once `n` more entries are written to it.
+async fn extended(start: &[u8], n: usize) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.jsonl");
+    fs::write(&path, start).unwrap();
+    let log = AuditLog::open(&path).await.unwrap();
+    for _ in 0..n {
+        log.append(denied()).await.unwrap();
+    }
+    fs::read(&path).unwrap()
+}
+
+/// A writer that has the log open takes no entry once the log no longer holds what
+/// it last read or wrote there, even if what is there now is a valid log on its own.
+/// Putting the log back is enough for it to go on.
+#[tokio::test]
+async fn a_log_changed_behind_a_running_writer_takes_no_more_entries() {
+    let good = extended(b"", 3).await;
+    let same_length = extended(b"", 3).await;
+    assert_eq!(same_length.len(), good.len());
+    let changes = [
+        ("emptied", Vec::new()),
+        ("cut back one entry", first_lines(&good, 2)),
+        (
+            "cut inside the last entry",
+            good[..good.len() - 10].to_vec(),
+        ),
+        ("another log of the same length", same_length),
+        (
+            "cut back, then written past its old length",
+            extended(&first_lines(&good, 1), 4).await,
+        ),
+    ];
+    for (name, changed) in changes {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        fs::write(&path, &good).unwrap();
+        let log = AuditLog::open(&path).await.unwrap();
+        fs::write(&path, &changed).unwrap();
+
+        for _ in 0..2 {
+            let got = log.append(denied()).await;
+            assert!(
+                matches!(got, Err(AuditError::PrefixChanged { .. })),
+                "{name}: {got:?}"
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), changed, "{name}");
+
+        fs::write(&path, &good).unwrap();
+        log.append(denied()).await.unwrap();
+        assert_eq!(verify(&path).unwrap(), 4, "{name}");
+    }
+}
+
+/// Every entry another writer added is verified, not only the last of them.
+#[tokio::test]
+async fn an_altered_entry_from_another_writer_stops_a_running_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.jsonl");
+    let log = AuditLog::open(&path).await.unwrap();
+    log.append(denied()).await.unwrap();
+    {
+        let admin = AuditLog::open(&path).await.unwrap();
+        admin.append(agent_added("beta")).await.unwrap();
+        admin.append(denied()).await.unwrap();
+    }
+    edit_line(&path, 2, |line| line.replace("beta", "zeta"));
+
+    let got = log.append(denied()).await;
+    assert!(
+        matches!(got, Err(AuditError::BrokenChain { seq: 2 })),
+        "{got:?}"
+    );
+}
+
+/// A writer whose file was moved away or replaced must not go on writing to it, where
+/// nobody looks.
+#[tokio::test]
+async fn a_log_moved_away_from_its_path_takes_no_more_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.jsonl");
+    let moved = dir.path().join("audit.jsonl.1");
+    three_lines(&path).await;
+    let log = AuditLog::open(&path).await.unwrap();
+    let good = fs::read(&path).unwrap();
+
+    fs::rename(&path, &moved).unwrap();
+    let got = log.append(denied()).await;
+    assert!(matches!(got, Err(AuditError::Replaced)), "{got:?}");
+    // Another file in its place, even with the same content, is not the one open.
+    fs::write(&path, &good).unwrap();
+    let got = log.append(denied()).await;
+    assert!(matches!(got, Err(AuditError::Replaced)), "{got:?}");
+    assert_eq!(fs::read(&path).unwrap(), good);
+    assert_eq!(fs::read(&moved).unwrap(), good);
+
+    fs::rename(&moved, &path).unwrap();
+    log.append(denied()).await.unwrap();
+    assert_eq!(verify(&path).unwrap(), 4);
+}
+
 /// A crash during the very first entry leaves no complete line to chain from: the
 /// log starts over, on record.
 #[tokio::test]
