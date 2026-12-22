@@ -209,7 +209,7 @@ A grant has the owner's default permissions, enough to push, open pull requests 
 comment. Ask for more only when the task needs it, such as reading CI results, with
 `--extra-permissions name:level,…` (`warden list` shows which the owner allows), and say why
 in the goal. With a sensitive extra such as `workflows` or `secrets`, the request defaults to
-`15m`. A token minted during the grant lives for up to an hour. Do not ask for one
+`15m`. A token minted during the grant lives for up to an hour, even past the grant's end. Do not ask for one
 to get around a refusal. Ask once, with every extra the task needs: a request with other extras
 waits beside the first one as a separate request, and each needs its own approval.
 When a task needs less than the grant, such as a read-only check, mint a narrower token with

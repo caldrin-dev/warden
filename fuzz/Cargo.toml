@@ -114,3 +114,10 @@ path = "fuzz_targets/hook_check.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "git_config"
+path = "fuzz_targets/git_config.rs"
+test = false
+doc = false
+bench = false

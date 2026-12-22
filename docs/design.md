@@ -49,7 +49,8 @@ and secure by construction.
    short-lived certificates; relay and proxy credentials never leave the
    broker. Its own identity key (§9) is the one thing it keeps, with one
    exception: a GitHub token, which the agent holds for an hour and which
-   revoking does not recall ([threat model](threat-model.md#github-tokens)).
+   neither revoking nor expiry of the grant recalls
+   ([threat model](threat-model.md#github-tokens)).
 4. Every request, decision and grant, and every use that passes through warden,
    is recorded in an audit log. Certificate logins go straight to the target, so
    only the target's `sshd` logs them.
