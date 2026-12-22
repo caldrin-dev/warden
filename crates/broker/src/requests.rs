@@ -68,8 +68,7 @@ mod release_version;
 mod renewal;
 
 pub use self::bus::StatusBus;
-pub(crate) use self::clock::CLOCK_WRONG;
-use self::clock::over_by;
+pub(crate) use self::clock::{CLOCK_WRONG, LISTED_BY_WRONG_CLOCK, is_unusable, over_by};
 pub use self::clock::{Clock, FAR_FUTURE, SystemClock};
 pub use self::commit_signing::{ActiveCommitSigning, SIGNATURES_PER_DAY};
 pub(crate) use self::daily_use::DailyUse;
@@ -93,7 +92,7 @@ mod grants;
 pub(crate) mod history;
 
 pub use self::expiry::sweep_loop;
-pub use self::grants::{AgentRevoked, revoke_agent};
+pub use self::grants::{ActiveGrants, AgentRevoked, UnreadableGrant, revoke_agent};
 
 /// How long a request waits for the owner, in seconds.
 const PENDING_TTL_SECS: i64 = 600;

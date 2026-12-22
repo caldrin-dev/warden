@@ -147,7 +147,8 @@ impl Requests {
         if !OUTCOMES.iter().any(|(value, _)| *value == filter.outcome) {
             return Err(RequestError::Rejected("unknown history outcome".to_owned()));
         }
-        let now = self.clock.now();
+        // An unusable clock cannot say that a grant has expired.
+        let now = super::over_by(self.clock.now());
         sqlx::query(SELECT_HISTORY)
             .bind(agent.as_ref().map(AgentName::as_str))
             .bind(repo.as_ref().map(RepoName::as_str))

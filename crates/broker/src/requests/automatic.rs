@@ -28,6 +28,12 @@ pub(crate) use scope::{
     ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleTarget,
 };
 
+/// What the owner is told when a rule they are saving is no longer what they reviewed:
+/// edited, paused or removed since, or its access is no longer the same.
+pub(crate) const REVIEWED_RULE_CHANGED: &str = "the rule or its access changed after you \
+                                                reviewed it, so nothing was saved; reload and \
+                                                review it again";
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuleInput {
@@ -579,7 +585,7 @@ async fn check_plan(
         .fetch_one(&mut *conn)
         .await?;
         if !exists {
-            return Err(RequestError::AlreadyDecided);
+            return Err(refused(REVIEWED_RULE_CHANGED));
         }
     }
     for scope in &plan.scopes {

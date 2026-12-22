@@ -775,12 +775,20 @@ These were recorded during implementation and are accepted for this release.
   but nothing is marked so, as that would last after the repair. Requests,
   approvals, enrollment, renewals and any use of a grant are refused with 503 and the
   reason, and an approved request's status does not hand over what it gave. Revoking,
-  denying, cancelling and stopping a rule act on everything not already ended. Three
-  limits remain:
+  denying, cancelling and stopping a rule act on everything not already ended. The
+  owner's pages say that the clock is wrong and list what can be ended, without a way
+  to approve or renew. Some limits remain:
   - An agent that signs its requests cannot end its own access, as its timestamp
     cannot be judged. The owner can.
-  - The owner's pages list no pending requests or live grants meanwhile.
-    `warden-server agent revoke` ends everything an agent holds.
+  - SSH certificates and GitHub tokens already issued work until they end, as at any
+    other time: their targets and GitHub check them, not warden. The Access page says so.
+  - The Access page then also lists grants that ran out by themselves, as nothing
+    tells them from live ones. It lists the 100 that end last, so the live ones come
+    first; revoking some makes room for others, and `warden-server agent revoke` ends
+    everything an agent holds.
+  - A passkey cannot be removed, because its removal is written to the audit log first
+    and the log takes no entry. `warden-server passkey remove` says so. The passkey
+    approves nothing meanwhile, so remove it once the clock is right.
   - A grant that had run out by itself can be recorded as revoked, as nothing tells it
     from a live one. The audit entries of these changes wait in the database until the
     clock is repaired, and a note then says that their time is not that of the change.

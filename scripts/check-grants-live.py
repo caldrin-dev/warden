@@ -12,6 +12,7 @@ Usage: scripts/playwright-run.sh scripts/check-grants-live.py <out-dir>
   - a grant missing from the answer loses its card, and polling goes on;
   - when two cards end in one poll, focus on the first one's Revoke button
     moves to the Revoke button of the card that stays;
+  - a server clock that goes wrong or is set right changes both pages to match;
   - a grant with no card makes the page reload exactly once, even when the
     answer keeps listing it (no reload loop);
   - a relay session's idle time follows the answer, and a certificate grant
@@ -69,6 +70,7 @@ NEW = f"{9:032x}"
 PENDING_PAGE = "/pending.html"
 PENDING_EMPTY_PAGE = "/pending-empty.html"
 # Request ids of the "pending" fixture.
+PENDING_WRONG_PAGE = "/pending-clock-wrong.html"
 PENDING_IDS = [f"{n:032x}" for n in (2, 5, 8, 9)]
 NEW_REQUEST = f"{10:032x}"
 FOCUS_PAGE = "/focus.html"
@@ -238,7 +240,7 @@ class CheckError(Exception):
     """A step of the check itself failed (not a behaviour under test)."""
 
 
-def live_body(*grant_ids, idle_secs=None):
+def live_body(*grant_ids, idle_secs=None, clock_wrong=False):
     """The answer listing `grant_ids`, with a session under RELAY if `idle_secs` is set."""
     def sessions(grant):
         if idle_secs is None or grant != RELAY:
@@ -252,12 +254,13 @@ def live_body(*grant_ids, idle_secs=None):
         f'{{"grant_id":"{g}","relay_sessions":[{sessions(g)}],"proxy_calls":[]}}'
         for g in grant_ids
     )
-    return f'{{"grants":[{grants}]}}'.encode()
+    return f'{{"clock_wrong":{str(clock_wrong).lower()},"grants":[{grants}]}}'.encode()
 
 
-def pending_body(*ids, remaining=300):
+def pending_body(*ids, remaining=300, clock_wrong=False):
+    remaining = "null" if clock_wrong else remaining
     requests = ",".join(f'{{"id":"{i}","remaining":{remaining}}}' for i in ids)
-    return f'{{"requests":[{requests}]}}'.encode()
+    return f'{{"clock_wrong":{str(clock_wrong).lower()},"requests":[{requests}]}}'.encode()
 
 
 class Mock:
@@ -448,6 +451,7 @@ def run():
         try:
             run_checks(browser, mock, origin, url, out, listed, with_new, empty, check)
             check_decisions(browser, origin, check)
+            check_wrong_clock(browser, mock, origin, url, out, listed, check)
         finally:
             browser.close()
             server.shutdown()
@@ -492,6 +496,94 @@ def check_decisions(browser, origin, check):
               and page.locator('#approval a[href="/pending"]').count() == 1
               and ("Jan 1, 2030" in receipt) == (action == "approve")
               and ("No rule added" in receipt) == (action == "approve"), receipt)
+    page.close()
+
+
+def check_wrong_clock(browser, mock, origin, url, out, listed, check):
+    """The server's clock goes wrong, or is set right, while a page is open."""
+    load = partial(load_dom, browser)
+    grants = (RELAY, API, CERT)
+    # Only the first answer differs from the page, as a reload would bring the other page.
+    mock.set(200, lambda: live_body(*grants, clock_wrong=mock.count("/grants/live") == 1))
+    load(url, 12_000)
+    loads = mock.count(PAGE)
+    check("a clock gone wrong reloads the access page", loads == 2, f"{loads} page loads")
+
+    wrong = (out / PENDING_WRONG_PAGE.lstrip("/")).read_text()
+    for name, page, body, fresh, reviews in [
+        ("gone wrong", PENDING_PAGE, pending_body(*PENDING_IDS, clock_wrong=True), wrong, 0),
+        ("still wrong", PENDING_WRONG_PAGE, pending_body(*PENDING_IDS, clock_wrong=True), wrong, 0),
+        ("set right", PENDING_WRONG_PAGE, pending_body(*PENDING_IDS), listed, 4),
+    ]:
+        mock.set(200, body, fresh.encode())
+        dom = load(origin + page, 17_000)
+        got = (pending_cards(dom) == PENDING_IDS, ended_cards(dom), dom.count(" Review</button>"),
+               "clock is wrong" in dom, mock.count(page), len(re.findall(r"<button[^>]*disabled", dom)))
+        check(f"pending: a clock {name} shows what works, in place",
+              got == (True, [], reviews, reviews == 0, 1, 0), got)
+
+    # In real time, as focus and the moment the buttons rest are what is checked.
+    mock.set(200, pending_body(*PENDING_IDS, clock_wrong=True), wrong.encode())
+    page = browser.new_page()
+    page.goto(origin + PENDING_PAGE)
+    card = f'section.pending[data-request="{PENDING_IDS[1]}"]'
+    page.locator(f"{card} details").first.evaluate("(node) => { node.open = true; }")
+    page.locator(f"{card} button.deny").focus()
+    page.locator('main[data-clock="wrong"]').wait_for()
+    check("pending: details stay open when the clock goes wrong",
+          page.locator("section.pending details[open]").count() == 1
+          and page.locator(f"{card} details[open]").count() == 1, "not that one alone")
+    try:
+        page.wait_for_function(
+            "(card) => document.activeElement === document.querySelector(`${card} button.deny`)",
+            arg=card, timeout=5000)
+        focused = True
+    except PlaywrightTimeout:
+        focused = False
+    check("pending: focus stays on Deny of the same request", focused,
+          page.evaluate("document.activeElement.outerHTML.slice(0, 80)"))
+    page.goto(origin + PENDING_PAGE)
+    page.locator(f"{card} summary").first.focus()
+    page.locator('main[data-clock="wrong"]').wait_for()
+    # Past the moment after which Deny would take focus.
+    page.wait_for_function("(card) => !document.querySelector(`${card} button.deny`).disabled", arg=card)
+    page.wait_for_timeout(200)
+    check("pending: focus stays on the details of the same request, not on Deny",
+          page.evaluate("(card) => document.activeElement === document.querySelector(`${card} summary`)", card),
+          page.evaluate("document.activeElement.outerHTML.slice(0, 80)"))
+    mock.set(200, pending_body(*PENDING_IDS[1:], clock_wrong=True),
+             wrong.replace(PENDING_IDS[0], NEW_REQUEST).encode())
+    page.goto(origin + PENDING_PAGE)
+    page.locator("section.pending button.deny").first.focus()
+    page.locator('main[data-clock="wrong"]').wait_for()
+    check("pending: focus moves to the title when its request is gone",
+          page.evaluate("document.activeElement.tagName") == "H1",
+          page.evaluate("document.activeElement.outerHTML.slice(0, 80)"))
+    page.close()
+
+    mock.set(200, lambda: live_body(*grants, clock_wrong=mock.count("/grants/live") == 1))
+    page = browser.new_page()
+    page.add_init_script("""document.addEventListener('DOMContentLoaded', () => setTimeout(() => {
+      const buttons = [...document.querySelectorAll(
+        'button.revoke, button.renew, button[data-stop-rule], button[data-remove-rule]')];
+      window.resting = [buttons.filter((button) => button.disabled).length, buttons.length];
+    }));""")
+    page.goto(url)
+    page.wait_for_function("window.resting !== undefined")
+    first = page.evaluate("window.resting")
+    page.wait_for_function(
+        "performance.getEntriesByType('navigation')[0].type === 'reload' && window.resting !== undefined")
+    rested = page.evaluate("window.resting")
+    page.wait_for_function("!document.querySelector('button.revoke:disabled')")
+    check("access: the buttons rest for a moment after the clock reloads the page",
+          first[0] == 0 and rested[0] == rested[1] >= len(grants), (first, rested))
+    page.close()
+
+    page = browser.new_page(viewport={"width": 320, "height": 568})
+    for path in sorted(out.glob("*clock-wrong.html")):
+        page.goto(f"{origin}/{path.name}")
+        check(f"{path.stem} does not scroll sideways at 320",
+              page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "it does")
     page.close()
 
 

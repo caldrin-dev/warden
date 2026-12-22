@@ -8,9 +8,12 @@ use super::format::{bytes, idle_label};
 use super::stated::stated_lines;
 use super::{
     Nav, clock, commit_signing, ends, fingerprint_forms, github_token, grant_access, layout,
-    release,
+    release, server_clock,
 };
-use crate::requests::{ActiveGrant, LinkHosts, renewable};
+use crate::requests::{
+    ActiveGrant, ActiveGrants, LISTED_BY_WRONG_CLOCK, LinkHosts, UnreadableGrant, is_unusable,
+    renewable,
+};
 
 /// What warden can see of a grant's use, by its kind.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -123,14 +126,57 @@ fn live_area(grant: &ActiveGrant, live: Option<&LiveGrant<'_>>) -> Html {
 /// log yet.
 /// It comes from the server's state, so it lasts until they are, whatever the
 /// page reloads for.
-fn unwritten_warning(unwritten: i64) -> Html {
+fn unwritten_warning(unwritten: i64, now: i64) -> Html {
     html! {
         @if unwritten > 0 {
             p.warning role="alert" {
                 strong { "Not in the audit log. " }
                 "The access or request was ended, but " (unwritten)
-                " audit log entries could not be written yet. warden keeps trying. Check the \
-                 server's log and the disk that holds the audit log."
+                @if is_unusable(now) {
+                    " audit log entries are waiting: they cannot be dated while the server's \
+                     clock is wrong. warden writes them once it is right."
+                } @else {
+                    " audit log entries could not be written yet. warden keeps trying. Check \
+                     the server's log and the disk that holds the audit log."
+                }
+            }
+        }
+    }
+}
+
+/// The heading above `listed` grants. An unusable clock cannot tell which have run out.
+fn heading(listed: usize, now: i64) -> Html {
+    let most = usize::try_from(LISTED_BY_WRONG_CLOCK).unwrap_or(usize::MAX);
+    html! {
+        @if !is_unusable(now) || listed == 0 {
+            h2 { "Active now" }
+            @if listed == 0 {
+                p.lead { "No active grants." }
+            }
+        } @else {
+            h2 { "May still be active" }
+            p.lead {
+                "warden cannot tell which of these have already ended: compare the end of each \
+                 with the real time."
+                @if listed >= most {
+                    " Only the " (most) " that end last are listed; revoking some shows others."
+                }
+            }
+        }
+    }
+}
+
+/// When the grant ends, and how far off that is unless the clock cannot tell.
+fn end(not_after: i64, now: i64) -> Html {
+    html! {
+        @if is_unusable(now) {
+            span { "Set to end " (server_clock::timestamp(not_after)) }
+        } @else if not_after.saturating_sub(now) >= 86_400 {
+            (ends(not_after, now))
+        } @else {
+            span {
+                "Ends " (clock(not_after))
+                " (in " (((not_after - now).max(0) + 59) / 60) " min)"
             }
         }
     }
@@ -145,17 +191,12 @@ pub(in crate::approval) fn grants(
     now: i64,
     unwritten: i64,
 ) -> Html {
-    access(
-        grants,
-        live,
-        hosts,
-        now,
-        unwritten,
-        &super::automatic::saved(&[], now),
-    )
+    let rules = super::automatic::saved(&[], now);
+    access(grants, live, hosts, now, unwritten, &rules)
 }
 
-/// A saved rule can grant access again even when its last grant has ended.
+/// [`access_page`] of grants that can all be read, for page fixtures.
+#[cfg(test)]
 pub(in crate::approval) fn access(
     grants: &[ActiveGrant],
     live: &[LiveGrant<'_>],
@@ -164,23 +205,66 @@ pub(in crate::approval) fn access(
     unwritten: i64,
     rules: &Html,
 ) -> Html {
+    let grants = ActiveGrants {
+        readable: grants.to_vec(),
+        unreadable: Vec::new(),
+    };
+    access_page(&grants, live, hosts, now, unwritten, rules)
+}
+
+/// A saved rule can grant access again even when its last grant has ended.
+pub(in crate::approval) fn access_page(
+    grants: &ActiveGrants,
+    live: &[LiveGrant<'_>],
+    hosts: &LinkHosts,
+    now: i64,
+    unwritten: i64,
+    rules: &Html,
+) -> Html {
     let content = html! {
-        main.access {
+        main.access data-clock=[server_clock::mark(now)] {
             h1 { "Access" }
-            (unwritten_warning(unwritten))
-            h2 { "Active now" }
-            @if grants.is_empty() {
-                p.lead { "No active grants." }
-            }
-            @for grant in grants {
+            (server_clock::warning(now, "You can still revoke grants, and pause or remove rules. \
+                SSH certificates and GitHub tokens already issued work until they end."))
+            (unwritten_warning(unwritten, now))
+            (heading(grants.ids().count(), now))
+            @for grant in &grants.readable {
                 (grant_card(grant, live.iter().find(|l| l.grant_id == grant.grant_id), hosts, now))
             }
+            @for grant in &grants.unreadable { (unreadable_card(grant, now)) }
             h2 #saved { "Always approved" }
             (rules)
             p.result #result role="status" {}
         }
     };
     layout("Access", Some(Nav::Grants), true, &content)
+}
+
+/// The card of a grant whose record cannot be read: whose it is, and Revoke. Its live
+/// area has nothing to refresh, but lets the script remove the card with its grant.
+fn unreadable_card(grant: &UnreadableGrant, now: i64) -> Html {
+    let (agent, id) = (
+        format!("agent-{}", grant.grant_id),
+        format!("grant-{}", grant.grant_id),
+    );
+    html! {
+        section.card.grant {
+            div.meta { (end(grant.not_after, now)) }
+            div.field.tight {
+                span.who #(agent) { bdi { (grant.agent) } }
+            }
+            div.live-area data-grant=(grant.grant_id) data-kind="unreadable" {
+                p.detail {
+                    "The record of this grant cannot be read, so what it gives is not shown."
+                }
+            }
+            div.grant-actions {
+                span.detail #(id) { "Grant " code { (grant.grant_id) } }
+                button.revoke type="button" data-grant=(grant.grant_id)
+                    aria-describedby=(format!("{agent} {id}")) { "Revoke grant" }
+            }
+        }
+    }
 }
 
 fn grant_card(
@@ -198,14 +282,7 @@ fn grant_card(
                 } @else if grant.automatic_rule.is_some() {
                     span.chip { @if grant.auto_approved { "Auto-approved" } @else { "Rule linked" } }
                 }
-                @if grant.not_after.saturating_sub(now) >= 86_400 {
-                    (ends(grant.not_after, now))
-                } @else {
-                    span {
-                        "Ends " (clock(grant.not_after))
-                        " (in " (((grant.not_after - now).max(0) + 59) / 60) " min)"
-                    }
-                }
+                (end(grant.not_after, now))
             }
             div.field.tight {
                 span.who #(format!("agent-{}", grant.grant_id)) {
@@ -230,7 +307,7 @@ fn grant_card(
                         "Grant " code { (grant.grant_id) }
                     }
                 }
-                @if !grant.auto_approved && grant.automatic_rule.is_none() && renewable(&grant.access) {
+                @if !is_unusable(now) && !grant.auto_approved && grant.automatic_rule.is_none() && renewable(&grant.access) {
                     button.renew type="button" data-grant=(grant.grant_id)
                         aria-describedby=(description) { "Renew" }
                 }
