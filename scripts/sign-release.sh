@@ -114,7 +114,7 @@ while IFS= read -r asset; do
 done <<< "$assets"
 
 mkdir "$work/assets"
-gh release download "$tag" --repo "$repo" --dir "$work/assets" \
+scripts/retry.sh 300 gh release download "$tag" --repo "$repo" --dir "$work/assets" --clobber \
   --pattern 'warden-*.tar.gz' --pattern 'warden_*.deb' --pattern 'warden-*.rpm'
 found=$(cd "$work/assets" && LC_ALL=C ls)
 [ "$found" = "$expected" ] || fail "the draft holds unexpected archives:"$'\n'"$found"
@@ -164,7 +164,8 @@ warden release sign-manifest "$repo" "$tag" "$manifest" || refused_to_sign
 # What the draft now holds is what counts, so it is fetched back and checked against
 # the list in this repository, and against the manifest that was sent.
 mkdir "$work/draft"
-gh release download "$tag" --repo "$repo" --dir "$work/draft" \
+# Retried: a failure here costs a new release grant.
+scripts/retry.sh 60 gh release download "$tag" --repo "$repo" --dir "$work/draft" --clobber \
   --pattern "warden-$version-SHA256SUMS" --pattern "warden-$version-SHA256SUMS.sig" \
   || after_signing "could not fetch the draft's manifest and signature"
 drafted=$work/draft/warden-$version-SHA256SUMS

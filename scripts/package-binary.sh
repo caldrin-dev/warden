@@ -79,20 +79,25 @@ if [[ $target == *-linux-musl && $# == 4 ]]; then
   mkdir -p "$4"
   output=$(cd "$4" && pwd -P)
 
+  docker image inspect "$builder" > /dev/null 2>&1 || scripts/retry.sh 120 docker pull --quiet "$builder"
+
   # Stream the sources, keeping the different checkout paths used by the
   # repeatability check. Only the output directory is mounted from the host.
   # Only tracked inputs. macOS tar otherwise adds ._ files beside SQL migrations.
   git ls-files -z -- Cargo.toml Cargo.lock rust-toolchain.toml crates docs/agent-instructions.md \
-    scripts/package-binary.sh LICENSE-APACHE LICENSE-MIT NOTICE |
+    scripts/package-binary.sh scripts/retry.sh LICENSE-APACHE LICENSE-MIT NOTICE |
     COPYFILE_DISABLE=1 tar -cf - --null -T - |
-    docker run --rm -i --workdir "/build$PWD" --env "SOURCE_DATE_EPOCH=$epoch" \
+    docker run --rm -i --workdir "/build$PWD" --env "SOURCE_DATE_EPOCH=$epoch" --env GITHUB_ACTIONS \
       --mount "type=bind,src=$output,dst=/out" "$builder" bash -euc '
         tar -xf -
-        apt-get update -qq
-        apt-get install -y --no-install-recommends \
-          musl=1.2.3-1 musl-dev=1.2.3-1 musl-tools=1.2.3-1
-        rustup toolchain install
-        rustup target add "$2"
+        musl="musl=1.2.3-1 musl-dev=1.2.3-1 musl-tools=1.2.3-1"
+        # Without --error-on, a failed update only warns.
+        bash scripts/retry.sh 60 apt-get update -qq --error-on=any -o Acquire::http::Timeout=20
+        bash scripts/retry.sh 90 apt-get install -y --no-install-recommends --download-only \
+          -o Acquire::http::Timeout=20 $musl
+        apt-get install -y --no-install-recommends --no-download $musl
+        bash scripts/retry.sh 120 rustup toolchain install
+        bash scripts/retry.sh 60 rustup target add "$2"
         exec scripts/package-binary.sh "$1" "$2" "$3" /out --inside-builder
       ' bash "$1" "$2" "$3"
   exit 0

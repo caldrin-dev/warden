@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import crate_age
-from crate_age import Crate, CratesIo, PublishDateError
+from crate_age import Crate, CratesIo, PublishDateError, UnreachableError
 
 NOW = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
@@ -304,6 +304,32 @@ class CheckTest(unittest.TestCase):
         self.assertIn("lookup of", errors[0])
         self.assertIn("serde 1.0.1", errors[1])
 
+    def test_no_lookup_follows_one_that_got_no_answer(self) -> None:
+        """A lasting failure ends the lookups, and the check names what it left."""
+        head = lockfile(
+            ("anyhow", "1.0.0", CRATES_IO),
+            ("bytes", "1.5.0", CRATES_IO),
+            ("serde", "1.0.1", CRATES_IO),
+            ("tokio", "1.0.0", CRATES_IO),
+        )
+        calls: list[Crate] = []
+
+        def lookup(crate: Crate) -> datetime:
+            calls.append(crate)
+            if crate.name == "bytes":
+                msg = "request failed: unreachable"
+                raise UnreachableError(msg)
+            return OLD
+
+        stale = allow_list(("left-pad", "1.0.0", "RUSTSEC-2026-0001"))
+        errors = crate_age.check(lockfile(), head, stale, lookup, NOW)
+        self.assertEqual(calls, [Crate("anyhow", "1.0.0"), Crate("bytes", "1.5.0")])
+        self.assertEqual(len(errors), 3)
+        self.assertIn("unreachable", errors[0])
+        self.assertIn("not checked", errors[1])
+        self.assertIn("serde 1.0.1, tokio 1.0.0", errors[1])
+        self.assertIn("left-pad 1.0.0 is stale", errors[2])
+
 
 class BrokenReply(io.BytesIO):
     """A response whose body ends before its declared length."""
@@ -390,9 +416,60 @@ class CratesIoTest(unittest.TestCase):
             "no timezone": response(version_body("serde", "1.0.1", "2026-01-01T00:00:00")),
         }
         for case, reply in cases.items():
-            self.replies.append(reply)
+            self.replies = [reply]
+            # A network error is retried, so it has to last.
+            if isinstance(reply, Exception):
+                self.replies *= crate_age.ATTEMPTS
+            elif isinstance(reply, BrokenReply):
+                self.replies += [BrokenReply() for _ in range(crate_age.ATTEMPTS - 1)]
             with self.subTest(case=case), self.assertRaises(PublishDateError):
                 self.client()(Crate("serde", "1.0.1"))
+
+    def test_a_transient_failure_is_retried_after_a_wait(self) -> None:
+        """A network error, a server error or a rate limit is not the crate's answer."""
+        cases: dict[str, io.BytesIO | Exception] = {
+            "network": urllib.error.URLError("connection reset"),
+            "timeout": TimeoutError("timed out"),
+            "incomplete read": BrokenReply(),
+            "server error": urllib.error.HTTPError("u", 503, "Unavailable", Message(), None),
+            "rate limit": urllib.error.HTTPError("u", 429, "Too Many Requests", Message(), None),
+        }
+        for case, failure in cases.items():
+            with self.subTest(case=case):
+                self.requests, self.sleeps = [], []
+                body = version_body("serde", "1.0.1", "2026-01-01T00:00:00Z")
+                self.replies = [failure, response(body)]
+                published = self.client()(Crate("serde", "1.0.1"))
+                self.assertEqual(published, datetime(2026, 1, 1, tzinfo=UTC))
+                self.assertEqual(len(self.requests), 2)
+                self.assertEqual(self.sleeps, [2.0])
+
+    def test_a_lasting_failure_fails_after_the_last_attempt(self) -> None:
+        """The waits grow, and the check still fails closed."""
+        self.replies = [urllib.error.URLError("unreachable") for _ in range(3)]
+        with self.assertRaisesRegex(UnreachableError, "unreachable"):
+            self.client()(Crate("serde", "1.0.1"))
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(self.sleeps, [2.0, 4.0])
+
+    def test_an_answer_is_not_retried(self) -> None:
+        """Only a request that got no usable answer is sent again."""
+        cases: dict[str, io.BytesIO | Exception] = {
+            "not found": urllib.error.HTTPError("u", 404, "Not Found", Message(), None),
+            "forbidden": urllib.error.HTTPError("u", 403, "Forbidden", Message(), None),
+            "not json": io.BytesIO(b"<html>"),
+            "bad date": response(version_body("serde", "1.0.1", "yesterday")),
+        }
+        for case, reply in cases.items():
+            with self.subTest(case=case):
+                self.requests, self.sleeps = [], []
+                self.replies = [reply]
+                with self.assertRaises(PublishDateError) as raised:
+                    self.client()(Crate("serde", "1.0.1"))
+                # The lookups of other crates go on after an answer.
+                self.assertNotIsInstance(raised.exception, UnreachableError)
+                self.assertEqual(len(self.requests), 1)
+                self.assertEqual(self.sleeps, [])
 
     def test_too_large_a_body_fails(self) -> None:
         """A response is read up to a limit; anything larger is refused."""

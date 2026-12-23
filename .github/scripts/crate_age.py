@@ -10,12 +10,17 @@ With --head, the lockfiles and the allow-list are all read at that revision; wit
 --no-base, every version counts as new.
 
 Versions that did not change are never looked up, so a PR that leaves Cargo.lock
-alone makes no network request. A lookup that fails fails the check.
+alone makes no network request. A request that meets a network error, a server error
+or a rate limit is sent again, at most twice; an answer is never asked for again. A
+lookup that fails fails the check. Once every attempt at one has met a network error, a
+server error or a rate limit, no further version is looked up: the check names those it
+left unchecked and fails.
 
 Usage: crate_age.py (--base REV | --no-base) [--head REV]
 """
 
 import argparse
+import http
 import http.client
 import json
 import os
@@ -44,6 +49,9 @@ API = "https://crates.io/api/v1/crates"
 # crates.io asks crawlers for at most one request per second.
 REQUEST_INTERVAL = 1.0
 TIMEOUT = 30
+ATTEMPTS = 3
+# Seconds before the second attempt; each later wait is this much longer.
+RETRY_DELAY = 2.0
 MAX_RESPONSE_BYTES = 1 << 20
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 # A RustSec id, or a GitHub advisory id (GHSA-xxxx-xxxx-xxxx in its own base32
@@ -54,6 +62,10 @@ VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
 
 class PublishDateError(Exception):
     """The publish date of a crate version could not be established."""
+
+
+class UnreachableError(PublishDateError):
+    """No attempt got an answer, so the next lookup is unlikely to get one."""
 
 
 @dataclass(frozen=True, order=True)
@@ -194,9 +206,8 @@ def check_crates(
     allowed = load_allow_list(allow_text)
 
     errors: list[str] = []
-    for crate in sorted(head - base):
-        if crate in allowed:
-            continue
+    new = sorted(head - base - set(allowed))
+    for index, crate in enumerate(new):
         try:
             published = lookup(crate)
         except PublishDateError as err:
@@ -204,6 +215,14 @@ def check_crates(
                 f"{crate}: could not get its publish date from crates.io, so the check "
                 f"fails rather than pass it unchecked ({err}). Re-run the job.",
             )
+            rest = new[index + 1 :]
+            if isinstance(err, UnreachableError) and rest:
+                # Each would wait as long, and the job would run out of time and say nothing.
+                errors.append(
+                    f"not checked, because crates.io did not answer for {crate}: "
+                    f"{', '.join(map(str, rest))}. Re-run the job.",
+                )
+                break
             continue
         if now - published < MIN_AGE:
             errors.append(
@@ -242,10 +261,6 @@ class CratesIo:
 
     def __call__(self, crate: Crate) -> datetime:
         """Return when `crate` was published."""
-        if self._last is not None:
-            wait = self._last + REQUEST_INTERVAL - self._clock()
-            if wait > 0:
-                self._sleep(wait)
         name = urllib.parse.quote(crate.name, safe="")
         version = urllib.parse.quote(crate.version, safe="")
         # The URL is always the https crates.io API; only the escaped path varies.
@@ -253,18 +268,41 @@ class CratesIo:
             f"{API}/{name}/{version}",
             headers={"User-Agent": self._user_agent, "Accept": "application/json"},
         )
-        try:
-            with self._opener(request, timeout=TIMEOUT) as reply:
-                body = reply.read(MAX_RESPONSE_BYTES + 1)
-        except (OSError, http.client.HTTPException) as err:
-            msg = f"request failed: {err!r}"
-            raise PublishDateError(msg) from err
-        finally:
-            self._last = self._clock()
+        body = self._fetch(request)
         if len(body) > MAX_RESPONSE_BYTES:
             msg = f"response larger than {MAX_RESPONSE_BYTES} bytes"
             raise PublishDateError(msg)
         return _published(body, crate)
+
+    def _fetch(self, request: urllib.request.Request) -> bytes:
+        """Return the body, asking again after a failure that may pass."""
+        attempt = 1
+        while True:
+            if self._last is not None:
+                wait = self._last + REQUEST_INTERVAL - self._clock()
+                if wait > 0:
+                    self._sleep(wait)
+            try:
+                with self._opener(request, timeout=TIMEOUT) as reply:
+                    return reply.read(MAX_RESPONSE_BYTES + 1)
+            except (OSError, http.client.HTTPException) as err:
+                msg = f"request failed: {err!r}"
+                if not _may_pass(err):
+                    raise PublishDateError(msg) from err
+                if attempt == ATTEMPTS:
+                    raise UnreachableError(msg) from err
+            finally:
+                self._last = self._clock()
+            self._sleep(RETRY_DELAY * attempt)
+            attempt += 1
+
+
+def _may_pass(err: Exception) -> bool:
+    """Whether the same request may succeed later: not after a client error."""
+    if isinstance(err, urllib.error.HTTPError):
+        status = http.HTTPStatus
+        return err.code == status.TOO_MANY_REQUESTS or err.code >= status.INTERNAL_SERVER_ERROR
+    return True
 
 
 def _published(body: bytes, crate: Crate) -> datetime:

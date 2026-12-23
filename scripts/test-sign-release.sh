@@ -28,10 +28,13 @@ ssh-keygen -q -t ed25519 -N '' -C test-old -f "$work/old-key"
 # A second key listed as warden-release, as after a rotation while both are listed.
 ssh-keygen -q -t ed25519 -N '' -C test-rotated -f "$work/rotated-key"
 export GH_TOKEN=test-token
+# The script retries its downloads; the tests need not wait between the tries.
+export WARDEN_RETRY_DELAY=0
 
 repo=$work/repo
 mkdir -p "$repo/scripts" "$repo/docs"
-cp "$root/scripts/sign-release.sh" "$root/scripts/check-image-public.sh" "$repo/scripts/"
+cp "$root/scripts/sign-release.sh" "$root/scripts/check-image-public.sh" "$root/scripts/retry.sh" \
+  "$repo/scripts/"
 printf '%s namespaces="git,warden-release" %s\n' "$old_identity" "$(cat "$work/old-key.pub")" > "$repo/docs/release-signers"
 printf '%s namespaces="git,warden-release" %s\n' "$identity" "$(cat "$work/release-key.pub")" >> "$repo/docs/release-signers"
 printf '%s namespaces="git,warden-release" %s\n' "$identity" "$(cat "$work/rotated-key.pub")" >> "$repo/docs/release-signers"
@@ -60,9 +63,27 @@ case "$1 ${2:-}" in
     fi
     ;;
   'release download')
-    from=$STUB/assets
-    case "$*" in *SHA256SUMS*) from=$STUB/uploaded ;; esac
+    from=$STUB/assets kind=archive clobber=
+    case "$*" in *SHA256SUMS*) from=$STUB/uploaded kind=manifest ;; esac
+    case "$*" in *--clobber*) clobber=yes ;; esac
     while [ "$1" != --dir ]; do shift; done
+    # As gh does, without --clobber it refuses a file that an earlier try left.
+    if [ -z "$clobber" ] && [ -n "$(ls "$2")" ]; then
+      echo 'stub gh: file already exists' >&2
+      exit 1
+    fi
+    echo try >> "$STUB/downloads-of-$kind"
+    failures=0
+    if [ -e "$STUB/failing-$kind" ]; then failures=$(cat "$STUB/failing-$kind"); fi
+    if [ "$(wc -l < "$STUB/downloads-of-$kind")" -le "$failures" ]; then
+      # A broken transfer leaves part of a file behind.
+      for file in "$from"/*; do
+        echo part > "$2/$(basename "$file")"
+        break
+      done
+      echo 'stub gh: connection reset' >&2
+      exit 1
+    fi
     cp "$from"/* "$2/"
     ;;
   'attestation verify')
@@ -141,7 +162,7 @@ export PATH="$work/bin:$PATH"
 reset_stub() {
   rm -rf "$STUB/uploaded" "$STUB/unattested" "$STUB/assets" "$STUB/attested-as" "$STUB/attested-digest" \
     "$STUB/warden-args" "$STUB/warden-manifest" "$STUB/signs-with" "$STUB/alters-manifest" \
-    "$STUB/registry-down" "$STUB/refuses"
+    "$STUB/registry-down" "$STUB/refuses" "$STUB"/failing-* "$STUB"/downloads-of-*
   cp "$work/release-key" "$STUB/signing-key"
   mkdir -p "$STUB/uploaded" "$STUB/assets"
   echo "tag $(git -C "$repo" rev-parse "refs/tags/$tag")" > "$STUB/remote-tag"
@@ -386,6 +407,34 @@ output=$(sign "$tag" 2>&1) && { echo "FAIL: draft manifest that differs: it sign
 grep -Fq 'is not the one that was sent' <<< "$output" \
   || { echo "FAIL: draft manifest that differs: wrong reason: $output" >&2; exit 1; }
 echo 'ok: draft manifest that differs from the one sent'
+
+# A download that fails once is tried again, before signing and after it.
+for kind in archive manifest; do
+  reset_stub
+  echo 1 > "$STUB/failing-$kind"
+  output=$(sign "$tag" 2>&1) || { echo "FAIL: $kind download that fails once: $output" >&2; exit 1; }
+  grep -Fq 'Signed' <<< "$output" \
+    || { echo "FAIL: $kind download that fails once: did not say Signed: $output" >&2; exit 1; }
+  [ "$(wc -l < "$STUB/downloads-of-$kind")" -eq 2 ] \
+    || { echo "FAIL: $kind download that fails once: not two tries" >&2; exit 1; }
+  echo "ok: $kind download that fails once is tried again"
+done
+
+# One that keeps failing ends the run: before signing, nothing is signed.
+reset_stub
+echo 99 > "$STUB/failing-archive"
+must_refuse 'archive download that keeps failing' 'connection reset' "$tag"
+[ "$(wc -l < "$STUB/downloads-of-archive")" -eq 3 ] \
+  || { echo "FAIL: archive download that keeps failing: not three tries" >&2; exit 1; }
+
+reset_stub
+echo 99 > "$STUB/failing-manifest"
+output=$(sign "$tag" 2>&1) && { echo "FAIL: manifest download that keeps failing: it signed" >&2; exit 1; }
+grep -Fq "could not fetch the draft's manifest and signature (do not publish" <<< "$output" \
+  || { echo "FAIL: manifest download that keeps failing: wrong reason: $output" >&2; exit 1; }
+[ "$(wc -l < "$STUB/downloads-of-manifest")" -eq 3 ] \
+  || { echo "FAIL: manifest download that keeps failing: not three tries" >&2; exit 1; }
+echo 'ok: a manifest download that keeps failing'
 
 # The good case, then the steps docs/verifying-releases.md gives to users.
 reset_stub
