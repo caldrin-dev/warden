@@ -172,6 +172,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A `warden request api`, `signing` or `release` that fails after the owner approved (the
+  broker answers with another grant than the one asked for, or an API grant cannot be
+  recorded here) no longer leaves that grant live. A grant the request created is revoked;
+  one it did not create is left live, and the error names it with the command that revokes
+  it.
 - `warden`, `warden-server` and `warden-demo` no longer panic when their output cannot be
   written. A reader that leaves, as in `warden status | head -1`, ends the output quietly
   and the command finishes as usual. Any other failed write, as on a full disk, turns a

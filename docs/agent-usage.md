@@ -580,6 +580,14 @@ approved SSH grant still cannot be installed, the CLI revokes it, says so with
 the grant's id and exits 1. When the broker does not confirm that, the message
 gives the `warden revoke <grant>` command to run.
 
+The same holds for any `warden request` that cannot use what was approved, for
+example because the broker answers with another kind of grant or a wider one
+than asked, or an API grant cannot be recorded here: a grant the request created
+is revoked. One it did not create, such as one already live and shared with
+other sessions, is left as it is, and the message gives the `warden revoke
+<grant>` command. A grant that is approved and only cannot be reported, because
+the output cannot be written, stays.
+
 You can cancel only your own requests, and only while they are pending. The
 approval link of a cancelled request shows "Cancelled by the agent." and
 cannot be approved; the request appears as `cancelled` in the owner's

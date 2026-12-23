@@ -114,18 +114,50 @@ pub(crate) async fn request_ssh(
         Pending::Same,
     )
     .await?;
-    if let Err(e) = install_grant(&target, &user, &key, &grant).await {
-        let session = req.session.as_ref();
-        return Err(revoke_uninstalled(&client, &grant.grant_id, session, &e).await);
-    }
+    let installed = install_grant(&target, &user, &key, &grant).await;
+    // Whatever the broker says of who created it, this grant is for a key only this
+    // process holds: nobody else can be using it.
+    used_or_revoked(&client, req.session.as_ref(), &grant, true, installed).await?;
     announce(&grant, None)
 }
 
+/// Pass on `used`, what came of checking `grant` and keeping what using it takes.
+/// The request had the label `session`. If that failed, the grant is not left live
+/// and unnamed: one this command's request created (`created_here`) is revoked, as
+/// nothing here would use it. One reused from an earlier request, or made elsewhere,
+/// may be in use and is left live. One that has ended needs neither.
+///
+/// # Errors
+/// That of `used`, with the grant and whether it is gone, or the command that
+/// revokes it.
+async fn used_or_revoked<T>(
+    client: &Client,
+    session: Option<&SessionLabel>,
+    grant: &GrantView,
+    created_here: bool,
+    used: Result<T>,
+) -> Result<T> {
+    let e = match used {
+        Ok(value) => return Ok(value),
+        Err(e) => e,
+    };
+    let id = &grant.grant_id;
+    if grant.not_after <= unix_now() {
+        bail!("{e:#} (grant {id}, which needs no revoke as it has ended)");
+    }
+    if created_here {
+        return Err(revoke_uninstalled(client, id, session, &e).await);
+    }
+    bail!(
+        "{e:#}; grant {id} cannot be used here and was left live, as this command's request did \
+         not create it: if it is not wanted, revoke it with `{}`",
+        revoke::command(id, session)
+    )
+}
+
 /// Revoke grant `id`, whose request had the label `session` and which cannot be used
-/// here for the reason `failure`: an SSH grant that could not be installed, whose key
-/// goes with this process, or a GitHub grant that is not the one asked for. Returns
-/// the error for the command, which says whether the grant is gone, within
-/// [`CANCEL_TIMEOUT`].
+/// here for the reason `failure`. Returns the error for the command, which says
+/// whether the grant is gone, within [`CANCEL_TIMEOUT`].
 async fn revoke_uninstalled(
     client: &Client,
     id: &Id,
@@ -172,7 +204,7 @@ pub(crate) async fn request_api(
         session,
         link,
     };
-    let (grant, _) = request_grant(
+    let (grant, created) = request_grant(
         &config,
         &client,
         &req,
@@ -180,21 +212,35 @@ pub(crate) async fn request_api(
         Pending::Same,
     )
     .await?;
+    let recorded = record_api_grant(&grant, &secret, methods.as_deref(), path.as_deref());
+    let api = used_or_revoked(&client, req.session.as_ref(), &grant, created, recorded).await?;
+    announce(&grant, Some(&api_scope(api)))
+}
+
+/// Record `grant` for `warden http`, if it is a live API grant for `secret` no wider
+/// than the `methods` and `path` asked for.
+///
+/// # Errors
+/// If it is not one, or the record cannot be written.
+fn record_api_grant<'a>(
+    grant: &'a GrantView,
+    secret: &SecretName,
+    methods: Option<&[String]>,
+    path: Option<&str>,
+) -> Result<&'a ApiGrant> {
     let GrantAccess::Api(api) = &grant.access else {
         bail!("the broker returned a non-api grant for an api request");
     };
     ensure!(
-        api.secret == secret,
+        api.secret == *secret,
         "the grant is for secret {}, not {secret}",
         api.secret
     );
     ensure!(grant.not_after > unix_now(), "the grant has already ended");
-    if let Err(problem) = check_scope_not_wider(api, methods.as_deref(), path.as_deref()) {
+    if let Err(problem) = check_scope_not_wider(api, methods, path) {
         bail!(
             "the broker granted a wider scope than requested ({problem}); upgrade the broker \
-             to 0.4 or later. Grant {} was not recorded here; revoke it with `{}`",
-            grant.grant_id,
-            revoke::command(&grant.grant_id, req.session.as_ref())
+             to 0.4 or later"
         );
     }
     http::save(&http::ApiRecord::new(
@@ -202,7 +248,7 @@ pub(crate) async fn request_api(
         api,
         grant.not_after,
     ))?;
-    announce(&grant, Some(&api_scope(api)))
+    Ok(api)
 }
 
 pub(crate) async fn request_signing(
@@ -219,11 +265,15 @@ pub(crate) async fn request_signing(
         session,
         link,
     };
-    let (grant, _) =
+    let (grant, created) =
         request_grant(&config, &client, &req, "for commit signing", Pending::Same).await?;
-    let GrantAccess::CommitSigning(signing) = &grant.access else {
-        bail!("the broker returned another kind of grant for a commit signing request");
+    let checked = match &grant.access {
+        GrantAccess::CommitSigning(signing) => Ok(signing),
+        _ => Err(anyhow!(
+            "the broker returned another kind of grant for a commit signing request"
+        )),
     };
+    let signing = used_or_revoked(&client, req.session.as_ref(), &grant, created, checked).await?;
     announce(&grant, Some(&signing_line(&signing.key_fingerprint)))
 }
 
@@ -247,8 +297,10 @@ pub(crate) async fn request_release(
     let (session, link) = resolve_context(context)?;
     let (config, client) = client()?;
     let req = release::release_request(repository, tag, commit, window, goal, session, link);
-    let (grant, _) = request_grant(&config, &client, &req, release::SUBJECT, Pending::Same).await?;
-    let steps = release::approved_steps(&grant)?;
+    let (grant, created) =
+        request_grant(&config, &client, &req, release::SUBJECT, Pending::Same).await?;
+    let checked = release::approved_steps(&grant);
+    let steps = used_or_revoked(&client, req.session.as_ref(), &grant, created, checked).await?;
     announce(&grant, Some(&release::steps_line(steps)))
 }
 
