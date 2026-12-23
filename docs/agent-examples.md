@@ -22,23 +22,23 @@ and nothing else that needs root.
    principal `warden:web-01:build-agent`.
 
 2. **Only what the deployment needs.** Install `/usr/local/bin/deploy-app`,
-   owned by root and writable only by root, and allow that one command in
-   `/etc/sudoers.d/build-agent`:
+    owned by root and writable only by root, and allow that one command in
+    `/etc/sudoers.d/build-agent`:
 
-   ```
-   build-agent ALL=(root) NOPASSWD: /usr/local/bin/deploy-app
-   ```
+    ```
+    build-agent ALL=(root) NOPASSWD: /usr/local/bin/deploy-app
+    ```
 
 3. **The target's item** in the `Warden` vault (category Server, tag
-   `warden:ssh-target`, title `web-01`, see
-   [the fields](1password-items.md#ssh-target)):
+    `warden:ssh-target`, title `web-01`, see
+    [the fields](1password-items.md#ssh-target)):
 
-   ```
-   address     web-01.example.com
-   mode        cert
-   users       build-agent
-   host_keys   ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... root@web-01
-   ```
+    ```
+    address     web-01.example.com
+    mode        cert
+    users       build-agent
+    host_keys   ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... root@web-01
+    ```
 
 ### What the agent runs
 

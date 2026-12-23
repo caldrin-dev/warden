@@ -1,6 +1,6 @@
 # Roadmap
 
-What warden intends to work on over the next year, written in November 2026. It
+What warden intends to work on over the next year, written in December 2026. It
 comes from the [open issues](https://github.com/caldrin-dev/warden/issues), which
 are always more current than this page.
 
@@ -8,65 +8,49 @@ are always more current than this page.
 than promises, with no dates and in no fixed order. Security fixes come first
 whenever they are needed.
 
-## Easier to try and to run
+Much of the earlier roadmap is done, such as packaged CLI binaries, running
+without Docker or 1Password, Git, commit signing and `gh` for agents, and
+fuzzing: the [changelog](../CHANGELOG.md) says what has landed.
 
-Fewer things to set up before warden is useful.
+## Easier to set up and to approve
 
-- [#71](https://github.com/caldrin-dev/warden/issues/71) Distribute the CLI:
-  attested binaries, Linux packages and a Homebrew tap
-- [#72](https://github.com/caldrin-dev/warden/issues/72) README: say who warden
-  is for, and recommend one setup
-- [#73](https://github.com/caldrin-dev/warden/issues/73) Try warden in five
-  minutes on one machine
-- [#74](https://github.com/caldrin-dev/warden/issues/74) Run the broker without
-  Docker
+- [#247](https://github.com/caldrin-dev/warden/issues/247) A skill for the
+  owner: add a host, an API or a repository to warden
+- [#248](https://github.com/caldrin-dev/warden/issues/248) Doctor: check each
+  repository's GitHub and release setup on GitHub's side
+- [#207](https://github.com/caldrin-dev/warden/issues/207) Stop every CLI
+  upgrade from stopping the agent at a Keychain prompt
 - [#75](https://github.com/caldrin-dev/warden/issues/75) Approve without
   Tailscale
-- [#76](https://github.com/caldrin-dev/warden/issues/76) Secrets and policy
-  without 1Password: [local files](local-backend.md) exist, and are weaker;
-  other backends can follow if people ask
-- [#77](https://github.com/caldrin-dev/warden/issues/77) Guided setup: doctor
-  and setup checks
-- [#78](https://github.com/caldrin-dev/warden/issues/78) Make it easy to set up
-  an agent
+- [#149](https://github.com/caldrin-dev/warden/issues/149) Native iPhone, iPad
+  and Apple Watch app to approve requests
 
-Several of these are partly done. The [changelog](../CHANGELOG.md) says what has
-landed.
+## GitHub and releases
 
-## Git and GitHub for agents
+- [#256](https://github.com/caldrin-dev/warden/issues/256) Owner-only GitHub
+  steps as warden requests, such as dismissing code-scanning alerts and rerunning
+  workflows
+- [#258](https://github.com/caldrin-dev/warden/issues/258) Name the repository
+  and tag inside the signed release manifest
 
-Let agents work with Git and GitHub with no long-lived credential on their
-machine.
-
-- [#80](https://github.com/caldrin-dev/warden/issues/80) Git over warden: one
-  key, per-repo grants, and plain `git push`
-- [#81](https://github.com/caldrin-dev/warden/issues/81) Commit signing through
-  warden, with limits per grant
-- [#82](https://github.com/caldrin-dev/warden/issues/82) Use `gh` through warden
-  without giving agents a token. [#185](https://github.com/caldrin-dev/warden/issues/185)
-  adds hour-long [GitHub App tokens](github-app.md) instead, which agents do hold
-
-## Tighter grants and clearer approvals
+## Tighter grants and separation
 
 - [#35](https://github.com/caldrin-dev/warden/issues/35) Make revoking a
   certificate grant effective on the target
 - [#49](https://github.com/caldrin-dev/warden/issues/49) Use a grant only for the
   task it was approved for
-- [#45](https://github.com/caldrin-dev/warden/issues/45) Live connections: idle
-  time per relay session, and the last certificate issued
-- [#39](https://github.com/caldrin-dev/warden/issues/39) Approval UI:
-  screen-reader check
+- [#186](https://github.com/caldrin-dev/warden/issues/186) Run agents as a
+  separate macOS user
+- [#188](https://github.com/caldrin-dev/warden/issues/188) Single-command SSH
+  grants, and the owner's account as a relay target
+- [#231](https://github.com/caldrin-dev/warden/issues/231) Run commands as the
+  owner on the agent's own Mac through warden SSH
 
 ## Assurance and project health
 
 Show the work that a tool asking for trust should show.
 
 - [#93](https://github.com/caldrin-dev/warden/issues/93) OpenSSF badges: Baseline
-  Level 2, Passing and Silver, with the issues it tracks: security policy,
-  commit sign-off, test coverage, repeatable builds, advisory exemptions,
-  assurance case, signed releases and continuity
-- [#91](https://github.com/caldrin-dev/warden/issues/91) Fuzz the code that
-  parses untrusted input
-- [#90](https://github.com/caldrin-dev/warden/issues/90) Fix a flaky test
-- [#92](https://github.com/caldrin-dev/warden/issues/92) CLI: separate the exit
-  codes of usage errors and denied requests
+  Level 2, Passing and Silver
+- [#102](https://github.com/caldrin-dev/warden/issues/102) A continuity plan if
+  the maintainer becomes unavailable

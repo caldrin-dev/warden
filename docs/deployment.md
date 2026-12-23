@@ -120,21 +120,21 @@ its root. Contain it:
   capability header to the gateway as easily as a login to warden, so
   this helps only together with the next point.
 - **Optionally, refuse local connections that do not come from
-  tailscaled.** tailscaled runs as root, so a rule like the following
-  rejects every other user's connections to the listeners (add the
-  gateway's ports if you run one):
+    tailscaled.** tailscaled runs as root, so a rule like the following
+    rejects every other user's connections to the listeners (add the
+    gateway's ports if you run one):
 
-  ```sh
-  iptables -I OUTPUT -d 172.31.250.0/24 -p tcp -m multiport --dports 8080,8081 \
-    -m owner ! --uid-owner 0 -j REJECT
-  ```
+    ```sh
+    iptables -I OUTPUT -d 172.31.250.0/24 -p tcp -m multiport --dports 8080,8081 \
+      -m owner ! --uid-owner 0 -j REJECT
+    ```
 
-  It does not stop root, which is the root of trust anyway, and that
-  includes **a host-network container whose process runs as root (uid 0)**:
-  the rule lets it through. That is one more reason to run no host-network
-  container. Like any iptables rule, it is lost at reboot: load it with the
-  egress rules, from the boot-time unit in
-  [Lock warden's egress](#lock-wardens-egress).
+    It does not stop root, which is the root of trust anyway, and that
+    includes **a host-network container whose process runs as root (uid 0)**:
+    the rule lets it through. That is one more reason to run no host-network
+    container. Like any iptables rule, it is lost at reboot: load it with the
+    egress rules, from the boot-time unit in
+    [Lock warden's egress](#lock-wardens-egress).
 
 The [sidecar layout](#10-the-sidecar-layout-for-relay-targets) avoids this:
 there, warden shares a network namespace with its own Tailscale node only,
@@ -270,24 +270,24 @@ Behaviour to know:
   devices (a tagged device has no user login, so none is sent). Serve
   removes any `Tailscale-*` identity header that a client sends itself.
 - **App capabilities.** The commands above do not forward capabilities.
-  [Trusted devices](trusted-devices.md) require an explicit capability on
-  the API listener. Keep its backend reachable only from trusted Serve.
-  A direct connection could impersonate an enrolled device. If you put a reverse proxy in front of
-  warden that checks a capability (for example one that refuses requests
-  without `example.com/cap/warden-approve`), add
-  `--accept-app-caps=example.com/cap/warden-approve` to the `serve`
-  command, and grant the capability **to the host, not to the Service**:
+    [Trusted devices](trusted-devices.md) require an explicit capability on
+    the API listener. Keep its backend reachable only from trusted Serve.
+    A direct connection could impersonate an enrolled device. If you put a reverse proxy in front of
+    warden that checks a capability (for example one that refuses requests
+    without `example.com/cap/warden-approve`), add
+    `--accept-app-caps=example.com/cap/warden-approve` to the `serve`
+    command, and grant the capability **to the host, not to the Service**:
 
-  ```jsonc
-  {
-    "src": ["owner-phone"],
-    "dst": ["tag:warden-host"],
-    "app": {"example.com/cap/warden-approve": [{}]},
-  },
-  ```
+    ```jsonc
+    {
+      "src": ["owner-phone"],
+      "dst": ["tag:warden-host"],
+      "app": {"example.com/cap/warden-approve": [{}]},
+    },
+    ```
 
-  A capability granted with `dst: svc:<name>` is never forwarded. Serve
-  strips any `Tailscale-App-Capabilities` header a client sends.
+    A capability granted with `dst: svc:<name>` is never forwarded. Serve
+    strips any `Tailscale-App-Capabilities` header a client sends.
 - **`tailscale serve get-config`** omits `AcceptAppCaps`
   (`tailscale serve status --json` shows it). Set up a Service that needs
   capabilities with the commands above, not with `set-config`.
@@ -343,87 +343,87 @@ minute to show it.
 [connect]: https://developer.1password.com/docs/connect/
 
 1. **Create a dedicated vault**, named `Warden` (or set `WARDEN_OP_VAULT`).
-   Put nothing in it but warden's items. Everything in this vault is
-   something warden may hand out on approval.
+    Put nothing in it but warden's items. Everything in this vault is
+    something warden may hand out on approval.
 
-   ```sh
-   op vault create Warden
-   ```
+    ```sh
+    op vault create Warden
+    ```
 
 2. **Create a Connect server with access to that vault only.** The command
-   writes `1password-credentials.json` to the current directory: run it in
-   a private directory (or a RAM disk), move the file to the host, and
-   delete the local copy.
+    writes `1password-credentials.json` to the current directory: run it in
+    a private directory (or a RAM disk), move the file to the host, and
+    delete the local copy.
 
-   ```sh
-   op connect server create warden-connect --vaults Warden
-   ```
+    ```sh
+    op connect server create warden-connect --vaults Warden
+    ```
 
 3. **Issue a read-only token for that vault.** `,r` makes it read-only.
-   warden never writes to 1Password.
+    warden never writes to 1Password.
 
-   ```sh
-   op connect token create warden-read --server warden-connect --vault Warden,r \
-     | ssh root@<warden host> \
-         'umask 077; sed "s/^/WARDEN_OP_CONNECT_TOKEN=/" >> /srv/warden/warden.env'
-   ```
+    ```sh
+    op connect token create warden-read --server warden-connect --vault Warden,r \
+      | ssh root@<warden host> \
+          'umask 077; sed "s/^/WARDEN_OP_CONNECT_TOKEN=/" >> /srv/warden/warden.env'
+    ```
 
-   The token is printed once. The command above writes it straight into
-   warden's environment file on the host (mode 0600, in the directory
-   prepared in [section 4](#4-1password-connect-hardened); create that
-   first), so it is never on a command line or in your terminal's
-   scrollback. Use any account on the host that can write the file without
-   a password prompt (a prompt would read the token). Otherwise run the
-   command alone, paste the token into the file with an editor, and clear
-   the terminal.
-   **Never reuse a token or a Connect server that serves other vaults or
-   other applications**: a token that can read more than the `Warden`
-   vault turns a warden compromise into a compromise of those secrets too.
+    The token is printed once. The command above writes it straight into
+    warden's environment file on the host (mode 0600, in the directory
+    prepared in [section 4](#4-1password-connect-hardened); create that
+    first), so it is never on a command line or in your terminal's
+    scrollback. Use any account on the host that can write the file without
+    a password prompt (a prompt would read the token). Otherwise run the
+    command alone, paste the token into the file with an editor, and clear
+    the terminal.
+    **Never reuse a token or a Connect server that serves other vaults or
+    other applications**: a token that can read more than the `Warden`
+    vault turns a warden compromise into a compromise of those secrets too.
 
 4. **Create the SSH CA key.** It must be an unencrypted Ed25519 key in an
-   SSH Key item tagged `warden:ssh-ca` (exactly one such item):
+    SSH Key item tagged `warden:ssh-ca` (exactly one such item):
 
-   ```sh
-   op item create --vault Warden --category "SSH Key" \
-     --title warden-ssh-ca --tags warden:ssh-ca --ssh-generate-key ed25519
-   ```
+    ```sh
+    op item create --vault Warden --category "SSH Key" \
+      --title warden-ssh-ca --tags warden:ssh-ca --ssh-generate-key ed25519
+    ```
 
-   Its public key goes on every certificate target
-   ([SSH targets](ssh-targets.md)). Get it from the item's `public key`
-   field:
+    Its public key goes on every certificate target
+    ([SSH targets](ssh-targets.md)). Get it from the item's `public key`
+    field:
 
-   ```sh
-   op read "op://Warden/warden-ssh-ca/public key" > warden_ca.pub
-   ssh-keygen -lf warden_ca.pub
-   ```
+    ```sh
+    op read "op://Warden/warden-ssh-ca/public key" > warden_ca.pub
+    ssh-keygen -lf warden_ca.pub
+    ```
 
-   Note the fingerprint that the second command prints.
+    Note the fingerprint that the second command prints.
 
 5. **Add one item per target and per API secret.** The tags, titles and
    field labels are exact; [1Password item conventions](1password-items.md)
    is the reference.
 
 6. **Optional: create a commit signing key**, for
-   [signing commits](threat-model.md#commit-signing). Its own key, used for nothing
-   else (warden refuses the SSH CA key and any release signing key here), in an SSH Key item tagged `warden:commit-signing` (exactly one such item):
+    [signing commits](threat-model.md#commit-signing). Its own key, used for nothing
+    else (warden refuses the SSH CA key and any release signing key here), in an SSH Key item tagged `warden:commit-signing` (exactly one such item):
 
-   ```sh
-   op item create --vault Warden --category "SSH Key" \
-     --title warden-commit-signing --tags warden:commit-signing --ssh-generate-key ed25519
-   op read "op://Warden/warden-commit-signing/public key"
-   ```
+    ```sh
+    op item create --vault Warden --category "SSH Key" \
+      --title warden-commit-signing --tags warden:commit-signing --ssh-generate-key ed25519
+    op read "op://Warden/warden-commit-signing/public key"
+    ```
 
-   Register the public key as a signing key on the account that commits: the owner's,
-   or a machine account's. Commits then show as verified under that account, which is
-   accurate only as far as it goes: warden signed them for an agent, and nobody reviewed
-   them by that. Moving off a signing key on an agent's machine:
+    Register the public key as a signing key on the account that commits: the owner's,
+    or a machine account's. Commits then show as verified under that account, which is
+    accurate only as far as it goes: warden signed them for an agent, and nobody reviewed
+    them by that. Moving off a signing key on an agent's machine:
 
-   1. Do the above, get a grant with `warden request signing` and run `warden setup git`
-      on each agent machine, and check that a commit verifies.
-   2. Delete the on-disk key and its copies on other devices, after checking that nothing
-      else uses it.
-   3. A key that also signs releases needs a replacement listed in `docs/release-signers`
-      first. Keep the old public key listed, so that earlier tags still verify.
+    1. Do the above, get a grant with `warden request signing` and run `warden setup git`
+        on each agent machine, and check that a commit verifies.
+    2. Delete the on-disk key and its copies on other devices, after checking that nothing
+        else uses it.
+    3. A key that also signs releases needs a replacement listed in `docs/release-signers`
+        first. Keep the old public key listed, so that earlier tags still verify.
 
 7. **Optional: add a GitHub App**, for [GitHub tokens for agents](github-app.md). Create
    one App per account. Put each owner login, App id, installation id and private key in its own
@@ -883,45 +883,45 @@ those items make it exit 7. On an agent machine,
 
 1. **Enroll the owner's passkey**, on the phone:
 
-   ```sh
-   cd /srv/warden
-   docker compose exec warden /warden-server enroll
-   ```
+    ```sh
+    cd /srv/warden
+    docker compose exec warden /warden-server enroll
+    ```
 
-   It prints a one-time code (valid for 10 minutes, single use) and the URL
-   of the enrollment page, `https://warden.example.ts.net/enroll`. Open it on
-   the phone, enter the code and create the passkey. You can enroll more
-   than one; list and remove them with `warden-server passkey list` and
-   `warden-server passkey remove <id>`.
+    It prints a one-time code (valid for 10 minutes, single use) and the URL
+    of the enrollment page, `https://warden.example.ts.net/enroll`. Open it on
+    the phone, enter the code and create the passkey. You can enroll more
+    than one; list and remove them with `warden-server passkey list` and
+    `warden-server passkey remove <id>`.
 
 2. **Set up each SSH target**, as described in [SSH targets](ssh-targets.md).
 
 3. **Enroll each agent**, as described in [Agent usage](agent-usage.md). For a
-   key-signed agent, paste the public key line (the content of its `.pub` file)
-   that the agent machine's user sent you:
+    key-signed agent, paste the public key line (the content of its `.pub` file)
+    that the agent machine's user sent you:
 
-   ```sh
-   docker compose exec warden /warden-server agent add build-agent \
-     --server https://warden-api.example.ts.net \
-     --public-key 'ssh-ed25519 AAAA… build-agent'
-   ```
+    ```sh
+    docker compose exec warden /warden-server agent add build-agent \
+      --server https://warden-api.example.ts.net \
+      --public-key 'ssh-ed25519 AAAA… build-agent'
+    ```
 
-   Or enroll a bearer-key agent; the key is printed once:
+    Or enroll a bearer-key agent; the key is printed once:
 
-   ```sh
-   docker compose exec warden /warden-server agent add build-agent \
-     --server https://warden-api.example.ts.net
-   ```
+    ```sh
+    docker compose exec warden /warden-server agent add build-agent \
+      --server https://warden-api.example.ts.net
+    ```
 
-   Each prints what to run on the agent's machine. Then give the agent
-   [its instructions](agent-instructions.md).
+    Each prints what to run on the agent's machine. Then give the agent
+    [its instructions](agent-instructions.md).
 
 4. **Make a test request** from the agent machine, choose its duration and approve it on the phone,
-   and check the audit log:
+    and check the audit log:
 
-   ```sh
-   docker compose exec warden /warden-server audit verify
-   ```
+    ```sh
+    docker compose exec warden /warden-server audit verify
+    ```
 
 ## 9. Backups and upgrades
 
@@ -1019,13 +1019,13 @@ is missing. Instead:
    it, treat the host as compromised: whoever can write this file can also read warden's
    database.
 3. Stop warden and put the whole log back: the file that was moved, or the copy that was
-   shipped off the host. A restored copy must belong to warden's user, 65532 in the image,
-   and be private to it:
+    shipped off the host. A restored copy must belong to warden's user, 65532 in the image,
+    and be private to it:
 
-   ```sh
-   sudo chown 65532:65532 ./data/audit.jsonl
-   sudo chmod 0600 ./data/audit.jsonl
-   ```
+    ```sh
+    sudo chown 65532:65532 ./data/audit.jsonl
+    sudo chmod 0600 ./data/audit.jsonl
+    ```
 
 4. `docker compose run --rm warden audit verify` must pass: it checks the chain and that the
    log holds the last entry the database knows.
@@ -1127,9 +1127,9 @@ migrated. So for every upgrade:
    notes.
 2. Verify the new image's attestation and note its digest:
 
-   ```sh
-   gh attestation verify oci://ghcr.io/caldrin-dev/warden:<version> --owner caldrin-dev
-   ```
+    ```sh
+    gh attestation verify oci://ghcr.io/caldrin-dev/warden:<version> --owner caldrin-dev
+    ```
 
 3. Stop warden and back up `/data` (above).
 4. Pin the new digest in `compose.yaml`, run the new version's doctor with

@@ -296,13 +296,13 @@ ready to put in the blob.
 - **Clock skew.** The broker refuses a timestamp more than 60 seconds away
   from its own clock, in either direction.
 - **Header form.** Each `Warden-*` header appears once, with one value.
-  A request is refused with 401 if:
-  - any `Warden-*` header comes together with an `Authorization` header;
-  - a `Warden-*` header is repeated or carries several values;
-  - `Warden-Signature` is longer than 4096 characters (it is refused before
-    it is decoded; real signatures are under 400);
-  - it carries any other `Warden-*` header: other `Warden-*` header names
-    are reserved and refused.
+    A request is refused with 401 if:
+    - any `Warden-*` header comes together with an `Authorization` header;
+    - a `Warden-*` header is repeated or carries several values;
+    - `Warden-Signature` is longer than 4096 characters (it is refused before
+        it is decoded; real signatures are under 400);
+    - it carries any other `Warden-*` header: other `Warden-*` header names
+        are reserved and refused.
 - **Errors.** An authentication failure is a 401. Branch on the status
   only. The body is `{"error":"unauthorized"}` for a signature failure,
   but it may say something else for other failures (for example
@@ -972,24 +972,24 @@ checked before anything else is read.
   owner routing. It has the same shape as `github` in the global offer,
   with the selected account's defaults and allowed extras.
 - `github_token`: whether the agent GitHub App's installation covers the repository.
-  The broker asks GitHub for a token limited to reading that repository's metadata,
-  as it does to resolve the repositories of a `github` request, and drops it unused.
-  - `covered`: GitHub issued it.
-  - `not_covered`: GitHub answered that the installation cannot reach the repository
-    (`422`, or a token for the same name under another owner).
-  - `not_configured`: no agent App is configured for this owner.
-  - `unavailable`: the broker could not tell: GitHub could not be reached, refused the
-    App (`401`, `403`, `404`, a rate limit, `5xx`), answered something it did not
-    understand, or the App could not be read.
+    The broker asks GitHub for a token limited to reading that repository's metadata,
+    as it does to resolve the repositories of a `github` request, and drops it unused.
+    - `covered`: GitHub issued it.
+    - `not_covered`: GitHub answered that the installation cannot reach the repository
+        (`422`, or a token for the same name under another owner).
+    - `not_configured`: no agent App is configured for this owner.
+    - `unavailable`: the broker could not tell: GitHub could not be reached, refused the
+        App (`401`, `403`, `404`, a rate limit, `5xx`), answered something it did not
+        understand, or the App could not be read.
 - `commit_signing`: whether a commit signing key is configured, the same for every
   repository and repeated here so that one answer is enough.
 - `release`:
-  - `ready`: a release signing key names this repository and a release GitHub App
-    loads for its owner. Whether GitHub trusts the key, and the signers file and tag ruleset, are
-    not checked.
-  - `no_key`: no release signing key names this repository.
-  - `no_release_app`: a key names it but no release GitHub App covers its owner.
-  - `unavailable`: the release signing keys or the release App could not be read.
+    - `ready`: a release signing key names this repository and a release GitHub App
+        loads for its owner. Whether GitHub trusts the key, and the signers file and tag ruleset, are
+        not checked.
+    - `no_key`: no release signing key names this repository.
+    - `no_release_app`: a key names it but no release GitHub App covers its owner.
+    - `unavailable`: the release signing keys or the release App could not be read.
 - An answer is kept for 5 minutes per repository, whatever the case of its name, so asking again within that time
   does not ask GitHub again and may not show a change made meanwhile. An answer whose
   `github_token` or `release` is `unavailable` is not kept.
@@ -1250,20 +1250,20 @@ The broker's SSH CA signed the request's `public_key` into `certificate`
    a single OpenSSH public key.
 4. Connect with only that agent and those keys:
 
-   ```sh
-   ssh -F /dev/null -o IdentityAgent=<grant agent socket> -o IdentityFile=none \
-     -o UserKnownHostsFile=<grant dir>/known_hosts -o GlobalKnownHostsFile=/dev/null \
-     -o StrictHostKeyChecking=yes \
-     -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
-     -o ForwardAgent=no -p <port> -- <user>@<host> [command]
-   ```
+    ```sh
+    ssh -F /dev/null -o IdentityAgent=<grant agent socket> -o IdentityFile=none \
+      -o UserKnownHostsFile=<grant dir>/known_hosts -o GlobalKnownHostsFile=/dev/null \
+      -o StrictHostKeyChecking=yes \
+      -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
+      -o ForwardAgent=no -p <port> -- <user>@<host> [command]
+    ```
 
-   Pass the remote command after `--` and the destination, never as ssh
-   options. With the `warden` CLI, `warden ssh-config <target>` prints the
-   same options as an `ssh_config` `Host` block, for tools that run ssh
-   themselves; it exits 5 when there is no active grant, or with
-   `--min-remaining` none that lasts that long. See
-   [Tools that run ssh themselves](agent-usage.md#tools-that-run-ssh-themselves).
+    Pass the remote command after `--` and the destination, never as ssh
+    options. With the `warden` CLI, `warden ssh-config <target>` prints the
+    same options as an `ssh_config` `Host` block, for tools that run ssh
+    themselves; it exits 5 when there is no active grant, or with
+    `--min-remaining` none that lasts that long. See
+    [Tools that run ssh themselves](agent-usage.md#tools-that-run-ssh-themselves).
 
 ### Relay grants (`"kind":"relay"`)
 
@@ -1280,15 +1280,15 @@ credential that never leaves the broker. To use it:
 2. Pin `relay_host_key` for `[relay_host]:relay_port` (or `relay_host` on
    port 22) in the grant's `known_hosts`.
 3. Log in to the relay **as the target name** (not the Unix user; the relay
-   logs in to the target as `user`):
+    logs in to the target as `user`):
 
-   ```sh
-   ssh -F /dev/null -o IdentityAgent=<grant agent socket> -o IdentityFile=none \
-     -o UserKnownHostsFile=<grant dir>/known_hosts -o GlobalKnownHostsFile=/dev/null \
-     -o StrictHostKeyChecking=yes \
-     -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
-     -o ForwardAgent=no -p <relay_port> -- <target>@<relay_host> [command]
-   ```
+    ```sh
+    ssh -F /dev/null -o IdentityAgent=<grant agent socket> -o IdentityFile=none \
+      -o UserKnownHostsFile=<grant dir>/known_hosts -o GlobalKnownHostsFile=/dev/null \
+      -o StrictHostKeyChecking=yes \
+      -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
+      -o ForwardAgent=no -p <relay_port> -- <target>@<relay_host> [command]
+    ```
 
 A shell or one command per session; port forwarding, agent forwarding, X11
 and subsystems (`sftp`, so also `scp` in its default mode) are refused: move
@@ -1648,9 +1648,11 @@ enrolled key. `sha256sum` works in place of `openssl dgst -sha256 -r`.
 #!/bin/sh
 # warden-call METHOD TARGET [BODY_FILE]
 # Send one signed request to a warden broker and print the response body.
+
 # The HTTP status goes to stderr. Configuration (none of it secret):
 #   WARDEN_URL       broker URL, e.g. https://warden.example.ts.net
 #   WARDEN_AGENT     agent name
+
 #   WARDEN_PUBKEY    path to the enrolled public key (.pub); the private key
 #                    is used through the ssh-agent at SSH_AUTH_SOCK
 #   WARDEN_AUDIENCE  the audience pinned at setup (GET /v1/info)

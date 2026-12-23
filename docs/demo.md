@@ -67,46 +67,46 @@ target/debug/warden-demo
 Copy each command from the demo's output, which has the real ports and paths.
 
 1. **Enroll a passkey.** Open the printed `http://localhost:<port>/enroll`, keeping
-   `localhost`, then enter the printed code and any name. The code lasts 10
-   minutes: restart the demo if it expires. A request (step 2) also expires after
-   10 minutes.
+    `localhost`, then enter the printed code and any name. The code lasts 10
+    minutes: restart the demo if it expires. A request (step 2) also expires after
+    10 minutes.
 
-   To avoid saving a real passkey, first add a virtual authenticator in Chrome's
-   DevTools (More tools, WebAuthn). It works only in that tab while DevTools is
-   open, so use the same tab in step 3.
+    To avoid saving a real passkey, first add a virtual authenticator in Chrome's
+    DevTools (More tools, WebAuthn). It works only in that tab while DevTools is
+    open, so use the same tab in step 3.
 
 2. **Be the agent.** Open a second terminal and keep it for steps 3 and 4:
 
-   ```sh
-   source '<the printed path>/agent.env'
-   '<the printed path>/warden' request api demo-api --for 15m --goal "try the warden demo"
-   ```
+    ```sh
+    source '<the printed path>/agent.env'
+    '<the printed path>/warden' request api demo-api --for 15m --goal "try the warden demo"
+    ```
 
-   The first terminal prints an approval link.
+    The first terminal prints an approval link.
 
 3. **Approve.** Open the link, check that the goal and fingerprint match what the
-   agent printed, and approve with your passkey. The second terminal prints:
+    agent printed, and approve with your passkey. The second terminal prints:
 
-   ```text
-   approved: grant <id> until <time>
-   scope: read-only; methods GET; https://localhost:<port>/
-   ```
+    ```text
+    approved: grant <id> until <time>
+    scope: read-only; methods GET; https://localhost:<port>/
+    ```
 
-   Call the API there:
+    Call the API there:
 
-   ```sh
-   '<the printed path>/warden' http demo-api GET https://localhost:<port>/v1/hello
-   ```
+    ```sh
+    '<the printed path>/warden' http demo-api GET https://localhost:<port>/v1/hello
+    ```
 
-   The answer shows `"authorization_received":"[REDACTED]"`: the demo API
-   received the token and echoed it, and the broker removed it. A `POST`, or any
-   call without an approved grant, is refused.
+    The answer shows `"authorization_received":"[REDACTED]"`: the demo API
+    received the token and echoed it, and the broker removed it. A `POST`, or any
+    call without an approved grant, is refused.
 
 4. **Read the audit log** in the second terminal, before stopping the demo:
 
-   ```sh
-   cat "$WARDEN_DEMO_DIR/audit.jsonl"
-   ```
+    ```sh
+    cat "$WARDEN_DEMO_DIR/audit.jsonl"
+    ```
 
 5. **Stop.** Press Ctrl-C in the first terminal: it verifies the audit log and
    deletes its data. Close the second terminal, and delete the `localhost` passkey

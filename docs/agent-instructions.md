@@ -13,20 +13,20 @@ needs nothing else to ask for access. The reasoning behind these rules is in
 ## Giving them to an agent
 
 - **A session-start hook**, for an agent whose key signs without a prompt (a
-  dedicated agent socket, as `warden login` sets up). The hook runs:
+    dedicated agent socket, as `warden login` sets up). The hook runs:
 
-  ```sh
-  warden prime --brief
-  ```
+    ```sh
+    warden prime --brief
+    ```
 
-  It prints [the short form](#the-short-form), about ten lines naming what
-  warden covers here, and asks the broker one question.
+    It prints [the short form](#the-short-form), about ten lines naming what
+    warden covers here, and asks the broker one question.
 - **One rule**, for an agent with no hooks, or with a key that prompts for every
-  signature. Put this line in the agent's `AGENTS.md` or `CLAUDE.md`:
+    signature. Put this line in the agent's `AGENTS.md` or `CLAUDE.md`:
 
-  ```markdown
-  Run `warden prime` before a task that needs an SSH host, an API secret, GitHub, commit signing or a release.
-  ```
+    ```markdown
+    Run `warden prime` before a task that needs an SSH host, an API secret, GitHub, commit signing or a release.
+    ```
 
 - **Pasting the block**, the fallback for an agent with no shell access at
   session start: paste the block below into its `AGENTS.md` or `CLAUDE.md`.
