@@ -142,12 +142,7 @@ pub struct TestBroker {
     servers: Mutex<Vec<JoinHandle<()>>>,
     /// Every port the broker has served on, held across restarts.
     ports: ports::Ports,
-    relays: Mutex<
-        Vec<(
-            tokio::sync::watch::Sender<bool>,
-            tokio::task::JoinHandle<()>,
-        )>,
-    >,
+    relays: Mutex<Vec<(tokio::sync::watch::Sender<bool>, JoinHandle<()>)>>,
     dir: Option<TempDir>,
     limits: Limits,
     /// `WARDEN_RELAY_PUBLIC_ADDR`, if the relay is configured.

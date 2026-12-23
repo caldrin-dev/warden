@@ -222,10 +222,7 @@ async fn e2e_request_api_approve_and_call() {
         }
         assert_eq!(s.cli.files_containing(needle), Vec::<PathBuf>::new());
     }
-    assert_ne!(
-        s.cli.files_containing("\"grant_id\""),
-        [] as [std::path::PathBuf; 0]
-    );
+    assert_ne!(s.cli.files_containing("\"grant_id\""), [] as [PathBuf; 0]);
 
     let revoke = s.cli.run(&["revoke", grant]);
     assert_eq!(revoke.status.code(), Some(0), "{}", text(&revoke.stderr));
@@ -252,7 +249,7 @@ async fn e2e_http_grant_expired_on_the_broker_exits_5() {
     };
     s.broker.clock.advance(3600);
 
-    assert_ne!(s.cli.files_containing(grant), [] as [std::path::PathBuf; 0]);
+    assert_ne!(s.cli.files_containing(grant), [] as [PathBuf; 0]);
     let out = s
         .cli
         .run(&["http", SECRET_NAME, "GET", &s.upstream.url("/hello")]);
@@ -266,7 +263,7 @@ async fn e2e_http_grant_expired_on_the_broker_exits_5() {
         "{stderr}"
     );
     assert!(!stderr.contains(SECRET), "{stderr}");
-    assert_eq!(s.cli.files_containing(grant), [] as [std::path::PathBuf; 0]);
+    assert_eq!(s.cli.files_containing(grant), [] as [PathBuf; 0]);
     assert!(s.upstream.received().is_empty());
 }
 
@@ -333,7 +330,7 @@ async fn e2e_http_grant_revoked_on_the_broker_exits_4() {
         .unwrap();
 
     // The local record is still there.
-    assert_ne!(s.cli.files_containing(grant), [] as [std::path::PathBuf; 0]);
+    assert_ne!(s.cli.files_containing(grant), [] as [PathBuf; 0]);
     let out = s
         .cli
         .run(&["http", SECRET_NAME, "GET", &s.upstream.url("/hello")]);

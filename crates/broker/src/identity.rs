@@ -214,10 +214,7 @@ impl FromRequestParts<AppState> for AuthedAgent {
         if signed::has_signing_headers(&parts.headers) {
             return Err(AuthRejection::Unauthorized);
         }
-        let mut auth = parts
-            .headers
-            .get_all(axum::http::header::AUTHORIZATION)
-            .iter();
+        let mut auth = parts.headers.get_all(http::header::AUTHORIZATION).iter();
         let first = auth.next();
         if auth.next().is_some() {
             return Err(AuthRejection::Unauthorized);
@@ -232,7 +229,7 @@ impl FromRequestParts<AppState> for AuthedAgent {
         Owner::from_request_parts(parts, state).await?;
         let key = parts
             .headers
-            .get(axum::http::header::AUTHORIZATION)
+            .get(http::header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .filter(|k| !k.is_empty())

@@ -136,7 +136,7 @@ async fn item_deleted_after_approval_is_refused() {
     assert_eq!(calls[0]["outcome"], "policy changed; request access again");
     assert_eq!(
         audit_events(&s.broker, &["proxy_call_started"]),
-        [] as [serde_json::Value; 0]
+        [] as [Value; 0]
     );
     audit::verify(s.broker.audit_path()).unwrap();
 
@@ -190,7 +190,7 @@ async fn backend_unavailable_at_call_time_is_a_fixed_503() {
     assert!(!log.contains("10.9.8.7"));
     assert_eq!(
         audit_events(&s.broker, &["proxy_call_started"]),
-        [] as [serde_json::Value; 0]
+        [] as [Value; 0]
     );
     audit::verify(s.broker.audit_path()).unwrap();
 

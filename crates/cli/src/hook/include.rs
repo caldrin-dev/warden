@@ -14,7 +14,7 @@ const MAX_LOOKUPS: usize = 10_000;
 /// of [`MAX_BYTES`] of text and one of [`MAX_LOOKUPS`] directory entries
 /// listed and files read, so many lines or directories cannot add up to more,
 /// and each directory is listed once.
-pub struct Includes<'a> {
+pub(crate) struct Includes<'a> {
     home: &'a Path,
     remaining: Cell<u64>,
     lookups: Cell<usize>,
@@ -24,7 +24,7 @@ pub struct Includes<'a> {
 impl<'a> Includes<'a> {
     /// A resolver for the user whose home directory is `home`.
     #[must_use]
-    pub fn new(home: &'a Path) -> Self {
+    pub(crate) fn new(home: &'a Path) -> Self {
         Self::with_lookups(home, MAX_LOOKUPS)
     }
 
@@ -43,7 +43,11 @@ impl<'a> Includes<'a> {
     /// component only. Files come from `read` (which refuses what is not a
     /// small regular file) in sorted order. Once a shared budget is spent
     /// nothing is listed or read any more. `None` when nothing was read.
-    pub fn text(&self, argument: &str, read: &dyn Fn(&Path) -> Option<String>) -> Option<String> {
+    pub(crate) fn text(
+        &self,
+        argument: &str,
+        read: &dyn Fn(&Path) -> Option<String>,
+    ) -> Option<String> {
         let mut text = String::new();
         for word in argument.split_whitespace() {
             let word = word.trim_matches('"');

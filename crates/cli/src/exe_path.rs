@@ -64,7 +64,7 @@ type Canonical<'a> = &'a dyn Fn(&Path) -> Option<PathBuf>;
 
 /// Why a path that names this binary was not recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reason {
+pub(crate) enum Reason {
     /// Someone who cannot replace the binary itself could repoint the path.
     OthersCanWrite,
     /// An entry on the way could not be read, or its volume ignores who owns it, so it
@@ -74,14 +74,14 @@ pub enum Reason {
 
 /// A path that is this binary but was not recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Fallback {
+pub(crate) struct Fallback {
     pub refused: PathBuf,
     pub reason: Reason,
 }
 
 /// The path to record, and why it is not a better one, if one was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StableExe {
+pub(crate) struct StableExe {
     pub path: PathBuf,
     /// Set only when the path recorded differs from a path that names this binary.
     pub fallback: Option<Fallback>,
@@ -90,7 +90,7 @@ pub struct StableExe {
 impl StableExe {
     /// One line telling the user that the path recorded does not survive an upgrade, and
     /// why it was recorded all the same.
-    pub fn notice(&self) -> Option<String> {
+    pub(crate) fn notice(&self) -> Option<String> {
         let why = match &self.fallback {
             Some(fallback) => format!(
                 "not {}, which {}",
@@ -118,7 +118,7 @@ impl StableExe {
 ///
 /// # Errors
 /// If the operating system cannot say where this program is.
-pub fn stable_exe() -> Result<StableExe> {
+pub(crate) fn stable_exe() -> Result<StableExe> {
     let current = std::env::current_exe().context("cannot tell where this program is")?;
     let real = std::fs::canonicalize(&current).context("cannot tell where this program is")?;
     let cwd = std::env::current_dir().ok();
@@ -423,7 +423,7 @@ fn is_versioned(path: &Path) -> bool {
 
 /// What is wrong with a path that an earlier setup recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Problem {
+pub(crate) struct Problem {
     /// The path, and what is wrong with it.
     pub detail: String,
     /// Whether running setup again now records a better path.
@@ -432,7 +432,7 @@ pub struct Problem {
 
 /// What is wrong with `recorded`, a program an earlier setup recorded, if anything: that
 /// it is gone, or that it is versioned. Only an absolute path is judged.
-pub fn problem(recorded: &str) -> Option<Problem> {
+pub(crate) fn problem(recorded: &str) -> Option<Problem> {
     let stable = stable_exe().ok().map(|exe| exe.path);
     problem_with(Path::new(recorded), stable.as_deref())
 }
@@ -459,7 +459,7 @@ fn problem_with(recorded: &Path, stable: Option<&Path>) -> Option<Problem> {
 
 /// Whether nothing is at `path`, symlinks followed. A path that cannot be read is not
 /// said to be gone.
-pub fn is_gone(path: &Path) -> bool {
+pub(crate) fn is_gone(path: &Path) -> bool {
     std::fs::metadata(path)
         .is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory))
 }

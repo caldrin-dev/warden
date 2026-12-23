@@ -33,7 +33,7 @@ const NO_PROMPT_MODES: [&str; 2] = ["bypassPermissions", "dontAsk"];
 
 /// The part of a `PreToolUse` event for a Bash call that the hook reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
+pub(crate) struct Event {
     /// The command line Claude is about to run.
     pub command: String,
     /// Claude's `permission_mode`, when it sent one.
@@ -46,7 +46,7 @@ pub struct Event {
 /// The Bash call in `stdin`; `None` for any other tool, input that is not
 /// JSON of the expected shape, or more than 64 KiB.
 #[must_use]
-pub fn parse_event(stdin: &[u8]) -> Option<Event> {
+pub(crate) fn parse_event(stdin: &[u8]) -> Option<Event> {
     if stdin.len() > MAX_EVENT_BYTES {
         return None;
     }
@@ -70,7 +70,7 @@ pub fn parse_event(stdin: &[u8]) -> Option<Event> {
 /// The reason is the verdict's message followed by `settings_note` as its own
 /// line. `ask` becomes `deny` in modes where it might not prompt.
 #[must_use]
-pub fn answer(
+pub(crate) fn answer(
     verdict: &Verdict,
     settings_note: Option<&str>,
     permission_mode: Option<&str>,

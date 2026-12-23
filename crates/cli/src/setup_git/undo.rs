@@ -26,7 +26,7 @@ use crate::setup_github::paste_quote;
 /// Outside a repository when `scope` is one's, or if git cannot read that file, nothing is
 /// changed. If git refuses a change, the message says so, and running this again does the
 /// rest.
-pub fn undo(scope: Scope) -> Result<()> {
+pub(crate) fn undo(scope: Scope) -> Result<()> {
     ensure_exists(scope)?;
     ensure_readable(scope)?;
     let this = stable_exe().ok();

@@ -471,10 +471,10 @@ mod tests {
 
     fn conn() -> Conn {
         Conn {
-            logged_in: tokio::sync::watch::channel(false).0,
+            logged_in: watch::channel(false).0,
             refusals: Mutex::new(Refusals::default()),
             relayed: Mutex::new(Relayed::None),
-            phase: tokio::sync::watch::channel(Phase::Waiting).0,
+            phase: watch::channel(Phase::Waiting).0,
         }
     }
 

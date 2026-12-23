@@ -11,7 +11,7 @@ const GITHUB_HOST: &str = "github.com";
 /// The part of git's configuration an entry is in, in the order git reads them. A file
 /// one includes counts as that part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Source {
+pub(crate) enum Source {
     System,
     Global,
     /// The repository's `.git/config`, which its worktrees share.
@@ -35,14 +35,14 @@ impl Source {
     }
 
     /// Whether it is the current repository's own.
-    pub const fn is_repository(self) -> bool {
+    pub(crate) const fn is_repository(self) -> bool {
         matches!(self, Self::Local | Self::Worktree)
     }
 }
 
 /// One credential entry of git's configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
+pub(crate) struct Entry {
     /// Its key, such as `credential.helper` or `credential.https://github.com.helper`.
     pub key: String,
     /// Its value: for a helper, empty to drop the helpers before it.
@@ -54,7 +54,7 @@ pub struct Entry {
 
 impl Entry {
     /// The entry and where it is, without its value, which may hold a secret.
-    pub fn place(&self) -> String {
+    pub(crate) fn place(&self) -> String {
         match self.origin.strip_prefix("file:") {
             Some(file) => format!("{} in {}", self.key, file.escape_debug()),
             None => format!("{} in git's environment or command line", self.key),
@@ -68,7 +68,7 @@ impl Entry {
     }
 
     /// Whether an entry that applies to some `https://github.com` URL applies to all.
-    pub fn is_for_all_of_github(&self) -> bool {
+    pub(crate) fn is_for_all_of_github(&self) -> bool {
         self.pattern().is_none_or(|pattern| {
             let (_, url) = probe(pattern);
             url.trim_end_matches('/') == format!("https://{GITHUB_HOST}")
@@ -77,7 +77,7 @@ impl Entry {
 
     /// Whether an entry that applies to `https://github.com` applies to other hosts too:
     /// a generic one, or one with a wildcard.
-    pub fn is_for_other_hosts(&self) -> bool {
+    pub(crate) fn is_for_other_hosts(&self) -> bool {
         self.pattern().is_none_or(|pattern| pattern.contains('*'))
     }
 }
@@ -257,7 +257,7 @@ fn bool_values(configure: &impl Fn(&mut Command), key: &str) -> Result<Vec<Strin
 /// `kind` being further options of `git config`. `commit.gpgsign` is `true` or `false`.
 /// With them comes warden's record of the program it wrote and of a finished setup, which
 /// are no settings of git's.
-pub fn signing_entries(kind: &[&str]) -> Result<Vec<Entry>, String> {
+pub(crate) fn signing_entries(kind: &[&str]) -> Result<Vec<Entry>, String> {
     let configure = |_: &mut Command| {};
     let mut found = entries(
         &configure,
@@ -271,7 +271,7 @@ pub fn signing_entries(kind: &[&str]) -> Result<Vec<Entry>, String> {
 
 /// The settings of `file` that say what git signs with, in any format, and whether. None of
 /// a file that it includes.
-pub fn signer_entries(file: &str) -> Result<Vec<Entry>, String> {
+pub(crate) fn signer_entries(file: &str) -> Result<Vec<Entry>, String> {
     entries(
         &|_: &mut Command| {},
         &["--no-includes", "--file", file],
@@ -280,7 +280,7 @@ pub fn signer_entries(file: &str) -> Result<Vec<Entry>, String> {
 }
 
 /// A file that another includes.
-pub struct Include {
+pub(crate) struct Include {
     /// Its path, `~` resolved.
     pub path: String,
     /// Those of `gpg.format` and `commit.gpgsign` that the other file sets after it, which
@@ -292,7 +292,7 @@ pub struct Include {
 ///
 /// Git runs in the C locale: in another, a key whose condition is not valid text there
 /// matches no pattern.
-pub fn includes(file: &str) -> Result<Vec<Include>, String> {
+pub(crate) fn includes(file: &str) -> Result<Vec<Include>, String> {
     let configure = |cmd: &mut Command| {
         cmd.env("LC_ALL", "C");
     };

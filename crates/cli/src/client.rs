@@ -31,10 +31,10 @@ use crate::config::{self, Config, check_server_url};
 use crate::sign::Signer;
 
 /// Longest the server may hold a status request (`wait`), in seconds.
-pub const MAX_WAIT_SECS: u64 = 30;
+pub(crate) const MAX_WAIT_SECS: u64 = 30;
 
 /// How the client authenticates its calls.
-pub enum Auth {
+pub(crate) enum Auth {
     /// Public name only. Serve supplies the independent capability.
     Device(warden_broker_proto::AgentName),
     /// `Authorization: Bearer <agent key>` (legacy).
@@ -55,7 +55,7 @@ impl fmt::Debug for Auth {
 
 /// Authenticated agent API client.
 #[derive(Debug)]
-pub struct Client {
+pub(crate) struct Client {
     http: reqwest::Client,
     base: Url,
     auth: Auth,
@@ -98,7 +98,7 @@ fn request_target(url: &Url) -> &str {
 ///
 /// # Errors
 /// If the server is unreachable or answers something else.
-pub async fn fetch_info(server: &Url) -> Result<InfoResponse, CallError> {
+pub(crate) async fn fetch_info(server: &Url) -> Result<InfoResponse, CallError> {
     check_server_url(server).map_err(|e| CallError::Refused(format!("{e:#}")))?;
     let http = http_client().map_err(|e| CallError::Refused(format!("{e:#}")))?;
     let url = join(&as_directory(server), "v1/info")?;
@@ -134,10 +134,10 @@ impl Client {
     /// # Errors
     /// If `base` is not an acceptable server URL or the HTTP client cannot be
     /// built.
-    pub fn new(base: &Url, auth: Auth) -> Result<Self> {
+    pub(crate) fn new(base: &Url, auth: Auth) -> Result<Self> {
         check_server_url(base)?;
         if matches!(auth, Auth::Signed(_)) {
-            crate::config::check_root_url(base)?;
+            config::check_root_url(base)?;
         }
         Ok(Self {
             http: http_client()?,
@@ -150,7 +150,7 @@ impl Client {
     ///
     /// # Errors
     /// If the signer or the bearer key is not available, or see [`Self::new`].
-    pub fn for_config(config: &Config) -> Result<Self> {
+    pub(crate) fn for_config(config: &Config) -> Result<Self> {
         if config.device {
             anyhow::ensure!(config.ssh_key.is_none(), "ambiguous device authentication");
             return Self::new(&config.server, Auth::Device(config.agent.clone()));
@@ -257,7 +257,7 @@ impl Client {
     ///
     /// # Errors
     /// If the server is unreachable or refuses.
-    pub async fn create(&self, req: &CreateRequest) -> Result<CreatedResponse, CallError> {
+    pub(crate) async fn create(&self, req: &CreateRequest) -> Result<CreatedResponse, CallError> {
         // The broker checks this too; refusing here says so without a round trip.
         req.check_new()
             .map_err(|e| CallError::Refused(e.to_string()))?;
@@ -275,7 +275,7 @@ impl Client {
     ///
     /// # Errors
     /// If the server is unreachable or refuses.
-    pub async fn status(&self, id: &Id, wait: u64) -> Result<RequestStatus, CallError> {
+    pub(crate) async fn status(&self, id: &Id, wait: u64) -> Result<RequestStatus, CallError> {
         let mut url = self.url(&format!("v1/requests/{id}"))?;
         url.query_pairs_mut()
             .append_pair("wait", &wait.min(MAX_WAIT_SECS).to_string());
@@ -298,7 +298,7 @@ impl Client {
     /// # Errors
     /// If the server is unreachable or refuses (unknown, or no longer
     /// pending).
-    pub async fn cancel(&self, id: &Id) -> Result<(), CallError> {
+    pub(crate) async fn cancel(&self, id: &Id) -> Result<(), CallError> {
         let url = self.url(&format!("v1/requests/{id}/cancel"))?;
         let resp = self.call(Method::POST, url, None).await?;
         if resp.status() == StatusCode::NO_CONTENT {
@@ -312,7 +312,7 @@ impl Client {
     ///
     /// # Errors
     /// If the server is unreachable or refuses.
-    pub async fn grants(&self) -> Result<Vec<GrantView>, CallError> {
+    pub(crate) async fn grants(&self) -> Result<Vec<GrantView>, CallError> {
         self.get_grants().await
     }
 
@@ -321,7 +321,7 @@ impl Client {
     ///
     /// # Errors
     /// If the server is unreachable or refuses.
-    pub async fn listed_grants(&self) -> Result<Vec<ListedGrant>, CallError> {
+    pub(crate) async fn listed_grants(&self) -> Result<Vec<ListedGrant>, CallError> {
         self.get_grants().await
     }
 
@@ -336,7 +336,7 @@ impl Client {
     ///
     /// # Errors
     /// If the server is unreachable or refuses.
-    pub async fn pending(&self) -> Result<Option<Vec<PendingRequest>>, CallError> {
+    pub(crate) async fn pending(&self) -> Result<Option<Vec<PendingRequest>>, CallError> {
         let resp = self
             .call(Method::GET, self.url("v1/requests")?, None)
             .await?;
@@ -350,7 +350,7 @@ impl Client {
     ///
     /// # Errors
     /// If the server is unreachable, refuses, or holds no such key.
-    pub async fn commit_signing_key(&self) -> Result<CommitSigningKeyView, CallError> {
+    pub(crate) async fn commit_signing_key(&self) -> Result<CommitSigningKeyView, CallError> {
         let url = self.url("v1/commit-signing/key")?;
         let resp = self.call(Method::GET, url, None).await?;
         json(resp, StatusCode::OK).await
@@ -360,7 +360,7 @@ impl Client {
     ///
     /// # Errors
     /// If the server is unreachable or refuses.
-    pub async fn sign_commit(
+    pub(crate) async fn sign_commit(
         &self,
         request: &SignCommitRequest,
     ) -> Result<SignCommitResponse, CallError> {
@@ -375,7 +375,11 @@ impl Client {
     ///
     /// # Errors
     /// If the server is unreachable or refuses.
-    pub async fn proxy(&self, id: &Id, call: &ProxyRequest) -> Result<ProxyResponse, CallError> {
+    pub(crate) async fn proxy(
+        &self,
+        id: &Id,
+        call: &ProxyRequest,
+    ) -> Result<ProxyResponse, CallError> {
         let url = self.url(&format!("v1/grants/{id}/http"))?;
         let body = Some(json_body(call)?);
         let resp = self
@@ -388,7 +392,7 @@ impl Client {
     ///
     /// # Errors
     /// If the server is unreachable or refuses.
-    pub async fn revoke(&self, id: &Id) -> Result<(), CallError> {
+    pub(crate) async fn revoke(&self, id: &Id) -> Result<(), CallError> {
         let url = self.url(&format!("v1/grants/{id}/revoke"))?;
         let resp = self.call(Method::POST, url, None).await?;
         if resp.status() == StatusCode::NO_CONTENT {
@@ -401,7 +405,7 @@ impl Client {
 
 /// Why an API call failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CallError {
+pub(crate) enum CallError {
     /// The broker could not be reached or failed on its side (transport
     /// error, timeout, 5xx). Trying again later may succeed.
     Unavailable(String),

@@ -93,7 +93,7 @@ async fn append_after_write_error_is_poisoned() {
     let path = dir.path().join("audit.jsonl");
     std::fs::write(&path, "").unwrap();
     // A read-only handle makes every write fail without any test hook in production code.
-    let read_only = std::fs::File::open(&path).unwrap();
+    let read_only = File::open(&path).unwrap();
     let log = AuditLog::from_parts(read_only, path.clone(), Head::genesis());
     let event = || AuditEvent::Denied { id: Id::random() };
 
@@ -136,7 +136,7 @@ async fn an_unusable_clock_leaves_a_torn_line_for_later() {
     log.set_clock(Arc::new(At(5))).await;
     log.append(event()).await.unwrap();
     // The first entry, the record of the cut and the new entry.
-    assert_eq!(open::verify(&path).unwrap(), 3);
+    assert_eq!(verify(&path).unwrap(), 3);
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("discarded torn tail"), "{text}");
 }
@@ -190,7 +190,7 @@ async fn an_entry_longer_than_the_log_can_read_back_is_refused_unwritten() {
     log.append(AuditEvent::Denied { id: Id::random() })
         .await
         .unwrap();
-    assert_eq!(open::verify(&path).unwrap(), 2);
+    assert_eq!(verify(&path).unwrap(), 2);
     drop(log);
     AuditLog::open(&path).await.unwrap();
 }
@@ -223,7 +223,7 @@ async fn an_entry_exactly_as_long_as_the_bound_is_written_and_reads_back() {
         std::fs::metadata(&path).unwrap().len(),
         len_u64(MAX_LINE_BYTES) + 1
     );
-    assert_eq!(open::verify(&path).unwrap(), 1);
+    assert_eq!(verify(&path).unwrap(), 1);
 
     // The bound is per line, not per file: the log is now over 16 MiB, and an
     // entry after it must still be read and verified. A reader capped at
@@ -232,7 +232,7 @@ async fn an_entry_exactly_as_long_as_the_bound_is_written_and_reads_back() {
     log.append(AuditEvent::Denied { id: Id::random() })
         .await
         .unwrap();
-    assert_eq!(open::verify(&path).unwrap(), 2);
+    assert_eq!(verify(&path).unwrap(), 2);
     let expected = log.state.lock().await.head.clone();
     assert_eq!(expected.seq, 2);
     drop(log);

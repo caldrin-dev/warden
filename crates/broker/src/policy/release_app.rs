@@ -127,7 +127,7 @@ impl ReleaseAppProbe {
 ///
 /// # Errors
 /// A reason naming the field that is missing, repeated or unusable.
-pub fn parse_item(title: &str, fields: &[SecretField]) -> Result<ReleaseAppKey, String> {
+pub(super) fn parse_item(title: &str, fields: &[SecretField]) -> Result<ReleaseAppKey, String> {
     let values = values_by_label(fields, &LABELS)
         .map_err(|label| format!("item \"{title}\": field \"{label}\" appears more than once"))?;
     let required = |label: &str| {

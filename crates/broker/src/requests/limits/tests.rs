@@ -5,7 +5,7 @@ use sqlx::Row as _;
 use url::Url;
 use warden_broker_proto::{AgentName, Window};
 
-use super::super::create::Attached;
+use super::super::insert::Attached;
 use super::{
     AUDIT_EVERY_SECS, Asker, LimitRefusal, MINTS_AT_LIMIT, NEW_AT_LIMIT, NOTICE_EVERY_SECS,
     PENDING_AT_LIMIT, Refusals, RequestError, RequestLimits, Steps, Tally, check, due,

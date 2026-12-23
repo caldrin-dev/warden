@@ -6,9 +6,9 @@ use ssh_key::PrivateKey;
 use warden_broker::testkit::{CapturingNotifier, TestBroker, TestResponse};
 use warden_broker_proto::{CreateRequest, CreatedResponse, Id};
 
-pub const AGENT: &str = "bot";
+pub(crate) const AGENT: &str = "bot";
 
-pub async fn submit(
+pub(crate) async fn submit(
     broker: &TestBroker,
     key: &PrivateKey,
     request: &CreateRequest,
@@ -24,7 +24,7 @@ pub async fn submit(
         .await
 }
 
-pub async fn create(
+pub(crate) async fn create(
     broker: &TestBroker,
     key: &PrivateKey,
     request: &CreateRequest,
@@ -36,7 +36,7 @@ pub async fn create(
 
 /// Submit `request` and sign the owner's approval of it with a rule. Returns the
 /// request and the body that finishes the approval.
-pub async fn sign_approval_with_rule(
+pub(crate) async fn sign_approval_with_rule(
     broker: &TestBroker,
     key: &PrivateKey,
     request: &CreateRequest,
@@ -69,7 +69,11 @@ pub async fn sign_approval_with_rule(
     (first.id, finish)
 }
 
-pub async fn enable(broker: &TestBroker, key: &PrivateKey, request: &CreateRequest) -> (Id, Id) {
+pub(crate) async fn enable(
+    broker: &TestBroker,
+    key: &PrivateKey,
+    request: &CreateRequest,
+) -> (Id, Id) {
     let (id, finish) = sign_approval_with_rule(broker, key, request).await;
     let finished = broker.post_json("/automatic/finish", &finish).await;
     assert_eq!(finished.status, StatusCode::OK, "{}", finished.body);
@@ -79,7 +83,7 @@ pub async fn enable(broker: &TestBroker, key: &PrivateKey, request: &CreateReque
     (id, rule)
 }
 
-pub async fn revoke(broker: &TestBroker, key: &PrivateKey, grant: &Id) {
+pub(crate) async fn revoke(broker: &TestBroker, key: &PrivateKey, grant: &Id) {
     let response = broker
         .api_signed(
             key,

@@ -9,8 +9,8 @@
 //! for it: whether the two versions are compatible is reported as
 //! could-not-check.
 
-pub mod github;
-pub mod signing;
+pub(crate) mod github;
+pub(crate) mod signing;
 
 use anyhow::Error;
 use url::Url;
@@ -31,7 +31,7 @@ const REDACTED: &str = "[REDACTED]";
 const FIX_EARLIER: &str = "Fix the failure above, then run doctor again.";
 
 /// Everything doctor needs from outside this process.
-pub trait Probes {
+pub(crate) trait Probes {
     /// The configuration file, or why it is not usable. The reason holds no
     /// text from the file.
     fn config(&self) -> Result<Config, String>;
@@ -53,7 +53,7 @@ pub trait Probes {
 }
 
 /// The real probes.
-pub struct Live;
+pub(crate) struct Live;
 
 impl Probes for Live {
     fn config(&self) -> Result<Config, String> {
@@ -153,7 +153,7 @@ fn without_key(error: CallError, key: Option<&Zeroizing<String>>) -> CallError {
 }
 
 /// Run every check.
-pub async fn examine(probes: &impl Probes) -> Report {
+pub(crate) async fn examine(probes: &impl Probes) -> Report {
     Report {
         title: "warden doctor".to_owned(),
         checks: checks(probes).await,

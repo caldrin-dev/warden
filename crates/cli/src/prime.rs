@@ -21,7 +21,7 @@ use crate::{config, list};
 use template::{DOC, Section, Template};
 
 /// How long the offers calls get in all, connecting and answer included.
-pub const OFFERS_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const OFFERS_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// All `prime` prints when `warden login` was never run.
 const NOT_SET_UP: &str =
@@ -65,7 +65,7 @@ enum Answer {
 
 /// `warden prime`. Prints the instructions; nothing here fails, so the
 /// command always exits 0.
-pub async fn run(brief: bool) {
+pub(crate) async fn run(brief: bool) {
     let dir = std::env::current_dir().ok();
     let text = if brief {
         brief_and_offers(OFFERS_TIMEOUT).await.0
@@ -80,7 +80,7 @@ pub async fn run(brief: bool) {
 /// The text `prime --brief` prints, and the offers body when the broker
 /// answered, from one call: `run` prints this very text, so the two cannot
 /// differ. The broker gets `limit` in all.
-pub async fn brief_and_offers(limit: Duration) -> (String, Option<Value>) {
+pub(crate) async fn brief_and_offers(limit: Duration) -> (String, Option<Value>) {
     output(setup_from(config::config_path()), None, true, limit).await
 }
 

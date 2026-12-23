@@ -473,7 +473,7 @@ mod tests {
             }),
             Some(1)
         );
-        assert_eq!(super::EXIT_NO_GRANT, 5);
+        assert_eq!(EXIT_NO_GRANT, 5);
     }
 
     /// The commands that say they change nothing skip the housekeeping too.

@@ -511,7 +511,7 @@ async fn a_live_device_read_is_reused_at_the_limit() {
 async fn device_create(broker: &TestBroker, body: &Value) -> TestResponse {
     broker
         .api_send(
-            axum::http::Request::post("/v1/requests")
+            http::Request::post("/v1/requests")
                 .header("Authorization", "WardenDevice build-agent")
                 .header(
                     "Tailscale-App-Capabilities",

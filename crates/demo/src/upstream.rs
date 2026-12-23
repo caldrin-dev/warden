@@ -25,7 +25,7 @@ use warden_broker_proto::Window;
 use zeroize::Zeroizing;
 
 /// The demo API: its keys, its token and where it is.
-pub struct Target {
+pub(crate) struct Target {
     origin: Url,
     ca_pem: String,
     tls: TlsAcceptor,
@@ -35,7 +35,7 @@ pub struct Target {
 impl Target {
     /// A fresh CA, certificate and token, for `origin`, which must be on
     /// `localhost`, the name the certificate holds.
-    pub fn generate(origin: Url) -> Result<Self> {
+    pub(crate) fn generate(origin: Url) -> Result<Self> {
         let (ca_pem, chain, key) = certificates()?;
         let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
             .with_safe_default_protocol_versions()
@@ -54,13 +54,13 @@ impl Target {
     }
 
     /// The token the broker will send.
-    pub fn secret(&self) -> Zeroizing<String> {
+    pub(crate) fn secret(&self) -> Zeroizing<String> {
         self.secret.clone()
     }
 
     /// What the vault says about this API: the origin, the pinned CA,
     /// `Authorization: Bearer {{secret}}`, `GET` only, any path.
-    pub fn policy(&self, name: &str) -> Result<ApiSecretPolicy> {
+    pub(crate) fn policy(&self, name: &str) -> Result<ApiSecretPolicy> {
         Ok(ApiSecretPolicy {
             name: name.to_owned().try_into()?,
             origin: self.origin.origin(),
@@ -75,7 +75,7 @@ impl Target {
     }
 
     /// Serve on `listener` until aborted.
-    pub async fn serve(self, listener: TcpListener) -> Result<()> {
+    pub(crate) async fn serve(self, listener: TcpListener) -> Result<()> {
         let router = Router::new()
             .route("/v1/hello", get(hello))
             .with_state(Arc::new(self.secret));

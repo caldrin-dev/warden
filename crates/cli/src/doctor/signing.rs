@@ -12,11 +12,11 @@ use crate::git_settings::{Scope, is_warden};
 use crate::setup_git::{FORMAT, KEY, PROGRAM, SIGN_COMMITS, finished_key, wrote_key};
 
 /// The name of the check of git's signing setup.
-pub const GIT_SIGNING: &str = "git.signing";
+pub(crate) const GIT_SIGNING: &str = "git.signing";
 
 /// Git's settings for signing, each unset if `None`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GitSigning {
+pub(crate) struct GitSigning {
     /// Why git's configuration could not be read, which leaves the rest unset.
     pub unreadable: Option<String>,
     /// `gpg.ssh.program`.
@@ -92,7 +92,7 @@ impl GitSigning {
 }
 
 /// What the owner does about entries that git reads after those setup writes.
-pub fn later_action(entries: &[&Entry]) -> String {
+pub(crate) fn later_action(entries: &[&Entry]) -> String {
     format!(
         "Remove or change {}: git reads that after what `warden setup git` writes, so running it \
          again changes nothing. Then run doctor again.",
@@ -102,7 +102,7 @@ pub fn later_action(entries: &[&Entry]) -> String {
 
 /// What the broker says about signing for this agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SigningState {
+pub(crate) struct SigningState {
     /// Whether this agent has an active grant.
     pub grant_active: bool,
     /// The broker's public key. Only an agent with an active grant can ask.
@@ -110,25 +110,25 @@ pub struct SigningState {
 }
 
 /// The value that git goes by: the last one it reads.
-pub fn in_force<'a>(entries: &'a [Entry], name: &str) -> Option<&'a Entry> {
+pub(crate) fn in_force<'a>(entries: &'a [Entry], name: &str) -> Option<&'a Entry> {
     entries.iter().rfind(|entry| entry.key == name)
 }
 
 /// Whether git signs every commit where it reads `found`, with whatever program.
-pub fn signs_commits(found: &[Entry]) -> bool {
+pub(crate) fn signs_commits(found: &[Entry]) -> bool {
     in_force(found, SIGN_COMMITS).is_some_and(|entry| entry.value == "true")
 }
 
 /// Whether `entry` counts for what `scope` has git do: the current repository's do not for
 /// the global configuration, which is for every other repository too.
-pub fn covers(scope: Scope, entry: &Entry) -> bool {
+pub(crate) fn covers(scope: Scope, entry: &Entry) -> bool {
     scope == Scope::Local || !entry.source.is_repository()
 }
 
 /// The settings of `found`, all that git reads, that it goes by instead of `wanted`, now
 /// that setup has written those to `scope`: the current repository's do not matter to a
 /// global setup, which [`own_choices`] has.
-pub fn not_in_force<'a>(
+pub(crate) fn not_in_force<'a>(
     found: &'a [Entry],
     scope: Scope,
     wanted: &[(&str, String)],
@@ -145,7 +145,7 @@ pub fn not_in_force<'a>(
 }
 
 /// Whether `program` is a warden, by its name or by a record of setup among `found`.
-pub fn is_wardens_program(found: &[Entry], program: &str) -> bool {
+pub(crate) fn is_wardens_program(found: &[Entry], program: &str) -> bool {
     is_warden(program)
         || found
             .iter()
@@ -154,7 +154,7 @@ pub fn is_wardens_program(found: &[Entry], program: &str) -> bool {
 
 /// The current repository's own settings that git goes by instead of `wanted`, which a
 /// global setup wrote. Another warden is none: git signs through warden with it.
-pub fn own_choices<'a>(found: &'a [Entry], wanted: &[(&str, String)]) -> Vec<&'a Entry> {
+pub(crate) fn own_choices<'a>(found: &'a [Entry], wanted: &[(&str, String)]) -> Vec<&'a Entry> {
     wanted
         .iter()
         .filter_map(|(name, value)| {
@@ -168,7 +168,7 @@ pub fn own_choices<'a>(found: &'a [Entry], wanted: &[(&str, String)]) -> Vec<&'a
 }
 
 /// How git is set up to sign here.
-pub fn live_setup() -> GitSigning {
+pub(crate) fn live_setup() -> GitSigning {
     read_setup().unwrap_or_else(|reason| GitSigning {
         unreadable: Some(reason),
         ..GitSigning::default()
@@ -291,7 +291,7 @@ fn not_through_warden(git: &GitSigning) -> Check {
 /// The check of git's signing setup: if it goes through warden, that all of it is
 /// right, and that commits will work now. `state` is `None` when the broker was not
 /// asked.
-pub fn git_signing_check(
+pub(crate) fn git_signing_check(
     git: &GitSigning,
     state: Option<Result<SigningState, CallError>>,
 ) -> Check {

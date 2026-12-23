@@ -16,11 +16,11 @@ use warden_broker_proto::{
     Access, AgentName, CreateRequest, GithubTokenAccess, Goal, GrantAccess, Id, Window,
 };
 
-use super::create::Attached;
 use super::decide::{Ending, check_recorded, end_grants};
 use super::github_permissions::{extras_slot, grant_extras, snapshot, validate_snapshot};
 use super::github_scope::{Resolution, resolution_of};
 use super::grants::access_field;
+use super::insert::Attached;
 use super::transition::detached;
 use super::{RequestError, Requests, Scope, approval_token, begin, parse, stored_view};
 use crate::audit::{AuditEvent, bounded_text};
@@ -558,7 +558,7 @@ fn renewing_scope(row: &SqliteRow, kind: OneAtATime) -> Result<Option<GrantScope
         return Ok(None);
     }
     let view: String = row.try_get("view")?;
-    let view = super::stored_view(&view)?;
+    let view = stored_view(&view)?;
     let renewable = renewable(&view.access);
     match view.access {
         GrantAccess::GithubToken(grant) if renewable => Ok(Some(grant.repositories)),

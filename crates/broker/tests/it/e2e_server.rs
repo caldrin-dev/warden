@@ -460,7 +460,7 @@ async fn sweep_loop_expires_pending_requests_and_stops_on_shutdown() {
             if row.0 == "expired" {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;

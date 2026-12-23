@@ -264,7 +264,7 @@ async fn info_says_github_token_permissions() {
     let broker = TestBroker::new().await;
     let resp = broker
         .api_send(
-            axum::http::Request::get("/v1/info")
+            http::Request::get("/v1/info")
                 .body(axum::body::Body::empty())
                 .unwrap(),
         )

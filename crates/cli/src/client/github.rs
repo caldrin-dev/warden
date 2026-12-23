@@ -23,7 +23,7 @@ impl Client {
     ///
     /// # Errors
     /// If the server is unreachable or refuses.
-    pub async fn github_token(
+    pub(crate) async fn github_token(
         &self,
         repository: &RepoName,
         asked: &AskedSet,

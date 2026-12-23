@@ -329,7 +329,7 @@ async fn scheduled_reads_require_the_exact_rule_on_every_scan() {
         broker.state().requests.renew_grant(&grant_id).await,
         Err(warden_broker::requests::RequestError::NotFound)
     ));
-    assert!(super::active_for(&broker, AGENT, REPO).await.is_none());
+    assert!(active_for(&broker, AGENT, REPO).await.is_none());
     assert_eq!(read(1001, "reviews").await.json()["grant_id"], first);
     broker.clock.advance(900);
     let second = scan().await;
@@ -383,7 +383,7 @@ async fn scheduled_issue_reads_coexist_with_a_development_grant() {
     );
     assert_ne!(result.json()["grant_id"], development);
     assert_eq!(
-        super::active_for(&broker, AGENT, REPO)
+        active_for(&broker, AGENT, REPO)
             .await
             .unwrap()
             .grant_id
@@ -460,7 +460,7 @@ async fn automatic_rule_reuses_live_grants_and_survives_revoke_expiry_and_restar
         .post_json(&format!("/automatic/{rule}/pause"), &json!({}))
         .await;
     assert_eq!(paused.status, StatusCode::OK, "{}", paused.body);
-    assert!(super::active_for(&broker, AGENT, REPO).await.is_none());
+    assert!(active_for(&broker, AGENT, REPO).await.is_none());
     let normal = parsed(&create(&broker, &key, &request).await);
     assert_eq!(normal.automatic, None);
     assert_eq!(status(&broker, &normal.id).await, RequestStatus::Pending);
@@ -590,7 +590,7 @@ async fn automatic_approval_cannot_issue_a_grant_without_its_audit_entry() {
         "{}",
         response.body
     );
-    assert!(super::active_for(&broker, AGENT, REPO).await.is_none());
+    assert!(active_for(&broker, AGENT, REPO).await.is_none());
     std::fs::write(broker.audit_path(), audited).unwrap();
     resolved(&broker, &upstream, 1001);
     let retry = parsed(&create(&broker, &key, &request).await);

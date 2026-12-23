@@ -62,7 +62,7 @@ fn config_path(cwd: &Path, reader: &Reader) -> Option<PathBuf> {
 /// relative or outside a checkout, or a file that is there cannot be read or
 /// parsed.
 #[must_use]
-pub fn git_config(
+pub(crate) fn git_config(
     cwd: Option<&str>,
     home: Option<&Path>,
     xdg_config_home: Option<&Path>,
@@ -92,7 +92,7 @@ pub fn git_config(
 /// setup github` writes. Relative and empty entries are skipped, as
 /// `warden setup github` skips them.
 #[must_use]
-pub fn gh_wrapped(path_var: Option<&OsStr>, reader: &Reader) -> bool {
+pub(crate) fn gh_wrapped(path_var: Option<&OsStr>, reader: &Reader) -> bool {
     let Some(path_var) = path_var else {
         return false;
     };

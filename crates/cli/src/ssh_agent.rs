@@ -39,7 +39,7 @@ const ADD_FRAME_OVERHEAD: usize = 512;
 
 /// A key or certificate to add to an agent.
 #[derive(Clone, Copy)]
-pub enum NewIdentity<'a> {
+pub(crate) enum NewIdentity<'a> {
     /// A plain Ed25519 key.
     Key(&'a Ed25519Keypair),
     /// An Ed25519 key with its certificate.
@@ -52,13 +52,13 @@ pub enum NewIdentity<'a> {
 }
 
 /// One connection to an agent.
-pub struct AgentClient<S> {
+pub(crate) struct AgentClient<S> {
     stream: S,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> AgentClient<S> {
     /// A client speaking over `stream`.
-    pub const fn new(stream: S) -> Self {
+    pub(crate) const fn new(stream: S) -> Self {
         Self { stream }
     }
 
@@ -68,7 +68,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AgentClient<S> {
     ///
     /// # Errors
     /// If the agent cannot be reached, refuses, or answers something else.
-    pub async fn identities(&mut self) -> Result<Vec<Vec<u8>>> {
+    pub(crate) async fn identities(&mut self) -> Result<Vec<Vec<u8>>> {
         let reply = self
             .round_trip(&frame(REQUEST_IDENTITIES, 0, |_| Ok(()))?)
             .await?;
@@ -90,7 +90,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AgentClient<S> {
     ///
     /// # Errors
     /// If the agent cannot be reached, refuses, or answers something else.
-    pub async fn sign(&mut self, key: &KeyData, data: &[u8]) -> Result<Signature> {
+    pub(crate) async fn sign(&mut self, key: &KeyData, data: &[u8]) -> Result<Signature> {
         let request = frame(SIGN_REQUEST, data.len() + 1024, |out| {
             key.encode_prefixed(out)?;
             data.encode(out)?;
@@ -112,7 +112,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AgentClient<S> {
     /// # Errors
     /// If the identity cannot be encoded, the agent cannot be reached,
     /// refuses, or answers something else.
-    pub async fn add_constrained(
+    pub(crate) async fn add_constrained(
         &mut self,
         identity: NewIdentity<'_>,
         comment: &str,
@@ -150,7 +150,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AgentClient<S> {
     ///
     /// # Errors
     /// If the agent cannot be reached, refuses, or answers something else.
-    pub async fn remove_all(&mut self) -> Result<()> {
+    pub(crate) async fn remove_all(&mut self) -> Result<()> {
         let reply = self
             .round_trip(&frame(REMOVE_ALL_IDENTITIES, 0, |_| Ok(()))?)
             .await?;

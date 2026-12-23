@@ -38,7 +38,7 @@ const FORGET_LIMIT: Duration = Duration::from_secs(1);
 
 /// A running per-grant `ssh-agent`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GrantAgent {
+pub(crate) struct GrantAgent {
     /// `<state>/grants/<grant_id>`, mode 0700.
     pub dir: PathBuf,
     /// The agent's socket.
@@ -50,7 +50,7 @@ pub struct GrantAgent {
 /// How a grant reaches its target.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Route {
+pub(crate) enum Route {
     /// Straight to the target, which trusts the grant's certificate.
     /// Records written before relay grants existed have no route and are
     /// direct.
@@ -63,7 +63,7 @@ pub enum Route {
 
 /// What `grant.json` records about a grant. Holds no secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GrantRecord {
+pub(crate) struct GrantRecord {
     /// Grant identifier.
     pub grant_id: Id,
     /// Target name the grant was requested for.
@@ -90,7 +90,7 @@ pub struct GrantRecord {
 ///
 /// # Errors
 /// If it cannot be created, is not a directory, or belongs to someone else.
-pub fn private_dir(dir: &Path) -> Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -119,7 +119,7 @@ pub fn private_dir(dir: &Path) -> Result<()> {
 ///
 /// # Errors
 /// If `path` holds other contents or the file cannot be written.
-pub fn write_new_private(path: &Path, contents: &[u8]) -> Result<()> {
+pub(crate) fn write_new_private(path: &Path, contents: &[u8]) -> Result<()> {
     let (dir, temp) = temp_beside(path)?;
     let written = write_temp(&temp, contents).and_then(|()| publish(&temp, path, dir, contents));
     if written.is_err() {
@@ -135,7 +135,7 @@ pub fn write_new_private(path: &Path, contents: &[u8]) -> Result<()> {
 ///
 /// # Errors
 /// If `path` has no file name.
-pub fn temp_beside(path: &Path) -> Result<(&Path, PathBuf)> {
+pub(crate) fn temp_beside(path: &Path) -> Result<(&Path, PathBuf)> {
     let name = path
         .file_name()
         .with_context(|| format!("{} is not a file path", path.display()))?;
@@ -152,7 +152,7 @@ pub fn temp_beside(path: &Path) -> Result<(&Path, PathBuf)> {
 ///
 /// # Errors
 /// If `temp` exists or cannot be written.
-pub fn write_temp(temp: &Path, contents: &[u8]) -> Result<()> {
+pub(crate) fn write_temp(temp: &Path, contents: &[u8]) -> Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -194,7 +194,7 @@ fn publish(temp: &Path, path: &Path, dir: &Path, contents: &[u8]) -> Result<()> 
 ///
 /// # Errors
 /// If no location is known or it cannot be created privately.
-pub fn state_dir() -> Result<PathBuf> {
+pub(crate) fn state_dir() -> Result<PathBuf> {
     let dir = state_dir_path()?;
     private_dir(&dir)?;
     Ok(dir)
@@ -205,7 +205,7 @@ pub fn state_dir() -> Result<PathBuf> {
 ///
 /// # Errors
 /// If no state directory can be determined.
-pub fn state_dir_path() -> Result<PathBuf> {
+pub(crate) fn state_dir_path() -> Result<PathBuf> {
     let base = match std::env::var_os("XDG_STATE_HOME").map(PathBuf::from) {
         Some(dir) if dir.is_absolute() => dir,
         _ => dirs::state_dir()
@@ -219,7 +219,7 @@ pub fn state_dir_path() -> Result<PathBuf> {
 ///
 /// # Errors
 /// As [`state_dir`].
-pub fn grants_dir() -> Result<PathBuf> {
+pub(crate) fn grants_dir() -> Result<PathBuf> {
     let dir = state_dir()?.join("grants");
     private_dir(&dir)?;
     Ok(dir)
@@ -232,7 +232,7 @@ pub fn grants_dir() -> Result<PathBuf> {
 /// # Errors
 /// If a directory cannot be used, or gives paths a socket or ssh cannot take, or
 /// `ssh-agent` cannot be run.
-pub fn prepare() -> Result<()> {
+pub(crate) fn prepare() -> Result<()> {
     prepare_in(&grants_dir()?, &socket_dir()?)?;
     // Without a pid, `-k` starts and stops nothing: it exits with an error of
     // its own, which is as good a sign that the program is there.
@@ -263,7 +263,7 @@ fn prepare_in(grants: &Path, sockets: &Path) -> Result<()> {
 ///
 /// # Errors
 /// If the directories cannot be prepared or the agent does not start.
-pub fn start(grant_id: &Id, lifetime: Duration) -> Result<GrantAgent> {
+pub(crate) fn start(grant_id: &Id, lifetime: Duration) -> Result<GrantAgent> {
     start_in(&grants_dir()?, &socket_dir()?, grant_id, lifetime)
 }
 
@@ -331,7 +331,7 @@ fn lifetime_secs(lifetime: Duration) -> Result<u32> {
 ///
 /// # Errors
 /// If `key` is not Ed25519, does not match `cert`, or the agent refuses.
-pub async fn add_cert(
+pub(crate) async fn add_cert(
     agent: &GrantAgent,
     key: &PrivateKey,
     cert: &Certificate,
@@ -362,7 +362,11 @@ pub async fn add_cert(
 ///
 /// # Errors
 /// If `key` is not Ed25519 or the agent refuses.
-pub async fn add_key(agent: &GrantAgent, key: &PrivateKey, lifetime: Duration) -> Result<()> {
+pub(crate) async fn add_key(
+    agent: &GrantAgent,
+    key: &PrivateKey,
+    lifetime: Duration,
+) -> Result<()> {
     let secs = lifetime_secs(lifetime)?;
     let key = key
         .key_data()
@@ -385,7 +389,7 @@ async fn add_identity(agent: &GrantAgent, identity: NewIdentity<'_>, secs: u32) 
 /// True if `host` is safe to hand to ssh and to write into `known_hosts`:
 /// a DNS name or IP address, never starting with `-`.
 #[must_use]
-pub fn is_safe_host(host: &str) -> bool {
+pub(crate) fn is_safe_host(host: &str) -> bool {
     !host.is_empty()
         && host.len() <= 253
         && !host.starts_with('-')
@@ -402,7 +406,12 @@ pub fn is_safe_host(host: &str) -> bool {
 /// # Errors
 /// If the host or a key is invalid, there are no keys, or the file cannot be
 /// written.
-pub fn write_known_hosts(dir: &Path, host: &str, port: u16, keys: &[String]) -> Result<PathBuf> {
+pub(crate) fn write_known_hosts(
+    dir: &Path,
+    host: &str,
+    port: u16,
+    keys: &[String],
+) -> Result<PathBuf> {
     ensure!(
         is_safe_host(host),
         "grant host {host:?} is not a valid host name"
@@ -435,7 +444,7 @@ pub fn write_known_hosts(dir: &Path, host: &str, port: u16, keys: &[String]) -> 
 ///
 /// # Errors
 /// If the file cannot be written.
-pub fn record(agent: &GrantAgent, record: &GrantRecord) -> Result<()> {
+pub(crate) fn record(agent: &GrantAgent, record: &GrantRecord) -> Result<()> {
     write_new_private(
         &agent.dir.join(GRANT_FILE),
         &serde_json::to_vec_pretty(record)?,
@@ -445,7 +454,7 @@ pub fn record(agent: &GrantAgent, record: &GrantRecord) -> Result<()> {
 /// Every grant directory under `grants` with its record, or the error that
 /// prevented reading it.
 #[must_use]
-pub fn load_grants(grants: &Path) -> Vec<(PathBuf, Result<GrantRecord>)> {
+pub(crate) fn load_grants(grants: &Path) -> Vec<(PathBuf, Result<GrantRecord>)> {
     let Ok(entries) = fs::read_dir(grants) else {
         return Vec::new();
     };
@@ -519,7 +528,7 @@ fn means_gone(e: &std::io::Error) -> bool {
 ///
 /// # Errors
 /// If the agent cannot be stopped or the directory removed.
-pub fn discard(dir: &Path, socket: &Path, pid: u32) -> Result<()> {
+pub(crate) fn discard(dir: &Path, socket: &Path, pid: u32) -> Result<()> {
     kill(socket, pid)?;
     fs::remove_dir_all(dir).with_context(|| format!("cannot remove {}", dir.display()))
 }
@@ -534,7 +543,7 @@ pub fn discard(dir: &Path, socket: &Path, pid: u32) -> Result<()> {
 /// # Errors
 /// If the agent may still run, or something could not be deleted. The rest is
 /// removed even so, and the error says what is left.
-pub async fn discard_grant(grant_id: &Id) -> Result<bool> {
+pub(crate) async fn discard_grant(grant_id: &Id) -> Result<bool> {
     discard_grant_in(&grants_dir()?, &known_socket_dirs()?, grant_id).await
 }
 
@@ -635,7 +644,7 @@ const STALE_TEMP_AGE: Duration = Duration::from_mins(10);
 /// # Errors
 /// If `dir` cannot be listed or a stale file cannot be removed; every one
 /// is still attempted.
-pub fn remove_stale_temps(dir: &Path, now: i64) -> Result<()> {
+pub(crate) fn remove_stale_temps(dir: &Path, now: i64) -> Result<()> {
     let cutoff = UNIX_EPOCH + Duration::from_secs(u64::try_from(now).unwrap_or(0));
     let mut failures = Vec::new();
     for entry in fs::read_dir(dir)
@@ -678,7 +687,7 @@ pub fn remove_stale_temps(dir: &Path, now: i64) -> Result<()> {
 /// # Errors
 /// If the state directory is unusable or some grant cannot be cleaned up;
 /// every grant is still attempted.
-pub fn cleanup_expired(now: i64) -> Result<()> {
+pub(crate) fn cleanup_expired(now: i64) -> Result<()> {
     cleanup_expired_in(&grants_dir()?, now)
 }
 

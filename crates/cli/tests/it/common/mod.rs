@@ -13,7 +13,7 @@ use warden_broker::testkit::TestBroker;
 use warden_broker::testkit::sshd::current_user;
 use warden_broker_proto::Window;
 
-pub fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     i64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -23,7 +23,7 @@ pub fn now() -> i64 {
     .unwrap()
 }
 
-pub fn write_private(path: &Path, contents: &str) {
+pub(crate) fn write_private(path: &Path, contents: &str) {
     let mut f = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -34,18 +34,18 @@ pub fn write_private(path: &Path, contents: &str) {
 }
 
 /// Everything the CLI writes lives under one short temporary root.
-pub struct Cli {
+pub(crate) struct Cli {
     pub root: TempDir,
     key: String,
 }
 
 /// State and temp dirs contain a space, like macOS `~/Library/Application Support`:
 /// paths handed to ssh options must survive ssh's whitespace splitting.
-pub const STATE_DIR: &str = "app state";
-pub const TMP_DIR: &str = "my tmp";
+pub(crate) const STATE_DIR: &str = "app state";
+pub(crate) const TMP_DIR: &str = "my tmp";
 
 impl Cli {
-    pub fn new(server: &url::Url, agent: &str, key: String) -> Self {
+    pub(crate) fn new(server: &url::Url, agent: &str, key: String) -> Self {
         let root = tempfile::Builder::new()
             .prefix("wdn")
             .tempdir_in("/tmp")
@@ -63,7 +63,7 @@ impl Cli {
     /// `warden` in the throwaway directory, which is also its `HOME`, with no
     /// global or system git configuration: nothing on the machine running the
     /// test reaches it.
-    pub fn command(&self) -> Command {
+    pub(crate) fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_warden"));
         cmd.env("XDG_CONFIG_HOME", self.root.path().join("config"))
             .env("XDG_STATE_HOME", self.root.path().join(STATE_DIR))
@@ -85,7 +85,7 @@ impl Cli {
         cmd
     }
 
-    pub fn run(&self, args: &[&str]) -> Output {
+    pub(crate) fn run(&self, args: &[&str]) -> Output {
         self.command().args(args).output().unwrap()
     }
 
@@ -111,7 +111,7 @@ impl Cli {
     }
 
     /// Every file under the CLI's directories containing `needle`.
-    pub fn files_containing(&self, needle: &str) -> Vec<PathBuf> {
+    pub(crate) fn files_containing(&self, needle: &str) -> Vec<PathBuf> {
         fn walk(dir: &Path, needle: &[u8], hits: &mut Vec<PathBuf>) {
             for entry in fs::read_dir(dir).unwrap().flatten() {
                 let path = entry.path();
@@ -140,7 +140,7 @@ impl Drop for Cli {
 
 /// Start `warden request ssh <target> --user <current user> …` in the
 /// background.
-pub fn spawn_request(cli: &Cli, target: &str) -> Child {
+pub(crate) fn spawn_request(cli: &Cli, target: &str) -> Child {
     let user = current_user();
     cli.command()
         .args([
@@ -161,14 +161,14 @@ pub fn spawn_request(cli: &Cli, target: &str) -> Child {
 }
 
 /// Approve the request behind `token` as the owner.
-pub async fn approve(broker: &TestBroker, token: &str) {
+pub(crate) async fn approve(broker: &TestBroker, token: &str) {
     let approved = broker.approve(token, Window::M15).await;
     assert!(approved.status.is_success(), "{}", approved.body);
 }
 
 /// Wait for a `warden request` to succeed; return the grant id it printed
 /// and its stderr.
-pub async fn approved_grant(child: Child) -> (String, String) {
+pub(crate) async fn approved_grant(child: Child) -> (String, String) {
     let out = tokio::task::spawn_blocking(move || child.wait_with_output())
         .await
         .unwrap()
@@ -177,7 +177,7 @@ pub async fn approved_grant(child: Child) -> (String, String) {
 }
 
 /// Like [`approved_grant`], from the output of the process.
-pub fn approved_grant_in(out: Output) -> (String, String) {
+pub(crate) fn approved_grant_in(out: Output) -> (String, String) {
     let stdout = String::from_utf8(out.stdout).unwrap();
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert_eq!(

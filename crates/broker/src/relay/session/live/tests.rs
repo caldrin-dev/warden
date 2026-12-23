@@ -172,16 +172,13 @@ async fn live_sessions_end_by_grant_agent_or_expiry() {
     drop((a1, a2, b1));
     assert_eq!(sessions.grant_ids(), vec![c.grant_id.clone()]);
     drop(c1);
-    assert_eq!(sessions.grant_ids(), [] as [warden_broker_proto::Id; 0]);
+    assert_eq!(sessions.grant_ids(), [] as [Id; 0]);
 }
 
 #[test]
 fn snapshot_lists_live_session_until_dropped() {
     let sessions = LiveSessions::new();
-    assert_eq!(
-        sessions.snapshot(),
-        [] as [crate::relay::session::LiveSessionInfo; 0]
-    );
+    assert_eq!(sessions.snapshot(), [] as [LiveSessionInfo; 0]);
     let (late, early) = (grant("a", 100), grant("b", 100));
     let first = sessions.register(&late, 20);
     let second = sessions.register(&early, 10);
@@ -230,10 +227,7 @@ fn snapshot_lists_live_session_until_dropped() {
     drop(first);
     assert_eq!(sessions.snapshot().len(), 1);
     drop(second);
-    assert_eq!(
-        sessions.snapshot(),
-        [] as [crate::relay::session::LiveSessionInfo; 0]
-    );
+    assert_eq!(sessions.snapshot(), [] as [LiveSessionInfo; 0]);
 }
 
 #[test]

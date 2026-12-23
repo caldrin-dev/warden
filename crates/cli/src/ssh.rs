@@ -13,7 +13,7 @@ use crate::{EXIT_NO_GRANT, Exit, guidance};
 
 /// A grant this machine can use now.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActiveGrant {
+pub(crate) struct ActiveGrant {
     /// The grant's directory.
     pub dir: PathBuf,
     /// Its record.
@@ -28,7 +28,11 @@ pub struct ActiveGrant {
 /// # Errors
 /// [`Exit`] with [`EXIT_NO_GRANT`] when there is none. The message names the
 /// grants that are still valid but whose agent is gone.
-pub fn active_grant(grants: &Path, target: &TargetName, now: i64) -> Result<ActiveGrant, Exit> {
+pub(crate) fn active_grant(
+    grants: &Path,
+    target: &TargetName,
+    now: i64,
+) -> Result<ActiveGrant, Exit> {
     let (active, lost): (Vec<_>, Vec<_>) = load_grants(grants)
         .into_iter()
         .filter_map(|(dir, record)| {
@@ -57,7 +61,7 @@ pub fn active_grant(grants: &Path, target: &TargetName, now: i64) -> Result<Acti
 /// on the command line and `warden ssh-config` writes as a `Host` block, so the
 /// two cannot drift apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Connection {
+pub(crate) struct Connection {
     /// Host to connect to: the target's, or the relay's.
     pub host: String,
     /// Port to connect to.
@@ -86,7 +90,7 @@ pub struct Connection {
 /// # Errors
 /// If the recorded host, user or target is not safe to pass to ssh, or a path
 /// cannot be quoted for it.
-pub fn connection(grant: &ActiveGrant) -> Result<Connection> {
+pub(crate) fn connection(grant: &ActiveGrant) -> Result<Connection> {
     let rec = &grant.record;
     ensure!(
         is_safe_host(&rec.host),
@@ -131,7 +135,7 @@ pub fn connection(grant: &ActiveGrant) -> Result<Connection> {
 ///
 /// # Errors
 /// As [`connection`].
-pub fn ssh_args(grant: &ActiveGrant, command: &[String]) -> Result<Vec<OsString>> {
+pub(crate) fn ssh_args(grant: &ActiveGrant, command: &[String]) -> Result<Vec<OsString>> {
     let conn = connection(grant)?;
     let mut args: Vec<OsString> = vec!["-F".into(), "/dev/null".into()];
     for (key, value) in &conn.options {
@@ -178,7 +182,7 @@ pub(crate) fn quote_path(key: &str, path: &Path) -> Result<String> {
 
 /// Replace this process with `ssh`. Returns only on failure.
 #[must_use]
-pub fn exec(args: &[OsString]) -> std::io::Error {
+pub(crate) fn exec(args: &[OsString]) -> std::io::Error {
     Command::new("ssh").args(args).exec()
 }
 

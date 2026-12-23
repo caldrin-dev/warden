@@ -126,7 +126,7 @@ fn write_again_at_the_end(scope: Scope) -> Result<()> {
 /// Outside a repository when `scope` is one's, or if git cannot read the settings, nothing
 /// is changed. If git refuses a change, the message says so; what was removed before stays
 /// removed, and its old value was printed.
-pub fn undo(scope: Scope) -> Result<()> {
+pub(crate) fn undo(scope: Scope) -> Result<()> {
     ensure_exists(scope)?;
     ensure_readable(scope)?;
     let old = values(scope, HELPER_KEY).context("nothing was changed")?;

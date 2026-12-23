@@ -448,11 +448,11 @@ async fn unstarted_authenticated_connection_is_closed() {
     // Nothing started, so nothing is recorded; its place is free again.
     assert_eq!(
         events_of(&s.broker, "relay_session_started"),
-        [] as [serde_json::Value; 0]
+        [] as [Value; 0]
     );
     assert_eq!(
         events_of(&s.broker, "relay_session_ended"),
-        [] as [serde_json::Value; 0]
+        [] as [Value; 0]
     );
     let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
     let mut channel = c.handle.channel_open_session().await.unwrap();
@@ -608,7 +608,7 @@ async fn connection_closed_once_its_session_is_over() {
     assert_eq!(events_of(&s.broker, "relay_session_refused").len(), 1);
     assert_eq!(
         events_of(&s.broker, "relay_session_started"),
-        [] as [serde_json::Value; 0]
+        [] as [Value; 0]
     );
     wait::within_hang("the relay stopping", s.broker.stop_relay()).await;
 }

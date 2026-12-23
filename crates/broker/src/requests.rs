@@ -98,6 +98,7 @@ mod decide;
 mod expiry;
 mod grants;
 pub(crate) mod history;
+mod insert;
 
 pub use self::expiry::sweep_loop;
 pub use self::grants::{ActiveGrants, AgentRevoked, UnreadableGrant, revoke_agent};

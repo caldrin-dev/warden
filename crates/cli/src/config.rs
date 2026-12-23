@@ -31,7 +31,7 @@ use zeroize::Zeroizing;
 use crate::sign::{self, Signer};
 
 /// Environment variable that overrides the Keychain as the agent key source.
-pub const AGENT_KEY_ENV: &str = "WARDEN_AGENT_KEY";
+pub(crate) const AGENT_KEY_ENV: &str = "WARDEN_AGENT_KEY";
 
 /// Keychain service under which agent keys are stored.
 #[cfg(any(target_os = "macos", test))]
@@ -40,7 +40,7 @@ const KEYCHAIN_SERVICE: &str = "warden-broker";
 /// Where the broker is and which agent this machine acts as.
 // Not `Eq`: the raw `hook` value can hold floats.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Config {
+pub(crate) struct Config {
     /// Base URL of the broker's agent API.
     pub server: Url,
     /// Name of the agent whose key is used.
@@ -62,7 +62,7 @@ pub struct Config {
 /// The signing key of a key-signed agent and the broker it signs for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SshKeyConfig {
+pub(crate) struct SshKeyConfig {
     /// The signing key's public half, an OpenSSH line without comment.
     pub public_key: String,
     /// The `ssh-agent` socket holding the key; `$SSH_AUTH_SOCK` at each call
@@ -79,7 +79,7 @@ impl Config {
     ///
     /// # Errors
     /// If the recorded key is not acceptable or there is no agent socket.
-    pub fn signer(&self) -> Result<Option<Signer>> {
+    pub(crate) fn signer(&self) -> Result<Option<Signer>> {
         let Some(ssh_key) = &self.ssh_key else {
             return Ok(None);
         };
@@ -99,7 +99,7 @@ impl Config {
 ///
 /// # Errors
 /// If neither `XDG_CONFIG_HOME` nor the home directory is known.
-pub fn config_path() -> Result<PathBuf> {
+pub(crate) fn config_path() -> Result<PathBuf> {
     let base = match std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
         Some(dir) if dir.is_absolute() => dir,
         _ => dirs::home_dir()
@@ -115,7 +115,7 @@ pub fn config_path() -> Result<PathBuf> {
 /// # Errors
 /// If the URL could send the agent key in clear text or carries parts that
 /// make no sense for a base URL.
-pub fn check_server_url(url: &Url) -> Result<()> {
+pub(crate) fn check_server_url(url: &Url) -> Result<()> {
     let loopback = match url.host() {
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
@@ -146,7 +146,7 @@ pub fn check_server_url(url: &Url) -> Result<()> {
 ///
 /// # Errors
 /// If `url` has a path other than `/`.
-pub fn check_root_url(url: &Url) -> Result<()> {
+pub(crate) fn check_root_url(url: &Url) -> Result<()> {
     if url.path() != "/" {
         bail!(
             "with --ssh-key the server URL must have no path (the API is at the root of the \
@@ -160,7 +160,7 @@ pub fn check_root_url(url: &Url) -> Result<()> {
 ///
 /// # Errors
 /// If `key` does not have that shape. The message never includes the key.
-pub fn check_agent_key(key: &str) -> Result<()> {
+pub(crate) fn check_agent_key(key: &str) -> Result<()> {
     let ok = key.strip_prefix("wdn_").is_some_and(|rest| {
         rest.len() == 43
             && rest
@@ -178,7 +178,7 @@ pub fn check_agent_key(key: &str) -> Result<()> {
 ///
 /// # Errors
 /// If the file is missing, unreadable or invalid.
-pub fn load() -> Result<Config> {
+pub(crate) fn load() -> Result<Config> {
     let path = config_path()?;
     load_from(&path).with_context(|| {
         format!(
@@ -220,7 +220,7 @@ pub(crate) fn parse(raw: &str) -> Result<Config> {
 ///
 /// # Errors
 /// If `path` is relative.
-pub fn check_socket_path(path: &Path) -> Result<()> {
+pub(crate) fn check_socket_path(path: &Path) -> Result<()> {
     if !path.is_absolute() {
         bail!("the ssh-agent socket path must be absolute");
     }
@@ -233,7 +233,7 @@ pub fn check_socket_path(path: &Path) -> Result<()> {
 /// If the configuration path cannot be determined, or a configuration
 /// exists but cannot be read or is invalid: it may hold a pinned audience,
 /// which must not be overwritten unseen.
-pub fn load_existing() -> Result<Option<Config>> {
+pub(crate) fn load_existing() -> Result<Option<Config>> {
     load_existing_from(&config_path()?)
 }
 
@@ -241,7 +241,7 @@ pub fn load_existing() -> Result<Option<Config>> {
 ///
 /// # Errors
 /// If a configuration exists but cannot be read or is invalid.
-pub fn load_existing_from(path: &Path) -> Result<Option<Config>> {
+pub(crate) fn load_existing_from(path: &Path) -> Result<Option<Config>> {
     match load_from(path) {
         Ok(config) => Ok(Some(config)),
         Err(e)
@@ -261,7 +261,7 @@ pub fn load_existing_from(path: &Path) -> Result<Option<Config>> {
 ///
 /// # Errors
 /// If the file cannot be written.
-pub fn save(config: &Config) -> Result<PathBuf> {
+pub(crate) fn save(config: &Config) -> Result<PathBuf> {
     let path = config_path()?;
     save_to(&path, config)?;
     Ok(path)
@@ -306,7 +306,7 @@ fn keychain_account(config: &Config) -> String {
 /// left to the user.
 #[cfg(any(target_os = "macos", test))]
 #[must_use]
-pub fn keychain_cleanup_command(old: &Config) -> Option<String> {
+pub(crate) fn keychain_cleanup_command(old: &Config) -> Option<String> {
     if old.device || old.ssh_key.is_some() {
         return None;
     }
@@ -322,7 +322,7 @@ pub fn keychain_cleanup_command(old: &Config) -> Option<String> {
 ///
 /// # Errors
 /// If no key is available or it is malformed.
-pub fn agent_key(config: &Config) -> Result<Zeroizing<String>> {
+pub(crate) fn agent_key(config: &Config) -> Result<Zeroizing<String>> {
     let key = match std::env::var(AGENT_KEY_ENV) {
         Ok(key) => Zeroizing::new(key),
         Err(std::env::VarError::NotUnicode(_)) => bail!("{AGENT_KEY_ENV} is not valid UTF-8"),
@@ -365,7 +365,7 @@ fn keychain_get(_config: &Config) -> Result<Zeroizing<String>> {
 /// # Errors
 /// If the Keychain refuses, or there is none on this platform.
 #[cfg(target_os = "macos")]
-pub fn store_agent_key(config: &Config, key: &str) -> Result<()> {
+pub(crate) fn store_agent_key(config: &Config, key: &str) -> Result<()> {
     keychain_entry(config)?
         .set_password(key)
         .context("cannot store the agent key in the Keychain")
@@ -376,7 +376,7 @@ pub fn store_agent_key(config: &Config, key: &str) -> Result<()> {
 /// # Errors
 /// Always: there is no Keychain on this platform.
 #[cfg(not(target_os = "macos"))]
-pub fn store_agent_key(_config: &Config, _key: &str) -> Result<()> {
+pub(crate) fn store_agent_key(_config: &Config, _key: &str) -> Result<()> {
     bail!("no Keychain on this platform; set {AGENT_KEY_ENV} instead of running `warden login`")
 }
 

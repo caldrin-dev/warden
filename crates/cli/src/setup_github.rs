@@ -21,21 +21,21 @@ use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-pub use warden_agent_hook::context::helper_program;
+pub(crate) use warden_agent_hook::context::helper_program;
 use warden_broker_proto::output::{eprintln, println};
 
 use crate::agent;
 use crate::git_settings::Scope;
 
-pub mod local;
-pub mod settings;
+pub(crate) mod local;
+pub(crate) mod settings;
 
 /// The git setting this sets.
 const HELPER_KEY: &str = "credential.https://github.com.helper";
 
 /// The git setting that makes git send the repository to the helper, so that the
 /// token is for that repository.
-pub const USE_HTTP_PATH_KEY: &str = "credential.https://github.com.useHttpPath";
+pub(crate) const USE_HTTP_PATH_KEY: &str = "credential.https://github.com.useHttpPath";
 
 /// The line that marks a `gh` wrapper as written by this command.
 const MARKER: &str = "# Written by `warden setup github`, which may replace it.";
@@ -48,13 +48,13 @@ const GH_ARGS: &str = " --gh-args -- \"$@\"";
 const MAX_WRAPPER_BYTES: u64 = 64 * 1024;
 
 /// `value` quoted for a POSIX shell: in single quotes, each `'` as `'\''`.
-pub fn shell_quote(value: &str) -> String {
+pub(crate) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
 /// The same for a command that someone is to paste, or `None` if `value` has a character that
 /// does not print: a terminal may act on it, or show another command than it runs.
-pub fn paste_quote(value: &str) -> Option<String> {
+pub(crate) fn paste_quote(value: &str) -> Option<String> {
     let mut plain = value.replace('\\', r"\\");
     plain = plain.replace('\'', r"\'").replace('"', "\\\"");
     (value.escape_debug().to_string() == plain).then(|| shell_quote(value))
@@ -72,7 +72,7 @@ fn this_exe() -> Result<(String, Option<String>)> {
 }
 
 /// This program's path as `warden setup github` writes it, if it can tell.
-pub fn this_program() -> Option<String> {
+pub(crate) fn this_program() -> Option<String> {
     this_exe().ok().map(|(exe, _)| exe)
 }
 
@@ -124,7 +124,7 @@ fn existing(path: &Path) -> Result<Existing> {
 /// A `gh` wrapper this command wrote, and the programs it runs, each `None` when the
 /// script does not name it as this command writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Wrapper {
+pub(crate) struct Wrapper {
     pub path: PathBuf,
     pub warden: Option<String>,
     pub gh: Option<String>,
@@ -136,7 +136,7 @@ fn wrapper_path(home: &Path) -> PathBuf {
 }
 
 /// The wrapper this command wrote on this machine, if there is one.
-pub fn installed_wrapper() -> Option<Wrapper> {
+pub(crate) fn installed_wrapper() -> Option<Wrapper> {
     let path = wrapper_path(&dirs::home_dir()?);
     if !matches!(existing(&path), Ok(Existing::Ours)) {
         return None;
@@ -250,7 +250,7 @@ fn printable(path: &Path, what: &str) -> Result<String> {
 /// cannot be written, the message says so; what was changed before stays changed. If
 /// another entry of git's configuration keeps it from asking warden alone, everything is
 /// written and the message names the entry.
-pub fn run() -> Result<()> {
+pub(crate) fn run() -> Result<()> {
     write()?;
     println!("To undo this: warden setup github --undo");
     settings::ensure_in_force(Scope::Global)
@@ -262,7 +262,7 @@ pub fn run() -> Result<()> {
 /// # Errors
 /// If git cannot read the settings, nothing is changed. If a change fails, the message
 /// says so; what was undone before stays undone, and running this again does the rest.
-pub fn undo() -> Result<()> {
+pub(crate) fn undo() -> Result<()> {
     let home = dirs::home_dir().context("cannot determine the home directory")?;
     settings::undo(Scope::Global)?;
     remove_wrapper(&wrapper_path(&home))

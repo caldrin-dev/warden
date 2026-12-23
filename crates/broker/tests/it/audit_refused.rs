@@ -322,7 +322,7 @@ struct Owner {
     pool: SqlitePool,
     change: Mutex<Option<&'static str>>,
     /// Keeps anything else from being written until the first notice arrives.
-    writing: Mutex<Option<sqlx::Transaction<'static, sqlx::Sqlite>>>,
+    writing: Mutex<Option<sqlx::Transaction<'static, Sqlite>>>,
 }
 
 #[async_trait]

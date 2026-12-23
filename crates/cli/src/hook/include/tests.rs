@@ -121,7 +121,7 @@ fn many_include_lines_share_one_budget_and_stop_reading() {
         fs::write(home.path().join(".ssh").join(format!("x{i}")), &ten_kib).unwrap();
     }
     let includes = Includes::new(home.path());
-    let reads = std::cell::Cell::new(0_u32);
+    let reads = Cell::new(0_u32);
     let read = |path: &Path| {
         reads.set(reads.get() + 1);
         read_small(path)

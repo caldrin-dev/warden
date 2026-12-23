@@ -28,7 +28,7 @@ const CHECK_LIMIT: Duration = Duration::from_secs(3);
 const CACHE_LIMIT: Duration = Duration::from_secs(3);
 
 /// The command that ends grant `id`, whose request had the label `session`.
-pub fn command(id: &Id, session: Option<&SessionLabel>) -> String {
+pub(crate) fn command(id: &Id, session: Option<&SessionLabel>) -> String {
     match session {
         // With `=`, as a label may start with a dash.
         Some(label) => format!(
@@ -138,7 +138,11 @@ async fn check_session(
 /// [`Exit`] with [`EXIT_USAGE`] for an unusable `WARDEN_SESSION`, with
 /// [`EXIT_ERROR`] for another session's grant, and with [`EXIT_INTERRUPTED`] after a
 /// signal; a failed call or cleanup, or both.
-pub async fn revoke(grant: &Id, session: Option<SessionLabel>, other_session: bool) -> Result<()> {
+pub(crate) async fn revoke(
+    grant: &Id,
+    session: Option<SessionLabel>,
+    other_session: bool,
+) -> Result<()> {
     // Before anything is sent, so that a signal is never lost.
     let mut stop = Interruption::listen_with_hangup()?;
     let own = if other_session {

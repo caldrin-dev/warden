@@ -156,7 +156,7 @@ pub enum Access {
     CommitSigning {},
     /// A short-lived GitHub App installation token, minted by the broker.
     #[serde(rename = "github_token")]
-    GithubToken(github_token::GithubTokenAccess),
+    GithubToken(GithubTokenAccess),
     /// A release made by the broker: the tag, a signed manifest and the
     /// publication.
     Release {

@@ -20,12 +20,12 @@ use crate::{EXIT_ERROR, EXIT_USAGE, Exit};
 
 /// The repository of the checkout in `dir`, if its origin is on GitHub. Never prints.
 #[must_use]
-pub fn checkout_repository(dir: &Path) -> Option<RepoName> {
+pub(crate) fn checkout_repository(dir: &Path) -> Option<RepoName> {
     github_repo::origin_url(dir).and_then(|url| github_repo::from_remote_url(&url))
 }
 
 /// `warden list`.
-pub async fn run(as_json: bool, repo: Option<String>) -> Result<()> {
+pub(crate) async fn run(as_json: bool, repo: Option<String>) -> Result<()> {
     let repo = match repo {
         Some(value) => Some(
             github_repo::from_gh_value(&value)
@@ -69,7 +69,7 @@ struct Fetched {
 }
 
 /// What the broker answered about one repository, for the text output.
-pub enum Repository {
+pub(crate) enum Repository {
     Offer(RepositoryOffer),
     /// The call failed, or its answer could not be read.
     Unreadable(RepoName),
@@ -127,7 +127,7 @@ fn too_old() -> Exit {
 }
 
 /// Why a broker without the offers routes lists nothing.
-pub fn too_old_message() -> String {
+pub(crate) fn too_old_message() -> String {
     format!(
         "this broker is too old to list what it offers; upgrade it to at least {}",
         env!("CARGO_PKG_VERSION")
@@ -135,12 +135,12 @@ pub fn too_old_message() -> String {
 }
 
 /// What `render` says when the broker offers nothing.
-pub const NOTHING: &str = "The broker offers this agent nothing.";
+pub(crate) const NOTHING: &str = "The broker offers this agent nothing.";
 
 /// Text for a person or an agent; sections with nothing in them are left out.
 /// Everything the broker supplied is made safe to print.
 #[must_use]
-pub fn render(offers: &Offers, repo: Option<&Repository>) -> String {
+pub(crate) fn render(offers: &Offers, repo: Option<&Repository>) -> String {
     let mut out = String::new();
     if let Some(max) = offers.grant_window_max {
         let _ = writeln!(

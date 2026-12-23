@@ -279,7 +279,7 @@ impl Replaced {
 }
 
 /// The key that holds the values setup wrote to the setting `name`.
-pub fn wrote_key(name: &str) -> String {
+pub(crate) fn wrote_key(name: &str) -> String {
     format!("warden.{name}.wrote")
 }
 
@@ -292,7 +292,7 @@ fn undoing_key(name: &str) -> String {
 }
 
 /// The key that says that a setup got to its end, for the program `name`.
-pub fn finished_key(name: &str) -> String {
+pub(crate) fn finished_key(name: &str) -> String {
     format!("warden.{name}.finished")
 }
 

@@ -13,9 +13,10 @@ use crate::approval::grant::checked_grant;
 use crate::audit::AuditEvent;
 use crate::github_app;
 use crate::policy::SshMode;
-use crate::requests::create::{Checked, check_key_unbound};
+use crate::requests::create::Checked;
 use crate::requests::github_permissions::{self, StoredPermissions, full_set};
 use crate::requests::github_scope::{Resolution, resolution_event, resolution_of};
+use crate::requests::insert::check_key_unbound;
 use crate::requests::renewal::refuse_unreadable;
 use crate::requests::transition::detached;
 use crate::requests::{

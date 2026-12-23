@@ -161,10 +161,7 @@ async fn relay_key_is_added_without_certificate() {
     let stream = tokio::net::UnixStream::connect(&agent.socket)
         .await
         .unwrap();
-    let ids = crate::ssh_agent::AgentClient::new(stream)
-        .identities()
-        .await
-        .unwrap();
+    let ids = AgentClient::new(stream).identities().await.unwrap();
     let mut wanted = Vec::new();
     ssh_encoding::Encode::encode(key.public_key().key_data(), &mut wanted).unwrap();
     assert_eq!(ids, [wanted]);
