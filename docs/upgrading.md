@@ -45,8 +45,12 @@ it again: it checked nothing else. When you can run it depends on your setup:
 
   ```sh
   docker compose stop warden
-  sudo rsync -a ./data/ /backup/warden-data/
+  sudo install -d -m 0700 /backup/warden-before-0.28
+  sudo rsync -a --delete ./data/ /backup/warden-before-0.28/
   ```
+
+  Keep that directory for this upgrade alone: a routine backup into it would replace the data that
+  0.27 can read.
 
   Then pin the new image, run `docker compose run --rm warden doctor`, correct what it names, and
   run `docker compose up -d`. The listener checks fail while warden is stopped: that is expected.
@@ -80,7 +84,7 @@ after that.
    [the rollback commands](deployment-systemd.md#9-upgrades-and-rollback). With Docker Compose:
 
     ```sh
-    sudo rsync -a --delete /backup/warden-data/ ./data/
+    sudo rsync -a --delete /backup/warden-before-0.28/ ./data/
     ```
 
 3. Put the old version back (the old image pin or the old binary) and start it.
