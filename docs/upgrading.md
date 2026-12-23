@@ -280,6 +280,25 @@ doctor` fails its `github.token` check, git sends warden no repository, and an o
 wrapper does not pass `-R` to warden. A `gh` run outside a checkout needs `-R
 owner/name`.
 
+## Undoing the git setup of an older version
+
+`warden setup git --undo` and `warden setup github --undo` also take out what 0.27 or older
+wrote, also when this version's setup ran over it in between. Those versions did not record what
+they replaced, so it cannot be put back:
+
+- `warden setup git --undo` lists what it removed and says if commits are now unsigned. If you
+  signed over SSH before warden, set `gpg.format`, `user.signingkey`, `commit.gpgsign` and
+  `gpg.ssh.program` again. If the same file has another signer, such as a `gpg.program`, it leaves
+  `gpg.format` and `commit.gpgsign`, as it cannot tell whether that was there before warden, and
+  prints the commands that reset them: until then, commits fail where that signer cannot sign. It
+  leaves `user.signingkey` as it is, unless this version's setup found the broker's own key there:
+  then it removes it. If `gpg.ssh.program` was removed or replaced since the older setup, the rest is
+  not recognised as warden's: undo leaves it and says that there is nothing to undo or, where this
+  version's setup ran over it, that it was there before warden.
+- `warden setup github --undo` may remove a `useHttpPath = true` that was yours, as it looks the
+  same as warden's. Set `credential.https://github.com.helper` and
+  `credential.https://github.com.useHttpPath` again if you had them.
+
 ## The permission is actions_variables, not variables (0.18.1)
 
 0.18.0 named the sensitive permission for a repository's Actions variables `variables`. GitHub's

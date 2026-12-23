@@ -9,12 +9,12 @@ use std::process::Output;
 
 use super::{Machine, offline, setup, text};
 
-const HELPER: &str = "credential.https://github.com.helper";
-const USE_HTTP_PATH: &str = "credential.https://github.com.useHttpPath";
-const GLOBAL: &str = "[user]\n\tname = someone\n[credential]\n\thelper = store\n";
+pub(super) const HELPER: &str = "credential.https://github.com.helper";
+pub(super) const USE_HTTP_PATH: &str = "credential.https://github.com.useHttpPath";
+pub(super) const GLOBAL: &str = "[user]\n\tname = someone\n[credential]\n\thelper = store\n";
 
 /// Runs `warden setup github` with `extra` in `dir` of `machine`.
-fn run_in(machine: &Machine, dir: &Path, extra: &[&str]) -> Output {
+pub(super) fn run_in(machine: &Machine, dir: &Path, extra: &[&str]) -> Output {
     machine
         .warden()
         .args(["setup", "github"])
@@ -24,11 +24,11 @@ fn run_in(machine: &Machine, dir: &Path, extra: &[&str]) -> Output {
         .unwrap()
 }
 
-fn repo(machine: &Machine) -> PathBuf {
+pub(super) fn repo(machine: &Machine) -> PathBuf {
     machine.root.path().join("repo")
 }
 
-fn succeeded(out: &Output) -> String {
+pub(super) fn succeeded(out: &Output) -> String {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     text(&out.stdout)
 }
@@ -41,7 +41,7 @@ fn git(machine: &Machine, args: &[&str]) -> String {
 }
 
 /// A machine with a repository, and a global configuration of its own.
-fn prepare(machine: &Machine) {
+pub(super) fn prepare(machine: &Machine) {
     git(machine, &["init", "-q"]);
     fs::write(machine.home().join("gitconfig"), GLOBAL).unwrap();
 }
@@ -52,13 +52,13 @@ fn local(machine: &Machine, key: &str) -> Vec<String> {
     text(&out.stdout).lines().map(ToOwned::to_owned).collect()
 }
 
-fn helper() -> String {
+pub(super) fn helper() -> String {
     let exe = fs::canonicalize(env!("CARGO_BIN_EXE_warden")).unwrap();
     format!("!'{}' git-credential", exe.display())
 }
 
 /// Every file below `dir` with its contents, but for `except`.
-fn files(dir: &Path, except: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+pub(super) fn files(dir: &Path, except: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
@@ -178,8 +178,39 @@ fn a_global_setup_says_which_use_http_path_it_replaces() {
     let own = format!("{GLOBAL}[credential \"https://github.com\"]\n\tuseHttpPath = no\n");
     fs::write(machine.home().join("gitconfig"), own).unwrap();
     let said = succeeded(&run_in(&machine, &repo(&machine), &[]));
+    assert!(said.contains("it was false"), "{said}");
+    let kept = machine.git(&["config", "--global", "--get-all", USE_HTTP_PATH], "");
+    assert_eq!(text(&kept.stdout), "no\ntrue\n");
+}
+
+/// Git itself reads a value only for the host it is asked about.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_value_that_is_not_a_boolean_counts_only_for_github() {
+    let s = setup().await;
+    let machine = &s.machine;
+    prepare(machine);
+    let config = repo(machine).join(".git/config");
+    append(
+        &config,
+        "[credential \"https://git.example.com\"]\n\tuseHttpPath = banana\n",
+    );
+    succeeded(&run_in(machine, &repo(machine), &["--local"]));
+    let said = doctor(machine);
     assert!(
-        said.contains(&format!("{USE_HTTP_PATH}: was false")),
+        said.contains("Git takes GitHub tokens from warden"),
+        "{said}"
+    );
+
+    append(
+        &config,
+        "[credential \"https://*.com\"]\n\tuseHttpPath = banana\n",
+    );
+    let out = run_in(machine, &repo(machine), &["--local"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text_of(&out).contains("not checked"), "{}", text_of(&out));
+    let said = doctor(machine);
+    assert!(
+        said.contains("git could not read its configuration"),
         "{said}"
     );
 }
@@ -275,7 +306,7 @@ async fn a_setting_of_the_worktree_is_named_by_setup_and_doctor() {
     }
 }
 
-fn text_of(out: &Output) -> String {
+pub(super) fn text_of(out: &Output) -> String {
     text(&out.stderr)
 }
 
@@ -409,18 +440,6 @@ fn outside_a_repository_nothing_is_written() {
         let said = text(&out.stderr);
         assert!(said.contains("not in a git repository"), "{said}");
     }
-    assert_eq!(files(machine.root.path(), nowhere), before);
-}
-
-#[test]
-fn undo_is_for_a_repository_only() {
-    let machine = offline();
-    prepare(&machine);
-    let nowhere = Path::new("/nowhere");
-    let before = files(machine.root.path(), nowhere);
-    let out = run_in(&machine, &repo(&machine), &["--undo"]);
-    assert_eq!(out.status.code(), Some(64), "{}", text(&out.stderr));
-    assert!(text(&out.stderr).contains("--local"));
     assert_eq!(files(machine.root.path(), nowhere), before);
 }
 

@@ -1,83 +1,58 @@
 //! `warden setup git`: make git sign commits through the broker.
 //!
 //! Sets four values in git's global configuration, or the repository's with
-//! `--local`. It writes nothing else: no hook, no alias, no key.
+//! `--local`, and records there what it wrote and replaced, which [`undo()`] goes by (see
+//! [`record`]). It writes nothing else: no hook, no alias, no key.
 
-use std::process::{Command, Output};
+mod included;
+mod record;
+mod state;
+mod undo;
+
+use std::process::Command;
+
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use warden_broker_proto::commit_signing::NO_ACTIVE_GRANT;
 use warden_broker_proto::output::println;
 
-use anyhow::{Context as _, Result, anyhow, bail};
-use warden_broker_proto::commit_signing::NO_ACTIVE_GRANT;
-
+pub use self::record::{finished_key, wrote_key};
+use self::state::{Setting, State};
+pub use self::undo::undo;
 use crate::client::Client;
+use crate::doctor::github::{Entry, places, signing_entries};
+use crate::doctor::signing::{later_action, not_in_force, own_choices};
+pub use crate::git_settings::Scope;
+use crate::git_settings::{ensure_exists, replace_values};
 
-/// Which of git's configuration files to change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Scope {
-    /// `git config --global`.
-    Global,
-    /// `git config --local`.
-    Local,
-}
+/// The setting for the kind of signature git makes.
+pub const FORMAT: &str = "gpg.format";
+/// The setting for the program git signs with.
+pub const PROGRAM: &str = "gpg.ssh.program";
+/// The setting for the key git signs with.
+pub const KEY: &str = "user.signingkey";
+/// The setting that has git sign every commit.
+pub const SIGN_COMMITS: &str = "commit.gpgsign";
 
-impl Scope {
-    /// The option of `git config` that names this file.
-    pub const fn flag(self) -> &'static str {
-        match self {
-            Self::Global => "--global",
-            Self::Local => "--local",
-        }
-    }
-}
-
-/// The values to set: what makes git call this program with the broker's public key,
-/// for every commit.
+/// The values to set, as [`state::NAMES`]: what makes git call this program with the
+/// broker's public key, for every commit.
 fn settings(program: &str, public_key: &str) -> [(&'static str, String); 4] {
     [
-        ("gpg.format", "ssh".to_owned()),
-        ("gpg.ssh.program", program.to_owned()),
-        ("user.signingkey", format!("key::{public_key}")),
-        ("commit.gpgsign", "true".to_owned()),
+        (FORMAT, "ssh".to_owned()),
+        (SIGN_COMMITS, "true".to_owned()),
+        (KEY, format!("key::{public_key}")),
+        (PROGRAM, program.to_owned()),
     ]
-}
-
-fn git_config(args: &[&str]) -> Result<Output> {
-    Command::new("git")
-        .arg("config")
-        .args(args)
-        .output()
-        .context("cannot run git")
-}
-
-/// The value of `name`, as git would use it.
-pub fn current_value(name: &str) -> Result<Option<String>> {
-    read_value(&["--get", name])
-}
-
-/// Whether the value of `name` that git would use is the current repository's own: from its
-/// configuration, a file that one includes or the worktree's.
-pub fn is_repositorys(name: &str) -> Result<bool> {
-    let scoped = read_value(&["--show-scope", "--get", name])?;
-    Ok(scoped.is_some_and(|scoped| {
-        matches!(scoped.split_whitespace().next(), Some("local" | "worktree"))
-    }))
-}
-
-fn read_value(args: &[&str]) -> Result<Option<String>> {
-    let out = git_config(args)?;
-    Ok(out
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()))
 }
 
 /// Configure git for `client`'s broker, in `scope`.
 ///
 /// # Errors
-/// If the agent has no active grant or the broker no key, nothing is changed. If git
-/// refuses a value,
-/// the message names it; what was set before it stays set.
+/// If the agent has no active grant or the broker no key, or git cannot read the settings,
+/// nothing is changed. If git refuses a value, the message names it; what was set before
+/// it stays set. If git goes by another value than one written here, all four are written
+/// and the message names the other.
 pub async fn run(client: &Client, scope: Scope) -> Result<()> {
+    ensure_exists(scope)?;
     let key = match client.commit_signing_key().await {
         Ok(key) => key,
         Err(e) if e.to_string().contains(NO_ACTIVE_GRANT) => bail!(
@@ -95,34 +70,39 @@ pub async fn run(client: &Client, scope: Scope) -> Result<()> {
         .path
         .to_str()
         .ok_or_else(|| anyhow!("the path of this program is not valid UTF-8"))?;
-    for (name, value) in settings(program, &key.public_key) {
-        if let Some(old) = current_value(name)?
-            && old != value
-        {
-            println!("{name}: was {old}");
-        }
-        let out = git_config(&[scope.flag(), name, &value])?;
-        if !out.status.success() {
-            bail!(
-                "git config {name} failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-        }
+    let wanted = settings(program, &key.public_key);
+    let [_, _, (_, key_value), _] = &wanted;
+    let mut state = State::open(scope)?;
+    state.resume(scope)?;
+    state.adopt(scope, Some(key_value))?;
+    state.record(scope, &wanted)?;
+    for (setting, (name, value)) in state.settings.iter().zip(&wanted) {
+        write(scope, setting, value)?;
         println!("{name} = {value}");
     }
     if let Some(notice) = exe.notice() {
         println!("{notice}");
     }
-    println!(
-        "commits are now signed by the broker with key {}. Register it as a signing key on the \
-         account that commits, or they show as unverified.",
-        key.fingerprint
+    let undo = match scope {
+        Scope::Global => "warden setup git --undo",
+        Scope::Local => "warden setup git --local --undo",
+    };
+    println!("To undo this: {undo}");
+    let found = signing_entries(&[])
+        .map_err(|reason| anyhow!("the settings were written, but not checked: {reason}"))?;
+    let left = not_in_force(&found, scope, &wanted);
+    ensure!(
+        left.is_empty(),
+        "the settings above were written, but git goes by others, so it does not sign every \
+         commit through this warden. {}",
+        later_action(&left)
     );
+    println!("{}", signed_now(&found, scope, &wanted, &key.fingerprint));
     println!(
         "A signature means warden signed the commit for this agent, not that anyone reviewed \
          the change."
     );
-    if current_value("tag.gpgsign")?.as_deref() == Some("true") {
+    if signs_tags()? {
         println!(
             "tag.gpgsign is on, but warden signs commits only, so creating a tag will fail until \
              it is off."
@@ -131,9 +111,63 @@ pub async fn run(client: &Client, scope: Scope) -> Result<()> {
     Ok(())
 }
 
+/// Which commits the broker signs from now on, with the key `fingerprint`, now that git
+/// goes by `wanted` in `scope` and `found` is all it reads here.
+fn signed_now(
+    found: &[Entry],
+    scope: Scope,
+    wanted: &[(&str, String)],
+    fingerprint: &str,
+) -> String {
+    let register = "Register it as a signing key on the account that commits, or they show as \
+                    unverified.";
+    if scope == Scope::Local {
+        return format!(
+            "commits are now signed by the broker with key {fingerprint}, in this repository. \
+             {register}"
+        );
+    }
+    let other = "a repository whose own configuration sets any of these goes by that";
+    let own = own_choices(found, wanted);
+    if own.is_empty() {
+        format!(
+            "commits are now signed by the broker with key {fingerprint}, but {other}. {register}"
+        )
+    } else {
+        format!(
+            "This repository does not sign through warden: git goes by its own {} here. Elsewhere, \
+             the broker now signs commits with key {fingerprint}, but {other}. {register}",
+            places(&own)
+        )
+    }
+}
+
+/// Whether git signs every tag.
+fn signs_tags() -> Result<bool> {
+    let out = Command::new("git")
+        .args(["config", "--get", "tag.gpgsign"])
+        .output()
+        .context("cannot run git")?;
+    Ok(out.status.success() && out.stdout.trim_ascii() == b"true")
+}
+
+/// Write `value` to `setting`, now that what it replaces is recorded.
+fn write(scope: Scope, setting: &Setting, value: &str) -> Result<()> {
+    let name = setting.name;
+    let wanted = [value.to_owned()];
+    if setting.values != wanted {
+        replace_values(scope, name, &setting.values, &wanted)?;
+    }
+    setting.record.written(scope, name, value)?;
+    if name == PROGRAM {
+        setting.record.set_finished(scope, name)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Scope, settings};
+    use super::{settings, state::NAMES};
 
     #[test]
     fn git_is_told_to_sign_every_commit_with_the_brokers_key() {
@@ -143,16 +177,11 @@ mod tests {
             got,
             [
                 ("gpg.format", "ssh"),
-                ("gpg.ssh.program", "/opt/bin/warden"),
-                ("user.signingkey", "key::ssh-ed25519 AAAA"),
                 ("commit.gpgsign", "true"),
+                ("user.signingkey", "key::ssh-ed25519 AAAA"),
+                ("gpg.ssh.program", "/opt/bin/warden"),
             ]
         );
-    }
-
-    #[test]
-    fn the_scope_is_git_configs_flag() {
-        assert_eq!(Scope::Global.flag(), "--global");
-        assert_eq!(Scope::Local.flag(), "--local");
+        assert_eq!(values.map(|(name, _)| name), NAMES);
     }
 }

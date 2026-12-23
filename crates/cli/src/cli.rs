@@ -271,6 +271,14 @@ pub(crate) enum SetupWhat {
         /// Change this repository's configuration, not the global one.
         #[arg(long)]
         local: bool,
+        /// Remove what this command wrote to the global configuration, or with --local
+        /// to this repository's, and put back what it replaced. Leaves what was changed
+        /// since and, if you set a signer of your own there since, gpg.format and
+        /// commit.gpgsign. Names the files included from there that choose a signer, but
+        /// does not go by them. What warden 0.27 or older replaced was not recorded: it
+        /// says so. Needs no grant.
+        #[arg(long)]
+        undo: bool,
     },
     /// Have git and gh use GitHub tokens from warden: this program becomes git's
     /// credential helper for GitHub over HTTPS, the only one git consults for it,
@@ -281,8 +289,11 @@ pub(crate) enum SetupWhat {
         /// wrapper.
         #[arg(long)]
         local: bool,
-        /// Remove what --local wrote to this repository's configuration.
-        #[arg(long, requires = "local")]
+        /// Remove what this command wrote to the global configuration and the gh
+        /// wrapper, or with --local what it wrote to this repository's configuration.
+        /// Leaves what was changed since. What warden 0.27 or older replaced was not
+        /// recorded: it says so.
+        #[arg(long)]
         undo: bool,
     },
     /// Install the warden plugin for Claude Code, pinned to this version's release
