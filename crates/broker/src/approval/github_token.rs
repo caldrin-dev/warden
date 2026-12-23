@@ -68,6 +68,7 @@ pub(super) fn grant(
         grant_id: Id::random(),
         not_before,
         not_after,
+        withheld: None,
         access: GrantAccess::GithubToken(policy.grant(
             scope,
             github.permissions.full.clone(),

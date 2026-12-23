@@ -453,6 +453,7 @@ mod tests {
             grant_id: Id::random(),
             not_before: 0,
             not_after: 1,
+            withheld: None,
             access: GrantAccess::Ssh(SshGrant {
                 certificate: String::new(),
                 host: "h".to_owned(),

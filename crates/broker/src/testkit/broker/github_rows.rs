@@ -71,6 +71,7 @@ impl TestBroker {
             grant_id: grant_id.clone(),
             not_before: now,
             not_after: now + i64::try_from(window.secs()).expect("a window fits"),
+            withheld: None,
             access: GrantAccess::GithubToken(GithubTokenGrant {
                 scheduled: None,
                 app_id: key.app_id().to_owned(),

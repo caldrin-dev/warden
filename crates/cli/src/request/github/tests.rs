@@ -1,12 +1,16 @@
 //! Tests of the GitHub requests: the arguments, the grant check and the access of
 //! the requests git and `gh` make.
 
+use warden_broker_proto::github_permissions::{GrantedPermissions, PermissionSet};
 use warden_broker_proto::github_token::{AutomaticCaller, GrantRepository, GrantScope};
 use warden_broker_proto::release::RepoName;
-use warden_broker_proto::{GithubTokenGrant, GrantAccess, GrantView, Id, RequestStatus};
+use warden_broker_proto::{
+    GithubTokenGrant, GrantAccess, GrantView, Id, ListedGrant, RequestStatus, Withheld,
+};
 
 use super::{
-    Client, check_github_grant, checked_or_revoked, several_notice, tool_access, tool_window,
+    Client, approved, check_github_grant, check_github_permissions, checked_or_revoked,
+    several_notice, tool_access, tool_window,
 };
 
 fn repo(name: &str) -> RepoName {
@@ -68,13 +72,14 @@ fn grant(scope: GrantScope) -> GrantView {
         grant_id: Id::random(),
         not_before: 0,
         not_after: 1,
+        withheld: None,
         access: GrantAccess::GithubToken(GithubTokenGrant {
             scheduled: None,
             app_id: "1".to_owned(),
             installation_id: 2,
             digest: "ab".repeat(16),
             repositories: scope,
-            permissions: warden_broker_proto::github_permissions::GrantedPermissions::legacy(),
+            permissions: GrantedPermissions::legacy(),
             extra_permissions: None,
         }),
     }
@@ -145,6 +150,168 @@ fn check_grant_refuses_another_kind() {
         digest: "ab".repeat(16),
     });
     assert!(check_github_grant(&other, &[repo("example-owner/example-repo")]).is_err());
+}
+
+fn withheld(repositories: &[&str], permissions: Option<&str>) -> Option<Box<Withheld>> {
+    // As a broker sends it: nothing at all when nothing was left out.
+    (!repositories.is_empty() || permissions.is_some()).then(|| {
+        Box::new(Withheld {
+            repositories: repositories.iter().map(|name| repo(name)).collect(),
+            permissions: permissions.map(str::to_owned),
+            methods: Vec::new(),
+        })
+    })
+}
+
+/// What checking a grant for `granted`, with `left_out` withheld, comes to when the
+/// repositories `asked` were asked for.
+fn check_repositories(granted: &[&str], left_out: &[&str], asked: &[&str]) -> Result<(), String> {
+    let ids = granted.iter().copied().zip(1001..).collect::<Vec<_>>();
+    let mut grant = grant(scope(&ids));
+    grant.withheld = withheld(left_out, None);
+    let asked: Vec<RepoName> = asked.iter().map(|name| repo(name)).collect();
+    check_github_grant(&grant, &asked).map_err(|e| e.to_string())
+}
+
+#[test]
+fn check_grant_accepts_only_what_the_owner_left_out_as_missing() {
+    let (a, b, c) = ("example-owner/a", "example-owner/b", "example-owner/c");
+    assert_eq!(check_repositories(&[a], &[b], &[a, b]), Ok(()));
+    assert_eq!(
+        check_repositories(&[a], &["Example-Owner/B"], &[b, a]),
+        Ok(())
+    );
+    for (granted, left_out, asked, why) in [
+        // A gap that is not, or not wholly, explained.
+        (&[a][..], &[][..], &[a, b][..], "does not cover"),
+        (&[a], &[b], &[a, b, c], "does not cover example-owner/c"),
+        // More than was asked for, or an answer to another request.
+        (&[a, c], &[b], &[a, b], "example-owner/c, which was not"),
+        (&[c], &[a], &[a], "example-owner/c, which was not"),
+        (&[a], &[b, c], &[a, b], "example-owner/c, which was not"),
+        // The owner took it out and the grant holds it all the same.
+        (&[a, b], &[b], &[a, b], "but the grant covers it"),
+    ] {
+        let said = check_repositories(granted, left_out, asked).unwrap_err();
+        assert!(said.contains(why), "{why}: {said}");
+    }
+}
+
+/// What checking a grant of `granted`, of which `extras` are extras, with `left_out`
+/// withheld, comes to when the extras `asked` were asked for.
+fn check_permissions(
+    granted: &str,
+    extras: Option<&str>,
+    left_out: Option<&str>,
+    asked: Option<&str>,
+) -> Result<(), String> {
+    let mut grant = grant(scope(&[("example-owner/example-repo", 1001)]));
+    let GrantAccess::GithubToken(token) = &mut grant.access else {
+        unreachable!("a GitHub grant");
+    };
+    token.permissions = GrantedPermissions::parse(granted).unwrap();
+    token.extra_permissions = extras.map(|e| GrantedPermissions::parse(e).unwrap());
+    grant.withheld = left_out.and_then(|set| withheld(&[], Some(set)));
+    let asked = asked.map(|set| PermissionSet::parse(set).unwrap());
+    check_github_permissions(&grant, asked.as_ref()).map_err(|e| e.to_string())
+}
+
+#[test]
+fn check_permissions_accepts_only_what_the_owner_left_out_as_missing() {
+    let (read, write) = (Some("checks:read"), Some("workflows:write"));
+    let both = Some("checks:read,workflows:write");
+    for (granted, extras, left_out, asked) in [
+        ("contents:write", None, None, None),
+        ("contents:write,checks:read", read, None, read),
+        ("contents:write,checks:read", read, Some(""), read),
+        // An extra, a default permission the CLI did not name, or both.
+        ("contents:write,checks:read", read, write, both),
+        ("contents:write", None, Some("issues:write"), None),
+        ("contents:write", None, both, both),
+        // The name went at the level the default had, above the one asked for.
+        ("contents:write", None, Some("checks:write"), read),
+        // Only the higher level was left out.
+        ("contents:read", None, Some("contents:write"), None),
+    ] {
+        assert_eq!(
+            check_permissions(granted, extras, left_out, asked),
+            Ok(()),
+            "{granted} without {left_out:?}"
+        );
+    }
+    for (granted, extras, left_out, asked, why) in [
+        ("contents:write", None, None, write, "does not hold"),
+        ("contents:write", None, read, both, "workflows:write"),
+        ("workflows:write", write, None, None, "not asked for"),
+        ("workflows:write", write, read, read, "not asked for"),
+        ("workflows:write", write, write, write, "but the grant"),
+        (
+            "contents:write",
+            None,
+            Some("no level"),
+            None,
+            "cannot read",
+        ),
+    ] {
+        let said = check_permissions(granted, extras, left_out, asked).unwrap_err();
+        assert!(said.contains(why), "{why}: {said}");
+    }
+}
+
+/// The words are the same for every kind, and text from the broker cannot forge a line.
+#[test]
+fn a_partial_approval_says_what_was_left_out() {
+    let mut grant = grant(scope(&[("example-owner/repo-a", 1001)]));
+    let id = grant.grant_id.clone();
+    let full = approved(&grant);
+    assert!(
+        full.starts_with(&format!("approved: grant {id} until ")),
+        "{full}"
+    );
+    assert_eq!(full.lines().count(), 1, "{full}");
+    grant.withheld = Some(Box::default());
+    assert_eq!(approved(&grant), full, "nothing was left out");
+
+    let methods = Some(Box::new(Withheld {
+        methods: vec!["DELETE".to_owned(), "PUT".to_owned()],
+        ..Withheld::default()
+    }));
+    for (left_out, said) in [
+        (
+            withheld(&["example-owner/repo-b"], Some("workflows:write")),
+            "example-owner/repo-b; workflows:write",
+        ),
+        (
+            withheld(&["example-owner/repo-b"], None),
+            "example-owner/repo-b",
+        ),
+        (methods, "DELETE, PUT"),
+        (withheld(&[], Some("a:read\n\u{1b}[2J")), "a:read??[2J"),
+    ] {
+        grant.withheld = left_out;
+        let report = approved(&grant);
+        let lines: Vec<&str> = report.lines().collect();
+        let [first, second, third] = lines[..] else {
+            panic!("three lines: {report}");
+        };
+        assert!(
+            first.starts_with(&format!("approved in part: grant {id} until ")),
+            "{first}"
+        );
+        assert_eq!(second, format!("not granted: {said}"));
+        assert!(third.contains("Do not ask for them again"), "{third}");
+
+        let listed = ListedGrant {
+            grant: grant.clone(),
+            goal: Some("push the fix".to_owned().try_into().unwrap()),
+            session: None,
+        };
+        let line = crate::recover::listed_grant_line(&listed, &[]);
+        assert!(
+            line.ends_with(&format!("  not granted: {said}  goal: push the fix")),
+            "{line}"
+        );
+    }
 }
 
 /// What `checked_or_revoked` says of an approved grant that is not the one asked for,

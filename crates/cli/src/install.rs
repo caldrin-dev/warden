@@ -151,6 +151,7 @@ mod tests {
             grant_id: Id::random(),
             not_before: 0,
             not_after: 1,
+            withheld: None,
             access: GrantAccess::Relay(relay),
         }
     }
@@ -188,6 +189,7 @@ mod tests {
             grant_id: Id::random(),
             not_before: 0,
             not_after: 1,
+            withheld: None,
             access: GrantAccess::Ssh(SshGrant {
                 certificate: cert.sign(&ca).unwrap().to_openssh().unwrap(),
                 host: "pi.example.com".to_owned(),

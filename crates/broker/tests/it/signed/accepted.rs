@@ -11,7 +11,37 @@ use warden_broker::test_keys::P256;
 use warden_broker::testkit::{HttpsUpstream, TestBroker};
 use warden_broker_proto::{Id, RequestStatus, Window};
 
-use super::{BODY_LIMIT, create_body, name, nonce_rows};
+use super::{BODY_LIMIT, create_body, head, name, nonce_rows, resend};
+
+/// A newer CLI says with `partial=1` that it accepts a grant for less than it asked.
+/// The signature covers it, and it is not part of the request: with it or without it,
+/// the same body is the same request.
+#[tokio::test]
+async fn a_request_that_accepts_a_partial_grant_is_the_same_request() {
+    const PARTIAL: &str = "/v1/requests?partial=1";
+    let broker = TestBroker::new().await;
+    let key = broker.add_signing_agent("bot", Algorithm::Ed25519).await;
+    let body = create_body("deploy");
+
+    for target in ["/v1/requests", "/v1/requests?partial=0"] {
+        let signed = head(broker.signed_request(&key, "bot", "POST", PARTIAL, body.clone()));
+        let altered = broker
+            .api_send(resend(&signed, "POST", target, &body))
+            .await;
+        assert_eq!(altered.status, StatusCode::UNAUTHORIZED, "{target}");
+    }
+
+    let created = broker.api_signed(&key, "bot", "POST", PARTIAL, &body).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let again = broker
+        .api_signed(&key, "bot", "POST", "/v1/requests", &body)
+        .await;
+    assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
+    let (created, again) = (created.json(), again.json());
+    assert_eq!(created["id"], again["id"]);
+    assert_eq!(created["fingerprint"], again["fingerprint"]);
+    assert_eq!(again["created"], false);
+}
 
 #[tokio::test]
 async fn signed_request_accepted() {

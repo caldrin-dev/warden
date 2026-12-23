@@ -133,8 +133,13 @@ fn broker_grant_line(grant: &GrantView, local: &[Id]) -> String {
             format!("release {} of {}", release.tag, release.repository)
         }
     };
+    let left_out = grant
+        .withheld
+        .as_deref()
+        .and_then(warden_broker_proto::Withheld::summary)
+        .map_or_else(String::new, |left_out| format!("  not granted: {left_out}"));
     sanitize(&format!(
-        "  {subject}  grant {}  until {}{}",
+        "  {subject}  grant {}  until {}{left_out}{}",
         grant.grant_id,
         local_time(grant.not_after),
         elsewhere_note(grant, local)
@@ -308,6 +313,7 @@ mod tests {
             grant_id: Id::random(),
             not_before: 100,
             not_after: 200,
+            withheld: None,
             access: GrantAccess::Api(ApiGrant {
                 secret: "home-api".parse().unwrap(),
                 origin: "https://api.example.com".to_owned(),
@@ -324,6 +330,7 @@ mod tests {
             grant_id: Id::random(),
             not_before: 100,
             not_after: 200,
+            withheld: None,
             access: GrantAccess::Relay(RelayGrant {
                 target: "switch-01".parse().unwrap(),
                 user: "build-agent".parse().unwrap(),
@@ -380,6 +387,7 @@ mod tests {
             grant_id: Id::random(),
             not_before: 100,
             not_after: 200,
+            withheld: None,
             access: GrantAccess::GithubToken(GithubTokenGrant {
                 scheduled: None,
                 app_id: "123456".to_owned(),
@@ -409,6 +417,7 @@ mod tests {
             grant_id: Id::random(),
             not_before: 100,
             not_after: 200,
+            withheld: None,
             access: GrantAccess::GithubToken(GithubTokenGrant {
                 scheduled: None,
                 app_id: "123456".to_owned(),
@@ -508,6 +517,7 @@ mod tests {
             grant_id: Id::random(),
             not_before: 100,
             not_after: 200,
+            withheld: None,
             access: GrantAccess::CommitSigning(CommitSigningGrant {
                 key_fingerprint: "SHA256:abc".to_owned(),
                 digest: "d".repeat(64),
@@ -612,6 +622,7 @@ mod tests {
             grant_id: Id::random(),
             not_before: 100,
             not_after: 200,
+            withheld: None,
             access: GrantAccess::CommitSigning(CommitSigningGrant {
                 key_fingerprint: "SHA256:abc\u{1b}[2J\u{2029}forged".to_owned(),
                 digest: "d".repeat(64),

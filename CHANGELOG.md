@@ -15,6 +15,14 @@ All notable changes to this project are recorded here. The format follows
   the agent is told to ask for a new one. Migration 0021 is one-way:
   [upgrade notes](docs/upgrading.md#upgrading-from-0280).
 
+### Changed
+
+- After an approved GitHub token request, `warden request github` checks the extra permissions
+  of the grant too. It refuses one that lacks an extra it asked for, unless the broker says that the
+  owner left it out, or that has an extra it did not ask for.
+- The CLI understands a GitHub token grant that the owner approved only in part, for a broker
+  that offers this: it says what was not granted, and uses the grant for the rest.
+
 ## [0.28.0] - 2026-12-23
 
 Back up warden's whole data directory, with warden stopped, before upgrading: migrations 0018 to

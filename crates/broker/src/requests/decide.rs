@@ -683,6 +683,7 @@ mod tests {
             grant_id: Id::random(),
             not_before: now,
             not_after: now + 900,
+            withheld: None,
             access: GrantAccess::Ssh(SshGrant {
                 certificate: "ssh-ed25519-cert-v01@openssh.com AAAA".to_owned(),
                 host: "192.0.2.10".to_owned(),

@@ -193,6 +193,7 @@ impl Requests {
                 .checked_add(duration)
                 .ok_or(RequestError::Internal("invalid read expiry"))?,
             access: GrantAccess::Api(read.scope.clone()),
+            withheld: None,
         };
         let transition = format!("device GET approval of {id}");
         record(
