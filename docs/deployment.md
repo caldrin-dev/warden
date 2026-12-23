@@ -605,7 +605,8 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    # warden lets in-flight requests finish for up to 10 s on shutdown.
+    # On shutdown warden finishes requests, notifications and calls under way for up to
+    # 10 s, then needs up to 4 s more to write its audit log and exit.
     stop_grace_period: 15s
     environment:
       WARDEN_DB_PATH: /data/warden.db
@@ -943,8 +944,13 @@ rsync -a ./data/ /backup/warden-data/
 docker compose start warden
 ```
 
-warden stops within a few seconds (it lets requests in flight finish for up
-to 10 s). Also ship the audit log somewhere the warden host cannot modify:
+warden usually stops within a few seconds. It lets requests in flight,
+notifications being sent and calls whose agent has left finish for up to 10 s in
+all (a controller's operation is dropped once the controller has left). It then
+takes up to 2 s to write the refusals it had only counted and any audit entry
+under way, and up to 2 s for a system call that is stuck, such as the lookup of a
+name. Keep the 15 s of `stop_grace_period`: a shorter one can cut this. Also ship
+the audit log somewhere the warden host cannot modify:
 the hash chain detects edits, but whoever can rewrite the whole file can
 rewrite the chain too.
 

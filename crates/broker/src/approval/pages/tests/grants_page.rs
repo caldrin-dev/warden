@@ -3,7 +3,7 @@
 use super::super::super::{LiveGrant, LiveProxyCall, LiveRelaySession};
 use super::super::grants;
 use super::{NOW, active_grants, id, idle, live_grants_fixture};
-use crate::requests::LinkHosts;
+use crate::requests::{FAR_FUTURE, LinkHosts};
 
 #[test]
 fn the_grants_page_warns_only_while_entries_are_waiting() {
@@ -13,6 +13,17 @@ fn the_grants_page_warns_only_while_entries_are_waiting() {
     assert!(html.contains("Not in the audit log"), "{html}");
     assert!(html.contains("3 audit log entries"), "{html}");
     assert!(html.contains(r#"role="alert""#), "{html}");
+}
+
+/// Not only what ended access waits there, so the warning must be true of any entry.
+#[test]
+fn the_warning_of_waiting_entries_does_not_say_what_they_record() {
+    for now in [NOW, FAR_FUTURE] {
+        let html = grants(&[], &[], &LinkHosts::default(), now, 3).into_string();
+        assert!(html.contains("What they record has happened."), "{html}");
+        assert!(!html.contains("was ended"), "{html}");
+        assert_eq!(html.contains("clock is wrong"), now == FAR_FUTURE, "{html}");
+    }
 }
 
 #[test]

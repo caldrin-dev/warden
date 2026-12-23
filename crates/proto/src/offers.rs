@@ -205,6 +205,10 @@ pub enum ReleaseStatus {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test that reads past the end must fail"
+)]
 mod tests {
     use super::*;
 

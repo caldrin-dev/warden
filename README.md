@@ -67,9 +67,7 @@ expect this to change:
 - **Settings and upgrades.** Releases can include breaking changes, and
   database migrations are one-way. Read the [changelog](CHANGELOG.md) and
   back up before you upgrade.
-- **How you install and set it up.** Setup is
-  manual ([#77](https://github.com/caldrin-dev/warden/issues/77),
-  [#78](https://github.com/caldrin-dev/warden/issues/78)).
+- **How you install and set it up.** Setup is manual.
 - **Which setups exist.** See [Supported setups](#supported-setups).
 
 ## Why warden

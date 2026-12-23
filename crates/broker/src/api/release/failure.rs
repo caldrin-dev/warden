@@ -30,6 +30,8 @@ pub(super) enum StepFailure {
     /// The manifest was attached, and the digests or the audit entry could not be
     /// written.
     ManifestUnrecorded,
+    /// The time of the publish step was over before the publish was sent.
+    NotSent,
     /// The release is still a draft.
     NotPublished,
     /// The broker could not find out whether the release was published.
@@ -75,6 +77,11 @@ impl StepFailure {
             Self::ManifestUnrecorded => {
                 "the manifest was signed and attached to the draft, but the broker could not \
                  record that, and the step is used; do not call again, tell the owner"
+            }
+            Self::NotSent => {
+                "the time of the step ran out before the release was published, so GitHub was not \
+                 changed, and the step is used; do not call again, ask the owner for a new \
+                 release grant"
             }
             Self::NotPublished => {
                 "GitHub did not publish the release: it is still a draft, and the step is used; \

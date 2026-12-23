@@ -103,9 +103,10 @@ impl GitConfig {
                 .iter()
                 .filter(|e| e.section == "url" && e.name == key)
                 .filter_map(|e| Some((e.subsection.as_deref()?, e.value.as_deref()?)))
-                .filter(|(_, prefix)| !prefix.is_empty() && url.starts_with(prefix))
-                .max_by_key(|(_, prefix)| prefix.len())
-                .map(|(base, prefix)| format!("{base}{}", &url[prefix.len()..]))
+                .filter(|(_, prefix)| !prefix.is_empty())
+                .filter_map(|(base, prefix)| Some((base, prefix, url.strip_prefix(prefix)?)))
+                .max_by_key(|(_, prefix, _)| prefix.len())
+                .map(|(base, _, rest)| format!("{base}{rest}"))
         };
         push.then(|| longest("pushinsteadof"))
             .flatten()
@@ -382,10 +383,9 @@ fn unquote(quoted: &str) -> Option<String> {
     let mut rest = quoted;
     loop {
         // A quoted part, then either the end or an escaped quote and another part.
-        let inner = rest.strip_prefix('\'')?;
-        let end = inner.find('\'')?;
-        program.push_str(&inner[..end]);
-        rest = &inner[end + 1..];
+        let (part, after) = rest.strip_prefix('\'')?.split_once('\'')?;
+        program.push_str(part);
+        rest = after;
         if rest.is_empty() {
             return Some(program);
         }
