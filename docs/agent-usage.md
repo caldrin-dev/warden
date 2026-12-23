@@ -575,11 +575,25 @@ throughout, exit code included. Closing the terminal (SIGHUP) or SIGKILL ends
 stays pending until the owner answers it, you cancel it, or it expires.
 
 `warden request ssh` checks the local directories it needs, and that it can run
-`ssh-agent`, before it asks the owner, and exits 1 without making a request if it
-cannot. If an
-approved SSH grant still cannot be installed, the CLI revokes it, says so with
-the grant's id and exits 1. When the broker does not confirm that, the message
-gives the `warden revoke <grant>` command to run.
+`ssh-agent`, before it asks the owner. `warden request api` checks that it can
+record a grant here. Each exits 1 without making a request if it cannot.
+
+When the grant that was approved cannot be used here, `warden request` exits 1, and the
+message names the grant and says what became of it:
+
+- **It is not what was asked for** (another kind of grant, another secret, a wider
+  scope), an SSH grant cannot be installed, or an API or SSH grant has already ended by
+  this machine's clock. The CLI revokes a grant that its request created, and an SSH
+  grant for its key in any case. When the broker does not confirm the revoke, the grant
+  may still be live: the message says so and gives the `warden revoke <grant>` command
+  to run. A grant that the broker does not say the request created, such as one already
+  live and shared with other sessions, is not revoked, and the message gives the command.
+- **It is the API grant asked for, but recording it here failed.** The grant is left
+  live, whoever created it. Fix the problem in the message, then run `warden request
+  collect <grant>` to use it, or `warden revoke <grant>` if you do not want it.
+
+A grant that is approved and only cannot be reported, because the output cannot be
+written, stays.
 
 You can cancel only your own requests, and only while they are pending. The
 approval link of a cancelled request shows "Cancelled by the agent." and
