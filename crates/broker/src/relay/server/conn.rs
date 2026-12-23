@@ -406,12 +406,6 @@ async fn goodbye(handle: &server::Handle, message: &str) {
     .await;
 }
 
-/// `key` (russh's ssh-key) as warden's ssh-key type, via its OpenSSH text.
-pub(super) fn ours(key: &russh::keys::PublicKey) -> Option<ssh_key::PublicKey> {
-    let text = key.to_openssh().ok()?;
-    ssh_key::PublicKey::from_openssh(&text).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;

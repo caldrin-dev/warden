@@ -70,5 +70,3 @@ Show the work that a tool asking for trust should show.
 - [#90](https://github.com/caldrin-dev/warden/issues/90) Fix a flaky test
 - [#92](https://github.com/caldrin-dev/warden/issues/92) CLI: separate the exit
   codes of usage errors and denied requests
-- [#60](https://github.com/caldrin-dev/warden/issues/60) Move to `ssh-key` 0.7
-  once it is stable

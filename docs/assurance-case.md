@@ -330,7 +330,7 @@ the signed data to `p256`, and the CLI has its own small `ssh-agent` client
 | Relay host key | Ed25519 | about 128 bits | `ssh-key`, `russh` | [`relay/host_key.rs`](../crates/broker/src/relay/host_key.rs) |
 | Relay target login key | Ed25519, refused otherwise | about 128 bits | `ssh-key`, `russh` | `RelayCredential` in [`policy/mod.rs`](../crates/broker/src/policy/mod.rs) |
 | Pinned target host keys | Ed25519, ECDSA P-256, P-384 or P-521, or RSA; verified only | at least 128 bits for the elliptic curves; for RSA, what the operator pinned ([below](#key-lengths)) | `russh`, `ssh-key` | `host_key_algorithms` in [`relay/onward.rs`](../crates/broker/src/relay/onward.rs) |
-| SSH transport (relay, both sides) | `mlkem768x25519-sha256`, `curve25519-sha256`, then Diffie-Hellman with SHA-2: group exchange (at least 3072 bits as a client), groups 14 to 18. ChaCha20-Poly1305, AES-GCM, AES-CTR. HMAC with SHA-2. No compression. | at least 112 bits | `russh` defaults, with `aws-lc-rs` | `SAFE_KEX_ORDER`, `CIPHER_ORDER` and `SAFE_HMAC_ORDER` in `russh` 0.65.0 `negotiation.rs` |
+| SSH transport (relay, both sides) | `mlkem768x25519-sha256`, `curve25519-sha256`, then Diffie-Hellman with SHA-2: group exchange (at least 3072 bits as a client), groups 14 to 18. ChaCha20-Poly1305, AES-GCM, AES-CTR. HMAC with SHA-2. No compression. | at least 112 bits | `russh` defaults, with `aws-lc-rs` and the features `Cargo.toml` lists | the test `transport_algorithms` in [`relay/mod.rs`](../crates/broker/src/relay/mod.rs) |
 | Passkeys | ES256, ES384 or RS256; user verification required; origin and RP id checked | about 128 bits for ES256 | `webauthn-rs` (RustCrypto) | `COSEAlgorithm::secure_algs` in `webauthn-rs-proto` 0.6.2 |
 | TLS out of the broker and CLI | TLS through `rustls`, certificates verified | as `rustls` configures | `reqwest` with `rustls` | `client_for` in [`proxy/client.rs`](../crates/broker/src/proxy/client.rs) |
 | Approval tokens | 256 random bits; stored as SHA-256 | 256 bits | `getrandom`, `sha2` | `approval_token` in [`requests.rs`](../crates/broker/src/requests.rs) |
@@ -356,13 +356,12 @@ relay's own algorithms come from `host_key_algorithms` in
 [`relay/onward.rs`](../crates/broker/src/relay/onward.rs), with tests in the
 same file.
 
-Exceptions you should know about:
+Points you should know about:
 
-- **SHA-1 on a pinned RSA host key.** warden asks a target for `rsa-sha2-512` or
-  `rsa-sha2-256`, never `ssh-rsa`. But `russh` 0.65 does not check that the
-  signature uses the negotiated hash, so the holder of the pinned private key
-  could sign with SHA-1. That holder is already the target, so this gives them
-  nothing they did not have. It is recorded in [`Cargo.toml`](../Cargo.toml).
+- **No SHA-1 on a pinned RSA host key.** warden asks a target for `rsa-sha2-512` or
+  `rsa-sha2-256`, never `ssh-rsa`, and `russh` refuses a host key signature
+  whose algorithm is not the negotiated one
+  (`matches_negotiated_host_key_algorithm` in `russh` 0.66.2 `client/kex.rs`).
 - **The `russh` default list for the relay's own host key names `ssh-rsa`.** The
   relay holds only an Ed25519 host key and accepts only Ed25519 logins, so it is
   never used.
@@ -378,9 +377,8 @@ NIST minimum through 2030 (112 bits of security): see "Strength" above. The keys
 warden holds are Ed25519, and other types are refused rather than warned about, with one
 exception: the GitHub Apps' keys (the agent's and the release App's), which GitHub makes RSA, and which warden refuses below 2048
 bits. Otherwise RSA keys appear only as pinned host keys of targets. **warden does not check their
-length**, and we found no such check in the libraries it reads with: `ssh-key` 0.6
-parses the item's key without one, and the conversion in `ssh-key` 0.7.0-rc.12, used
-for verifying, has none. So the operator can pin an RSA key that is too short, and must not: pin
+length**: `ssh-key` parses the item's key without a check, and the `rsa` crate, used
+for verifying, refuses only a key under 1024 bits. So the operator can pin an RSA key that is too short, and must not: pin
 one of at least 2048 bits, or a better type. The operator can weaken only what the
 operator supplies from outside: a target's host key, or a pinned `ca_pem`, whose
 key sizes warden does not inspect beyond what `rustls` accepts.

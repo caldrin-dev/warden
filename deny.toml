@@ -5,14 +5,7 @@ all-features = true
 version = 2
 yanked = "deny"
 unmaintained = "all"
-ignore = [
-    # chrono is unmaintained (no vulnerability). It reaches the tree only through
-    # russh-util 0.52.0, the latest, which lists it as a dependency on every target
-    # but uses it only on wasm32 (`time.rs`: a wasm `Instant`); on the targets warden
-    # builds for it is compiled and never called. warden itself does not use it.
-    # Remove this when russh-util drops chrono or makes it wasm-only.
-    { id = "RUSTSEC-2026-0543", reason = "chrono via russh-util 0.52.0 (latest), used there only on wasm32; never called on the targets warden builds; unmaintained, no vulnerability" },
-]
+ignore = []
 
 [licenses]
 version = 2
