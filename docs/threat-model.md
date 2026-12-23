@@ -419,8 +419,12 @@ change.
 - **The owner is also told when the server cannot open its database** for 5 minutes, and once a
   day while it lasts. That server has nowhere to store when it told them, so it stays up, serves
   nothing and tries again every 15 s, instead of exiting and being started over. Something that
-  stops and starts it meanwhile starts the 5 minutes again. A database that cannot be migrated, as
-  after a downgrade, ends the server at once, and the owner is not told.
+  stops and starts it meanwhile starts the 5 minutes again. Each try checks the directories as a
+  start does, and only the first one can create a database, so that a file that was moved away or a
+  volume that is mounted late does not leave the server with a new, empty one. A new start can still
+  create one. What waiting does not help ends the server at once, and the owner is not told: a
+  database that cannot be migrated, as after a downgrade, a path that is not a file, or a directory
+  that others can write to.
 - **These cuts are still accepted**, and only a copy of the log off the host shows them:
     - One made with a matching change to the database: an older copy of both, or an edit of the
         stored entry. Whoever controls the host can do that.

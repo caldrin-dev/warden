@@ -4,10 +4,10 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use sqlx::SqlitePool;
-use sqlx::migrate::Migrator;
+use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
-use crate::private_files;
+use crate::private_files::{self, PrivateFileError};
 
 /// Every migration, in order.
 pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
@@ -21,13 +21,61 @@ pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 /// Fails if the database cannot be made private or opened, or a migration
 /// cannot be applied.
 pub async fn open(path: &Path) -> Result<SqlitePool> {
+    open_prepared(path, private_files::prepare_database).await
+}
+
+/// [`open`], but only if there is a database at `path`: an empty file is none.
+///
+/// # Errors
+/// As for [`open`], or there is no database.
+pub(crate) async fn open_existing(path: &Path) -> Result<SqlitePool> {
+    open_prepared(path, private_files::prepare_existing_database).await
+}
+
+/// Whether the database that [`open`] could not open for the reason `e` may open later
+/// without a change to warden or its settings: once there is room on the disk, say, or
+/// the file is unlocked, readable or replaced. A migration that failed for such a reason
+/// was rolled back.
+pub(crate) fn may_open_later(e: &anyhow::Error) -> bool {
+    if let Some(e) = e.downcast_ref::<PrivateFileError>() {
+        return !matches!(
+            e,
+            PrivateFileError::SymbolicLink { .. } | PrivateFileError::NotRegular { .. }
+        );
+    }
+    let e = match e.downcast_ref::<MigrateError>() {
+        Some(MigrateError::Execute(e) | MigrateError::ExecuteMigration(e, _)) => Some(e),
+        // Such as the database of a later version.
+        Some(_) => None,
+        None => e.downcast_ref::<sqlx::Error>(),
+    };
+    match e {
+        Some(sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut) => true,
+        Some(sqlx::Error::Database(e)) => {
+            let code = e.code().and_then(|code| code.parse::<i32>().ok());
+            // The low byte is the kind of error: busy, locked, read-only, I/O, corrupt,
+            // full, cannot open, not a database.
+            matches!(
+                code.map(|code| code & 0xff),
+                Some(5 | 6 | 8 | 10 | 11 | 13 | 14 | 26)
+            )
+        }
+        _ => false,
+    }
+}
+
+async fn open_prepared(
+    path: &Path,
+    prepare: fn(&Path) -> Result<(), PrivateFileError>,
+) -> Result<SqlitePool> {
     let owned = path.to_owned();
-    tokio::task::spawn_blocking(move || private_files::prepare_database(&owned))
+    tokio::task::spawn_blocking(move || prepare(&owned))
         .await
         .context("preparing the database file")??;
     let options = SqliteConnectOptions::new()
         .filename(path)
-        .create_if_missing(true)
+        // The file is there, unless it was moved away since.
+        .create_if_missing(false)
         .journal_mode(SqliteJournalMode::Wal)
         .foreign_keys(true);
     let pool = SqlitePoolOptions::new()

@@ -87,6 +87,16 @@ pub enum PrivateFileError {
         /// The path.
         path: PathBuf,
     },
+    /// A database that must exist is missing, or its file is empty.
+    #[error(
+        "there is no database at {}, and warden creates one only when it starts. Put yours \
+         back, or restart warden to begin with a new one, without agents, passkeys or grants",
+        path.display()
+    )]
+    NoDatabase {
+        /// The path.
+        path: PathBuf,
+    },
     /// The file has group or other bits, and they could not be removed.
     #[error(
         "{} belongs to uid {owner} with mode {mode:04o}, and warden, running as uid {euid}, \
@@ -295,7 +305,30 @@ pub(crate) fn open_private_log(path: &Path) -> Result<File, PrivateFileError> {
 pub(crate) fn prepare_database(db_path: &Path) -> Result<(), PrivateFileError> {
     let flags = OFlags::RDONLY | OFlags::CREATE;
     let file = open(db_path, flags, Mode::RUSR | Mode::WUSR)?;
-    make_private(&file, db_path)?;
+    make_database_private(&file, db_path)
+}
+
+/// [`prepare_database`] for a database that must exist: a missing or empty file is
+/// refused.
+pub(crate) fn prepare_existing_database(db_path: &Path) -> Result<(), PrivateFileError> {
+    let missing = || PrivateFileError::NoDatabase {
+        path: db_path.to_owned(),
+    };
+    let file = open(db_path, OFlags::RDONLY, Mode::empty()).map_err(|e| match e {
+        PrivateFileError::Io { source, .. } if source.kind() == io::ErrorKind::NotFound => {
+            missing()
+        }
+        e => e,
+    })?;
+    make_database_private(&file, db_path)?;
+    if file.metadata().map_err(io_error(db_path))?.len() == 0 {
+        return Err(missing());
+    }
+    Ok(())
+}
+
+fn make_database_private(file: &File, db_path: &Path) -> Result<(), PrivateFileError> {
+    make_private(file, db_path)?;
     // SQLite resolves links in the directories above it, and keeps the
     // companions at the path it gets.
     let real = fs::canonicalize(db_path).map_err(io_error(db_path))?;

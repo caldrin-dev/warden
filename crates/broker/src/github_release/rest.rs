@@ -426,11 +426,9 @@ impl ReleaseClient<'_> {
     /// lists them. A name that is not a [`ReleaseTag`] is left out: only names
     /// that pass their pattern are returned.
     ///
-    /// GitHub lists tags by name from the highest down, with the numbers in them
-    /// compared as numbers, though its documentation does not promise that. So where
-    /// there are more, the tag before a new release is still among these, or no lower
-    /// one is, as for a fix to a version more than 100 tags back. In another order it
-    /// could be an older tag, from which a comparison shows more, not less.
+    /// GitHub lists the highest versions first. That is observed, not documented. In
+    /// another order, the previous release found here could be an older one, and the
+    /// comparison with it would show more changes, not fewer.
     ///
     /// # Errors
     /// A [`GithubError`] when the list cannot be read.

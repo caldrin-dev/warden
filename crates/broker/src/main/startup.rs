@@ -2,7 +2,7 @@
 //! the relay and the sweeper, and serve until told to stop.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tokio::net::TcpListener;
@@ -17,7 +17,6 @@ use warden_broker::identity::TailscaleServeIdentity;
 use warden_broker::notify::{ChannelSettings, Fallback, Notifier};
 use warden_broker::offers_cache::RepositoryOfferCache;
 use warden_broker::policy::{LocalBackend, OnePasswordConnect, SecretBackend};
-use warden_broker::private_files::{self, DirectoryState};
 use warden_broker::relay::host_key::RelayHostKey;
 use warden_broker::relay::{RelayEndpoint, RelayLimits, RelayServer, host_key};
 use warden_broker::requests::{self, Requests, SystemClock, Teller};
@@ -176,45 +175,8 @@ async fn secret_backend(
     }
 }
 
-/// Make the data directory private if it is clearly warden's, and say what
-/// happened if not. Refuses to go on if someone else can replace the files in it,
-/// or in another directory that holds a file warden uses.
-async fn check_directories(config: &Config) -> Result<()> {
-    let directory = private_files::directory_of(&config.db_path);
-    let audit = config.audit_path.as_path();
-    let audience = config.audience_path.as_path();
-    let relay_key = config.relay.host_key_path.as_path();
-    let others = [audit, audience, relay_key];
-    let state = private_files::tighten_data_directory(&config.db_path, &others).await?;
-    match state {
-        DirectoryState::Tightened => {
-            tracing::info!(target: TARGET, path = %directory.display(), "data directory set to mode 0700");
-        }
-        DirectoryState::Readable { reason } => tracing::warn!(
-            target: TARGET,
-            path = %directory.display(),
-            %reason,
-            "others can list the data directory, and warden did not change it: they can see \
-             its files' names and sizes, not their contents. warden-server doctor fails it"
-        ),
-        DirectoryState::Unchecked { reason } => tracing::warn!(
-            target: TARGET,
-            path = %directory.display(),
-            %reason,
-            "warden could not check the data directory's mode"
-        ),
-        _ => {}
-    }
-    // The audit log's is checked when the log is opened, so that the owner is told.
-    private_files::check_directories(&[audience]).await?;
-    if config.relay.public_addr.is_some() {
-        private_files::check_directories(&[relay_key]).await?;
-    }
-    Ok(())
-}
-
 async fn build_app(config: &Arc<Config>) -> Result<App> {
-    check_directories(config).await?;
+    let began = Instant::now();
     let notifier = build_notifier(config)?;
     let teller = Teller {
         notifier: notifier.as_ref(),
@@ -222,7 +184,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
         clock: &SystemClock,
     };
     let pause = |wait: server_cli::Wait| tokio::time::sleep(wait.duration());
-    let pool = server_cli::open_database_or_tell(&config.db_path, teller, pause).await?;
+    let pool = server_cli::open_database_or_tell(config, teller, pause, || began.elapsed()).await?;
     let audit =
         Arc::new(server_cli::open_audit_or_tell(&config.audit_path, &pool, teller, pause).await?);
     let (backend, backend_throttle) = secret_backend(config, &audit).await?;
@@ -298,7 +260,8 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
 }
 
 /// [`build_app`], ending the process at once if it is told to stop meanwhile: a server
-/// that cannot open its audit log may wait an hour before it exits.
+/// waits for as long as it cannot open its database, and may wait an hour for its audit
+/// log.
 async fn build_app_or_stop(config: &Arc<Config>, termination: &mut Termination) -> Result<App> {
     tokio::select! {
         app = build_app(config) => app,
