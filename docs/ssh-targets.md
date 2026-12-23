@@ -41,88 +41,88 @@ permissions bound what an approved agent can do.
 On `web-01`, for the agent `build-agent`:
 
 1. **Create the account**, with only the permissions the agent's tasks need
-   (for example, membership of one group, or a narrow `sudoers` rule):
+    (for example, membership of one group, or a narrow `sudoers` rule):
 
-   ```sh
-   sudo useradd --create-home --shell /bin/bash build-agent
-   ```
+    ```sh
+    sudo useradd --create-home --shell /bin/bash build-agent
+    ```
 
 2. **Install the CA's public key** (from the CA item, see
-   [Deployment](deployment.md#3-1password)):
+    [Deployment](deployment.md#3-1password)):
 
-   ```sh
-   sudo install -m 0644 warden_ca.pub /etc/ssh/warden_ca.pub
-   ```
+    ```sh
+    sudo install -m 0644 warden_ca.pub /etc/ssh/warden_ca.pub
+    ```
 
 3. **Map the principal to the account.** One file per account, one line per
-   principal it accepts:
+    principal it accepts:
 
-   ```sh
-   sudo install -d -m 0755 /etc/ssh/auth_principals
-   echo 'warden:web-01:build-agent' | sudo tee /etc/ssh/auth_principals/build-agent
-   ```
+    ```sh
+    sudo install -d -m 0755 /etc/ssh/auth_principals
+    echo 'warden:web-01:build-agent' | sudo tee /etc/ssh/auth_principals/build-agent
+    ```
 
 4. **Configure sshd**, for example in
-   `/etc/ssh/sshd_config.d/50-warden.conf`:
+    `/etc/ssh/sshd_config.d/50-warden.conf`:
 
-   ```
-   TrustedUserCAKeys /etc/ssh/warden_ca.pub
-   AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u
+    ```
+    TrustedUserCAKeys /etc/ssh/warden_ca.pub
+    AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u
 
-   # build-agent logs in with a warden certificate only.
-   Match User build-agent
-       AuthorizedKeysFile none
-       PasswordAuthentication no
-       KbdInteractiveAuthentication no
-   ```
+    # build-agent logs in with a warden certificate only.
+    Match User build-agent
+        AuthorizedKeysFile none
+        PasswordAuthentication no
+        KbdInteractiveAuthentication no
+    ```
 
-   `AuthorizedKeysFile none` means no plain key can log in to the account;
-   no `authorized_keys` file is read for it. `TrustedUserCAKeys` without
-   `AuthorizedPrincipalsFile` would not accept the certificate at all,
-   because its principal is not the user name.
+    `AuthorizedKeysFile none` means no plain key can log in to the account;
+    no `authorized_keys` file is read for it. `TrustedUserCAKeys` without
+    `AuthorizedPrincipalsFile` would not accept the certificate at all,
+    because its principal is not the user name.
 
 5. **Check and reload sshd** (the service is `ssh` or `sshd`, by distribution):
 
-   ```sh
-   sudo sshd -t && sudo systemctl reload ssh
-   ```
+    ```sh
+    sudo sshd -t && sudo systemctl reload ssh
+    ```
 
-   sshd uses the **first** value it reads for each of these keywords. If
-   the host already sets `TrustedUserCAKeys`, `AuthorizedPrincipalsFile` or
-   `AuthorizedKeysFile` earlier (in `sshd_config` before its `Include`, or
-   in a drop-in that sorts first), the file above is silently ignored. Check
-   the effective values for the account:
+    sshd uses the **first** value it reads for each of these keywords. If
+    the host already sets `TrustedUserCAKeys`, `AuthorizedPrincipalsFile` or
+    `AuthorizedKeysFile` earlier (in `sshd_config` before its `Include`, or
+    in a drop-in that sorts first), the file above is silently ignored. Check
+    the effective values for the account:
 
-   ```sh
-   sudo sshd -T -C user=build-agent,host=localhost,addr=127.0.0.1 \
-     | grep -iE 'trustedusercakeys|authorizedprincipalsfile|authorizedkeysfile'
-   ```
+    ```sh
+    sudo sshd -T -C user=build-agent,host=localhost,addr=127.0.0.1 \
+      | grep -iE 'trustedusercakeys|authorizedprincipalsfile|authorizedkeysfile'
+    ```
 
-   It must print `/etc/ssh/warden_ca.pub`,
-   `/etc/ssh/auth_principals/%u` and `none`.
+    It must print `/etc/ssh/warden_ca.pub`,
+    `/etc/ssh/auth_principals/%u` and `none`.
 
-   **If the host already trusts another CA**, do not simply add warden's
-   key to a shared `TrustedUserCAKeys` file: the global
-   `AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u` then applies to
-   the other CA's certificates too. Those usually carry the user name as
-   their principal, and they stop working for any account unless its
-   principals file also lists that name. Scope warden to the agent's
-   account instead, and leave the global settings as they were:
+    **If the host already trusts another CA**, do not simply add warden's
+    key to a shared `TrustedUserCAKeys` file: the global
+    `AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u` then applies to
+    the other CA's certificates too. Those usually carry the user name as
+    their principal, and they stop working for any account unless its
+    principals file also lists that name. Scope warden to the agent's
+    account instead, and leave the global settings as they were:
 
-   ```
-   # /etc/ssh/sshd_config.d/50-warden.conf: warden for build-agent only.
-   Match User build-agent
-       TrustedUserCAKeys /etc/ssh/warden_ca.pub
-       AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u
-       AuthorizedKeysFile none
-       PasswordAuthentication no
-       KbdInteractiveAuthentication no
-   ```
+    ```
+    # /etc/ssh/sshd_config.d/50-warden.conf: warden for build-agent only.
+    Match User build-agent
+        TrustedUserCAKeys /etc/ssh/warden_ca.pub
+        AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u
+        AuthorizedKeysFile none
+        PasswordAuthentication no
+        KbdInteractiveAuthentication no
+    ```
 
-   For `build-agent`, only warden's CA is trusted, and only for the
-   principals in its file; other accounts keep the host's existing CA setup.
-   Run the `sshd -T -C user=…` check again for `build-agent` and for one
-   other account.
+    For `build-agent`, only warden's CA is trusted, and only for the
+    principals in its file; other accounts keep the host's existing CA setup.
+    Run the `sshd -T -C user=…` check again for `build-agent` and for one
+    other account.
 
 6. **Create the target item** in the `Warden` vault: title `web-01`, tag
    `warden:ssh-target`, `mode` `cert`, `users` `build-agent`, the host's

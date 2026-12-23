@@ -25,16 +25,16 @@ needed. The machine still holds its Tailscale identity.
 ## Enrol one machine
 
 1. Grant the capability to a single machine in tailnet policy. Use a unique
-   source selector, such as a tag assigned only to that machine. This example
-   is a grants entry. Keep the network grant for the API port separate.
+    source selector, such as a tag assigned only to that machine. This example
+    is a grants entry. Keep the network grant for the API port separate.
 
-   ```json
-   {
-     "src": ["tag:build-agent"],
-     "dst": ["tag:warden-host"],
-     "app": {"github.com/pecheriere/warden/device": [{"agent":"build-agent"}]}
-   }
-   ```
+    ```json
+    {
+      "src": ["tag:build-agent"],
+      "dst": ["tag:warden-host"],
+      "app": {"github.com/pecheriere/warden/device": [{"agent":"build-agent"}]}
+    }
+    ```
 
 2. Add `--accept-app-caps=github.com/pecheriere/warden/device` to the
    agent API's existing Serve command. For a Service, grant the capability
@@ -42,38 +42,38 @@ needed. The machine still holds its Tailscale identity.
    Retain any other capabilities required by your gateway.
 3. On the broker host, enrol a fresh agent name.
 
-   ```sh
-   warden-server agent add-device build-agent
-   ```
+    ```sh
+    warden-server agent add-device build-agent
+    ```
 
-   To pre-authorize an exact API read, use this alternative at enrolment.
-   Repeat the flag for additional endpoints. The operator is authorizing
-   repeated reads without a passkey. Choose only side-effect-free endpoints
-   whose entire response is safe for every process on the device.
+    To pre-authorize an exact API read, use this alternative at enrolment.
+    Repeat the flag for additional endpoints. The operator is authorizing
+    repeated reads without a passkey. Choose only side-effect-free endpoints
+    whose entire response is safe for every process on the device.
 
-   ```sh
-   warden-server agent add-device build-agent --allow-get home-api=https://home.example.com/v1/status
-   ```
+    ```sh
+    warden-server agent add-device build-agent --allow-get home-api=https://home.example.com/v1/status
+    ```
 
-   The URL is public policy recorded in the audit log. Never put credentials
-   in it. Use a canonical HTTPS origin and a non-root path of letters, digits,
-   dots, underscores, tildes, hyphens and slashes without a trailing slash.
-   Each request also needs the current secret policy to allow the read.
-   The standing permission follows the named secret at this URL across
-   rotations. Keep its account and data scope restricted.
+    The URL is public policy recorded in the audit log. Never put credentials
+    in it. Use a canonical HTTPS origin and a non-root path of letters, digits,
+    dots, underscores, tildes, hyphens and slashes without a trailing slash.
+    Each request also needs the current secret policy to allow the read.
+    The standing permission follows the named secret at this URL across
+    rotations. Keep its account and data scope restricted.
 4. On the machine, verify the enrolment before saving the login.
 
-   ```sh
-   warden login --device --server https://warden.example.ts.net --agent build-agent
-   warden doctor
-   ```
+    ```sh
+    warden login --device --server https://warden.example.ts.net --agent build-agent
+    warden doctor
+    ```
 
-   Login checks the grants endpoint before writing configuration. It leaves
-   old Keychain items and caches alone. Revoke the previous agent after
-   testing. Check that a second machine without the capability cannot log
-   in, including when sending its own copy of the capability header. Check
-   the intended machine while locked, awake and connected after first login.
-   This mode does not wake a sleeping machine or unlock a disk after reboot.
+    Login checks the grants endpoint before writing configuration. It leaves
+    old Keychain items and caches alone. Revoke the previous agent after
+    testing. Check that a second machine without the capability cannot log
+    in, including when sending its own copy of the capability header. Check
+    the intended machine while locked, awake and connected after first login.
+    This mode does not wake a sleeping machine or unlock a disk after reboot.
 
 ## Use and revoke
 

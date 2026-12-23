@@ -37,13 +37,13 @@ and secure by construction.
 ## 2. Goals
 
 1. The agent can request, and the owner can approve remotely (phone, off-LAN
-   over Tailscale), three kinds of access:
-   - **SSH (certificate mode)** to hosts that trust warden's SSH CA.
-   - **SSH (relay mode)** to hosts that cannot trust a CA (Dropbear,
-     password-only, vendor-managed appliances such as switches, firewalls and
-     access points); warden terminates the agent's SSH session and opens the
-     onward session itself.
-   - **HTTP API calls with an injected secret** (proxy mode).
+    over Tailscale), three kinds of access:
+    - **SSH (certificate mode)** to hosts that trust warden's SSH CA.
+    - **SSH (relay mode)** to hosts that cannot trust a CA (Dropbear,
+        password-only, vendor-managed appliances such as switches, firewalls and
+        access points); warden terminates the agent's SSH session and opens the
+        onward session itself.
+    - **HTTP API calls with an injected secret** (proxy mode).
 2. One approval covers a **goal for a time window**, not each command.
 3. The agent never receives a reusable secret: SSH uses ephemeral keys and
    short-lived certificates; relay and proxy credentials never leave the
@@ -207,11 +207,11 @@ enabled ones in priority order in `WARDEN_NOTIFY`.
    request that is no longer pending (decided, cancelled or past its expiry) a
    409.
 6. **Grant.** A grant record with `not_before/not_after` is created. The CLI,
-   which long-polls (or polls) the request, receives the outcome:
-   - cert: the signed SSH certificate for the CLI's ephemeral public key;
-   - relay: the relay's address and host key (the agent logs in with the
-     approved ephemeral key);
-   - proxy: a grant id usable for proxied calls until expiry.
+    which long-polls (or polls) the request, receives the outcome:
+    - cert: the signed SSH certificate for the CLI's ephemeral public key;
+    - relay: the relay's address and host key (the agent logs in with the
+        approved ephemeral key);
+    - proxy: a grant id usable for proxied calls until expiry.
 7. **Use.** Every use warden takes part in (SSH cert issuance, relay session
    start/end, proxied call: method, URL, status, bytes) is audited against the
    grant. The logins made with a certificate are not: warden is not on that path. For relay
@@ -742,8 +742,8 @@ logins are not visible to warden, so this does not show whether it was used: the
 logins go straight to the target. The page
 renders this server-side; `warden.js` refreshes it every 5 s from `GET
 /grants/live` (owner only, `Cache-Control: no-store`) while the page is
-visible, with at most one request in flight, and stops polling on a 401 or
-403. A failed request keeps what is shown. A grant missing from the answer
+visible, with at most one request in flight, and stops polling on a 401
+or 403. A failed request keeps what is shown. A grant missing from the answer
 (revoked or expired) loses its card, so ended activity is never shown as live;
 keyboard focus inside a removed card moves to the Revoke button of the nearest
 card that stays, after it, else before it, else to the heading. A grant in the
