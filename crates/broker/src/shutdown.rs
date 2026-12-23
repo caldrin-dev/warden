@@ -4,10 +4,11 @@
 use std::time::Duration;
 
 use anyhow::Result;
+use sqlx::SqlitePool;
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::requests::Requests;
 use crate::requests::revocation::WRITE_WAIT;
@@ -20,9 +21,27 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 /// How long [`run_server`] waits for blocking threads.
 const BLOCKING_GRACE: Duration = Duration::from_secs(2);
 
+/// How long [`close_database`] may take.
+const CLOSE_GRACE: Duration = Duration::from_millis(500);
+
 // A stop fits in the 15 seconds that `docs/deployment.md` gives the container.
-const _: () =
-    assert!(SHUTDOWN_GRACE.as_secs() + WRITE_WAIT.as_secs() + BLOCKING_GRACE.as_secs() < 15);
+const _: () = assert!(
+    SHUTDOWN_GRACE.as_millis()
+        + WRITE_WAIT.as_millis()
+        + CLOSE_GRACE.as_millis()
+        + BLOCKING_GRACE.as_millis()
+        < 15_000
+);
+
+/// Close the database once nothing needs it any more, within half a second. `SQLite` then
+/// moves what is still in `warden.db-wal` to `warden.db`, so that a copy of that file alone
+/// has everything. Without this, the process can end first. Nothing is lost if this is cut:
+/// the next start reads both files.
+pub async fn close_database(pool: &SqlitePool) {
+    if timeout(CLOSE_GRACE, pool.close()).await.is_err() {
+        tracing::warn!("the database was not closed in time; exiting");
+    }
+}
 
 /// Run `server` on `runtime` to its end, then end the runtime, also when `server` panics.
 /// This waits 2 seconds at most for blocking threads, which nothing can interrupt. Dropping

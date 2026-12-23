@@ -21,7 +21,7 @@ use warden_broker::relay::host_key::RelayHostKey;
 use warden_broker::relay::{RelayEndpoint, RelayLimits, RelayServer, host_key};
 use warden_broker::requests::{self, Requests, SystemClock, Teller};
 use warden_broker::serve::{self as listen, ServeLimits};
-use warden_broker::shutdown::serve_until;
+use warden_broker::shutdown::{close_database, serve_until};
 use warden_broker::{AppState, audience, build_routers, server_cli};
 
 /// The log target of these events: the binary's name, not this module's path.
@@ -138,6 +138,8 @@ struct App {
     audit: Arc<AuditLog>,
     /// The relay's host key, when the relay is configured.
     relay_key: Option<RelayHostKey>,
+    /// To close the database at the end.
+    pool: sqlx::SqlitePool,
 }
 
 /// The configured secret backend. The local one is checked whole first, and
@@ -236,7 +238,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     )
     .context("configuring WebAuthn for WARDEN_PUBLIC_URL")?;
     let state = AppState {
-        pool,
+        pool: pool.clone(),
         config: config.clone(),
         identity: Arc::new(TailscaleServeIdentity),
         audit: audit.clone(),
@@ -256,6 +258,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
         backend,
         audit,
         relay_key,
+        pool,
     })
 }
 
@@ -323,6 +326,7 @@ pub(super) async fn serve() -> Result<()> {
         backend,
         audit,
         relay_key,
+        pool,
     } = build_app_or_stop(&config, &mut termination).await?;
     let api_listener = TcpListener::bind(config.api_listen)
         .await
@@ -385,5 +389,7 @@ pub(super) async fn serve() -> Result<()> {
             relay_done,
         )
     };
-    serve_until(termination.requested(), &stop, servers, sweeper, &requests).await
+    let served = serve_until(termination.requested(), &stop, servers, sweeper, &requests).await;
+    close_database(&pool).await;
+    served
 }

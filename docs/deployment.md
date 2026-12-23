@@ -948,8 +948,8 @@ warden usually stops within a few seconds. It lets requests in flight,
 notifications being sent and calls whose agent has left finish for up to 10 s in
 all (a controller's operation is dropped once the controller has left). It then
 takes up to 2 s to write the refusals it had only counted and any audit entry
-under way, and up to 2 s for a system call that is stuck, such as the lookup of a
-name. Keep the 15 s of `stop_grace_period`: a shorter one can cut this. Also ship
+under way, half a second to close the database, and up to 2 s for a system call that
+is stuck, such as the lookup of a name. Keep the 15 s of `stop_grace_period`: a shorter one can cut this. Also ship
 the audit log somewhere the warden host cannot modify:
 the hash chain detects edits, but whoever can rewrite the whole file can
 rewrite the chain too.

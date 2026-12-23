@@ -256,6 +256,21 @@ async fn a_server_that_cannot_start_does_not_report_a_cut_publish() {
     tells_of_the_cut_publish(&broker, &grant, &ntfy, start("127.0.0.1:0")).await;
 }
 
+/// Whoever copies only `warden.db` from a stopped server then has everything: `SQLite`
+/// moves what is in the file next to it over when the last connection closes.
+#[tokio::test]
+async fn a_stopped_server_leaves_all_its_data_in_one_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = Server::spawn(dir.path(), "http://127.0.0.1:9/warden");
+    server.log_to("warden-server listening").await;
+    let wal = dir.path().join("warden.db-wal");
+    assert!(wal.exists());
+    server.terminate();
+    let status = within_hang("the server's exit", server.child.wait()).await;
+    assert!(status.unwrap().success());
+    assert!(!wal.exists());
+}
+
 /// The entry of a revocation is written on a task of its own once the log is slow, and a
 /// stop waits for that task: cut between the log and the database, it would be written
 /// again.
