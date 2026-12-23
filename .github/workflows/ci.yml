@@ -41,8 +41,8 @@ jobs:
       - name: Install the Rust toolchain
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
-          rustup toolchain install 1.99.1 --profile minimal --no-self-update --component rustfmt --component clippy
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt --component clippy
+          rustup default 1.100.1
       # Only main writes the cache, so pull requests cannot evict main's entries
       # or plant one that main would read; they restore main's. On an exact hit the
       # action saves nothing, so a stale entry would stay until Cargo.lock changes:
@@ -69,8 +69,8 @@ jobs:
       - name: Install the Rust toolchain
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
-          rustup toolchain install 1.99.1 --profile minimal --no-self-update
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
       # Only main writes the cache, so pull requests cannot evict main's entries
       # or plant one that main would read; they restore main's. On an exact hit the
       # action saves nothing, so a stale entry would stay until Cargo.lock changes:
@@ -136,8 +136,8 @@ jobs:
       - name: Install the Rust toolchain
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
-          rustup toolchain install 1.99.1 --profile minimal --no-self-update
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
       # In the checkout, so the component lands on the toolchain
       # rust-toolchain.toml selects, as the binaries job does for its target.
       - name: Add llvm-tools
@@ -315,8 +315,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
-          rustup toolchain install 1.99.1 --profile minimal --no-self-update
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
       # In the checkout, so the target lands on the toolchain rust-toolchain.toml
       # selects, which the action's `targets` input does not reach.
       - name: Add the build target
@@ -377,8 +377,8 @@ jobs:
       - name: Install the Rust toolchain
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
-          rustup toolchain install 1.99.1 --profile minimal --no-self-update
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
       # In the checkout, so the target lands on the toolchain rust-toolchain.toml
       # selects, which the action's `targets` input does not reach.
       - name: Add the build target

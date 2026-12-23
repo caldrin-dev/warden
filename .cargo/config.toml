@@ -1,0 +1,10 @@
+# Read by every cargo command run in this checkout, and in fuzz/.
+#
+# Keep out of dependency resolution any crate version published less than 3 days
+# ago, the age the crate-age check asks for (README, "Dependency age"). A version
+# already in Cargo.lock stays, and a build with --locked resolves nothing. So the
+# image and the Linux archives, which build in a container without this file, are
+# the same as with it. A setting that changes what is compiled must not go here:
+# those builds would not see it.
+[registry]
+global-min-publish-age = "3 days"

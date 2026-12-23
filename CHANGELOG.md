@@ -77,6 +77,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Building warden from source needs Rust 1.100 or later. The builder image and CI use
+  1.100.1.
 - The agent instructions that `warden prime` prints say to pass on the fingerprint words
   before the person decides, and that a token, password or key found on the way, such as in
   a `.env` file, is off limits too. They were tried with Claude Sonnet and Haiku agents on a
@@ -390,6 +392,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Security
 
+- An integer overflow in a release build now stops the task it happens in instead of
+  wrapping to a wrong number, as it already did in test builds. No overflow is known.
 - A release App that is also the agents' GitHub App is refused, and `warden-server doctor`
   fails: warden compares the App ids and the private keys. Agents' tokens are still issued
   from that App, so take the agents' App off the tag ruleset's bypass list. See [Upgrading](docs/upgrading.md#1password-items-and-signing-keys).

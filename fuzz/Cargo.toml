@@ -17,6 +17,7 @@ cargo-fuzz = true
 # The workspace's lints; a separate workspace cannot inherit them.
 [lints.rust]
 unsafe_code = "forbid"
+rust_2018_idioms = { level = "deny", priority = -1 }
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }
@@ -25,6 +26,9 @@ pedantic = { level = "deny", priority = -1 }
 # and only with its reason.
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
 print_stdout = "deny"
 print_stderr = "deny"
 

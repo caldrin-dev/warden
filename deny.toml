@@ -35,6 +35,11 @@ exceptions = [
 # reported but do not fail the build.
 multiple-versions = "warn"
 wildcards = "deny"
+# TLS is rustls everywhere.
+deny = [
+    { crate = "openssl", reason = "warden uses rustls" },
+    { crate = "openssl-sys", reason = "warden uses rustls" },
+]
 
 [sources]
 unknown-registry = "deny"

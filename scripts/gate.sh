@@ -83,10 +83,12 @@ run() {
     sign-release) scripts/test-sign-release.sh ;;
     # Refuses the `#![allow]` that clippy's allow_attributes lets through.
     inner-allow) python .github/scripts/inner_allow.py ;;
-    clippy) cargo clippy --workspace --all-targets --all-features --locked -- -D warnings ;;
+    # CARGO_BUILD_WARNINGS makes cargo's own lints ([workspace.lints.cargo]) fail
+    # too: `-D warnings` reaches only rustc's and clippy's.
+    clippy) CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --all-features --locked -- -D warnings ;;
     # The code as it ships, without the test helpers' feature: `clippy` never compiles
     # what is there only without that feature, nor sees that only test helpers use an item.
-    clippy-shipped) cargo clippy --workspace --locked -- -D warnings ;;
+    clippy-shipped) CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --locked -- -D warnings ;;
     doc) RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked ;;
     # nextest runs the test binaries in parallel and lists every failure
     # (.config/nextest.toml: no fail-fast, no retries); it does not run doctests.

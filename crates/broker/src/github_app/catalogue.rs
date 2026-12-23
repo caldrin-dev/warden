@@ -194,7 +194,7 @@ impl GithubApi {
             let held = installed.get(&name).and_then(|l| l.parse::<Level>().ok());
             let unrecognized = (registered.contains_key(&name) && app.is_none())
                 || (installed.contains_key(&name) && held.is_none());
-            let mut levels = doc.map(|e| e.levels.clone()).unwrap_or_default();
+            let mut levels = doc.map_or_default(|e| e.levels.clone());
             // New permission names and levels can reach the App before the
             // public reference. A live value is evidence for that exact level.
             levels.extend(app);

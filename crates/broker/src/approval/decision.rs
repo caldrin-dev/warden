@@ -184,8 +184,7 @@ pub(super) async fn approve_finish(
     let replaces: Vec<Id> = view
         .github
         .as_ref()
-        .map(|github| github.replaces.iter().map(|r| r.grant_id.clone()).collect())
-        .unwrap_or_default();
+        .map_or_default(|github| github.replaces.iter().map(|r| r.grant_id.clone()).collect());
     // The certificate stays in `grant` until this commits, with its
     // `cert_issued` entry already written; if that fails, it is dropped here.
     if let Err(e) = state
