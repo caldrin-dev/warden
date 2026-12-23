@@ -402,7 +402,7 @@ impl Requests {
             RequestError::GithubUnavailable | RequestError::Unavailable(_) => {
                 "GitHub policy or scope could not be verified"
             }
-            RequestError::Corrupt(_) | RequestError::Encoding(_) | RequestError::Db(_) => {
+            RequestError::Corrupt(_) | RequestError::Encoding { .. } | RequestError::Db(_) => {
                 self.record_github_token_refusal(
                     agent,
                     None,

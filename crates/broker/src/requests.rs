@@ -29,6 +29,7 @@ use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::audit_throttle::{Allowance, AuditThrottles, Summary, Throttle};
 use crate::background::Background;
 use crate::github_app::GithubApi;
+use crate::json_fault::JsonFault;
 use crate::notify::Notifier;
 use crate::per_agent::AgentPeriods;
 use crate::policy::{
@@ -194,7 +195,7 @@ pub enum RequestError {
     Audit(#[from] AuditError),
     /// Stored data could not be encoded or decoded.
     #[error("stored data unreadable: {0}")]
-    Encoding(#[from] serde_json::Error),
+    Encoding(JsonFault),
     /// Stored data failed validation.
     #[error("stored data invalid: {0}")]
     Corrupt(String),
@@ -223,6 +224,12 @@ impl RequestError {
             },
             other => other.into(),
         }
+    }
+}
+
+impl From<serde_json::Error> for RequestError {
+    fn from(e: serde_json::Error) -> Self {
+        Self::Encoding(JsonFault::from(&e))
     }
 }
 
@@ -470,6 +477,8 @@ pub struct Requests {
     release_refusals: Arc<Throttle<AgentName, u64>>,
     /// The release grants with a step running.
     running_steps: release_steps::RunningSteps,
+    /// The release grants whose notice is being sent.
+    notices_under_way: release_outcome::NoticesUnderWay,
     /// What has been recorded of proxied calls refused before they started.
     proxy_refusals: Arc<Throttle<AgentName, u64>>,
     /// Every limiter of audited entries, flushed together.
@@ -617,6 +626,7 @@ impl Requests {
             github_refusals,
             release_refusals,
             running_steps: release_steps::RunningSteps::default(),
+            notices_under_way: release_outcome::NoticesUnderWay::default(),
             proxy_refusals,
             throttles,
             link_hosts: LinkHosts::default(),

@@ -11,6 +11,9 @@
 //! it: it is sent again at the next start, and by the sweep an hour after the last try.
 //! It names the release only if the outcome and the grant agree on which that is.
 
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row as _, SqliteExecutor};
 use warden_broker_proto::release::ReleaseGrant;
@@ -122,6 +125,40 @@ impl Kept<'_> {
         };
         query.bind(grant.as_str()).execute(database).await?;
         Ok(())
+    }
+}
+
+/// The grants whose release notice is being sent. Kept in memory only: after a restart,
+/// none is.
+#[derive(Debug, Clone, Default)]
+pub(super) struct NoticesUnderWay(Arc<Mutex<HashSet<Id>>>);
+
+impl NoticesUnderWay {
+    fn grants(&self) -> MutexGuard<'_, HashSet<Id>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Count the notice of `grant` as being sent until what is returned is dropped. `None`
+    /// if it is being sent already.
+    fn start(&self, grant: &Id) -> Option<Sending> {
+        let is_first = self.grants().insert(grant.clone());
+        is_first.then(|| Sending {
+            grant_id: grant.clone(),
+            under_way: self.clone(),
+        })
+    }
+}
+
+/// The notice of a grant is being sent until this is dropped.
+#[derive(Debug)]
+struct Sending {
+    grant_id: Id,
+    under_way: NoticesUnderWay,
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.under_way.grants().remove(&self.grant_id);
     }
 }
 
@@ -520,22 +557,26 @@ impl Requests {
 
     /// Send the notices that [`Requests::untold_notices`] gives for `every`.
     async fn tell_untold(&self, every: i64) {
-        for notice in self.untold_notices(every).await {
-            self.tell_in_background(notice);
+        for (notice, sending) in self.untold_notices(every).await {
+            tracing::warn!(grant = %notice.grant_id, "the owner was not told how a release publish ended; telling them now");
+            self.tell_in_background(notice, Some(sending));
         }
     }
 
     /// Send `notice` on a task of its own: one that is slow, or panics, holds back no other.
-    fn tell_in_background(&self, notice: ReleaseNotice) {
+    /// It counts as being sent, by `sending`, until what became of it is stored.
+    fn tell_in_background(&self, notice: ReleaseNotice, sending: Option<Sending>) {
         let this = self.clone();
-        self.background
-            .spawn(async move { this.tell(notice).await });
+        self.background.spawn(async move {
+            let _sending = sending;
+            this.tell(notice).await;
+        });
     }
 
-    /// The notices that are still to be sent and were last tried `every` seconds ago or
-    /// more. This counts as a try of each, so that nothing else sends them meanwhile. A
-    /// clock set back does not hold one up.
-    async fn untold_notices(&self, every: i64) -> Vec<ReleaseNotice> {
+    /// The notices that are still to be sent, are not being sent, and were last tried
+    /// `every` seconds ago or more. This counts as a try of each. A clock set back does not
+    /// hold one up.
+    async fn untold_notices(&self, every: i64) -> Vec<(ReleaseNotice, Sending)> {
         let now = self.clock.now();
         let claimed = async {
             let mut tx = begin(&self.pool).await?;
@@ -551,28 +592,28 @@ impl Requests {
             .bind(now.saturating_sub(every))
             .fetch_all(&mut *tx)
             .await?;
+            // Before the commit: until then, a notice that is being sent cannot store that a
+            // channel took it, so it still counts as being sent here.
+            let due = rows
+                .iter()
+                .filter_map(|row| match ReleaseNotice::untold(row) {
+                    Ok(notice) => {
+                        let sending = self.notices_under_way.start(&notice.grant_id)?;
+                        Some((notice, sending))
+                    }
+                    Err(e) => {
+                        tracing::error!(error = %e, "could not read which release the owner is to be told of");
+                        None
+                    }
+                })
+                .collect();
             tx.commit().await?;
-            Ok::<_, RequestError>(rows)
+            Ok::<_, RequestError>(due)
         };
-        let rows = match claimed.await {
-            Ok(rows) => rows,
-            Err(e) => {
-                tracing::error!(error = %e, "could not look for release notices to send");
-                return Vec::new();
-            }
-        };
-        rows.iter()
-            .filter_map(|row| match ReleaseNotice::untold(row) {
-                Ok(notice) => {
-                    tracing::warn!(grant = %notice.grant_id, "the owner was not told how a release publish ended; telling them now");
-                    Some(notice)
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "could not read which release the owner is to be told of");
-                    None
-                }
-            })
-            .collect()
+        claimed.await.unwrap_or_else(|e| {
+            tracing::error!(error = %e, "could not look for release notices to send");
+            Vec::new()
+        })
     }
 
     /// Record `event`, which says how a claimed step of `grant` ended, and store that the
@@ -625,11 +666,13 @@ impl Requests {
     /// it, whatever became of the entry. The notice says `unconfirmed` of a release that may
     /// be public. An outcome that names no release gives one that says so.
     async fn record_and_tell(&self, grant: &Id, outcome: &AuditEvent, unconfirmed: &'static str) {
+        // Before the database keeps the notice, from where the sweep would send it too.
+        let sending = self.notices_under_way.start(grant);
         self.record_end(grant, Some(Kept::Untold(outcome)), outcome)
             .await;
         let notice = ReleaseNotice::of(outcome, unconfirmed)
             .unwrap_or_else(|| ReleaseNotice::in_doubt(grant.clone(), Doubt::Unreadable));
-        self.tell_in_background(notice);
+        self.tell_in_background(notice, sending);
     }
 
     /// Send `notice`, then record what became of it. It stays to be sent unless a channel

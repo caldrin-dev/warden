@@ -5,6 +5,40 @@ use super::grants::{ACTIVE_RELAY_GRANTS, ENDED_GRANTS};
 use crate::store;
 use sqlx::Row as _;
 
+/// A parser's error can quote the text it read. No log or caller gets that part of it, also
+/// not from the causes of the error.
+#[test]
+fn an_unreadable_stored_view_is_not_quoted() {
+    for stored in ["\"planted\"", "{\"planted\":", "planted"] {
+        let error = anyhow::Error::from(super::stored_view(stored).unwrap_err());
+        for said in [format!("{error:#}"), format!("{error:?}")] {
+            assert!(said.starts_with("stored data unreadable"), "{said}");
+            assert!(!said.contains("planted"), "{said}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_audit_entry_that_cannot_be_read_is_not_quoted() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
+    for stored in [r#"{"type":"planted"}"#, "planted"] {
+        sqlx::query("INSERT INTO unwritten_audit (event, took_effect_at) VALUES (?, 0)")
+            .bind(stored)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let entries = super::unwritten_entries(&pool).await.unwrap();
+    assert_eq!(entries.len(), 2);
+    for entry in &entries {
+        let said = format!("{entry:?}");
+        assert!(said.contains("cannot be read back"), "{said}");
+        assert!(said.contains("line 1"), "{said}");
+        assert!(!said.contains("planted"), "{said}");
+    }
+}
+
 /// The query plan of `sql`, one step per line.
 async fn plan(pool: &sqlx::SqlitePool, sql: &str) -> Vec<String> {
     // Test-only: `sql` is one of this module's constant queries.

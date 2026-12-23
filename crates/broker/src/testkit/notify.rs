@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::notify::{Doorbell, Notifier, NotifyError};
 use crate::test_wait::HANG;
@@ -13,6 +13,7 @@ use crate::test_wait::HANG;
 pub struct CapturingNotifier {
     is_out: AtomicBool,
     panics_next: AtomicBool,
+    is_held: watch::Sender<bool>,
     rung: Mutex<Vec<Doorbell>>,
     tx: mpsc::UnboundedSender<Doorbell>,
     rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<Doorbell>>,
@@ -26,6 +27,7 @@ impl CapturingNotifier {
         Self {
             is_out: AtomicBool::new(false),
             panics_next: AtomicBool::new(false),
+            is_held: watch::Sender::new(false),
             rung: Mutex::new(Vec::new()),
             tx,
             rx: tokio::sync::Mutex::new(rx),
@@ -35,6 +37,11 @@ impl CapturingNotifier {
     /// Fail every delivery with HTTP 503 and record none, until this is set back.
     pub fn set_outage(&self, is_out: bool) {
         self.is_out.store(is_out, Ordering::SeqCst);
+    }
+
+    /// Record each delivery but do not answer it, until this is set back.
+    pub fn set_held(&self, is_held: bool) {
+        self.is_held.send_replace(is_held);
     }
 
     /// Panic in the next delivery, whichever it is, and record nothing of it.
@@ -106,6 +113,8 @@ impl Notifier for CapturingNotifier {
             .push(d.clone());
         // The receiver lives as long as `self`, so sending cannot fail.
         let _ = self.tx.send(d.clone());
+        // The sender lives as long as `self` too.
+        let _ = self.is_held.subscribe().wait_for(|held| !held).await;
         Ok(self.name())
     }
 }

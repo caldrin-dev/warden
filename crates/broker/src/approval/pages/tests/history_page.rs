@@ -1,8 +1,23 @@
 //! The history and enrollment pages.
 
-use super::super::{enroll, history};
-use super::history_entries;
+use maud::Html;
+
+use super::super::{enroll, history, history_filtered};
+use super::{NOW, history_entries, id};
 use crate::requests::LinkHosts;
+use crate::requests::history::Filter;
+
+/// Entries that cannot be read among others, for the screenshots.
+pub(super) fn damaged_page() -> (&'static str, Html) {
+    let read = history_entries();
+    let damaged = id(9);
+    let mut entries: Vec<_> = read.iter().map(Ok).collect();
+    entries.insert(0, Err(None));
+    entries.insert(2, Err(Some(&damaged)));
+    let (hosts, filter) = (LinkHosts::default(), Filter::default());
+    let page = history_filtered(&entries, &[], &hosts, &filter, 100, NOW);
+    ("history-damaged", page)
+}
 
 #[test]
 fn history_labels_every_cell_for_the_phone_cards() {

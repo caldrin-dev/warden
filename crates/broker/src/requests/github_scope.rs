@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use sqlx::Row as _;
+use sqlx::{Row as _, SqliteConnection};
 use warden_broker_proto::github_permissions::{Permission, PermissionSet};
 use warden_broker_proto::github_token::{
     GithubTokenAccess, GrantRepository, GrantScope, OLD_CLIENT,
@@ -204,6 +204,46 @@ pub(super) fn resolution_event(id: &Id, resolution: &Resolution) -> AuditEvent {
     }
 }
 
+/// Refuse a database in which what an active grant or a pending request allows is not
+/// JSON. Only the broker writes these, so the database was damaged or changed by something
+/// else, and what else is wrong with it is unknown. Ending the grant and going on would
+/// hide that, so the owner decides.
+///
+/// # Errors
+/// [`RequestError::Corrupt`], which names the first one and what to do and quotes nothing
+/// that is stored; storage failures.
+async fn refuse_damaged(conn: &mut SqliteConnection, now: i64) -> Result<(), RequestError> {
+    let damaged = sqlx::query(
+        "SELECT 'grant' AS what, id, agent FROM grants \
+         WHERE revoked_at IS NULL AND not_after > ? AND NOT json_valid(view) \
+         UNION ALL SELECT 'request', id, agent FROM requests \
+         WHERE status = 'pending' AND NOT json_valid(body) LIMIT 1",
+    )
+    .bind(over_by(now))
+    .fetch_optional(conn)
+    .await?;
+    let Some(row) = damaged else {
+        return Ok(());
+    };
+    let what: String = row.try_get("what")?;
+    let id: Id = parse(&row, "id")?;
+    // The name can be damaged too.
+    let or_revoke = parse::<AgentName>(&row, "agent").map_or_else(
+        |_| String::new(),
+        |agent| {
+            format!(
+                ", or run `warden-server agent revoke {agent}`, which ends everything that \
+                 agent holds"
+            )
+        },
+    );
+    Err(RequestError::Corrupt(format!(
+        "what {what} {id} allows is not JSON, so the database was damaged or changed by \
+         something other than warden; restore the database and the audit log from a \
+         backup{or_revoke}"
+    )))
+}
+
 impl Requests {
     /// What the repositories of a GitHub token request resolved to, resolving them
     /// on the first call: the broker asks GitHub, writes `github_repositories_resolved`
@@ -347,10 +387,13 @@ impl Requests {
     ///
     /// # Errors
     /// Storage failures: the broker does not start, as it would otherwise serve
-    /// grants that cannot be used.
+    /// grants that cannot be used. [`RequestError::Corrupt`], which names the grant or
+    /// request and says what to do, if what an active grant or a pending request allows
+    /// is not JSON. Nothing has changed then.
     pub async fn end_unscoped_github(&self) -> Result<usize, RequestError> {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
+        refuse_damaged(&mut tx, now).await?;
         let grants = sqlx::query(
             "UPDATE grants SET revoked_at = ?1 \
              WHERE revoked_at IS NULL AND not_after > ?2 \

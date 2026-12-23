@@ -32,6 +32,7 @@ mod github_http;
 pub mod github_release;
 pub mod health;
 pub mod identity;
+pub mod json_fault;
 mod kept;
 pub mod load;
 pub mod notify;

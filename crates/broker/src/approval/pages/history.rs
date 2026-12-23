@@ -1,7 +1,7 @@
 //! The history page: recent requests, newest first.
 
 use maud::{Html, html};
-use warden_broker_proto::Access;
+use warden_broker_proto::{Access, Id};
 
 use super::end_states::end_state_parts;
 use super::format::secs_label;
@@ -18,13 +18,14 @@ const STILL: &str = "You can still revoke grants under Access and deny requests 
 /// phone, a table from 720 px. Without filters, and as a usable clock shows it.
 #[must_use]
 pub fn history(entries: &[HistoryEntry], hosts: &LinkHosts) -> Html {
-    filtered(entries, &[], hosts, &Filter::default(), u32::MAX, 0)
+    let entries: Vec<_> = entries.iter().map(Ok).collect();
+    filtered(&entries, &[], hosts, &Filter::default(), u32::MAX, 0)
 }
 
 /// [`history`] with `filter` applied, at most `limit` entries, as the clock `now`
-/// shows it.
+/// shows it. An `Err` is an entry that cannot be read, with its id if that can be told.
 pub(in crate::approval) fn filtered(
-    entries: &[HistoryEntry],
+    entries: &[Result<&HistoryEntry, Option<&Id>>],
     limited: &[Limited],
     hosts: &LinkHosts,
     filter: &Filter,
@@ -74,6 +75,9 @@ pub(in crate::approval) fn filtered(
                 }
                 tbody {
                     @for entry in entries.iter().take(limit) {
+                        @match entry {
+                        Err(id) => { (unreadable(*id)) }
+                        Ok(entry) => {
                         // On a phone each row is a card; `data-label` names
                         // the cell there, where the header row is hidden.
                         @let (date, time) = utc_parts(entry.created_at);
@@ -97,12 +101,14 @@ pub(in crate::approval) fn filtered(
                                 }
                             }
                         }
+                        }
+                        }
                     }
                 }
             }
             @if entries.len() > limit {
-                @if let Some(last) = entries.iter().take(limit).next_back() {
-                    a.btn.ghost href=(filter.older(Some(&last.id), filter.before_limit)) { "Older requests" }
+                @if let Some(last) = last_named(&entries[..limit]) {
+                    a.btn.ghost href=(filter.older(Some(last), filter.before_limit)) { "Older requests" }
                 }
             }
             }
@@ -125,6 +131,28 @@ pub(in crate::approval) fn filtered(
         }
     };
     layout("History", Some(Nav::History), false, &content)
+}
+
+/// The id of the last of `entries` that has one, to go on from.
+fn last_named<'a>(entries: &[Result<&'a HistoryEntry, Option<&'a Id>>]) -> Option<&'a Id> {
+    entries.iter().rev().find_map(|entry| match entry {
+        Ok(entry) => Some(&entry.id),
+        Err(id) => *id,
+    })
+}
+
+/// A stored request that cannot be read back. It says nothing else about it, as any of
+/// it may be wrong.
+fn unreadable(id: Option<&Id>) -> Html {
+    html! {
+        tr {
+            td colspan="3" {
+                "This entry cannot be read from the database, which is damaged."
+                @if let Some(id) = id { div { code { (id) } } }
+            }
+            td data-label="Status" colspan="2" { div { span.chip { "Unreadable" } } }
+        }
+    }
 }
 
 fn access(access: &Access) -> Html {
