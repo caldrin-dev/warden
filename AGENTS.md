@@ -88,14 +88,15 @@ run in workflows of their own.
 - The tests run with `cargo nextest run` (`cargo install cargo-nextest
   --locked`), locally and in CI, which `.config/nextest.toml` configures: no
   fail-fast, so one run lists every failure, no retries, and a test that runs
-  over 5 minutes is killed. nextest runs each test in its own process and does
+  over 3 minutes is killed. nextest runs each test in its own process and does
   not run doctests, hence the separate `cargo test --doc` line.
 - CI's `coverage` job also measures test coverage with `cargo llvm-cov
   nextest`, shown in the run's summary with the lcov file as an artifact. It
   fails below 80% of lines (#97), but is not a required check.
 - The toolchain is pinned in `rust-toolchain.toml`. Clippy `all` and
   `pedantic` are denied workspace-wide and `unsafe_code` is forbidden. Clippy
-  also refuses `#[allow]`, and an `#[expect]` without its `reason`.
+  also refuses `#[allow]`, and an `#[expect]` without its `reason`; the gate's
+  `inner-allow` refuses `#![allow]`, which clippy lets through.
 - On Linux, the relay's password-target tests need
   `WARDEN_TEST_LOGIN_PASSWORD` (the current user's login password) and an
   OpenSSH server binary at `/usr/sbin/sshd`; they fail rather than skip
