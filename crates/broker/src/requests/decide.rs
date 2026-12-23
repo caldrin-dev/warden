@@ -141,7 +141,7 @@ impl Requests {
     pub async fn deny(&self, token: &str) -> Result<AuditOutcome, RequestError> {
         let this = self.clone();
         let token = token.to_owned();
-        detached(async move { this.deny_now(&token).await }).await
+        detached(&self.background, async move { this.deny_now(&token).await }).await
     }
 
     async fn deny_now(&self, token: &str) -> Result<AuditOutcome, RequestError> {
@@ -192,7 +192,10 @@ impl Requests {
     pub async fn cancel(&self, agent: &AgentName, id: &Id) -> Result<(), RequestError> {
         let this = self.clone();
         let (agent, id) = (agent.clone(), id.clone());
-        detached(async move { this.cancel_now(&agent, &id).await }).await
+        detached(&self.background, async move {
+            this.cancel_now(&agent, &id).await
+        })
+        .await
     }
 
     async fn cancel_now(&self, agent: &AgentName, id: &Id) -> Result<(), RequestError> {
@@ -282,7 +285,7 @@ impl Requests {
         let this = self.clone();
         let (token, passkey_id) = (token.to_owned(), passkey_id.to_owned());
         let replaces = replaces.to_vec();
-        detached(async move {
+        detached(&self.background, async move {
             this.mark_approved_now(
                 &token,
                 window,

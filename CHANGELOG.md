@@ -191,6 +191,13 @@ All notable changes to this project are recorded here. The format follows
   gives the commands that collect it and revoke it.
 - `warden request ssh` no longer revokes a grant of another kind that its request did not
   create.
+- A server that is told to stop finishes the notifications it is sending and the calls whose
+  agent has left, and records how they ended. It dropped them before, and still drops a
+  controller's operation once the controller has left. This shares the 10 seconds that
+  requests in flight already had, and the server log says how many tasks were left if that
+  was not enough. The audit log then gets up to 2 seconds, and a stuck system call, such as
+  the lookup of a name, up to 2 more: that one could hold up the exit until the container
+  was killed. A server that stops because a listener failed now logs the error at once.
 - A device's GitHub token call that waited for another call minting the same token is told
   why that mint was refused, instead of `token cache busy`. If the mint was a forced
   refresh, it gets the token the broker still holds. `token cache busy` is now said only
