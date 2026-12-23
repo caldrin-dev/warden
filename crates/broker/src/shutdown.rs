@@ -267,9 +267,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_database_that_does_not_close_holds_up_a_stop_for_the_time_left_only() {
-        let broker = broker().await;
+        let broker = TestBroker::new().await;
         let pool = &broker.state().pool;
         let in_use = pool.acquire().await.unwrap();
+        // Only now: a stopped clock does not wait for the database to give the connection.
+        tokio::time::pause();
         let start = Instant::now();
         let stopped = Stopped {
             served: Err(anyhow!("lost the port")),
