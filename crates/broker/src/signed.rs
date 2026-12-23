@@ -50,7 +50,7 @@ use base64::engine::general_purpose::STANDARD;
 use p256::ecdsa::signature::Verifier as _;
 use sha2::{Digest as _, Sha256};
 use sqlx::SqlitePool;
-use ssh_encoding::{Decode as _, Encode as _, Reader as _};
+use ssh_encoding::{Decode as _, Decoder, Encode as _};
 use ssh_key::public::{EcdsaPublicKey, KeyData};
 use ssh_key::{HashAlg, Mpint, PublicKey, SshSig};
 use warden_broker_proto::signing::{
@@ -291,7 +291,8 @@ fn decode_signature(value: &str) -> Result<SshSig, Refusal> {
     let blob = STANDARD
         .decode(value)
         .map_err(|_| Refusal::Unauthorized("Warden-Signature is not base64"))?;
-    let mut reader = blob.as_slice();
+    let mut reader = Decoder::from_bytes(&blob)
+        .map_err(|_| Refusal::Unauthorized("Warden-Signature too long"))?;
     let signature = SshSig::decode(&mut reader)
         .map_err(|_| Refusal::Unauthorized("Warden-Signature is not an SSHSIG"))?;
     if !reader.is_finished() {
@@ -403,19 +404,24 @@ fn p256_sshsig_verifies(
 
 /// An SSH ECDSA signature blob (`mpint r`, `mpint s`) as a P-256 signature.
 /// `from_scalars` refuses `r` or `s` of zero or not below the curve's order.
-fn p256_signature(mut blob: &[u8]) -> Option<p256::ecdsa::Signature> {
-    let reader = &mut blob;
-    let r = field_bytes(&Mpint::decode(reader).ok()?)?;
-    let s = field_bytes(&Mpint::decode(reader).ok()?)?;
-    if !reader.is_finished() {
+fn p256_signature(blob: &[u8]) -> Option<p256::ecdsa::Signature> {
+    let mut reader = Decoder::from_bytes(blob).ok()?;
+    let r = Mpint::decode(&mut reader).ok()?;
+    let s = Mpint::decode(&mut reader).ok()?;
+    // Decoding accepts redundant leading zeros, so a signature would have more
+    // than one encoding: only the canonical one, with nothing after it, passes.
+    let mut canonical = Vec::with_capacity(blob.len());
+    r.encode(&mut canonical).ok()?;
+    s.encode(&mut canonical).ok()?;
+    if canonical != blob {
         return None;
     }
-    p256::ecdsa::Signature::from_scalars(r, s).ok()
+    p256::ecdsa::Signature::from_scalars(field_bytes(&r)?, field_bytes(&s)?).ok()
 }
 
-/// A non-negative `mpint` as big-endian P-256 field bytes, if it fits.
+/// An `mpint` as big-endian P-256 field bytes, if it fits.
 fn field_bytes(value: &Mpint) -> Option<p256::FieldBytes> {
-    let bytes = value.as_positive_bytes()?;
+    let bytes = value.as_bytes();
     let mut out = p256::FieldBytes::default();
     let start = out.len().checked_sub(bytes.len())?;
     out[start..].copy_from_slice(bytes);
@@ -762,8 +768,9 @@ mod tests {
     /// The `mpint r`, `mpint s` blob of a signature.
     fn blob(r: &[u8], s: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
-        Mpint::from_positive_bytes(r).encode(&mut out).unwrap();
-        Mpint::from_positive_bytes(s).encode(&mut out).unwrap();
+        for scalar in [r, s] {
+            Mpint::from_bytes(scalar).unwrap().encode(&mut out).unwrap();
+        }
         out
     }
 
@@ -796,6 +803,11 @@ mod tests {
         // 0x80 without the leading zero that makes it positive: negative.
         let negative = [0, 0, 0, 1, 0x80, 0, 0, 0, 1, 1];
         assert!(p256_signature(&negative).is_none());
+        // 1 with a leading zero it does not need: another encoding of 1.
+        let padded_r = [0, 0, 0, 2, 0, 1, 0, 0, 0, 1, 1];
+        assert!(p256_signature(&padded_r).is_none());
+        let padded_s = [0, 0, 0, 1, 1, 0, 0, 0, 2, 0, 1];
+        assert!(p256_signature(&padded_s).is_none());
         assert!(p256_signature(&[]).is_none());
     }
 

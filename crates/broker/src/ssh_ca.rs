@@ -85,6 +85,10 @@ pub fn key_id(agent: &AgentName, grant_id: &Id) -> String {
 /// the certificate cannot be built or signed, or [`CaError::Randomness`]
 /// when the OS cannot supply random bytes.
 pub fn issue(ca: &crate::policy::CaKey, input: &IssueInput<'_>) -> Result<Certificate, CaError> {
+    // A certificate reports its key's algorithm: name it for what it is.
+    if input.public_key.key_data().certificate().is_some() {
+        return Err(CaError::UnsupportedSubjectKey("a certificate".to_owned()));
+    }
     if input.public_key.algorithm() != Algorithm::Ed25519 {
         return Err(CaError::UnsupportedSubjectKey(
             input.public_key.algorithm().to_string(),
@@ -273,5 +277,15 @@ mod tests {
             f.issue(NOW, NOW - 1),
             Err(CaError::NotInFuture { .. })
         ));
+    }
+
+    #[test]
+    fn a_certificate_is_not_a_subject_key() {
+        let mut f = Fixture::new();
+        let certificate = f.issue(NOW, NOW + 60).unwrap();
+        f.subject = PublicKey::from_bytes(&certificate.to_bytes().unwrap()).unwrap();
+        assert_eq!(f.subject.algorithm(), Algorithm::Ed25519);
+        let err = f.issue(NOW, NOW + 60).unwrap_err();
+        assert!(matches!(err, CaError::UnsupportedSubjectKey(_)), "{err:?}");
     }
 }

@@ -161,6 +161,16 @@ impl fmt::Debug for RelayCredential {
     }
 }
 
+/// What the broker logs in to an SSH target with: the target's own credential in relay
+/// mode, or the CA key that signs a certificate for it.
+#[derive(Debug)]
+pub enum LoginSecret {
+    /// The credential of a relay target.
+    Relay(RelayCredential),
+    /// The SSH CA key.
+    Ca(Box<CaKey>),
+}
+
 /// The error for asking a target that is not in relay mode for its relay
 /// credential.
 pub(crate) fn not_a_relay_target(item: &str) -> PolicyError {
@@ -298,6 +308,34 @@ pub trait SecretBackend: Send + Sync + 'static {
         name: &TargetName,
     ) -> Result<(SshTarget, RelayCredential), PolicyError>;
 
+    /// Look up an SSH target and what to log in to it with, or `None` if `accept`
+    /// refuses the target, whose login secret is then not loaded. A backend that has a
+    /// list of items reads it once.
+    ///
+    /// # Errors
+    /// As [`SecretBackend::ssh_target`], and then, for a target `accept` took, as
+    /// [`SecretBackend::relay_target_with_credential`] or [`SecretBackend::ssh_ca`].
+    async fn ssh_target_for_login(
+        &self,
+        name: &TargetName,
+        accept: &(dyn for<'t> Fn(&'t SshTarget) -> bool + Sync),
+    ) -> Result<Option<(SshTarget, LoginSecret)>, PolicyError> {
+        let target = self.ssh_target(name).await?;
+        if !accept(&target) {
+            return Ok(None);
+        }
+        match target.mode {
+            SshMode::Relay => {
+                let (fresh, credential) = self.relay_target_with_credential(name).await?;
+                Ok(accept(&fresh).then_some((fresh, LoginSecret::Relay(credential))))
+            }
+            SshMode::Cert => {
+                let ca = Box::new(self.ssh_ca().await?);
+                Ok(Some((target, LoginSecret::Ca(ca))))
+            }
+        }
+    }
+
     /// Load the SSH CA key.
     ///
     /// # Errors
@@ -355,6 +393,24 @@ pub trait SecretBackend: Send + Sync + 'static {
         Ok(self.github_permissions(Some(owner)).await?.default)
     }
 
+    /// Load the App for `owner`, or `None` if `accept` refuses the permissions
+    /// [`SecretBackend::github_permissions`] gives for it. A backend that has a list of
+    /// items reads it once.
+    ///
+    /// # Errors
+    /// As [`SecretBackend::github_permissions`], and then, for permissions `accept`
+    /// took, as [`SecretBackend::github_app`].
+    async fn github_app_if(
+        &self,
+        owner: &str,
+        accept: &(dyn for<'p> Fn(&'p GithubPermissionPolicy) -> bool + Sync),
+    ) -> Result<Option<GithubAppKey>, PolicyError> {
+        if !accept(&self.github_permissions(Some(owner)).await?) {
+            return Ok(None);
+        }
+        self.github_app(owner).await.map(Some)
+    }
+
     /// Whether a GitHub App is configured, without reading it: what an agent with no
     /// grant can cause.
     ///
@@ -399,16 +455,27 @@ pub trait SecretBackend: Send + Sync + 'static {
         Ok((key, release_keys))
     }
 
-    /// The commit signing key, checked by [`check_separate_from_other_keys`] to be a
-    /// key of its own. A backend that has a list of items reads it once for the three
-    /// keys.
+    /// The commit signing key, and what [`check_separate_from_other_keys`] says of it. A
+    /// backend that has a list of items reads it once for the three keys.
     ///
     /// # Errors
-    /// As [`SecretBackend::commit_signing_key`] and [`check_separate_from_other_keys`].
-    async fn commit_signing_key_of_its_own(&self) -> Result<CommitSigningKey, PolicyError> {
+    /// As [`SecretBackend::commit_signing_key`]. Why the key is not known to be a key of
+    /// its own is in the second value, so that the two can be told apart.
+    async fn commit_signing_key_compared(
+        &self,
+    ) -> Result<(CommitSigningKey, Result<(), PolicyError>), PolicyError> {
         let key = self.commit_signing_key().await?;
-        check_separate_from_other_keys(self, &key).await?;
-        Ok(key)
+        let own = check_separate_from_other_keys(self, &key).await;
+        Ok((key, own))
+    }
+
+    /// The commit signing key, known to be a key of its own.
+    ///
+    /// # Errors
+    /// Both those of [`SecretBackend::commit_signing_key_compared`].
+    async fn commit_signing_key_of_its_own(&self) -> Result<CommitSigningKey, PolicyError> {
+        let (key, own) = self.commit_signing_key_compared().await?;
+        own.map(|()| key)
     }
 
     /// Load the release App selected by the repository owner. Only the

@@ -204,4 +204,4 @@ channel is one module plus its registration, in `crates/broker/src/notify/`:
    and must not leak webhook ids, and it is never echoed to agents.
 7. Test it against a fake endpoint (wiremock) in
    `crates/broker/tests/notify.rs`, plus config parsing tests in
-   `crates/broker/tests/agents.rs`, and document the channel on this page.
+   `crates/broker/tests/agents/notify.rs`, and document the channel on this page.
