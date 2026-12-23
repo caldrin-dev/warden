@@ -2,8 +2,10 @@
 //! matters more than recording it.
 //!
 //! Revoking, denying, cancelling and expiring store their audit entries in
-//! `unwritten_audit`, in the transaction that makes the change, and the end of a
-//! proxied call stopped because its grant ended is stored there too. The entries
+//! `unwritten_audit`, in the transaction that makes the change. The end of a
+//! proxied call stopped because its grant ended is stored there too, and so is how a
+//! claimed release step ended, with what became of the owner's notice about it
+//! (`release_outcome`): GitHub was changed by then. The entries
 //! are then written to the log and removed from that table. So the log cannot delay
 //! the change, and an entry it could not take is not lost: it waits in the
 //! database, and every sweep tries again. The grants page warns the owner for as
@@ -21,6 +23,7 @@ use warden_broker_proto::Id;
 
 use super::{Clock, FAR_FUTURE, RequestError, Requests};
 use crate::audit::{AuditError, AuditEvent, AuditLog};
+use crate::background::Background;
 use crate::notify::Doorbell;
 use crate::store;
 
@@ -62,7 +65,7 @@ pub struct StoredEntries(Vec<i64>);
 
 impl StoredEntries {
     /// The entries of several changes, as one.
-    pub(super) fn all(changes: Vec<Self>) -> Self {
+    pub(super) fn all(changes: impl IntoIterator<Item = Self>) -> Self {
         Self(changes.into_iter().flat_map(|entries| entries.0).collect())
     }
 
@@ -101,6 +104,18 @@ impl StoredEntries {
         .bind(with_claimed)
         .fetch_one(pool)
         .await
+    }
+
+    /// Whether these are on record, with `with_claimed` as in [`Self::are_waiting`].
+    async fn outcome(&self, pool: &SqlitePool, with_claimed: bool) -> AuditOutcome {
+        match self.are_waiting(pool, with_claimed).await {
+            Ok(false) => AuditOutcome::Recorded,
+            Ok(true) => AuditOutcome::Missing,
+            Err(e) => {
+                tracing::error!(error = %e, "could not read which audit entries are waiting");
+                AuditOutcome::Missing
+            }
+        }
     }
 }
 
@@ -275,22 +290,31 @@ async fn write_one(
     Ok(())
 }
 
+/// The tasks of a process that write waiting entries.
+#[derive(Default)]
+struct Writers {
+    /// Keeps two of them from queueing up behind a log that has stalled.
+    gate: Arc<Mutex<()>>,
+    /// Where they run. A broker that stops waits for these: if one is cut after it wrote an
+    /// entry and before it removed the row, the next start writes the entry again.
+    tasks: Background,
+}
+
 /// Write the waiting entries, `own` among them, waiting for that at most `wait`
 /// ([`WRITE_WAIT`] outside tests), and say whether `own` are on record. A log that has
-/// stalled finishes on its own task whenever it can; `gate` keeps two writers
-/// in this process from queueing up behind it.
+/// stalled finishes on its own task whenever it can.
 async fn write_bounded(
     pool: &SqlitePool,
     audit: &Arc<AuditLog>,
-    gate: &Arc<Mutex<()>>,
+    writers: &Writers,
     own: &StoredEntries,
     clock: &Arc<dyn Clock>,
     wait: Duration,
 ) -> EntriesWritten {
     let task = {
-        let (pool, audit, gate) = (pool.clone(), Arc::clone(audit), Arc::clone(gate));
+        let (pool, audit, gate) = (pool.clone(), Arc::clone(audit), Arc::clone(&writers.gate));
         let clock = Arc::clone(clock);
-        tokio::spawn(async move {
+        writers.tasks.spawn(async move {
             let _writing = gate.lock_owned().await;
             write_waiting(&pool, &audit, clock.as_ref()).await
         })
@@ -304,14 +328,7 @@ async fn write_bounded(
             None,
         ),
     };
-    let outcome = match own.are_waiting(pool, cause.is_some()).await {
-        Ok(false) => AuditOutcome::Recorded,
-        Ok(true) => AuditOutcome::Missing,
-        Err(e) => {
-            tracing::error!(error = %e, "could not read which audit entries are waiting");
-            AuditOutcome::Missing
-        }
-    };
+    let outcome = own.outcome(pool, cause.is_some()).await;
     EntriesWritten {
         outcome,
         cause,
@@ -328,7 +345,7 @@ pub async fn write_entries(
     own: &StoredEntries,
     clock: &Arc<dyn Clock>,
 ) -> EntriesWritten {
-    write_bounded(pool, audit, &Arc::default(), own, clock, WRITE_WAIT).await
+    write_bounded(pool, audit, &Writers::default(), own, clock, WRITE_WAIT).await
 }
 
 /// [`write_entries`], waiting at most `wait` instead of 2 s, so that a
@@ -342,7 +359,7 @@ pub async fn write_entries_within(
     clock: &Arc<dyn Clock>,
     wait: Duration,
 ) -> EntriesWritten {
-    write_bounded(pool, audit, &Arc::default(), own, clock, wait).await
+    write_bounded(pool, audit, &Writers::default(), own, clock, wait).await
 }
 
 impl Requests {
@@ -355,20 +372,30 @@ impl Requests {
         *self.write_wait.write().await = wait;
     }
 
+    /// Longest a change waits for its entries to be written: [`WRITE_WAIT`], unless a test
+    /// has set another.
+    pub(super) async fn write_wait(&self) -> Duration {
+        *self.write_wait.read().await
+    }
+
+    /// Whether `entries`, which were to be written, are on record.
+    pub(super) async fn outcome_of(&self, entries: &StoredEntries) -> AuditOutcome {
+        entries.outcome(&self.pool, true).await
+    }
+
     /// Write the waiting entries, report loudly if any must stay waiting, and say
     /// whether `own`, those of the caller's change, are on record.
     pub(super) async fn settle_entries(&self, own: &StoredEntries) -> AuditOutcome {
-        #[cfg(feature = "testkit")]
-        let wait = *self.write_wait.read().await;
-        #[cfg(not(feature = "testkit"))]
-        let wait = WRITE_WAIT;
         let written = write_bounded(
             &self.pool,
             &self.audit,
-            &self.entry_writer,
+            &Writers {
+                gate: Arc::clone(&self.entry_writer),
+                tasks: self.background.clone(),
+            },
             own,
             &self.clock,
-            wait,
+            self.write_wait().await,
         )
         .await;
         if let Some(stuck) = &written.stuck {
@@ -382,7 +409,7 @@ impl Requests {
             tracing::error!(
                 cause = written.cause.as_deref().unwrap_or("none reported"),
                 ?waiting,
-                "access was ended but this is not in the audit log yet"
+                "what these entries say took effect, but they are not in the audit log yet"
             );
         }
         written.outcome
@@ -474,7 +501,7 @@ mod tests {
 
     use super::{
         AuditEvent, AuditLog, AuditOutcome, Clock, EntriesWritten, StoredEntries, WRITE_WAIT,
-        commit_with_entries, count_waiting_read_only, unwritten_entries, write_bounded,
+        Writers, commit_with_entries, count_waiting_read_only, unwritten_entries, write_bounded,
     };
     use crate::requests::{FAR_FUTURE, begin};
     use crate::store;
@@ -528,7 +555,7 @@ mod tests {
         write_bounded(
             pool,
             audit,
-            &Arc::default(),
+            &Writers::default(),
             &StoredEntries(all),
             clock,
             wait,
@@ -653,8 +680,8 @@ mod tests {
             // A later change whose own entry is written is on record all the same.
             let tx = begin(&pool).await.unwrap();
             let own = commit_with_entries(tx, vec![event()], 1000).await.unwrap();
-            let gate = Arc::default();
-            let written = write_bounded(&pool, &audit, &gate, &own, &clock, HANG).await;
+            let writers = Writers::default();
+            let written = write_bounded(&pool, &audit, &writers, &own, &clock, HANG).await;
             assert_eq!(written.outcome, AuditOutcome::Recorded);
             assert!(written.stuck.unwrap().contains("entry 1"));
             assert_eq!(crate::audit::verify(&path).unwrap(), 2);

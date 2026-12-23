@@ -14,6 +14,7 @@ mod approve;
 mod audit_first;
 mod automatic;
 mod broken_off;
+mod cut_publish;
 mod manifest;
 mod publish;
 mod publish_changed;
@@ -21,6 +22,7 @@ mod publish_outcome;
 mod request;
 mod steps;
 mod tag;
+mod untold;
 
 const REPO: &str = "example-owner/example-repo";
 /// The head of the default branch.

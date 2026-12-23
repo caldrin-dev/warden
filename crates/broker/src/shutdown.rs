@@ -17,19 +17,37 @@ use crate::requests::revocation::WRITE_WAIT;
 /// the refusal counts and for an entry nobody waits for.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
-/// How long [`end_runtime`] waits for blocking threads.
+/// How long [`run_server`] waits for blocking threads.
 const BLOCKING_GRACE: Duration = Duration::from_secs(2);
 
 // A stop fits in the 15 seconds that `docs/deployment.md` gives the container.
 const _: () =
     assert!(SHUTDOWN_GRACE.as_secs() + WRITE_WAIT.as_secs() + BLOCKING_GRACE.as_secs() < 15);
 
-/// End the runtime of a server that has stopped, waiting 2 seconds at most for its
-/// blocking threads, which nothing can interrupt. Dropping the runtime has no limit: the
-/// lookup of a name, left by a notification that was given up, would hold up the exit for
-/// as long as the DNS server does not answer.
-pub fn end_runtime(runtime: Runtime) {
-    runtime.shutdown_timeout(BLOCKING_GRACE);
+/// Run `server` on `runtime` to its end, then end the runtime, also when `server` panics.
+/// This waits 2 seconds at most for blocking threads, which nothing can interrupt. Dropping
+/// the runtime has no limit: the lookup of a name, left by a notification that was given
+/// up, would hold up the exit for as long as the DNS server does not answer.
+///
+/// # Panics
+/// When `server` does, once the runtime has ended.
+pub fn run_server<T>(runtime: Runtime, server: impl Future<Output = T>) -> T {
+    let ending = EndsInTime(Some(runtime));
+    let runtime = ending.0.as_ref();
+    runtime
+        .expect("only its drop takes the runtime")
+        .block_on(server)
+}
+
+/// Ends the runtime within [`BLOCKING_GRACE`] when dropped.
+struct EndsInTime(Option<Runtime>);
+
+impl Drop for EndsInTime {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_timeout(BLOCKING_GRACE);
+        }
+    }
 }
 
 /// Run `servers` until they end or `requested` does. Then tell everything that watches
@@ -111,25 +129,38 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_blocking_thread_that_does_not_end_cannot_hold_up_the_exit() {
+    /// Run `server` with a blocking thread that does not end, and return how it ended.
+    fn run_beside_a_stuck_thread(
+        server: impl Future<Output = ()> + Send + 'static,
+    ) -> std::thread::Result<()> {
         let runtime = Runtime::new().unwrap();
         let (_never, held) = mpsc::channel::<()>();
         let (start, started) = mpsc::channel();
         drop(runtime.spawn_blocking(move || {
             start.send(()).unwrap();
-            // Until `_never` is dropped, at the end of this test.
+            // Until `_never` is dropped, when this returns.
             let _ = held.recv();
         }));
         started.recv_timeout(HANG).unwrap();
         let (end, ended) = mpsc::channel();
         std::thread::spawn(move || {
-            end_runtime(runtime);
-            end.send(()).unwrap();
+            let run = std::panic::AssertUnwindSafe(|| run_server(runtime, server));
+            end.send(std::panic::catch_unwind(run)).unwrap();
         });
         ended
             .recv_timeout(HANG)
-            .expect("the exit waits for the thread");
+            .expect("the exit waits for the thread")
+    }
+
+    #[test]
+    fn a_blocking_thread_that_does_not_end_cannot_hold_up_the_exit() {
+        run_beside_a_stuck_thread(async {}).unwrap();
+    }
+
+    #[test]
+    fn nor_can_it_when_the_server_panics() {
+        let ended = run_beside_a_stuck_thread(async { panic!("the server broke off") });
+        assert!(ended.is_err(), "the panic goes on");
     }
 
     #[tokio::test]

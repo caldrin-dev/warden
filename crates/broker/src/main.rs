@@ -29,7 +29,7 @@ use warden_broker::relay::host_key::RelayHostKey;
 use warden_broker::relay::{RelayEndpoint, RelayLimits, RelayServer, host_key};
 use warden_broker::requests::{self, Clock, Requests, SystemClock, Teller};
 use warden_broker::serve::{self as listen, ServeLimits};
-use warden_broker::shutdown::{end_runtime, serve_until};
+use warden_broker::shutdown::{run_server, serve_until};
 use warden_broker::{AppState, agents, audience, audit, build_routers, enrollment, store};
 use warden_broker::{doctor, health, server_cli};
 use warden_broker_proto::AgentName;
@@ -193,15 +193,15 @@ fn main() -> Result<ExitCode> {
         Err(e) => return Ok(server_cli::parse_failure_exit(&e)),
     };
     let runtime = Runtime::new().context("starting the async runtime")?;
-    let serving = matches!(cli.command, Command::Serve);
-    let ended = runtime.block_on(run(cli.command));
-    if serving {
-        end_runtime(runtime);
+    let ended = if matches!(cli.command, Command::Serve) {
+        run_server(runtime, run(cli.command))
     } else {
+        let ended = runtime.block_on(run(cli.command));
         // Waits for blocking work with no limit: an audit entry a command left behind is
         // still written.
         drop(runtime);
-    }
+        ended
+    };
     Ok(ExitCode::from(output::exit_code(ended?)))
 }
 
@@ -722,7 +722,7 @@ async fn build_app_or_stop(config: &Arc<Config>, termination: &mut Termination) 
         app = build_app(config) => app,
         () = termination.requested() => {
             tracing::info!("shutdown requested before the server started");
-            // Not by returning: `end_runtime` gives blocking work 2 seconds, and a large
+            // Not by returning: `run_server` gives blocking work 2 seconds, and a large
             // audit log may still be being read, which nothing needs any more.
             std::process::exit(0);
         }
@@ -795,6 +795,10 @@ async fn serve() -> Result<()> {
     };
     // The private key now lives only in the relay's SSH configuration.
     drop(relay_key);
+    // Once nothing left in the start can fail: a server that cannot start is started over
+    // and over, and each start could tell the owner again. The API, which runs the steps of
+    // a release, is not served yet.
+    requests.report_cut_publishes().await;
     let sweeper = tokio::spawn(requests::sweep_loop(
         requests.clone(),
         SWEEP_EVERY,

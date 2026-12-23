@@ -203,6 +203,30 @@ All notable changes to this project are recorded here. The format follows
   doctor fails, also when the signing program was changed since.
 - `warden doctor` and `warden setup github` no longer report that they could not check when
   `useHttpPath` for a host other than GitHub is not a boolean.
+- A server that starts tells the owner of a release publish that a stop or a crash cut before
+  its outcome was recorded, and records `release_publish_unconfirmed`, or
+  `release_published_changed` for a release that was published and not yet compared. Before,
+  only the start of the step was in the audit log and nobody was told. Migration 0020 keeps
+  which publishes have an outcome; those from before the upgrade are not reported.
+- A release publish that was never sent, because writing its start to the audit log took all of
+  the step's time, is no longer reported as one that may have been published.
+- An audit log that hangs, or refuses the entry, no longer holds back or fails a release step that
+  was done. The outcome of a tag, manifest or publish step is stored in the database first and the
+  log has 2 seconds to take it. The broker then goes on to compare the release, tell the owner and
+  answer the agent, with success for a step that was done, and the entry is written later. Before, a
+  refused entry was lost and the agent got an error.
+- The notice about a release that may be public, or that differs from what was checked, is kept
+  until a channel takes it: it is sent again at the next start and hourly. Before, it got one try,
+  and a stop, a crash or a network that was down lost it.
+- The warning on the grants page about audit entries that are still to be written no longer says
+  that access was ended: how a release step ended can wait there too.
+- When the GitHub permission file cuts several automatic approval rules, one that cannot be cut
+  no longer keeps the others from being cut. If the audit log does not take the entries, the
+  owner is told only of the rules whose entries are missing, and now also of rules that were
+  reduced rather than stopped.
+- A server that panics exits as fast as one that stops: a stuck system call gets 2 seconds. A stop
+  also waits for the audit entries of changes that ended access, within its limit, so that the
+  next start does not write one of them twice.
 - A server that is told to stop finishes the notifications it is sending and the calls whose
   agent has left, and records how they ended. It dropped them before, and still drops a
   controller's operation once the controller has left. This shares the 10 seconds that

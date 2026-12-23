@@ -24,12 +24,11 @@ use super::{
 };
 use crate::AppState;
 use crate::api::{ApiJson, Failure};
-use crate::audit::AuditEvent;
 use crate::github_release::{Release, ReleaseClient};
 use crate::identity::AuthedAgent;
 use crate::policy::ReleaseSigningKey;
 use crate::release_signing::{check_manifest, sign_manifest};
-use crate::requests::{ActiveRelease, ReleaseStep, RequestError};
+use crate::requests::{ActiveRelease, ReleaseStep};
 
 /// The tag has no release.
 pub(super) const NO_DRAFT: &str = "the tag has no draft release";
@@ -133,7 +132,6 @@ async fn attach(
     progress: &Progress,
 ) -> Result<ManifestResponse, StepFailure> {
     let step = ReleaseStep::Manifest;
-    let grant = release.grant();
     let signature = key
         .manifest()
         .and_then(|spec| sign_manifest(&key, spec.namespace(), &bytes).ok())
@@ -168,24 +166,18 @@ async fn attach(
         .requests
         .record_manifest(release.grant_id(), &sha256, &signature_sha256)
         .await;
-    let recorded = state
-        .audit
-        .append(AuditEvent::ReleaseManifestSigned {
-            grant_id: release.grant_id().clone(),
-            agent: agent.clone(),
-            repository: grant.repository.clone(),
-            tag: grant.tag.clone(),
-            name: name.clone(),
-            sha256: sha256.clone(),
-        })
-        .await
-        .map_err(RequestError::from);
-    if recorded.is_ok() {
+    if let Err(e) = &kept {
+        tracing::error!(grant = %release.grant_id(), error = %e, "could not keep the digests of a signed release manifest");
+    }
+    let is_recorded = state
+        .requests
+        .release_manifest_signed(agent, release, name.clone(), sha256.clone())
+        .await;
+    if is_recorded {
         progress.recorded(Recorded::Outcome);
     }
     end_grant_if_done(state, release).await;
-    if let Err(e) = kept.and(recorded.map(drop)) {
-        tracing::error!(grant = %release.grant_id(), error = %e, "could not record a signed release manifest");
+    if kept.is_err() || !is_recorded {
         return Err(StepFailure::ManifestUnrecorded);
     }
     tracing::info!(agent = %agent, grant = %release.grant_id(), "release manifest signed");

@@ -3,6 +3,8 @@
 //! Validated newtypes reject invalid input both through `TryFrom<String>` and
 //! on deserialization.
 
+#![deny(clippy::indexing_slicing, clippy::string_slice)]
+
 use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
@@ -312,9 +314,10 @@ string_newtype!(Fingerprint);
 #[must_use]
 pub fn fingerprint(agent: &AgentName, req: &CreateRequest) -> Fingerprint {
     let bytes = serde_json::to_vec(&(agent, req)).expect("wire types always serialize");
-    let digest = Sha256::digest(bytes);
-    let h = hex::encode(&digest[..6]);
-    Fingerprint(format!("{}-{}-{}", &h[0..4], &h[4..8], &h[8..12]))
+    let [b0, b1, b2, b3, b4, b5, ..]: [u8; 32] = Sha256::digest(bytes).into();
+    Fingerprint(format!(
+        "{b0:02x}{b1:02x}-{b2:02x}{b3:02x}-{b4:02x}{b5:02x}"
+    ))
 }
 
 /// Response to creating a request.
@@ -427,6 +430,10 @@ pub struct ApiError {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test that reads past the end must fail"
+)]
 mod free_text_tests;
 #[cfg(test)]
 mod tests;

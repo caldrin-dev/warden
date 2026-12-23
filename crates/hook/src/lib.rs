@@ -19,6 +19,8 @@
 //!   `export SSH_AUTH_SOCK=…`, `git config core.sshCommand …`): each command is
 //!   judged alone.
 
+#![deny(clippy::indexing_slicing, clippy::string_slice)]
+
 pub mod context;
 pub mod detect;
 pub mod message;
