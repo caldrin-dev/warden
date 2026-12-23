@@ -212,6 +212,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A server and a `warden-server` command that open the database at the same moment, at the first
+  start or the first one after an upgrade, no longer fail with errors such as `table
+  automatic_rules already exists`. One migrates the database and the other waits for it. The
+  migrations of an upgrade are now applied all together or not at all.
 - One damaged entry in the database no longer makes the Pending, Access, History or Automatic
   approvals page fail. It is shown as unreadable, with its id where that can be read, and the
   others as before. An unreadable grant can be revoked, a request denied and a rule removed. When
