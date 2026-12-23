@@ -259,8 +259,10 @@ async fn history_shows_the_other_entries_when_some_are_damaged() {
         let (broker, _denied, token) = pending().await;
         assert_eq!(broker.deny(&token).await.status, StatusCode::OK);
         broker.clock.advance(10);
+        // Two words, as one could be in the random words of a fingerprint on the page.
+        let goal = "second job";
         let (approved, token) = broker
-            .create_request("bot", TestBroker::pi_request("second", Window::M30))
+            .create_request("bot", TestBroker::pi_request(goal, Window::M30))
             .await;
         assert_eq!(
             broker.approve(&token, Window::M15).await.status,
@@ -282,7 +284,7 @@ async fn history_shows_the_other_entries_when_some_are_damaged() {
         assert!(page.body.contains("Denied by owner"), "{}", page.body);
         assert!(page.body.contains("Unreadable"), "{}", page.body);
         assert!(page.body.contains(approved.id.as_str()), "{}", page.body);
-        for wrong in ["planted", "second", "Revoked "] {
+        for wrong in ["planted", goal, "Revoked "] {
             assert!(!page.body.contains(wrong), "{wrong}: {}", page.body);
         }
         // The library's list has no way to show such an entry, so it fails.
