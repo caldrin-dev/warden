@@ -226,6 +226,9 @@ has the fix for a known vulnerability.
 
 ### Fixed
 
+- A running server that is told to stop closes its database. Everything is then in `warden.db`, where
+  recent data could stay in `warden.db-wal`, and a copy of `warden.db` alone could be empty. A
+  backup should still hold the whole data directory.
 - A server and a `warden-server` command that open the database at the same moment, at the first
   start or the first one after an upgrade, no longer fail with errors such as `table
   automatic_rules already exists`. One migrates the database and the other waits for it. The

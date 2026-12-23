@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use anyhow::Result;
+use sqlx::SqlitePool;
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -20,9 +21,42 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 /// How long [`run_server`] waits for blocking threads.
 const BLOCKING_GRACE: Duration = Duration::from_secs(2);
 
+/// How long closing the database may take when all before it took its full time. Otherwise
+/// it also has what they left.
+const CLOSE_GRACE: Duration = Duration::from_millis(500);
+
 // A stop fits in the 15 seconds that `docs/deployment.md` gives the container.
-const _: () =
-    assert!(SHUTDOWN_GRACE.as_secs() + WRITE_WAIT.as_secs() + BLOCKING_GRACE.as_secs() < 15);
+const _: () = assert!(
+    SHUTDOWN_GRACE.as_millis()
+        + WRITE_WAIT.as_millis()
+        + CLOSE_GRACE.as_millis()
+        + BLOCKING_GRACE.as_millis()
+        < 15_000
+);
+
+/// How [`serve_until`] ended.
+pub struct Stopped {
+    /// The error of the servers, if they failed.
+    pub served: Result<()>,
+    /// When the database must be closed for the stop to fit in its time.
+    close_by: Instant,
+}
+
+impl Stopped {
+    /// Close the database, which nothing needs any more. `SQLite` then moves what is still
+    /// in `warden.db-wal` to `warden.db`, so that a copy of that file alone has everything.
+    /// Without this, the process can end first. Nothing is lost if this is cut: the next
+    /// start reads both files.
+    ///
+    /// # Errors
+    /// That of the servers, once the database is closed.
+    pub async fn close(self, pool: &SqlitePool) -> Result<()> {
+        if timeout_at(self.close_by, pool.close()).await.is_err() {
+            tracing::warn!("the database was not closed in time; exiting");
+        }
+        self.served
+    }
+}
 
 /// Run `server` on `runtime` to its end, then end the runtime, also when `server` panics.
 /// This waits 2 seconds at most for blocking threads, which nothing can interrupt. Dropping
@@ -55,17 +89,15 @@ impl Drop for EndsInTime {
 
 /// Run `servers` until they end or `requested` does. Then tell everything that watches
 /// `stop`, and wait 10 seconds at most for the servers, for `sweeper` and for the work of
-/// `requests` under way.
-///
-/// # Errors
-/// That of `servers`, once the rest has stopped. It is logged at once.
+/// `requests` under way. An error of `servers` is logged at once, and returned once the
+/// rest has stopped.
 pub async fn serve_until<T>(
     requested: impl Future<Output = ()>,
     stop: &watch::Sender<bool>,
     servers: impl Future<Output = Result<T>>,
     sweeper: JoinHandle<()>,
     requests: &Requests,
-) -> Result<()> {
+) -> Stopped {
     let mut servers = Box::pin(async {
         let ended = servers.await.map(drop);
         ended.inspect_err(|e| tracing::error!(error = %format_args!("{e:#}"), "a server failed"))
@@ -97,7 +129,10 @@ pub async fn serve_until<T>(
         Err(_) => tracing::warn!("the sweep under way did not finish in time; exiting"),
     }
     requests.finish_at_shutdown(deadline).await;
-    served
+    Stopped {
+        served,
+        close_by: deadline + WRITE_WAIT + CLOSE_GRACE,
+    }
 }
 
 #[cfg(test)]
@@ -173,9 +208,8 @@ mod tests {
         let start = Instant::now();
         let sweeper = tokio::spawn(pending());
         let requests = &broker.state().requests;
-        serve_until(ready(()), &stop, async { Ok(()) }, sweeper, requests)
-            .await
-            .unwrap();
+        let stopped = serve_until(ready(()), &stop, async { Ok(()) }, sweeper, requests).await;
+        stopped.served.unwrap();
         assert_took(start, SHUTDOWN_GRACE);
     }
 
@@ -194,8 +228,8 @@ mod tests {
         }));
         let failed = async { Result::<()>::Err(anyhow!("lost the port")) };
         let sweeper = tokio::spawn(async {});
-        let served = serve_until(pending(), &stop, failed, sweeper, requests).await;
-        assert_eq!(served.unwrap_err().to_string(), "lost the port");
+        let stopped = serve_until(pending(), &stop, failed, sweeper, requests).await;
+        assert_eq!(stopped.served.unwrap_err().to_string(), "lost the port");
         assert!(finished.load(Ordering::SeqCst));
         assert_took(start, Duration::from_secs(3));
     }
@@ -212,9 +246,8 @@ mod tests {
             Ok(())
         };
         let sweeper = tokio::spawn(sleep(Duration::from_secs(8)));
-        serve_until(ready(()), &stop, servers, sweeper, requests)
-            .await
-            .unwrap();
+        let stopped = serve_until(ready(()), &stop, servers, sweeper, requests).await;
+        stopped.served.unwrap();
         assert_took(start, SHUTDOWN_GRACE);
     }
 
@@ -226,9 +259,27 @@ mod tests {
         let start = Instant::now();
         drop(requests.background().spawn(pending::<()>()));
         let sweeper = tokio::spawn(pending());
-        serve_until(ready(()), &stop, pending::<Result<()>>(), sweeper, requests)
-            .await
-            .unwrap();
+        let servers = pending::<Result<()>>();
+        let stopped = serve_until(ready(()), &stop, servers, sweeper, requests).await;
+        stopped.served.unwrap();
         assert_took(start, SHUTDOWN_GRACE);
+    }
+
+    #[tokio::test]
+    async fn a_database_that_does_not_close_holds_up_a_stop_for_the_time_left_only() {
+        let broker = TestBroker::new().await;
+        let pool = &broker.state().pool;
+        let in_use = pool.acquire().await.unwrap();
+        // Only now: a stopped clock does not wait for the database to give the connection.
+        tokio::time::pause();
+        let start = Instant::now();
+        let stopped = Stopped {
+            served: Err(anyhow!("lost the port")),
+            close_by: start + Duration::from_secs(7),
+        };
+        let error = stopped.close(pool).await.unwrap_err();
+        assert_eq!(error.to_string(), "lost the port");
+        assert_took(start, Duration::from_secs(7));
+        drop(in_use);
     }
 }

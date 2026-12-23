@@ -138,6 +138,8 @@ struct App {
     audit: Arc<AuditLog>,
     /// The relay's host key, when the relay is configured.
     relay_key: Option<RelayHostKey>,
+    /// To close the database at the end.
+    pool: sqlx::SqlitePool,
 }
 
 /// The configured secret backend. The local one is checked whole first, and
@@ -236,7 +238,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     )
     .context("configuring WebAuthn for WARDEN_PUBLIC_URL")?;
     let state = AppState {
-        pool,
+        pool: pool.clone(),
         config: config.clone(),
         identity: Arc::new(TailscaleServeIdentity),
         audit: audit.clone(),
@@ -256,6 +258,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
         backend,
         audit,
         relay_key,
+        pool,
     })
 }
 
@@ -323,6 +326,7 @@ pub(super) async fn serve() -> Result<()> {
         backend,
         audit,
         relay_key,
+        pool,
     } = build_app_or_stop(&config, &mut termination).await?;
     let api_listener = TcpListener::bind(config.api_listen)
         .await
@@ -385,5 +389,6 @@ pub(super) async fn serve() -> Result<()> {
             relay_done,
         )
     };
-    serve_until(termination.requested(), &stop, servers, sweeper, &requests).await
+    let stopped = serve_until(termination.requested(), &stop, servers, sweeper, &requests).await;
+    stopped.close(&pool).await
 }
