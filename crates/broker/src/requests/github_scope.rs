@@ -11,7 +11,7 @@ use warden_broker_proto::github_token::{
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, Id};
 
-use super::choice::{Asked, Choice, Kept, LeftOut};
+use super::choice::{Asked, Choice, Kept, LeftOut, named_once};
 use super::github_permissions::{InstallationCheck, StoredPermissions, refused_extras};
 use super::revocation::commit_with_entries;
 use super::{RequestError, Requests, begin, over_by, parse};
@@ -122,6 +122,8 @@ pub struct GithubPending {
     pub not_allowed: Vec<Permission>,
     /// Whether the App's installation holds the permissions, read at this render.
     pub installation: InstallationCheck,
+    /// Whether the client that asked can use a grant with fewer repositories.
+    pub accepts_partial: bool,
 }
 
 /// `text` behind its length in bytes, so that no two lists of parts read the same.
@@ -170,6 +172,33 @@ impl GithubPending {
     #[must_use]
     pub fn digest(&self, app_digest: &str) -> String {
         hex::encode(Sha256::digest(self.digest_input(app_digest).as_bytes()))
+    }
+
+    /// Whether there is anything to choose from: more than one repository, or more than
+    /// one permission besides `metadata:read`, all of them known. While GitHub cannot say
+    /// what the App holds, no choice could be approved.
+    #[must_use]
+    pub fn offers_choice(&self) -> bool {
+        let Some(scope) = self.resolution.scope() else {
+            return false;
+        };
+        let permissions = self.permissions.full.iter();
+        self.installation != InstallationCheck::Unreadable
+            && (scope.list().len() > 1
+                || permissions.filter(|p| p.name() != "metadata").count() > 1)
+    }
+
+    /// Check that `choice`, to be shown as ticks, names nothing but what this holds. It
+    /// may keep too little to be approved.
+    ///
+    /// # Errors
+    /// [`RequestError::Rejected`], with a fixed text, when it does not.
+    pub(crate) fn check_ticks(&self, choice: &Choice) -> Result<(), RequestError> {
+        let repositories = match &self.resolution {
+            Resolution::Resolved(list) => list.as_slice(),
+            Resolution::NotAccessible => &[],
+        };
+        named_once(repositories, &self.permissions.full, choice).map(drop)
     }
 }
 
@@ -322,6 +351,7 @@ impl Requests {
                 left_out,
                 not_allowed: Vec::new(),
                 installation: InstallationCheck::Unreadable,
+                accepts_partial,
             });
         }
         let replaces = self
@@ -344,6 +374,7 @@ impl Requests {
             left_out,
             not_allowed,
             installation,
+            accepts_partial,
         })
     }
 

@@ -101,6 +101,7 @@ fn pages(link: &str, hosts: &LinkHosts) -> Vec<(&'static str, String)> {
         not_before: NOW - 60,
         not_after: NOW + 1800,
         release: None,
+        withheld: None,
         auto_approved: false,
         automatic_rule: None,
     };

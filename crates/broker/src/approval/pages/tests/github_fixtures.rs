@@ -68,6 +68,7 @@ pub(super) fn resolved(list: Vec<ScopedRepository>) -> GithubPending {
         left_out: crate::requests::LeftOut::default(),
         not_allowed: Vec::new(),
         installation: InstallationCheck::Holds,
+        accepts_partial: true,
     }
 }
 
@@ -153,6 +154,7 @@ pub(super) fn unreachable_view() -> crate::requests::PendingView {
             left_out: crate::requests::LeftOut::default(),
             not_allowed: Vec::new(),
             installation: InstallationCheck::Holds,
+            accepts_partial: true,
         }),
     )
 }
@@ -196,6 +198,7 @@ pub(super) fn replaces_view_with(n: usize) -> crate::requests::PendingView {
             left_out: crate::requests::LeftOut::default(),
             not_allowed: Vec::new(),
             installation: InstallationCheck::Holds,
+            accepts_partial: true,
         }),
     )
 }

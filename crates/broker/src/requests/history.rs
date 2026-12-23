@@ -74,6 +74,8 @@ pub(crate) struct Details {
     pub revoked_at: Option<i64>,
     pub revoked_by: Option<String>,
     pub grant_expired: bool,
+    /// What the owner left out of this request when approving the rest of it.
+    pub withheld: Option<warden_broker_proto::Withheld>,
 }
 
 #[derive(Debug, Clone)]
@@ -101,11 +103,12 @@ const SELECT_HISTORY: &str = "
            g.not_after, g.revoked_at, g.revoked_by,
            CASE WHEN json_valid(g.view) THEN json_extract(g.view, '$.access.permissions') END
                AS permissions,
-           NOT json_valid(g.view) AS view_damaged
+           NOT json_valid(g.view) AS view_damaged, t.withheld
     FROM requests r
     LEFT JOIN automatic_decisions d ON d.request_id = r.id
     LEFT JOIN grants g ON g.agent = r.agent AND
         (g.id = d.grant_id OR (d.grant_id IS NULL AND g.request_id = r.id))
+    LEFT JOIN trimmed_approvals t ON t.request_id = r.id AND g.request_id = r.id
     LEFT JOIN github_request_refusals f ON f.request_id = r.id
     WHERE (?1 IS NULL OR r.agent = ?1)
       AND (?2 IS NULL OR r.id IN (SELECT request_id FROM history_repositories WHERE repository = ?2))
@@ -326,6 +329,7 @@ fn read_entry(row: &SqliteRow, now: i64) -> Result<HistoryEntry, RequestError> {
             permissions: row.try_get("permissions")?,
             revoked_by: row.try_get("revoked_by")?,
             grant_expired: revoked_at.is_none() && grant_expires.is_some_and(|end| end <= now),
+            withheld: super::trimmed::withheld(row)?,
         },
     })
 }

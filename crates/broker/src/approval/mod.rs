@@ -7,7 +7,9 @@
 //! request cannot produce. Every response carries a strict CSP; the only
 //! script is `/static/warden.js`.
 
-use axum::extract::{DefaultBodyLimit, FromRequestParts as _, Path, Query, Request, State};
+use axum::extract::{
+    DefaultBodyLimit, FromRequestParts as _, Path, Query, RawQuery, Request, State,
+};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -33,6 +35,7 @@ use self::decision::{
 use self::passkeys::PasskeyError;
 
 mod automatic;
+mod choose;
 mod decision;
 mod github_token;
 pub(crate) mod grant;
@@ -107,6 +110,7 @@ pub fn router(state: AppState) -> Router {
         .route("/automatic/{id}/delete", post(automatic::delete));
     Router::new()
         .route("/approve/{token}", get(approve_page))
+        .route("/approve/{token}/choose", get(choose::page))
         .route("/approve/{token}/begin", post(approve_begin))
         .route("/approve/{token}/finish", post(approve_finish))
         .route("/approve/{token}/automatic", get(automatic::for_request))
@@ -432,30 +436,51 @@ fn clock_wrong_page(state: &AppState) -> Option<Response> {
     wrong.then(|| (StatusCode::SERVICE_UNAVAILABLE, pages::clock_wrong()).into_response())
 }
 
-async fn approve_page(State(state): State<AppState>, Path(token): Path<String>) -> Response {
+/// The approval page of a request, or of what the choice in its address leaves of it.
+async fn approve_page(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Response {
     if let Some(wrong) = clock_wrong_page(&state) {
         return wrong;
     }
-    match state.requests.pending_for_token(&token).await {
-        Ok(view) => {
-            let can_remember = match state.requests.can_remember(&view.agent).await {
-                Ok(value) => value,
-                Err(e) => return internal_page("rule eligibility", &e),
-            };
-            pages::for_identity(
-                &view,
-                state.requests.link_hosts(),
-                state.clock.now(),
-                can_remember,
-            )
-            .into_response()
+    let read = choose::choice_in(query.as_deref());
+    let choice = read.as_ref().ok().and_then(Option::as_ref);
+    let view = match state.requests.pending_with_choice(&token, choice).await {
+        Ok(view) => view,
+        Err(RequestError::Rejected(why)) if choice.is_some() => {
+            return choose::refused(&token, choice, &why);
         }
-        Err(RequestError::NotFound) => match state.requests.is_cancelled(&token).await {
+        Err(e) => return no_page(&state, &token, e).await,
+    };
+    // Said only now, so that a link that no longer works says that first.
+    if let Err(why) = read {
+        return choose::refused(&token, None, why);
+    }
+    let can_remember = match state.requests.can_remember(&view.agent).await {
+        Ok(value) => value,
+        Err(e) => return internal_page("rule eligibility", &e),
+    };
+    pages::for_identity(
+        &view,
+        &token,
+        state.requests.link_hosts(),
+        state.clock.now(),
+        can_remember,
+    )
+    .into_response()
+}
+
+/// The page behind an approval link whose request could not be read, because of `error`.
+async fn no_page(state: &AppState, token: &str, error: RequestError) -> Response {
+    match error {
+        RequestError::NotFound => match state.requests.is_cancelled(token).await {
             Ok(true) => (StatusCode::NOT_FOUND, pages::cancelled()).into_response(),
             Ok(false) => (StatusCode::NOT_FOUND, pages::not_pending()).into_response(),
             Err(e) => internal_page("approve page", &e),
         },
-        Err(RequestError::Unavailable(detail)) => {
+        RequestError::Unavailable(detail) => {
             tracing::error!(error = %detail, "secret backend unavailable");
             (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -463,27 +488,25 @@ async fn approve_page(State(state): State<AppState>, Path(token): Path<String>) 
             )
                 .into_response()
         }
-        Err(RequestError::GithubUnavailable) => (
+        RequestError::GithubUnavailable => (
             StatusCode::SERVICE_UNAVAILABLE,
             pages::unavailable(GITHUB_UNAVAILABLE),
         )
             .into_response(),
-        Err(RequestError::UnreadableGrant(what)) => {
+        RequestError::UnreadableGrant(what) => {
             tracing::error!(error = %what, "refused beside an unreadable grant");
             (StatusCode::CONFLICT, pages::unreadable_grant(&what)).into_response()
         }
-        Err(
-            e @ (RequestError::UnknownTarget(_)
-            | RequestError::UnknownSecret(_)
-            | RequestError::TargetInvalid { .. }
-            | RequestError::SecretInvalid { .. }
-            | RequestError::Rejected(_)),
-        ) => (
+        e @ (RequestError::UnknownTarget(_)
+        | RequestError::UnknownSecret(_)
+        | RequestError::TargetInvalid { .. }
+        | RequestError::SecretInvalid { .. }
+        | RequestError::Rejected(_)) => (
             StatusCode::SERVICE_UNAVAILABLE,
             pages::unavailable(&e.to_string()),
         )
             .into_response(),
-        Err(e) => internal_page("approve page", &e),
+        e => internal_page("approve page", &e),
     }
 }
 

@@ -85,7 +85,7 @@ pub(super) fn not_approvable(view: &PendingView) -> Option<Html> {
 /// A permission as the page writes it: `name: level`. One in `extras` is marked
 /// as an extra, a write one more strongly than a read one; a sensitive one, which
 /// is always an extra, is in the danger colour instead of either.
-fn permission(permission: &Permission, extras: &[Permission]) -> Html {
+pub(super) fn permission(permission: &Permission, extras: &[Permission]) -> Html {
     let class = if permission.is_sensitive() {
         "perm sensitive"
     } else if !extras.contains(permission) {
@@ -346,8 +346,11 @@ pub(super) fn access(
             ..
         })
     );
+    let left_out = pending.map_or(0, |pending| pending.left_out.repositories.len());
     html! {
-        @if repos.len() > 1 {
+        @if left_out > 0 {
+            p.notice-count { (repos.len()) " of the " (repos.len() + left_out) " repositories asked for" }
+        } @else if repos.len() > 1 {
             p.notice-count { "This request covers " (repos.len()) " repositories" }
         }
         @if repos.is_empty() {

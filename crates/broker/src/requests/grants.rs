@@ -124,6 +124,7 @@ fn read_active(row: &SqliteRow) -> Result<ActiveGrant, RequestError> {
             .then(|| ReleaseProgress::of(row))
             .transpose()?,
         access: view.access,
+        withheld: super::trimmed::withheld(row)?,
         not_before: row.try_get("not_before")?,
         not_after: row.try_get("not_after")?,
         auto_approved: row.try_get("auto_approved")?,
@@ -277,8 +278,9 @@ impl Requests {
         let mut rows = sqlx::query(
             "SELECT g.id, g.agent, g.not_before, g.not_after, g.view, r.body, r.fingerprint, d.rule_id, \
              (r.device_read OR r.approval_token_hash LIKE 'automatic:%') AS auto_approved, \
-             s.tag_claimed_at, s.manifest_claimed_at, s.publish_claimed_at \
+             s.tag_claimed_at, s.manifest_claimed_at, s.publish_claimed_at, t.withheld \
              FROM grants g LEFT JOIN requests r ON r.id = g.request_id \
+             LEFT JOIN trimmed_approvals t ON t.request_id = g.request_id \
              LEFT JOIN release_steps s ON s.grant_id = g.id \
              LEFT JOIN automatic_decisions d ON d.grant_id = g.id AND d.reused = 0 \
              WHERE g.rowid IN (SELECT rowid FROM grants WHERE revoked_at IS NULL AND not_after > ? \

@@ -3,6 +3,7 @@
 //! is compared with.
 
 mod changed;
+mod pages;
 mod renewed;
 
 use axum::http::StatusCode;

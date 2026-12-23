@@ -391,6 +391,8 @@ pub struct ActiveGrant {
     pub not_after: i64,
     /// Which steps have been claimed, for a release grant; `None` for other kinds.
     pub release: Option<ReleaseProgress>,
+    /// What the owner left out of the request when approving it, if anything.
+    pub withheld: Option<warden_broker_proto::Withheld>,
     pub(crate) auto_approved: bool,
     pub(crate) automatic_rule: Option<Id>,
 }

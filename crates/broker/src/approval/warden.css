@@ -58,9 +58,24 @@ font-size:14px;font-weight:700;border:1.5px solid}
 .replaces strong{display:inline-flex;align-items:flex-start;gap:6px}
 .replaces strong svg,.badge svg{margin-top:4px}
 .badge svg,.replaces strong svg{flex:none}
-.also-live{margin:0;display:flex;flex-direction:column;gap:4px;background:var(--soft);color:var(--soft-ink);border-radius:10px;padding:8px 10px}
-.also-live ul{margin:0;padding-left:1.2em;display:flex;flex-direction:column;gap:2px}
+.also-live,.left-out{margin:0;display:flex;flex-direction:column;gap:4px;background:var(--soft);color:var(--soft-ink);border-radius:10px;padding:8px 10px;overflow-wrap:anywhere}
+:is(.also-live,.left-out) ul{margin:0;padding-left:1.2em;display:flex;flex-direction:column;gap:2px}
 .also-live .detail{color:inherit}
+.left-out code{word-break:normal}
+.already-held{margin:0}
+.choice-links{display:flex;flex-wrap:wrap;gap:0 20px}
+/* Choosing what to allow: a full-height row for each tick, and Review in reach while the list scrolls. */
+.choose form{display:flex;flex-direction:column;flex:1;gap:14px}
+.choices p{margin:8px 0}
+.choice{display:flex;align-items:flex-start;gap:12px;min-height:44px;padding:10px 0;border-top:1px solid var(--line);cursor:pointer}
+.choice:has(input:disabled){cursor:default}
+.choice input{flex:none;width:24px;height:24px;margin:0;accent-color:var(--primary);color-scheme:light dark}
+.choice input:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.choice>span{min-width:0;overflow-wrap:anywhere}
+.choice code{word-break:normal}
+.choice .detail{display:block}
+.choose .actions{position:sticky;bottom:0;padding-block:12px;background:var(--surface);border-top:1px solid var(--line)}
+.choose .btns{grid-template-columns:repeat(2,minmax(0,1fr))}
 .cannot{display:block}
 .warning{background:var(--warn-bg);color:var(--warn-ink);border:1px solid var(--warn-line);border-radius:10px;padding:12px 14px;margin:12px auto 0;width:calc(100% - 32px);max-width:42rem}
 main.wide>.warning{margin:0 0 16px;width:auto;max-width:none}

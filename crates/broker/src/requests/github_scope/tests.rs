@@ -27,6 +27,7 @@ fn pending(permissions: StoredPermissions, replaces: Vec<ReplacedGrant>) -> Gith
         left_out: LeftOut::default(),
         not_allowed: Vec::new(),
         installation: InstallationCheck::Holds,
+        accepts_partial: true,
     }
 }
 

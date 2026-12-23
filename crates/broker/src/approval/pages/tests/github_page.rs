@@ -404,6 +404,7 @@ fn legacy_request_never_says_unreadable() {
             left_out: crate::requests::LeftOut::default(),
             not_allowed: Vec::new(),
             installation: InstallationCheck::Unreadable,
+            accepts_partial: true,
         }),
     );
     let html = page(&view);

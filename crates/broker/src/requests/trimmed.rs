@@ -298,13 +298,17 @@ pub(super) fn never_granted(row: &SqliteRow) -> Result<NeverGranted, RequestErro
 /// holds in its `withheld` column. It is never part of the stored grant: a rule can give
 /// the same grant to a later request, which lost nothing.
 pub(super) fn grant_told(row: &SqliteRow, view: &str) -> Result<GrantView, RequestError> {
-    let withheld: Option<String> = row.try_get("withheld")?;
     Ok(GrantView {
-        withheld: withheld
-            .map(|text| serde_json::from_str(&text))
-            .transpose()?,
+        withheld: withheld(row)?.map(Box::new),
         ..serde_json::from_str(view)?
     })
+}
+
+/// What the owner left out of a request, from the `withheld` column of `row`; `None` when
+/// nothing was.
+pub(super) fn withheld(row: &SqliteRow) -> Result<Option<Withheld>, RequestError> {
+    let stored: Option<String> = row.try_get("withheld")?;
+    Ok(stored.map(|text| serde_json::from_str(&text)).transpose()?)
 }
 
 #[cfg(test)]

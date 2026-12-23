@@ -129,6 +129,39 @@ fn extras_kept(
     Ok(kept.filter(|extras| !extras.is_only_metadata()))
 }
 
+/// What `choice` names of the `repositories` and `permissions` asked for, whether or not
+/// that is enough to approve.
+///
+/// # Errors
+/// [`RequestError::Rejected`] with [`NOT_ASKED`] unless each item was asked for, exactly
+/// so, and is named once.
+pub(super) fn named_once(
+    repositories: &[super::ScopedRepository],
+    permissions: &PermissionSet,
+    choice: &Choice,
+) -> Result<(BTreeSet<u64>, Vec<Permission>), RequestError> {
+    let mut ids = BTreeSet::new();
+    for id in &choice.repositories {
+        if !repositories.iter().any(|r| r.id == *id) || !ids.insert(*id) {
+            return Err(refused(NOT_ASKED));
+        }
+    }
+    let mut named: Vec<Permission> = Vec::new();
+    for item in &choice.permissions {
+        // The item asked for that is written exactly so.
+        let asked = item
+            .parse::<Permission>()
+            .ok()
+            .and_then(|item| permissions.iter().find(|asked| *asked == item))
+            .ok_or_else(|| refused(NOT_ASKED))?;
+        if named.contains(&asked) {
+            return Err(refused(NOT_ASKED));
+        }
+        named.push(asked);
+    }
+    Ok((ids, named))
+}
+
 impl Asked {
     /// Everything that was asked.
     pub(super) fn whole(self) -> Kept {
@@ -153,25 +186,9 @@ impl Asked {
         if self.resolution.scope().is_none() {
             return Err(refused(NOT_RESOLVED));
         }
-        let mut ids = BTreeSet::new();
-        for id in &choice.repositories {
-            if !asked.iter().any(|r| r.id == *id) || !ids.insert(*id) {
-                return Err(refused(NOT_ASKED));
-            }
-        }
+        let (ids, chosen) = named_once(asked, &self.permissions.full, choice)?;
         let full: Vec<Permission> = self.permissions.full.iter().collect();
-        let mut names = BTreeSet::new();
-        for item in &choice.permissions {
-            // The item asked for that is written exactly so.
-            let kept = item
-                .parse::<Permission>()
-                .ok()
-                .and_then(|item| full.iter().find(|asked| **asked == item))
-                .ok_or_else(|| refused(NOT_ASKED))?;
-            if !names.insert(kept.name()) {
-                return Err(refused(NOT_ASKED));
-            }
-        }
+        let mut names: BTreeSet<&str> = chosen.iter().map(Permission::name).collect();
         names.remove("metadata");
         if ids.is_empty() || names.is_empty() {
             return Err(refused(LEAVE_ONE));
