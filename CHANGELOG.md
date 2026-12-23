@@ -24,20 +24,6 @@ All notable changes to this project are recorded here. The format follows
   setup by 0.27 or earlier can be undone too, also after this version's setup ran over it, but what
   it replaced was not recorded: undo names what it removed and says when commits are now unsigned.
   It also names another global file, or an included one, that still holds warden's settings.
-- `warden setup git --undo`, with or without `--local`, and `warden setup github --undo` take
-  the setup out again. They put back what setup replaced, leave what was changed since and say
-  what they did. `setup git` now records in the same git configuration file what it replaced,
-  and `setup github` keeps the helpers and the `useHttpPath` it found, where git ignores them.
-  `setup git --undo` goes by the file that setup wrote alone. It leaves `gpg.format` and
-  `commit.gpgsign` as they are if you set a signer of your own there since, and prints the commands
-  that reset them, also after setup ran again. It names the files included from there that set how
-  commits are signed, as signing may have changed there, prints the commands that turn it on
-  again, and says how to check other repositories.
-  Neither undo changes anything when a global configuration file cannot be read, and neither `setup
-  git` nor its undo does when what setup recorded there was damaged. A setup by 0.27 or
-  earlier can be undone too, also after this version's setup ran over it, but what it replaced
-  was not recorded: undo names what it removed and says when commits are now unsigned. It also
-  names another global file, or an included one, that still holds warden's settings.
 - The owner gets a notification when warden refuses the audit log because it was cut,
   replaced or changed, and another kind when the log could not be checked or written for
   5 minutes, as with a full disk or a lock that is never released: when it begins and once
@@ -216,6 +202,14 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- One damaged entry in the database no longer makes the Pending, Access, History or Automatic
+  approvals page fail. It is shown as unreadable, with its id where that can be read, and the
+  others as before. An unreadable grant can be revoked, a request denied and a rule removed. When
+  the id of a grant or request is damaged too, the page says how else to end it. Nothing
+  unreadable can be approved, and while a rule or an agent cannot be read, rules can only be
+  paused or removed.
+- Removing a rule works when its revision is damaged, or the request that a grant of it names.
+  The audit log then gives revision 0 for a revision that cannot be read.
 - A server that does not start because a live grant or a pending request in its database is
   damaged says which one and what to do, instead of only `malformed JSON`.
 - An error about a stored request, grant, waiting audit entry or passkey that cannot be read back

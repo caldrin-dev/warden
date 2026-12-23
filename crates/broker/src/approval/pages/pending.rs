@@ -6,9 +6,9 @@ use warden_broker_proto::Access;
 
 use super::{
     Chip, Nav, clock, destination_access, empty_icon, end_state_parts, fingerprint_forms, icon,
-    key_icon, layout, server_clock, stated_fields, window_words,
+    key_icon, layout, server_clock, stated_fields, unreadable, window_words,
 };
-use crate::requests::{LinkHosts, PendingEntry, is_unusable};
+use crate::requests::{LinkHosts, PendingEntry, PendingList, is_unusable};
 
 /// What `entry` asks for when its current policy could not be read. It claims
 /// nothing about whether the access can modify anything: the approval page does
@@ -111,12 +111,24 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
     }
 }
 
-/// Every request waiting for a decision, soonest expiry first. `data-pending` is
-/// what the script refreshes, from the empty state as well, so both forms have
-/// the notices, which it keeps when it replaces this `main`.
+/// [`pending_page`] of requests that can all be read, for page fixtures.
+#[cfg(test)]
+pub(in crate::approval) fn pending(entries: &[PendingEntry], hosts: &LinkHosts, now: i64) -> Html {
+    let list = PendingList {
+        readable: entries.to_vec(),
+        unreadable: Vec::new(),
+    };
+    pending_page(&list, hosts, now)
+}
+
+/// Every request waiting for a decision, soonest expiry first, and then those that
+/// cannot be read. `data-pending` is what the script refreshes, from the empty state as
+/// well, so both forms have the notices, which it keeps when it replaces this `main`. It
+/// is a `list` only with a card the script can follow, which takes an id: the script
+/// asks again for a list that has none.
 #[must_use]
-pub fn pending(entries: &[PendingEntry], hosts: &LinkHosts, now: i64) -> Html {
-    if entries.is_empty() {
+pub fn pending_page(list: &PendingList, hosts: &LinkHosts, now: i64) -> Html {
+    if list.readable.is_empty() && list.unreadable.is_empty() {
         let parts = end_state_parts(
             &Chip {
                 icon: empty_icon(),
@@ -136,17 +148,21 @@ pub fn pending(entries: &[PendingEntry], hosts: &LinkHosts, now: i64) -> Html {
         };
         return layout("Pending requests", Some(Nav::Pending), true, &content);
     }
+    let followed =
+        !list.readable.is_empty() || list.unreadable.iter().any(|entry| entry.id.is_some());
     let content = html! {
-        main.wide data-pending="list" data-clock=[server_clock::mark(now)] {
+        main.wide data-pending=(if followed { "list" } else { "empty" })
+            data-clock=[server_clock::mark(now)] {
             h1 { "Pending requests" }
             (server_clock::warning(now, "You can still deny these requests."))
-            @if !is_unusable(now) {
+            @if !is_unusable(now) && !list.readable.is_empty() {
                 p.lead {
                     "Review replaces the link in the notification."
                 }
             }
             (notices())
-            @for entry in entries { (card(entry, hosts, now)) }
+            @for entry in &list.readable { (card(entry, hosts, now)) }
+            @for entry in &list.unreadable { (unreadable::request(entry)) }
         }
     };
     layout("Pending requests", Some(Nav::Pending), true, &content)

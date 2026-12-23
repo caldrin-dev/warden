@@ -10,6 +10,7 @@ use warden_broker_proto::{Access, AgentName, Id, Window};
 
 use super::github_permissions::{check_extras, extras_slot, full_set, not_allowed_text};
 use super::github_scope::{Resolution, resolution_of};
+use super::grants::revoke_request_of;
 use super::revocation::{StoredEntries, commit_with_entries};
 use super::transition::detached;
 use super::{
@@ -21,9 +22,11 @@ use crate::{audit::AuditEvent, github_app};
 mod file;
 mod issue;
 pub(crate) use file::FileEntry;
+mod listed;
 mod scheduled;
 mod scope;
 
+pub(crate) use listed::{RuleList, UnreadableRule};
 pub(crate) use scope::{
     ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleTarget,
 };
@@ -204,18 +207,6 @@ impl Requests {
             && scope.agent == *agent
             && presented == Some(scope.key_fingerprint.as_str())
             && enrolled.as_ref() == Some(&scope.key_fingerprint))
-    }
-
-    pub(crate) async fn automatic_rules(&self) -> Result<Vec<Rule>, RequestError> {
-        sqlx::query(
-            "SELECT * FROM current_automatic_rules WHERE state != 'deleted'
-             ORDER BY agent, repository, extras",
-        )
-        .fetch_all(&self.pool)
-        .await?
-        .iter()
-        .map(Rule::from_row)
-        .collect()
     }
 
     pub(crate) async fn automatic_rule(&self, id: &Id) -> Result<Rule, RequestError> {
@@ -517,11 +508,13 @@ impl Requests {
     ) -> Result<StoredEntries, RequestError> {
         let mut tx = begin(&self.pool).await?;
         let now = self.clock.now();
+        // A damaged revision must not keep the rule from ending: it is recorded as 0,
+        // which no rule has.
         let revision = sqlx::query_scalar(
             "UPDATE automatic_rules SET state = ?, generation = generation + 1
              WHERE id = ? AND state != 'deleted'
                AND (?3 IS NULL OR (generation = ?3 AND state = 'enabled'))
-             RETURNING revision",
+             RETURNING iif(typeof(revision) = 'integer', revision, 0)",
         )
         .bind(state)
         .bind(id.as_str())
@@ -546,7 +539,9 @@ impl Requests {
         for revoked in affected {
             self.sessions.revoke_grant(&revoked.grant);
             self.proxy_calls.revoke_grant(&revoked.grant);
-            self.bus.publish(&revoked.request);
+            if let Some(request) = &revoked.request {
+                self.bus.publish(request);
+            }
         }
     }
 
@@ -767,7 +762,8 @@ async fn store_versions(
 
 struct Revoked {
     grant: Id,
-    request: Id,
+    /// `None` if the grant's record of it is damaged.
+    request: Option<Id>,
 }
 
 async fn end_rule_grants(
@@ -789,11 +785,7 @@ async fn end_rule_grants(
     .await?;
     let mut affected = Vec::new();
     for row in rows {
-        let request: Id = parse(&row, "request_id")?;
-        sqlx::query("UPDATE requests SET status = 'revoked' WHERE id = ? AND status = 'approved'")
-            .bind(request.as_str())
-            .execute(&mut *conn)
-            .await?;
+        let request = revoke_request_of(&mut *conn, &row).await?;
         let grant: Id = parse(&row, "id")?;
         events.push(AuditEvent::GrantRevoked {
             grant_id: grant.clone(),

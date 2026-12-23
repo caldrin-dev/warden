@@ -110,20 +110,24 @@ const SELECT_HISTORY: &str = "
     WHERE (?1 IS NULL OR r.agent = ?1)
       AND (?2 IS NULL OR r.id IN (SELECT request_id FROM history_repositories WHERE repository = ?2))
       AND (?3 IS NULL OR d.rule_id = ?3)
-      AND (?4 IS NULL OR (r.created_at, r.id) < (?4, ?5))
-      AND CASE ?6
+      AND (?4 IS NULL OR (r.created_at, r.id) <
+        ((SELECT created_at FROM requests WHERE id = ?4), ?4))
+      AND CASE ?5
         WHEN '' THEN 1
         WHEN 'automatic' THEN r.device_read OR (d.rule_id IS NOT NULL AND NOT d.reused AND r.approval_token_hash LIKE 'automatic:%')
         WHEN 'reused' THEN d.reused
-        WHEN 'expired' THEN r.status = 'expired' OR (g.revoked_at IS NULL AND g.not_after <= ?7)
+        WHEN 'expired' THEN r.status = 'expired' OR (g.revoked_at IS NULL AND g.not_after <= ?6)
         WHEN 'approved' THEN r.status IN ('approved', 'revoked') AND g.id IS NOT NULL
-        ELSE outcome = ?6 END
-      AND (?9 IS NULL OR r.id = ?9)
-    ORDER BY r.created_at DESC, r.id DESC LIMIT ?8";
+        ELSE outcome = ?5 END
+      AND (?8 IS NULL OR r.id = ?8)
+    ORDER BY r.created_at DESC, r.id DESC LIMIT ?7";
 
 /// A stored request as History shows it: its entry, or for one that cannot be read back,
 /// its id if that can be told.
 pub(crate) type Listed = Result<HistoryEntry, Option<Id>>;
+
+/// A limited request as History shows it, or the number of one that cannot be read back.
+pub(crate) type ListedLimited = Result<Limited, i64>;
 
 impl Requests {
     /// Most recent stored requests, newest first.
@@ -162,17 +166,15 @@ impl Requests {
         filter: &Filter,
         limit: u32,
     ) -> Result<(Vec<SqliteRow>, i64), RequestError> {
-        let before = if let Some(id) = &filter.before {
-            Some(
-                sqlx::query_scalar::<_, i64>("SELECT created_at FROM requests WHERE id = ?")
-                    .bind(id.as_str())
-                    .fetch_optional(&self.pool)
-                    .await?
-                    .ok_or(RequestError::NotFound)?,
-            )
-        } else {
-            None
-        };
+        // Its time stays in the database, which compares it as it sorts it: a damaged one
+        // has its place in the list too.
+        if let Some(id) = &filter.before {
+            sqlx::query("SELECT 1 FROM requests WHERE id = ?")
+                .bind(id.as_str())
+                .fetch_optional(&self.pool)
+                .await?
+                .ok_or(RequestError::NotFound)?;
+        }
         let agent = parse_filter::<AgentName>(&filter.agent)?;
         let repo = parse_filter::<RepoName>(&filter.repository)?;
         if !OUTCOMES.iter().any(|(value, _)| *value == filter.outcome) {
@@ -184,7 +186,6 @@ impl Requests {
             .bind(agent.as_ref().map(AgentName::as_str))
             .bind(repo.as_ref().map(RepoName::as_str))
             .bind(filter.rule.as_ref().map(Id::as_str))
-            .bind(before)
             .bind(filter.before.as_ref().map(Id::as_str))
             .bind(&filter.outcome)
             .bind(now)
@@ -195,11 +196,13 @@ impl Requests {
         Ok((rows, now))
     }
 
+    /// The times an agent went over its limits, latest first. As in
+    /// [`Requests::filtered_history`], one that cannot be read back keeps its place.
     pub(crate) async fn limited_history(
         &self,
         filter: &Filter,
         limit: u32,
-    ) -> Result<Vec<Limited>, RequestError> {
+    ) -> Result<Vec<ListedLimited>, RequestError> {
         let agent = parse_filter::<AgentName>(&filter.agent)?;
         sqlx::query(
             "SELECT id, agent, created_at, pending, rate FROM request_limit_history
@@ -215,13 +218,12 @@ impl Requests {
         .await?
         .iter()
         .map(|row| {
-            Ok(Limited {
-                id: row.try_get("id")?,
-                agent: parse(row, "agent")?,
-                created_at: row.try_get("created_at")?,
-                pending: row.try_get("pending")?,
-                rate: row.try_get("rate")?,
-            })
+            // The table's own row number, which is a number whatever else is damaged.
+            let id: i64 = row.try_get("id")?;
+            Ok(read_limited(row, id).map_err(|_| {
+                tracing::error!(entry = id, "a limited request cannot be read back");
+                id
+            }))
         })
         .collect()
     }
@@ -266,6 +268,16 @@ where
             .map(Some)
             .map_err(|e: T::Err| RequestError::Rejected(e.to_string()))
     }
+}
+
+fn read_limited(row: &SqliteRow, id: i64) -> Result<Limited, RequestError> {
+    Ok(Limited {
+        id,
+        agent: parse(row, "agent")?,
+        created_at: row.try_get("created_at")?,
+        pending: row.try_get("pending")?,
+        rate: row.try_get("rate")?,
+    })
 }
 
 fn read_entry(row: &SqliteRow, now: i64) -> Result<HistoryEntry, RequestError> {

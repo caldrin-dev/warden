@@ -30,6 +30,7 @@ mod stated;
 mod stated_tests;
 #[cfg(test)]
 mod tests;
+mod unreadable;
 
 pub use self::approve::approve;
 pub(super) use self::approve::for_identity;
@@ -42,7 +43,9 @@ pub(super) use self::grants::access_page;
 use self::grants::{access, grants};
 pub(super) use self::history::filtered as history_filtered;
 pub use self::history::history;
-pub use self::pending::pending;
+#[cfg(test)]
+use self::pending::pending;
+pub use self::pending::pending_page;
 pub use self::server_clock::clock_wrong;
 use self::stated::stated_fields;
 

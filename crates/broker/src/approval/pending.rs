@@ -43,7 +43,8 @@ struct LivePending {
 #[derive(Serialize)]
 struct LiveRequest {
     id: Id,
-    /// Seconds until it expires, unless the server's clock cannot tell.
+    /// Seconds until it expires, unless the server's clock cannot tell or its expiry
+    /// cannot be read.
     remaining: Option<i64>,
 }
 
@@ -57,8 +58,14 @@ fn refusal(error: &RequestError) -> Response {
 /// `GET /pending`.
 pub(super) async fn page(State(state): State<AppState>) -> Response {
     match state.requests.pending_requests().await {
-        Ok(entries) => {
-            pages::pending(&entries, state.requests.link_hosts(), state.clock.now()).into_response()
+        Ok(list) => {
+            for request in &list.unreadable {
+                // Without the parser's error, which can quote the record.
+                let id = request.id.as_ref().map(Id::as_str);
+                tracing::warn!(id, "a pending request cannot be read");
+            }
+            pages::pending_page(&list, state.requests.link_hosts(), state.clock.now())
+                .into_response()
         }
         Err(e) => internal_page("pending page", &e),
     }
@@ -76,7 +83,9 @@ pub(super) async fn live(State(state): State<AppState>) -> Response {
                 .into_iter()
                 .map(|(id, expires_at)| LiveRequest {
                     id,
-                    remaining: now.map(|now| (expires_at - now).max(0)),
+                    remaining: now
+                        .zip(expires_at)
+                        .map(|(now, expires_at)| expires_at.saturating_sub(now).max(0)),
                 })
                 .collect(),
         })

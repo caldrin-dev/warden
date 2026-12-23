@@ -1,7 +1,7 @@
 //! Exact rule matching, agent revocation and owner removal.
 
 #[path = "../common/automatic.rs"]
-mod ceremony;
+pub(super) mod ceremony;
 
 use axum::http::{Method, StatusCode};
 use serde_json::json;

@@ -401,6 +401,45 @@ async fn a_rule_stopped_while_the_file_is_reconciled_needs_no_reduction() {
     }
 }
 
+/// A rule in a damaged database cannot be cut to the file. The other one is, and the page
+/// still comes up to remove either, but offers nothing that would add access.
+#[tokio::test]
+async fn a_damaged_rule_keeps_neither_the_file_from_the_others_nor_the_page_from_removing_it() {
+    let (broker, _upstream, _dir, path) = two_rules().await;
+    let pool = &broker.state().pool;
+    let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules WHERE agent = ?")
+        .bind(AGENT)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE automatic_rule_versions SET scope = 'planted' WHERE rule_id = ?")
+        .bind(&rule)
+        .execute(pool)
+        .await
+        .unwrap();
+    std::fs::write(&path, "github = []").unwrap();
+
+    let page = broker.get("/automatic").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(page.body.matches("Unreadable").count(), 1, "{}", page.body);
+    assert!(page.body.contains("Needs review"), "{}", page.body);
+    for absent in ["planted", "rule-form", "Edit rule", "Review and enable"] {
+        assert!(!page.body.contains(absent), "{absent}: {}", page.body);
+    }
+    let stopped = broker.audit_events("automatic_rule_stopped");
+    assert_eq!(stopped.len(), 1, "{stopped:?}");
+    assert_ne!(stopped[0]["rule_id"], json!(rule));
+
+    let removed = broker
+        .post_json(&format!("/automatic/{rule}/delete"), &json!({}))
+        .await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+    let page = broker.get("/automatic").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(!page.body.contains("Unreadable"), "{}", page.body);
+    assert!(page.body.contains("rule-form"), "{}", page.body);
+}
+
 /// An answer about a rule's version or file entry names that, not a request.
 #[tokio::test]
 async fn a_missing_version_or_file_entry_is_not_answered_as_a_request() {
