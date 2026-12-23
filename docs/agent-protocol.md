@@ -691,8 +691,9 @@ Responses:
 GitHub token request only if your client reads
 [`withheld`](#7-using-a-grant) and can use such a grant. Like every query it is covered by
 the signature. It is not part of the request: the fingerprint is the same with and without
-it. A broker that does not let the owner leave anything out ignores it. The CLI sends it
-with every GitHub token request.
+it. It is about repositories only: the owner can leave out a permission for any client, and
+`access` and `withheld` show it. A broker that does not let the owner leave anything out
+ignores it. The CLI sends it with every GitHub token request.
 
 **Only one pending request per agent and target (or secret and scope).**
 If one is already pending, the broker answers `201` with *that* request's
@@ -1246,7 +1247,7 @@ sees the truth. A client that reads it should:
 - treat a repository or an extra permission that was asked for, is not in `access` and is
   not named in `withheld` as an error, and revoke the grant, as the CLI does. The CLI also
   refuses a grant with an extra permission it did not ask for, and one with `withheld` that
-  covers a repository it did not ask for or that still holds what `withheld` names.
+  covers or names a repository it did not ask for or that still holds what `withheld` names.
 
 Keep a record of each grant (id, kind, `not_after`) so you can use and
 revoke it. Drop it when it expires; `GET /v1/grants` is the broker's view.
