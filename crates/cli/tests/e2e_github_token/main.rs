@@ -27,6 +27,7 @@ mod offline;
 mod old_broker;
 mod scheduled;
 mod stable_path;
+mod undo;
 
 const AGENT: &str = "build-agent";
 const TOKEN: &str = "ghs_e2eToken0123456789";

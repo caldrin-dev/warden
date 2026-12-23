@@ -8,6 +8,36 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `warden setup git --undo`, with or without `--local`, and `warden setup github --undo` take
+  the setup out again. They put back what setup replaced, leave what was changed since and say
+  what they did. `setup git` now records in the same git configuration file what it replaced,
+  and `setup github` keeps the helpers and the `useHttpPath` it found, where git ignores them.
+  `setup git --undo` goes by the file that setup wrote alone. It leaves `gpg.format` and
+  `commit.gpgsign` as they are if you set a signer of your own there since, and prints the commands
+  that reset them, also after setup ran again. It names the files included from there that set how
+  commits are signed, as signing may have changed there, prints the commands that turn it on
+  again, and says how to check other repositories.
+  Neither undo changes anything when a global configuration file cannot be read, and neither `setup
+  git` nor its undo does when what setup recorded there was damaged, or no longer says which signing
+  program setup wrote and that is not certain: they print the commands that say it. Undo takes out
+  any signing program called `warden`, unless you said with such a command that setup wrote none. A
+  setup by 0.27 or earlier can be undone too, also after this version's setup ran over it, but what
+  it replaced was not recorded: undo names what it removed and says when commits are now unsigned.
+  It also names another global file, or an included one, that still holds warden's settings.
+- `warden setup git --undo`, with or without `--local`, and `warden setup github --undo` take
+  the setup out again. They put back what setup replaced, leave what was changed since and say
+  what they did. `setup git` now records in the same git configuration file what it replaced,
+  and `setup github` keeps the helpers and the `useHttpPath` it found, where git ignores them.
+  `setup git --undo` goes by the file that setup wrote alone. It leaves `gpg.format` and
+  `commit.gpgsign` as they are if you set a signer of your own there since, and prints the commands
+  that reset them, also after setup ran again. It names the files included from there that set how
+  commits are signed, as signing may have changed there, prints the commands that turn it on
+  again, and says how to check other repositories.
+  Neither undo changes anything when a global configuration file cannot be read, and neither `setup
+  git` nor its undo does when what setup recorded there was damaged. A setup by 0.27 or
+  earlier can be undone too, also after this version's setup ran over it, but what it replaced
+  was not recorded: undo names what it removed and says when commits are now unsigned. It also
+  names another global file, or an included one, that still holds warden's settings.
 - The owner gets a notification when warden refuses the audit log because it was cut,
   replaced or changed, and another kind when the log could not be checked or written for
   5 minutes, as with a full disk or a lock that is never released: when it begins and once
@@ -184,6 +214,17 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `warden doctor` recognizes the signing program that `warden setup git` recorded whatever its
+  file is called. With one not called `warden` it said that git does not sign through warden.
+- `warden setup git` checks which signing settings git goes by once it is done. When git reads
+  another value after warden's, as from `config.worktree` or an included file, it names the
+  setting and its file and exits 1. `warden doctor` names it too, where it suggested a command
+  that changed nothing. In a repository whose own configuration keeps it from signing through a
+  global setup, setup says so instead of claiming that commits are now signed, and doctor passes
+  and names the setting, as that is a choice. Where warden was set up in the repository itself,
+  doctor fails, also when the signing program was changed since.
+- `warden doctor` and `warden setup github` no longer report that they could not check when
+  `useHttpPath` for a host other than GitHub is not a boolean.
 - A `warden request api`, `signing` or `release` that is approved with another grant than
   the one asked for, or with an API grant that has already ended by this machine's clock, now
   revokes that grant if the request created it. If the revoke fails, the error says that the

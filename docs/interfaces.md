@@ -48,14 +48,14 @@ specified. Interfaces with a reference of their own are linked, not repeated.
 | Certificate targets | Nothing: the agent's `ssh` connects, and warden never does | A certificate, presented by the agent | [SSH targets](ssh-targets.md) |
 | OpenSSH tools on the agent's machine | The CLI runs `ssh` and `ssh-agent`, and talks to `ssh-agent` sockets | Keys, and data to sign | [One-time setup](agent-usage.md#one-time-setup) |
 | `git` on the agent's machine | `warden setup github` runs `git config` to set the credential helper, globally or with `--local` for one repository, and `warden doctor` reads it. Git runs `warden git-credential` for `https://github.com`. | Settings, and git's credential lines | [GitHub tokens](agent-usage.md#github-tokens) |
-| `git` and `ssh-keygen` on the agent's machine | `warden setup git` runs `git config`. Git runs `warden` as its signing program, which sends every `-Y` operation except signing on to `ssh-keygen` as it is. | Settings, and what git asked to verify | [Signing commits](agent-usage.md#signing-commits) |
+| `git` and `ssh-keygen` on the agent's machine | `warden setup git` runs `git config`, also to undo it and to record in `[warden "<setting>"]` sections what it replaced. Git runs `warden` as its signing program, which sends every `-Y` operation except signing on to `ssh-keygen` as it is. | Settings, and what git asked to verify | [Signing commits](agent-usage.md#signing-commits) |
 | Claude Code on the agent's machine | `warden setup claude` runs `claude plugin` to add this repository's marketplace, pinned to the CLI's release tag, and to install and update the `warden` plugin. The plugin's hooks run `warden hook session-start` and `warden hook check`, which read Claude Code's hook event as JSON on standard input and answer on standard output. | Plugin commands; hook events and answers | [The Claude Code plugin](agent-usage.md#the-claude-code-plugin) |
 
 ## What warden writes
 
 | Output | Format | Reference |
 |---|---|---|
-| Audit log | One JSON object per line, in a hash chain: `{"seq","ts","prev","event","hash"}`. `event` has a `type`. The types are in [`audit.rs`](../crates/broker/src/audit.rs). | [Audit log](design.md#11-audit-log), `warden-server audit verify` |
+| Audit log | One JSON object per line, in a hash chain: `{"seq","ts","prev","event","hash"}`. `event` has a `type`. The types are in [`audit/event.rs`](../crates/broker/src/audit/event.rs). | [Audit log](design.md#11-audit-log), `warden-server audit verify` |
 | `~/.local/bin/gh` and `github-token.json` | `warden setup github` writes a `gh` wrapper. Key and bearer logins cache tokens by repository and permission set in the state directory (0600). Devices use broker memory. | [GitHub tokens](agent-usage.md#github-tokens) |
 | Standard output | Logs (`RUST_LOG`), and each audit entry again under the target `audit` | [Server data](configuration.md#server-data) |
 | SQLite database | Internal; it may change between releases, with one-way migrations | [Backups and upgrades](deployment.md#9-backups-and-upgrades) |

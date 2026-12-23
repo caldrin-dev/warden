@@ -10,7 +10,7 @@
 //! could-not-check.
 
 pub mod github;
-mod signing;
+pub mod signing;
 
 use anyhow::Error;
 use url::Url;
@@ -19,7 +19,7 @@ use warden_broker_proto::signing::PROTOCOL;
 use warden_broker_proto::{GrantAccess, InfoResponse};
 use zeroize::Zeroizing;
 
-use self::signing::{GIT_SIGNING, GitSigning, SigningState, git_signing_check, through_warden};
+use self::signing::{GIT_SIGNING, GitSigning, SigningState, git_signing_check};
 use crate::client::{CallError, Client, fetch_info};
 use crate::config::{self, Config};
 use crate::hook;
@@ -226,7 +226,7 @@ async fn checks(probes: &impl Probes) -> Vec<Check> {
         )
     });
     let git = probes.git_signing();
-    let state = if through_warden(&git) && credential.is_ok() {
+    let state = if git.through_warden && credential.is_ok() {
         Some(probes.signing_state(&config).await)
     } else {
         None
@@ -498,6 +498,7 @@ mod tests {
             format: Some("ssh".to_owned()),
             key: Some("key::ssh-ed25519 AAAA".to_owned()),
             sign_commits: Some("true".to_owned()),
+            through_warden: true,
             ..GitSigning::default()
         }
     }

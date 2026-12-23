@@ -15,6 +15,13 @@ use tempfile::TempDir;
 use warden_broker::testkit::{CapturingNotifier, ClosedPort, TestBroker};
 use warden_broker_proto::Window;
 
+mod damaged;
+mod interrupted;
+mod other_signers;
+mod repeated;
+mod restored;
+mod undo;
+
 const AGENT: &str = "build-agent";
 const EMAIL: &str = "build-agent@example.com";
 
@@ -607,7 +614,19 @@ fn refusal(dir: &Path) -> Option<String> {
 /// chain of directories passes the rule warden applies; a link in a directory others can
 /// write, such as `/tmp`, is rightly not recorded. When neither passes, the test fails and
 /// names each, rather than passing without testing the rule or weakening it.
+///
+/// Nor does warden record a link to a program below a directory that everyone can write, so
+/// a checkout in one fails the test here, which says so.
 fn linked_cli() -> (TempDir, PathBuf) {
+    let built = fs::canonicalize(env!("CARGO_BIN_EXE_warden")).unwrap();
+    for entry in built.ancestors() {
+        assert!(
+            fs::metadata(entry).unwrap().mode() & 0o002 == 0,
+            "this test needs a build directory elsewhere: everyone can write {}, so warden \
+             rightly records no link to a program below it",
+            entry.display()
+        );
+    }
     let candidates = [
         PathBuf::from(env!("CARGO_TARGET_TMPDIR")),
         std::env::temp_dir(),

@@ -8,12 +8,12 @@
 //! hash covers. Events carry only ids, names, fingerprints and free-text
 //! summaries; they must never contain secrets.
 
-use std::fs::{File, Metadata, TryLockError};
+use std::fs::{File, Metadata};
 use std::io::Write as _;
-use std::os::unix::fs::{FileExt as _, MetadataExt as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -21,16 +21,20 @@ use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 
 use self::known::{Missed, Search};
+use self::tail::{FileLock, LOCK_WAIT, discard_tail, read_last_link, repair_tail};
 use crate::requests::{Clock, SystemClock};
 
 mod accept;
 mod check;
+mod error;
 mod known;
 mod open;
 #[cfg(feature = "testkit")]
 mod stall;
+mod tail;
 
 pub use self::accept::Standing;
+pub use self::error::AuditError;
 pub use self::known::{KnownEntry, known_entry_read_only};
 pub use self::open::{verify, verify_holding};
 #[cfg(feature = "testkit")]
@@ -64,113 +68,6 @@ struct Line {
     hash: String,
 }
 
-/// Audit log failures.
-#[derive(Debug, thiserror::Error)]
-pub enum AuditError {
-    /// The file could not be read or written.
-    #[error("audit log I/O error: {0}")]
-    Io(#[from] std::io::Error),
-    /// A line is not a valid audit record.
-    #[error("audit log line {line} is malformed: {reason}")]
-    Malformed {
-        /// 1-based line number.
-        line: u64,
-        /// What is wrong.
-        reason: String,
-    },
-    /// A line's `prev` or `hash` does not match the chain.
-    #[error("audit chain broken at seq {seq}")]
-    BrokenChain {
-        /// Sequence number of the offending line.
-        seq: u64,
-    },
-    /// Sequence numbers are not consecutive from 1.
-    #[error("audit sequence gap: expected {expected}, found {found}")]
-    SeqGap {
-        /// The sequence number that should have appeared.
-        expected: u64,
-        /// The one that did.
-        found: u64,
-    },
-    /// An event could not be serialised.
-    #[error("audit event serialisation failed: {0}")]
-    Serialize(#[from] serde_json::Error),
-    /// The log ends with a partial line (torn write); opening it repairs it.
-    #[error("audit log ends with an unterminated line of {bytes} bytes")]
-    UnterminatedTail {
-        /// Length of the unterminated tail.
-        bytes: usize,
-    },
-    /// An earlier append failed or was cancelled; restart to repair the log.
-    #[error("audit log poisoned by an earlier failed append; restart to repair")]
-    Poisoned,
-    /// The log is shorter than the part this process already verified or wrote,
-    /// or the last line of that part changed. Only a torn tail past the last
-    /// complete line is ever cut, so something other than warden changed the log
-    /// while it was open or being opened; it is refused, not repaired.
-    #[error(
-        "audit log's first {verified} bytes were cut or changed by something other than warden"
-    )]
-    PrefixChanged {
-        /// Length of the part that was verified or written.
-        verified: u64,
-    },
-    /// The open file is no longer the one at the log's path: it was moved,
-    /// deleted or replaced, and entries written to it would go unseen.
-    #[error("audit log was moved, deleted or replaced while it was open")]
-    Replaced,
-    /// An entry's line would be longer than any line the log reads back. It
-    /// was not written, and the log stays usable.
-    #[error(
-        "audit entry of type {kind} is {bytes} bytes, more than the {limit} the log can read back; not written"
-    )]
-    EntryTooLarge {
-        /// The event's type, as on its line.
-        kind: String,
-        /// Length of its line, newline excluded.
-        bytes: usize,
-        /// The longest line the log takes.
-        limit: usize,
-    },
-    /// The log does not hold the last entry the database knows: it was cut, replaced
-    /// or restored from an older copy, even if what is there verifies on its own.
-    #[error(
-        "the audit log ends at entry {last} and does not hold entry {} (hash {}), the last one \
-         warden's database knows: it was cut, replaced or restored from an older copy. Put the \
-         whole log back, or run `warden-server audit accept` to see what is missing",
-        .known.seq, .known.hash
-    )]
-    KnownEntryMissing {
-        /// The entry it should hold.
-        known: KnownEntry,
-        /// Number of its last entry, 0 if it is empty or there is no file.
-        last: u64,
-    },
-    /// The database could not say which entry the log must hold.
-    #[error("cannot read the last known audit entry from the database: {0}")]
-    KnownEntryUnreadable(String),
-    /// The entry is in the log, but the database does not know it, so a cut that
-    /// removes it could go unnoticed until a later entry is stored.
-    #[error("cannot store the last known audit entry in the database: {0}")]
-    KnownEntryNotStored(String),
-    /// Another writer held the file lock for too long.
-    #[error("timed out waiting for the audit log lock")]
-    LockTimeout,
-    /// The last complete line, read to resume after another writer, is not
-    /// a valid audit record.
-    #[error("audit log's last line is unreadable: {reason}")]
-    UnreadableLastLine {
-        /// What is wrong.
-        reason: String,
-    },
-    /// The system clock is before 1970 or out of range.
-    #[error("the server's clock is wrong, so the audit log cannot date an entry")]
-    Clock,
-    /// The log could not be kept private to warden's user.
-    #[error(transparent)]
-    Private(#[from] crate::private_files::PrivateFileError),
-}
-
 fn compute_hash(prev: &str, body: &Body<'_>) -> Result<String, serde_json::Error> {
     let json = serde_json::to_string(body)?;
     let mut hasher = Sha256::new();
@@ -200,13 +97,6 @@ fn parse_canonical(raw: &[u8]) -> Result<Line, String> {
 /// warden never writes a log it could not open again.
 const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 
-/// How long an append waits for another writer to release the file lock,
-/// unless a test shortens it with [`AuditLog::set_lock_wait`].
-const LOCK_WAIT: Duration = Duration::from_secs(5);
-
-/// Longest pause between attempts to take the file lock.
-const LOCK_BACKOFF_MAX: Duration = Duration::from_millis(50);
-
 /// How long an append waits for the database, before and again after it writes. A
 /// database that hangs must not hold up the log: refusals and the ends of sessions
 /// are recorded while it does. Waiting for a connection alone could otherwise take
@@ -215,9 +105,6 @@ pub(crate) const DATABASE_WAIT: Duration = Duration::from_secs(2);
 
 /// Why an entry could not be read or stored within [`DATABASE_WAIT`].
 pub(crate) const DATABASE_LATE: &str = "the database did not answer in time";
-
-/// Bytes read from the end of the file per step when looking for the last line.
-const TAIL_WINDOW: u64 = 4096;
 
 /// A chain position: the last line's seq and hash, and the file length up to
 /// and including that line's newline.
@@ -246,154 +133,6 @@ fn len_u64(n: usize) -> u64 {
 /// and writes its entry first, does not happen.
 fn entry_time(clock: &dyn Clock) -> Result<i64, AuditError> {
     clock.usable_now().ok_or(AuditError::Clock)
-}
-
-/// An exclusive advisory lock on the log file, shared by every process and
-/// every handle that appends to it. Released on drop.
-struct FileLock<'a>(&'a File);
-
-impl<'a> FileLock<'a> {
-    /// Take the lock, waiting at most [`LOCK_WAIT`] with a growing backoff.
-    /// Blocking; call from a blocking thread.
-    fn acquire(file: &'a File) -> Result<Self, AuditError> {
-        Self::acquire_within(file, LOCK_WAIT)
-    }
-
-    /// Take the lock, waiting at most `wait` with a growing backoff. Blocking;
-    /// call from a blocking thread.
-    fn acquire_within(file: &'a File, wait: Duration) -> Result<Self, AuditError> {
-        let deadline = Instant::now() + wait;
-        let mut backoff = Duration::from_millis(1);
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(Self(file)),
-                Err(TryLockError::WouldBlock) => {}
-                Err(TryLockError::Error(e)) => return Err(e.into()),
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return Err(AuditError::LockTimeout);
-            }
-            std::thread::sleep(backoff.min(deadline - now));
-            backoff = (backoff * 2).min(LOCK_BACKOFF_MAX);
-        }
-    }
-}
-
-impl Drop for FileLock<'_> {
-    fn drop(&mut self) {
-        if let Err(e) = self.0.unlock() {
-            tracing::error!(error = %e, "releasing the audit log lock failed");
-        }
-    }
-}
-
-/// Parse `raw` as a canonical line and check that its own hash matches its
-/// content.
-fn parse_link(raw: &[u8]) -> Result<Line, AuditError> {
-    let line = parse_canonical(raw).map_err(|reason| AuditError::UnreadableLastLine { reason })?;
-    let body = Body {
-        seq: line.seq,
-        ts: line.ts,
-        event: &line.event,
-    };
-    if compute_hash(&line.prev, &body)? != line.hash {
-        return Err(AuditError::BrokenChain { seq: line.seq });
-    }
-    Ok(line)
-}
-
-/// `tail` as the line following `head`, if it is exactly that.
-fn next_link(tail: &[u8], head: &Head) -> Option<Line> {
-    let line = parse_link(tail).ok()?;
-    (line.seq == head.seq + 1 && line.prev == head.hash).then_some(line)
-}
-
-/// Repair an unterminated `tail` written after `head` by a writer that
-/// crashed mid-append. A complete, valid next line is newline-terminated and
-/// kept; anything else is truncated and an event describing it is returned
-/// for the caller to record.
-///
-/// Works on raw bytes: a crash can cut a multi-byte UTF-8 character.
-fn repair_tail(
-    file: &File,
-    head: Head,
-    tail: &[u8],
-) -> Result<(Head, Option<AuditEvent>), AuditError> {
-    if tail.is_empty() {
-        return Ok((head, None));
-    }
-    if let Some(line) = next_link(tail, &head) {
-        let mut writer = file;
-        writer.write_all(b"\n")?;
-        file.sync_data()?;
-        let len = head.len + len_u64(tail.len()) + 1;
-        return Ok((
-            Head {
-                seq: line.seq,
-                hash: line.hash,
-                len,
-            },
-            None,
-        ));
-    }
-    let record = discard_tail(file, &head, len_u64(tail.len()), &Sha256::digest(tail))?;
-    Ok((head, Some(record)))
-}
-
-/// Cut the file back to `head`, dropping a torn tail of `len` bytes whose
-/// SHA-256 is `digest`, and return an event describing it for the caller to
-/// record.
-fn discard_tail(
-    file: &File,
-    head: &Head,
-    len: u64,
-    digest: &[u8],
-) -> Result<AuditEvent, AuditError> {
-    file.set_len(head.len)?;
-    file.sync_data()?;
-    Ok(AuditEvent::Error {
-        context: "audit".to_owned(),
-        message: format!(
-            "discarded torn tail of {len} bytes (sha256 {})",
-            hex::encode(digest)
-        ),
-    })
-}
-
-/// Find the last newline-terminated line of a `len`-byte file by reading
-/// backwards from the end, and return its chain position and the bytes after it.
-fn read_last_link(file: &File, len: u64) -> Result<(Head, Vec<u8>), AuditError> {
-    let mut window = TAIL_WINDOW;
-    loop {
-        let start = len.saturating_sub(window);
-        let size = usize::try_from(len - start)
-            .map_err(|_| std::io::Error::other("audit log tail window exceeds memory"))?;
-        let mut buf = vec![0_u8; size];
-        file.read_exact_at(&mut buf, start)?;
-        let Some(end) = buf.iter().rposition(|b| *b == b'\n') else {
-            if start == 0 {
-                return Ok((Head::genesis(), buf));
-            }
-            window = window.saturating_mul(2);
-            continue;
-        };
-        let line_start = match buf[..end].iter().rposition(|b| *b == b'\n') {
-            Some(i) => i + 1,
-            None if start == 0 => 0,
-            None => {
-                window = window.saturating_mul(2);
-                continue;
-            }
-        };
-        let line = parse_link(&buf[line_start..end])?;
-        let head = Head {
-            seq: line.seq,
-            hash: line.hash,
-            len: start + len_u64(end) + 1,
-        };
-        return Ok((head, buf[end + 1..].to_vec()));
-    }
 }
 
 /// Serialize `event`, dated `ts`, as the line after `head`, newline included, and
@@ -874,250 +613,4 @@ impl AuditLog {
 }
 
 #[cfg(test)]
-mod tests {
-    use warden_broker_proto::Id;
-
-    use super::*;
-    use crate::requests::FAR_FUTURE;
-
-    /// Pins the exact on-disk format and hash of one line: changing either
-    /// breaks verification of every existing log.
-    #[test]
-    fn canonical_line_golden() {
-        let event = AuditEvent::Denied {
-            id: Id::try_from("00112233445566778899aabbccddeeff".to_owned()).unwrap(),
-        };
-        let (seq, ts) = (1, 1_800_000_000);
-        let hash = compute_hash(
-            GENESIS,
-            &Body {
-                seq,
-                ts,
-                event: &event,
-            },
-        )
-        .unwrap();
-        let line = Line {
-            seq,
-            ts,
-            prev: GENESIS.to_owned(),
-            event,
-            hash,
-        };
-        let json = serde_json::to_string(&line).unwrap();
-        assert_eq!(
-            json,
-            r#"{"seq":1,"ts":1800000000,"prev":"0000000000000000000000000000000000000000000000000000000000000000","event":{"type":"denied","id":"00112233445566778899aabbccddeeff"},"hash":"c6eb8215a82f820edf38173bbbf9328156ba10a3caabedf2713f026a5a726c68"}"#
-        );
-        // Independently: printf '%s\n%s' <64 zeros> '{"seq":1,"ts":1800000000,"event":{…}}' | shasum -a 256
-        assert_eq!(
-            line.hash,
-            "c6eb8215a82f820edf38173bbbf9328156ba10a3caabedf2713f026a5a726c68"
-        );
-        let mut head = Head::genesis();
-        open::verify_lines(
-            &mut format!("{json}\n").as_bytes(),
-            &mut head,
-            &mut Search::new(None),
-        )
-        .unwrap();
-        assert_eq!((head.seq, head.hash), (1, line.hash));
-    }
-
-    /// A log written by 0.12.0 holds mints with no repository. It must still open,
-    /// verify and re-serialise to the same bytes after the upgrade.
-    #[test]
-    fn a_v0_12_0_github_token_minted_line_still_verifies() {
-        let event_json = r#"{"type":"github_token_minted","grant_id":"00112233445566778899aabbccddeeff","agent":"build-agent","installation_id":42,"permissions":["contents:write"],"expires_at":1800003600}"#;
-        let event: AuditEvent = serde_json::from_str(event_json).unwrap();
-        assert_eq!(serde_json::to_string(&event).unwrap(), event_json);
-        let (seq, ts) = (1, 1_800_000_000);
-        let hash = compute_hash(
-            GENESIS,
-            &Body {
-                seq,
-                ts,
-                event: &event,
-            },
-        )
-        .unwrap();
-        let line = Line {
-            seq,
-            ts,
-            prev: GENESIS.to_owned(),
-            event,
-            hash: hash.clone(),
-        };
-        let text = format!("{}\n", serde_json::to_string(&line).unwrap());
-        let mut head = Head::genesis();
-        open::verify_lines(&mut text.as_bytes(), &mut head, &mut Search::new(None)).unwrap();
-        assert_eq!((head.seq, head.hash), (1, hash));
-    }
-
-    #[test]
-    fn unknown_fields_are_rejected_on_parse() {
-        let event = r#"{"type":"denied","id":"00112233445566778899aabbccddeeff","note":"x"}"#;
-        assert!(serde_json::from_str::<AuditEvent>(event).is_err());
-        let line = format!(
-            r#"{{"seq":1,"ts":0,"prev":"{GENESIS}","event":{{"type":"denied","id":"00112233445566778899aabbccddeeff"}},"hash":"","note":"x"}}"#
-        );
-        assert!(serde_json::from_str::<Line>(&line).is_err());
-    }
-
-    #[tokio::test]
-    async fn append_after_write_error_is_poisoned() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("audit.jsonl");
-        std::fs::write(&path, "").unwrap();
-        // A read-only handle makes every write fail without any test hook in production code.
-        let read_only = std::fs::File::open(&path).unwrap();
-        let log = AuditLog::from_parts(read_only, path.clone(), Head::genesis());
-        let event = || AuditEvent::Denied { id: Id::random() };
-
-        assert!(matches!(log.append(event()).await, Err(AuditError::Io(_))));
-        assert!(matches!(
-            log.append(event()).await,
-            Err(AuditError::Poisoned)
-        ));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
-    }
-
-    struct At(i64);
-
-    impl Clock for At {
-        fn now(&self) -> i64 {
-            self.0
-        }
-    }
-
-    /// Cutting a torn line and recording that go together: without a date for the
-    /// record the file stays as it is, and the log works again with the clock.
-    #[tokio::test]
-    async fn an_unusable_clock_leaves_a_torn_line_for_later() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("audit.jsonl");
-        let log = AuditLog::open(&path).await.unwrap();
-        let event = || AuditEvent::Denied { id: Id::random() };
-        log.append(event()).await.unwrap();
-        let mut torn = std::fs::read_to_string(&path).unwrap();
-        torn.push_str("{\"seq\":2,");
-        std::fs::write(&path, &torn).unwrap();
-
-        log.set_clock(Arc::new(At(FAR_FUTURE))).await;
-        for _ in 0..2 {
-            let got = log.append(event()).await;
-            assert!(matches!(got, Err(AuditError::Clock)), "{got:?}");
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), torn);
-        }
-
-        log.set_clock(Arc::new(At(5))).await;
-        log.append(event()).await.unwrap();
-        // The first entry, the record of the cut and the new entry.
-        assert_eq!(open::verify(&path).unwrap(), 3);
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("discarded torn tail"), "{text}");
-    }
-
-    #[test]
-    fn an_unusable_clock_dates_no_entry() {
-        assert_eq!(entry_time(&At(5)).unwrap(), 5);
-        assert!(matches!(
-            entry_time(&At(FAR_FUTURE)),
-            Err(AuditError::Clock)
-        ));
-    }
-
-    /// An `Error` event whose line after `head` is exactly `bytes` long,
-    /// newline excluded, when written with the current clock.
-    fn error_event_of_line_len(head: &Head, bytes: usize) -> AuditEvent {
-        let event = |message: String| AuditEvent::Error {
-            context: "test".to_owned(),
-            message,
-        };
-        let line = Line {
-            seq: head.seq + 1,
-            ts: SystemClock.now(),
-            prev: head.hash.clone(),
-            event: event(String::new()),
-            hash: GENESIS.to_owned(),
-        };
-        let empty = serde_json::to_vec(&line).unwrap().len();
-        event("x".repeat(bytes - empty))
-    }
-
-    #[tokio::test]
-    async fn an_entry_longer_than_the_log_can_read_back_is_refused_unwritten() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("audit.jsonl");
-        let log = AuditLog::open(&path).await.unwrap();
-        log.append(AuditEvent::Denied { id: Id::random() })
-            .await
-            .unwrap();
-        let before = std::fs::read(&path).unwrap();
-        let head = log.state.lock().await.head.clone();
-
-        let too_long = error_event_of_line_len(&head, MAX_LINE_BYTES + 1);
-        assert!(matches!(
-            log.append(too_long).await,
-            Err(AuditError::EntryTooLarge { ref kind, bytes, .. })
-                if kind == "error" && bytes == MAX_LINE_BYTES + 1
-        ));
-        // Not a byte was written, and the log is not poisoned.
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        log.append(AuditEvent::Denied { id: Id::random() })
-            .await
-            .unwrap();
-        assert_eq!(open::verify(&path).unwrap(), 2);
-        drop(log);
-        AuditLog::open(&path).await.unwrap();
-    }
-
-    /// A file mounted on its own is still found at its path after the host deleted
-    /// it, as the one open: only its link count tells.
-    #[test]
-    fn a_deleted_file_is_not_the_log_even_if_its_path_still_leads_to_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("audit.jsonl");
-        std::fs::write(&path, "").unwrap();
-        let file = File::open(&path).unwrap();
-        let at_path = file.metadata().unwrap();
-        assert!(is_still_at_path(&file.metadata().unwrap(), &at_path));
-
-        std::fs::remove_file(&path).unwrap();
-        let at_path = file.metadata().unwrap();
-        assert!(!is_still_at_path(&file.metadata().unwrap(), &at_path));
-    }
-
-    #[tokio::test]
-    async fn an_entry_exactly_as_long_as_the_bound_is_written_and_reads_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("audit.jsonl");
-        let log = AuditLog::open(&path).await.unwrap();
-
-        let longest = error_event_of_line_len(&Head::genesis(), MAX_LINE_BYTES);
-        log.append(longest).await.unwrap();
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().len(),
-            len_u64(MAX_LINE_BYTES) + 1
-        );
-        assert_eq!(open::verify(&path).unwrap(), 1);
-
-        // The bound is per line, not per file: the log is now over 16 MiB, and an
-        // entry after it must still be read and verified. A reader capped at
-        // `MAX_LINE_BYTES` for the whole file would stop after the first line and
-        // succeed without ever seeing the second.
-        log.append(AuditEvent::Denied { id: Id::random() })
-            .await
-            .unwrap();
-        assert_eq!(open::verify(&path).unwrap(), 2);
-        let expected = log.state.lock().await.head.clone();
-        assert_eq!(expected.seq, 2);
-        drop(log);
-        let reopened = AuditLog::open(&path).await.unwrap();
-        let head = reopened.state.lock().await.head.clone();
-        assert_eq!(
-            (head.seq, head.hash, head.len),
-            (expected.seq, expected.hash, expected.len)
-        );
-    }
-}
+mod tests;

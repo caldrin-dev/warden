@@ -1,5 +1,5 @@
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -11,10 +11,9 @@ use warden_broker_proto::Id;
 
 use super::process::is_agent_command;
 use super::{
-    GrantRecord, Route, add_key, choose_socket_dir, cleanup_expired_in, discard_grant_in, is_gone,
-    is_listening, is_safe_host, kill, load_grants, own_socket_dirs, parse_agent_pid, prepare_in,
-    record, remove_stale_temps, socket_dir, socket_path, start_in, write_known_hosts,
-    write_new_private,
+    GrantRecord, Route, add_key, cleanup_expired_in, discard_grant_in, is_gone, is_listening,
+    is_safe_host, kill, load_grants, parse_agent_pid, prepare_in, record, remove_stale_temps,
+    socket_path, start_in, write_known_hosts, write_new_private,
 };
 use crate::ssh_agent::AgentClient;
 
@@ -31,7 +30,7 @@ fn mode(p: &Path) -> u32 {
 }
 
 /// Short private roots for grants and sockets.
-fn roots() -> tempfile::TempDir {
+pub(super) fn roots() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("wdnu")
         .tempdir_in("/tmp")
@@ -208,76 +207,6 @@ fn agent_pid_is_parsed_from_ssh_agent_output() {
     assert_eq!(parse_agent_pid("SSH_AGENT_PID=x; export\n"), None);
 }
 
-/// The state directory outlives a logout, which removes the runtime directory.
-/// That one is only for a state directory whose path is too long.
-#[test]
-fn sockets_go_in_the_state_dir_unless_its_path_is_too_long() {
-    let root = roots();
-    let (state, temp) = (root.path().join("state"), root.path().join("temp"));
-    let runtime = root.path().join("run");
-    std::fs::create_dir(&runtime).unwrap();
-    let chmod = |mode| {
-        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(mode)).unwrap();
-    };
-    chmod(0o700);
-
-    // A private temporary directory comes first.
-    let uid = rustix::process::getuid().as_raw();
-    for runtime in [None, Some(runtime.as_path())] {
-        assert_eq!(
-            choose_socket_dir(Some(&temp), &state, runtime),
-            temp.join(format!("warden-{uid}"))
-        );
-        assert_eq!(
-            choose_socket_dir(None, &state, runtime),
-            state.join("sockets")
-        );
-    }
-
-    // The longest state directory whose sockets fit, and one byte more.
-    let fits = Path::new("/").join("x".repeat(103 - "//sockets/0123456789ab.sock".len()));
-    let id = Id::random();
-    let longest = socket_path(&fits.join("sockets"), &id).unwrap();
-    assert_eq!(longest.as_os_str().len(), 103);
-    assert_eq!(
-        choose_socket_dir(None, &fits, Some(&runtime)),
-        fits.join("sockets")
-    );
-    let state = PathBuf::from(format!("{}x", fits.display()));
-    assert!(socket_path(&state.join("sockets"), &id).is_err());
-    assert_eq!(
-        choose_socket_dir(None, &state, Some(&runtime)),
-        runtime.join("warden")
-    );
-    assert_eq!(choose_socket_dir(None, &state, None), state.join("sockets"));
-
-    // Shared, missing, relative, a file or another user's: not used.
-    let file = root.path().join("file");
-    std::fs::write(&file, b"").unwrap();
-    let missing = root.path().join("missing");
-    let theirs = Path::new("/");
-    let mut unusable = vec![missing.as_path(), Path::new("run"), &file];
-    if !rustix::process::getuid().is_root() {
-        unusable.push(theirs);
-    }
-    for dir in unusable {
-        assert_eq!(
-            choose_socket_dir(None, &state, Some(dir)),
-            state.join("sockets"),
-            "{}",
-            dir.display()
-        );
-    }
-    for mode in [0o770, 0o707, 0o1777] {
-        chmod(mode);
-        assert_eq!(
-            choose_socket_dir(None, &state, Some(&runtime)),
-            state.join("sockets"),
-            "{mode:o}"
-        );
-    }
-}
-
 #[test]
 fn prepare_refuses_directories_a_grant_could_not_use() {
     let root = roots();
@@ -291,14 +220,6 @@ fn prepare_refuses_directories_a_grant_could_not_use() {
     assert!(prepare_in(&grants, &root.path().join("x".repeat(100))).is_err());
     assert!(prepare_in(&grants, &root.path().join("${HOME}")).is_err());
     assert!(prepare_in(&root.path().join("a\"b"), &sockets).is_err());
-}
-
-#[test]
-fn socket_path_fits_sun_path_in_the_default_directory() {
-    let id = Id::random();
-    let path = socket_path(&socket_dir().unwrap(), &id).unwrap();
-    assert!(path.as_os_str().len() <= 103, "{}", path.display());
-    assert!(socket_path(&Path::new("/").join("x".repeat(100)), &id).is_err());
 }
 
 /// Stops a test agent even if the test panics.
@@ -623,34 +544,6 @@ fn foreign_permissions_on_existing_dir_are_tightened() {
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     super::private_dir(&dir).unwrap();
     assert_eq!(mode(&dir), 0o700);
-}
-
-/// Whichever version of the CLI made a grant, and whatever `socket_dir` chose then,
-/// its socket is looked for there. A directory others can write to is left out.
-#[test]
-fn every_directory_a_socket_can_be_in_is_known() {
-    let root = roots();
-    let [temp, state, runtime] = ["t", "s", "r"].map(|name| root.path().join(name));
-    let too_long = root.path().join("x".repeat(100));
-    super::private_dir(&runtime).unwrap();
-    let uid = rustix::process::getuid().as_raw();
-    for (state, chosen) in [
-        (&state, choose_socket_dir(Some(&temp), &state, None)),
-        (&state, choose_socket_dir(None, &state, Some(&runtime))),
-        (
-            &too_long,
-            choose_socket_dir(None, &too_long, Some(&runtime)),
-        ),
-        // Where older versions put every socket.
-        (&state, temp.join(format!("warden-{uid}"))),
-    ] {
-        super::private_dir(&chosen).unwrap();
-        let known = own_socket_dirs(&temp, state, Some(&runtime));
-        assert!(known.contains(&chosen), "{}", chosen.display());
-        std::fs::set_permissions(&chosen, std::fs::Permissions::from_mode(0o777)).unwrap();
-        let known = own_socket_dirs(&temp, state, Some(&runtime));
-        assert!(!known.contains(&chosen), "{}", chosen.display());
-    }
 }
 
 /// The recorded pid is another process and the socket cannot be tried, which does
