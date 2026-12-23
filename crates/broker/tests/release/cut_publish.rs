@@ -64,6 +64,58 @@ async fn a_cut_publish_is_recorded_and_the_owner_told_once() {
     assert_eq!(recorded(&h, NOTIFIED), 1);
 }
 
+/// Which release was cut cannot be read, or is in doubt: the owner is told to check the one
+/// of that grant, and nothing of what is stored is repeated. As for any other notice, it is
+/// kept until a channel takes it, and not sent again after that.
+#[tokio::test]
+async fn a_cut_publish_whose_grant_cannot_be_read_is_reported_without_its_text() {
+    for damage in [
+        // The broker does not start while a grant that has not ended has no JSON here.
+        "UPDATE grants SET view = 'planted', revoked_at = not_before",
+        "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted')",
+        "UPDATE grants SET view = json_set(view, '$.access.repository', 'planted')",
+        "UPDATE grants SET view = \
+         json_set(view, '$.grant_id', '00000000000000000000000000000000')",
+    ] {
+        let h = harness(Shape::PublishOnly).await;
+        let release = approved(&h).await;
+        let requests = &h.broker.state().requests;
+        let claimed = requests.claim_step(&release, ReleaseStep::Publish, NOW);
+        assert!(claimed.await.unwrap());
+        execute(&h, damage).await;
+
+        let h = restarted(h).await;
+        h.broker.capture.set_outage(true);
+        report(&h).await;
+        assert_eq!(recorded(&h, NOTIFIED), 0, "{damage}");
+        let errors = h.broker.audit_events("error");
+        let cut: Vec<_> = errors
+            .iter()
+            .filter(|entry| entry["context"] == "cut release publish")
+            .collect();
+        assert_eq!(cut.len(), 1, "{damage}: {errors:?}");
+        let said = cut[0]["message"].as_str().unwrap();
+        assert!(said.contains(release.grant_id().as_str()), "{said}");
+        assert!(!said.contains("planted"), "{said}");
+
+        let h = restarted(h).await;
+        report(&h).await;
+        let rung = h.broker.capture.rung();
+        assert_eq!(rung.len(), 1, "{damage}");
+        assert_eq!(rung[0].title, "warden: a release may need checking");
+        let message = &rung[0].message;
+        assert!(message.contains(release.grant_id().as_str()), "{message}");
+        assert!(message.contains("on GitHub"), "{message}");
+        assert!(!message.contains("planted"), "{message}");
+        assert_eq!(recorded(&h, NOTIFIED), 1, "{damage}");
+
+        let h = restarted(h).await;
+        report(&h).await;
+        assert_eq!(h.broker.capture.rung().len(), 0, "{damage}");
+        assert_eq!(recorded(&h, UNCONFIRMED), 0, "{damage}");
+    }
+}
+
 /// The outcome matters after the grant was revoked too.
 #[tokio::test]
 async fn a_cut_publish_of_a_revoked_grant_is_reported() {

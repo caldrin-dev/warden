@@ -151,11 +151,16 @@ const TAG: &str = "v1.2.3";
 /// Request and approve a release of [`TAG`] in [`REPO`] at [`HEAD`] as
 /// `build-agent`; its active grant.
 async fn approved(h: &Harness) -> warden_broker::requests::ActiveRelease {
+    approved_tag(h, TAG).await
+}
+
+/// [`approved`], for a release of `tag`.
+async fn approved_tag(h: &Harness, tag: &str) -> warden_broker::requests::ActiveRelease {
     let request = warden_broker_proto::CreateRequest {
         goal: "Release 1.2.3".to_owned().try_into().unwrap(),
         access: warden_broker_proto::Access::Release {
             repository: repo(REPO),
-            tag: TAG.to_owned().try_into().unwrap(),
+            tag: tag.to_owned().try_into().unwrap(),
             commit: HEAD.to_owned().try_into().unwrap(),
         },
         window: warden_broker_proto::Window::D1,
@@ -174,7 +179,7 @@ async fn approved(h: &Harness) -> warden_broker::requests::ActiveRelease {
         .active_release(
             &"build-agent".parse().unwrap(),
             &repo(REPO),
-            &TAG.to_owned().try_into().unwrap(),
+            &tag.to_owned().try_into().unwrap(),
         )
         .await
         .unwrap()
