@@ -181,6 +181,16 @@ mod tests {
         assert_eq!(applied(&other).await, [1, 2]);
     }
 
+    /// `migrate` runs them all in one transaction, also a file marked `-- no-transaction`.
+    /// Such a file could turn foreign keys off to rebuild a table: `SQLite` ignores that in
+    /// a transaction, and dropping the old table could then delete rows of others.
+    #[test]
+    fn every_migration_can_run_in_a_transaction() {
+        for m in MIGRATIONS.iter() {
+            assert!(!m.no_tx, "migration {} is marked no-transaction", m.version);
+        }
+    }
+
     /// Of a new database, and of one that lacks some migrations.
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
     async fn opening_a_database_many_times_at_once_migrates_it_once() {
