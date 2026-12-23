@@ -15,11 +15,11 @@ static MIGRATED: OnceCell<Vec<u8>> = OnceCell::const_new();
 
 /// Open a new database at `path`, as [`store::open`] leaves one.
 ///
-/// On a new file, `store::open` commits each migration to disk by itself. When
-/// all the tests run at once, those commits wait for one another and take most
-/// of the time of a short test. Here the same migrations run once per process, in
-/// memory, and each database starts as a copy of the result. `store::open` then
-/// opens it as it opens any database that is up to date.
+/// On a new file, `store::open` runs every migration and commits them to disk. When
+/// all the tests run at once, that takes most of the time of a short test. Here the
+/// same migrations run once per process, in memory, and each database starts as a copy
+/// of the result. `store::open` then opens it as it opens any database that is up to
+/// date.
 ///
 /// # Panics
 /// If there is a file at `path`, or the database cannot be made or opened.
