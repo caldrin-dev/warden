@@ -257,7 +257,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     let unscoped = requests
         .end_unscoped_github()
         .await
-        .context("ending the GitHub token grants and requests that name no repository")?;
+        .context("checking the stored grants and requests")?;
     if unscoped > 0 {
         tracing::info!(
             target: TARGET,
