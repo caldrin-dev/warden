@@ -62,7 +62,7 @@ use crate::policy::SecretBackend;
 use crate::requests::Requests;
 use warden_broker_proto::Id;
 
-use super::host_key::{HostKeyError, RelayHostKey};
+use super::host_key::RelayHostKey;
 use super::read_ahead::AGENT_WINDOW_BYTES;
 use super::session::{self, Pace, PreAuthLimiter, SessionSlots};
 
@@ -292,23 +292,21 @@ impl RelayServer {
     /// A relay presenting `host_key`, admitting agents by the relay grants
     /// of `requests`, logging in to targets with credentials from
     /// `backend`, and recording sessions in `audit`.
-    ///
-    /// # Errors
-    /// If the host key cannot be handed to the SSH server.
+    #[must_use]
     pub fn new(
         requests: Requests,
         backend: Arc<dyn SecretBackend>,
         audit: Arc<AuditLog>,
         host_key: &RelayHostKey,
         limits: RelayLimits,
-    ) -> Result<Self, HostKeyError> {
+    ) -> Self {
         let config = server::Config {
             // No implementation or version in the banner.
             server_id: SshId::Standard("SSH-2.0-warden".into()),
             methods: MethodSet::from(&[MethodKind::PublicKey][..]),
             auth_rejection_time: limits.auth_rejection_time,
             auth_rejection_time_initial: Some(Duration::ZERO),
-            keys: vec![host_key.russh_private_key()?],
+            keys: vec![host_key.private_key()],
             max_auth_attempts: limits.max_auth_attempts,
             // Logins are bounded by `auth_timeout`; live sessions by the
             // keepalives below, which a vanished agent stops answering.
@@ -332,7 +330,7 @@ impl RelayServer {
         );
         let login_refusals = login_refusal_throttle(requests.audit_throttles());
         let slots = requests.relay_slots(limits.max_sessions, limits.max_sessions_per_grant);
-        Ok(Self {
+        Self {
             shared: Arc::new(Shared {
                 requests,
                 backend,
@@ -345,7 +343,7 @@ impl RelayServer {
                 login_refusals,
             }),
             config: Arc::new(config),
-        })
+        }
     }
 
     /// Accept agents on `listener` until `stop` turns true (or its sender

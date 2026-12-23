@@ -61,6 +61,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- The approval of a commit signing request reads the item list once each time it checks the
+  key, instead of up to four times. The check is refused if it takes more than 20 seconds,
+  as a signature is.
+- A native controller's SSH login, and each check of its GitHub operations against the
+  policy, read the item list once instead of twice.
 - `warden release publish` sets the release's tag name to the approved tag. When GitHub
   does not confirm the publish, the broker reads the release again: a release that is
   public is recorded and compared with what was checked, as any other. When the broker
@@ -108,6 +113,9 @@ All notable changes to this project are recorded here. The format follows
 - The local demo guide and the README are shorter, and the commands in the
   README and `docs/` carry no shell comments, which broke them when pasted into
   zsh.
+- The SSH code uses the stable `ssh-key` 0.7.1, with russh 0.66.2. The relay
+  offers the same algorithms as before, and a test now fixes that list.
+  `chrono`, which is unmaintained, is no longer in the build.
 - The `request_created` audit entry of a renewal the owner started says
   `"by":"owner"`, so the log tells it from a request the agent made.
 - The `commit_signed` audit entry records the committer as well as the author.
@@ -195,6 +203,10 @@ All notable changes to this project are recorded here. The format follows
   doctor fails, also when the signing program was changed since.
 - `warden doctor` and `warden setup github` no longer report that they could not check when
   `useHttpPath` for a host other than GitHub is not a boolean.
+- A device's GitHub token call that waited for another call minting the same token is told
+  why that mint was refused, instead of `token cache busy`. If the mint was a forced
+  refresh, it gets the token the broker still holds. `token cache busy` is now said only
+  when a refresh meets a mint in progress, or too many calls wait or mint at once.
 - `warden`, `warden-server` and `warden-demo` no longer panic when their output cannot be
   written. A reader that leaves, as in `warden status | head -1`, ends the output quietly
   and the command finishes as usual. Any other failed write, as on a full disk, turns a
@@ -338,6 +350,9 @@ All notable changes to this project are recorded here. The format follows
 - Bodies sent with one agent's key may take at most 8 MiB of the 32 MiB the
   broker reads before checking signatures, so one agent cannot use it all.
   Beyond that the agent gets a 503 and can try again (#260).
+- An SSH request, or an agent's signing key, that carries a certificate under a
+  plain key's type name is refused. The type check read the certificate as the
+  Ed25519 key it is for.
 - A request over the agent's limits is refused before the secret backend is
   read.
 - Every request that makes the broker read the secret backend counts towards the

@@ -382,7 +382,7 @@ mod tests {
     use base64::engine::general_purpose::STANDARD;
     use getrandom::{SysRng, rand_core::UnwrapErr};
     use sha2::{Digest as _, Sha256};
-    use ssh_encoding::Decode as _;
+    use ssh_encoding::{Decode as _, Decoder};
     use ssh_key::{Algorithm, HashAlg, PrivateKey, SshSig};
     use warden_broker::signed::sshsig_verifies;
     use warden_broker::test_keys::{P256, random_key};
@@ -410,9 +410,9 @@ mod tests {
     /// namespace with sha512, by exactly `key`, over `message`.
     fn verify(key: &PrivateKey, header: &str, message: &str) {
         let blob = STANDARD.decode(header).unwrap();
-        let mut reader = blob.as_slice();
+        let mut reader = Decoder::from_bytes(&blob).unwrap();
         let sig = SshSig::decode(&mut reader).unwrap();
-        assert!(reader.is_empty(), "trailing bytes");
+        assert!(reader.is_finished(), "trailing bytes");
         assert_eq!(sig.version(), 1);
         assert_eq!(sig.namespace(), NAMESPACE);
         assert_eq!(sig.reserved(), [] as [u8; 0]);
