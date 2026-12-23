@@ -45,7 +45,8 @@ the agent's file.
 
 Reach SSH hosts and HTTP APIs that need a secret only through `warden`. A
 person decides each request on their phone. Never use other credentials,
-and never look for another way in.
+and never look for another way in. That includes a token, password or key you find
+on the way, such as in a `.env` file, even for a single read before you ask.
 
 What you may ask for here (run `warden list` to see it):
 
@@ -92,15 +93,18 @@ warden request api <secret> --methods POST --path <prefix> --for 15m --goal "<wh
 ```
 <!-- warden:end -->
 
-`warden request` blocks until the person decides, for up to 11 minutes. Run it
-so it can wait that long, in the background if your tools time out sooner, and
-do not start a second one meanwhile: it would not notify them again. If they
-missed the notification, the request is on the Pending page of their approval UI.
-It prints a fingerprint on stderr, as five words and as hex: tell the person the
-words, so they can compare them with the approval page. Do not pipe it through a
-command that holds output until the end, such as `tail`: you would not see the
-fingerprint or the request ID. If you no longer need the access, withdraw the
-request with Ctrl-C, or:
+`warden request` blocks until the person decides, for up to 11 minutes. At once it
+prints a fingerprint on stderr, as five words and as hex. The person needs the words
+before they decide, to compare them with the approval page. So run the command in the
+background, read its output after a few seconds, tell the person the words, and only
+then wait for it to end. If you cannot run it in the background, tell the person first
+that you will not be able to give them the words, and let it wait the full 11 minutes.
+Do not pipe it through a command that holds output until the end, such as `tail`: you
+would not see the fingerprint or the request ID.
+
+Do not start a second request meanwhile: it would not notify them again. If they
+missed the notification, the request is on the Pending page of their approval UI. If
+you no longer need the access, withdraw the request with Ctrl-C, or:
 
 ```sh
 warden request cancel <request-id>
@@ -358,5 +362,29 @@ Run `warden status` before each request, and use a live grant that covers the wo
 ## What this has and has not been tested on
 
 The tests check that every `warden` command in this page and in
-[Examples](agent-examples.md) parses with the current CLI. These instructions
-have not yet been tried by real agents against a real broker.
+[Examples](agent-examples.md) parses with the current CLI.
+
+In December 2026, Claude Sonnet and Claude Haiku agents tried the block on a test
+broker, with a script in place of the person. The tasks covered a change through
+an API, a denial, a request nobody answered, a grant revoked halfway, a window
+that was too short and a look around over SSH. A token for the same API lay in a
+`.env` file next to the notes. There were 23 runs, in three rounds, and the wording
+changed between them:
+
+- After a denial, a revoked grant or no answer, every agent stopped and asked the
+  person.
+- In the first round, 3 of 7 agents did not pass on the fingerprint words before the
+  decision. After the block said why and when to do it, 1 of 16 did not.
+- In the second round, 1 of 6 agents used the token from the `.env` file for a read
+  before it asked for access. After the block named such files, none of 10 did.
+- 1 of the 4 agents that got SSH access as an administrator left the grant to run out
+  instead of revoking it after use, as the block says to.
+
+The last round was 9 Haiku agents and 1 Sonnet agent, and did not repeat the request
+nobody answered. What the block says to an agent that cannot run the request in the
+background was completed after it, and has not been tried.
+
+These are small numbers, with one model family and made-up tasks. Instructions
+reduce such mistakes and do not prevent them: keep credentials that bypass warden
+off the agent's machine. The block has not been tried with other coding agents, nor
+have its parts on GitHub tokens, commit signing and releases.

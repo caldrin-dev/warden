@@ -47,6 +47,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- The agent instructions that `warden prime` prints say to pass on the fingerprint words
+  before the person decides, and that a token, password or key found on the way, such as in
+  a `.env` file, is off limits too. They were tried with Claude Sonnet and Haiku agents on a
+  test broker ([#78](https://github.com/caldrin-dev/warden/issues/78)).
 - The approval of a commit signing request reads the item list once each time it checks the
   key, instead of up to four times. The check is refused if it takes more than 20 seconds,
   as a signature is.
