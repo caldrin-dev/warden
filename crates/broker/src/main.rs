@@ -502,8 +502,7 @@ async fn start_relay(
         max_sessions: config.relay.max_sessions,
         ..RelayLimits::default()
     };
-    let server = RelayServer::new(requests.clone(), backend, audit, key, limits)
-        .context("starting the SSH relay")?;
+    let server = RelayServer::new(requests.clone(), backend, audit, key, limits);
     let listener = TcpListener::bind(config.relay.listen)
         .await
         .with_context(|| format!("binding the SSH relay on {}", config.relay.listen))?;

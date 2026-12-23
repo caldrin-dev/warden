@@ -99,6 +99,9 @@ All notable changes to this project are recorded here. The format follows
 - The local demo guide and the README are shorter, and the commands in the
   README and `docs/` carry no shell comments, which broke them when pasted into
   zsh.
+- The SSH code uses the stable `ssh-key` 0.7.1, with russh 0.66.2. The relay
+  offers the same algorithms as before, and a test now fixes that list.
+  `chrono`, which is unmaintained, is no longer in the build.
 - The `request_created` audit entry of a renewal the owner started says
   `"by":"owner"`, so the log tells it from a request the agent made.
 - The `commit_signed` audit entry records the committer as well as the author.
@@ -324,6 +327,9 @@ All notable changes to this project are recorded here. The format follows
 - Bodies sent with one agent's key may take at most 8 MiB of the 32 MiB the
   broker reads before checking signatures, so one agent cannot use it all.
   Beyond that the agent gets a 503 and can try again (#260).
+- An SSH request, or an agent's signing key, that carries a certificate under a
+  plain key's type name is refused. The type check read the certificate as the
+  Ed25519 key it is for.
 - A request over the agent's limits is refused before the secret backend is
   read.
 - Every request that makes the broker read the secret backend counts towards the
