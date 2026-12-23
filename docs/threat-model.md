@@ -1675,17 +1675,23 @@ This section covers the request, the approval and the tag, manifest and publish 
   it. A claimed tag or manifest step that was cut leaves only its start, as above: neither makes
   anything public. Residual: a crash after the broker learned how the publish went and before the
   database has it makes the next start record a more alarming outcome than the true one, such as "could
-  not be compared" for a release that was as checked.
+  not be compared" for a release that was as checked. If what is stored of the grant cannot be read,
+  the broker records an `error` entry for the cut publish, which names the grant, and tells the owner
+  to check the release of that grant.
 - **The notice about a release is kept until a channel takes it.** This is the notice of
   `release_publish_unconfirmed` and `release_published_changed`, after a publish or at a start. The
   database keeps it with the outcome, so a stop just after it was sent repeats it rather than losing
   it. One that no channel took, as when the network is not up yet after a power loss, is sent again
   at the next start and an hour after the last try, for as long as it takes, without a second
-  outcome. Only the first failure gets an `error` entry; the later ones are in the server's log. What
-  is kept is used only if it names the grant it is kept for and a reason the broker knows. Otherwise
-  the owner gets a notice that names the grant and repeats nothing else. Residual: an outcome that
-  the database could not store gets one try, and the next start reports that publish as one that was
-  cut.
+  outcome. Each is sent on its own, so one that is slow or fails holds back no other. While the
+  server's clock is unusable there is no hourly retry: a running server tries each once at most, and
+  again as soon as the clock is repaired. A start tries each whatever the clock says. Only the first
+  failure gets an `error` entry; the later ones are in the server's log. What is kept is used only if
+  it names the grant it is kept for, a reason the broker knows, and the repository and tag that the
+  grant was approved for. Otherwise the owner gets a notice that names the grant, says whether the
+  broker cannot read what it kept or finds another release in it than in the grant, and repeats
+  nothing else. Residual: an outcome that the database could not store gets one try, and the next
+  start reports that publish as one that was cut.
 - **The audit log cannot hold back the outcome of a step.** The start is written before GitHub is
   changed, whatever that takes, and a publish whose time is over by then is not sent. Afterwards the
   outcome of every step is stored in the database, and the log then gets 2 s to take it: the

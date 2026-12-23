@@ -203,6 +203,11 @@ All notable changes to this project are recorded here. The format follows
   doctor fails, also when the signing program was changed since.
 - `warden doctor` and `warden setup github` no longer report that they could not check when
   `useHttpPath` for a host other than GitHub is not a boolean.
+- The notice about a release that may be public, or that differs from what was checked, is kept
+  until a channel takes it: it is sent again at the next start and hourly. Before, it got one try,
+  and a stop, a crash or a network that was down lost it. The notice names the release only if the
+  stored outcome and the grant agree on it. Otherwise, also for a cut publish whose grant cannot be
+  read, it says so and names the grant to look for in the audit log.
 - A server that starts tells the owner of a release publish that a stop or a crash cut before
   its outcome was recorded, and records `release_publish_unconfirmed`, or
   `release_published_changed` for a release that was published and not yet compared. Before,

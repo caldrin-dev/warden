@@ -9,6 +9,7 @@
 //! still to be told of it. A publish without an outcome when the broker starts was cut by
 //! a stop or a crash: the broker then records one. A notice is kept until a channel takes
 //! it: it is sent again at the next start, and by the sweep an hour after the last try.
+//! It names the release only if the outcome and the grant agree on which that is.
 
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row as _, SqliteExecutor};
@@ -124,6 +125,28 @@ impl Kept<'_> {
     }
 }
 
+/// Why the owner is not told which release a notice is about.
+#[derive(Debug, Clone, Copy)]
+enum Doubt {
+    /// What is stored of the outcome or of its grant cannot be read, or is not what the
+    /// broker writes.
+    Unreadable,
+    /// The outcome names another repository or tag than its grant.
+    OtherRelease,
+}
+
+impl Doubt {
+    /// What the owner and the log are told. Fixed: nothing of what is stored.
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::Unreadable => "the broker cannot read what it kept about it",
+            Self::OtherRelease => {
+                "what the broker kept about it names another release than the grant"
+            }
+        }
+    }
+}
+
 /// What the owner is told about the release of a grant.
 struct ReleaseNotice {
     grant_id: Id,
@@ -191,16 +214,17 @@ impl ReleaseNotice {
         }
     }
 
-    /// The notice of the release of `grant_id` whose outcome cannot be read, or is not one
-    /// the broker writes. It repeats nothing of it.
-    fn unreadable(grant_id: Id) -> Self {
+    /// The notice of the release of `grant_id` when there is `doubt` about which it is. It
+    /// repeats nothing of what is stored.
+    fn in_doubt(grant_id: Id, doubt: Doubt) -> Self {
+        let reason = doubt.reason();
         Self {
             kind: "unreadable release notice",
             title: "warden: a release may need checking".to_owned(),
             message: format!(
-                "It was published, or may have been, under grant {grant_id}, and the broker \
-                 cannot read what it kept about it. Look for that grant in the audit log, and \
-                 check the release on GitHub before anyone installs it."
+                "It was published, or may have been, under grant {grant_id}, and {reason}. Look \
+                 for that grant in the audit log, and check the release on GitHub before anyone \
+                 installs it."
             ),
             delivered: |grant_id, channel| AuditEvent::ReleasePublishUnconfirmedNotified {
                 grant_id,
@@ -218,21 +242,41 @@ impl ReleaseNotice {
     fn untold(row: &SqliteRow) -> Result<Self, RequestError> {
         let grant_id: Id = parse(row, "grant_id")?;
         let has_failed = row.try_get("has_failed")?;
-        // A value that is not text cannot be read either.
-        let notice = row
-            .try_get::<String, _>("publish_untold")
-            .ok()
-            .and_then(|untold| serde_json::from_str(&untold).ok())
-            .and_then(|outcome| Self::of(&outcome, NO_ANSWER))
-            .filter(|notice| notice.grant_id == grant_id)
-            .unwrap_or_else(|| {
-                tracing::error!(grant = %grant_id, "the outcome kept of a release publish cannot be read; telling the owner without it");
-                Self::unreadable(grant_id)
-            });
+        let notice = Self::kept(row, &grant_id).unwrap_or_else(|doubt| {
+            tracing::error!(grant = %grant_id, reason = doubt.reason(), "it is in doubt which release a notice is about; telling the owner so");
+            Self::in_doubt(grant_id, doubt)
+        });
         Ok(Self {
             has_failed,
             ..notice
         })
+    }
+
+    /// The notice of the outcome that `row` keeps, if that outcome is one of the release
+    /// that `grant_id` was approved for.
+    fn kept(row: &SqliteRow, grant_id: &Id) -> Result<Self, Doubt> {
+        // A value that is not text cannot be read either.
+        let outcome: AuditEvent = row
+            .try_get::<String, _>("publish_untold")
+            .ok()
+            .and_then(|untold| serde_json::from_str(&untold).ok())
+            .ok_or(Doubt::Unreadable)?;
+        let notice = Self::of(&outcome, NO_ANSWER)
+            .filter(|notice| notice.grant_id == *grant_id)
+            .ok_or(Doubt::Unreadable)?;
+        let grant = approved_release(row, grant_id).map_err(|e| {
+            tracing::error!(grant = %grant_id, error = %e, "could not read the grant of a release publish");
+            Doubt::Unreadable
+        })?;
+        match &outcome {
+            AuditEvent::ReleasePublishedChanged {
+                repository, tag, ..
+            }
+            | AuditEvent::ReleasePublishUnconfirmed {
+                repository, tag, ..
+            } if grant.repository.matches(repository) && grant.tag == *tag => Ok(notice),
+            _ => Err(Doubt::OtherRelease),
+        }
     }
 }
 
@@ -262,23 +306,46 @@ fn publish_unconfirmed(agent: &AgentName, grant_id: &Id, grant: &ReleaseGrant) -
     }
 }
 
-/// The grant of the publish in `row`, which was cut before it had an outcome, and the one
-/// to record. The grant may have ended since.
-fn cut_outcome(row: &SqliteRow) -> Result<(Id, AuditEvent), RequestError> {
+/// What was approved under `grant_id`, from the `view` in `row`. The grant may have ended
+/// since.
+fn approved_release(row: &SqliteRow, grant_id: &Id) -> Result<ReleaseGrant, RequestError> {
     let view: String = row.try_get("view")?;
-    let GrantAccess::Release(grant) = super::stored_view(&view)?.access else {
+    let view = super::stored_view(&view)?;
+    if view.grant_id != *grant_id {
         return Err(RequestError::Corrupt(
-            "release grant changed kind".to_owned(),
+            "release grant names another grant".to_owned(),
         ));
-    };
-    let grant_id = parse(row, "grant_id")?;
+    }
+    match view.access {
+        GrantAccess::Release(grant) => Ok(grant),
+        _ => Err(RequestError::Corrupt(
+            "release grant changed kind".to_owned(),
+        )),
+    }
+}
+
+/// The outcome to record for the publish of `grant_id` in `row`, which was cut before it
+/// had one.
+fn cut_outcome(row: &SqliteRow, grant_id: &Id) -> Result<AuditEvent, RequestError> {
+    let grant = approved_release(row, grant_id)?;
     let agent = parse(row, "agent")?;
-    let outcome = if row.try_get("is_published")? {
-        published_changed(&agent, &grant_id, &grant, PublishChange::NotCompared)
+    Ok(if row.try_get("is_published")? {
+        published_changed(&agent, grant_id, &grant, PublishChange::NotCompared)
     } else {
-        publish_unconfirmed(&agent, &grant_id, &grant)
-    };
-    Ok((grant_id, outcome))
+        publish_unconfirmed(&agent, grant_id, &grant)
+    })
+}
+
+/// The outcome to record for a publish of `grant_id` that was cut, when the row does not
+/// say of which release.
+fn cut_unreadable(grant_id: &Id) -> AuditEvent {
+    AuditEvent::Error {
+        context: "cut release publish".to_owned(),
+        message: format!(
+            "grant {grant_id}: the broker stopped while it was publishing a release, which may \
+             be public, and cannot read what is stored of the grant"
+        ),
+    }
 }
 
 impl Requests {
@@ -408,11 +475,7 @@ impl Requests {
     /// running has no outcome either.
     pub async fn report_cut_publishes(&self) {
         // First, as an outcome recorded below has its own first try.
-        for notice in self.untold_notices(0).await {
-            let this = self.clone();
-            self.background
-                .spawn(async move { this.tell(notice).await });
-        }
+        self.tell_untold(0).await;
         let found = sqlx::query(
             "SELECT s.grant_id, s.publish_recorded_at IS NOT NULL AS is_published, \
              g.agent, g.view FROM release_steps s JOIN grants g ON g.id = s.grant_id \
@@ -428,27 +491,45 @@ impl Requests {
             }
         };
         for row in &rows {
-            let this = self.clone();
-            match cut_outcome(row) {
-                Ok((grant_id, outcome)) => {
-                    tracing::warn!(grant = %grant_id, "a release publish was cut before its outcome was recorded");
-                    self.background.spawn(async move {
-                        this.record_and_tell(&grant_id, &outcome, CUT).await;
-                    });
-                }
+            let grant_id: Id = match parse(row, "grant_id") {
+                Ok(grant_id) => grant_id,
                 Err(e) => {
-                    tracing::error!(error = %e, "could not read a release publish that was cut");
+                    tracing::error!(error = %e, "could not read which release publish was cut");
+                    continue;
                 }
-            }
+            };
+            tracing::warn!(grant = %grant_id, "a release publish was cut before its outcome was recorded");
+            let outcome = cut_outcome(row, &grant_id).unwrap_or_else(|e| {
+                tracing::error!(grant = %grant_id, error = %e, "could not read a release publish that was cut; telling the owner without it");
+                cut_unreadable(&grant_id)
+            });
+            let this = self.clone();
+            self.background.spawn(async move {
+                this.record_and_tell(&grant_id, &outcome, CUT).await;
+            });
         }
     }
 
-    /// Tell the owner of each release publish whose notice no channel has taken, once an
-    /// hour at most for each. The sweep calls this.
+    /// Tell the owner, in the background, of each release publish whose notice no channel
+    /// has taken, once an hour at most for each. The sweep calls this. While the clock is
+    /// unusable its time stands still, so each is then tried once, and again as soon as the
+    /// clock is repaired.
     pub async fn retry_release_notices(&self) {
-        for notice in self.untold_notices(NOTICE_RETRY_SECS).await {
-            self.tell(notice).await;
+        self.tell_untold(NOTICE_RETRY_SECS).await;
+    }
+
+    /// Send the notices that [`Requests::untold_notices`] gives for `every`.
+    async fn tell_untold(&self, every: i64) {
+        for notice in self.untold_notices(every).await {
+            self.tell_in_background(notice);
         }
+    }
+
+    /// Send `notice` on a task of its own: one that is slow, or panics, holds back no other.
+    fn tell_in_background(&self, notice: ReleaseNotice) {
+        let this = self.clone();
+        self.background
+            .spawn(async move { this.tell(notice).await });
     }
 
     /// The notices that are still to be sent and were last tried `every` seconds ago or
@@ -463,7 +544,8 @@ impl Requests {
                  WHERE publish_untold IS NOT NULL AND (publish_notice_tried_at IS NULL \
                  OR publish_notice_tried_at <= ?2 OR publish_notice_tried_at > ?1) \
                  RETURNING grant_id, publish_untold, \
-                 publish_notice_failed_at IS NOT NULL AS has_failed",
+                 publish_notice_failed_at IS NOT NULL AS has_failed, \
+                 (SELECT g.view FROM grants g WHERE g.id = release_steps.grant_id) AS view",
             )
             .bind(now)
             .bind(now.saturating_sub(every))
@@ -541,15 +623,13 @@ impl Requests {
 
     /// Record `outcome` of the publish of `grant`, then send its notice without waiting for
     /// it, whatever became of the entry. The notice says `unconfirmed` of a release that may
-    /// be public.
+    /// be public. An outcome that names no release gives one that says so.
     async fn record_and_tell(&self, grant: &Id, outcome: &AuditEvent, unconfirmed: &'static str) {
         self.record_end(grant, Some(Kept::Untold(outcome)), outcome)
             .await;
-        if let Some(notice) = ReleaseNotice::of(outcome, unconfirmed) {
-            let this = self.clone();
-            self.background
-                .spawn(async move { this.tell(notice).await });
-        }
+        let notice = ReleaseNotice::of(outcome, unconfirmed)
+            .unwrap_or_else(|| ReleaseNotice::in_doubt(grant.clone(), Doubt::Unreadable));
+        self.tell_in_background(notice);
     }
 
     /// Send `notice`, then record what became of it. It stays to be sent unless a channel
@@ -582,7 +662,7 @@ impl Requests {
                 self.record_end(&grant_id, Some(Kept::Told), &told).await;
             }
             Err(e) => {
-                tracing::warn!(grant = %grant_id, error = %e, kind, "a release notice failed; it is tried again in an hour");
+                tracing::warn!(grant = %grant_id, error = %e, kind, "a release notice failed; if the database keeps it, it is sent again later");
                 if !has_failed {
                     let failed = AuditEvent::Error {
                         context: kind.to_owned(),
