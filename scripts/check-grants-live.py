@@ -505,6 +505,7 @@ def check_decisions(browser, origin, check):
     check("deny beside an unreadable grant replaces the message and the button",
           "Denied." in receipt and "Cannot approve" not in receipt
           and posted == [origin + "/unreadable-grant.html/deny"]
+          and page.title() == "Request denied · warden"
           and not page.locator("main button").count()
           and page.locator('main a[href="/pending"]').count() == 1
           and page.locator('main a[href="/grants"]').count() == 1

@@ -91,6 +91,11 @@ fn a_request_beside_an_unreadable_grant_can_only_be_denied() {
         html.contains(r#"<main class="done"><div class="halo"><svg class="mascot" "#),
         "{html}"
     );
+    assert!(
+        html.contains(r#"<span class="chip center"><svg "#),
+        "{html}"
+    );
+    assert_eq!(html.matches(r#"aria-hidden="true""#).count(), 4, "{html}");
     assert!(html.contains("<bdi>&lt;b&gt;x</bdi>"), "{html}");
     assert!(
         html.contains(r#"<button class="btn deny" id="deny" type="button">Deny</button>"#),

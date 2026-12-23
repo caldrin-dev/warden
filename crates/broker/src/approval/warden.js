@@ -229,7 +229,9 @@
         const main = deny.closest('main');
         const status = el('p', 'receipt-status', done.message);
         status.tabIndex = -1;
-        main.querySelector('h1').textContent = 'Request denied';
+        const heading = main.querySelector('h1');
+        document.title = document.title.replace(heading.textContent, 'Request denied');
+        heading.textContent = 'Request denied';
         // What it said of approving no longer applies. Access still shows the grant.
         main.querySelector('h1 + p').replaceWith(status);
         const back = el('a', 'btn ghost', 'Back to requests');
