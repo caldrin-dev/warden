@@ -15,6 +15,7 @@ use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use warden_broker_proto::commit_signing::NO_ACTIVE_GRANT;
 use warden_broker_proto::output::println;
 
+use self::record::Finished;
 pub use self::record::{finished_key, wrote_key};
 use self::state::{Setting, State};
 pub use self::undo::undo;
@@ -72,7 +73,7 @@ pub async fn run(client: &Client, scope: Scope) -> Result<()> {
         .ok_or_else(|| anyhow!("the path of this program is not valid UTF-8"))?;
     let wanted = settings(program, &key.public_key);
     let [_, _, (_, key_value), _] = &wanted;
-    let mut state = State::open(scope)?;
+    let mut state = State::open(scope, Some(program))?;
     state.resume(scope)?;
     state.adopt(scope, Some(key_value))?;
     state.record(scope, &wanted)?;
@@ -160,7 +161,8 @@ fn write(scope: Scope, setting: &Setting, value: &str) -> Result<()> {
     }
     setting.record.written(scope, name, value)?;
     if name == PROGRAM {
-        setting.record.set_finished(scope, name)?;
+        let record = &setting.record;
+        record.set_finished(scope, name, Finished::Setup)?;
     }
     Ok(())
 }
