@@ -1075,10 +1075,11 @@ while it lasts, and starts by itself once the database opens. Its own exits woul
 each restart notify you again. As with a server that waits for its log, `docker ps` shows the
 container as running and then unhealthy.
 
-A volume that is not mounted or a wrong `WARDEN_DB_PATH` makes warden wait in this way only if the
-database's directory is then missing, and is not also that of the audience file. **If the directory
-is there, a start creates a new, empty database in it and serves**, without your agents, passkeys
-and grants. Then stop warden, mount the volume or correct the path, and start it.
+With a volume that is not mounted or a wrong `WARDEN_DB_PATH`, warden waits in this way if it
+cannot write to the database's directory, or if that directory is missing and is not also that of
+the audience file. **If the directory is there and warden can write to it, a start creates a new,
+empty database in it and serves**, without your agents, passkeys and grants. Then stop warden,
+mount the volume or correct the path, and start it.
 
 1. Read the server's log, which has the reason.
 2. Repair the cause: free some space, stop the program that holds the lock, mount the volume, correct

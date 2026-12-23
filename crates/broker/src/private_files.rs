@@ -89,7 +89,8 @@ pub enum PrivateFileError {
     },
     /// A database that must exist is missing, or its file is empty.
     #[error(
-        "there is no database at {}, and warden creates one only when it starts. Put yours \
+        "there is no database at {}, and warden creates one only when it starts. If warden \
+         started for the first time just now, wait a moment and try again. Otherwise put yours \
          back or correct WARDEN_DB_PATH, or restart warden to begin with a new one, without \
          agents, passkeys or grants",
         path.display()
