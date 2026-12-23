@@ -147,8 +147,7 @@ fn unreadable(id: Option<&Id>) -> Html {
     html! {
         tr {
             td colspan="3" {
-                "This entry cannot be read from the database, which is damaged. \
-                 See the server log."
+                "This entry cannot be read from the database, which is damaged."
                 @if let Some(id) = id { div { code { (id) } } }
             }
             td data-label="Status" colspan="2" { div { span.chip { "Unreadable" } } }
