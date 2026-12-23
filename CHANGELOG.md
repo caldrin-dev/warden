@@ -47,6 +47,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- The agent instructions that `warden prime` prints say to pass on the fingerprint words
+  before the person decides, and that a token, password or key found on the way, such as in
+  a `.env` file, is off limits too. They were tried with Claude Sonnet and Haiku agents on a
+  test broker ([#78](https://github.com/caldrin-dev/warden/issues/78)).
 - `warden release publish` sets the release's tag name to the approved tag. When GitHub
   does not confirm the publish, the broker reads the release again: a release that is
   public is recorded and compared with what was checked, as any other. When the broker
