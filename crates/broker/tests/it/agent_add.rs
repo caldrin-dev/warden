@@ -6,6 +6,7 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 use warden_broker::audience;
+use warden_broker::testkit::create_database;
 
 const PUBLIC_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOh0zJ+xlPfFH6uwtZmJ2O9GrkMxjqMwPQTsBVmbbBrE bot@host";
@@ -17,7 +18,14 @@ struct Server {
 }
 
 impl Server {
+    /// A server that has started once: it has a database.
     fn new() -> Self {
+        let server = Self::never_started();
+        create_database(&server.path("db.sqlite"));
+        server
+    }
+
+    fn never_started() -> Self {
         Self {
             dir: tempfile::tempdir().unwrap(),
         }
@@ -188,7 +196,7 @@ fn signing_agent_without_an_audience_yet_is_added_without_the_pin() {
 /// A bad URL is refused before an agent exists, so no key is spent on it.
 #[test]
 fn bad_server_url_is_refused_before_the_agent_is_made() {
-    let server = Server::new();
+    let server = Server::never_started();
     let out = server.run(&[
         "agent",
         "add",

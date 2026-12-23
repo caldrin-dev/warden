@@ -28,7 +28,7 @@ pub async fn open(path: &Path) -> Result<SqlitePool> {
 ///
 /// # Errors
 /// As for [`open`], or there is no database.
-pub(crate) async fn open_existing(path: &Path) -> Result<SqlitePool> {
+pub async fn open_existing(path: &Path) -> Result<SqlitePool> {
     open_prepared(path, private_files::prepare_existing_database).await
 }
 
@@ -54,10 +54,11 @@ pub(crate) fn may_open_later(e: &anyhow::Error) -> bool {
         Some(sqlx::Error::Database(e)) => {
             let code = e.code().and_then(|code| code.parse::<i32>().ok());
             // The low byte is the kind of error: busy, locked, read-only, I/O, corrupt,
-            // full, cannot open, not a database.
+            // full, cannot open, the WAL locking protocol (lost to other connections that
+            // kept racing), not a database.
             matches!(
                 code.map(|code| code & 0xff),
-                Some(5 | 6 | 8 | 10 | 11 | 13 | 14 | 26)
+                Some(5 | 6 | 8 | 10 | 11 | 13 | 14 | 15 | 26)
             )
         }
         _ => false,
@@ -125,6 +126,45 @@ mod tests {
     use sqlx::Row as _;
 
     use super::*;
+
+    /// What `SQLite` failed with, by its code alone.
+    #[derive(Debug, thiserror::Error)]
+    #[error("SQLite code {0}")]
+    struct Code(&'static str);
+
+    impl sqlx::error::DatabaseError for Code {
+        fn message(&self) -> &'static str {
+            self.0
+        }
+
+        fn code(&self) -> Option<Cow<'_, str>> {
+            Some(self.0.into())
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    /// The WAL locking race passes by itself. A plain SQL error does not.
+    #[test]
+    fn a_locking_protocol_failure_is_waited_on() {
+        let failed = |code| anyhow::Error::new(sqlx::Error::Database(Box::new(Code(code))));
+        assert!(may_open_later(&failed("15")));
+        assert!(!may_open_later(&failed("1")));
+    }
 
     /// A database at the schema before migration 0003, holding requests and
     /// a grant, then migrated to the current one.
