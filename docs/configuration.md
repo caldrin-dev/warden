@@ -202,6 +202,9 @@ environment as the server. The image's default command is `serve`. For the
 systemd service, see [Server commands](deployment-systemd.md#7-server-commands)
 there.
 
+The commands that list or change agents, controllers or passkeys, `enroll` and `audit accept`
+need the database that the server creates when it first starts.
+
 | Command | What it does | Needs |
 |---------|--------------|-------|
 | `serve` | Runs the agent API, the approval UI and, when configured, the SSH relay. | All of the above. |

@@ -1068,12 +1068,18 @@ longer than an hour, or only alert you.
 
 ### If the database cannot be opened
 
-A full disk, a damaged file, a file that another program keeps locked, wrong permissions, a volume
-that is not mounted or a wrong `WARDEN_DB_PATH` can keep warden from opening its database. It then
-does not start and nothing works, revoking included. It stays up and tries again every 15 s,
-notifies you once this has lasted 5 minutes and once a day while it lasts, and starts by itself once
-the database opens. Its own exits would otherwise make each restart notify you again. As with a
-server that waits for its log, `docker ps` shows the container as running and then unhealthy.
+A full disk, a damaged file, a file that another program keeps locked or wrong permissions can keep
+warden from opening its database. It then does not start and nothing works, revoking included. It
+stays up and tries again every 15 s, notifies you once this has lasted 5 minutes and once a day
+while it lasts, and starts by itself once the database opens. Its own exits would otherwise make
+each restart notify you again. As with a server that waits for its log, `docker ps` shows the
+container as running and then unhealthy.
+
+With a volume that is not mounted or a wrong `WARDEN_DB_PATH`, warden waits in this way if it
+cannot write to the database's directory, or if that directory is missing and is not also that of
+the audience file. **If the directory is there and warden can write to it, a start creates a new,
+empty database in it and serves**, without your agents, passkeys and grants. Then stop warden,
+mount the volume or correct the path, and start it.
 
 1. Read the server's log, which has the reason.
 2. Repair the cause: free some space, stop the program that holds the lock, mount the volume, correct
@@ -1085,9 +1091,10 @@ server that waits for its log, `docker ps` shows the container as running and th
 
 Only the first try of a start creates a database. If the file is missing or empty later, warden waits
 for it, and the log says `there is no database at`. **Do not restart warden then unless you want a new,
-empty database**, without your agents, passkeys and grants. The other `warden-server` commands, except
-`doctor`, can create one too, so do not run them until your database is back. On a first installation
-whose disk was full, restart warden once there is room.
+empty database**, without your agents, passkeys and grants. No other `warden-server` command creates
+one: those that list or change agents, delegates or passkeys, `enroll` and `audit accept` fail with
+`there is no database at`. On a first installation whose disk was full, restart warden once there is
+room.
 
 These end the server at once, without a notification, because waiting does not help:
 

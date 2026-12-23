@@ -68,6 +68,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Only starting the server creates a database. `warden-server agent`, `delegate`,
+  `audit accept`, `enroll` and `passkey` now fail on a missing or empty one, where they used to
+  create it: after a wrong `WARDEN_DB_PATH` or with a volume that was not mounted, a server
+  waiting for its database could then open that empty one. On a new installation, start the
+  server before you run them.
 - Building warden from source needs Rust 1.100 or later. The builder image and CI use
   1.100.1.
 - The agent instructions that `warden prime` prints say to pass on the fingerprint words

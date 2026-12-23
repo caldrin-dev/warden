@@ -11,6 +11,7 @@ use rustix::process::{Pid, Signal, kill_process};
 use tempfile::TempDir;
 use warden_broker::audit::verify;
 use warden_broker::store;
+use warden_broker::testkit::create_database;
 
 const PUBLIC_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOh0zJ+xlPfFH6uwtZmJ2O9GrkMxjqMwPQTsBVmbbBrE bot@host";
@@ -20,10 +21,11 @@ struct Server {
 }
 
 impl Server {
+    /// A server that has started once: it has a database.
     fn new() -> Self {
-        Self {
-            dir: tempfile::tempdir().unwrap(),
-        }
+        let dir = tempfile::tempdir().unwrap();
+        create_database(&dir.path().join("db.sqlite"));
+        Self { dir }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -415,6 +417,63 @@ async fn closed_output_ends_a_listing_quietly_and_fails_a_lost_key_or_code() {
         .unwrap();
     assert_eq!(revoked.status.code(), Some(0));
     assert_eq!(server.audited("agent_revoked"), 1);
+}
+
+/// Only a starting server creates a database. A new one has no agents, passkeys or
+/// grants, and a server that waits for its own would open it.
+#[test]
+fn only_a_starting_server_creates_a_database() {
+    let commands: &[&[&str]] = &[
+        &["agent", "add", "build-agent"],
+        &["agent", "add", "build-agent", "--public-key", PUBLIC_KEY],
+        &["agent", "add-device", "build-agent"],
+        &["agent", "set-key", "build-agent", PUBLIC_KEY],
+        &["agent", "list"],
+        &["agent", "revoke", "build-agent"],
+        &["delegate", "add", "controller"],
+        &["delegate", "configure", "controller"],
+        &["delegate", "list"],
+        &["delegate", "revoke", "controller"],
+        &["audit", "accept"],
+        &["audit", "accept", "--last-entry", "1"],
+        &["enroll"],
+        &["passkey", "list"],
+        &["passkey", "remove", "passkey-1"],
+    ];
+    // A missing file, a missing directory and an empty file.
+    for database in ["db.sqlite", "not-mounted/db.sqlite", "empty"] {
+        for &args in commands {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(database);
+            let empty = database == "empty";
+            if empty {
+                std::fs::write(&path, "").unwrap();
+            }
+            let output = Command::new(env!("CARGO_BIN_EXE_warden-server"))
+                .args(args)
+                .env("WARDEN_DB_PATH", &path)
+                .env("WARDEN_AUDIT_PATH", dir.path().join("audit.log"))
+                .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            let said = stderr(&output);
+            let case = format!("{database} {args:?}: {said}");
+            assert!(!output.status.success(), "{case}");
+            let wanted = format!("there is no database at {}", path.display());
+            assert!(said.contains(&wanted), "{case}");
+            let left: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            if empty {
+                assert_eq!(left, ["empty"], "{case}");
+                assert_eq!(std::fs::metadata(&path).unwrap().len(), 0, "{case}");
+            } else {
+                assert!(left.is_empty(), "{case}: {left:?}");
+            }
+        }
+    }
 }
 
 /// Kills the server if a test fails before it stopped it.

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 use tempfile::TempDir;
+use warden_broker::testkit::create_database;
 
 // Public, inert test vector. The broker receives only the verifier.
 const TOKEN: &str = "wdd_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -16,10 +17,11 @@ struct Server {
 }
 
 impl Server {
+    /// A server that has started once: it has a database.
     fn new() -> Self {
-        Self {
-            dir: tempfile::tempdir().unwrap(),
-        }
+        let dir = tempfile::tempdir().unwrap();
+        create_database(&dir.path().join("db.sqlite"));
+        Self { dir }
     }
 
     fn path(&self, name: &str) -> PathBuf {

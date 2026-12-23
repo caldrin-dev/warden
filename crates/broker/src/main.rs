@@ -200,12 +200,12 @@ async fn run(command: Command) -> Result<u8> {
     match command {
         Command::Agent(command) => agent(command).await?,
         Command::Delegate(command) => {
-            let pool = store::open(&db_path()?).await?;
+            let pool = store::open_existing(&db_path()?).await?;
             delegate::cli::run(command, &pool, audit_path()).await?;
         }
         Command::Audit(AuditCommand::Verify) => verify_audit().await?,
         Command::Audit(AuditCommand::Accept { last_entry }) => {
-            let pool = store::open(&db_path()?).await?;
+            let pool = store::open_existing(&db_path()?).await?;
             server_cli::accept_audit(&audit_path()?, &pool, last_entry).await?;
         }
         Command::Doctor {
@@ -255,7 +255,7 @@ async fn run(command: Command) -> Result<u8> {
 }
 
 async fn agent(command: AgentCommand) -> Result<()> {
-    let pool = store::open(&db_path()?).await?;
+    let pool = store::open_existing(&db_path()?).await?;
     match command {
         AgentCommand::AddDevice { name, allow_get } => {
             let audit = open_audit(&pool).await?;
@@ -397,7 +397,7 @@ async fn verify_audit() -> Result<()> {
 
 async fn enroll() -> Result<()> {
     let public_url = public_url()?;
-    let pool = store::open(&db_path()?).await?;
+    let pool = store::open_existing(&db_path()?).await?;
     let audit = Arc::new(open_audit(&pool).await?);
     let service = Passkeys::new(pool, audit, &public_url, Arc::new(SystemClock))
         .context("configuring WebAuthn for WARDEN_PUBLIC_URL")?;
@@ -416,7 +416,7 @@ async fn enroll() -> Result<()> {
 }
 
 async fn passkey(command: PasskeyCommand) -> Result<()> {
-    let pool = store::open(&db_path()?).await?;
+    let pool = store::open_existing(&db_path()?).await?;
     match command {
         PasskeyCommand::List => {
             for passkey in passkeys::list(&pool).await? {
