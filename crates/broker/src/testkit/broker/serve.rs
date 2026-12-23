@@ -154,8 +154,7 @@ impl TestBroker {
             self.state.audit.clone(),
             &key,
             *limits,
-        )
-        .expect("relay server");
+        );
         let (stop, stop_rx) = tokio::sync::watch::channel(false);
         let task = tokio::spawn(server.serve(listener, stop_rx));
         self.relays

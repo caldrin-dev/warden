@@ -3,12 +3,10 @@
 
 use russh::server::{self, Auth, Session};
 use russh::{Channel, ChannelId, Disconnect, Pty, Sig};
-use ssh_key::Algorithm;
 use warden_broker_proto::TargetName;
 
 use crate::relay::session::{MAX_ENV_VARS, Program, PtyRequest, env_allowed};
 
-use super::super::conn::ours;
 use super::super::{
     INVALID_USER, MAX_TERM_LEN, NO_AGENT, NO_FORWARDING, NO_LONGER_VALID, NO_SUBSYSTEMS, NO_X11,
     ONE_SESSION,
@@ -24,13 +22,11 @@ impl server::Handler for RelayHandler {
         offer: server::PublicKeyOffer<'_>,
     ) -> impl Future<Output = Result<Auth, Self::Error>> + Send {
         // Approved keys are Ed25519; anything else is not worth a signature.
-        std::future::ready(Ok(
-            if offer.public_key.algorithm() == russh::keys::Algorithm::Ed25519 {
-                Auth::Accept
-            } else {
-                Auth::reject()
-            },
-        ))
+        std::future::ready(Ok(if offer.public_key.key_data().ed25519().is_some() {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        }))
     }
 
     async fn auth_publickey(
@@ -42,10 +38,10 @@ impl server::Handler for RelayHandler {
             self.conn.refused(INVALID_USER);
             return Ok(Auth::reject());
         };
-        let key = ours(verified.public_key).filter(|key| key.algorithm() == Algorithm::Ed25519);
+        let key = Some(verified.public_key).filter(|key| key.key_data().ed25519().is_some());
         // Bounded like every grant query, not only by the login timeout: a
         // lookup that does not answer in time refuses the attempt.
-        let grant = match &key {
+        let grant = match key {
             Some(key) => {
                 let lookup = self.shared.requests.active_relay_grant(&target, key);
                 match tokio::time::timeout(self.shared.limits.grant_query_timeout, lookup).await {
@@ -63,7 +59,10 @@ impl server::Handler for RelayHandler {
             None => None,
         };
         if let (Some(grant), Some(key)) = (grant, key) {
-            self.login = Some(Login { grant, key });
+            self.login = Some(Login {
+                grant,
+                key: key.clone(),
+            });
             return Ok(Auth::Accept);
         }
         self.conn.refused(target.as_str());

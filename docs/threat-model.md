@@ -1080,8 +1080,8 @@ These were recorded during implementation and are accepted for this release.
 - **Pinned host keys are required.** There is no trust on first use. Key
   exchange negotiates only the algorithms of the pinned keys. RSA and ECDSA
   host keys are accepted (verification only); SHA-1 signatures are never
-  negotiated, but a holder of the pinned private key could still sign with
-  one. An attacker who holds a target's host key can impersonate it to the
+  negotiated, and a signature with another algorithm than the negotiated one
+  is refused. An attacker who holds a target's host key can impersonate it to the
   broker.
 - **Everything inside the window passes through the target.** Once logged in,
   the agent has the approved account's shell for the window. The relay forbids

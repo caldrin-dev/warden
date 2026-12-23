@@ -4,9 +4,13 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use sqlx::SqlitePool;
+use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
 use crate::private_files;
+
+/// Every migration, in order.
+pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 
 /// Open (creating if missing) the database at `path` in WAL mode with foreign
 /// keys enforced, and apply all pending migrations. The database and the files
@@ -30,7 +34,7 @@ pub async fn open(path: &Path) -> Result<SqlitePool> {
         .connect_with(options)
         .await
         .with_context(|| format!("opening database {}", path.display()))?;
-    sqlx::migrate!("./migrations")
+    MIGRATIONS
         .run(&pool)
         .await
         .context("applying database migrations")?;
