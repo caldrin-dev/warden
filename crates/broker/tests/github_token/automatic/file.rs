@@ -2,6 +2,7 @@ use super::{AGENT, REPO, create, enable_review, granted, input, parsed, resolved
 use axum::http::StatusCode;
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use warden_broker::audit::AuditEvent;
 use warden_broker::requests::{Clock as _, sweep_loop};
@@ -137,15 +138,110 @@ async fn two_rules() -> (TestBroker, HttpsUpstream, tempfile::TempDir, PathBuf) 
     (broker, upstream, dir, path)
 }
 
-/// Make the database refuse any change to the rule of `other-agent`.
+/// Make the database refuse any change to the rule of `agent`.
+async fn refuse_the_rule_of(broker: &TestBroker, agent: &str) {
+    let refuse = format!(
+        "CREATE TRIGGER refuse_the_rule BEFORE UPDATE ON automatic_rules
+         WHEN NEW.agent = '{agent}' BEGIN SELECT RAISE(ABORT, 'refused'); END"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(refuse))
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+}
+
 async fn refuse_the_second_rule(broker: &TestBroker) {
-    sqlx::query(
-        "CREATE TRIGGER refuse_the_second BEFORE UPDATE ON automatic_rules
-         WHEN NEW.agent = 'other-agent' BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    refuse_the_rule_of(broker, "other-agent").await;
+}
+
+/// The id of the rule of `agent`.
+async fn rule_of(broker: &TestBroker, agent: &str) -> String {
+    sqlx::query_scalar("SELECT id FROM automatic_rules WHERE agent = ?")
+        .bind(agent)
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap()
+}
+
+/// The first rule cannot be cut: the second is all the same, and the pass still fails.
+#[tokio::test]
+async fn a_rule_that_cannot_be_cut_does_not_keep_the_next_one() {
+    for (file, entry) in [
+        ("github = []".to_owned(), "automatic_rule_stopped"),
+        (both(SELECTED), "github_rule_reduced"),
+    ] {
+        let (broker, _upstream, _dir, path) = two_rules().await;
+        refuse_the_rule_of(&broker, AGENT).await;
+        std::fs::write(&path, file).unwrap();
+        let page = broker.get("/automatic").await;
+        assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{entry}");
+        let cut = broker.audit_events(entry);
+        assert_eq!(cut.len(), 1, "{entry}");
+        assert_eq!(cut[0]["rule_id"], rule_of(&broker, "other-agent").await);
+    }
+}
+
+/// Two rules are stopped, and only the entry of the first is recorded: the owner is told
+/// of the second alone.
+#[tokio::test]
+async fn the_owner_is_not_told_of_a_stop_that_is_recorded() {
+    static STOPS: AtomicUsize = AtomicUsize::new(0);
+    let (broker, _upstream, _dir, path) = two_rules().await;
+    // Nothing waits for this long: the write of the second entry fails at once.
+    broker
+        .state()
+        .requests
+        .set_audit_write_wait(wait::HANG)
+        .await;
+    let _stall = broker.state().audit.stall_appends(|event| {
+        let is_second = matches!(event, AuditEvent::AutomaticRuleStopped { .. })
+            && STOPS.fetch_add(1, Ordering::SeqCst) == 1;
+        assert!(!is_second, "the test makes this write fail");
+        false
+    });
+    std::fs::write(&path, "github = []").unwrap();
+    let page = broker.get("/automatic").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let recorded = broker.audit_events("automatic_rule_stopped");
+    assert_eq!(recorded.len(), 1);
+    let bell = broker.capture.next().await;
+    let (first, second) = (
+        rule_of(&broker, AGENT).await,
+        rule_of(&broker, "other-agent").await,
+    );
+    assert_eq!(recorded[0]["rule_id"], first);
+    assert!(
+        bell.message.contains(&second) && !bell.message.contains(&first),
+        "{bell:?}"
+    );
+}
+
+/// A rule that is only reduced ends its grants too, so the owner is told when that is not
+/// on record.
+#[tokio::test]
+async fn the_owner_is_told_of_an_unaudited_reduction() {
+    let (broker, _upstream, _dir, path) = two_rules().await;
+    broker
+        .state()
+        .requests
+        .set_audit_write_wait(Duration::from_millis(50))
+        .await;
+    let _stall = broker.state().audit.stall_appends(|_| true);
+    std::fs::write(
+        &path,
+        format!("{SELECTED}{}", ALL.replace(AGENT, "other-agent")),
     )
-    .execute(&broker.state().pool)
-    .await
     .unwrap();
+    let page = broker.get("/automatic").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let bell = wait::within_hang("the owner's notice", broker.capture.next()).await;
+    let reduced = rule_of(&broker, AGENT).await;
+    assert!(bell.title.contains("audit log failed"), "{bell:?}");
+    assert!(
+        bell.message
+            .contains(&format!("Reducing automatic approval rule {reduced}")),
+        "{bell:?}"
+    );
 }
 
 /// The first rule is cut and the second cannot be: the entry of the first is written

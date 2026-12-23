@@ -51,10 +51,13 @@ pub(super) fn read<'a>(
                 value,
             });
         } else {
-            for (at, letter) in word.char_indices().skip(1) {
+            let mut letters = word.chars();
+            // The dash.
+            letters.next();
+            while let Some(letter) = letters.next() {
                 let name = format!("-{letter}");
                 if short_values.contains(letter) {
-                    let rest = &word[at + letter.len_utf8()..];
+                    let rest = letters.as_str();
                     let value = if rest.is_empty() {
                         words.next()
                     } else {

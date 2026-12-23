@@ -7,6 +7,8 @@
 //! tidied up: a NUL anywhere, a header out of order or repeated, an unknown header,
 //! a signature header already in the payload.
 
+#![deny(clippy::indexing_slicing, clippy::string_slice)]
+
 /// Longest `author` or `committer` value kept, in bytes: they go into the audit log.
 const MAX_IDENT_BYTES: usize = 1024;
 
@@ -114,11 +116,12 @@ fn is_ident(value: &str) -> bool {
 /// where the line after it starts.
 fn line_at(text: &[u8], at: usize) -> Result<(&[u8], usize), PayloadRefusal> {
     let rest = text.get(at..).unwrap_or_default();
-    let end = rest
+    let (line, _) = rest
         .iter()
         .position(|b| *b == b'\n')
+        .and_then(|end| rest.split_at_checked(end))
         .ok_or(PayloadRefusal::Malformed("the headers do not end"))?;
-    Ok((&rest[..end], at + end + 1))
+    Ok((line, at + line.len() + 1))
 }
 
 /// A header line as text: headers are UTF-8 even when the message is not.
@@ -253,6 +256,10 @@ fn extra_headers(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test that reads past the end must fail"
+)]
 mod tests {
     use super::{ObjectFormat, PayloadRefusal, parse};
 

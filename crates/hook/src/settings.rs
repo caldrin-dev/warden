@@ -146,6 +146,10 @@ fn note(detail: &str) -> String {
 impl Settings {
     /// The setting of `signal`.
     #[must_use]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`Signal::index` numbers the signals from 0, and there is a value for each"
+    )]
     pub fn get(&self, signal: Signal) -> Setting {
         self.values[signal.index()]
     }
@@ -174,7 +178,13 @@ impl Settings {
                     Some(note(&unknown_value_detail(signal, text))),
                 );
             };
-            settings.values[signal.index()] = setting;
+            #[expect(
+                clippy::indexing_slicing,
+                reason = "`Signal::index` numbers the signals from 0, and there is a value for each"
+            )]
+            {
+                settings.values[signal.index()] = setting;
+            }
         }
         (settings, None)
     }

@@ -66,6 +66,7 @@ mod link_hosts;
 mod pending;
 mod release;
 mod release_approval;
+mod release_outcome;
 mod release_steps;
 mod release_version;
 mod renewal;
@@ -88,6 +89,7 @@ pub use self::link_hosts::LinkHosts;
 pub use self::pending::PendingEntry;
 pub use self::release::{ReleaseFacts, ReleasePolicy};
 pub use self::release_approval::ReleaseProgress;
+pub(crate) use self::release_outcome::PublishChange;
 pub use self::release_steps::{ActiveRelease, RecordedManifest, ReleaseStep, RunningRelease};
 
 mod create;
@@ -431,9 +433,8 @@ pub struct Requests {
     /// What is wrong with the audit log, and when the owner was told. Held while
     /// checking the log and telling them.
     log_watch: Arc<tokio::sync::Mutex<audit_notices::LogWatch>>,
-    /// How long a change waits for its entries to be written, when a test has
-    /// shortened it: see [`Requests::set_audit_write_wait`].
-    #[cfg(feature = "testkit")]
+    /// Longest a change waits for its entries to be written: [`revocation::WRITE_WAIT`],
+    /// which only a test can change.
     write_wait: Arc<tokio::sync::RwLock<std::time::Duration>>,
     /// Held from checking a change that gives access until it is applied. Its entry
     /// is written in between, outside any transaction, and without this two racing
@@ -599,7 +600,6 @@ impl Requests {
             proxy_calls: CallSlots::new(calls.max_calls_per_agent, calls.max_calls),
             entry_writer: Arc::default(),
             log_watch: Arc::default(),
-            #[cfg(feature = "testkit")]
             write_wait: Arc::new(tokio::sync::RwLock::new(revocation::WRITE_WAIT)),
             recorded_change: Arc::default(),
             file_pass: Arc::default(),

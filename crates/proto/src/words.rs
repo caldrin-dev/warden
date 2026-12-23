@@ -23,6 +23,10 @@ impl Fingerprint {
     /// who compares only the start of a fingerprint still compares the most
     /// varied words.
     #[must_use]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a remainder of a division by the list's length is an index into the list"
+    )]
     pub fn words(&self) -> String {
         let mut rest = self.bits();
         let mut words = Vec::with_capacity(LENGTH);
@@ -47,6 +51,11 @@ impl Fingerprint {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    reason = "a test that reads past the end must fail"
+)]
 mod tests {
     use std::collections::{BTreeSet, HashSet};
     use std::fmt::Write as _;

@@ -251,4 +251,8 @@ fn has_parent_dir(path: &str) -> bool {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test that reads past the end must fail"
+)]
 mod tests;
