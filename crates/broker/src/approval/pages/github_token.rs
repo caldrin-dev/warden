@@ -154,10 +154,27 @@ fn was(set: &PermissionSet, replaces: &[ReplacedGrant]) -> Html {
     }
 }
 
+/// What a renewal does not ask for because the owner left it out of the grant it renews,
+/// or of one before that.
+fn left_out_before(permissions: &[Permission]) -> Html {
+    html! {
+        @if !permissions.is_empty() {
+            span.detail {
+                "Leaves out " (listed(permissions.iter().cloned(), &[])) ", as you chose before"
+            }
+        }
+    }
+}
+
 /// The permissions of `set`, comma separated.
 pub(super) fn permission_list(set: &PermissionSet, extras: &[Permission]) -> Html {
+    listed(set.iter(), extras)
+}
+
+/// `permissions`, comma separated, those in `extras` marked.
+fn listed(permissions: impl Iterator<Item = Permission>, extras: &[Permission]) -> Html {
     html! {
-        @for (i, item) in set.iter().enumerate() {
+        @for (i, item) in permissions.enumerate() {
             @if i > 0 { ", " }
             (permission(&item, extras))
         }
@@ -353,6 +370,7 @@ pub(super) fn access(
         @if let Some(pending) = pending {
             (permissions(&pending.permissions.full, &pending.permissions.beyond_default, "beyond the default"))
             (was(&pending.permissions.full, &pending.replaces))
+            (left_out_before(&pending.permissions.left_out_before))
         }
         (automatic(request))
         span.detail { (REVOKING) }

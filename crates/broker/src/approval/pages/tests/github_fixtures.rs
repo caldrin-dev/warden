@@ -86,6 +86,7 @@ pub(super) fn permissions_view(
     github.permissions = StoredPermissions {
         full: permissions,
         beyond_default: Vec::new(),
+        left_out_before: Vec::new(),
     };
     github.installation = installation;
     github_view(access(&[REPO], None), Some(github))
@@ -246,6 +247,7 @@ pub(super) fn extras_view(extras: &str) -> crate::requests::PendingView {
     github.permissions = StoredPermissions {
         full,
         beyond_default,
+        left_out_before: Vec::new(),
     };
     let access = GithubTokenAccess::new(vec![name(REPO)], None, Some(extras)).unwrap();
     let sensitive = access.has_sensitive_extra();

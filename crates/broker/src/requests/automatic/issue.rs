@@ -17,7 +17,7 @@ use crate::requests::create::Checked;
 use crate::requests::github_permissions::{self, StoredPermissions, full_set};
 use crate::requests::github_scope::{Resolution, resolution_event, resolution_of};
 use crate::requests::insert::check_key_unbound;
-use crate::requests::renewal::refuse_unreadable;
+use crate::requests::renewal::{refuse_unapproved, refuse_unreadable};
 use crate::requests::transition::detached;
 use crate::requests::{
     Destination, PendingView, RequestError, Requests, begin, github_extras_of,
@@ -592,7 +592,7 @@ impl Candidate {
         };
         refuse_unreadable(conn, &self.rule.scope.agent, now).await?;
         let rows = sqlx::query(concat!(github_permissions::snapshot!(),
-            "view, (SELECT dedupe_key FROM requests WHERE id = grants.request_id) AS request_slot FROM grants WHERE agent = ? AND revoked_at IS NULL AND not_after > ?
+            "id, view, (SELECT dedupe_key FROM requests WHERE id = grants.request_id) AS request_slot FROM grants WHERE agent = ? AND revoked_at IS NULL AND not_after > ?
              AND json_extract(view, '$.access.kind') = ?"
         ))
         .bind(self.rule.scope.agent.as_str())
@@ -606,7 +606,7 @@ impl Candidate {
             let view = stored_view(&view)?;
             match (&view.access, &self.grant.access) {
                 (GrantAccess::GithubToken(grant), GrantAccess::GithubToken(new)) => {
-                    github_permissions::validate_snapshot(&row)?;
+                    refuse_unapproved(&row, &self.rule.scope.agent)?;
                     if row
                         .try_get::<String, _>("request_slot")?
                         .starts_with(&format!("{}|installation|", self.rule.scope.agent))

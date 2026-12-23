@@ -254,6 +254,47 @@ async fn a_changed_or_missing_record_refuses_the_grant() {
     }
 }
 
+/// The owner is told which grant it is, wherever the agent's grants are read for them,
+/// and can go on once it is revoked.
+#[tokio::test]
+async fn a_grant_without_its_record_is_named_to_the_owner() {
+    let mut asked = Asked::new().await;
+    let grant = asked.approve(&choice(&[1], &["contents:write"])).await;
+    let grant = grant["grant_id"].as_str().unwrap();
+    let other = TestBroker::github_token_request("push the fix", Window::H1, &[REPO_B]);
+    let (_, token) = ask(&asked.broker, &asked.key, "/v1/requests", &other).await;
+    asked
+        .upstream
+        .script_github_token(resolved(&asked.broker, &[(2, REPO_B)]));
+    let path = format!("/approve/{token}");
+    let page = asked.broker.get(&path).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let target = asked.broker.page_target_digest(&token).await;
+
+    change_rows(&asked.broker, "DELETE FROM trimmed_approvals").await;
+    let page = asked.broker.get(&path).await;
+    let begun = asked
+        .broker
+        .begin_approval_for(&token, Window::H1, &target)
+        .await;
+    for answer in [page, begun] {
+        assert_eq!(answer.status, StatusCode::CONFLICT, "{}", answer.body);
+        assert!(answer.body.contains(grant), "{}", answer.body);
+        assert!(answer.body.contains("Revoke it"), "{}", answer.body);
+    }
+
+    let revoked = asked
+        .broker
+        .post_json(&format!("/grants/{grant}/revoke"), &json!({}))
+        .await;
+    assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
+    let done = asked
+        .broker
+        .approve_with(&mut asked.passkey, &token, Window::H1)
+        .await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+}
+
 /// A record beside a grant that was approved whole is no record this broker writes.
 #[tokio::test]
 async fn a_record_for_a_whole_approval_refuses_the_grant() {

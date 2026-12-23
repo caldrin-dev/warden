@@ -3,6 +3,7 @@
 //! is compared with.
 
 mod changed;
+mod renewed;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -71,11 +72,17 @@ impl Asked {
     }
 
     async fn sent_to(path: &str) -> Self {
+        Self::asking(path, LEGACY, "checks:read").await
+    }
+
+    /// As [`Self::new`], for `extras` on top of `default`.
+    async fn asking(path: &str, default: &str, extras: &str) -> Self {
         let (broker, key, upstream) = configured_on_fake().await;
-        allow(&broker, LEGACY, "checks:read");
+        allow(&broker, default, extras);
         upstream.answer_github_installation(Some(installation_with(&[("checks", "read")])));
         let passkey = broker.enroll_soft_passkey().await;
-        let (id, token) = ask(&broker, &key, path, &request()).await;
+        let request = with_extras_for(Window::H1, &[REPO_A, REPO_B], extras);
+        let (id, token) = ask(&broker, &key, path, &request).await;
         upstream.script_github_token(resolved(&broker, BOTH));
         // The first page asks GitHub what the names are.
         let page = broker.get(&format!("/approve/{token}")).await;

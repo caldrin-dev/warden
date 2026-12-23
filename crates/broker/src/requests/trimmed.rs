@@ -4,7 +4,7 @@
 
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row as _, SqliteConnection};
-use warden_broker_proto::github_permissions::PermissionSet;
+use warden_broker_proto::github_permissions::{Permission, PermissionSet};
 use warden_broker_proto::github_token::GrantScope;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{
@@ -13,6 +13,7 @@ use warden_broker_proto::{
 
 use super::automatic::RulePlan;
 use super::choice::{ALL_REPOSITORIES, Asked, Choice, LeftOut, ONLY_GITHUB, differs};
+use super::github_permissions::{parse_left_out, parse_list};
 use super::{RequestError, Requests, Resolution, StoredPermissions};
 
 /// How much of its request an approval gives, and what it sets up besides.
@@ -175,10 +176,13 @@ pub(super) async fn store(
 }
 
 /// The columns of a grant's row that hold its repositories as approved, for
-/// [`validate`]: what the request asked for, and what the owner kept of it.
+/// [`validate`]: what the request asked for, and what the owner kept of it. With them,
+/// for [`never_granted`], what the request added to the default and left out of it.
 macro_rules! approved_part {
     () => {
-        "(SELECT resolution FROM github_repositories WHERE request_id = grants.request_id) AS approved_resolution, \
+        "(SELECT beyond_default FROM github_permissions WHERE request_id = grants.request_id) AS approved_beyond, \
+         (SELECT left_out FROM github_permissions WHERE request_id = grants.request_id) AS approved_left_out, \
+         (SELECT resolution FROM github_repositories WHERE request_id = grants.request_id) AS approved_resolution, \
          (SELECT json_extract(body, '$.access.repositories') FROM requests WHERE id = grants.request_id) AS approved_names, \
          (SELECT permissions FROM trimmed_approvals WHERE request_id = grants.request_id) AS trimmed_permissions, \
          (SELECT extras FROM trimmed_approvals WHERE request_id = grants.request_id) AS trimmed_extras, \
@@ -227,6 +231,7 @@ pub(super) fn validate(
         permissions: StoredPermissions {
             full: permissions.map_or_else(|| Ok(PermissionSet::legacy()), set)?,
             beyond_default: Vec::new(),
+            left_out_before: Vec::new(),
         },
         extras: extras.map(set).transpose()?,
         // Decided when it was approved.
@@ -248,6 +253,45 @@ pub(super) fn validate(
     } else {
         Err(differs())
     }
+}
+
+/// The permissions the owner left out on the way to a grant: when approving its request,
+/// and when approving the grants it renews. The grant holds none of these names.
+#[derive(Debug, Default)]
+pub(super) struct NeverGranted {
+    /// Those of the owner's default, as it was when they were left out.
+    pub default: Vec<Permission>,
+    /// The extras of its request. The default had none of these at the level asked; it may
+    /// have had one at a lower level, which nothing stored tells.
+    pub extras: Vec<Permission>,
+}
+
+/// What was left out on the way to the grant in `row`, which passed [`validate`].
+///
+/// # Errors
+/// [`RequestError::Corrupt`] when any of it is not what this version writes.
+pub(super) fn never_granted(row: &SqliteRow) -> Result<NeverGranted, RequestError> {
+    let text = |column: &str| row.try_get::<Option<String>, _>(column);
+    let mut never = NeverGranted::default();
+    if let Some(left_out) = text("approved_left_out")? {
+        let asked = text("approved_github")?.ok_or_else(differs)?;
+        let asked = PermissionSet::parse(&asked).map_err(|_| differs())?;
+        never.default = parse_left_out(&left_out, &asked).ok_or_else(differs)?;
+    }
+    let Some(withheld) = text("trimmed_withheld")? else {
+        return Ok(never);
+    };
+    let withheld: Withheld = serde_json::from_str(&withheld)?;
+    let withheld = parse_list(withheld.permissions.as_deref().unwrap_or_default());
+    // A request from before permission sets added nothing to the default.
+    let beyond = parse_list(&text("approved_beyond")?.unwrap_or_default()).ok_or_else(differs)?;
+    let (extras, default): (Vec<_>, Vec<_>) = withheld
+        .ok_or_else(differs)?
+        .into_iter()
+        .partition(|p| beyond.contains(p));
+    never.default.extend(default);
+    never.extras = extras;
+    Ok(never)
 }
 
 /// The grant stored as `view`, with what the owner left out of its request, which `row`

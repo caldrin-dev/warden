@@ -102,6 +102,7 @@ impl Requests {
             permissions: Some(StoredPermissions {
                 full: wanted.clone(),
                 beyond_default: wanted.iter().filter(|p| p.name() != "metadata").collect(),
+                left_out_before: Vec::new(),
             }),
         }
     }
@@ -120,6 +121,7 @@ impl Requests {
             permissions: Some(StoredPermissions {
                 full: permissions,
                 beyond_default: Vec::new(),
+                left_out_before: Vec::new(),
             }),
         }
     }

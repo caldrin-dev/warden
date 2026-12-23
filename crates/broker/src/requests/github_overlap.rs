@@ -11,6 +11,7 @@ use warden_broker_proto::github_token::GrantScope;
 use warden_broker_proto::{AgentName, GrantAccess, Id};
 
 use super::decide::{Ending, end_grants, is_exactly};
+use super::renewal::refuse_unapproved;
 use super::{
     ReplacedGrant, RequestError, Requests, github_extras_of, github_permissions_of, parse,
     stored_view,
@@ -165,8 +166,9 @@ impl Requests {
 /// unrecorded or leave one of the overlapping grants active.
 ///
 /// # Errors
-/// [`RequestError::ReplacedChanged`] when the grants to end are not `expected`; storage
-/// failures.
+/// [`RequestError::ReplacedChanged`] when the grants to end are not `expected`;
+/// [`RequestError::UnreadableGrant`] when one of the agent's is not what its approval says;
+/// storage failures.
 pub(super) async fn end_overlapping(
     tx: &mut Transaction<'static, Sqlite>,
     agent: &AgentName,
@@ -188,7 +190,7 @@ pub(super) async fn end_overlapping(
     .await?;
     let mut grants = Vec::new();
     for row in &rows {
-        super::github_permissions::validate_snapshot(row)?;
+        refuse_unapproved(row, agent)?;
         if row
             .try_get::<String, _>("request_slot")?
             .starts_with(&format!("{agent}|installation|"))

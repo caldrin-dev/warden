@@ -13,6 +13,7 @@ use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, GithubTokenGrant, GrantAccess, Id};
 
 use super::github_pick::{Candidate, Pick, pick};
+use super::trimmed::never_granted;
 use super::{LimitRefusal, RequestError, Requests, parse};
 use crate::audit::{AuditEvent, bounded_text};
 use crate::per_agent::AgentPeriods;
@@ -208,6 +209,7 @@ impl Requests {
                     window_secs,
                     not_after,
                     narrow,
+                    !never_granted(&row)?.default.is_empty(),
                 ));
             }
         }
@@ -217,7 +219,7 @@ impl Requests {
             .map(|found| found.id)
             .collect();
         let mut candidates = Vec::new();
-        for (grant_id, grant, window_secs, not_after, narrow) in grants {
+        for (grant_id, grant, window_secs, not_after, narrow, lacks_default) in grants {
             let found = grant.repositories.covering(repository).or_else(|| {
                 grant
                     .repositories
@@ -230,6 +232,7 @@ impl Requests {
             };
             let mut candidate = Candidate::new(grant_id, grant, found, window_secs, not_after)?;
             candidate.narrow = narrow;
+            candidate.lacks_default = lacks_default;
             candidates.push(candidate);
         }
         let picked = match pick(&candidates, wanted) {

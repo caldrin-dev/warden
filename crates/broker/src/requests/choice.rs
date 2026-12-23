@@ -107,7 +107,10 @@ pub(super) fn differs() -> RequestError {
 
 /// The permissions of `set` whose name is in `names`, at their level, and
 /// `metadata:read`.
-fn only(set: &PermissionSet, names: &BTreeSet<&str>) -> Result<PermissionSet, RequestError> {
+pub(super) fn only(
+    set: &PermissionSet,
+    names: &BTreeSet<&str>,
+) -> Result<PermissionSet, RequestError> {
     let kept: Vec<String> = set
         .iter()
         .filter(|p| p.name() == "metadata" || names.contains(p.name()))
@@ -188,6 +191,7 @@ impl Asked {
                 .filter(|p| names.contains(p.name()))
                 .cloned()
                 .collect(),
+            left_out_before: self.permissions.left_out_before.clone(),
         };
         let left_out = LeftOut {
             repositories: left
