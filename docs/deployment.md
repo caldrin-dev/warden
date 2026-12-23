@@ -1083,8 +1083,11 @@ something else that can write the database, changed it, and more of it can be wr
    damaged too, and only a backup helps.
 4. Start warden. It names the next damaged entry, if there is one.
 
-**History** shows an ended grant or a decided request that cannot be read as **Unreadable**, with
-the request's id, and the server's log names it too.
+While the server runs, **Access**, **Pending**, **Automatic approvals** and **History** show an
+entry that cannot be read as **Unreadable**, with its id if that can be read, and the server's log
+names it too. You can revoke such a grant, deny such a request and remove such a rule there. If
+the id of a grant or request is damaged as well, the page says how else to end it. While a rule or
+the list of agents cannot be read, you can pause and remove rules but not add or change them.
 
 ### Restoring an older backup
 

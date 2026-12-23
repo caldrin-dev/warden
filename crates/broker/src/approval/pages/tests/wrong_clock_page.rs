@@ -51,9 +51,9 @@ pub(super) fn wrong_clock_pages() -> Vec<(&'static str, Html)> {
     let grants = ActiveGrants {
         readable: active_grants(),
         unreadable: vec![UnreadableGrant {
-            grant_id: id(9),
-            agent: "build-agent".to_owned(),
-            not_after: NOW + 3600,
+            grant_id: Some(id(9)),
+            agent: Some("build-agent".parse().unwrap()),
+            not_after: Some(NOW + 3600),
         }],
     };
     let rules = automatic::saved(&[rule()], FAR_FUTURE);
@@ -79,7 +79,7 @@ pub(super) fn wrong_clock_pages() -> Vec<(&'static str, Html)> {
         ),
         (
             "automatic-clock-wrong",
-            automatic::page(&[rule()], &[], None, FAR_FUTURE, None),
+            automatic::stoppable(&[rule()], &[], false, FAR_FUTURE),
         ),
         ("history-clock-wrong", history(&past(), FAR_FUTURE)),
         ("history-empty-clock-wrong", history(&[], FAR_FUTURE)),
@@ -136,18 +136,22 @@ fn a_rule_with_an_end_date_can_still_be_paused() {
 
 #[test]
 fn rules_can_be_stopped_but_not_added_or_changed() {
-    let page = |now| automatic::page(&[rule()], &[], None, now, None).into_string();
-    let saved = |now| automatic::saved(&[rule()], now).into_string();
+    let page = automatic::page(&[rule()], &[], None, NOW, None).into_string();
+    let wrong = [
+        automatic::stoppable(&[rule()], &[], false, FAR_FUTURE).into_string(),
+        automatic::saved(&[rule()], FAR_FUTURE).into_string(),
+    ];
     for offer in ["rule-form", "Add a GitHub rule", "Edit rule"] {
-        assert!(page(NOW).contains(offer), "{offer}");
-        assert!(!page(FAR_FUTURE).contains(offer), "{offer}");
-        assert!(!saved(FAR_FUTURE).contains(offer), "{offer}");
+        assert!(page.contains(offer), "{offer}");
+        for html in &wrong {
+            assert!(!html.contains(offer), "{offer}: {html}");
+        }
     }
-    for html in [page(FAR_FUTURE), saved(FAR_FUTURE)] {
+    for html in wrong {
         assert!(html.contains("Pause rule and revoke"), "{html}");
         assert!(html.contains("Remove rule"), "{html}");
     }
-    let empty = automatic::page(&[], &[], None, FAR_FUTURE, None).into_string();
+    let empty = automatic::stoppable(&[], &[], false, FAR_FUTURE).into_string();
     assert!(empty.contains("No saved rules."), "{empty}");
 }
 

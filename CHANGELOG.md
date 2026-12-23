@@ -219,8 +219,14 @@ All notable changes to this project are recorded here. The format follows
 - An error about a stored request, grant, waiting audit entry or passkey that cannot be read back
   as JSON no longer quotes what is stored. It gives the kind of error and where, and for a passkey
   its id.
-- History shows a stored request that cannot be read as unreadable, with its id, and shows the
-  others. Before, one damaged entry could make the whole page fail.
+- One damaged entry in the database no longer makes the Pending, Access, History or Automatic
+  approvals page fail. It is shown as unreadable, with its id where that can be read, and the
+  others as before. An unreadable grant can be revoked, a request denied and a rule removed. When
+  the id of a grant or request is damaged too, the page says how else to end it. Nothing
+  unreadable can be approved, and while a rule or an agent cannot be read, rules can only be
+  paused or removed.
+- Removing a rule works when its revision is damaged, or the request that a grant of it names.
+  The audit log then gives revision 0 for a revision that cannot be read.
 - The notice about a release that may be public, or that differs from what was checked, is kept
   until a channel takes it: it is sent again at the next start and hourly, and not while it is
   still being sent, even if the server's clock is set back. Before, it got one try,

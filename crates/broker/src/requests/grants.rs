@@ -2,7 +2,7 @@
 //! revoking a grant or an agent.
 
 use sqlx::sqlite::SqliteRow;
-use sqlx::{Row as _, SqlitePool};
+use sqlx::{Row as _, SqliteConnection, SqlitePool};
 use warden_broker_proto::{
     Access, AgentName, CreateRequest, GrantAccess, GrantView, Id, ListedGrant, TargetName,
 };
@@ -44,31 +44,49 @@ pub(super) const ENDED_GRANTS: &str = "\
 pub struct ActiveGrants {
     /// Those whose record can be read.
     pub readable: Vec<ActiveGrant>,
-    /// The others. Only an unusable clock lists any.
+    /// The others. One may still give access, by the part of it that can be read, so the
+    /// owner must see it and be able to end it.
     pub unreadable: Vec<UnreadableGrant>,
 }
 
 impl ActiveGrants {
-    /// The id of every grant, the readable ones first.
+    /// How many there are.
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        self.readable.len() + self.unreadable.len()
+    }
+
+    /// The id of every grant that has one that can be read, the readable grants first.
     pub fn ids(&self) -> impl Iterator<Item = &Id> {
-        let unreadable = self.unreadable.iter().map(|grant| &grant.grant_id);
+        let unreadable = self.unreadable.iter();
         self.readable
             .iter()
             .map(|grant| &grant.grant_id)
-            .chain(unreadable)
+            .chain(unreadable.filter_map(|grant| grant.grant_id.as_ref()))
     }
 }
 
-/// A grant whose record this version cannot read, such as an old one of a kind it no
-/// longer knows: what is needed to end it.
+/// A grant whose record this version cannot read, because the database is damaged or
+/// because it is an old one of a kind no longer known. It holds what can still be told and
+/// is needed to end it, each `None` if that is damaged too.
 #[derive(Debug, Clone)]
 pub struct UnreadableGrant {
     /// Grant id.
-    pub grant_id: Id,
-    /// The agent holding it, as stored.
-    pub agent: String,
+    pub grant_id: Option<Id>,
+    /// The agent holding it.
+    pub agent: Option<AgentName>,
     /// End of validity, Unix seconds.
-    pub not_after: i64,
+    pub not_after: Option<i64>,
+}
+
+impl UnreadableGrant {
+    fn of(row: &SqliteRow) -> Self {
+        Self {
+            grant_id: parse(row, "id").ok(),
+            agent: parse(row, "agent").ok(),
+            not_after: row.try_get("not_after").ok(),
+        }
+    }
 }
 
 fn read_active(row: &SqliteRow) -> Result<ActiveGrant, RequestError> {
@@ -171,11 +189,7 @@ impl Requests {
             let entries = StoredEntries::of_revoked_grant(&self.pool, grant_id).await?;
             return Ok(self.settle_entries(&entries).await);
         };
-        let request_id: Id = parse(&row, "request_id")?;
-        sqlx::query("UPDATE requests SET status = 'revoked' WHERE id = ? AND status = 'approved'")
-            .bind(request_id.as_str())
-            .execute(&mut *tx)
-            .await?;
+        let request_id = revoke_request_of(&mut tx, &row).await?;
         let revoked = AuditEvent::GrantRevoked {
             grant_id: grant_id.clone(),
             by: by.to_owned(),
@@ -184,7 +198,9 @@ impl Requests {
         self.sessions.revoke_grant(grant_id);
         self.proxy_calls.revoke_grant(grant_id);
         let outcome = self.settle_entries(&entries).await;
-        self.bus.publish(&request_id);
+        if let Some(request_id) = &request_id {
+            self.bus.publish(request_id);
+        }
         if outcome == AuditOutcome::Missing {
             self.tell_owner_unaudited(format!("Revoking grant {grant_id}"));
         }
@@ -217,15 +233,16 @@ impl Requests {
         .await
     }
 
-    /// Grants that are neither revoked nor expired, soonest expiry first.
+    /// Grants that are neither revoked nor expired, soonest expiry first, for the owner to
+    /// see and end. One that cannot be read must not hide the others, so it is listed
+    /// apart. Nothing that gives access goes by this list.
     ///
     /// An unusable clock cannot tell which have expired: these are then the grants not
     /// revoked, latest expiry first, so that the live ones come before those that ran
-    /// out, and at most 100 of them (`LISTED_BY_WRONG_CLOCK`). Among so many old ones,
-    /// one that cannot be read must not hide the others, so it is listed apart.
+    /// out, and at most 100 of them (`LISTED_BY_WRONG_CLOCK`).
     ///
     /// # Errors
-    /// Storage failures or, by a usable clock, unreadable stored rows.
+    /// Storage failures.
     pub async fn active_grants(&self) -> Result<ActiveGrants, RequestError> {
         let now = self.clock.now();
         let wrong = is_unusable(now);
@@ -239,7 +256,7 @@ impl Requests {
             "SELECT g.id, g.agent, g.not_before, g.not_after, g.view, r.body, r.fingerprint, d.rule_id, \
              (r.device_read OR r.approval_token_hash LIKE 'automatic:%') AS auto_approved, \
              s.tag_claimed_at, s.manifest_claimed_at, s.publish_claimed_at \
-             FROM grants g JOIN requests r ON r.id = g.request_id \
+             FROM grants g LEFT JOIN requests r ON r.id = g.request_id \
              LEFT JOIN release_steps s ON s.grant_id = g.id \
              LEFT JOIN automatic_decisions d ON d.grant_id = g.id AND d.reused = 0 \
              WHERE g.id IN (SELECT id FROM grants WHERE revoked_at IS NULL AND not_after > ? \
@@ -257,12 +274,7 @@ impl Requests {
         for row in &rows {
             match read_active(row) {
                 Ok(grant) => grants.readable.push(grant),
-                Err(_) if wrong => grants.unreadable.push(UnreadableGrant {
-                    grant_id: parse(row, "id")?,
-                    agent: row.try_get("agent")?,
-                    not_after: row.try_get("not_after")?,
-                }),
-                Err(e) => return Err(e),
+                Err(_) => grants.unreadable.push(UnreadableGrant::of(row)),
             }
         }
         Ok(grants)
@@ -409,6 +421,23 @@ impl Requests {
     }
 }
 
+/// Mark the request of the grant just revoked, `row`, as revoked, and return its id. A
+/// damaged one names no request, which must not keep the grant from ending.
+pub(super) async fn revoke_request_of(
+    conn: &mut SqliteConnection,
+    row: &SqliteRow,
+) -> Result<Option<Id>, sqlx::Error> {
+    let Ok(request_id) = parse::<Id>(row, "request_id") else {
+        tracing::error!("the request of a revoked grant cannot be told: its id is damaged");
+        return Ok(None);
+    };
+    sqlx::query("UPDATE requests SET status = 'revoked' WHERE id = ? AND status = 'approved'")
+        .bind(request_id.as_str())
+        .execute(conn)
+        .await?;
+    Ok(Some(request_id))
+}
+
 /// What revoking an agent ended.
 #[derive(Debug, Clone)]
 pub struct AgentRevoked {
@@ -455,8 +484,9 @@ pub async fn revoke_agent(
     .fetch_all(&mut *tx)
     .await?
     .iter()
-    .map(|row| parse(row, "id"))
-    .collect::<Result<Vec<Id>, _>>()?;
+    // Nobody waits for a request whose id is damaged.
+    .filter_map(|row| parse(row, "id").ok())
+    .collect::<Vec<Id>>();
     let grants = sqlx::query(
         "UPDATE grants SET revoked_at = ?1, revoked_by = 'agent revoked' \
          WHERE agent = ?2 AND revoked_at IS NULL AND not_after > ?3 \
@@ -466,25 +496,23 @@ pub async fn revoke_agent(
     .bind(name.as_str())
     .bind(over_by(now))
     .fetch_all(&mut *tx)
-    .await?
-    .iter()
-    .map(|row| Ok((parse(row, "id")?, parse(row, "request_id")?)))
-    .collect::<Result<Vec<(Id, Id)>, RequestError>>()?;
-    for (_, request_id) in &grants {
-        sqlx::query("UPDATE requests SET status = 'revoked' WHERE id = ? AND status = 'approved'")
-            .bind(request_id.as_str())
-            .execute(&mut *tx)
-            .await?;
-    }
+    .await?;
     let mut events = vec![AuditEvent::AgentRevoked {
         agent: name.clone(),
     }];
-    for (grant_id, request_id) in grants {
-        events.push(AuditEvent::GrantRevoked {
-            grant_id,
-            by: AGENT_REVOKE.to_owned(),
+    for row in &grants {
+        affected.extend(revoke_request_of(&mut tx, row).await?);
+        events.push(match parse(row, "id") {
+            Ok(grant_id) => AuditEvent::GrantRevoked {
+                grant_id,
+                by: AGENT_REVOKE.to_owned(),
+            },
+            // It ended like the others, which must not depend on its name.
+            Err(_) => AuditEvent::Error {
+                context: AGENT_REVOKE.to_owned(),
+                message: format!("a grant of {name} was revoked, but its id is damaged"),
+            },
         });
-        affected.push(request_id);
     }
     let entries = commit_with_entries(tx, events, now).await?;
     Ok(AgentRevoked { affected, entries })

@@ -317,7 +317,7 @@ async fn the_list_survives_a_policy_outage_and_denial_still_works() {
 }
 
 #[tokio::test]
-async fn an_unreadable_stored_request_fails_the_page_closed() {
+async fn an_unreadable_stored_request_can_only_be_denied() {
     let (broker, created, _) = pending().await;
     sqlx::query("UPDATE requests SET body = 'not json' WHERE id = ?")
         .bind(created.id.as_str())
@@ -325,9 +325,11 @@ async fn an_unreadable_stored_request_fails_the_page_closed() {
         .await
         .unwrap();
     let page = broker.get("/pending").await;
-    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert!(!page.body.contains("not json"), "{}", page.body);
-    assert!(page.body.contains("Something went wrong"), "{}", page.body);
+    assert!(page.body.contains("Unreadable"), "{}", page.body);
+    assert!(page.body.contains(">Deny</button>"), "{}", page.body);
+    assert!(!page.body.contains("Review</button>"), "{}", page.body);
     // The link it can still get leads nowhere near a grant either.
     let token = opened_token(&broker, &created.id).await;
     let begin = broker.begin_approval_for(&token, Window::M15, "any").await;

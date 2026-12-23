@@ -617,6 +617,7 @@ async fn renewal_refuses_a_grant_whose_stored_extra_no_longer_parses() {
         .pending_requests()
         .await
         .unwrap()
+        .readable
         .len();
     let renewed = broker
         .post_json(&format!("/grants/{old}/renew"), &json!({}))
@@ -636,6 +637,7 @@ async fn renewal_refuses_a_grant_whose_stored_extra_no_longer_parses() {
             .pending_requests()
             .await
             .unwrap()
+            .readable
             .len(),
         pending
     );

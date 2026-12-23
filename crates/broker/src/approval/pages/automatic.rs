@@ -5,9 +5,12 @@ use warden_broker_proto::{Access, Id, Window};
 
 use super::{Nav, layout, utc_parts, window_words};
 use crate::agents::AgentInfo;
-use crate::requests::automatic::{ExactDetails, Rule, RulePlan, RuleScope, RuleTarget};
+use crate::requests::automatic::{
+    ExactDetails, Rule, RulePlan, RuleScope, RuleTarget, UnreadableRule,
+};
 use crate::requests::{Destination, PendingView, is_unusable, over_by};
 
+/// The page by a usable clock, with everything it needs read; else see [`stoppable`].
 pub(in crate::approval) fn page(
     rules: &[Rule],
     agents: &[AgentInfo],
@@ -15,9 +18,6 @@ pub(in crate::approval) fn page(
     now: i64,
     entries: Option<&[crate::requests::automatic::FileEntry]>,
 ) -> Html {
-    if is_unusable(now) {
-        return stoppable(rules, now);
-    }
     let scope = edit.map(|rule| &rule.scope);
     let content = html! {
         main.wide {
@@ -97,7 +97,7 @@ pub(in crate::approval) fn page(
                     }
                 }
             }
-            @if edit.is_none() { (cards(rules, now)) }
+            @if edit.is_none() { (cards(rules, true, now)) }
             p.result #result role="status" {}
         }
     };
@@ -105,15 +105,30 @@ pub(in crate::approval) fn page(
 }
 
 /// The page while the server's clock is wrong: no rule can be added, changed or
-/// enabled, only paused or removed.
-fn stoppable(rules: &[Rule], now: i64) -> Html {
+/// enabled, only paused or removed. So it is too when something it needs is `damaged`,
+/// such as the `unreadable` rules.
+pub(in crate::approval) fn stoppable(
+    rules: &[Rule],
+    unreadable: &[UnreadableRule],
+    damaged: bool,
+    now: i64,
+) -> Html {
     let content = html! {
         main.wide {
             h1 { "Automatic approvals" }
             (super::server_clock::warning(now, "You can still pause or remove rules."))
+            @if damaged {
+                p.warning role="alert" {
+                    strong { "Not everything here can be read. " }
+                    "Until that is repaired on the server, this page cannot add or change \
+                     rules. You can still pause or remove them. The server's log says what is \
+                     damaged."
+                }
+            }
             a.text-link href="/grants" { "Back to Access" }
-            @if rules.is_empty() { p.detail { "No saved rules." } }
-            (cards(rules, now))
+            @if rules.is_empty() && unreadable.is_empty() { p.detail { "No saved rules." } }
+            (cards(rules, false, now))
+            @for rule in unreadable { (super::unreadable::rule(rule)) }
             p.result #result role="status" {}
         }
     };
@@ -162,12 +177,26 @@ fn picker(installation: bool) -> Html {
     }
 }
 
+/// [`saved_rules`] of rules that can all be read, for page fixtures.
+#[cfg(test)]
 pub(in crate::approval) fn saved(rules: &[Rule], now: i64) -> Html {
+    saved_rules(rules, &[], now)
+}
+
+/// The saved rules as the Access page lists them.
+pub(in crate::approval) fn saved_rules(
+    rules: &[Rule],
+    unreadable: &[UnreadableRule],
+    now: i64,
+) -> Html {
+    // As on the page that would change them.
+    let changeable = !is_unusable(now) && unreadable.is_empty();
     html! {
-        @if rules.is_empty() {
+        @if rules.is_empty() && unreadable.is_empty() {
             p.detail { "No saved rules." }
         } @else {
-            (cards(rules, now))
+            (cards(rules, changeable, now))
+            @for rule in unreadable { (super::unreadable::rule(rule)) }
             p.detail { "Revoking a grant leaves its rule in place." }
         }
         a.btn.ghost href="/automatic" { "Manage automatic approvals" }
@@ -193,10 +222,9 @@ pub(in crate::approval) fn with_device_reads(
     }
 }
 
-fn cards(rules: &[Rule], now: i64) -> Html {
-    // A rule is over only by a usable clock: until then it can still be paused, but
-    // neither changed nor enabled.
-    let changeable = !is_unusable(now);
+/// The rules, each with a way to end it and, if `changeable`, to change or enable it.
+fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
+    // A rule is over only by a usable clock: until then it can still be paused.
     let now = over_by(now);
     html! {
         @for rule in rules {

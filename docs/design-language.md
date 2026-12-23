@@ -114,6 +114,9 @@ WCAG AA contrast in both modes.
   disabled: a pending card has Deny alone, across its width, a grant no Renew, and a
   rule only pause and remove. Access adds that certificates and tokens already issued
   work until they end.
+- **Unreadable entry**. A damaged grant, request or rule keeps its place as a card with an
+  Unreadable chip, its agent and id if they can be read, one sentence that says what is not
+  known, and only the button that ends it. Without an id, a sentence says what to do instead.
 - **Access**. Active now lists grants, their expiry, reason and live use.
   Show Auto-approved for an automatic decision and Rule linked for the
   original grant approved alongside a rule. Always approved lists saved

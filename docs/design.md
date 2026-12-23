@@ -756,13 +756,21 @@ While the server's clock cannot be read as a date, the Access, Pending, History 
 Automatic approvals pages open with a warning that says so and what still works. Access
 then lists every grant not revoked, those that end last first and 100 at most, with
 the date each was set to end instead of the time left, and Pending every request not
-decided, with Deny only. A grant whose record cannot be read, such as an old one of a
-kind no longer known, is listed with its agent and Revoke alone, and logged. Rules can
+decided, with Deny only. Rules can
 be paused or removed, but not added, changed or enabled. `/grants/live` and `/pending/live` carry `clock_wrong` while
 it is wrong: when that no longer matches the page, Access reloads and Pending takes its `main` from the
 server, with the buttons resting for a moment as for a new card. What was revoked or
 decided meanwhile has no time of its own, and History says "while the server's clock
 was wrong", also after the repair.
+
+A record that cannot be read, such as a damaged one or an old grant of a kind no longer
+known, does not hide the others on these pages. It is listed as unreadable, with only the id,
+agent and end that are still valid, and logged without what is stored. A grant has Revoke
+alone, a request Deny and a rule Remove. A grant or request without a valid id has no button:
+the card names `warden-server agent revoke`, or a backup if the agent is damaged too. A rule
+without one can only be restored from a backup. While a rule or the list of agents cannot be read,
+Automatic approvals says so and only pauses and removes rules. Everything that gives access
+still reads strictly, and refuses.
 
 A call is listed with the method and path its `proxy_call` audit entry
 records, from one sanitization: the path never carries userinfo, query string

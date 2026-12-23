@@ -483,15 +483,19 @@ async fn grants_page(State(state): State<AppState>) -> Response {
         (Ok(grants), Ok(unwritten)) => {
             for grant in &grants.unreadable {
                 // Without the parser's error, which can quote the record.
-                tracing::warn!(grant = %grant.grant_id, "the stored grant cannot be read");
+                let grant = grant.grant_id.as_ref().map(Id::as_str);
+                tracing::warn!(grant, "the stored grant cannot be read");
             }
             let sessions = state.requests.live_sessions().snapshot();
             let calls = state.requests.proxy_calls().snapshot();
             let now = state.clock.now();
             let live = live_grants(&grants, &sessions, &calls, now);
             let hosts = state.requests.link_hosts();
-            let rules = match state.requests.automatic_rules().await {
-                Ok(rules) => pages::automatic::saved(&rules, now),
+            let rules = match state.requests.listed_rules().await {
+                Ok(rules) => {
+                    automatic::log_unreadable(&rules);
+                    pages::automatic::saved_rules(&rules.readable, &rules.unreadable, now)
+                }
                 Err(e) => return internal_page("saved rules", &e),
             };
             let reads = sqlx::query_as::<_, (String, String, String)>(
