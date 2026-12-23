@@ -143,7 +143,8 @@ impl Requests {
     /// not among the columns read, so it cannot reach the agent from here.
     ///
     /// # Errors
-    /// Storage failures or unreadable stored rows.
+    /// Storage failures, or stored requests of which none can be read. When some can, the
+    /// others are left out, and the log names them.
     pub async fn pending_for_agent(
         &self,
         agent: &AgentName,
@@ -157,29 +158,27 @@ impl Requests {
         .bind(self.clock.now())
         .fetch_all(&self.pool)
         .await?;
-        rows.iter()
-            .map(|row| {
-                let body: String = row.try_get("body")?;
-                let CreateRequest {
-                    goal,
-                    access,
-                    window,
-                    session,
-                    link,
-                } = serde_json::from_str(&body)?;
-                Ok(PendingRequest {
-                    id: parse(row, "id")?,
-                    fingerprint: parse(row, "fingerprint")?,
-                    goal,
-                    access,
-                    window,
-                    session,
-                    link,
-                    created_at: row.try_get("created_at")?,
-                    expires_at: row.try_get("expires_at")?,
-                })
+        super::grants::readable(&rows, "request", |row| {
+            let body: String = row.try_get("body")?;
+            let CreateRequest {
+                goal,
+                access,
+                window,
+                session,
+                link,
+            } = serde_json::from_str(&body)?;
+            Ok(PendingRequest {
+                id: parse(row, "id")?,
+                fingerprint: parse(row, "fingerprint")?,
+                goal,
+                access,
+                window,
+                session,
+                link,
+                created_at: row.try_get("created_at")?,
+                expires_at: row.try_get("expires_at")?,
             })
-            .collect()
+        })
     }
 
     /// The current policy of what `request` asks for.

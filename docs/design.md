@@ -377,7 +377,8 @@ closed`. Messages outside the channel have no window: an
 agent that keeps sending them (no client does) only fills the read-ahead,
 and its session is ended by the stall watchdog, as before.
 
-**Teardown.** A running session ends when its grant or agent is revoked, when
+**Teardown.** A running session ends when its grant or agent is revoked, when its
+grant is no longer found in the database (which counts as revoked), when
 the grant's window ends, after 15 minutes with no bytes in either direction,
 when a flow-control watchdog fires, or when the relay shuts down. A revocation
 that goes through the broker reaches the session at once, and expiry is
@@ -763,14 +764,24 @@ server, with the buttons resting for a moment as for a new card. What was revoke
 decided meanwhile has no time of its own, and History says "while the server's clock
 was wrong", also after the repair.
 
-A record that cannot be read, such as a damaged one or an old grant of a kind no longer
-known, does not hide the others on these pages. It is listed as unreadable, with only the id,
-agent and end that are still valid, and logged without what is stored. A grant has Revoke
-alone, a request Deny and a rule Remove. A grant or request without a valid id has no button:
-the card names `warden-server agent revoke`, or a backup if the agent is damaged too. A rule
-without one can only be restored from a backup. While a rule or the list of agents cannot be read,
-Automatic approvals says so and only pauses and removes rules. Everything that gives access
-still reads strictly, and refuses.
+A record that cannot be read, such as a damaged one or an old grant of a kind no longer known, does
+not hide the others on these pages. It is listed as unreadable, with only the id, agent and end
+that are still valid, and logged without what is stored. A grant has Revoke alone, a request Deny
+and a rule Remove. A grant or request without a valid id has no button: the card names
+`warden-server agent revoke`, or a backup if the agent is damaged too. A rule without one can only
+be restored from a backup, or ended by revoking its agent. While a rule or the list of agents
+cannot be read, Automatic approvals says so and only pauses and removes rules; **Always approve**
+on the approval page of a request can still add one.
+
+What gives access takes nothing from a record that cannot be read, and refuses at most the agent it
+belongs to. While a live grant of an agent cannot be read, whatever kind it was, that agent gets no
+GitHub token, commit signature or release step, and neither a rule nor the owner can approve one of
+these for it: a grant passed over could be the one to use, or the one to replace. The approval page
+names the grant, and revoking it on Access ends that. Checks that look at the grants of every agent
+pass over such a record and log it or leave it to those pages: a relay login by its key, the keys
+that are bound, the notices before a grant ends and the expiry of requests. The exception is a rule
+that cannot be read while warden follows a GitHub permission file: it cannot be compared with the
+file, so no agent gets a GitHub token until the owner removes it.
 
 A call is listed with the method and path its `proxy_call` audit entry
 records, from one sanitization: the path never carries userinfo, query string

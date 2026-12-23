@@ -16,6 +16,7 @@ use crate::policy::SshMode;
 use crate::requests::create::{Checked, check_key_unbound};
 use crate::requests::github_permissions::{self, StoredPermissions, full_set};
 use crate::requests::github_scope::{Resolution, resolution_event, resolution_of};
+use crate::requests::renewal::refuse_unreadable;
 use crate::requests::transition::detached;
 use crate::requests::{
     Destination, PendingView, RequestError, Requests, begin, github_extras_of,
@@ -587,6 +588,7 @@ impl Candidate {
             GrantAccess::Release(_) => "release",
             GrantAccess::GithubToken(_) => "github_token",
         };
+        refuse_unreadable(conn, &self.rule.scope.agent, now).await?;
         let rows = sqlx::query(concat!(github_permissions::snapshot!(),
             "view, (SELECT dedupe_key FROM requests WHERE id = grants.request_id) AS request_slot FROM grants WHERE agent = ? AND revoked_at IS NULL AND not_after > ?
              AND json_extract(view, '$.access.kind') = ?"
@@ -594,7 +596,7 @@ impl Candidate {
         .bind(self.rule.scope.agent.as_str())
         .bind(now)
         .bind(kind)
-        .fetch_all(conn)
+        .fetch_all(&mut *conn)
         .await?;
         let mut answer = Live::Vacant;
         for row in rows {

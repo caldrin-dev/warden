@@ -19,25 +19,46 @@ use crate::audit::AuditEvent;
 /// Recorded as `by` for grants ended by revoking their agent.
 const AGENT_REVOKE: &str = "agent revoke";
 
+/// Field `$field` of what the stored view or body in `$column` gives access to, and NULL
+/// if that is not JSON. `json_extract` alone fails the whole query on one such row, and
+/// only `CASE` keeps `SQLite` from calling it there.
+macro_rules! access_field {
+    ($column:literal, $field:literal) => {
+        concat!(
+            "CASE WHEN json_valid(",
+            $column,
+            ") THEN json_extract(",
+            $column,
+            ", '$.access.",
+            $field,
+            "') END"
+        )
+    };
+}
+pub(super) use access_field;
+
 /// Active relay grants for a target (`?1` now, `?2` the target), with the
 /// request that bound their key, longest lasting first. Grants are found by
 /// `not_after` through its index, so a login check never scans the history.
-pub(super) const ACTIVE_RELAY_GRANTS: &str = "\
-    SELECT g.id, g.agent, g.not_after, g.view, r.body \
-    FROM grants g JOIN requests r ON r.id = g.request_id \
-    WHERE g.not_after > ?1 AND g.revoked_at IS NULL \
-    AND json_extract(g.view, '$.access.kind') = 'relay' \
-    AND json_extract(g.view, '$.access.target') = ?2 \
-    ORDER BY g.not_after DESC, g.id";
+pub(super) const ACTIVE_RELAY_GRANTS: &str = concat!(
+    "SELECT g.id, g.agent, g.not_after, g.view, r.body \
+     FROM grants g JOIN requests r ON r.id = g.request_id \
+     WHERE g.not_after > ?1 AND g.revoked_at IS NULL AND ",
+    access_field!("g.view", "kind"),
+    " = 'relay' AND ",
+    access_field!("g.view", "target"),
+    " = ?2 ORDER BY g.not_after DESC, g.id"
+);
 
 /// Of the grants listed in `?2` (a JSON array of ids), those revoked or
-/// past their window at `?1` (now), each with whether it was revoked.
+/// past their window at `?1` (now), each with whether it was revoked. One with no row
+/// counts as revoked: nothing says that it is live, and nothing could end it by its id.
 /// Grants are found by primary key: the relay's periodic check costs one
 /// lookup per grant with a live session.
 pub(super) const ENDED_GRANTS: &str = "\
-    SELECT id, revoked_at IS NOT NULL AS revoked FROM grants \
-    WHERE id IN (SELECT value FROM json_each(?2)) \
-    AND (revoked_at IS NOT NULL OR not_after <= ?1)";
+    SELECT held.value AS id, grants.id IS NULL OR grants.revoked_at IS NOT NULL AS revoked \
+    FROM json_each(?2) held LEFT JOIN grants ON grants.id = held.value \
+    WHERE grants.id IS NULL OR grants.revoked_at IS NOT NULL OR grants.not_after <= ?1";
 
 /// The grants the owner can end.
 #[derive(Debug, Clone, Default)]
@@ -259,8 +280,8 @@ impl Requests {
              FROM grants g LEFT JOIN requests r ON r.id = g.request_id \
              LEFT JOIN release_steps s ON s.grant_id = g.id \
              LEFT JOIN automatic_decisions d ON d.grant_id = g.id AND d.reused = 0 \
-             WHERE g.id IN (SELECT id FROM grants WHERE revoked_at IS NULL AND not_after > ? \
-                            ORDER BY not_after DESC, id DESC LIMIT ?) \
+             WHERE g.rowid IN (SELECT rowid FROM grants WHERE revoked_at IS NULL AND not_after > ? \
+                               ORDER BY not_after DESC, id DESC LIMIT ?) \
              ORDER BY g.not_after, g.id",
         )
         .bind(over_by(now))
@@ -283,13 +304,14 @@ impl Requests {
     /// The usable grants (neither revoked nor expired) of `agent`, soonest
     /// expiry first, each with the goal and session label of its request. A request
     /// that cannot be read leaves both out: it decides no access, and the agent must
-    /// still be able to see its grants and end them.
+    /// still be able to see its grants and end them. A grant that cannot be read is left
+    /// out, and the log names it.
     ///
     /// # Errors
-    /// Storage failures or unreadable stored grants.
+    /// Storage failures, or stored grants of which none can be read.
     pub async fn grants_for(&self, agent: &AgentName) -> Result<Vec<ListedGrant>, RequestError> {
         let rows = sqlx::query(
-            "SELECT g.view, r.body FROM grants g JOIN requests r ON r.id = g.request_id \
+            "SELECT g.id, g.view, r.body FROM grants g LEFT JOIN requests r ON r.id = g.request_id \
              WHERE g.agent = ? AND g.revoked_at IS NULL AND g.not_after > ? \
              ORDER BY g.not_after, g.id",
         )
@@ -297,27 +319,27 @@ impl Requests {
         .bind(self.clock.now())
         .fetch_all(&self.pool)
         .await?;
-        rows.iter()
-            .map(|row| {
-                let view: String = row.try_get("view")?;
-                let body: String = row.try_get("body")?;
-                let grant: GrantView = serde_json::from_str(&view)?;
-                let request = serde_json::from_str::<CreateRequest>(&body).ok();
-                if request.is_none() {
-                    // Without the parser's error, which can quote the request.
-                    tracing::warn!(
-                        grant = %grant.grant_id,
-                        "the stored request of a live grant cannot be read"
-                    );
-                }
-                let (goal, session) = request.map_or((None, None), |r| (Some(r.goal), r.session));
-                Ok(ListedGrant {
-                    grant,
-                    goal,
-                    session,
-                })
+        readable(&rows, "grant", |row| {
+            let view: String = row.try_get("view")?;
+            let grant: GrantView = serde_json::from_str(&view)?;
+            let request = row
+                .try_get::<String, _>("body")
+                .ok()
+                .and_then(|body| serde_json::from_str::<CreateRequest>(&body).ok());
+            if request.is_none() {
+                // Without the parser's error, which can quote the request.
+                tracing::warn!(
+                    grant = %grant.grant_id,
+                    "the stored request of a live grant cannot be read"
+                );
+            }
+            let (goal, session) = request.map_or((None, None), |r| (Some(r.goal), r.session));
+            Ok(ListedGrant {
+                grant,
+                goal,
+                session,
             })
-            .collect()
+        })
     }
 
     /// Grant `grant_id` of `agent` as approved, whatever its state, and
@@ -347,10 +369,11 @@ impl Requests {
     /// whose approved request bound `public_key`, if there is one: the relay
     /// admits an agent offering that key for that target. Keys are compared
     /// by key data, so comments do not matter. If several match, the one
-    /// lasting longest is returned.
+    /// lasting longest is returned. A grant that cannot be read admits nobody, and keeps
+    /// no other one from doing so.
     ///
     /// # Errors
-    /// Storage failures or unreadable stored rows.
+    /// Storage failures, or no match while a grant for `target` cannot be read.
     pub async fn active_relay_grant(
         &self,
         target: &TargetName,
@@ -361,42 +384,17 @@ impl Requests {
             .bind(target.as_str())
             .fetch_all(&self.pool)
             .await?;
+        let mut failed = None;
         for row in &rows {
-            let body: String = row.try_get("body")?;
-            let request: CreateRequest = serde_json::from_str(&body)?;
-            let Access::Ssh {
-                public_key: bound, ..
-            } = &request.access
-            else {
-                return Err(RequestError::Corrupt(
-                    "relay grant for a non-SSH request".to_owned(),
-                ));
-            };
-            let bound = ssh_key::PublicKey::from_openssh(bound)
-                .map_err(|e| RequestError::Corrupt(format!("bound public key: {e}")))?;
-            if bound.key_data() != public_key.key_data() {
-                continue;
+            match relay_grant_for(row, target, public_key) {
+                Ok(None) => {}
+                Ok(found) => return Ok(found),
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
             }
-            let view: String = row.try_get("view")?;
-            let view = super::stored_view(&view)?;
-            let GrantAccess::Relay(grant) = view.access else {
-                return Err(RequestError::Corrupt("relay grant changed kind".to_owned()));
-            };
-            if grant.target != *target {
-                return Err(RequestError::Corrupt(
-                    "relay grant changed target".to_owned(),
-                ));
-            }
-            return Ok(Some(RelayGrantRecord {
-                grant_id: parse(row, "id")?,
-                agent: parse(row, "agent")?,
-                target: grant.target,
-                user: grant.user,
-                destination_digest: grant.digest,
-                not_after: row.try_get("not_after")?,
-            }));
         }
-        Ok(None)
+        failed.map_or(Ok(None), Err)
     }
 
     /// End a grant on behalf of the agent that holds it, as
@@ -419,6 +417,91 @@ impl Requests {
             .ok_or(RequestError::NotFound)?;
         self.revoke_grant(grant_id, &format!("agent:{agent}")).await
     }
+}
+
+/// What `read` makes of `rows`, an agent's own `what`s. One that cannot be read is left
+/// out, and the log names it. If none can be read, this is an error: an empty list would
+/// tell the agent that it has none.
+pub(super) fn readable<T>(
+    rows: &[SqliteRow],
+    what: &'static str,
+    read: impl Fn(&SqliteRow) -> Result<T, RequestError>,
+) -> Result<Vec<T>, RequestError> {
+    let mut entries = Vec::new();
+    let mut failed = None;
+    for row in rows {
+        match read(row) {
+            Ok(entry) => entries.push(entry),
+            Err(e) => {
+                // Without the error, which can quote the record.
+                let id = parse::<Id>(row, "id").ok();
+                let id = id.as_ref().map(Id::as_str);
+                tracing::warn!(what, id, "left out of its agent's list: it cannot be read");
+                failed.get_or_insert(e);
+            }
+        }
+    }
+    match failed {
+        Some(e) if entries.is_empty() => Err(e),
+        _ => Ok(entries),
+    }
+}
+
+/// The relay grant in `row`, of [`ACTIVE_RELAY_GRANTS`] for `target`, if its request
+/// bound `public_key`.
+fn relay_grant_for(
+    row: &SqliteRow,
+    target: &TargetName,
+    public_key: &ssh_key::PublicKey,
+) -> Result<Option<RelayGrantRecord>, RequestError> {
+    let body: String = row.try_get("body")?;
+    let request: CreateRequest = serde_json::from_str(&body)?;
+    let Access::Ssh {
+        public_key: bound, ..
+    } = &request.access
+    else {
+        return Err(RequestError::Corrupt(
+            "relay grant for a non-SSH request".to_owned(),
+        ));
+    };
+    let bound = ssh_key::PublicKey::from_openssh(bound)
+        .map_err(|e| RequestError::Corrupt(format!("bound public key: {e}")))?;
+    if bound.key_data() != public_key.key_data() {
+        return Ok(None);
+    }
+    let view: String = row.try_get("view")?;
+    let view = super::stored_view(&view)?;
+    let GrantAccess::Relay(grant) = view.access else {
+        return Err(RequestError::Corrupt("relay grant changed kind".to_owned()));
+    };
+    if grant.target != *target {
+        return Err(RequestError::Corrupt(
+            "relay grant changed target".to_owned(),
+        ));
+    }
+    Ok(Some(RelayGrantRecord {
+        grant_id: parse(row, "id")?,
+        agent: parse(row, "agent")?,
+        target: grant.target,
+        user: grant.user,
+        destination_digest: grant.digest,
+        not_after: row.try_get("not_after")?,
+    }))
+}
+
+/// The entry for the grant just revoked by `by`, `row`, which was one of `whose`. One
+/// whose id is damaged ended like the others, which must not depend on its name.
+pub(super) fn revoked_entry(row: &SqliteRow, by: &str, whose: &str) -> AuditEvent {
+    parse(row, "id").map_or_else(
+        |_| AuditEvent::Error {
+            context: by.to_owned(),
+            message: format!("a grant of {whose} was revoked, but its id is damaged"),
+        },
+        |grant_id| AuditEvent::GrantRevoked {
+            grant_id,
+            by: by.to_owned(),
+        },
+    )
 }
 
 /// Mark the request of the grant just revoked, `row`, as revoked, and return its id. A
@@ -502,17 +585,7 @@ pub async fn revoke_agent(
     }];
     for row in &grants {
         affected.extend(revoke_request_of(&mut tx, row).await?);
-        events.push(match parse(row, "id") {
-            Ok(grant_id) => AuditEvent::GrantRevoked {
-                grant_id,
-                by: AGENT_REVOKE.to_owned(),
-            },
-            // It ended like the others, which must not depend on its name.
-            Err(_) => AuditEvent::Error {
-                context: AGENT_REVOKE.to_owned(),
-                message: format!("a grant of {name} was revoked, but its id is damaged"),
-            },
-        });
+        events.push(revoked_entry(row, AGENT_REVOKE, name.as_str()));
     }
     let entries = commit_with_entries(tx, events, now).await?;
     Ok(AgentRevoked { affected, entries })

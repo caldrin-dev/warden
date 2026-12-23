@@ -351,6 +351,26 @@ async fn db_revoke_from_another_process_closes_session() {
     assert_ended_once_then_stop(&s, 1, "revoked").await;
 }
 
+/// Nothing can revoke a grant whose id is damaged by the id its session holds, so the
+/// session ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_whose_grant_is_no_longer_found_is_closed() {
+    let s = key_target_with(&RelayLimits {
+        grant_check_every: CHECK_EVERY,
+        ..RelayLimits::default()
+    })
+    .await;
+    let agent = approved_agent(&s.broker, "bot").await;
+    let (c, _channel) = hold_session(&s, &agent.key).await;
+    sqlx::query("UPDATE grants SET id = 'planted' WHERE id = ?")
+        .bind(agent.grant_id.as_str())
+        .execute(&s.broker.state().pool)
+        .await
+        .unwrap();
+    assert_both_sides_closed(&s, &c, 0).await;
+    assert_ended_once_then_stop(&s, 1, "revoked").await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn idle_session_times_out() {
     const IDLE: Duration = Duration::from_millis(750);

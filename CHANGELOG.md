@@ -206,8 +206,19 @@ All notable changes to this project are recorded here. The format follows
   approvals page fail. It is shown as unreadable, with its id where that can be read, and the
   others as before. An unreadable grant can be revoked, a request denied and a rule removed. When
   the id of a grant or request is damaged too, the page says how else to end it. Nothing
-  unreadable can be approved, and while a rule or an agent cannot be read, rules can only be
-  paused or removed.
+  unreadable can be approved, and while a rule or an agent cannot be read, the Automatic
+  approvals page can only pause or remove rules.
+- One damaged grant or request in the database no longer stops relay logins, new SSH requests, the
+  notices before a grant ends or the expiry of requests for the others. The lists an agent gets of
+  its grants and pending requests leave it out, and are an error only if none can be read. Access
+  also comes up with a damaged operator-approved GET.
+- While a live grant of an agent cannot be read, that agent gets no GitHub token, commit signature
+  or release step, from a rule or from an approval, until the owner revokes the damaged grant on
+  Access. Before, a grant whose kind was damaged could be passed over for another one.
+- Removing a rule, or revoking an agent, also ends a grant whose own id is damaged. An open relay
+  session ends when its grant is no longer found in the database.
+- A server that does not start because an automatic approval rule cannot be read says what to do.
+  Revoking the rule's agent is now enough to start it.
 - Removing a rule works when its revision is damaged, or the request that a grant of it names.
   The audit log then gives revision 0 for a revision that cannot be read.
 - A server that does not start because a live grant or a pending request in its database is

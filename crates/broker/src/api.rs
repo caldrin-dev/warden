@@ -197,6 +197,7 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         | RequestError::Audit(_)
         | RequestError::Encoding { .. }
         | RequestError::Corrupt(_)
+        | RequestError::UnreadableGrant(_)
         | RequestError::Internal(_) => None,
     }
 }

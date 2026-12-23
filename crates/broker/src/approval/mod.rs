@@ -373,6 +373,10 @@ fn request_error(e: &RequestError) -> Response {
         RequestError::ReplacedChanged => json_error(StatusCode::CONFLICT, DESTINATION_CHANGED),
         RequestError::AgentRevoked => json_error(StatusCode::CONFLICT, RULE_AGENT_CHANGED),
         RequestError::Rejected(_) => json_error(StatusCode::BAD_REQUEST, e.to_string()),
+        RequestError::UnreadableGrant(what) => {
+            tracing::error!(error = %what, "refused beside an unreadable grant");
+            json_error(StatusCode::CONFLICT, what.as_str())
+        }
         RequestError::Unavailable(detail) => backend_unavailable(detail),
         RequestError::GithubUnavailable => {
             json_error(StatusCode::SERVICE_UNAVAILABLE, GITHUB_UNAVAILABLE)
@@ -461,6 +465,10 @@ async fn approve_page(State(state): State<AppState>, Path(token): Path<String>) 
             pages::unavailable(GITHUB_UNAVAILABLE),
         )
             .into_response(),
+        Err(RequestError::UnreadableGrant(what)) => {
+            tracing::error!(error = %what, "refused beside an unreadable grant");
+            (StatusCode::CONFLICT, pages::unreadable_grant(&what)).into_response()
+        }
         Err(
             e @ (RequestError::UnknownTarget(_)
             | RequestError::UnknownSecret(_)
@@ -498,16 +506,25 @@ async fn grants_page(State(state): State<AppState>) -> Response {
                 }
                 Err(e) => return internal_page("saved rules", &e),
             };
-            let reads = sqlx::query_as::<_, (String, String, String)>(
-                "SELECT d.agent, d.secret, d.url FROM device_reads d
-                 JOIN agent_identities a ON a.name = d.agent
+            // A value that is not text, in a damaged database, is NULL here. It matches no
+            // request.
+            let reads = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
+                "SELECT a.name, iif(typeof(d.secret) = 'text', d.secret, NULL),
+                        iif(typeof(d.url) = 'text', d.url, NULL)
+                 FROM device_reads d JOIN agent_identities a ON a.name = d.agent
                  WHERE a.auth_kind = 'device' AND a.revoked_at IS NULL
                  ORDER BY d.agent, d.secret, d.url",
             )
             .fetch_all(&state.pool)
             .await;
             let saved = match reads {
-                Ok(reads) => pages::automatic::with_device_reads(&rules, &reads),
+                Ok(reads) => {
+                    let reads: Vec<_> = reads
+                        .into_iter()
+                        .map(|(agent, secret, url)| (agent, secret.zip(url)))
+                        .collect();
+                    pages::automatic::with_device_reads(&rules, &reads)
+                }
                 Err(e) => return internal_page("device reads", &e),
             };
             pages::access_page(&grants, &live, hosts, now, unwritten, &saved).into_response()

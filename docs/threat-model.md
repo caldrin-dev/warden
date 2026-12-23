@@ -1076,8 +1076,9 @@ These were recorded during implementation and are accepted for this release.
 - **Approval binds to the key, and the key to one access.** The relay accepts
   an agent only by the ephemeral public key bound into the approved request. A
   public key can be bound to one live request or grant at a time across all
-  agents, so one agent cannot use another's approval. The ephemeral private
-  key exists only in the agent's `ssh-agent`, as in certificate mode.
+  agents, so one agent cannot use another's approval. A stored request that a damaged
+  database makes unreadable binds no key, and the relay admits nobody by it. The ephemeral
+  private key exists only in the agent's `ssh-agent`, as in certificate mode.
 - **Pinned host keys are required.** There is no trust on first use. Key
   exchange negotiates only the algorithms of the pinned keys. RSA and ECDSA
   host keys are accepted (verification only); SHA-1 signatures are never
@@ -1170,7 +1171,8 @@ These were recorded during implementation and are accepted for this release.
 - **Fail closed when state cannot be read.** The relay checks the grants of
   its live sessions every second, each check bounded to 1.5 s. If none
   succeeds for 10 s, every relayed session ends (reason
-  `grant state unavailable`) and no session starts until a check succeeds. A
+  `grant state unavailable`) and no session starts until a check succeeds. A session
+  whose grant a check no longer finds ends as if it were revoked. A
   database outage longer than 10 s therefore ends relay sessions, by design.
 - **A session start is recorded first.** `relay_session_started` is written
   before the first byte reaches the target; if it cannot be written, the
@@ -1418,8 +1420,11 @@ What an attacker gets, and what stops it:
   names and which revoke stops it. The check after GitHub answers repeats that choice for the
   same request and withholds the token unless it finds the same grant still active, so
   revoking a sensitive grant during a mint that named its permission gives that mint
-  nothing. A covering grant whose stored permissions cannot be read refuses the mint rather
-  than being passed over for another. An agent with a prompt-injected goal can ask for
+  nothing. While any live grant of the agent cannot be read, whatever its kind, the mint is
+  refused rather than that grant passed over for another, and no rule gives the agent a new
+  one: nothing says what the damaged grant covers. Revoking it on Access ends that. A grant whose
+  agent name is damaged counts as no agent's: it gives nothing, holds up nobody, and Access
+  lists it as unreadable. An agent with a prompt-injected goal can ask for
   a listed sensitive extra, so the owner's allowlist and the goal on the phone are the
   controls: list only what an agent may need. Narrowing the allowlist does not end a grant
   that is live. It can mint under the approved permissions until expiry or revocation.

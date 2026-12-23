@@ -2,6 +2,7 @@
 
 use super::super::{
     approve, cancelled, grants, history, internal_error, not_found, not_pending, unavailable,
+    unreadable_grant,
 };
 use super::{NOW, agent, api_destination, api_request, goal, pending};
 use crate::requests::LinkHosts;
@@ -59,6 +60,7 @@ fn end_states_show_the_mascot_in_a_halo_with_a_chip() {
         ("cancelled", cancelled()),
         ("not_found", not_found()),
         ("unavailable", unavailable("x")),
+        ("unreadable_grant", unreadable_grant("x")),
         ("internal_error", internal_error()),
         ("history_empty", history(&[], &LinkHosts::default())),
     ] {

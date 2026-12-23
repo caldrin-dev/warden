@@ -36,7 +36,7 @@ use warden_broker_proto::{
 use super::super::{LiveGrant, LiveProxyCall, LiveRelaySession};
 use super::{
     approve, cancelled, enroll, grants, history, internal_error, not_found, not_pending,
-    unavailable,
+    unavailable, unreadable_grant,
 };
 use crate::policy::{
     ApiSecretPolicy, CommitSigningPolicy, Listing, SshMode, SshTarget, ValueFormat,
@@ -534,6 +534,13 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(wrong_clock_page::wrong_clock_pages())
         .chain([history_page::damaged_page()])
         .chain(damaged_page::damaged_pages())
+        .chain([(
+            "unreadable-grant",
+            unreadable_grant(
+                "Active grant 0123456789abcdef0123456789abcdef of build-agent cannot be read. \
+                 Nothing was done. Revoke it on Access first.",
+            ),
+        )])
 }
 
 /// Every page with fixture data, named for the screenshot script.

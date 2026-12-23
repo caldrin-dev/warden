@@ -303,6 +303,34 @@ async fn public_key_bound_once_across_agents() {
     create_notified(&h, "other", ssh_request("pi", "alice", Window::M30, &key)).await;
 }
 
+/// A stored request that cannot be read keeps no other agent from asking for SSH access,
+/// and the keys that can be read stay bound.
+#[tokio::test]
+async fn a_damaged_request_refuses_no_other_key() {
+    for damaged in ["planted", "{}", r#"{"access":{"kind":"ssh"}}"#] {
+        let h = harness().await;
+        let bound = ed25519_public();
+        let first = ssh_request("pi", "alice", Window::M30, &ed25519_public());
+        let (first, _) = create_notified(&h, "bot", first).await;
+        let second = ssh_request("nas", "backup", Window::M30, &bound);
+        create_notified(&h, "bot", second).await;
+        sqlx::query("UPDATE requests SET body = ? WHERE id = ?")
+            .bind(damaged)
+            .bind(first.id.as_str())
+            .execute(&h.pool)
+            .await
+            .unwrap();
+        let ask = |key: &str| {
+            let request = ssh_request("pi", "alice", Window::M30, key);
+            let requests = h.requests.clone();
+            async move { requests.create(&agent("other"), request).await }
+        };
+        let taken = ask(&bound).await.unwrap_err();
+        assert!(matches!(taken, RequestError::KeyInUse), "{taken:?}");
+        ask(&ed25519_public()).await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn same_agent_same_target_live_grant_key_refused() {
     let h = harness().await;

@@ -1,5 +1,6 @@
 //! The rules as the owner's pages list them, also when the database is damaged.
 
+use sqlx::Row as _;
 use sqlx::sqlite::SqliteRow;
 use warden_broker_proto::{AgentName, Id};
 
@@ -20,6 +21,8 @@ pub(crate) struct RuleList {
 pub(crate) struct UnreadableRule {
     pub id: Option<Id>,
     pub agent: Option<AgentName>,
+    /// Its agent is revoked, for good, so it can give nothing whatever it says.
+    pub agent_revoked: bool,
 }
 
 impl UnreadableRule {
@@ -27,13 +30,37 @@ impl UnreadableRule {
         Self {
             id: parse(row, "id").ok(),
             agent: parse(row, "agent").ok(),
+            agent_revoked: row.try_get("agent_revoked").unwrap_or(false),
         }
     }
 
-    /// The error for whatever needs this rule.
+    /// The error for whatever needs this rule. It says what to do, as it also stops the
+    /// server from starting, when there is no page to remove the rule on.
     pub(super) fn error(&self) -> RequestError {
         let named = self.id.as_ref().map_or("with a damaged id", Id::as_str);
-        RequestError::Corrupt(format!("automatic approval rule {named} cannot be read"))
+        let or_revoke = self.agent.as_ref().map_or_else(String::new, |agent| {
+            format!(
+                ", or run `warden-server agent revoke {agent}`, which ends everything that \
+                 agent holds"
+            )
+        });
+        RequestError::Corrupt(format!(
+            "automatic approval rule {named} cannot be read, so the database was damaged or \
+             changed by something other than warden; remove the rule under Automatic approvals \
+             if the server runs, and otherwise restore the database and the audit log from a \
+             backup{or_revoke}"
+        ))
+    }
+}
+
+impl RuleList {
+    /// The error of the first rule that cannot be read and could give something if it
+    /// were, if there is one.
+    pub(super) fn failure(&self) -> Option<RequestError> {
+        let mut unreadable = self.unreadable.iter();
+        unreadable
+            .find(|rule| !rule.agent_revoked)
+            .map(UnreadableRule::error)
     }
 }
 
@@ -45,7 +72,9 @@ impl Requests {
     /// Storage failures.
     pub(crate) async fn listed_rules(&self) -> Result<RuleList, RequestError> {
         let rows = sqlx::query(
-            "SELECT * FROM current_automatic_rules WHERE state != 'deleted'
+            "SELECT c.*, EXISTS(SELECT 1 FROM agents a
+                                WHERE a.name = c.agent AND a.revoked_at IS NOT NULL) AS agent_revoked
+             FROM current_automatic_rules c WHERE state != 'deleted'
              ORDER BY agent, repository, extras",
         )
         .fetch_all(&self.pool)
@@ -63,12 +92,9 @@ impl Requests {
     /// The rules for a decision that needs every one of them.
     ///
     /// # Errors
-    /// Storage failures or a rule that cannot be read.
+    /// Storage failures or a rule that cannot be read, unless its agent is revoked.
     pub(super) async fn automatic_rules(&self) -> Result<Vec<Rule>, RequestError> {
         let rules = self.listed_rules().await?;
-        match rules.unreadable.first() {
-            Some(unreadable) => Err(unreadable.error()),
-            None => Ok(rules.readable),
-        }
+        rules.failure().map_or(Ok(rules.readable), Err)
     }
 }

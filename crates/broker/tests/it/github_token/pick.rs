@@ -15,7 +15,7 @@ use warden_broker_proto::github_token::OTHER_GRANT_APPLIES;
 
 use super::extras::{REPO, allow, approve_with_extras};
 use super::permissions::set_default;
-use super::{approve, configured_on_fake, entries, github_calls};
+use super::{approve, configured_on_fake, entries, github_calls, resolved};
 
 const TOKEN: &str = "ghs_test_0123456789";
 
@@ -500,6 +500,64 @@ async fn unreadable_grant_extras_refuse() {
     assert!(!resp.body.contains("new_thing"), "{}", resp.body);
     assert_eq!(upstream.received().len(), before, "GitHub was not asked");
     assert_eq!(entries(&broker, "github_token_minted"), [] as [Value; 0]);
+}
+
+/// Nothing says what the everyday grant gives, or even that it is a GitHub grant, so the
+/// sensitive one must not stand in for it. Another agent mints on, and so does this one
+/// once the owner has revoked the damaged grant.
+#[tokio::test]
+async fn a_damaged_grant_refuses_its_agents_mints_until_it_is_revoked() {
+    for sql in [
+        "UPDATE grants SET view = 'planted' WHERE id = ?",
+        "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = ?",
+    ] {
+        let (broker, key, upstream, everyday, _) = everyday_and_sensitive().await;
+        let helper = broker.add_agent("helper").await;
+        approve(&broker, &upstream, "helper", Window::D30).await;
+        let waiting = TestBroker::github_token_request("push the fix", Window::H1, &[REPO]);
+        let (_, token) = broker.create_request("bot", waiting).await;
+        sqlx::query(sql)
+            .bind(everyday.as_str())
+            .execute(&broker.state().pool)
+            .await
+            .unwrap();
+
+        upstream.script_github_token(resolved(&broker, &[(1001, REPO)]));
+        let page = broker.get(&format!("/approve/{token}")).await;
+        assert_eq!(page.status, StatusCode::CONFLICT, "{sql}: {}", page.body);
+        assert!(page.body.contains(&everyday), "{sql}: {}", page.body);
+        assert!(!page.body.contains("planted"), "{sql}: {}", page.body);
+
+        let before = upstream.received().len();
+        for wanted in [None, Some("workflows:write")] {
+            let refused = mint(&broker, &key, wanted).await;
+            assert_eq!(
+                refused.status,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{sql}: {}",
+                refused.body
+            );
+            assert!(!refused.body.contains("planted"), "{}", refused.body);
+        }
+        assert_eq!(upstream.received().len(), before, "GitHub was not asked");
+
+        let granted = [
+            ("contents", "write"),
+            ("metadata", "read"),
+            ("pull_requests", "write"),
+        ];
+        upstream.script_github_token(answer(&broker, &granted));
+        let other = mint(&broker, &helper, None).await;
+        assert_eq!(other.status, StatusCode::OK, "{sql}: {}", other.body);
+
+        let revoked = broker
+            .post_json(&format!("/grants/{everyday}/revoke"), &json!({}))
+            .await;
+        assert_eq!(revoked.status, StatusCode::OK, "{sql}: {}", revoked.body);
+        upstream.script_github_token(answer(&broker, &granted));
+        let minted = mint(&broker, &key, None).await;
+        assert_eq!(minted.status, StatusCode::OK, "{sql}: {}", minted.body);
+    }
 }
 
 #[tokio::test]

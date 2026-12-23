@@ -8,6 +8,7 @@ mod approve;
 mod automatic;
 mod counters;
 mod damaged;
+mod damaged_agents;
 mod enrollment;
 mod grants;
 mod hardening;

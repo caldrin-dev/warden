@@ -12,7 +12,7 @@ use crate::common::automatic::{AGENT, enable, submit};
 
 /// Run `sql` with `id` as its parameter, as whatever damages a database keeps to no
 /// foreign key.
-async fn damage(broker: &TestBroker, sql: &'static str, id: &str) {
+pub(super) async fn damage(broker: &TestBroker, sql: &'static str, id: &str) {
     let mut conn = broker.state().pool.acquire().await.unwrap();
     sqlx::query("PRAGMA foreign_keys = OFF")
         .execute(&mut *conn)
@@ -49,12 +49,12 @@ async fn live(broker: &TestBroker, path: &str, key: &str, id: &str) -> Vec<Value
     listed.iter().map(|entry| entry[id].clone()).collect()
 }
 
-fn api_request() -> warden_broker_proto::CreateRequest {
+pub(super) fn api_request() -> warden_broker_proto::CreateRequest {
     TestBroker::api_request("github", "list issues", Window::M30)
 }
 
 /// A broker with a request of `bot` and one of `helper`, and their ids and tokens.
-async fn two_pending() -> (TestBroker, [(Id, String); 2]) {
+pub(super) async fn two_pending() -> (TestBroker, [(Id, String); 2]) {
     let (broker, created, token) = pending().await;
     broker
         .backend
@@ -139,33 +139,63 @@ async fn access_lists_a_damaged_grant_and_can_end_it() {
 /// that works and is on record.
 #[tokio::test]
 async fn a_grant_with_a_damaged_id_ends_with_its_agent() {
-    let (broker, [damaged, good]) = two_grants().await;
-    damage(
-        &broker,
+    for sql in [
         "UPDATE grants SET id = 'planted' WHERE id = ?",
-        &damaged,
-    )
-    .await;
-    let access = page(&broker, "/grants").await;
-    assert_eq!(access.matches("Unreadable").count(), 1, "{access}");
-    assert!(
-        access.contains("warden-server agent revoke bot"),
-        "{access}"
-    );
-    assert_eq!(access.matches("Revoke grant</button>").count(), 1);
-    let listed = live(&broker, "/grants/live", "grants", "grant_id").await;
-    assert_eq!(listed, [json!(good)]);
+        "UPDATE grants SET id = NULL WHERE id = ?",
+    ] {
+        let (broker, [damaged, good]) = two_grants().await;
+        damage(&broker, sql, &damaged).await;
+        let access = page(&broker, "/grants").await;
+        assert_eq!(access.matches("Unreadable").count(), 1, "{sql}: {access}");
+        assert!(
+            access.contains("warden-server agent revoke bot"),
+            "{sql}: {access}"
+        );
+        assert_eq!(access.matches("Revoke grant</button>").count(), 1, "{sql}");
+        let listed = live(&broker, "/grants/live", "grants", "grant_id").await;
+        assert_eq!(listed, [json!(good)], "{sql}");
 
-    let requests = &broker.state().requests;
-    requests.revoke_agent(&bot()).await.unwrap();
-    let access = page(&broker, "/grants").await;
-    assert!(!access.contains("Unreadable"), "{access}");
-    assert!(access.contains(&revoke_button(&good)), "{access}");
-    let noted = broker.audit_events("error");
-    assert_eq!(noted.len(), 1, "{noted:?}");
-    let noted = noted[0]["message"].as_str().unwrap();
-    assert!(noted.contains("a grant of bot"), "{noted}");
-    assert!(!noted.contains("planted"), "{noted}");
+        let requests = &broker.state().requests;
+        requests.revoke_agent(&bot()).await.unwrap();
+        let access = page(&broker, "/grants").await;
+        assert!(!access.contains("Unreadable"), "{sql}: {access}");
+        assert!(access.contains(&revoke_button(&good)), "{sql}: {access}");
+        let noted = broker.audit_events("error");
+        assert_eq!(noted.len(), 1, "{sql}: {noted:?}");
+        let noted = noted[0]["message"].as_str().unwrap();
+        assert!(noted.contains("a grant of bot"), "{sql}: {noted}");
+        assert!(!noted.contains("planted"), "{sql}: {noted}");
+    }
+}
+
+/// A device's enrolled read that cannot be read matches no request, and hides neither the
+/// other one nor the grants.
+#[tokio::test]
+async fn access_lists_a_damaged_device_read() {
+    for sql in [
+        "UPDATE device_reads SET url = CAST(url AS BLOB) WHERE url = ?",
+        "UPDATE device_reads SET secret = CAST(secret AS BLOB) WHERE url = ?",
+    ] {
+        let (broker, [grant, _]) = two_grants().await;
+        let state = broker.state();
+        let damaged = "https://api.example.com/v1/one";
+        let good = "https://api.example.com/v1/two";
+        warden_broker::agents::add_device_with_reads(
+            &state.pool,
+            &state.audit,
+            &"build-agent".parse().unwrap(),
+            &[damaged, good].map(|url| format!("svc={url}").parse().unwrap()),
+        )
+        .await
+        .unwrap();
+        damage(&broker, sql, damaged).await;
+        let access = page(&broker, "/grants").await;
+        assert_eq!(access.matches("Unreadable").count(), 1, "{sql}: {access}");
+        assert_eq!(access.matches("build-agent").count(), 2, "{sql}: {access}");
+        assert!(access.contains(good), "{sql}: {access}");
+        assert!(!access.contains(damaged), "{sql}: {access}");
+        assert!(access.contains(&revoke_button(&grant)), "{sql}: {access}");
+    }
 }
 
 #[tokio::test]
@@ -337,6 +367,35 @@ async fn removing_a_damaged_rule_ends_its_grant() {
         let revoked = broker.audit_events("grant_revoked");
         assert_eq!(revoked.len(), 1, "{sql}: {revoked:?}");
         assert_eq!(revoked[0]["grant_id"], json!(grant), "{sql}");
+    }
+}
+
+/// The grant is found by its request, and the audit log says which rule ended it.
+#[tokio::test]
+async fn removing_a_rule_ends_its_grant_with_a_damaged_id() {
+    for sql in [
+        "UPDATE grants SET id = 'planted' WHERE id =
+         (SELECT grant_id FROM automatic_decisions WHERE rule_id = ?)",
+        "UPDATE grants SET id = NULL WHERE id =
+         (SELECT grant_id FROM automatic_decisions WHERE rule_id = ?)",
+    ] {
+        let broker = TestBroker::new().await;
+        let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+        let request = TestBroker::pi_request("Check backups", Window::M15);
+        let (_, rule) = enable(&broker, &key, &request).await;
+        damage(&broker, sql, rule.as_str()).await;
+        let access = page(&broker, "/grants").await;
+        assert_eq!(access.matches("Unreadable").count(), 1, "{sql}: {access}");
+
+        done(&broker, &format!("/automatic/{rule}/delete")).await;
+        let access = page(&broker, "/grants").await;
+        assert!(!access.contains("Unreadable"), "{sql}: {access}");
+        assert_eq!(broker.audit_events("automatic_rule_stopped").len(), 1);
+        let noted = broker.audit_events("error");
+        assert_eq!(noted.len(), 1, "{sql}: {noted:?}");
+        let noted = noted[0]["message"].as_str().unwrap();
+        assert!(noted.contains(rule.as_str()), "{sql}: {noted}");
+        assert!(!noted.contains("planted"), "{sql}: {noted}");
     }
 }
 
