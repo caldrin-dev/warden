@@ -46,8 +46,9 @@ advisory with no fixed release yet fails no check.
    `.deb` and `.rpm`, then the server's archives, then the demo's, and leaves a draft release for the tag, with the archives attached
    and the changelog section as its notes. If a later step fails, what came before it
    exists but no draft does, and the run's summary says so: rerun the
-   failed jobs, never all jobs. Do it the same day: GitHub keeps the archives that the
-   jobs pass to each other for one day only, and a job whose archives are gone fails again.
+   failed jobs, never all jobs. Do it the same day: GitHub keeps some of the
+   archives that the jobs pass to each other for one day only, and a job whose archives are gone
+   fails again.
    A version's image tag is set once and never moves
    (`scripts/tag-image.sh`), so that a manifest already signed on the draft always names
    the image that users pull. A rerun of all jobs rebuilds the image, which then differs,

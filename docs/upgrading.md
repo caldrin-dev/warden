@@ -19,7 +19,8 @@ older version, also read the sections for the versions in between.
    about a publish that the upgrade cut.
 2. Check the audit log: `docker compose exec warden /warden-server audit verify`, or
    `warden_admin audit verify` with systemd. Compare the number of entries with the copy you keep
-   off the host. [Why now](#the-audit-logs-last-entry).
+   off the host. If the check fails, or entries are missing, do not upgrade until you know why.
+   [Why now](#the-audit-logs-last-entry).
 3. Turn off `logrotate` or any other tool that moves or empties `audit.jsonl`. The new version
    refuses a log that was rotated.
 4. If `WARDEN_GITHUB_REQUEST_ALL` is set, it must be `1`. Remove
@@ -32,36 +33,59 @@ older version, also read the sections for the versions in between.
    [create a second App](#1password-items-and-signing-keys) for them. Until then, every release is
    refused.
 8. Correct the API items that the [stricter proxy checks](#stricter-proxy-checks) refuse. With the
-   local backend, one such entry stops the server.
+   local backend, one such entry stops the server, and so does a `password_file` that holds only
+   spaces.
 
 **Then switch.** The new version's `warden-server doctor` finds most of what steps 4 to 8 are about.
-It changes nothing, so you can run it before the switch. When you can run it depends on your setup:
+It changes nothing, so you can run it before the switch. If it fails `config`, correct that and run
+it again: it checked nothing else. When you can run it depends on your setup:
 
 - **Docker Compose:** only once warden is stopped, because the new container needs the old one's
-  address. Stop warden, [back up its data](deployment.md#what-to-back-up), pin the new image, run
-  `docker compose run --rm warden doctor`, correct what it names, then run `docker compose up -d`.
-  The listener checks fail while warden is stopped: that is expected. If you cannot correct
-  something at once, pin the old image again and start it: `doctor` has not changed the database.
-  [All the commands](deployment.md#upgrades).
+  address. Run these, and do not start warden in between:
+
+  ```sh
+  docker compose stop warden
+  sudo rsync -a ./data/ /backup/warden-data/
+  ```
+
+  Then pin the new image, run `docker compose run --rm warden doctor`, correct what it names, and
+  run `docker compose up -d`. The listener checks fail while warden is stopped: that is expected.
+  If you cannot correct something at once, pin the old image again and start it: `doctor` has not
+  changed the database. [All the commands](deployment.md#upgrades).
 - **systemd:** while the old version still runs, because `doctor` reads the secrets that systemd
   gives to the running service. Install the new binary next to the old one, run its `doctor`, correct
   what it names, then stop warden, back up its data and start the new version.
   [All the commands](deployment-systemd.md#9-upgrades-and-rollback).
 
-Back up the database and the audit log together. The first start of the new version changes the
-database (migrations 0018 to 0020), and 0.27 cannot open it after that.
+Back up warden's whole data directory, with warden stopped, not only `warden.db` and `audit.jsonl`:
+recent data can be in `warden.db-wal`, and a copy without it can be an empty database. The first
+start of the new version changes the database (migrations 0018 to 0020), and 0.27 cannot open it
+after that.
 
 **After the switch:**
 
-1. Run `doctor` again, now that warden runs, and check that your agents are listed:
+1. Run `doctor` again, now that warden runs: `docker compose exec warden /warden-server doctor`,
+   or `warden_doctor` with systemd. Then check that your agents are listed:
    `docker compose exec warden /warden-server agent list`, or `warden_admin agent list`. An empty list
    means that warden opened [another database](#a-database-that-cannot-be-opened).
 2. [Upgrade the CLIs](#upgrade-the-cli) and run `warden doctor` on each agent machine. Read
    [what changed for clients and scripts](#clients-and-scripts).
 
-**To go back to 0.27,** stop warden, then restore the backup, database and audit log together, with
-the old version. Keep the newer audit log somewhere else.
-[Why both](#audit-entries).
+**To go back to 0.27:**
+
+1. Stop warden, and copy the current `audit.jsonl` somewhere else: it holds what happened since the
+   backup.
+2. Replace the whole data directory with the backup, so that no newer file stays, `warden.db-wal`
+   and `warden.db-shm` included. With systemd, use
+   [the rollback commands](deployment-systemd.md#9-upgrades-and-rollback). With Docker Compose:
+
+    ```sh
+    sudo rsync -a --delete /backup/warden-data/ ./data/
+    ```
+
+3. Put the old version back (the old image pin or the old binary) and start it.
+4. Check **Access** before agents use warden again: the backup can hold a grant or a rule that you
+   have since ended. [Why the audit log too](#audit-entries).
 
 ## Upgrade the server
 
@@ -250,8 +274,8 @@ until the log is put back or you accept another one.
 - If a tool such as `logrotate` handles `audit.jsonl`, turn that off before upgrading and
   [archive the log](deployment.md#archive-the-audit-log) with warden stopped. That now takes
   one more step, `warden-server audit accept`.
-- To go back to an older version, restore the database and the audit log from the backup made
-  before the upgrade, as [Audit entries](#audit-entries) says.
+- To go back to an older version, restore the whole data directory from the backup made before the
+  upgrade, as [Audit entries](#audit-entries) says.
 
 ## Audit entries
 
@@ -265,9 +289,10 @@ Existing entries are unchanged and still verify. A 0.27.0 or older broker refuse
 any of these, and does not start with it: the first commit signed or grant renewed after the upgrade
 is enough.
 
-**To downgrade, always restore the database and the audit log from the same backup**, and keep the
-newer log apart: it holds what happened since the backup. A restored database can hold a grant or a
-rule that you have since ended, so check **Access** before agents use warden again.
+**To downgrade, always restore the whole data directory from one backup, database and audit log
+included**, and keep the newer log apart: it holds what happened since the backup. A restored
+database can hold a grant or a rule that you have since ended, so check **Access** before agents
+use warden again.
 
 ## Directories of warden's files
 
