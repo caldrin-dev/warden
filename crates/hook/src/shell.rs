@@ -493,7 +493,10 @@ impl Scanner {
             self.redirect_target = false;
         } else if !quoted && self.words.is_empty() && RESERVED_WORDS.contains(&word.as_str()) {
             // `{`, `!`, `then` and the like start a command without being one.
-        } else if !quoted && word == "{" && self.words.len() == 2 && self.words[0] == "function" {
+        } else if !quoted
+            && word == "{"
+            && matches!(self.words.as_slice(), [first, _] if first == "function")
+        {
             // `function name {`: the definition's header is not a command.
             self.words.clear();
         } else {
@@ -543,4 +546,8 @@ impl Scanner {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test that reads past the end must fail"
+)]
 mod tests;

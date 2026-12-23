@@ -119,6 +119,10 @@ string_newtype!(ReleaseTag);
 impl ReleaseTag {
     /// The version, which is the tag without its leading `v`.
     #[must_use]
+    #[expect(
+        clippy::string_slice,
+        reason = "every way to make a tag checks that it starts with `v`, and a default would hide a tag that did not"
+    )]
     pub fn version(&self) -> &str {
         &self.0[1..]
     }
@@ -292,4 +296,8 @@ pub struct PublishResponse {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::string_slice,
+    reason = "a test that reads past the end must fail"
+)]
 mod tests;

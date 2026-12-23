@@ -10,6 +10,10 @@ mod http;
 mod secrets;
 mod ssh;
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test that reads past the end must fail"
+)]
 mod tests;
 
 use crate::context::Context;
@@ -71,8 +75,10 @@ pub struct Verdict {
 /// removed.
 fn wrapper_value(command: &SimpleCommand, effective: &[String], name: &str) -> Option<String> {
     let skipped = command.argv.len().saturating_sub(effective.len());
-    command.argv[..skipped]
+    command
+        .argv
         .iter()
+        .take(skipped)
         .rev()
         .filter_map(|word| word.split_once('='))
         .find_map(|(key, value)| (key == name).then(|| value.to_owned()))
