@@ -45,7 +45,6 @@ impl Wait {
 
 /// Prints what the command line parser has to say and gives the exit code: 0 for the
 /// help and version output it reports as errors, and otherwise 2.
-#[must_use]
 pub fn parse_failure_exit(e: &clap::Error) -> ExitCode {
     let (stream, code) = if e.use_stderr() {
         (Stream::Stderr, 2)

@@ -57,8 +57,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
-          rustup toolchain install 1.99.1 --profile minimal --no-self-update
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
       # In the checkout, so the target lands on the toolchain rust-toolchain.toml
       # selects, which the action's `targets` input does not reach.
       - name: Add the build target

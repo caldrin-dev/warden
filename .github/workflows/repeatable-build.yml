@@ -25,6 +25,7 @@ on:
       - crates/demo/NOT-FOR-REAL-USE.txt
       - Dockerfile
       - .dockerignore
+      - .cargo/config.toml
       - Cargo.toml
       - Cargo.lock
       - crates/*/Cargo.toml
@@ -91,8 +92,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
-          rustup toolchain install 1.99.1 --profile minimal --no-self-update
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
       - name: Add the build target
         if: runner.os == 'macOS'
         env:

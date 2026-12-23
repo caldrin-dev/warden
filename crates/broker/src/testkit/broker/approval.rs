@@ -60,8 +60,7 @@ impl TestBroker {
         page.body
             .split_once(r#"data-target=""#)
             .and_then(|(_, rest)| rest.split_once('"'))
-            .map(|(digest, _)| digest.to_owned())
-            .unwrap_or_default()
+            .map_or_default(|(digest, _)| digest.to_owned())
     }
 
     /// `POST /approve/<token>/begin` for `window`, as the page's script sends

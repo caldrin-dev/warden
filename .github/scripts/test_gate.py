@@ -26,8 +26,11 @@ LINT = [
     "python3 -I .github/scripts/docs_blocks.py",
     "test-sign-release.sh",
     "python3 -I .github/scripts/inner_allow.py",
-    "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
-    "cargo clippy --workspace --locked -- -D warnings",
+    (
+        "CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --all-features --locked "
+        "-- -D warnings"
+    ),
+    "CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --locked -- -D warnings",
     "RUSTDOCFLAGS=-D warnings cargo doc --workspace --all-features --no-deps --locked",
 ]
 LINT_NAMES = [
@@ -63,6 +66,7 @@ ZIZMOR = "uvx zizmor@1.31.1 ."
 # Records the call, and fails if it is the one named in FAIL_ON.
 RECORD = """#!/usr/bin/env bash
 call="${RUSTDOCFLAGS:+RUSTDOCFLAGS=$RUSTDOCFLAGS }${0##*/} $*"
+call="${CARGO_BUILD_WARNINGS:+CARGO_BUILD_WARNINGS=$CARGO_BUILD_WARNINGS }$call"
 call="${call% }"
 """
 FINISH = """echo "$call" >> "$GATE_LOG"

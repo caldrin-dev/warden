@@ -77,6 +77,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Building warden from source needs Rust 1.100 or later. The builder image and CI use
+  1.100.1.
 - The agent instructions that `warden prime` prints say to pass on the fingerprint words
   before the person decides, and that a token, password or key found on the way, such as in
   a `.env` file, is off limits too. They were tried with Claude Sonnet and Haiku agents on a
@@ -214,11 +216,6 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
-- A server that does not start because a live grant or a pending request in its database is
-  damaged says which one and what to do, instead of only `malformed JSON`.
-- An error about a stored request, grant, waiting audit entry or passkey that cannot be read back
-  as JSON no longer quotes what is stored. It gives the kind of error and where, and for a passkey
-  its id.
 - One damaged entry in the database no longer makes the Pending, Access, History or Automatic
   approvals page fail. It is shown as unreadable, with its id where that can be read, and the
   others as before. An unreadable grant can be revoked, a request denied and a rule removed. When
@@ -227,6 +224,13 @@ All notable changes to this project are recorded here. The format follows
   paused or removed.
 - Removing a rule works when its revision is damaged, or the request that a grant of it names.
   The audit log then gives revision 0 for a revision that cannot be read.
+- A server that does not start because a live grant or a pending request in its database is
+  damaged says which one and what to do, instead of only `malformed JSON`.
+- An error about a stored request, grant, waiting audit entry or passkey that cannot be read back
+  as JSON no longer quotes what is stored. It gives the kind of error and where, and for a passkey
+  its id.
+- History shows a stored request that cannot be read as unreadable, with its id, and shows the
+  others. Before, one damaged entry could make the whole page fail.
 - The notice about a release that may be public, or that differs from what was checked, is kept
   until a channel takes it: it is sent again at the next start and hourly, and not while it is
   still being sent, even if the server's clock is set back. Before, it got one try,
@@ -401,6 +405,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Security
 
+- An integer overflow in a release build now stops the task it happens in instead of
+  wrapping to a wrong number, as it already did in test builds. No overflow is known.
 - A release App that is also the agents' GitHub App is refused, and `warden-server doctor`
   fails: warden compares the App ids and the private keys. Agents' tokens are still issued
   from that App, so take the agents' App off the tag ruleset's bypass list. See [Upgrading](docs/upgrading.md#1password-items-and-signing-keys).

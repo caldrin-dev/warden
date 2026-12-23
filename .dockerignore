@@ -1,6 +1,7 @@
 target
 .git
 .github
+.cargo
 docs/design
 fuzz
 site

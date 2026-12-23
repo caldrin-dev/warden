@@ -502,9 +502,10 @@ broken release has time to be noticed and yanked. On each pull request,
 the lockfiles with the base branch's and fails the build for a new or changed
 version younger than 3 days; a lookup that fails fails the check. The release
 workflow runs the same check against the previous release tag, so a tag never
-ships a version that skipped it. Dependabot waits 3 days for routine updates across all ecosystems. Cargo can
-resolve a newer version than Dependabot selected, so CI checks the versions
-actually recorded in both lockfiles.
+ships a version that skipped it. Dependabot waits 3 days for routine updates across all ecosystems, and in a
+checkout cargo itself passes over younger versions
+([`.cargo/config.toml`](.cargo/config.toml)). That setting can be overridden, so CI
+checks the versions actually recorded in both lockfiles.
 
 The standard exception is the oldest release that fixes a security advisory. List
 it in [`.github/crate-age-allow.toml`](.github/crate-age-allow.toml), one entry
@@ -515,6 +516,13 @@ per crate version, with a reason that names the advisory (RUSTSEC or GHSA):
 name = "some-crate"
 version = "1.2.3"
 reason = "Oldest release without RUSTSEC-2026-0001"
+```
+
+cargo refuses to lock such a version until it is told otherwise, for that command
+only:
+
+```sh
+CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p some-crate --precise "$VERSION"
 ```
 
 The maintainer also approved `pin-project-lite` 0.2.19 for its upstream

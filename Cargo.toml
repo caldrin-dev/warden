@@ -5,12 +5,13 @@ members = ["crates/proto", "crates/hook", "crates/broker", "crates/cli", "crates
 [workspace.package]
 version = "0.27.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/caldrin-dev/warden"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+rust_2018_idioms = { level = "deny", priority = -1 }
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
@@ -19,16 +20,30 @@ pedantic = { level = "deny", priority = -1 }
 # and only with its reason.
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
 # The standard print macros panic when the output is closed: use those of
 # warden_broker_proto::output.
 print_stdout = "deny"
 print_stderr = "deny"
 
+# Warnings, which scripts/gate.sh and so CI refuse. The Dockerfile first builds the
+# dependencies with empty sources, where every one is unused, and "deny" would fail it.
+[workspace.lints.cargo]
+unused_dependencies = "warn"
+unused_workspace_dependencies = "warn"
+
 # Line tables keep file:line in backtraces and panics, and leave out the
 # variable and type information that the 38 broker test binaries would each
-# link. `test` inherits this profile. The release profile is untouched.
+# link. `test` inherits this profile.
 [profile.dev]
 debug = "line-tables-only"
+
+# An integer overflow panics, as in the dev profile, instead of wrapping: a limit
+# or an expiry computed from a wrapped number could allow what it should refuse.
+[profile.release]
+overflow-checks = true
 
 [workspace.dependencies]
 # Internal crates
@@ -92,7 +107,6 @@ sha2 = "0.11.1"
 # the audit log: never to check or protect anything.
 sha1 = "0.11.0"
 zeroize = "1.9.1"
-subtle = "2.6.1"
 secrecy = "0.10.3"
 getrandom = "0.4.3"
 base64 = "0.23.1"
