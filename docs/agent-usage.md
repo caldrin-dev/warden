@@ -1106,8 +1106,9 @@ warden's becomes what it replaced, and every value changed since stays. The one 
 signer of your own that you set in that file since the first setup, and that is still there, in
 `user.signingkey`, `gpg.ssh.program`, `gpg.ssh.defaultKeyCommand`, `gpg.program`,
 `gpg.openpgp.program` or `gpg.x509.program`: `gpg.format` and `commit.gpgsign` then stay as they
-are, and undo prints the commands that reset them to what they were before warden. If you had set
-one of those two yourself and ran setup again over it, your value comes back instead.
+are, and undo prints the commands that reset them to what they were before warden. If you had set one
+of those two to something else than before warden and ran setup again over it, your value comes back
+instead.
 
 No other file changes what undo does. Afterwards it names each file included from there that sets
 how commits are signed, whether or not its condition holds where you run it, as signing may have
@@ -1121,7 +1122,9 @@ config --get commit.gpgsign` there to check.
 An undo that was interrupted is finished by running it again, which also prints those commands
 again. Undo changes nothing and exits 1 when
 git cannot read the file that setup wrote, or refuses to run because of another, and when a global
-file is there but you may not read it.
+file is there but you may not read it. When what setup recorded was edited so that it can no longer
+be read, setup and undo both change nothing and exit 1: the message names the key and the file, and
+the command that removes it.
 
 A setup by warden 0.27 or older has no record. Undo then removes `gpg.ssh.program`, `gpg.format =
 ssh` and `commit.gpgsign = true`, and leaves `user.signingkey`, which may be yours. If a newer

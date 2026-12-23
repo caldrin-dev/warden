@@ -15,6 +15,7 @@ use tempfile::TempDir;
 use warden_broker::testkit::{CapturingNotifier, ClosedPort, TestBroker};
 use warden_broker_proto::Window;
 
+mod damaged;
 mod interrupted;
 mod other_signers;
 mod repeated;

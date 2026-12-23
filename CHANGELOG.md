@@ -17,7 +17,8 @@ All notable changes to this project are recorded here. The format follows
   that reset them, also after setup ran again. It names the files included from there that set how
   commits are signed, as signing may have changed there, prints the commands that turn it on
   again, and says how to check other repositories.
-  Neither undo changes anything when a global configuration file cannot be read. A setup by 0.27 or
+  Neither undo changes anything when a global configuration file cannot be read, and neither `setup
+  git` nor its undo does when what setup recorded there was damaged. A setup by 0.27 or
   earlier can be undone too, also after this version's setup ran over it, but what it replaced
   was not recorded: undo names what it removed and says when commits are now unsigned. It also
   names another global file, or an included one, that still holds warden's settings.

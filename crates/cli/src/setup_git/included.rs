@@ -165,7 +165,7 @@ impl SignerFile {
 
 /// The file that `git config` changes for `scope`, if it is there, by a path that holds
 /// wherever a command with it is run.
-fn target(scope: Scope) -> Result<Option<PathBuf>> {
+pub(super) fn target(scope: Scope) -> Result<Option<PathBuf>> {
     let file = match scope {
         Scope::Global => {
             let is_readable = |path: &PathBuf| is_there(Path::new(path)) == Ok(true);

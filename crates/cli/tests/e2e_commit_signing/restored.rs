@@ -365,7 +365,7 @@ async fn a_setup_by_a_development_version_is_undone() {
     const RECORDED: &str = "[user]\n\tname = someone\n[gpg]\n\tformat = ssh\n\
         [commit]\n\tgpgsign = true\n[gpg \"ssh\"]\n\tprogram = /opt/bin/warden\n\
         [warden \"signers\"]\n\tbefore = WL8qkmoCVzQiPxZN0gYzXw\n\
-        [warden \"gpg.format\"]\n\treplaced = openpgp\n\twrote = ssh\n\
+        [warden \"gpg.format\"]\n\twrote = ssh\n\
         [warden \"commit.gpgsign\"]\n\twrote = true\n\
         [warden \"gpg.ssh.program\"]\n\twrote = /opt/bin/warden\n\tfinished = true\n";
     let s = with_grant().await;
@@ -373,8 +373,7 @@ async fn a_setup_by_a_development_version_is_undone() {
     let global = file(machine, "--global");
     fs::write(&global, RECORDED).unwrap();
     let said = succeeded(&run(machine, &["--undo"]));
-    let restored = ["gpg.format=openpgp", "user.name=someone"];
-    assert_eq!(all_in(machine, &global), restored, "{said}");
+    assert_eq!(all_in(machine, &global), ["user.name=someone"], "{said}");
 
     // Nor did 0.27, or anything else.
     for contents in [RECORDED, OLDER] {

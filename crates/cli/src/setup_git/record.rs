@@ -31,11 +31,22 @@
 //! touched again. Where it has several values to put back, which takes git several writes, it
 //! first records them all in one: `undoing = ["false","true"]`. Once it has said everything,
 //! `found = undone` says that the records only wait to be removed.
+//!
+//! A setup or an undo reads all of it before it changes anything, and refuses where a record
+//! is not as written above.
 
-use anyhow::Result;
+use std::collections::BTreeMap;
+
+use anyhow::{Error, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
+use super::included::target;
+use super::state::NAMES;
+use super::{FORMAT, KEY, SIGN_COMMITS};
 use crate::git_settings::{Scope, add_value, set_values};
+
+/// The start of every key warden ever wrote.
+pub(super) const KEY_PREFIX: &str = "key::";
 
 /// Where a development version recorded digests of other signers.
 pub(super) const BEFORE_SIGNERS: &str = "warden.signers.before";
@@ -60,8 +71,104 @@ pub(super) struct Record {
     pub(super) undoing: Option<Vec<String>>,
 }
 
+/// The values of each setting that chooses a signer, by its name.
+pub(super) type Signers = BTreeMap<String, Vec<String>>;
+
+/// What [`FOUND`] says.
+#[derive(Debug)]
+pub(super) enum Found {
+    /// The signers that were there before warden.
+    Signers(Signers),
+    /// [`UNDONE`].
+    Undone,
+}
+
+impl Found {
+    /// The one among `entries`, the keys and values of a configuration file.
+    pub(super) fn of(entries: &[(String, String)]) -> Result<Option<Self>, Damaged> {
+        read_one(entries, FOUND, |found| {
+            if found == UNDONE {
+                return Some(Self::Undone);
+            }
+            serde_json::from_str(found).ok().map(Self::Signers)
+        })
+    }
+}
+
+/// The key of a record that is not as warden writes it, at whatever point it is killed:
+/// someone changed it. What it said is not known, so nothing can go by it.
+#[derive(Debug)]
+pub(super) struct Damaged(String);
+
+impl Damaged {
+    /// Why nothing is done in the file of `scope`, and what to do.
+    pub(super) fn refusal(&self, scope: Scope) -> Error {
+        let Self(key) = self;
+        let file = match target(scope) {
+            Ok(Some(path)) => path.display().to_string().escape_debug().to_string(),
+            Ok(None) | Err(_) => scope.name().to_owned(),
+        };
+        anyhow!(
+            "nothing was changed: {key} in {file} is damaged. `warden setup git` keeps there what \
+             it wrote and replaced, and this is not as it wrote it. Correct it with an editor, or \
+             remove it with `git config {} --unset-all {key}`, and run this again. If you remove \
+             it, warden no longer knows what it said and may not put back everything as it was: \
+             check {} after an undo",
+            scope.flag(),
+            NAMES.join(", ")
+        )
+    }
+}
+
+/// What the value of `key` among `entries` says as `read` takes it, if it is there. It is
+/// damaged where there are several, or `read` gives `None`.
+fn read_one<T>(
+    entries: &[(String, String)],
+    key: &str,
+    read: impl FnOnce(&str) -> Option<T>,
+) -> Result<Option<T>, Damaged> {
+    let mut values = entries.iter().filter(|(name, _)| name == key);
+    match (values.next(), values.next()) {
+        (None, _) => Ok(None),
+        (Some((_, one)), None) => read(one).map(Some).ok_or_else(|| Damaged(key.to_owned())),
+        (Some(_), Some(_)) => Err(Damaged(key.to_owned())),
+    }
+}
+
+/// `values` recorded of the setting `name`, or `None` if git would not take them back.
+/// Booleans are as [`bool_values`](crate::git_settings::bool_values) gives them.
+fn restorable(name: &str, values: Vec<String>) -> Option<Vec<String>> {
+    if name == SIGN_COMMITS {
+        let values = values.iter().map(|value| Some(as_bool(value)?.to_string()));
+        return values.collect();
+    }
+    // It could not be given to git.
+    let is_text = !values.iter().any(|value| value.contains('\0'));
+    is_text.then_some(values)
+}
+
+/// What git takes `value` for where it wants a boolean, if it is one.
+fn as_bool(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" => Some(true),
+        "false" | "no" | "off" | "" => Some(false),
+        number => number.parse::<i32>().ok().map(|number| number != 0),
+    }
+}
+
+/// Whether `value` is one that setup could have written to the setting `name`.
+fn is_from_setup(name: &str, value: &str) -> bool {
+    match name {
+        FORMAT => value == "ssh",
+        SIGN_COMMITS => value == "true",
+        KEY => value.starts_with(KEY_PREFIX),
+        _ => !value.is_empty(),
+    }
+}
+
 /// What a value of warden's took the place of.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Replaced {
     /// The values, in order.
     pub(super) values: Vec<String>,
@@ -75,16 +182,14 @@ pub(super) struct Replaced {
 }
 
 impl Replaced {
-    /// From the values of its key. A development version wrote the values themselves.
-    fn parse(recorded: Vec<String>) -> Self {
-        let parsed = match recorded.as_slice() {
-            [one] => serde_json::from_str(one).ok(),
-            _ => None,
+    /// What was `recorded` of the setting `name`, or `None` if warden did not write it so.
+    fn parse(name: &str, recorded: &str) -> Option<Self> {
+        let parsed: Self = serde_json::from_str(recorded).ok()?;
+        let replaced = Self {
+            values: restorable(name, parsed.values)?,
+            ..parsed
         };
-        parsed.unwrap_or(Self {
-            values: recorded,
-            ..Self::default()
-        })
+        (!replaced.is_nothing()).then_some(replaced)
     }
 
     /// Whether it says no more than that there was nothing, which is not recorded.
@@ -122,23 +227,28 @@ fn set_one(scope: Scope, key: &str, is_there: bool, wanted: Option<String>) -> R
 
 impl Record {
     /// The record of `name` among `entries`, the keys and values of a configuration file.
-    pub(super) fn of(entries: &[(String, String)], name: &str) -> Self {
-        let values = |wanted: &str| -> Vec<String> {
-            entries
-                .iter()
-                .filter(|(key, _)| key == wanted)
-                .map(|(_, value)| value.clone())
-                .collect()
-        };
-        Self {
-            wrote: values(&wrote_key(name)),
-            replaced: Replaced::parse(values(&replaced_key(name))),
-            finished: !values(&finished_key(name)).is_empty(),
-            // One that somebody edited so that it cannot be read is as none.
-            undoing: values(&undoing_key(name))
-                .last()
-                .map(|undoing| serde_json::from_str(undoing).unwrap_or_default()),
+    pub(super) fn of(entries: &[(String, String)], name: &str) -> Result<Self, Damaged> {
+        let key = wrote_key(name);
+        let wrote = entries.iter().filter(|(entry, _)| *entry == key);
+        let wrote: Vec<String> = wrote.map(|(_, value)| value.clone()).collect();
+        if !wrote.iter().all(|value| is_from_setup(name, value)) {
+            return Err(Damaged(key));
         }
+        let replaced = read_one(entries, &replaced_key(name), |replaced| {
+            Replaced::parse(name, replaced)
+        })?;
+        let finished = read_one(entries, &finished_key(name), |finished| {
+            (finished == "true").then_some(())
+        })?;
+        let undoing = read_one(entries, &undoing_key(name), |undoing| {
+            restorable(name, serde_json::from_str(undoing).ok()?)
+        })?;
+        Ok(Self {
+            wrote,
+            replaced: replaced.unwrap_or_default(),
+            finished: finished.is_some(),
+            undoing,
+        })
     }
 
     /// Whether it does not say that the setting is warden's.

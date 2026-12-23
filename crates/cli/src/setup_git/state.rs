@@ -2,12 +2,10 @@
 //! git` recorded there, and what each setting would be without warden. Setup and undo decide
 //! by this alone, and by no other file.
 
-use std::collections::BTreeMap;
-
 use anyhow::{Context as _, Result};
 use warden_broker_proto::output::println;
 
-use super::record::{BEFORE_SIGNERS, FOUND, Record, Replaced, UNDONE};
+use super::record::{BEFORE_SIGNERS, FOUND, Found, KEY_PREFIX, Record, Replaced, Signers, UNDONE};
 use super::{FORMAT, KEY, PROGRAM, SIGN_COMMITS};
 use crate::git_settings::{Scope, add_value, bool_values, is_warden, matching, quoted, set_values};
 
@@ -30,9 +28,6 @@ const OTHER_SIGNERS: [&str; 4] = [
 
 /// What [`NAMES`], [`OTHER_SIGNERS`] and the records match, in `git config --get-regexp`.
 const PATTERN: &str = r"^(warden\..*|gpg\.format|user\.signingkey|gpg\.((ssh|openpgp|x509)\.)?program|gpg\.ssh\.defaultkeycommand)$";
-
-/// The start of every key warden ever wrote.
-const KEY_PREFIX: &str = "key::";
 
 /// One setting as it is in a configuration file.
 pub(super) struct Setting {
@@ -83,27 +78,25 @@ impl Setting {
     }
 }
 
-/// The values of each setting that chooses a signer, by its name.
-type Signers = BTreeMap<String, Vec<String>>;
-
 /// All of it.
 pub(super) struct State {
     /// Those of [`NAMES`].
     pub(super) settings: Vec<Setting>,
     /// Those of [`OTHER_SIGNERS`], with their values.
     others: Vec<(&'static str, Vec<String>)>,
-    /// The values of [`FOUND`].
-    found: Vec<String>,
+    /// What [`FOUND`] says, if it is there.
+    found: Option<Found>,
     /// What a development version recorded, which nothing goes by.
     leftover: Vec<String>,
 }
 
 impl State {
     /// Read the file of `scope`, before anything is changed but the rest of an undo that was
-    /// killed at its very end, which this removes.
+    /// killed at its very end, which this removes. A record that is damaged is refused before
+    /// that.
     pub(super) fn open(scope: Scope) -> Result<Self> {
         let mut state = Self::read(scope)?;
-        if state.found.iter().any(|found| found == UNDONE) {
+        if matches!(state.found, Some(Found::Undone)) {
             state.remove_records(scope)?;
             state = Self::read(scope)?;
         }
@@ -117,19 +110,21 @@ impl State {
             let of_name = entries.iter().filter(|(key, _)| key == name);
             of_name.map(|(_, value)| value.clone()).collect()
         };
-        let settings = NAMES.into_iter().map(|name| Setting {
-            name,
-            values: if name == SIGN_COMMITS {
-                sign_commits.clone()
-            } else {
-                values(name)
-            },
-            record: Record::of(&entries, name),
+        let settings = NAMES.into_iter().map(|name| {
+            Ok(Setting {
+                name,
+                values: if name == SIGN_COMMITS {
+                    sign_commits.clone()
+                } else {
+                    values(name)
+                },
+                record: Record::of(&entries, name).map_err(|damaged| damaged.refusal(scope))?,
+            })
         });
         Ok(Self {
-            settings: settings.collect(),
+            settings: settings.collect::<Result<_>>()?,
             others: OTHER_SIGNERS.map(|name| (name, values(name))).to_vec(),
-            found: values(FOUND),
+            found: Found::of(&entries).map_err(|damaged| damaged.refusal(scope))?,
             leftover: values(BEFORE_SIGNERS),
         })
     }
@@ -154,7 +149,7 @@ impl State {
     /// Whether there is a setup to undo, or the rest of one.
     pub(super) fn is_set_up(&self) -> bool {
         self.is_older()
-            || !self.found.is_empty()
+            || self.found.is_some()
             || !self.leftover.is_empty()
             || self
                 .settings
@@ -172,18 +167,18 @@ impl State {
     /// setup, and which an undo leaves: one that was not found then. What was there before an
     /// older version's setup is not known, so there any other counts.
     pub(super) fn chosen_since(&self) -> Vec<&'static str> {
-        // One that somebody edited so that it cannot be read is as none.
-        let found: Signers = self
-            .found
-            .last()
-            .and_then(|found| serde_json::from_str(found).ok())
-            .unwrap_or_default();
+        let found = match &self.found {
+            Some(Found::Signers(found)) => Some(found),
+            Some(Found::Undone) | None => None,
+        };
         let own = self
             .signers()
             .map(|setting| (setting.name, setting.left()))
             .chain(self.others.iter().cloned());
-        let is_known =
-            |name: &str, value: &String| found.get(name).is_some_and(|all| all.contains(value));
+        let is_known = |name: &str, value: &String| {
+            let known = found.and_then(|found| found.get(name));
+            known.is_some_and(|all| all.contains(value))
+        };
         own.filter(|(name, values)| !values.iter().all(|value| is_known(name, value)))
             .map(|(name, _)| name)
             .collect()
@@ -221,10 +216,10 @@ impl State {
     /// anyone's.
     pub(super) fn adopt(&mut self, scope: Scope, key: Option<&str>) -> Result<()> {
         let is_older = self.is_older();
-        if self.found.is_empty() {
-            let found = [serde_json::to_string(&self.found_now(is_older))?];
-            set_values(scope, FOUND, &[], &found)?;
-            self.found = found.to_vec();
+        if self.found.is_none() {
+            let found = self.found_now(is_older);
+            set_values(scope, FOUND, &[], &[serde_json::to_string(&found)?])?;
+            self.found = Some(Found::Signers(found));
         }
         if !is_older {
             return Ok(());
@@ -302,7 +297,10 @@ impl State {
     /// Remove all records, now that everything is undone and said.
     pub(super) fn remove_records(&mut self, scope: Scope) -> Result<()> {
         // From here on they say nothing any more, wherever this is killed.
-        set_values(scope, FOUND, &self.found, &[UNDONE.to_owned()])?;
+        if !matches!(self.found, Some(Found::Undone)) {
+            set_values(scope, FOUND, &[], &[UNDONE.to_owned()])?;
+            self.found = Some(Found::Undone);
+        }
         for setting in &mut self.settings {
             setting.record.remove(scope, setting.name)?;
         }
