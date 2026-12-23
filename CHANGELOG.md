@@ -34,6 +34,10 @@ All notable changes to this project are recorded here. The format follows
   the database can be written. A stop signal ends it at once, and something that stops and
   restarts it meanwhile, such as a monitor that acts on the health check, can still repeat the
   notification at each start.
+- The owner gets a notification when a server has not been able to open its database for 5
+  minutes, as with a full disk or a damaged file, and once a day while that lasts. Such a server
+  now stays up, tries again every 15 s and starts once the database opens, where it used to exit
+  at once. A database of a later version, or one that cannot be migrated, still ends it at once.
 - `warden-server doctor` has a new check, `audit.log`, which fails when warden refuses the
   audit log, could not check, write or create it, or has no disk space for it, and says what
   to do.

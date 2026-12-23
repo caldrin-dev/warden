@@ -319,10 +319,10 @@ struct State {
     /// test set another with [`AuditLog::set_lock_wait`].
     lock_wait: Duration,
     /// Longest line an append writes: [`MAX_LINE_BYTES`], unless a test set another
-    /// with [`AuditLog::set_max_line`].
+    /// with `AuditLog::set_max_line`.
     max_line: usize,
     /// What dates the entries: the system clock, unless a test set another with
-    /// [`AuditLog::set_clock`].
+    /// `AuditLog::set_clock`.
     clock: Arc<dyn Clock>,
     /// The database that keeps the last entry known, for every process. `None` in
     /// [`AuditLog::open_any`].

@@ -23,7 +23,7 @@ use warden_broker::relay::{RelayEndpoint, RelayLimits, RelayServer, host_key};
 use warden_broker::requests::{self, Requests, SystemClock, Teller};
 use warden_broker::serve::{self as listen, ServeLimits};
 use warden_broker::shutdown::serve_until;
-use warden_broker::{AppState, audience, build_routers, server_cli, store};
+use warden_broker::{AppState, audience, build_routers, server_cli};
 
 /// The log target of these events: the binary's name, not this module's path.
 const TARGET: &str = "warden_server";
@@ -215,7 +215,6 @@ async fn check_directories(config: &Config) -> Result<()> {
 
 async fn build_app(config: &Arc<Config>) -> Result<App> {
     check_directories(config).await?;
-    let pool = store::open(&config.db_path).await?;
     let notifier = build_notifier(config)?;
     let teller = Teller {
         notifier: notifier.as_ref(),
@@ -223,6 +222,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
         clock: &SystemClock,
     };
     let pause = |wait: server_cli::Wait| tokio::time::sleep(wait.duration());
+    let pool = server_cli::open_database_or_tell(&config.db_path, teller, pause).await?;
     let audit =
         Arc::new(server_cli::open_audit_or_tell(&config.audit_path, &pool, teller, pause).await?);
     let (backend, backend_throttle) = secret_backend(config, &audit).await?;

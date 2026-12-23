@@ -22,7 +22,7 @@ use url::Url;
 use super::limits::due;
 use super::{Clock, Requests, begin};
 use crate::audit::{AuditError, DATABASE_LATE, DATABASE_WAIT};
-use crate::notify::{Doorbell, Notifier};
+use crate::notify::{Doorbell, Notifier, NotifyError};
 use crate::store;
 
 /// How long after a notice that was delivered the owner is told again, while the
@@ -234,16 +234,7 @@ impl Teller<'_> {
         kept.notice.tried_at = Some(now);
         kept.notice.delivered = false;
         kept.store(pool, trouble).await;
-        let mut url = self.public_url.clone();
-        if let Ok(mut path) = url.path_segments_mut() {
-            path.pop_if_empty().push("grants");
-        }
-        let bell = Doorbell {
-            title,
-            message: trouble.message().to_owned(),
-            url,
-        };
-        match self.notifier.ring(&bell).await {
+        match self.ring(title, trouble.message()).await {
             Ok(channel) => {
                 tracing::warn!(
                     channel,
@@ -259,6 +250,25 @@ impl Teller<'_> {
                 "could not tell the owner of the audit log"
             ),
         }
+    }
+
+    /// Send the owner a notice with a link to the Access page, and return the channel
+    /// that took it.
+    pub(crate) async fn ring(
+        &self,
+        title: String,
+        message: &str,
+    ) -> Result<&'static str, NotifyError> {
+        let mut url = self.public_url.clone();
+        if let Ok(mut path) = url.path_segments_mut() {
+            path.pop_if_empty().push("grants");
+        }
+        let bell = Doorbell {
+            title,
+            message: message.to_owned(),
+            url,
+        };
+        self.notifier.ring(&bell).await
     }
 }
 

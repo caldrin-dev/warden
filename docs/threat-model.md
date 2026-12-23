@@ -413,9 +413,14 @@ change.
   from its first failed start, so it must be restarted to tell, unless the database cannot
   store when that was: it then stays up and counts by itself. A start whose log neither opens
   nor fails, as on a disk that no longer answers, tells after 5 minutes and goes on waiting.
-  Not covered: a data directory or a database that cannot be opened, or that does not answer
-  at that point, which stops or holds the server before it looks at the log, and a wrong clock,
-  which also stops new entries.
+  Not covered: a data directory that others can write to, or a database that does not answer
+  when it is opened, which stops or holds the server before it looks at the log, and a wrong
+  clock, which also stops new entries.
+- **The owner is also told when the server cannot open its database** for 5 minutes, and once a
+  day while it lasts. That server has nowhere to store when it told them, so it stays up, serves
+  nothing and tries again every 15 s, instead of exiting and being started over. Something that
+  stops and starts it meanwhile starts the 5 minutes again. A database that cannot be migrated, as
+  after a downgrade, ends the server at once, and the owner is not told.
 - **These cuts are still accepted**, and only a copy of the log off the host shows them:
     - One made with a matching change to the database: an older copy of both, or an edit of the
         stored entry. Whoever controls the host can do that.
@@ -848,6 +853,12 @@ These were recorded during implementation and are accepted for this release.
     - A grant that had run out by itself can be recorded as revoked, as nothing tells it
         from a live one. The audit entries of these changes wait in the database until the
         clock is repaired, and a note then says that their time is not that of the change.
+- **A grant approved while the server's clock was ahead lasts longer once the clock is set
+    back**, by as much as it was ahead, because a grant ends at a time on that clock. warden does
+    not end such a grant or refuse its use: a clock that is behind for a moment, as after a start
+    without network time, looks the same and would cut off access that the owner approved. An agent
+    cannot move that clock. The Access page shows when each grant ends, so revoke one that ends
+    too late.
 - **Certificate logins are not audited.** They go straight to the target. warden
   records the approval and the certificate, and the target's `sshd` logs the login
   with the certificate's key id. Ship those logs if you need that trail. The

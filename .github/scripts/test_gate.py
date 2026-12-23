@@ -32,6 +32,10 @@ LINT = [
     ),
     "CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --locked -- -D warnings",
     "RUSTDOCFLAGS=-D warnings cargo doc --workspace --all-features --no-deps --locked",
+    (
+        "RUSTDOCFLAGS=-D warnings cargo doc --workspace --all-features --no-deps --locked "
+        "--document-private-items"
+    ),
 ]
 LINT_NAMES = [
     "fmt",
@@ -45,6 +49,7 @@ LINT_NAMES = [
     "clippy",
     "clippy-shipped",
     "doc",
+    "doc-private",
 ]
 TEST = [
     "cargo nextest run --workspace --all-features --locked",
