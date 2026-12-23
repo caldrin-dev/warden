@@ -57,7 +57,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
-          scripts/retry.sh 90 rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
           rustup default 1.100.1
       # In the checkout, so the target lands on the toolchain rust-toolchain.toml
       # selects, which the action's `targets` input does not reach.
@@ -66,8 +66,8 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          scripts/retry.sh 90 rustup toolchain install
-          scripts/retry.sh 90 rustup target add "$TARGET"
+          scripts/rustup-retry.sh toolchain install
+          scripts/rustup-retry.sh target add "$TARGET"
       # Docker Hub limits pulls by address, and runners share theirs. The builder is
       # pinned by digest, so the mirror cannot change it. The macOS runners have no Docker.
       - name: Pull Docker Hub images through a mirror
