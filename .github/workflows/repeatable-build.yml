@@ -20,6 +20,8 @@ on:
       - scripts/docker-mirror.sh
       - scripts/package-binary.sh
       - scripts/package-linux.sh
+      - scripts/apt-install.sh
+      - scripts/retry.sh
       - packaging/nfpm.yaml
       - .github/scripts/collect_archives.py
       - crates/demo/NOT-FOR-REAL-USE.txt
@@ -125,7 +127,7 @@ jobs:
           FILE: ${{ steps.archive.outputs.file }}
           PLATFORM: ${{ matrix.build.platform }}
         run: |
-          sudo apt-get update && sudo apt-get install -y rpm cpio
+          scripts/apt-install.sh rpm cpio
           scripts/package-linux.sh "$PLATFORM" "dist/$FILE" packages
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.product == 'cli' && runner.os == 'Linux'

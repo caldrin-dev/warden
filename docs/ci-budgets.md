@@ -22,4 +22,5 @@ toolchain, took up to 2.9 minutes for `lint` and 5.3 for `test`. The slowest of 
 | ci | `critical-path` | 5 | 0.2 |
 | dco, zizmor, dependency-review | each job (required) | 5 | 0.3 or less, measured before #289 |
 | fuzz | `fuzz (<target>)`, on pull requests that change fuzzing | 12, less than the 30% margin (a cold cache builds the broker with ASan) | 10.2 (10.9 at most) |
+| fuzz | `fuzz-cache`, on main only: a build without fuzzing | 12 | not measured yet, about 9 without a cache |
 | fuzz | `fuzz-lint`, `targets` | 5 | 1.2, 0.1 |
