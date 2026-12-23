@@ -5,6 +5,7 @@ command, so they need none on the machine. Ctrl-C is typed into a real pseudo-te
 sends the signal to every process in the foreground, as a person's terminal does.
 """
 
+import contextlib
 import os
 import pty
 import select
@@ -72,6 +73,18 @@ class RetryTest(unittest.TestCase):
             file = self.stub / "bin" / name
             file.write_text(content)
             file.chmod(0o755)
+        self.addCleanup(self.end_stuck)
+        # A job that a script starts in the background ignores Ctrl-C, and its children
+        # would too.
+        inherited = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, inherited)
+
+    def end_stuck(self) -> None:
+        """End a command that a failed test left running."""
+        file = self.stub / "pid"
+        if file.exists():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(file.read_text()), signal.SIGKILL)
 
     def environment(self, *, ci: bool) -> dict[str, str]:
         """Return the environment of the script, on a CI runner or not."""
