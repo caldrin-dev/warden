@@ -2,7 +2,7 @@
 //! address, persistent control connection or reusable certificate.
 use super::{Failure, Use};
 use crate::{
-    policy::{SshMode, SshTarget},
+    policy::{LoginSecret, SshTarget},
     relay::{self, Login, Program},
     ssh_ca,
 };
@@ -47,16 +47,14 @@ async fn login(
     user: &UnixUser,
 ) -> Result<(SshTarget, Login), Failure> {
     let backend = &grant.state.backend;
-    let target = backend.ssh_target(name).await?;
-    check(grant, &target, name, user)?;
-    match target.mode {
-        SshMode::Relay => {
-            let (fresh, cred) = backend.relay_target_with_credential(name).await?;
-            check(grant, &fresh, name, user)?;
-            Ok((fresh, Login::Relay(cred)))
-        }
-        SshMode::Cert => {
-            let ca = backend.ssh_ca().await?;
+    let accept = |target: &SshTarget| check(grant, target, name, user).is_ok();
+    let (target, secret) = backend
+        .ssh_target_for_login(name, &accept)
+        .await?
+        .ok_or(Failure::Denied)?;
+    match secret {
+        LoginSecret::Relay(credential) => Ok((target, Login::Relay(credential))),
+        LoginSecret::Ca(ca) => {
             let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
                 .map_err(|_| Failure::Unavailable)?;
             // These identifiers label only the broker-held certificate.

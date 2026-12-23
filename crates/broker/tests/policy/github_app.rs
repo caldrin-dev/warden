@@ -9,6 +9,20 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::{TOKEN, VAULT_ID, backend, connect_mock, mount_item, mount_items};
 
+/// What an installation holds that has some permissions, or some levels, that cannot be
+/// requested.
+const MORE_THAN_REQUESTABLE: [(&str, &str); 9] = [
+    ("metadata", "read"),
+    ("actions", "write"),
+    ("workflows", "write"),
+    ("pull_requests", "write"),
+    ("administration", "write"),
+    ("future_repository_permission", "write"),
+    ("repository_projects", "admin"),
+    ("organization_projects", "admin"),
+    ("new_level", "unrecognized"),
+];
+
 fn summaries(ids: &[&str]) -> Value {
     Value::Array(
         ids.iter()
@@ -23,7 +37,7 @@ fn summaries(ids: &[&str]) -> Value {
 }
 
 /// A field as the 1Password apps make it: a random id, and the label the owner typed.
-fn field(label: &str, value: &str) -> Value {
+pub(crate) fn field(label: &str, value: &str) -> Value {
     json!({"id": format!("x{}", label.len()), "type": "CONCEALED", "label": label, "value": value})
 }
 
@@ -34,7 +48,7 @@ fn item(id: &str, fields: &[Value]) -> Value {
     })
 }
 
-fn full(pem: &[u8]) -> Vec<Value> {
+pub(crate) fn full(pem: &[u8]) -> Vec<Value> {
     vec![
         field("app_id", APP_ID),
         field("installation_id", &INSTALLATION_ID.to_string()),
@@ -42,7 +56,7 @@ fn full(pem: &[u8]) -> Vec<Value> {
     ]
 }
 
-async fn with_item(fields: Vec<Value>) -> MockServer {
+pub(crate) async fn with_item(fields: Vec<Value>) -> MockServer {
     let server = connect_mock().await;
     mount_items(&server, &summaries(&["ga1"])).await;
     mount_item(&server, "ga1", &item("ga1", &fields)).await;
@@ -286,17 +300,7 @@ async fn request_all_expands_only_the_requestable_set_on_both_policy_paths() {
     };
     upstream.answer_github_installation(Some(Scripted::with_body(
         200,
-        installation_json(&[
-            ("metadata", "read"),
-            ("actions", "write"),
-            ("workflows", "write"),
-            ("pull_requests", "write"),
-            ("administration", "write"),
-            ("future_repository_permission", "write"),
-            ("repository_projects", "admin"),
-            ("organization_projects", "admin"),
-            ("new_level", "unrecognized"),
-        ]),
+        installation_json(&MORE_THAN_REQUESTABLE),
     )));
     // warden-47s. The installation has repository_projects:admin, but
     // only the public schema establishes the lower requestable rank.
@@ -350,6 +354,13 @@ async fn request_all_expands_only_the_requestable_set_on_both_policy_paths() {
             .permissions(),
         &policy
     );
+    // The permissions a caller accepts an App by are the live ones too.
+    let app = source
+        .github_app_if("example-org", &|offered| *offered == policy)
+        .await
+        .unwrap()
+        .expect("the live permissions are the ones shown");
+    assert_eq!(app.permissions(), &policy);
     upstream.script_github_installation(Scripted::with_body(
         200,
         installation_json(&[
