@@ -5,7 +5,9 @@
 use anyhow::{Context as _, Result};
 use warden_broker_proto::output::println;
 
-use super::record::{BEFORE_SIGNERS, FOUND, Found, KEY_PREFIX, Record, Replaced, Signers, UNDONE};
+use super::record::{
+    BEFORE_SIGNERS, FOUND, Found, KEY_PREFIX, Record, Replaced, Signers, UNDONE, unrecorded_refusal,
+};
 use super::{FORMAT, KEY, PROGRAM, SIGN_COMMITS};
 use crate::git_settings::{Scope, add_value, bool_values, is_warden, matching, quoted, set_values};
 
@@ -72,6 +74,22 @@ impl Setting {
         Some([before, replaced.clone(), after].concat())
     }
 
+    /// Whether this is a program of which a finished setup is recorded, but not that it wrote
+    /// it: someone removed that record, or an undo that was killed had put the program back
+    /// and it was changed since.
+    pub(super) fn is_unrecorded(&self) -> bool {
+        self.name == PROGRAM
+            && self.record.is_none()
+            && self.record.finished
+            && !self.values.is_empty()
+            && self.values != self.record.replaced.values
+    }
+
+    /// The last of the values that is called warden.
+    fn warden(&self) -> Option<&String> {
+        self.values.iter().rfind(|value| is_warden(value))
+    }
+
     /// What an undo leaves there where it makes no exception.
     fn left(&self) -> Vec<String> {
         self.undone().unwrap_or_else(|| self.values.clone())
@@ -100,7 +118,24 @@ impl State {
             state.remove_records(scope)?;
             state = Self::read(scope)?;
         }
+        state.ensure_program_is_known(scope)?;
         Ok(state)
+    }
+
+    /// Refuse where the record of the program was removed and its name does not say whose it
+    /// is. An undo takes the record of the key first, so where that is there, none has put the
+    /// program back.
+    fn ensure_program_is_known(&self, scope: Scope) -> Result<()> {
+        let mut settings = self.settings.iter();
+        let has_key = settings.any(|setting| setting.name == KEY && !setting.record.is_none());
+        let unknown = self
+            .settings
+            .iter()
+            .find(|setting| setting.is_unrecorded() && setting.warden().is_none());
+        match unknown {
+            Some(program) if has_key => Err(unrecorded_refusal(scope, &program.values)),
+            _ => Ok(()),
+        }
     }
 
     fn read(scope: Scope) -> Result<Self> {
@@ -135,7 +170,7 @@ impl State {
             setting.name == PROGRAM
                 && setting.record.is_none()
                 && !setting.record.finished
-                && setting.values.iter().any(|value| is_warden(value))
+                && setting.warden().is_some()
         })
     }
 
@@ -214,12 +249,23 @@ impl State {
     /// version as this one would have. That one wrote all four, so those with the only value
     /// it ever gave them are warden's. The key is only if it is `key`: any other could be
     /// anyone's.
+    ///
+    /// Where only the record of the program was removed, one called warden is recorded again.
     pub(super) fn adopt(&mut self, scope: Scope, key: Option<&str>) -> Result<()> {
         let is_older = self.is_older();
         if self.found.is_none() {
             let found = self.found_now(is_older);
             set_values(scope, FOUND, &[], &[serde_json::to_string(&found)?])?;
             self.found = Some(Found::Signers(found));
+        }
+        for setting in &mut self.settings {
+            if setting.is_unrecorded()
+                && let Some(program) = setting.warden().cloned()
+            {
+                let replaced = setting.record.replaced.clone();
+                let record = &mut setting.record;
+                record.before_writing(scope, setting.name, &program, replaced)?;
+            }
         }
         if !is_older {
             return Ok(());

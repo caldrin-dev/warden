@@ -113,6 +113,9 @@ fn undo_setting(
     let name = setting.name;
     let replaced = &setting.record.replaced;
     if setting.record.is_none() {
+        if setting.is_unrecorded() {
+            say_left(setting, "as nothing records whether warden wrote it");
+        }
         if from_older && setting.record.is_gone() {
             say_left(
                 setting,

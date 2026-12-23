@@ -18,7 +18,8 @@ All notable changes to this project are recorded here. The format follows
   commits are signed, as signing may have changed there, prints the commands that turn it on
   again, and says how to check other repositories.
   Neither undo changes anything when a global configuration file cannot be read, and neither `setup
-  git` nor its undo does when what setup recorded there was damaged. A setup by 0.27 or
+  git` nor its undo does when what setup recorded there was damaged, or no longer says whose a
+  signing program not called `warden` is. A setup by 0.27 or
   earlier can be undone too, also after this version's setup ran over it, but what it replaced
   was not recorded: undo names what it removed and says when commits are now unsigned. It also
   names another global file, or an included one, that still holds warden's settings.
@@ -193,6 +194,8 @@ All notable changes to this project are recorded here. The format follows
   global setup, setup says so instead of claiming that commits are now signed, and doctor passes
   and names the setting, as that is a choice. Where warden was set up in the repository itself,
   doctor fails, also when the signing program was changed since.
+- `warden doctor` recognizes the signing program that `warden setup git` recorded whatever its
+  file is called. With one not called `warden` it said that git does not sign through warden.
 - `warden doctor` and `warden setup github` no longer report that they could not check when
   `useHttpPath` for a host other than GitHub is not a boolean.
 - `warden`, `warden-server` and `warden-demo` no longer panic when their output cannot be

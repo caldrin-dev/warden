@@ -52,6 +52,13 @@ pub(super) fn succeeded(out: &Output) -> String {
     text(&out.stdout)
 }
 
+/// A copy of the CLI that is not called warden.
+pub(super) fn warden_cli(machine: &Machine) -> PathBuf {
+    let program = machine.root.path().join("warden-cli");
+    fs::copy(env!("CARGO_BIN_EXE_warden"), &program).unwrap();
+    program
+}
+
 /// The file that `scope` names.
 pub(super) fn file(machine: &Machine, scope: &str) -> PathBuf {
     if scope == "--local" {

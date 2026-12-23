@@ -1124,7 +1124,9 @@ again. Undo changes nothing and exits 1 when
 git cannot read the file that setup wrote, or refuses to run because of another, and when a global
 file is there but you may not read it. When what setup recorded was edited so that it can no longer
 be read, setup and undo both change nothing and exit 1: the message names the key and the file, and
-the command that removes it.
+the command that removes it. Where only the record that setup wrote `gpg.ssh.program` was removed,
+a program called `warden` still counts as warden's. With one called something else, setup and undo
+change nothing and exit 1 until you say whose it is, with one of the two commands they print.
 
 A setup by warden 0.27 or older has no record. Undo then removes `gpg.ssh.program`, `gpg.format =
 ssh` and `commit.gpgsign = true`, and leaves `user.signingkey`, which may be yours. If a newer

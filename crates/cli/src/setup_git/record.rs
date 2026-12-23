@@ -33,7 +33,14 @@
 //! `found = undone` says that the records only wait to be removed.
 //!
 //! A setup or an undo reads all of it before it changes anything, and refuses where a record
-//! is not as written above.
+//! is not as written above. That goes for a field it does not know too: once [`Replaced`] has a
+//! new one, a warden from before it, run after a downgrade, calls each record that holds it
+//! damaged. So leave a new field out of the record wherever it says nothing, as `unknown` and
+//! `since` are.
+//!
+//! Where only `wrote` of the program is gone, which is what the refusal of a damaged one says
+//! to do, `finished` still says that there was a setup. A program called warden is then
+//! warden's. Another could be anyone's, and is refused until someone says whose it is.
 
 use std::collections::BTreeMap;
 
@@ -42,8 +49,8 @@ use serde::{Deserialize, Serialize};
 
 use super::included::target;
 use super::state::NAMES;
-use super::{FORMAT, KEY, SIGN_COMMITS};
-use crate::git_settings::{Scope, add_value, set_values};
+use super::{FORMAT, KEY, PROGRAM, SIGN_COMMITS};
+use crate::git_settings::{Scope, add_value, quoted, set_values};
 
 /// The start of every key warden ever wrote.
 pub(super) const KEY_PREFIX: &str = "key::";
@@ -104,10 +111,7 @@ impl Damaged {
     /// Why nothing is done in the file of `scope`, and what to do.
     pub(super) fn refusal(&self, scope: Scope) -> Error {
         let Self(key) = self;
-        let file = match target(scope) {
-            Ok(Some(path)) => path.display().to_string().escape_debug().to_string(),
-            Ok(None) | Err(_) => scope.name().to_owned(),
-        };
+        let file = file_of(scope);
         anyhow!(
             "nothing was changed: {key} in {file} is damaged. `warden setup git` keeps there what \
              it wrote and replaced, and this is not as it wrote it. Correct it with an editor, or \
@@ -118,6 +122,29 @@ impl Damaged {
             NAMES.join(", ")
         )
     }
+}
+
+/// The file of `scope`, to print.
+fn file_of(scope: Scope) -> String {
+    match target(scope) {
+        Ok(Some(path)) => path.display().to_string().escape_debug().to_string(),
+        Ok(None) | Err(_) => scope.name().to_owned(),
+    }
+}
+
+/// Why nothing is done in the file of `scope` where a setup is recorded, but not whether it
+/// wrote `programs`, and what to do.
+pub(super) fn unrecorded_refusal(scope: Scope, programs: &[String]) -> Error {
+    let git = format!("git config {}", scope.flag());
+    anyhow!(
+        "nothing was changed: {PROGRAM} in {} is {}, and the record of whether `warden setup git` \
+         wrote that is gone. If it did, record it again with `{git} {} <program>`. If the program \
+         is your own, run `{git} --unset-all {}`, and it is left as it is. Then run this again",
+        file_of(scope),
+        quoted(programs),
+        wrote_key(PROGRAM),
+        finished_key(PROGRAM)
+    )
 }
 
 /// What the value of `key` among `entries` says as `read` takes it, if it is there. It is
