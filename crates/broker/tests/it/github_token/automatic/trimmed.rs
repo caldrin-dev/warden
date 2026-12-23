@@ -85,6 +85,38 @@ async fn a_reused_grant_is_not_told_with_what_another_request_lost() {
     assert_eq!(granted(&broker, &asked).await.withheld, Some(withheld));
 }
 
+/// The grant is what the rule would reuse, but what was left out before it cannot be read:
+/// the rule gives neither it nor another.
+#[tokio::test]
+async fn a_rule_reuses_no_grant_whose_left_out_cannot_be_read() {
+    let (broker, upstream, key) = start().await;
+    enable(&broker, &upstream).await;
+    let both = &[(1001, REPO), (1002, OTHER)];
+    let legacy = crate::github_token::extras::LEGACY;
+    approve_part(&broker, &upstream, &key, both, legacy).await;
+    let planted = sqlx::query("UPDATE github_permissions SET left_out = 'planted'")
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(planted.rows_affected(), 1);
+
+    resolved(&broker, &upstream, 1001);
+    let one = TestBroker::github_token_request("Push the fix", Window::H1, &[REPO]);
+    let refused = create(&broker, &key, &one).await;
+    // The agent is not told why.
+    assert_eq!(
+        refused.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        refused.body
+    );
+    assert_eq!(refused.json(), json!({"error": "internal error"}));
+    assert_eq!(
+        broker.audit_events("automatically_approved"),
+        [] as [Value; 0]
+    );
+}
+
 /// The rule would give back what the owner left out, so the owner decides. The same once
 /// the grant was renewed, which leaves nothing out of its own request.
 #[tokio::test]

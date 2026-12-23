@@ -12,7 +12,9 @@ use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, Id};
 
 use super::choice::{Asked, Choice, Kept, LeftOut, named_once};
-use super::github_permissions::{InstallationCheck, StoredPermissions, refused_extras};
+use super::github_permissions::{
+    InstallationCheck, StoredPermissions, left_out_of_default, refused_extras,
+};
 use super::revocation::commit_with_entries;
 use super::{RequestError, Requests, begin, over_by, parse};
 use crate::audit::AuditEvent;
@@ -110,7 +112,9 @@ pub struct GithubPending {
     /// decide on them here.
     pub also_live: Vec<ReplacedGrant>,
     /// The permissions the grant will hold: those the request was created with, less
-    /// what the owner left out.
+    /// what the owner left out. Its `left_out_before` is not as stored but as the owner's
+    /// default holds it at this render: at its level, and without the names it does not
+    /// hold. Shown, never bound.
     pub permissions: StoredPermissions,
     /// The extras the grant will hold; `None` for none.
     pub extras: Option<PermissionSet>,
@@ -334,7 +338,7 @@ impl Requests {
         // Before anything is worked out from it, so that all of it is about what is kept.
         let Kept {
             resolution,
-            permissions,
+            mut permissions,
             extras,
             left_out,
         } = match choice {
@@ -361,6 +365,8 @@ impl Requests {
             .also_live_grants(agent, &resolution, extras.as_ref())
             .await?;
         let allowlist = app.permissions();
+        permissions.left_out_before =
+            left_out_of_default(&allowlist.default, &permissions.left_out_before);
         let not_allowed = extras
             .as_ref()
             .map_or_else(Vec::new, |extras| refused_extras(extras, allowlist));

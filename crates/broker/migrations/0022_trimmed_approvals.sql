@@ -3,8 +3,9 @@
 -- cannot leave a repository out of their requests.
 ALTER TABLE requests ADD COLUMN accepts_partial INTEGER NOT NULL DEFAULT 0;
 
--- The default permissions a renewal does not ask for again, because the owner left them
--- out of the grant it renews: `name:level` joined with `,`, or the empty string.
+-- What a renewal does not ask for again, because the owner left it out of the grant it
+-- renews or of one before that, whether the default held it then or not: `name:level` as
+-- it was asked, joined with `,` in name order, or the empty string.
 ALTER TABLE github_permissions ADD COLUMN left_out TEXT NOT NULL DEFAULT '';
 
 -- What the owner allowed of a request, when that was less than it asked for. Written in

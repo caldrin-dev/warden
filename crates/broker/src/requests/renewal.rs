@@ -11,6 +11,7 @@ use sqlx::Row as _;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Sqlite, SqliteConnection, Transaction};
 use url::Url;
+use warden_broker_proto::github_permissions::Permission;
 use warden_broker_proto::github_token::GrantScope;
 use warden_broker_proto::{
     Access, AgentName, CreateRequest, GithubTokenAccess, Goal, GrantAccess, Id, Window,
@@ -22,7 +23,7 @@ use super::github_scope::{Resolution, resolution_of};
 use super::grants::access_field;
 use super::insert::Attached;
 use super::transition::detached;
-use super::trimmed::{NeverGranted, never_granted};
+use super::trimmed::never_granted;
 use super::{RequestError, Requests, Scope, approval_token, begin, parse, stored_view};
 use crate::audit::{AuditEvent, bounded_text};
 use crate::github_app;
@@ -371,7 +372,7 @@ impl Requests {
             }
             None => Access::CommitSigning {},
         };
-        let never = never_granted(&row)?;
+        let left_out = never_granted(&row)?;
         let req = CreateRequest {
             goal: renewal_goal(kind, renewing.as_ref())?,
             access,
@@ -381,7 +382,7 @@ impl Requests {
         };
         let this = self.clone();
         detached(&self.background, async move {
-            this.create_renewal(&agent, kind, req, renewing, &never)
+            this.create_renewal(&agent, kind, req, renewing, &left_out)
                 .await
         })
         .await
@@ -393,7 +394,7 @@ impl Requests {
         kind: OneAtATime,
         req: CreateRequest,
         renewing: Option<GrantScope>,
-        never: &NeverGranted,
+        left_out: &[Permission],
     ) -> Result<(Id, Url), RequestError> {
         let dedupe_key = match &req.access {
             Access::GithubToken(github) => format!(
@@ -426,7 +427,7 @@ impl Requests {
             Some(scope) => Some(self.current_names(scope).await?),
             None => None,
         };
-        let permissions = self.renewal_permissions(&req.access, never).await?;
+        let permissions = self.renewal_permissions(&req.access, left_out).await?;
         let token = approval_token()?;
         let link = self.approval_link(&token)?;
         let change = self.recorded_change.lock().await;

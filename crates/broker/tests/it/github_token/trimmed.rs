@@ -3,6 +3,7 @@
 //! is compared with.
 
 mod changed;
+mod left_out;
 mod pages;
 mod renewed;
 

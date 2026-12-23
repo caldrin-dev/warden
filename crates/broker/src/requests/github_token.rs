@@ -209,7 +209,7 @@ impl Requests {
                     window_secs,
                     not_after,
                     narrow,
-                    !never_granted(&row)?.default.is_empty(),
+                    !never_granted(&row)?.is_empty(),
                 ));
             }
         }
@@ -219,7 +219,7 @@ impl Requests {
             .map(|found| found.id)
             .collect();
         let mut candidates = Vec::new();
-        for (grant_id, grant, window_secs, not_after, narrow, lacks_default) in grants {
+        for (grant_id, grant, window_secs, not_after, narrow, trimmed) in grants {
             let found = grant.repositories.covering(repository).or_else(|| {
                 grant
                     .repositories
@@ -232,7 +232,7 @@ impl Requests {
             };
             let mut candidate = Candidate::new(grant_id, grant, found, window_secs, not_after)?;
             candidate.narrow = narrow;
-            candidate.lacks_default = lacks_default;
+            candidate.trimmed = trimmed;
             candidates.push(candidate);
         }
         let picked = match pick(&candidates, wanted) {

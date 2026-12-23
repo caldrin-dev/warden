@@ -1,11 +1,45 @@
-//! Renewing a grant that the owner approved in part: what was left out of the default
-//! stays out, and a token for no permission in particular comes from a grant that lacks
-//! none of it when there is one.
+//! Renewing a grant that the owner approved in part: what was left out stays out, and a
+//! token for no permission in particular comes from a grant with nothing left out when
+//! there is one.
 
 use super::*;
 
-/// What the pending request `asked.id` leaves out of the default, as stored.
-async fn left_out(asked: &Asked) -> String {
+/// Ask for `REPO_A` with `extras`, approve it whole, and return the grant's id.
+pub(super) async fn approve_extra(asked: &mut Asked, extras: &str) -> String {
+    let extra = with_extras_for(Window::H1, &[REPO_A], extras);
+    let (id, token) = ask(&asked.broker, &asked.key, "/v1/requests", &extra).await;
+    asked
+        .upstream
+        .script_github_token(resolved(&asked.broker, &[(1, REPO_A)]));
+    let done = asked
+        .broker
+        .approve_with(&mut asked.passkey, &token, Window::H1)
+        .await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    super::super::approved_grant(&asked.broker, "bot", &id).await
+}
+
+/// Mint for `REPO_A` naming `wanted`, which must give exactly `granted`, and return the
+/// grant it came from.
+pub(super) async fn mint_from(
+    asked: &Asked,
+    wanted: Option<&str>,
+    granted: &[(&str, &str)],
+) -> Value {
+    asked.upstream.script_github_token(token_answer(
+        "ghs_test_0123456789",
+        asked.broker.clock.now() + 3600,
+        &[(1, REPO_A)],
+        granted,
+        "selected",
+    ));
+    let minted = asked.mint(REPO_A, wanted).await;
+    assert_eq!(minted.status, StatusCode::OK, "{}", minted.body);
+    minted.json()["grant_id"].clone()
+}
+
+/// What the pending request `asked.id` does not ask for again, as stored.
+pub(super) async fn left_out(asked: &Asked) -> String {
     sqlx::query_scalar("SELECT left_out FROM github_permissions WHERE request_id = ?")
         .bind(asked.id.as_str())
         .fetch_one(&asked.broker.state().pool)
@@ -31,7 +65,7 @@ async fn renew(asked: &Asked, grant: &Value) -> TestResponse {
 }
 
 /// Start renewing `grant`: `asked` is then about the renewal. Returns its page.
-async fn start_renewing(asked: &mut Asked, grant: &Value) -> String {
+pub(super) async fn start_renewing(asked: &mut Asked, grant: &Value) -> String {
     let renewed = renew(asked, grant).await;
     assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
     let link = renewed.json()["link"].as_str().unwrap().to_owned();
@@ -47,7 +81,7 @@ async fn start_renewing(asked: &mut Asked, grant: &Value) -> String {
 }
 
 /// Approve all that the pending request asks for, and return the grant.
-async fn approve_whole(asked: &mut Asked) -> Value {
+pub(super) async fn approve_whole(asked: &mut Asked) -> Value {
     let done = asked
         .broker
         .approve_with(&mut asked.passkey, &asked.token, Window::H1)
@@ -57,7 +91,7 @@ async fn approve_whole(asked: &mut Asked) -> Value {
 }
 
 /// Renew `grant` and approve that whole.
-async fn renewed(asked: &mut Asked, grant: &Value) -> Value {
+pub(super) async fn renewed(asked: &mut Asked, grant: &Value) -> Value {
     start_renewing(asked, grant).await;
     approve_whole(asked).await
 }
@@ -69,17 +103,24 @@ async fn a_default_permission_left_out_stays_out_over_every_renewal() {
     let mut grant = asked
         .approve(&choice(&[1], &["contents:write", "checks:read"]))
         .await;
-    for (default, holds) in [
-        (LEGACY, "checks:read,contents:write,metadata:read"),
-        (LEGACY, "checks:read,contents:write,metadata:read"),
+    let both = &["issues: write", "pull_requests: write"][..];
+    // The page names what the default holds of it, at the default's level.
+    for (default, told, holds) in [
+        (LEGACY, both, "checks:read,contents:write,metadata:read"),
+        (LEGACY, both, "checks:read,contents:write,metadata:read"),
         // The default changes: what is new in it comes in, and what was left out stays
         // out at any level, also when it was gone from the default for a while.
         (
             "actions:read,contents:write,issues:read",
+            &["issues: read"],
             "actions:read,checks:read,contents:write,metadata:read",
         ),
-        ("contents:read", "checks:read,contents:read,metadata:read"),
-        (LEGACY, "checks:read,contents:write,metadata:read"),
+        (
+            "contents:read",
+            &[],
+            "checks:read,contents:read,metadata:read",
+        ),
+        (LEGACY, both, "checks:read,contents:write,metadata:read"),
     ] {
         allow(&asked.broker, default, "checks:read");
         asked
@@ -89,13 +130,16 @@ async fn a_default_permission_left_out_stays_out_over_every_renewal() {
                 ("checks", "read"),
             ])));
         let page = start_renewing(&mut asked, &grant).await;
-        assert!(
-            page.contains(
-                "Leaves out <code class=\"perm\">issues: write</code>, \
-                 <code class=\"perm\">pull_requests: write</code>, as you chose before"
-            ),
-            "{default}: {page}"
-        );
+        if told.is_empty() {
+            assert!(!page.contains("as you chose before"), "{default}: {page}");
+        } else {
+            let told: Vec<String> = told
+                .iter()
+                .map(|permission| format!("<code class=\"perm\">{permission}</code>"))
+                .collect();
+            let line = format!("Leaves out {}, as you chose before", told.join(", "));
+            assert!(page.contains(&line), "{default}: {page}");
+        }
         assert_eq!(left_out(&asked).await, LEFT_OUT, "{default}");
         grant = approve_whole(&mut asked).await;
         assert_eq!(grant["access"]["permissions"], holds, "{default}");
@@ -141,7 +185,8 @@ async fn what_a_renewal_leaves_out_adds_to_what_was_left_out_before() {
 }
 
 /// An extra left out is not asked for again either. One that raised a permission of the
-/// default took all of it out; one the default does not have is no default left out.
+/// default took all of it out; one the default does not have is kept too, in case it joins
+/// the default later.
 #[tokio::test]
 async fn an_extra_left_out_stays_out_of_a_renewal() {
     let mut asked = Asked::asking(
@@ -154,7 +199,7 @@ async fn an_extra_left_out_stays_out_of_a_renewal() {
     assert_eq!(grant["withheld"]["permissions"], "checks:read,issues:write");
     for _ in 0..2 {
         grant = renewed(&mut asked, &grant).await;
-        assert_eq!(left_out(&asked).await, "issues:write");
+        assert_eq!(left_out(&asked).await, "checks:read,issues:write");
         assert_eq!(
             grant["access"]["permissions"],
             "contents:write,metadata:read"
@@ -277,17 +322,7 @@ async fn an_unreadable_left_out_refuses_the_grant() {
 async fn a_mint_naming_nothing_prefers_a_grant_with_the_whole_default() {
     let mut asked = Asked::new().await;
     let mut part = asked.approve(&choice(&[1], &["contents:write"])).await;
-    let extra = with_extras_for(Window::H1, &[REPO_A], "checks:read");
-    let (id, token) = ask(&asked.broker, &asked.key, "/v1/requests", &extra).await;
-    asked
-        .upstream
-        .script_github_token(resolved(&asked.broker, &[(1, REPO_A)]));
-    let done = asked
-        .broker
-        .approve_with(&mut asked.passkey, &token, Window::H1)
-        .await;
-    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
-    let full = super::super::approved_grant(&asked.broker, "bot", &id).await;
+    let full = approve_extra(&mut asked, "checks:read").await;
 
     let legacy = &[
         ("contents", "write"),
@@ -306,16 +341,11 @@ async fn a_mint_naming_nothing_prefers_a_grant_with_the_whole_default() {
             (None, legacy, full.as_str()),
             (Some("contents:write"), contents, part),
         ] {
-            asked.upstream.script_github_token(token_answer(
-                "ghs_test_0123456789",
-                asked.broker.clock.now() + 3600,
-                &[(1, REPO_A)],
-                granted,
-                "selected",
-            ));
-            let minted = asked.mint(REPO_A, wanted).await;
-            assert_eq!(minted.status, StatusCode::OK, "{}", minted.body);
-            assert_eq!(minted.json()["grant_id"], from, "{wanted:?}, {renewal}");
+            assert_eq!(
+                mint_from(&asked, wanted, granted).await,
+                from,
+                "{wanted:?}, {renewal}"
+            );
         }
     }
 }

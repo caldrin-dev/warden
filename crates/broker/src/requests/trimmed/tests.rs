@@ -5,7 +5,8 @@ use warden_broker_proto::Window;
 use warden_broker_proto::github_permissions::GrantedPermissions;
 
 use super::*;
-use crate::requests::{Clock as _, ScopedRepository};
+use crate::requests::github_overlap::end_overlapping;
+use crate::requests::{Clock as _, ScopedRepository, begin};
 use crate::testkit::{TestBroker, github_app_key};
 
 const NAMES: [&str; 2] = ["example-owner/repo-a", "example-owner/repo-b"];
@@ -165,6 +166,53 @@ async fn a_grant_that_is_not_what_was_approved_is_never_stored() {
         )
         .await
         .unwrap();
+}
+
+/// The grants to end are read again in the approval's own transaction. One damaged since
+/// the page and the audit entries were made refuses there too, as one the owner can revoke.
+#[tokio::test]
+async fn a_grant_damaged_before_the_approval_commits_is_not_ended() {
+    let (broker, id, token) = pending(true).await;
+    let requests = &broker.state().requests;
+    let held = grant(&broker, &[1], "contents:write");
+    let GrantAccess::GithubToken(access) = held.access.clone() else {
+        panic!("not a GitHub grant");
+    };
+    let kept = part(&[1], &["contents:write"]);
+    let expected = [held.grant_id.clone()];
+    requests
+        .mark_approved_to(&token, Window::H1, held, "passkey", &[], kept)
+        .await
+        .unwrap();
+    let agent = "bot".parse().unwrap();
+    for damaged in [false, true] {
+        let mut tx = begin(&requests.pool).await.unwrap();
+        if damaged {
+            sqlx::query("UPDATE github_permissions SET left_out = 'planted'")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        let ended = end_overlapping(
+            &mut tx,
+            &agent,
+            &Id::random(),
+            &access.repositories,
+            None,
+            &expected,
+            broker.clock.now(),
+        )
+        .await;
+        // Dropped, so rolled back.
+        if damaged {
+            assert!(
+                matches!(&ended, Err(RequestError::UnreadableGrant(why)) if why.contains(expected[0].as_str())),
+                "{ended:?}"
+            );
+        } else {
+            assert_eq!(ended.unwrap(), std::slice::from_ref(&id));
+        }
+    }
 }
 
 #[tokio::test]
