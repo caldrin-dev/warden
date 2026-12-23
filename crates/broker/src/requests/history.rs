@@ -1,6 +1,7 @@
 //! Bounded, indexed request history on the owner's listener.
 
 use serde::Deserialize;
+use sqlx::sqlite::SqliteRow;
 use sqlx::{Row as _, SqliteConnection};
 use url::form_urlencoded::Serializer;
 use warden_broker_proto::release::RepoName;
@@ -98,7 +99,9 @@ const SELECT_HISTORY: &str = "
            CASE WHEN r.approval_token_hash LIKE 'automatic:%' THEN d.rule_id END AS rule_id,
            d.revision, d.reused, f.reason, g.id AS grant_id, g.request_id AS grant_request, g.window_secs,
            g.not_after, g.revoked_at, g.revoked_by,
-           json_extract(g.view, '$.access.permissions') AS permissions
+           CASE WHEN json_valid(g.view) THEN json_extract(g.view, '$.access.permissions') END
+               AS permissions,
+           NOT json_valid(g.view) AS view_damaged
     FROM requests r
     LEFT JOIN automatic_decisions d ON d.request_id = r.id
     LEFT JOIN grants g ON g.agent = r.agent AND
@@ -118,19 +121,47 @@ const SELECT_HISTORY: &str = "
       AND (?9 IS NULL OR r.id = ?9)
     ORDER BY r.created_at DESC, r.id DESC LIMIT ?8";
 
+/// A stored request as History shows it: its entry, or for one that cannot be read back,
+/// its id if that can be told.
+pub(crate) type Listed = Result<HistoryEntry, Option<Id>>;
+
 impl Requests {
     /// Most recent stored requests, newest first.
     /// # Errors
     /// Unreadable stored rows or database failures.
     pub async fn history(&self, limit: u32) -> Result<Vec<HistoryEntry>, RequestError> {
-        self.filtered_history(&Filter::default(), limit).await
+        let (rows, now) = self.history_rows(&Filter::default(), limit).await?;
+        rows.iter().map(|row| read_entry(row, now)).collect()
     }
 
+    /// As [`Requests::history`], filtered. A row that cannot be read back takes its
+    /// place in the list and does not hide the others.
     pub(crate) async fn filtered_history(
         &self,
         filter: &Filter,
         limit: u32,
-    ) -> Result<Vec<HistoryEntry>, RequestError> {
+    ) -> Result<Vec<Listed>, RequestError> {
+        let (rows, now) = self.history_rows(filter, limit).await?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                read_entry(row, now).map_err(|_| {
+                    // The error can quote what is stored, so only the id is logged.
+                    let id = parse::<Id>(row, "id").ok();
+                    let named = id.as_ref().map_or("unknown", Id::as_str);
+                    tracing::error!(request = named, "a history entry cannot be read back");
+                    id
+                })
+            })
+            .collect())
+    }
+
+    /// The rows of [`SELECT_HISTORY`], and the time they are to be read at.
+    async fn history_rows(
+        &self,
+        filter: &Filter,
+        limit: u32,
+    ) -> Result<(Vec<SqliteRow>, i64), RequestError> {
         let before = if let Some(id) = &filter.before {
             Some(
                 sqlx::query_scalar::<_, i64>("SELECT created_at FROM requests WHERE id = ?")
@@ -149,7 +180,7 @@ impl Requests {
         }
         // An unusable clock cannot say that a grant has expired.
         let now = super::over_by(self.clock.now());
-        sqlx::query(SELECT_HISTORY)
+        let rows = sqlx::query(SELECT_HISTORY)
             .bind(agent.as_ref().map(AgentName::as_str))
             .bind(repo.as_ref().map(RepoName::as_str))
             .bind(filter.rule.as_ref().map(Id::as_str))
@@ -160,10 +191,8 @@ impl Requests {
             .bind(limit)
             .bind(filter.request.as_ref().map(Id::as_str))
             .fetch_all(&self.pool)
-            .await?
-            .iter()
-            .map(|row| read_entry(row, now))
-            .collect()
+            .await?;
+        Ok((rows, now))
     }
 
     pub(crate) async fn limited_history(
@@ -239,7 +268,11 @@ where
     }
 }
 
-fn read_entry(row: &sqlx::sqlite::SqliteRow, now: i64) -> Result<HistoryEntry, RequestError> {
+fn read_entry(row: &SqliteRow, now: i64) -> Result<HistoryEntry, RequestError> {
+    // What a damaged view granted cannot be told, so nor can the entry.
+    if row.try_get::<Option<bool>, _>("view_damaged")? == Some(true) {
+        return Err(RequestError::Corrupt("a grant view is not JSON".to_owned()));
+    }
     let automatic = row
         .try_get::<Option<String>, _>("rule_id")?
         .map(|_| -> Result<_, RequestError> {

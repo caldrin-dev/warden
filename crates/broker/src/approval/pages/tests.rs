@@ -531,6 +531,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(automatic_pages())
         .chain(remembered_ssh_pages())
         .chain(wrong_clock_page::wrong_clock_pages())
+        .chain([history_page::damaged_page()])
 }
 
 /// Every page with fixture data, named for the screenshot script.

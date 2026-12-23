@@ -24,6 +24,7 @@ use webauthn_rs::prelude::{
 };
 
 use crate::audit::{AuditError, AuditEvent, AuditLog};
+use crate::json_fault::JsonFault;
 use crate::requests::{CLOCK_WRONG, Clock, begin, note_if_not_applied, record};
 
 /// How long a begun ceremony may be finished, in seconds.
@@ -111,19 +112,38 @@ pub enum PasskeyError {
     /// The audit log could not record the change.
     #[error(transparent)]
     Audit(#[from] AuditError),
-    /// A stored credential could not be encoded or decoded. This leaves out the parser's
-    /// text, which can quote what is stored.
-    #[error("stored passkey unreadable")]
-    Encoding,
+    /// A stored credential could not be encoded or decoded.
+    #[error(
+        "stored passkey unreadable (id {}): {fault}",
+        passkey.as_ref().map_or("unknown", Id::as_str)
+    )]
+    Encoding {
+        /// Which passkey, for one read back from a row that names it.
+        passkey: Option<Id>,
+        /// What the parser may say.
+        fault: JsonFault,
+    },
     /// A local resource (randomness, a lock) is unusable.
     #[error("internal error: {0}")]
     Internal(&'static str),
 }
 
 impl From<serde_json::Error> for PasskeyError {
-    fn from(_: serde_json::Error) -> Self {
-        Self::Encoding
+    fn from(e: serde_json::Error) -> Self {
+        Self::Encoding {
+            passkey: None,
+            fault: JsonFault::from(&e),
+        }
     }
+}
+
+/// The credential stored as `text` for the passkey `id`. An id that is damaged too is
+/// not repeated.
+fn read_credential(id: &str, text: &str) -> Result<Passkey, PasskeyError> {
+    serde_json::from_str(text).map_err(|e| PasskeyError::Encoding {
+        passkey: id.parse().ok(),
+        fault: JsonFault::from(&e),
+    })
 }
 
 /// What an approval ceremony is bound to, fixed when it begins.
@@ -372,11 +392,11 @@ impl Passkeys {
         record(&self.audit, vec![enrolled], &transition).await?;
         let applied: Result<(), PasskeyError> = async {
             let mut tx = begin(&self.pool).await?;
-            let existing = sqlx::query("SELECT credential FROM passkeys")
+            let existing = sqlx::query("SELECT id, credential FROM passkeys")
                 .fetch_all(&mut *tx)
                 .await?;
             for row in &existing {
-                let stored: Passkey = serde_json::from_str(row.try_get("credential")?)?;
+                let stored = read_credential(row.try_get("id")?, row.try_get("credential")?)?;
                 if stored.cred_id() == passkey.cred_id() {
                     return Err(PasskeyError::AlreadyEnrolled);
                 }
@@ -604,8 +624,9 @@ impl Passkeys {
             .await?
             .iter()
             .map(|row| {
-                let credential: &str = row.try_get("credential")?;
-                Ok((row.try_get("id")?, serde_json::from_str(credential)?))
+                let id: String = row.try_get("id")?;
+                let passkey = read_credential(&id, row.try_get("credential")?)?;
+                Ok((id, passkey))
             })
             .collect()
     }

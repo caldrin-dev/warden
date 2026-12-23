@@ -24,6 +24,7 @@ use warden_broker_proto::Id;
 use super::{Clock, FAR_FUTURE, RequestError, Requests};
 use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::background::Background;
+use crate::json_fault::JsonFault;
 use crate::notify::Doorbell;
 use crate::store;
 
@@ -166,8 +167,10 @@ pub async fn unwritten_entries(pool: &SqlitePool) -> Result<Vec<AuditEvent>, Req
 
 /// The entry stored as `event` in row `id`, or why it cannot be read back.
 fn read_back(id: i64, event: &str) -> Result<AuditEvent, String> {
-    serde_json::from_str(event)
-        .map_err(|e| format!("waiting entry {id} cannot be read back by this version: {e}"))
+    serde_json::from_str(event).map_err(|e| {
+        let fault = JsonFault::from(&e);
+        format!("waiting entry {id} cannot be read back by this version: {fault}")
+    })
 }
 
 /// How many audit entries are waiting in the database file `db`, read without

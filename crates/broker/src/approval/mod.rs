@@ -410,7 +410,7 @@ fn passkey_error(e: &PasskeyError) -> Response {
         PasskeyError::Config(_)
         | PasskeyError::Db(_)
         | PasskeyError::Audit(_)
-        | PasskeyError::Encoding
+        | PasskeyError::Encoding { .. }
         | PasskeyError::Internal(_) => return internal("passkey", e),
     };
     json_error(status, e.to_string())
@@ -556,6 +556,10 @@ async fn history_page(
     } else {
         Vec::new()
     };
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|entry| entry.as_ref().map_err(Option::as_ref))
+        .collect();
     pages::history_filtered(
         &entries,
         &limited,

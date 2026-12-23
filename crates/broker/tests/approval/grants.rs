@@ -248,6 +248,49 @@ async fn live_requires_owner() {
     }
 }
 
+/// A damaged database: an entry that cannot be read is shown as unreadable, with nothing
+/// it may say wrong, and the others are shown.
+#[tokio::test]
+async fn history_shows_the_other_entries_when_some_are_damaged() {
+    for damage in [
+        "UPDATE grants SET view = 'planted' WHERE request_id = ?",
+        "UPDATE requests SET body = 'planted' WHERE id = ?",
+    ] {
+        let (broker, _denied, token) = pending().await;
+        assert_eq!(broker.deny(&token).await.status, StatusCode::OK);
+        broker.clock.advance(10);
+        let (approved, token) = broker
+            .create_request("bot", TestBroker::pi_request("second", Window::M30))
+            .await;
+        assert_eq!(
+            broker.approve(&token, Window::M15).await.status,
+            StatusCode::OK
+        );
+        let pool = &broker.state().pool;
+        sqlx::query("UPDATE grants SET revoked_at = not_before")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(damage)
+            .bind(approved.id.as_str())
+            .execute(pool)
+            .await
+            .unwrap();
+
+        let page = broker.get("/history").await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        assert!(page.body.contains("Denied by owner"), "{}", page.body);
+        assert!(page.body.contains("Unreadable"), "{}", page.body);
+        assert!(page.body.contains(approved.id.as_str()), "{}", page.body);
+        for wrong in ["planted", "second", "Revoked "] {
+            assert!(!page.body.contains(wrong), "{wrong}: {}", page.body);
+        }
+        // The library's list has no way to show such an entry, so it fails.
+        let listed = broker.state().requests.history(10).await;
+        assert!(!listed.unwrap_err().to_string().contains("planted"));
+    }
+}
+
 #[tokio::test]
 async fn history_lists_decided_requests_newest_first() {
     let (broker, denied, token) = pending().await;

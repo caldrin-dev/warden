@@ -1083,6 +1083,9 @@ something else that can write the database, changed it, and more of it can be wr
    damaged too, and only a backup helps.
 4. Start warden. It names the next damaged entry, if there is one.
 
+**History** shows an ended grant or a decided request that cannot be read as **Unreadable**, with
+the request's id, and the server's log names it too.
+
 ### Restoring an older backup
 
 Restore the database and the audit log from the same backup. A database older than the log

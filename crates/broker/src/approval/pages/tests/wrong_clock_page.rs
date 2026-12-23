@@ -41,7 +41,8 @@ fn past() -> Vec<HistoryEntry> {
 
 fn history(entries: &[HistoryEntry], now: i64) -> Html {
     let hosts = LinkHosts::default();
-    history_filtered(entries, &[], &hosts, &Filter::default(), 100, now)
+    let entries: Vec<_> = entries.iter().map(Ok).collect();
+    history_filtered(&entries, &[], &hosts, &Filter::default(), 100, now)
 }
 
 /// Each state, for the screenshots.

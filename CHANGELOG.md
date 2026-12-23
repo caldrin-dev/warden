@@ -182,7 +182,11 @@ All notable changes to this project are recorded here. The format follows
 
 - A server that does not start because a live grant or a pending request in its database is
   damaged says which one and what to do, instead of only `malformed JSON`.
-- An error about stored data that cannot be read no longer quotes that data in the server's log.
+- An error about a stored request, grant, waiting audit entry or passkey that cannot be read back
+  as JSON no longer quotes what is stored. It gives the kind of error and where, and for a passkey
+  its id.
+- History shows a stored request that cannot be read as unreadable, with its id, and shows the
+  others. Before, one damaged entry could make the whole page fail.
 - The notice about a release that may be public, or that differs from what was checked, is kept
   until a channel takes it: it is sent again at the next start and hourly, and not while it is
   still being sent, even if the server's clock is set back. Before, it got one try,

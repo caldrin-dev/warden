@@ -29,6 +29,7 @@ use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::audit_throttle::{Allowance, AuditThrottles, Summary, Throttle};
 use crate::background::Background;
 use crate::github_app::GithubApi;
+use crate::json_fault::JsonFault;
 use crate::notify::Notifier;
 use crate::per_agent::AgentPeriods;
 use crate::policy::{
@@ -192,17 +193,9 @@ pub enum RequestError {
     /// The audit log could not record the transition, so it did not happen.
     #[error(transparent)]
     Audit(#[from] AuditError),
-    /// Stored data could not be encoded or decoded. This keeps what kind of error it was
-    /// and where, and not the parser's text, which can quote what is stored.
-    #[error("stored data unreadable: {kind:?} error at line {line}, column {column}")]
-    Encoding {
-        /// What kind of error it was.
-        kind: serde_json::error::Category,
-        /// The line, counted from 1; 0 for none.
-        line: usize,
-        /// The column, counted from 1; 0 for none.
-        column: usize,
-    },
+    /// Stored data could not be encoded or decoded.
+    #[error("stored data unreadable: {0}")]
+    Encoding(JsonFault),
     /// Stored data failed validation.
     #[error("stored data invalid: {0}")]
     Corrupt(String),
@@ -236,11 +229,7 @@ impl RequestError {
 
 impl From<serde_json::Error> for RequestError {
     fn from(e: serde_json::Error) -> Self {
-        Self::Encoding {
-            kind: e.classify(),
-            line: e.line(),
-            column: e.column(),
-        }
+        Self::Encoding(JsonFault::from(&e))
     }
 }
 

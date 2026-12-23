@@ -218,6 +218,31 @@ async fn enroll_rejects_bad_label_and_unknown_code() {
     assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
 }
 
+/// A passkey that cannot be read still refuses, and the error says which one and where,
+/// without what is stored.
+#[tokio::test]
+async fn an_unreadable_stored_passkey_is_named_and_not_quoted() {
+    let broker = TestBroker::new().await;
+    broker.enroll_soft_passkey().await;
+    let pool = &broker.state().pool;
+    let id = passkeys::list(pool).await.unwrap()[0].id.clone();
+    sqlx::query("UPDATE passkeys SET credential = '\"planted\"'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let code = broker.enrollment_code().await;
+    let refused = broker
+        .state()
+        .passkeys
+        .begin_registration(&code, "laptop")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains(&id), "{refused}");
+    assert!(refused.contains("line 1, column"), "{refused}");
+    assert!(!refused.contains("planted"), "{refused}");
+}
+
 #[tokio::test]
 async fn removed_passkey_can_no_longer_approve() {
     let (broker, _, token) = pending().await;
