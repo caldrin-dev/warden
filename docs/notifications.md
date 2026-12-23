@@ -32,9 +32,14 @@ once that day per grant, with one try. Its commits fail until 00:00 UTC.
 warden tells you as well if a release was published unlike it was checked, or may have been
 published without warden knowing, also when a stop or a crash cut the publish. Check that release
 on GitHub before anyone installs it. The notification is tried again hourly, and when the server
-starts, until a channel takes it. The audit log's `release_published_changed_notified` or
-`release_publish_unconfirmed_notified` entry names the channel, and an `error` entry records the
-first try that failed.
+starts, until a channel takes it. There is no hourly retry while the server's clock is unusable:
+the next one comes once the clock is repaired, or at a start. The audit log's
+`release_published_changed_notified` or `release_publish_unconfirmed_notified` entry names the
+channel, and an `error` entry records the first try that failed.
+
+If warden cannot tell which release it was, because what it stored cannot be read or does not
+agree with the grant, the notification says so and names only the grant. Look for that grant in
+the audit log to find the release to check.
 
 warden also tells you if its audit log was cut, replaced or changed by something else, which
 may mean that someone tampered with it. Whatever must be recorded first has then stopped. You

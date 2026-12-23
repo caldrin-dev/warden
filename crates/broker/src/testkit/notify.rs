@@ -9,9 +9,10 @@ use tokio::sync::mpsc;
 use crate::notify::{Doorbell, Notifier, NotifyError};
 use crate::test_wait::HANG;
 
-/// Records every doorbell and succeeds, except during an outage.
+/// Records every doorbell and succeeds, except during an outage or when told to panic.
 pub struct CapturingNotifier {
     is_out: AtomicBool,
+    panics_next: AtomicBool,
     rung: Mutex<Vec<Doorbell>>,
     tx: mpsc::UnboundedSender<Doorbell>,
     rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<Doorbell>>,
@@ -24,6 +25,7 @@ impl CapturingNotifier {
         let (tx, rx) = mpsc::unbounded_channel();
         Self {
             is_out: AtomicBool::new(false),
+            panics_next: AtomicBool::new(false),
             rung: Mutex::new(Vec::new()),
             tx,
             rx: tokio::sync::Mutex::new(rx),
@@ -33,6 +35,11 @@ impl CapturingNotifier {
     /// Fail every delivery with HTTP 503 and record none, until this is set back.
     pub fn set_outage(&self, is_out: bool) {
         self.is_out.store(is_out, Ordering::SeqCst);
+    }
+
+    /// Panic in the next delivery, whichever it is, and record nothing of it.
+    pub fn panic_next(&self) {
+        self.panics_next.store(true, Ordering::SeqCst);
     }
 
     /// Every doorbell rung so far, oldest first.
@@ -83,6 +90,10 @@ impl Notifier for CapturingNotifier {
     }
 
     async fn ring(&self, d: &Doorbell) -> Result<&'static str, NotifyError> {
+        assert!(
+            !self.panics_next.swap(false, Ordering::SeqCst),
+            "a delivery that panics, as the test asked"
+        );
         if self.is_out.load(Ordering::SeqCst) {
             return Err(NotifyError::Status {
                 notifier: self.name(),

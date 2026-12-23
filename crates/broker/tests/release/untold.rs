@@ -4,13 +4,13 @@
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use warden_broker::requests::sweep_loop;
+use warden_broker::requests::{Clock as _, FAR_FUTURE, ReleaseStep, sweep_loop};
 use warden_broker::testkit::upstream::Scripted;
 use warden_broker::testkit::wait::{HANG, within_hang};
 
 use super::cut_publish::{NOTIFIED, report, restarted};
 use super::publish_outcome::{UNCONFIRMED, execute, notice, ready, recorded, step};
-use super::{Harness, PARENT, REPO, Shape, TAG, harness, repo};
+use super::{Harness, NOW, PARENT, REPO, Shape, TAG, approved_tag, harness, repo};
 
 const HOUR: i64 = 3600;
 
@@ -19,6 +19,15 @@ async fn finished(h: &Harness) {
     let deadline = tokio::time::Instant::now() + HANG;
     let requests = &h.broker.state().requests;
     within_hang("the background", requests.finish_at_shutdown(deadline)).await;
+}
+
+/// Send the notices that are due, as the sweep does, to the end.
+async fn retried(h: &Harness) {
+    let requests = h.broker.state().requests.clone();
+    // On a task of its own, as in the sweep: a panic ends that task and no more.
+    let sending = tokio::spawn(async move { requests.retry_release_notices().await });
+    let _ended = within_hang("the retry", sending).await;
+    finished(h).await;
 }
 
 /// A publish that GitHub did not confirm, while no channel takes a notice.
@@ -84,25 +93,119 @@ async fn a_notice_no_channel_took_is_sent_by_the_sweep_an_hour_later() {
 #[tokio::test]
 async fn a_notice_is_tried_once_an_hour_and_its_failure_recorded_once() {
     let h = unconfirmed_and_untold().await;
-    let requests = &h.broker.state().requests;
     for _ in 0..3 {
         h.broker.clock.advance(HOUR);
-        requests.retry_release_notices().await;
+        retried(&h).await;
     }
     assert_eq!(failures(&h), 1);
 
     h.broker.capture.set_outage(false);
     let before = h.broker.capture.rung().len();
     h.broker.clock.advance(HOUR - 1);
-    requests.retry_release_notices().await;
+    retried(&h).await;
     assert_eq!(h.broker.capture.rung().len(), before);
     h.broker.clock.advance(1);
-    requests.retry_release_notices().await;
+    retried(&h).await;
     assert_eq!(h.broker.capture.rung().len(), before + 1);
     h.broker.clock.advance(HOUR);
-    requests.retry_release_notices().await;
+    retried(&h).await;
     assert_eq!(h.broker.capture.rung().len(), before + 1);
     assert_eq!(recorded(&h, NOTIFIED), 1);
+}
+
+/// One notice that panics costs the others nothing, and stays to be sent.
+#[tokio::test]
+async fn a_notice_that_panics_does_not_hold_back_the_others() {
+    let h = harness(Shape::PublishOnly).await;
+    for tag in [TAG, "v1.2.4"] {
+        let release = approved_tag(&h, tag).await;
+        let requests = &h.broker.state().requests;
+        let claimed = requests.claim_step(&release, ReleaseStep::Publish, NOW);
+        assert!(claimed.await.unwrap());
+    }
+    let h = restarted(h).await;
+    h.broker.capture.set_outage(true);
+    report(&h).await;
+    assert_eq!(failures(&h), 2);
+    h.broker.capture.set_outage(false);
+
+    h.broker.capture.panic_next();
+    h.broker.clock.advance(HOUR);
+    retried(&h).await;
+    assert_eq!(h.broker.capture.rung().len(), 1);
+    assert_eq!(recorded(&h, NOTIFIED), 1);
+
+    h.broker.clock.advance(HOUR);
+    retried(&h).await;
+    let rung = h.broker.capture.rung();
+    assert_eq!(rung.len(), 2);
+    assert_ne!(rung[0].title, rung[1].title);
+    assert_eq!(recorded(&h, NOTIFIED), 2);
+}
+
+/// While the clock is unusable a kept notice is tried once, not hourly. The repair of the
+/// clock makes it due.
+#[tokio::test]
+async fn a_notice_is_tried_again_once_the_clock_is_repaired() {
+    let h = unconfirmed_and_untold().await;
+    let now = h.broker.clock.now();
+    let before = h.broker.capture.rung().len();
+    h.broker.clock.set(FAR_FUTURE);
+    retried(&h).await;
+    h.broker.capture.set_outage(false);
+    retried(&h).await;
+    assert_eq!(h.broker.capture.rung().len(), before);
+
+    h.broker.clock.set(now);
+    retried(&h).await;
+    assert_eq!(h.broker.capture.rung().len(), before + 1);
+}
+
+/// The outcome that was kept and the grant name different releases, or the grant cannot be
+/// read: the owner is told of the doubt, and of neither release as if it were the right one.
+#[tokio::test]
+async fn an_outcome_of_another_release_than_the_grant_is_not_told_as_right() {
+    const DIFFERS: &str = "names another release than the grant";
+    for (damage, says) in [
+        (
+            "UPDATE release_steps SET publish_untold = \
+             json_set(publish_untold, '$.tag', 'v9.9.9')",
+            DIFFERS,
+        ),
+        (
+            "UPDATE release_steps SET publish_untold = \
+             json_set(publish_untold, '$.repository', 'example-owner/planted')",
+            DIFFERS,
+        ),
+        (
+            "UPDATE grants SET view = json_set(view, '$.access.tag', 'v9.9.9')",
+            DIFFERS,
+        ),
+        (
+            // The broker does not start while a grant that has not ended has no JSON here.
+            "UPDATE grants SET view = 'planted', revoked_at = not_before",
+            "cannot read",
+        ),
+    ] {
+        let h = unconfirmed_and_untold().await;
+        let outcome = h.broker.audit_events(UNCONFIRMED);
+        let grant = outcome[0]["grant_id"].as_str().unwrap();
+        execute(&h, damage).await;
+
+        let h = restarted(h).await;
+        report(&h).await;
+        let rung = h.broker.capture.rung();
+        assert_eq!(rung.len(), 1, "{damage}");
+        assert_eq!(rung[0].title, "warden: a release may need checking");
+        let message = &rung[0].message;
+        assert!(message.contains(says), "{message}");
+        assert!(message.contains(grant), "{message}");
+        assert!(message.contains("on GitHub"), "{message}");
+        for named in ["planted", "v9.9.9", TAG, REPO] {
+            assert!(!message.contains(named), "{message}");
+        }
+        assert_eq!(recorded(&h, NOTIFIED), 1, "{damage}");
+    }
 }
 
 /// What the database keeps of an outcome was damaged or changed: the owner is told to
