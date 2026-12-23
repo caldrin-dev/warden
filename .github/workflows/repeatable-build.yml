@@ -94,15 +94,15 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
-          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          scripts/retry.sh 90 rustup toolchain install 1.100.1 --profile minimal --no-self-update
           rustup default 1.100.1
       - name: Add the build target
         if: runner.os == 'macOS'
         env:
           TARGET: ${{ matrix.build.target }}
         run: |
-          rustup toolchain install
-          rustup target add "$TARGET"
+          scripts/retry.sh 90 rustup toolchain install
+          scripts/retry.sh 90 rustup target add "$TARGET"
       # Docker Hub limits pulls by address, and runners share theirs. The builder is
       # pinned by digest, so the mirror cannot change it. The macOS runners have no Docker.
       - name: Pull Docker Hub images through a mirror
