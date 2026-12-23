@@ -180,7 +180,10 @@ impl Requests {
             return Ok(None);
         };
         let this = self.clone();
-        detached(async move { this.reconcile_file(&path).await.map(Some) }).await
+        detached(&self.background, async move {
+            this.reconcile_file(&path).await.map(Some)
+        })
+        .await
     }
 
     async fn reconcile_file(&self, path: &Path) -> Result<Vec<FileEntry>, RequestError> {

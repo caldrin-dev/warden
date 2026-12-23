@@ -50,7 +50,10 @@ pub(super) async fn proxy_call(
             "grant identity changed".to_owned(),
         ));
     }
-    tokio::spawn(audited_call(state, agent, id, grant, req))
+    state
+        .requests
+        .background()
+        .spawn(audited_call(state, agent, id, grant, req))
         .await
         // Nobody knows how far a task that died had come.
         .map_err(|_| {

@@ -27,6 +27,7 @@ use warden_broker_proto::{
 use crate::agents::AgentError;
 use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::audit_throttle::{Allowance, AuditThrottles, Summary, Throttle};
+use crate::background::Background;
 use crate::github_app::GithubApi;
 use crate::notify::Notifier;
 use crate::per_agent::AgentPeriods;
@@ -412,6 +413,9 @@ pub struct Requests {
     audit: Arc<AuditLog>,
     backend: Arc<dyn SecretBackend>,
     notifier: Arc<dyn Notifier>,
+    /// What is under way without a caller to wait for it, finished before the broker
+    /// exits.
+    background: Background,
     bus: StatusBus,
     public_url: Url,
     clock: Arc<dyn Clock>,
@@ -574,6 +578,7 @@ impl Requests {
             audit,
             backend,
             notifier,
+            background: Background::default(),
             bus: StatusBus::new(),
             public_url,
             clock,

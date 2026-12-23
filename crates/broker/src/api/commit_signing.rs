@@ -73,7 +73,10 @@ pub(super) async fn sign(
 ) -> Result<Json<SignCommitResponse>, Failure> {
     let body = body.map(|ApiJson(body)| body);
     let key = identity.map(|axum::Extension(id)| id.0);
-    tokio::spawn(audited(state, agent, key, body))
+    state
+        .requests
+        .background()
+        .spawn(audited(state, agent, key, body))
         .await
         .map_err(|_| Failure::Request(RequestError::Internal("signing task failed")))?
         .map(Json)

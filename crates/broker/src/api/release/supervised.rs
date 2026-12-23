@@ -88,8 +88,9 @@ where
     let progress = Progress::default();
     let working = work(state.clone(), agent.clone(), progress.clone());
     let watched = progress.clone();
-    tokio::spawn(async move {
-        let task = tokio::spawn({
+    let background = state.requests.background();
+    let watch = async move {
+        let task = state.requests.background().spawn({
             let (state, agent, progress) = (state.clone(), agent.clone(), watched.clone());
             async move {
                 let result = working.await;
@@ -101,11 +102,13 @@ where
             Ok(answered) => answered,
             Err(_) => Err(record_broken_off(&state, &agent, step, &watched).await),
         }
-    })
-    .await
-    // Recording it failed in the same way. The answer still says what is known.
-    .unwrap_or_else(|_| Err(progress.broken_off()))
-    .map(Json)
+    };
+    background
+        .spawn(watch)
+        .await
+        // Recording it failed in the same way. The answer still says what is known.
+        .unwrap_or_else(|_| Err(progress.broken_off()))
+        .map(Json)
 }
 
 /// Record what the audit log lacks about `step`, whose task died, and give the answer to

@@ -132,7 +132,8 @@ impl Requests {
         }
         let this = self.clone();
         let (agent, grant, kind) = (agent.clone(), grant.clone(), kind.clone());
-        tokio::spawn(async move { this.notify_daily_limit(&agent, &grant, &kind).await });
+        self.background
+            .spawn(async move { this.notify_daily_limit(&agent, &grant, &kind).await });
     }
 
     async fn notify_daily_limit(&self, agent: &AgentName, grant: &Id, kind: &DailyUse) {

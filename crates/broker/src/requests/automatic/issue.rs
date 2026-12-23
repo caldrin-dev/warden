@@ -218,7 +218,7 @@ impl Requests {
             resolution,
         };
         let (this, request) = (self.clone(), request.clone());
-        detached(async move {
+        detached(&self.background, async move {
             this.issue_automatic(id, &request, &checked, &candidate)
                 .await
         })
