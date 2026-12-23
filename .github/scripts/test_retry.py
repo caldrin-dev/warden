@@ -206,6 +206,7 @@ class RetryTest(unittest.TestCase):
                         os.kill(int((self.stub / "pid").read_text()), 0)
                     self.assertEqual(self.tries(), 1)
                 finally:
+                    self.end_stuck()
                     if process.poll() is None:
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait()
