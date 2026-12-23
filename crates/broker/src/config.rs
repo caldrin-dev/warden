@@ -320,6 +320,9 @@ pub struct Config {
     /// `WARDEN_RELAY_MAX_SESSIONS_PER_DAY`, default 1000, 1 to 1000000: relay sessions
     /// per relay grant per UTC day.
     pub relay_max_sessions_per_day: u32,
+    /// `WARDEN_GITHUB_UNUSED_DAYS`, default 14, 0 to 365: days of the broker running after
+    /// which a GitHub token grant its agent leaves unused ends. With 0, none does.
+    pub github_unused_days: u32,
     /// `WARDEN_REQUEST_LINK_HOSTS`: the hosts a request may link to. Unset, no
     /// request may carry a link.
     pub link_hosts: LinkHosts,
@@ -595,6 +598,13 @@ impl Config {
         let requests = request_limits(&get)?;
         let commit_signing_max_per_day = commit_signing_max_per_day(&get)?;
         let (proxy_max_calls_per_day, relay_max_sessions_per_day) = daily_use_limits(&get)?;
+        let github_unused_days = bounded_u32(
+            &get,
+            "WARDEN_GITHUB_UNUSED_DAYS",
+            0..=365,
+            "must be a whole number of days from 1 to 365, or 0 for no limit",
+            crate::requests::UNUSED_DAYS,
+        )?;
         let link_hosts = get("WARDEN_REQUEST_LINK_HOSTS")
             .map_or_else(
                 || Ok(LinkHosts::default()),
@@ -644,6 +654,7 @@ impl Config {
             commit_signing_max_per_day,
             proxy_max_calls_per_day,
             relay_max_sessions_per_day,
+            github_unused_days,
             link_hosts,
             github_request_all,
             warnings: warnings::blank_limits(&settings),

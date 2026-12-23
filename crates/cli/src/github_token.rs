@@ -25,6 +25,7 @@ use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::github_token::{
     AMBIGUOUS_GRANT, APP_CHANGED, AutomaticCaller, GithubTokenResponse, HOURLY_LIMIT,
     INSTALLATION_LOST, NO_ACTIVE_GRANT, NOT_CONFIGURED, OLD_CLIENT, REPOSITORY_UNREACHABLE,
+    UNUSED_GRANT_ENDED,
 };
 use warden_broker_proto::release::RepoName;
 use zeroize::Zeroizing;
@@ -220,6 +221,12 @@ fn is_no_grant(e: &anyhow::Error) -> bool {
         .is_some_and(|e| matches!(e, CallError::Refused(m) if m.contains(NO_ACTIVE_GRANT)))
 }
 
+/// Whether `e` says that this agent's last grant ended because it went unused.
+fn is_unused_end(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<CallError>()
+        .is_some_and(|e| matches!(e, CallError::Refused(m) if m.contains(UNUSED_GRANT_ENDED)))
+}
+
 /// A token for `caller`, for `repository`, asked for `asked`, never from the cache
 /// when `fresh`. Without an active grant, a request is filed for it and the
 /// owner's decision awaited first, as `warden request` waits.
@@ -237,6 +244,12 @@ pub(crate) async fn obtain(
     match cached_or_mint(&config, &client, repository, asked, fresh).await {
         Ok(token) => Ok(token),
         Err(e) if is_no_grant(&e) => {
+            if is_unused_end(&e) {
+                eprintln!(
+                    "warden: the earlier grant for {repository} ended because it went unused, \
+                     so asking the owner for a new one"
+                );
+            }
             let dir = std::env::current_dir().ok();
             let goal = goal_for(caller, repository, dir.as_deref())?;
             let by = match caller {

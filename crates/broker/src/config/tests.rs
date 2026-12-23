@@ -123,6 +123,23 @@ fn the_daily_session_limit_has_a_default_and_a_range() {
 }
 
 #[test]
+fn the_days_a_github_grant_may_stay_unused_have_a_default_and_a_range() {
+    const VAR: &str = "WARDEN_GITHUB_UNUSED_DAYS";
+    let with = |extra: &[(&str, &str)]| {
+        let mut vars = vec![("WARDEN_OP_CONNECT_TOKEN", SECRET)];
+        vars.extend_from_slice(extra);
+        Config::from_lookup(lookup(&vars)).map(|config| config.github_unused_days)
+    };
+    assert_eq!(with(&[]).unwrap(), 14);
+    for (days, read) in [("0", 0), ("1", 1), ("365", 365)] {
+        assert_eq!(with(&[(VAR, days)]).unwrap(), read);
+    }
+    for bad in ["-1", "366", "never"] {
+        assert!(with(&[(VAR, bad)]).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn request_limits_default_and_can_be_set() {
     assert_eq!(request_limits(&[]).unwrap(), RequestLimits::default());
     assert_eq!(

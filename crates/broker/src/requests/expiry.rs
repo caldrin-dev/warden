@@ -6,6 +6,7 @@ use warden_broker_proto::Id;
 
 use super::revocation::commit_with_entries;
 use super::transition::detached;
+use super::unused::RunTime;
 use super::{RequestError, Requests, Scope, begin, parse, revocation};
 use crate::audit::AuditEvent;
 use crate::background::Background;
@@ -152,9 +153,9 @@ impl Requests {
 }
 
 /// Expire due pending requests, forget expired nonces, record held-back
-/// limit refusals, send the owner's notices that are due and check the audit log every
-/// `every` until `shutdown` changes (or its sender is dropped). Failures are logged and
-/// never end the loop.
+/// limit refusals, end the GitHub grants nobody uses, send the owner's notices that are
+/// due and check the audit log every `every` until `shutdown` changes (or its sender is
+/// dropped). Failures are logged and never end the loop.
 pub async fn sweep_loop(
     requests: Requests,
     every: Duration,
@@ -162,6 +163,8 @@ pub async fn sweep_loop(
 ) {
     let mut ticker = tokio::time::interval(every);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut run_time = RunTime::default();
+    let mut last_tick = tokio::time::Instant::now();
     loop {
         tokio::select! {
             _ = ticker.tick() => {
@@ -177,6 +180,9 @@ pub async fn sweep_loop(
                 if let Err(e) = requests.sweep_nonces().await {
                     tracing::error!(error = %e, "nonce sweep failed");
                 }
+                let this_tick = tokio::time::Instant::now();
+                requests.sweep_unused(&mut run_time, this_tick - last_tick).await;
+                last_tick = this_tick;
                 requests.flush_waiting_entries().await;
                 // On its own task: it writes the log, which may have stalled, and
                 // must not hold up expiry or the waiting entries.

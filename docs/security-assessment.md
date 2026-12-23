@@ -1,5 +1,11 @@
 # Security assessment
 
+**2026-12-23, GitHub grants that nobody uses.** A GitHub token grant now ends by itself once its
+agent has left it unused for 14 days, or 3 with a sensitive permission. This shortens how long a
+forgotten grant is there for a compromised agent machine (risk 2) or a copied key (risk 9). It does
+not stop someone who uses the grant now and then, and the owner can turn it off, so both keep their
+rating. What it does not cover is in [the threat model](threat-model.md#github-tokens).
+
 **2026-12-23, release 0.28.0.** This release holds the changes that the entries after that of
 0.27.0 describe, and smaller hardening that the [changelog](../CHANGELOG.md) lists: separate keys for
 commits and releases, SSH host keys only from the grant, and integer overflow checks in release

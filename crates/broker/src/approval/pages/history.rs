@@ -9,7 +9,7 @@ use super::server_clock::{timestamp, warning};
 use super::stated::stated_lines;
 use super::{Chip, Nav, empty_icon, fingerprint_forms, layout, utc_parts};
 use crate::requests::history::{Filter, ListedLimited, OUTCOMES};
-use crate::requests::{HistoryEntry, LinkHosts, is_unusable};
+use crate::requests::{HistoryEntry, LinkHosts, UNUSED, is_unusable};
 
 /// What still works while the clock is wrong. Nothing can be ended from this page.
 const STILL: &str = "You can still revoke grants under Access and deny requests under Pending.";
@@ -222,6 +222,15 @@ fn filter_form(filter: &Filter) -> Html {
     }
 }
 
+/// Why a grant that nobody used ended, with the whole days it was unused if known.
+fn unused_for(secs: Option<i64>) -> String {
+    match secs.map(|secs| secs / 86_400) {
+        Some(1) => "unused for 1 day".to_owned(),
+        Some(days) if days > 1 => format!("unused for {days} days"),
+        _ => "unused".to_owned(),
+    }
+}
+
 /// How `entry` was decided and how its access ended or will. While the clock is
 /// wrong, whether the end of a grant has passed cannot be told.
 fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
@@ -257,7 +266,10 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
         @if let Some(reason) = &details.refused {
             span.detail { (reason) }
         }
-        @if let Some(revoked) = details.revoked_at {
+        @if let Some(ended) = details.revoked_at
+            && details.revoked_by.as_deref() == Some(UNUSED) {
+            span { "Ended " (timestamp(ended)) " · " (unused_for(details.unused_secs)) }
+        } @else if let Some(revoked) = details.revoked_at {
             span { "Revoked " (timestamp(revoked))
                 @if let Some(by) = &details.revoked_by { " · " (by) }
             }

@@ -345,6 +345,23 @@ fn history_entry(names: &[&str]) -> HistoryEntry {
     }
 }
 
+/// A grant that ended because its agent left it unused for 14 days.
+fn unused_entry() -> HistoryEntry {
+    let mut entry = history_entry(&[REPO]);
+    entry.id = id(11);
+    entry.status = "revoked".to_owned();
+    entry.created_at = NOW - 20 * 86_400;
+    entry.details = crate::requests::history::Details {
+        grant: Some(id(12)),
+        grant_expires: Some(NOW + 10 * 86_400),
+        revoked_at: Some(NOW - 3_600),
+        revoked_by: Some(crate::requests::UNUSED.to_owned()),
+        unused_secs: Some(14 * 86_400),
+        ..Default::default()
+    };
+    entry
+}
+
 /// The pages of a GitHub token grant.
 pub(super) fn github_token_pages() -> Vec<(&'static str, Html)> {
     let legacy = vec![github_grant(10, GrantScope::Legacy)];
@@ -428,7 +445,7 @@ pub(super) fn github_token_pages() -> Vec<(&'static str, Html)> {
         ),
         (
             "history-github-token",
-            history(&[history_entry(&[REPO, TAP])], &lnk),
+            history(&[history_entry(&[REPO, TAP]), unused_entry()], &lnk),
         ),
     ]
 }

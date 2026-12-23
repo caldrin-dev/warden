@@ -71,6 +71,7 @@ mod release_outcome;
 mod release_steps;
 mod release_version;
 mod renewal;
+mod unused;
 
 pub use self::audit_notices::Teller;
 pub(crate) use self::audit_notices::{NotStarted, TRY_AGAIN, Trouble, trouble_read_only};
@@ -92,6 +93,8 @@ pub use self::release::{ReleaseFacts, ReleasePolicy};
 pub use self::release_approval::ReleaseProgress;
 pub(crate) use self::release_outcome::PublishChange;
 pub use self::release_steps::{ActiveRelease, RecordedManifest, ReleaseStep, RunningRelease};
+pub(crate) use self::unused::UNUSED;
+pub use self::unused::UNUSED_DAYS;
 
 mod create;
 mod decide;
@@ -469,6 +472,8 @@ pub struct Requests {
     relay_sessions_per_day: u32,
     /// GitHub tokens per agent per hour.
     github_token_per_hour: u32,
+    /// Days a GitHub token grant may stay unused before it ends; 0 for any number.
+    github_unused_days: u32,
     /// Token calls per agent that the device cache may answer.
     token_calls: Arc<AgentPeriods>,
     pub(crate) device_tokens: Arc<device_tokens::Cache>,
@@ -624,6 +629,7 @@ impl Requests {
             proxy_calls_per_day: CALLS_PER_DAY,
             relay_sessions_per_day: SESSIONS_PER_DAY,
             github_token_per_hour: MINTS_PER_HOUR,
+            github_unused_days: UNUSED_DAYS,
             token_calls: Arc::new(github_token::token_calls()),
             device_tokens: Arc::default(),
             automatic_refusals,

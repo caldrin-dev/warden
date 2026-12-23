@@ -6,6 +6,15 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A GitHub token grant that its agent leaves unused ends by itself, after 14 days, or 3 days
+  with a sensitive permission. `WARDEN_GITHUB_UNUSED_DAYS` sets another number, and `0` turns it
+  off. Only time in which the server runs counts, and existing grants get a full new count at the
+  upgrade. History and the audit log say that the grant was unused, without a notification, and
+  the agent is told to ask for a new one. Migration 0021 is one-way:
+  [upgrade notes](docs/upgrading.md#upgrading-from-0280).
+
 ### Changed
 
 - After an approved GitHub token request, `warden request github` checks the extra permissions
