@@ -74,6 +74,7 @@ pub(crate) fn checked_grant(
                 grant_id: Id::random(),
                 not_before,
                 not_after,
+                withheld: None,
                 access: GrantAccess::CommitSigning(policy.grant()),
             })
         }
@@ -142,6 +143,7 @@ fn ssh_grant(
         grant_id,
         not_before,
         not_after,
+        withheld: None,
         access: GrantAccess::Ssh(SshGrant {
             certificate,
             host: target.host.clone(),
@@ -172,6 +174,7 @@ fn relay_grant(
         grant_id: Id::random(),
         not_before,
         not_after,
+        withheld: None,
         access: GrantAccess::Relay(RelayGrant {
             target: target.clone(),
             user: user.clone(),
@@ -199,6 +202,7 @@ fn api_grant(
         grant_id: Id::random(),
         not_before,
         not_after,
+        withheld: None,
         access: GrantAccess::Api(policy.grant_for(&scope)),
     })
 }

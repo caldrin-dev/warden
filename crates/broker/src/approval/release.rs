@@ -50,6 +50,7 @@ pub(super) fn grant(
         grant_id: Id::random(),
         not_before,
         not_after,
+        withheld: None,
         access: GrantAccess::Release(ReleaseGrant {
             repository: repository.clone(),
             tag: tag.clone(),

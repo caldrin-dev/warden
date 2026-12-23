@@ -22,7 +22,7 @@ use warden_broker_proto::commit_signing::{
 };
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::{
-    ApiError, CreateRequest, CreatedResponse, GrantView, Id, InfoResponse, ListedGrant,
+    Access, ApiError, CreateRequest, CreatedResponse, GrantView, Id, InfoResponse, ListedGrant,
     PendingRequest, ProxyRequest, ProxyResponse, RequestStatus,
 };
 use zeroize::Zeroizing;
@@ -261,13 +261,13 @@ impl Client {
         // The broker checks this too; refusing here says so without a round trip.
         req.check_new()
             .map_err(|e| CallError::Refused(e.to_string()))?;
-        let resp = self
-            .call(
-                Method::POST,
-                self.url("v1/requests")?,
-                Some(json_body(req)?),
-            )
-            .await?;
+        let mut url = self.url("v1/requests")?;
+        if matches!(req.access, Access::GithubToken(_)) {
+            // This CLI can use a grant with fewer repositories than it asked for, if
+            // the broker says the owner left them out. An older broker ignores it.
+            url.query_pairs_mut().append_pair("partial", "1");
+        }
+        let resp = self.call(Method::POST, url, Some(json_body(req)?)).await?;
         json(resp, StatusCode::CREATED).await
     }
 

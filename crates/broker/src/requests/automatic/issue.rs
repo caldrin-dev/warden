@@ -301,6 +301,7 @@ impl Requests {
                     .checked_add(duration)
                     .ok_or(RequestError::Internal("grant end out of range"))?,
                 access: GrantAccess::GithubToken(grant),
+                withheld: None,
             },
             resolution,
             snapshot,

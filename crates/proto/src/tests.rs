@@ -308,6 +308,7 @@ fn status_serde_shape() {
         grant_id: Id::random(),
         not_before: 1,
         not_after: 2,
+        withheld: None,
         access: GrantAccess::Ssh(SshGrant {
             certificate: "cert".to_owned(),
             host: "pi".to_owned(),
@@ -439,6 +440,7 @@ fn grant_access_serde_tagged() {
         grant_id: Id::random(),
         not_before: 1,
         not_after: 2,
+        withheld: None,
         access: api,
     };
     let json = serde_json::to_string(&view).unwrap();
@@ -452,6 +454,7 @@ fn a_listed_grant_reads_across_versions() {
         grant_id: Id::random(),
         not_before: 1,
         not_after: 2,
+        withheld: None,
         access: GrantAccess::CommitSigning(crate::CommitSigningGrant {
             key_fingerprint: "SHA256:abc".to_owned(),
             digest: "d".repeat(64),
@@ -505,6 +508,7 @@ fn relay_grant_serde_tagged() {
         grant_id: Id::random(),
         not_before: 1,
         not_after: 2,
+        withheld: None,
         access: relay,
     };
     let json = serde_json::to_string(&view).unwrap();

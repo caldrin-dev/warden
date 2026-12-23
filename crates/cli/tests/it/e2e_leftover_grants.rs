@@ -119,13 +119,23 @@ fn serve(
         grant_id: grant.clone(),
         not_before: now() - 60,
         not_after: now() + approval.lasts,
+        // Sent beside the access, where the broker puts it.
+        withheld: serde_json::from_value(approval.access["withheld"].clone()).unwrap(),
         access,
     };
     for stream in listener.incoming() {
         let mut stream = stream.unwrap();
         let (line, body) = read_request(&stream);
         seen.lock().unwrap().push(line.clone());
-        let (status, answer) = if line.starts_with("POST /v1/requests ") {
+        let (status, answer) = if line.starts_with("GET /v1/info ") {
+            let info = json!({
+                "protocols": ["warden-request-v1"],
+                "audience": "40ad20029e94984d193159667b296d8a",
+                "scoped_github_tokens": true,
+                "github_token_permissions": true,
+            });
+            ("200 OK", info.to_string())
+        } else if line.starts_with("POST /v1/requests ") || line == GITHUB_REQUEST {
             let req: CreateRequest = serde_json::from_slice(&body).unwrap();
             let created = CreatedResponse {
                 id: request.clone(),
@@ -419,6 +429,100 @@ fn a_grant_this_request_is_not_known_to_have_created_is_left_live() {
             };
             request(args, handed).assert_left("was left live");
         }
+    }
+}
+
+/// The request line of a GitHub request: only those can lose a repository, and only
+/// they say that the CLI accepts it.
+const GITHUB_REQUEST: &str = "POST /v1/requests?partial=1 HTTP/1.1";
+
+const GITHUB: &[&str] = &[
+    "github",
+    "example-owner/repo-a",
+    "example-owner/repo-b",
+    "--extra-permissions",
+    "workflows:write",
+];
+
+/// A GitHub grant for `repositories` with `extras`, and what the broker says the owner
+/// left out of the request.
+fn github(repositories: &[&str], extras: Option<&str>, withheld: &Value) -> Value {
+    let named: Vec<Value> = repositories
+        .iter()
+        .zip(1001..)
+        .map(|(name, id)| json!({"name": name, "id": id}))
+        .collect();
+    let mut access = json!({
+        "kind": "github_token",
+        "app_id": "1",
+        "installation_id": 2,
+        "digest": "",
+        "repositories": named,
+        "permissions": "contents:write,metadata:read",
+        "withheld": withheld,
+    });
+    if let Some(extras) = extras {
+        access["permissions"] = json!(format!("contents:write,metadata:read,{extras}"));
+        access["extra_permissions"] = json!(extras);
+    }
+    access
+}
+
+/// The owner left a repository and a permission out: the grant is usable, so it is
+/// kept, and the agent is told what it does not hold.
+#[test]
+fn a_grant_that_says_what_the_owner_left_out_is_used() {
+    let left_out =
+        json!({"repositories": ["example-owner/repo-b"], "permissions": "workflows:write"});
+    let ran = request(
+        GITHUB,
+        Approval::of(github(&["example-owner/repo-a"], None, &left_out)),
+    );
+    let said = String::from_utf8_lossy(&ran.out.stdout).into_owned();
+    assert_eq!(ran.out.status.code(), Some(0), "{:?}", ran.out);
+    assert!(
+        said.starts_with(&format!("approved in part: grant {} until ", ran.grant))
+            && said.contains("\nnot granted: example-owner/repo-b; workflows:write\n"),
+        "{said}"
+    );
+    assert!(ran.seen.iter().any(|line| line == GITHUB_REQUEST));
+    assert!(!ran.seen.iter().any(|line| line.contains("/revoke ")));
+}
+
+/// A broker older than `withheld` grants all that was asked and says no more.
+#[test]
+fn a_full_grant_from_an_older_broker_is_used() {
+    let both = ["example-owner/repo-a", "example-owner/repo-b"];
+    let access = github(&both, Some("workflows:write"), &Value::Null);
+    let ran = request(GITHUB, Approval::of(access));
+    let said = String::from_utf8_lossy(&ran.out.stdout).into_owned();
+    assert_eq!(ran.out.status.code(), Some(0), "{:?}", ran.out);
+    assert!(said.starts_with("approved: grant "), "{said}");
+    assert!(!said.contains("not granted"), "{said}");
+}
+
+#[test]
+fn a_grant_with_an_unexplained_gap_or_an_unasked_item_is_revoked() {
+    let (a, b) = ("example-owner/repo-a", "example-owner/repo-b");
+    let extra = Some("workflows:write");
+    let without_b = json!({"repositories": [b]});
+    for (access, why) in [
+        (github(&[a], extra, &Value::Null), "does not cover"),
+        (
+            github(&[a], extra, &json!({"permissions": "issues:write"})),
+            "does not cover",
+        ),
+        (github(&[a, b], None, &Value::Null), "does not hold"),
+        (
+            github(&[a, "example-owner/repo-c"], extra, &without_b),
+            "example-owner/repo-c, which was not asked for",
+        ),
+        (
+            github(&[a], Some("workflows:write,checks:write"), &without_b),
+            "checks:write, which was not asked for",
+        ),
+    ] {
+        request(GITHUB, Approval::of(access)).assert_revoked(why);
     }
 }
 

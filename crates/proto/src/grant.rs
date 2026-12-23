@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::release::ReleaseGrant;
 use crate::{
     CommitSigningGrant, GithubTokenGrant, Goal, Id, SecretName, SessionLabel, TargetName, UnixUser,
+    Withheld,
 };
 
 /// An approved grant.
@@ -19,6 +20,10 @@ pub struct GrantView {
     pub not_after: i64,
     /// What the grant allows.
     pub access: GrantAccess,
+    /// What the owner left out of the request this grant was approved for. `None`
+    /// when nothing was left out, and from a broker older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withheld: Option<Box<Withheld>>,
 }
 
 /// A live grant as `GET /v1/grants` lists it: the grant, and what the request it

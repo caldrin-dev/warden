@@ -87,6 +87,7 @@ pub mod release;
 mod session;
 pub mod signing;
 mod window;
+mod withheld;
 mod wordlist;
 mod words;
 
@@ -98,6 +99,7 @@ pub use self::grant::{
 pub use self::names::{AgentName, DelegateName, Goal, SecretName, TargetName, UnixUser};
 pub use self::session::{SessionLabel, SessionLink};
 pub use self::window::Window;
+pub use self::withheld::Withheld;
 pub use commit_signing::CommitSigningGrant;
 pub use github_token::{GithubTokenAccess, GithubTokenGrant};
 

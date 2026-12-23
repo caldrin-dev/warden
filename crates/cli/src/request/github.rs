@@ -4,8 +4,8 @@
 use std::path::Path;
 use warden_broker_proto::output::eprintln;
 
-use anyhow::{Context as _, Result, bail};
-use warden_broker_proto::github_permissions::PermissionSet;
+use anyhow::{Context as _, Result, anyhow, bail};
+use warden_broker_proto::github_permissions::{GrantedPermissions, PermissionSet};
 use warden_broker_proto::github_token::{AutomaticCaller, AutomaticRequest};
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{
@@ -14,15 +14,18 @@ use warden_broker_proto::{
 };
 
 use super::leftover::used_or_revoked;
-use super::{Pending, announce, not_granted, request_grant, resolve_context};
+use super::{Pending, announce, approved, not_granted, request_grant, resolve_context};
 use crate::client::{Client, fetch_info, require_permissions, require_scoped, scoped_or_refuse};
 use crate::config::Config;
 use crate::github_token;
 use crate::request_context::RequestContext;
-use crate::{EXIT_USAGE, Exit, client, local_time};
+use crate::{EXIT_USAGE, Exit, client};
 
 /// What completes "a request …" for a GitHub token request.
 const SUBJECT: &str = "for a github token";
+
+/// Why a grant of another kind is not used.
+const ANOTHER_KIND: &str = "the broker returned another kind of grant for a github token request";
 
 pub(crate) async fn request_github(
     repositories: Vec<RepoName>,
@@ -120,11 +123,7 @@ pub(crate) async fn request_github_for_tool(
         .map_err(not_granted)?;
     let asked = std::slice::from_ref(repository);
     checked_or_revoked(client, &req, &grant, created, asked).await?;
-    eprintln!(
-        "warden: approved: grant {} until {}",
-        grant.grant_id,
-        local_time(grant.not_after)
-    );
+    eprintln!("warden: {}", approved(&grant));
     Ok(())
 }
 
@@ -164,11 +163,12 @@ fn github_request(
     }
 }
 
-/// Check `grant`, approved for `req`, as [`check_github_grant`] does, and deal with
-/// one that fails as [`used_or_revoked`] does.
+/// Check `grant`, approved for `req`, as [`check_github_grant`] and
+/// [`check_github_permissions`] do, and deal with one that fails as
+/// [`used_or_revoked`] does.
 ///
 /// # Errors
-/// Those of [`check_github_grant`], with what became of the grant.
+/// Those of the two checks, with what became of the grant.
 async fn checked_or_revoked(
     client: &Client,
     req: &CreateRequest,
@@ -176,27 +176,96 @@ async fn checked_or_revoked(
     created_here: bool,
     repositories: &[RepoName],
 ) -> Result<()> {
-    let checked = check_github_grant(grant, repositories);
+    let extras = match &req.access {
+        Access::GithubToken(access) => access.extra_permissions.as_ref(),
+        _ => None,
+    };
+    let checked = check_github_grant(grant, repositories)
+        .and_then(|()| check_github_permissions(grant, extras));
     used_or_revoked(client, req.session.as_ref(), grant, created_here, checked).await
 }
 
 /// Whether `grant` is a GitHub token grant that covers every one of `repositories`,
-/// as a broker that scopes grants approves.
+/// as a broker that scopes grants approves, but for those it says the owner left out.
+/// A grant that says so must also be for nothing else than `repositories`.
 ///
 /// # Errors
-/// If it is another kind of grant, a grant stored before scoping, or one that does
-/// not cover a repository asked for.
+/// If it is another kind of grant, a grant stored before scoping, one that does not
+/// cover a repository asked for without saying that the owner left it out, or one whose
+/// account of what was left out does not fit the request or the grant.
 pub(super) fn check_github_grant(grant: &GrantView, repositories: &[RepoName]) -> Result<()> {
     let GrantAccess::GithubToken(access) = &grant.access else {
-        bail!("the broker returned another kind of grant for a github token request");
+        bail!(ANOTHER_KIND);
     };
     if access.repositories.is_legacy() {
         bail!("the broker approved an unscoped GitHub grant: upgrade the broker");
     }
+    let withheld = grant.withheld.as_ref();
     for repository in repositories {
-        if access.repositories.covering(repository).is_none() {
+        let covered = access.repositories.covering(repository).is_some();
+        let left_out = withheld.is_some_and(|w| w.names(repository));
+        if covered && left_out {
+            bail!("the broker says the owner left out {repository}, but the grant covers it");
+        }
+        if !covered && !left_out {
             bail!("the broker approved a grant that does not cover {repository}");
         }
+    }
+    if let Some(withheld) = withheld {
+        let granted = access.repositories.list().iter().map(|r| &r.name);
+        for named in granted.chain(&withheld.repositories) {
+            if !repositories.iter().any(|asked| asked.matches(named)) {
+                bail!("the broker approved a grant that names {named}, which was not asked for");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `grant`, a GitHub token grant, holds every one of the `extras` asked for,
+/// but for those it says the owner left out, and no other extra. The owner's default
+/// permissions are not known here, so one of those that is missing or left out is not
+/// checked against the request.
+///
+/// # Errors
+/// If it is another kind of grant, lacks an extra without saying that the owner left it
+/// out, has an extra that was not asked for, holds a permission it says was left out, or
+/// names permissions this version cannot read.
+fn check_github_permissions(grant: &GrantView, extras: Option<&PermissionSet>) -> Result<()> {
+    let GrantAccess::GithubToken(access) = &grant.access else {
+        bail!(ANOTHER_KIND);
+    };
+    // A set that was not sent holds what every set does.
+    let read = |set: Option<&str>| match set {
+        None => Ok(PermissionSet::metadata_only()),
+        Some(text) => PermissionSet::parse(text)
+            .map_err(|e| anyhow!("the broker sent permissions this version cannot read: {e}")),
+    };
+    let asked = extras.cloned().unwrap_or_else(PermissionSet::metadata_only);
+    let granted = read(Some(access.permissions.as_str()))?;
+    let granted_extras = access.extra_permissions.as_ref();
+    let granted_extras = read(granted_extras.map(GrantedPermissions::as_str))?;
+    let left_out = read(
+        grant
+            .withheld
+            .as_ref()
+            .and_then(|w| w.permissions.as_deref()),
+    )?;
+    if let Some(extra) = granted_extras.missing_from(&asked).first() {
+        bail!("the broker approved a grant with {extra}, which was not asked for");
+    }
+    // `metadata:read` is in every set that is read, and is never left out.
+    if let Some(held) = left_out
+        .iter()
+        .find(|p| p.name() != "metadata" && granted.covers(p))
+    {
+        bail!("the broker says the owner left out {held}, but the grant holds it");
+    }
+    if let Some(gap) = asked
+        .iter()
+        .find(|p| !granted.covers(p) && !left_out.covers(p))
+    {
+        bail!("the broker approved a grant that does not hold {gap}");
     }
     Ok(())
 }

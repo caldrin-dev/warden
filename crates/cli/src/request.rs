@@ -11,7 +11,7 @@ use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
 use warden_broker_proto::{
     Access, ApiGrant, CreateRequest, CreatedResponse, Goal, GrantAccess, GrantView, Id,
-    RequestStatus, SecretName, SessionLabel, SessionLink, TargetName, UnixUser, Window,
+    RequestStatus, SecretName, SessionLabel, SessionLink, TargetName, UnixUser, Window, Withheld,
     is_read_only, modifying_methods, under_prefix,
 };
 use zeroize::Zeroizing;
@@ -325,16 +325,34 @@ pub(crate) fn api_scope(api: &ApiGrant) -> String {
     ))
 }
 
+/// The words that say `grant` was approved, and what the owner left out of the request
+/// if they did. The latter has plain strings from the broker, so it is made safe to
+/// print.
+fn approved(grant: &GrantView) -> String {
+    let what = format!(
+        "grant {} until {}",
+        grant.grant_id,
+        local_time(grant.not_after)
+    );
+    let left_out = grant.withheld.as_deref().and_then(Withheld::summary);
+    left_out.map_or_else(
+        || format!("approved: {what}"),
+        |left_out| {
+            format!(
+                "approved in part: {what}\nnot granted: {}\nThe owner left these out. Do not \
+                 ask for them again or work around it; say what you cannot do.",
+                sanitize(&left_out)
+            )
+        },
+    )
+}
+
 /// Says that `grant` was approved and is ready to use, then `more` about it.
 ///
 /// # Errors
 /// As [`tell_done`].
 pub(crate) fn announce(grant: &GrantView, more: Option<&str>) -> Result<()> {
-    let mut report = format!(
-        "approved: grant {} until {}",
-        grant.grant_id,
-        local_time(grant.not_after)
-    );
+    let mut report = approved(grant);
     if let Some(more) = more {
         report.push('\n');
         report.push_str(more);

@@ -562,7 +562,7 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 |-----------------|---------|
 | `GET /healthz` | Liveness, unauthenticated. |
 | `GET /v1/info` | Protocols and audience, unauthenticated. |
-| `POST /v1/requests` | Ask for access. |
+| `POST /v1/requests[?partial=1]` | Ask for access. |
 | `GET /v1/requests` | The agent's own pending requests. |
 | `GET /v1/requests/{id}[?wait=N]` | A request's state; long poll. |
 | `POST /v1/requests/{id}/cancel` | Withdraw a pending request. |
@@ -686,6 +686,13 @@ Responses:
   (below) is never refused this way, if an API request gives the same `methods` and
   `path_prefix` as the pending one, or leaves out the same ones.
 - `401`, `413`, `415`, `500`, `503`: see section 5.
+
+**`?partial=1`: "I accept a grant with fewer repositories than I ask for."** Send it with a
+GitHub token request only if your client reads
+[`withheld`](#7-using-a-grant) and can use such a grant. Like every query it is covered by
+the signature. It is not part of the request: the fingerprint is the same with and without
+it. A broker that does not let the owner leave anything out ignores it. The CLI sends it
+with every GitHub token request.
 
 **Only one pending request per agent and target (or secret and scope).**
 If one is already pending, the broker answers `201` with *that* request's
@@ -825,8 +832,8 @@ sees the outcome.
 ```
 
 - `pending`: no decision yet.
-- `approved`: the grant is inline (`grant_id`, `not_before`, `not_after` and
-  `access`, described in section 7). `not_after` reflects the window the
+- `approved`: the grant is inline (`grant_id`, `not_before`, `not_after`,
+  `access` and, if the owner left something out, `withheld`, described in section 7). `not_after` reflects the window the
   owner approved, which may differ from the one asked for.
 - `denied`: do not retry the same request; ask the owner what to change.
 - `expired`: the request went unanswered for 10 minutes, or the grant
@@ -1222,6 +1229,24 @@ A grant is:
 | `grant_id` | string | Grant id (32 hex). |
 | `not_before`, `not_after` | integer | Validity, Unix seconds. |
 | `access` | object | What the grant allows, tagged by `kind`: `ssh`, `relay`, `api`, `commit_signing`, `github_token` or `release`. |
+| `withheld` | object, optional | What was asked for and the owner left out. Absent when nothing was, and from an older broker. |
+
+`withheld` holds `repositories` (a list, as the request named them) and `permissions`
+(`name:level` entries joined with commas) for a GitHub token, or `methods` (a list) for an
+HTTPS API, each only when something of that kind was left out:
+
+```json
+"withheld":{"repositories":["example-owner/repo-b"],"permissions":"workflows:write"}
+```
+
+`access` always holds exactly what was granted, so a client that ignores `withheld` still
+sees the truth. A client that reads it should:
+
+- use the grant for what it holds, and not ask again for what the owner left out;
+- treat a repository or an extra permission that was asked for, is not in `access` and is
+  not named in `withheld` as an error, and revoke the grant, as the CLI does. The CLI also
+  refuses a grant with an extra permission it did not ask for, and one with `withheld` that
+  covers a repository it did not ask for or that still holds what `withheld` names.
 
 Keep a record of each grant (id, kind, `not_after`) so you can use and
 revoke it. Drop it when it expires; `GET /v1/grants` is the broker's view.
