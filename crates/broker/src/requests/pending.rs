@@ -144,7 +144,7 @@ impl Requests {
     ///
     /// # Errors
     /// Storage failures, or stored requests of which none can be read. When some can, the
-    /// others are left out (see [`readable`](super::grants::readable)).
+    /// others are left out, and the log names them.
     pub async fn pending_for_agent(
         &self,
         agent: &AgentName,
