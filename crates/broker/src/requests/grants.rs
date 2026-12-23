@@ -135,7 +135,10 @@ impl Requests {
     ) -> Result<AuditOutcome, RequestError> {
         let this = self.clone();
         let (grant_id, by) = (grant_id.clone(), by.to_owned());
-        detached(async move { this.revoke_grant_now(&grant_id, &by).await }).await
+        detached(&self.background, async move {
+            this.revoke_grant_now(&grant_id, &by).await
+        })
+        .await
     }
 
     async fn revoke_grant_now(
@@ -197,7 +200,7 @@ impl Requests {
     pub async fn revoke_agent(&self, name: &AgentName) -> Result<AuditOutcome, RequestError> {
         let this = self.clone();
         let name = name.clone();
-        detached(async move {
+        detached(&self.background, async move {
             let AgentRevoked { affected, entries } =
                 revoke_agent(&this.pool, &name, this.clock.now()).await?;
             this.sessions.revoke_agent(&name);

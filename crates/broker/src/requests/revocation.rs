@@ -25,7 +25,7 @@ use crate::notify::Doorbell;
 use crate::store;
 
 /// Longest a change waits for its entries to be written.
-pub(super) const WRITE_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const WRITE_WAIT: Duration = Duration::from_secs(2);
 
 /// An entry written this many seconds after its change is noted as late.
 const LATE_SECS: i64 = 60;
@@ -444,7 +444,7 @@ impl Requests {
     /// revoked its own grant may be the only one to know of it otherwise.
     pub(super) fn tell_owner_unaudited(&self, what: String) {
         let this = self.clone();
-        tokio::spawn(async move {
+        self.background.spawn(async move {
             let mut url = this.public_url.clone();
             if let Ok(mut path) = url.path_segments_mut() {
                 path.pop_if_empty().push("grants");

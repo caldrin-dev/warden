@@ -189,7 +189,11 @@ impl Requests {
     pub async fn replace_link(&self, id: &Id) -> Result<Url, RequestError> {
         let this = self.clone();
         let id = id.clone();
-        detached(async move { this.replace_link_now(&id).await }).await
+        detached(
+            &self.background,
+            async move { this.replace_link_now(&id).await },
+        )
+        .await
     }
 
     async fn replace_link_now(&self, id: &Id) -> Result<Url, RequestError> {
@@ -245,7 +249,7 @@ impl Requests {
     pub async fn deny_pending(&self, id: &Id) -> Result<AuditOutcome, RequestError> {
         let this = self.clone();
         let id = id.clone();
-        detached(async move {
+        detached(&self.background, async move {
             let now = this.clock.now();
             let mut tx = begin(&this.pool).await?;
             let denied = sqlx::query(

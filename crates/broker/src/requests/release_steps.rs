@@ -433,7 +433,8 @@ impl Requests {
         }
         let this = self.clone();
         let grant_id = release.grant_id.clone();
-        tokio::spawn(async move { this.tell_of_release(grant_id, notice).await });
+        self.background
+            .spawn(async move { this.tell_of_release(grant_id, notice).await });
     }
 
     async fn tell_of_release(&self, grant: Id, notice: ReleaseNotice) {
