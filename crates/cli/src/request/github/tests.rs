@@ -223,6 +223,7 @@ fn check_permissions_accepts_only_what_the_owner_left_out_as_missing() {
     for (granted, extras, left_out, asked) in [
         ("contents:write", None, None, None),
         ("contents:write,checks:read", read, None, read),
+        ("contents:write,checks:read", read, Some(""), read),
         // An extra, a default permission the CLI did not name, or both.
         ("contents:write,checks:read", read, write, both),
         ("contents:write", None, Some("issues:write"), None),

@@ -245,12 +245,10 @@ fn check_github_permissions(grant: &GrantView, extras: Option<&PermissionSet>) -
     let granted = read(Some(access.permissions.as_str()))?;
     let granted_extras = access.extra_permissions.as_ref();
     let granted_extras = read(granted_extras.map(GrantedPermissions::as_str))?;
-    let left_out = read(
-        grant
-            .withheld
-            .as_ref()
-            .and_then(|w| w.permissions.as_deref()),
-    )?;
+    let withheld = grant.withheld.as_ref();
+    let left_out = withheld.and_then(|w| w.permissions.as_deref());
+    // An empty list says that none was left out.
+    let left_out = read(left_out.filter(|set| !set.is_empty()))?;
     if let Some(extra) = granted_extras.missing_from(&asked).first() {
         bail!("the broker approved a grant with {extra}, which was not asked for");
     }
