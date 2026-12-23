@@ -117,6 +117,8 @@ WCAG AA contrast in both modes.
 - **Unreadable entry**. A damaged grant, request or rule keeps its place as a card with an
   Unreadable chip, its agent and id if they can be read, one sentence that says what is not
   known, and only the button that ends it. Without an id, a sentence says what to do instead.
+  The approval page of a request held up by such a grant is a finished state that names the
+  grant, links to Access and has Deny alone.
 - **Access**. Active now lists grants, their expiry, reason and live use.
   Show Auto-approved for an automatic decision and Rule linked for the
   original grant approved alongside a rule. Always approved lists saved

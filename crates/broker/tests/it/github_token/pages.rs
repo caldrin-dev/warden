@@ -11,6 +11,56 @@ use warden_broker_proto::github_permissions::PermissionSet;
 
 use super::{configured_on_fake, installation, resolved};
 
+/// The page beside a live grant that cannot be read has Deny alone, and the route it
+/// posts to denies although the grant stays damaged. Once denied, the link has no button.
+#[tokio::test]
+async fn a_request_beside_a_damaged_grant_can_be_denied_on_its_page() {
+    let (broker, _key, upstream) = configured_on_fake().await;
+    let damaged = super::approve(&broker, &upstream, "bot", Window::D30).await;
+    let request =
+        TestBroker::github_token_request("push more", Window::D7, &["example-owner/other-repo"]);
+    let (created, token) = broker.create_request("bot", request).await;
+    let pool = &broker.state().pool;
+    sqlx::query("UPDATE grants SET view = 'planted' WHERE id = ?")
+        .bind(&damaged)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    upstream.script_github_token(resolved(&broker, &[(1002, "example-owner/other-repo")]));
+    let link = format!("/approve/{token}");
+    let page = broker.get(&link).await;
+    assert_eq!(page.status, StatusCode::CONFLICT, "{}", page.body);
+    assert!(page.body.contains(&damaged), "{}", page.body);
+    assert!(!page.body.contains("planted"), "{}", page.body);
+    assert!(page.body.contains(r#"id="deny""#), "{}", page.body);
+    assert_eq!(page.body.matches("<button").count(), 1, "{}", page.body);
+
+    let denied = broker.deny(&token).await;
+    assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
+    assert_eq!(denied.json()["message"], "Denied.");
+    let stored: String = sqlx::query_scalar("SELECT status FROM requests WHERE id = ?")
+        .bind(created.id.as_str())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, "denied");
+    let entries = broker.audit_events("denied");
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["id"], json!(created.id));
+    let active: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM grants WHERE id = ? AND revoked_at IS NULL")
+            .bind(&damaged)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(active, 1, "denying leaves the damaged grant to the owner");
+
+    let page = broker.get(&link).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+    assert!(!page.body.contains("<button"), "{}", page.body);
+}
+
 #[tokio::test]
 async fn approval_page_names_app_installation_and_permissions() {
     let (broker, _key, upstream) = configured_on_fake().await;

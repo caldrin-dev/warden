@@ -371,7 +371,8 @@ async fn the_owner_pages_say_so_and_list_what_can_be_ended() {
             history.contains("Revoked while the server's clock was wrong"),
             "{history}"
         );
-        assert!(!history.contains("9999"), "{history}");
+        // The whole date: four digits could be a group of a fingerprint on the page.
+        assert!(!history.contains("9999-12-31"), "{history}");
     }
 
     let pending = page("/pending".to_owned()).await.body;

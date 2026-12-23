@@ -495,6 +495,29 @@ def check_decisions(browser, origin, check):
               and page.locator('#approval a[href="/pending"]').count() == 1
               and ("Jan 1, 2030" in receipt) == (action == "approve")
               and ("No rule added" in receipt) == (action == "approve"), receipt)
+
+    page.goto(origin + "/unreadable-grant.html")
+    posted = []
+    page.on("request", lambda request: posted.append(request.url) if request.method == "POST" else None)
+    page.locator("#deny").click()
+    page.locator(".receipt-status").wait_for()
+    receipt = page.locator("main").inner_text()
+    check("deny beside an unreadable grant replaces the message and the button",
+          "Denied." in receipt and "Cannot approve" not in receipt
+          and posted == [origin + "/unreadable-grant.html/deny"]
+          and page.title() == "Request denied · warden"
+          and not page.locator("main button").count()
+          and page.locator('main a[href="/pending"]').count() == 1
+          and page.locator('main a[href="/grants"]').count() == 1
+          and page.evaluate("document.activeElement.className") == "receipt-status", receipt)
+    page.unroute("**/deny")
+    page.route("**/deny", lambda route: route.fulfill(status=410, json={"error": "It expired."}))
+    page.goto(origin + "/unreadable-grant.html")
+    page.locator("#deny").click()
+    page.locator("#result.err").wait_for()
+    check("a refused denial beside an unreadable grant says why",
+          page.locator("#result").inner_text() == "It expired." and page.locator("#deny").is_enabled(),
+          page.locator("main").inner_text())
     page.close()
 
 

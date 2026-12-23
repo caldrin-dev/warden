@@ -1103,6 +1103,8 @@ These end the server at once, without a notification, because waiting does not h
 - a `WARDEN_DB_PATH` that is a symbolic link, a directory or anything else that is not a file;
 - a directory that others can write to or that belongs to someone else, and a missing directory if it
   is also that of the audience file, as `/data` is by default. warden checks this before each try.
+  A warning about the data directory that does not stop it is logged once, and again only when it
+  changes.
 
 ### If the server says the database was damaged
 
@@ -1135,7 +1137,8 @@ add or change them. The approval page of a request can still add one with **Alwa
 An agent's own lists leave out an entry that cannot be read, and give an error if none can be.
 While a live grant of an agent cannot be read, that agent gets no GitHub token, commit signature or
 release step, and you cannot approve one of these for it. Revoke the grant on **Access** to end
-that. Other agents are not affected. With a
+that. You can still deny its requests, on **Pending** or on their approval pages. Other agents are
+not affected. With a
 [GitHub permission file](github-app.md#file-managed-approvals), a rule that cannot be read stops the
 GitHub tokens of every agent until you remove it.
 

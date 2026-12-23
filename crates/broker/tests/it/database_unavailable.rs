@@ -4,10 +4,11 @@
 
 use std::cell::Cell;
 use std::fs::{self, Permissions};
-use std::io::{BufRead as _, BufReader};
+use std::io::{self, BufRead as _, BufReader};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sqlx::migrate::Migrator;
@@ -255,6 +256,78 @@ async fn a_directory_others_can_write_to_is_refused_when_it_appears_later() {
         .await;
     let error = opened.expect_err("the server refuses the directory");
     assert!(error.contains("mode 0777"), "{error}");
+}
+
+/// What the server logs, to count the warnings about its data directory.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Logs {
+    /// How many warnings said that others can list the directory, and how many that it
+    /// could not be checked.
+    fn directory_warnings(&self) -> [usize; 2] {
+        let text = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        [
+            "others can list the data directory",
+            "could not check the data directory's mode",
+        ]
+        .map(|warning| text.matches(warning).count())
+    }
+}
+
+impl io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_directory_warning_is_logged_again_only_when_it_changes() {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .with_ansi(false)
+        .finish();
+    // The test runtime is single-threaded, so all of it runs under this subscriber.
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let start = Start::new().await;
+    start.damage();
+    // With a file that is not its own, warden does not change the directory's mode.
+    fs::write(start.path("data/foreign"), "").unwrap();
+    let set_mode =
+        |mode| fs::set_permissions(start.path("data"), Permissions::from_mode(mode)).unwrap();
+    set_mode(0o755);
+    let opened = start
+        .run(async |now| {
+            let (expected, change): (_, &dyn Fn()) = match now {
+                0 => ([1, 0], &|| {}),
+                15 => ([1, 0], &|| set_mode(0o700)),
+                // Nothing to warn about: that is a change too.
+                30 => ([1, 0], &|| set_mode(0o755)),
+                45 => ([2, 0], &|| {
+                    fs::rename(start.path("data"), start.path("away")).unwrap();
+                }),
+                60 => ([2, 1], &|| {}),
+                75 => ([2, 1], &|| {
+                    fs::rename(start.path("away"), start.path("data")).unwrap();
+                }),
+                90 => ([3, 1], &|| start.restore()),
+                _ => panic!("the server did not open the backup"),
+            };
+            assert_eq!(logs.directory_warnings(), expected, "{now}");
+            change();
+        })
+        .await;
+    assert_restored(&opened.unwrap()).await;
+    assert_eq!(logs.directory_warnings(), [3, 1]);
 }
 
 #[tokio::test]
