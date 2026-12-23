@@ -25,10 +25,12 @@ LINT = [
     "check-plugin-version.sh",
     "python3 -I .github/scripts/docs_blocks.py",
     "test-sign-release.sh",
+    "python3 -I .github/scripts/inner_allow.py",
     (
         "CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --all-features --locked "
         "-- -D warnings"
     ),
+    "CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --locked -- -D warnings",
     "RUSTDOCFLAGS=-D warnings cargo doc --workspace --all-features --no-deps --locked",
 ]
 LINT_NAMES = [
@@ -39,7 +41,9 @@ LINT_NAMES = [
     "plugin-version",
     "docs-blocks",
     "sign-release",
+    "inner-allow",
     "clippy",
+    "clippy-shipped",
     "doc",
 ]
 TEST = [
