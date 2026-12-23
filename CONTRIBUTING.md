@@ -76,7 +76,7 @@ Coding agents have [their own rule](AGENTS.md#sign-off-dco).
 | Ordinary commit | Needs a well-formed `Signed-off-by` in the trailer block at the end of the message, with the commit author's address. The name is not compared. A line elsewhere in the message does not count. |
 | Clean merge of two parents, such as `gh pr update-branch` makes | Passes without a sign-off: its tree is exactly what git's merge produces, so it adds no work, and the commits it brings in are checked themselves. |
 | Merge with resolved conflicts or other changes of its own, or of more than two parents | Is new work, so it needs a sign-off like any commit. |
-| Dependabot's commit on a pull request Dependabot opened | Passes: a bot cannot certify anything, and the maintainer reviews the bump. The check takes the pull request's author from GitHub, because anyone can put Dependabot's address on a commit. A person's commit on that pull request needs a sign-off. |
+| Dependabot's commit on a pull request Dependabot opened | Passes: a bot cannot certify anything. The maintainer reviews the bump, or it [merges by itself](.github/workflows/dependabot-automerge.yml) as a small update that passed every required check. The check takes the pull request's author from GitHub, because anyone can put Dependabot's address on a commit. A person's commit on that pull request needs a sign-off. |
 
 The check shows that the statement was made. It does not prove who made it: a
 commit's author is whatever the committer typed.
