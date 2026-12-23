@@ -494,10 +494,11 @@ with [`WARDEN_GITHUB_UNUSED_DAYS`](configuration.md), or `0` to turn this off.
   `github_grant_unused_ended` entry. There is no notification.
 - **What the agent sees:** its next `git` or `gh` call says that the earlier grant went unused and
   asks you for a new one.
-- **A wrong clock on one side:** calls signed with a key are refused before warden looks at a
-  grant when the clocks of the server and the agent's machine differ by more than a minute. Those
-  calls do not count as use, so a grant can end while its agent keeps asking. It costs one new
-  approval once the clock is right.
+- **Refused calls:** a call refused before a grant is chosen and checked does not count as use, so
+  a grant can end while its agent keeps asking. Examples are a call signed with a key when the clocks
+  of the server and the agent's machine differ by more than a minute, and a call for a repository that
+  two grants with the same extra permissions cover. It costs one new approval once the cause is
+  fixed.
 
 ## Revoking
 

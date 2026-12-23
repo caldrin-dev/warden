@@ -7,6 +7,7 @@
 //! under those extras.
 
 use sqlx::Row as _;
+use sqlx::sqlite::SqliteRow;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::github_token::GrantRepository;
 use warden_broker_proto::release::RepoName;
@@ -69,6 +70,64 @@ const CALL_PERIOD_SECS: u32 = 60;
 /// The counter for [`TOKEN_CALLS`].
 pub(super) fn token_calls() -> AgentPeriods {
     AgentPeriods::new(TOKEN_CALLS, CALL_PERIOD_SECS)
+}
+
+/// An active GitHub token grant as its row says, for whatever repository.
+pub(super) struct StoredGithubGrant {
+    grant_id: Id,
+    grant: GithubTokenGrant,
+    /// See [`ActiveGithubToken::window_secs`].
+    window_secs: u64,
+    not_after: i64,
+    /// Whether an installation rule made it, for the permissions that one call named.
+    is_narrow: bool,
+    is_counted_unused: bool,
+}
+
+impl StoredGithubGrant {
+    /// Read `row`, one of `agent`'s [`Requests::active_rows`], strictly.
+    ///
+    /// # Errors
+    /// Any column that cannot be read.
+    fn read(agent: &AgentName, row: &SqliteRow) -> Result<Self, RequestError> {
+        let is_narrow = row
+            .try_get::<String, _>("request_slot")?
+            .starts_with(&format!("{agent}|installation|"));
+        let view: String = row.try_get("view")?;
+        let view = super::stored_view(&view)?;
+        // The longest any of the stored bounds says: the row's window, its
+        // `not_before` and `not_after` columns (which decide whether the grant
+        // is active), and the view's, so that a row changed since approval in
+        // any one of them cannot shorten what the recheck at mint measures.
+        let window: i64 = row.try_get("window_secs")?;
+        let not_before: i64 = row.try_get("not_before")?;
+        let not_after: i64 = row.try_get("not_after")?;
+        let window_secs = [
+            window,
+            not_after.saturating_sub(not_before),
+            view.not_after.saturating_sub(view.not_before),
+            not_after.saturating_sub(view.not_before),
+            view.not_after.saturating_sub(not_before),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0)
+        .max(0)
+        .unsigned_abs();
+        let GrantAccess::GithubToken(grant) = view.access else {
+            return Err(RequestError::Corrupt(
+                "GitHub token grant changed kind".to_owned(),
+            ));
+        };
+        Ok(Self {
+            grant_id: parse(row, "id")?,
+            grant,
+            window_secs,
+            not_after,
+            is_narrow,
+            is_counted_unused: row.try_get("counted_unused")?,
+        })
+    }
 }
 
 impl Requests {
@@ -149,9 +208,8 @@ impl Requests {
     /// rather than pick one.
     ///
     /// # Errors
-    /// Storage failures or an unreadable stored grant (a covering grant whose
-    /// permissions or extras cannot be read refuses, rather than being passed over
-    /// for another): the caller refuses.
+    /// Storage failures or an unreadable active grant of `agent`, whatever it covers (it
+    /// refuses, rather than being passed over for another): the caller refuses.
     pub async fn active_github_token_for(
         &self,
         agent: &AgentName,
@@ -161,6 +219,23 @@ impl Requests {
         self.github_lookup(agent, repository, wanted, None).await
     }
 
+    /// Every active GitHub token grant of `agent`, each read strictly. Both the lookup of a
+    /// token call and the check for unused grants (see `unused`) go by this, so that they
+    /// agree on whether the agent can get a token at all.
+    ///
+    /// # Errors
+    /// Storage failures; any active grant that cannot be read, whichever is asked for.
+    pub(super) async fn stored_github_grants(
+        &self,
+        agent: &AgentName,
+    ) -> Result<Vec<StoredGithubGrant>, RequestError> {
+        self.active_rows(agent, "github_token")
+            .await?
+            .iter()
+            .map(|row| StoredGithubGrant::read(agent, row))
+            .collect()
+    }
+
     pub(crate) async fn github_lookup(
         &self,
         agent: &AgentName,
@@ -168,72 +243,37 @@ impl Requests {
         wanted: Option<&PermissionSet>,
         scheduled: Option<warden_broker_proto::github_token::ReadProfile>,
     ) -> Result<GithubLookup, RequestError> {
-        let mut grants = Vec::new();
-        for row in self.active_rows(agent, "github_token").await? {
-            // An explicit narrow mint must never become the git helper's default.
-            let narrow = row
-                .try_get::<String, _>("request_slot")?
-                .starts_with(&format!("{agent}|installation|"));
-            if wanted.is_none() && narrow {
-                continue;
-            }
-            let view: String = row.try_get("view")?;
-            let view = super::stored_view(&view)?;
-            // The longest any of the stored bounds says: the row's window, its
-            // `not_before` and `not_after` columns (which decide whether the grant
-            // is active), and the view's, so that a row changed since approval in
-            // any one of them cannot shorten what the recheck at mint measures.
-            let window: i64 = row.try_get("window_secs")?;
-            let not_before: i64 = row.try_get("not_before")?;
-            let not_after: i64 = row.try_get("not_after")?;
-            let window_secs = [
-                window,
-                not_after.saturating_sub(not_before),
-                view.not_after.saturating_sub(view.not_before),
-                not_after.saturating_sub(view.not_before),
-                view.not_after.saturating_sub(not_before),
-            ]
-            .into_iter()
-            .max()
-            .unwrap_or(0)
-            .max(0)
-            .unsigned_abs();
-            let GrantAccess::GithubToken(grant) = view.access else {
-                return Err(RequestError::Corrupt(
-                    "GitHub token grant changed kind".to_owned(),
-                ));
-            };
-            if grant.scheduled == scheduled {
-                grants.push((
-                    parse::<Id>(&row, "id")?,
-                    grant,
-                    window_secs,
-                    not_after,
-                    narrow,
-                    row.try_get::<bool, _>("counted_unused")?,
-                ));
-            }
-        }
+        let mut grants = self.stored_github_grants(agent).await?;
+        // An explicit narrow mint must never become the git helper's default.
+        grants.retain(|held| {
+            held.grant.scheduled == scheduled && (wanted.is_some() || !held.is_narrow)
+        });
         let ids: Vec<u64> = grants
             .iter()
-            .filter_map(|(_, grant, ..)| grant.repositories.covering(repository))
+            .filter_map(|held| held.grant.repositories.covering(repository))
             .map(|found| found.id)
             .collect();
         let mut candidates = Vec::new();
-        for (grant_id, grant, window_secs, not_after, narrow, is_counted_unused) in grants {
-            let found = grant.repositories.covering(repository).or_else(|| {
-                grant
-                    .repositories
+        for held in grants {
+            let repositories = &held.grant.repositories;
+            let found = repositories.covering(repository).or_else(|| {
+                repositories
                     .list()
                     .iter()
-                    .find(|held| ids.contains(&held.id))
+                    .find(|other| ids.contains(&other.id))
             });
             let Some(found) = found.cloned() else {
                 continue;
             };
-            let mut candidate = Candidate::new(grant_id, grant, found, window_secs, not_after)?;
-            candidate.narrow = narrow;
-            candidate.is_counted_unused = is_counted_unused;
+            let mut candidate = Candidate::new(
+                held.grant_id,
+                held.grant,
+                found,
+                held.window_secs,
+                held.not_after,
+            )?;
+            candidate.narrow = held.is_narrow;
+            candidate.is_counted_unused = held.is_counted_unused;
             candidates.push(candidate);
         }
         let picked = match pick(&candidates, wanted) {

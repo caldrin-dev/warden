@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use warden_broker_proto::{Id, Window};
 
-use super::{CHECK_EVERY, DAY_SECS, RunTime, limit_secs, stored_run_time};
+use super::{CHECK_EVERY, DAY_SECS, RunTime, begin, end_due, limit_secs, stored_run_time};
 use crate::requests::{Clock as _, FAR_FUTURE, GithubLookup, Requests};
 use crate::testkit::{TestBroker, github_app_key};
 
@@ -183,25 +183,80 @@ async fn a_damaged_or_missing_count_starts_again() {
 /// unused by choice. Another agent's ends all the same.
 #[tokio::test]
 async fn a_damaged_grant_starts_its_agents_counts_again() {
-    let (broker, requests, grant) = counted().await;
-    broker.add_agent("other").await;
-    let others = broker.insert_scoped_github_grant("other", &[REPO]).await;
-    let damaged = broker
-        .insert_scoped_github_grant("bot", &[("example-owner/homebrew-tap", 1002)])
-        .await;
-    assert_eq!(requests.end_unused_after(CHECK_EVERY).await.unwrap(), 0);
-    sqlx::query("UPDATE grants SET view = 'planted' WHERE id = ?")
-        .bind(damaged.as_str())
-        .execute(&requests.pool)
+    for damage in [
+        "UPDATE grants SET view = 'planted' WHERE id = ?",
+        "UPDATE grants SET not_before = 'planted' WHERE id = ?",
+        "UPDATE grants SET not_after = 'planted' WHERE id = ?",
+        "UPDATE grants SET window_secs = 'planted' WHERE id = ?",
+        "UPDATE requests SET dedupe_key = x'00' \
+         WHERE id = (SELECT request_id FROM grants WHERE id = ?)",
+        "UPDATE grants SET id = 'planted' WHERE id = ?",
+    ] {
+        let (broker, requests, grant) = counted().await;
+        broker.add_agent("other").await;
+        let others = broker.insert_scoped_github_grant("other", &[REPO]).await;
+        let damaged = broker
+            .insert_scoped_github_grant("bot", &[("example-owner/homebrew-tap", 1002)])
+            .await;
+        assert_eq!(requests.end_unused_after(CHECK_EVERY).await.unwrap(), 0);
+        let changed = sqlx::query(damage)
+            .bind(damaged.as_str())
+            .execute(&requests.pool)
+            .await
+            .unwrap();
+        assert_eq!(changed.rows_affected(), 1, "{damage}");
+        let agent = "bot".parse().unwrap();
+        let repository = REPO.0.to_owned().try_into().unwrap();
+        let call = requests.active_github_token_for(&agent, &repository, None);
+        assert!(call.await.is_err(), "{damage}");
+
+        let ended = requests.end_unused_after(days(14)).await;
+        assert!(matches!(ended, Ok(1)), "{damage}: {ended:?}");
+        assert_eq!(
+            ended_by(&requests, &others).await.as_deref(),
+            Some("unused"),
+            "{damage}"
+        );
+        assert_eq!(ended_by(&requests, &grant).await, None, "{damage}");
+        let live_and_uncounted: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM grants \
+             WHERE agent = 'bot' AND revoked_at IS NULL AND unused_from IS NULL",
+        )
+        .fetch_one(&requests.pool)
         .await
         .unwrap();
-    assert_eq!(requests.end_unused_after(days(14)).await.unwrap(), 1);
-    assert_eq!(
-        ended_by(&requests, &others).await.as_deref(),
-        Some("unused")
-    );
-    assert_eq!(ended_by(&requests, &grant).await, None);
-    assert_eq!(ended_by(&requests, &damaged).await, None);
+        assert_eq!(live_and_uncounted, 2, "{damage}");
+    }
+}
+
+/// What the check for grants that can be read does not see, such as damage done just after
+/// it: the agent with the damaged row keeps every grant, and the others' still end.
+#[tokio::test]
+async fn an_unreadable_grant_puts_off_the_end_for_its_agent_only() {
+    for column in ["id", "view"] {
+        let (broker, requests, grant) = counted().await;
+        broker.add_agent("other").await;
+        let others = broker.insert_scoped_github_grant("other", &[REPO]).await;
+        broker.insert_scoped_github_grant("bot", &[REPO]).await;
+        assert_eq!(requests.end_unused_after(CHECK_EVERY).await.unwrap(), 0);
+        let mut damage = sqlx::QueryBuilder::new("UPDATE grants SET ");
+        damage.push(column).push(" = 'planted' WHERE id NOT IN (");
+        damage.push_bind(grant.as_str()).push(", ");
+        damage.push_bind(others.as_str()).push(")");
+        let changed = damage.build().execute(&requests.pool).await.unwrap();
+        assert_eq!(changed.rows_affected(), 1, "{column}");
+
+        let secs = stored(&requests).await.unwrap() + 14 * DAY_SECS;
+        let mut tx = begin(&requests.pool).await.unwrap();
+        let ended = end_due(&mut tx, 14, secs, broker.clock.now())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(ended.events.len(), 1, "{column}");
+        let by = ended_by(&requests, &others).await;
+        assert_eq!(by.as_deref(), Some("unused"), "{column}");
+        assert_eq!(ended_by(&requests, &grant).await, None, "{column}");
+    }
 }
 
 #[tokio::test]

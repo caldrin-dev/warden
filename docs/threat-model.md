@@ -1527,10 +1527,11 @@ What holds:
   call now and then, until the end you approved. Whatever is unclear, such as a damaged count, a
   damaged grant of the agent or a time when the check cannot run, makes a grant end later, never
   earlier. That gives no access by itself, as each use is still checked. The exception is a call
-  refused before its grant is looked up, as when the server's clock or the agent's is wrong by more
-  than a minute: it does not count as use, so a grant can end although its agent keeps asking. The
-  cost is one new approval. The agent is told that its own last grant for the repository went
-  unused, and nothing about other agents. Each end is recorded as `github_grant_unused_ended`.
+  refused before a grant is chosen and checked, as when the server's clock or the agent's is wrong by
+  more than a minute, or when two grants with the same extra permissions cover the repository: it does
+  not count as use, so a grant can end although its agent keeps asking. The cost is one new
+  approval. The agent is told that its own last grant for the repository went unused, and nothing
+  about other agents. Each end is recorded as `github_grant_unused_ended`.
 - **Git-lfs is not supported through the helper.** It sends paths that warden does not take
   for a repository, so it gets no token, rather than a token for a guessed one.
 - **It fails closed.** A database that cannot be read, an App that cannot be read, a grant

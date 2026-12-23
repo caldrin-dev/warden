@@ -10,8 +10,11 @@
 //! than its limit and never earlier. That keeps no access open that anything else would
 //! refuse: each use is still checked by itself, and the grant's own end still holds.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
+use futures_util::TryStreamExt as _;
+use sqlx::sqlite::SqliteRow;
 use sqlx::{Row as _, Sqlite, SqliteConnection, Transaction};
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::release::RepoName;
@@ -151,9 +154,43 @@ struct Ended {
     requests: Vec<Id>,
 }
 
+/// A grant whose unused time has reached its limit.
+struct Due {
+    grant_id: Id,
+    agent: AgentName,
+    unused: i64,
+    limit: i64,
+}
+
+impl Due {
+    /// Read `row`, one of those that [`end_due`] selects, when the setting is `days`.
+    /// `None` if the grant has time left or is of another kind.
+    ///
+    /// # Errors
+    /// Any column that cannot be read.
+    fn read(row: &SqliteRow, days: u32) -> Result<Option<Self>, RequestError> {
+        let view: String = row.try_get("view")?;
+        let GrantAccess::GithubToken(grant) = stored_view(&view)?.access else {
+            return Ok(None);
+        };
+        let is_sensitive = github_permissions_of(&grant)?.sensitive().next().is_some();
+        let due = Self {
+            grant_id: parse(row, "id")?,
+            agent: parse(row, "agent")?,
+            unused: row.try_get("unused")?,
+            limit: limit_secs(days, is_sensitive),
+        };
+        Ok((due.unused >= due.limit).then_some(due))
+    }
+}
+
 /// End the counted grants whose unused time at `secs` has reached their limit. A grant of
 /// an agent with a pending request is left for a later check: the approval page binds the
-/// grants it replaces, so ending one now would refuse the approval.
+/// grants it replaces, so ending one now would refuse the approval. So is every grant of
+/// an agent with a row here that cannot be read; the other agents' grants end all the same.
+///
+/// # Errors
+/// Storage failures.
 async fn end_due(
     tx: &mut Transaction<'static, Sqlite>,
     days: u32,
@@ -171,37 +208,42 @@ async fn end_due(
     .bind(limit_secs(days, true))
     .fetch_all(&mut **tx)
     .await?;
+    let mut all_due = Vec::new();
+    let mut skipped = HashSet::new();
+    for row in &rows {
+        match Due::read(row, days) {
+            Ok(Some(due)) => all_due.push((due, row)),
+            Ok(None) => {}
+            Err(e) => {
+                let agent = row.try_get::<String, _>("agent").unwrap_or_default();
+                tracing::error!(error = %e, %agent, "an unused grant cannot be read; none of its agent's ends");
+                skipped.insert(agent);
+            }
+        }
+    }
     let mut ended = Ended {
         events: Vec::new(),
         requests: Vec::new(),
     };
-    for row in &rows {
-        let view: String = row.try_get("view")?;
-        let GrantAccess::GithubToken(grant) = stored_view(&view)?.access else {
-            continue;
-        };
-        let is_sensitive = github_permissions_of(&grant)?.sensitive().next().is_some();
-        let limit = limit_secs(days, is_sensitive);
-        let unused: i64 = row.try_get("unused")?;
-        if unused < limit {
+    for (due, row) in all_due {
+        if skipped.contains(due.agent.as_str()) {
             continue;
         }
-        let grant_id: Id = parse(row, "id")?;
         sqlx::query(
             "UPDATE grants SET revoked_at = ?1, revoked_by = ?2, unused_secs = ?3 WHERE id = ?4",
         )
         .bind(now)
         .bind(UNUSED)
-        .bind(unused)
-        .bind(grant_id.as_str())
+        .bind(due.unused)
+        .bind(due.grant_id.as_str())
         .execute(&mut **tx)
         .await?;
         ended.requests.extend(revoke_request_of(tx, row).await?);
         ended.events.push(AuditEvent::GithubGrantUnusedEnded {
-            grant_id,
-            agent: parse(row, "agent")?,
-            unused_secs: unused.unsigned_abs(),
-            limit_secs: limit.unsigned_abs(),
+            grant_id: due.grant_id,
+            agent: due.agent,
+            unused_secs: due.unused.unsigned_abs(),
+            limit_secs: due.limit.unsigned_abs(),
         });
     }
     Ok(ended)
@@ -294,7 +336,7 @@ impl Requests {
             let Ok(agent) = parse::<AgentName>(row, "agent") else {
                 continue;
             };
-            if self.active_rows(&agent, "github_token").await.is_ok() {
+            if self.stored_github_grants(&agent).await.is_ok() {
                 able.push(agent.to_string());
             }
         }
@@ -344,18 +386,33 @@ impl Requests {
         wanted: Option<&PermissionSet>,
     ) -> Result<bool, RequestError> {
         let now = self.clock.now();
-        let rows = sqlx::query(concat!(
+        // An agent can be refused often, and most never had a grant that went unused: this
+        // tells without reading any view. What ended before the first that did cannot
+        // change the answer.
+        let first_unused: Option<i64> = sqlx::query_scalar(
+            "SELECT MIN(revoked_at) FROM grants \
+             WHERE agent = ?1 AND revoked_by = ?2 AND revoked_at <= ?3 AND revoked_at > ?4",
+        )
+        .bind(agent.as_str())
+        .bind(UNUSED)
+        .bind(now)
+        .bind(now.saturating_sub(TOLD_FOR_SECS))
+        .fetch_one(&self.pool)
+        .await?;
+        let Some(first_unused) = first_unused else {
+            return Ok(false);
+        };
+        let mut rows = sqlx::query(concat!(
             "SELECT view, revoked_by, COALESCE(revoked_at, not_after) AS ended FROM grants \
-             WHERE agent = ?1 AND ended <= ?2 AND ended > ?3 AND ",
+             WHERE agent = ?1 AND ended <= ?2 AND ended >= ?3 AND ",
             access_field!("view", "kind"),
             " = 'github_token' ORDER BY ended DESC, rowid DESC"
         ))
         .bind(agent.as_str())
         .bind(now)
-        .bind(now.saturating_sub(TOLD_FOR_SECS))
-        .fetch_all(&self.pool)
-        .await?;
-        for row in &rows {
+        .bind(first_unused)
+        .fetch(&self.pool);
+        while let Some(row) = rows.try_next().await? {
             let view: String = row.try_get("view")?;
             let GrantAccess::GithubToken(grant) = stored_view(&view)?.access else {
                 continue;
