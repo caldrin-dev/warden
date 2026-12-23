@@ -62,9 +62,9 @@ fn no_wanted_picks_the_least_privileged() {
 }
 
 #[test]
-fn a_grant_without_the_whole_default_is_last_when_nothing_is_wanted() {
+fn a_trimmed_grant_is_last_when_nothing_is_wanted() {
     let mut part = candidate(1, "contents:write", None, 100);
-    part.lacks_default = true;
+    part.trimmed = true;
     // Even after a sensitive one, whose extra no plain token gets.
     let full = candidate(2, SENSITIVE, Some("workflows:write"), 200);
     let both = [part.clone(), full];
@@ -73,7 +73,7 @@ fn a_grant_without_the_whole_default_is_last_when_nothing_is_wanted() {
     // Alone it serves, and among several such the order is the usual one.
     assert_eq!(picked(&pick(&both[..1], None)), id(1));
     let mut wider = candidate(3, EVERYDAY, Some("pull_requests:write"), 50);
-    wider.lacks_default = true;
+    wider.trimmed = true;
     assert_eq!(picked(&pick(&[wider, part], None)), id(1));
 }
 

@@ -258,6 +258,22 @@ async fn a_changed_or_missing_record_refuses_the_grant() {
 /// and can go on once it is revoked.
 #[tokio::test]
 async fn a_grant_without_its_record_is_named_to_the_owner() {
+    is_named_after("DELETE FROM trimmed_approvals").await;
+}
+
+/// The same when what was left out before cannot be read, though the grant is what its
+/// record says.
+#[tokio::test]
+async fn a_grant_with_an_unreadable_left_out_is_named_to_the_owner() {
+    is_named_after(
+        "UPDATE github_permissions SET left_out = 'planted' \
+         WHERE request_id IN (SELECT request_id FROM grants)",
+    )
+    .await;
+}
+
+/// `change` damages the only grant while a request for another repository waits.
+async fn is_named_after(change: &'static str) {
     let mut asked = Asked::new().await;
     let grant = asked.approve(&choice(&[1], &["contents:write"])).await;
     let grant = grant["grant_id"].as_str().unwrap();
@@ -271,7 +287,7 @@ async fn a_grant_without_its_record_is_named_to_the_owner() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let target = asked.broker.page_target_digest(&token).await;
 
-    change_rows(&asked.broker, "DELETE FROM trimmed_approvals").await;
+    change_rows(&asked.broker, change).await;
     let page = asked.broker.get(&path).await;
     let begun = asked
         .broker

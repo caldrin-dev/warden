@@ -10,7 +10,6 @@ use warden_broker_proto::github_token::{
 };
 use warden_broker_proto::{Access, GrantAccess, Id};
 
-use super::trimmed::NeverGranted;
 use super::{RequestError, Requests};
 use crate::policy::GithubPermissionPolicy;
 
@@ -27,9 +26,10 @@ pub struct StoredPermissions {
     /// The extras the default did not cover then, in name order, never
     /// `metadata:read`.
     pub beyond_default: Vec<Permission>,
-    /// The permissions of the default that a renewal does not ask for, in name order,
-    /// because the owner left them out of the grant it renews or of one before that.
-    /// None has the name of one in `full`.
+    /// What a renewal does not ask for, in name order, because the owner left it out of
+    /// the grant it renews or of one before that: at the level asked then, and whether the
+    /// default has the name or not, as it may have it at a later renewal. None has the
+    /// name of one in `full`.
     pub left_out_before: Vec<Permission>,
 }
 
@@ -183,10 +183,23 @@ pub(super) fn full_set(
     })
 }
 
-/// What a renewal asks for: `default` and `extras`, those of the grant, without what the
-/// owner left out on the way to that grant and `default` has now. It is left out by name:
+/// The permissions of `default`, at its level, whose name is one in `left_out`: what a
+/// renewal goes without, and what its page tells of the owner's earlier choices.
+pub(super) fn left_out_of_default(
+    default: &PermissionSet,
+    left_out: &[Permission],
+) -> Vec<Permission> {
+    default
+        .iter()
+        .filter(|p| left_out.iter().any(|left| left.name() == p.name()))
+        .collect()
+}
+
+/// What a renewal asks for: `default` and `extras`, those of the grant, without
+/// `left_out`, what the owner left out on the way to that grant. It is left out by name:
 /// neither a level the owner changed since nor an extra that has joined the default brings
-/// it back.
+/// it back. All of it is kept with the request, also what `default` does not hold now, for
+/// the renewals after this one.
 ///
 /// # Errors
 /// [`RequestError::Rejected`] when that leaves nothing of the default and there are no
@@ -194,23 +207,17 @@ pub(super) fn full_set(
 fn renewal_set(
     default: &PermissionSet,
     extras: Option<&PermissionSet>,
-    never: &NeverGranted,
+    left_out: &[Permission],
 ) -> Result<StoredPermissions, RequestError> {
-    let in_default = |p: &&Permission| default.iter().any(|d| d.name() == p.name());
-    let mut left_out_before = never.default.clone();
-    left_out_before.extend(never.extras.iter().filter(in_default).cloned());
-    left_out_before.sort_by(|a, b| a.name().cmp(b.name()));
-    let kept: Vec<Permission> = default
-        .iter()
-        .filter(|p| !left_out_before.iter().any(|left| left.name() == p.name()))
-        .collect();
+    let without = left_out_of_default(default, left_out);
+    let kept: Vec<Permission> = default.iter().filter(|p| !without.contains(p)).collect();
     let names = kept.iter().map(Permission::name).collect();
     let set = full_set(&super::choice::only(default, &names)?, extras)?;
     if set.full.is_only_metadata() && !default.is_only_metadata() {
         return Err(RequestError::Rejected(NOTHING_TO_RENEW.to_owned()));
     }
     Ok(StoredPermissions {
-        left_out_before,
+        left_out_before: left_out.to_vec(),
         ..set
     })
 }
@@ -268,8 +275,8 @@ pub(super) fn parse_list(text: &str) -> Option<Vec<Permission>> {
         .then_some(list)
 }
 
-/// Read the default permissions left out of a renewal that asks for `asked`, as [`store`]
-/// wrote them. `None` for any other text, or when one has the name of one asked for.
+/// Read what is left out of a renewal that asks for `asked`, as [`store`] wrote it. `None`
+/// for any other text, or when one has the name of one asked for.
 pub(super) fn parse_left_out(text: &str, asked: &PermissionSet) -> Option<Vec<Permission>> {
     parse_list(text).filter(|list| {
         !asked
@@ -374,7 +381,7 @@ impl Requests {
     /// The permissions a renewal of a grant to `access` gets: the owner's current
     /// default and the extras `access` names, so that renewals follow the default
     /// and a narrowed default never strands a grant stored before permission sets, but
-    /// none that the owner left out before, which are in `never`. The
+    /// none that the owner left out before, which are in `left_out` in name order. The
     /// extras are not checked against the allowlist, so that the approval page can
     /// say which one is no longer allowed. `None` for access that holds no GitHub
     /// token permissions.
@@ -385,7 +392,7 @@ impl Requests {
     pub(super) async fn renewal_permissions(
         &self,
         access: &Access,
-        never: &NeverGranted,
+        left_out: &[Permission],
     ) -> Result<Option<StoredPermissions>, RequestError> {
         match access {
             Access::GithubToken(github) => {
@@ -398,7 +405,7 @@ impl Requests {
                 Ok(Some(renewal_set(
                     &policy.default,
                     github.extra_permissions.as_ref(),
-                    never,
+                    left_out,
                 )?))
             }
             _ => Ok(None),
@@ -494,11 +501,8 @@ mod tests {
 
     #[test]
     fn a_renewal_asks_for_the_default_without_what_was_left_out() {
-        let never = NeverGranted {
-            default: list("issues:write"),
-            extras: list("actions:write,checks:write"),
-        };
-        for (default, asked, full, beyond, left_out) in [
+        let left_out = list("actions:write,checks:write,issues:write");
+        for (default, asked, full, beyond, of_default) in [
             (
                 "contents:write,issues:write",
                 None,
@@ -506,28 +510,27 @@ mod tests {
                 "",
                 "issues:write",
             ),
-            // By name, whatever the level is now, and kept when it is not in the default.
+            // By name, whatever the level is now.
             (
                 "contents:write,issues:read",
                 None,
                 "contents:write,metadata:read",
                 "",
-                "issues:write",
+                "issues:read",
             ),
             (
                 "contents:write",
                 Some("statuses:read"),
                 "contents:write,metadata:read,statuses:read",
                 "statuses:read",
-                "issues:write",
+                "",
             ),
-            // An extra that was left out, once the default has its name.
             (
                 "checks:read,contents:write",
                 None,
                 "contents:write,metadata:read",
                 "",
-                "checks:write,issues:write",
+                "checks:read",
             ),
             // Only the extras are left.
             (
@@ -539,13 +542,17 @@ mod tests {
             ),
         ] {
             let asked = asked.map(extras);
-            let set = renewal_set(&extras(default), asked.as_ref(), &never).unwrap();
+            let default = extras(default);
+            let set = renewal_set(&default, asked.as_ref(), &left_out).unwrap();
             assert_eq!(set.full.to_string(), full, "{default}");
             assert_eq!(written(&set.beyond_default), beyond, "{default}");
-            assert_eq!(written(&set.left_out_before), left_out, "{default}");
+            // Kept whole, whatever the default holds of it.
+            assert_eq!(set.left_out_before, left_out, "{default}");
+            let told = left_out_of_default(&default, &left_out);
+            assert_eq!(written(&told), of_default, "{default}");
         }
         assert!(matches!(
-            renewal_set(&extras("checks:read,issues:write"), None, &never),
+            renewal_set(&extras("checks:read,issues:write"), None, &left_out),
             Err(RequestError::Rejected(why)) if why == NOTHING_TO_RENEW
         ));
     }

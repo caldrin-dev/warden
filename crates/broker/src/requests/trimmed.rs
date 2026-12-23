@@ -177,11 +177,10 @@ pub(super) async fn store(
 
 /// The columns of a grant's row that hold its repositories as approved, for
 /// [`validate`]: what the request asked for, and what the owner kept of it. With them,
-/// for [`never_granted`], what the request added to the default and left out of it.
+/// for [`never_granted`], what the request did not ask for again.
 macro_rules! approved_part {
     () => {
-        "(SELECT beyond_default FROM github_permissions WHERE request_id = grants.request_id) AS approved_beyond, \
-         (SELECT left_out FROM github_permissions WHERE request_id = grants.request_id) AS approved_left_out, \
+        "(SELECT left_out FROM github_permissions WHERE request_id = grants.request_id) AS approved_left_out, \
          (SELECT resolution FROM github_repositories WHERE request_id = grants.request_id) AS approved_resolution, \
          (SELECT json_extract(body, '$.access.repositories') FROM requests WHERE id = grants.request_id) AS approved_names, \
          (SELECT permissions FROM trimmed_approvals WHERE request_id = grants.request_id) AS trimmed_permissions, \
@@ -255,42 +254,29 @@ pub(super) fn validate(
     }
 }
 
-/// The permissions the owner left out on the way to a grant: when approving its request,
-/// and when approving the grants it renews. The grant holds none of these names.
-#[derive(Debug, Default)]
-pub(super) struct NeverGranted {
-    /// Those of the owner's default, as it was when they were left out.
-    pub default: Vec<Permission>,
-    /// The extras of its request. The default had none of these at the level asked; it may
-    /// have had one at a lower level, which nothing stored tells.
-    pub extras: Vec<Permission>,
-}
-
-/// What was left out on the way to the grant in `row`, which passed [`validate`].
+/// The permissions the owner left out on the way to the grant in `row`, which passed
+/// [`validate`]: when approving its request, and when approving the grants it renews. In
+/// name order, each at the level asked then, extras and permissions of the default alike.
+/// The grant holds none of these names.
 ///
 /// # Errors
 /// [`RequestError::Corrupt`] when any of it is not what this version writes.
-pub(super) fn never_granted(row: &SqliteRow) -> Result<NeverGranted, RequestError> {
+pub(super) fn never_granted(row: &SqliteRow) -> Result<Vec<Permission>, RequestError> {
     let text = |column: &str| row.try_get::<Option<String>, _>(column);
-    let mut never = NeverGranted::default();
+    let mut never = Vec::new();
     if let Some(left_out) = text("approved_left_out")? {
         let asked = text("approved_github")?.ok_or_else(differs)?;
         let asked = PermissionSet::parse(&asked).map_err(|_| differs())?;
-        never.default = parse_left_out(&left_out, &asked).ok_or_else(differs)?;
+        never = parse_left_out(&left_out, &asked).ok_or_else(differs)?;
     }
     let Some(withheld) = text("trimmed_withheld")? else {
         return Ok(never);
     };
     let withheld: Withheld = serde_json::from_str(&withheld)?;
     let withheld = parse_list(withheld.permissions.as_deref().unwrap_or_default());
-    // A request from before permission sets added nothing to the default.
-    let beyond = parse_list(&text("approved_beyond")?.unwrap_or_default()).ok_or_else(differs)?;
-    let (extras, default): (Vec<_>, Vec<_>) = withheld
-        .ok_or_else(differs)?
-        .into_iter()
-        .partition(|p| beyond.contains(p));
-    never.default.extend(default);
-    never.extras = extras;
+    // The request asked for these, so none has the name of one left out before it.
+    never.extend(withheld.ok_or_else(differs)?);
+    never.sort_by(|a, b| a.name().cmp(b.name()));
     Ok(never)
 }
 
