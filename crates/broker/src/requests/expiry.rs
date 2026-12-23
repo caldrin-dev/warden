@@ -64,7 +64,7 @@ impl Requests {
     pub async fn sweep_expired(&self) -> Result<u64, RequestError> {
         crate::delegate::expire(&self.pool, self.clock.as_ref()).await?;
         let expired = self.expire_due(Scope::All).await?;
-        u64::try_from(expired.len()).map_err(|_| RequestError::Internal("count out of range"))
+        u64::try_from(expired).map_err(|_| RequestError::Internal("count out of range"))
     }
 
     /// Forget the nonces of signed requests whose retention has ended (see
@@ -91,7 +91,8 @@ impl Requests {
         Ok(crate::signed::sweep_nonces(&self.pool, now).await?)
     }
 
-    pub(super) async fn expire_due(&self, scope: Scope) -> Result<Vec<Id>, RequestError> {
+    /// Expire the pending requests of `scope` past their deadline. Returns how many.
+    pub(super) async fn expire_due(&self, scope: Scope) -> Result<usize, RequestError> {
         let this = self.clone();
         detached(&self.background, async move {
             this.expire_due_now(&scope).await
@@ -99,9 +100,9 @@ impl Requests {
         .await
     }
 
-    async fn expire_due_now(&self, scope: &Scope) -> Result<Vec<Id>, RequestError> {
+    async fn expire_due_now(&self, scope: &Scope) -> Result<usize, RequestError> {
         let Some(now) = self.clock.usable_now() else {
-            return Ok(Vec::new());
+            return Ok(0);
         };
         let mut tx = begin(&self.pool).await?;
         let query = match scope {
@@ -123,25 +124,30 @@ impl Requests {
             .bind(now)
             .bind(id.as_str()),
         };
-        let ids = query
-            .fetch_all(&mut *tx)
-            .await?
-            .iter()
-            .map(|row| parse(row, "id"))
-            .collect::<Result<Vec<Id>, _>>()?;
-        if ids.is_empty() {
-            return Ok(ids);
+        let rows = query.fetch_all(&mut *tx).await?;
+        if rows.is_empty() {
+            return Ok(0);
         }
-        let events = ids
-            .iter()
-            .map(|id| AuditEvent::Expired { id: id.clone() })
-            .collect();
+        let mut events = Vec::new();
+        let mut ids = Vec::new();
+        for row in &rows {
+            // One whose id is damaged expires like the others. Nobody waits for it.
+            events.push(if let Ok(id) = parse::<Id>(row, "id") {
+                ids.push(id.clone());
+                AuditEvent::Expired { id }
+            } else {
+                AuditEvent::Error {
+                    context: "expiry".to_owned(),
+                    message: "a pending request expired, but its id is damaged".to_owned(),
+                }
+            });
+        }
         let entries = commit_with_entries(tx, events, now).await?;
         self.settle_entries(&entries).await;
         for id in &ids {
             self.bus.publish(id);
         }
-        Ok(ids)
+        Ok(rows.len())
     }
 }
 

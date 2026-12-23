@@ -9,7 +9,7 @@
 
 use sqlx::Row as _;
 use sqlx::sqlite::SqliteRow;
-use sqlx::{Sqlite, Transaction};
+use sqlx::{Sqlite, SqliteConnection, Transaction};
 use url::Url;
 use warden_broker_proto::github_token::GrantScope;
 use warden_broker_proto::{
@@ -20,8 +20,9 @@ use super::create::Attached;
 use super::decide::{Ending, check_recorded, end_grants};
 use super::github_permissions::{extras_slot, grant_extras, snapshot, validate_snapshot};
 use super::github_scope::{Resolution, resolution_of};
+use super::grants::access_field;
 use super::transition::detached;
-use super::{RequestError, Requests, Scope, approval_token, begin, parse};
+use super::{RequestError, Requests, Scope, approval_token, begin, parse, stored_view};
 use crate::audit::{AuditEvent, bounded_text};
 use crate::github_app;
 use crate::notify::Doorbell;
@@ -37,17 +38,23 @@ const NOTICE_SECS: i64 = 3 * 86_400;
 const NOTICE_RETRY_SECS: i64 = 3600;
 
 /// Grants of every [`OneAtATime`] kind ending soon at `?1`, whose owner was not told
-/// yet and was not tried since `?2`.
-const ENDING_SOON: &str = "\
-    SELECT id, agent, not_after, view, json_extract(view, '$.access.kind') AS kind FROM grants \
-    WHERE not_after > ?1 AND revoked_at IS NULL \
-    AND NOT EXISTS (SELECT 1 FROM automatic_decisions d WHERE d.grant_id = grants.id AND d.reused = 0) \
-    AND json_extract(view, '$.access.kind') IN ('commit_signing', 'github_token') \
-    AND (json_extract(view, '$.access.kind') != 'github_token' \
-         OR json_array_length(view, '$.access.repositories') > 0) \
-    AND not_after - ?1 <= MIN(?3, window_secs / 4) \
-    AND renewal_noticed_at IS NULL \
-    AND (renewal_notice_tried_at IS NULL OR renewal_notice_tried_at <= ?2)";
+/// yet and was not tried since `?2`. It passes over one that is not JSON, which must not
+/// keep the owner from hearing about the others.
+const ENDING_SOON: &str = concat!(
+    "SELECT id, agent, not_after, view, ",
+    access_field!("view", "kind"),
+    " AS kind FROM grants WHERE not_after > ?1 AND revoked_at IS NULL \
+     AND NOT EXISTS (SELECT 1 FROM automatic_decisions d WHERE d.grant_id = grants.id AND d.reused = 0) \
+     AND (",
+    access_field!("view", "kind"),
+    " = 'commit_signing' OR (",
+    access_field!("view", "kind"),
+    " = 'github_token' AND ",
+    access_field!("view", "repositories[0]"),
+    " IS NOT NULL)) AND not_after - ?1 <= MIN(?3, window_secs / 4) \
+     AND renewal_noticed_at IS NULL \
+     AND (renewal_notice_tried_at IS NULL OR renewal_notice_tried_at <= ?2)"
+);
 
 /// A kind of grant an agent holds one of at a time, and that can be renewed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +174,45 @@ pub(super) fn replaced_kind(access: &GrantAccess) -> Option<&'static str> {
     }
 }
 
+/// Refuse while an active grant of `agent` cannot be read, whatever its kind seems to be:
+/// that can be damaged too. Passed over, it could let a use fall to a grant that gives
+/// more, or a new grant go beside it. Only `agent` is refused, until the grant ends or the
+/// owner revokes it.
+///
+/// # Errors
+/// [`RequestError::UnreadableGrant`]; storage failures.
+pub(super) async fn refuse_unreadable(
+    conn: &mut SqliteConnection,
+    agent: &AgentName,
+    now: i64,
+) -> Result<(), RequestError> {
+    let rows = sqlx::query(
+        "SELECT id, view FROM grants WHERE agent = ? AND revoked_at IS NULL AND not_after > ?",
+    )
+    .bind(agent.as_str())
+    .bind(now)
+    .fetch_all(conn)
+    .await?;
+    let unreadable = rows.iter().find(|row| {
+        !row.try_get::<String, _>("view")
+            .is_ok_and(|view| stored_view(&view).is_ok())
+    });
+    let Some(row) = unreadable else {
+        return Ok(());
+    };
+    Err(RequestError::UnreadableGrant(
+        match parse::<Id>(row, "id") {
+            Ok(id) => format!(
+                "Active grant {id} of {agent} cannot be read. Nothing was done. Revoke it on Access first."
+            ),
+            Err(_) => format!(
+                "An active grant of {agent} cannot be read, nor its id. Nothing was done. \
+             Access says how to end it."
+            ),
+        },
+    ))
+}
+
 /// End the other active grants of `kind` of `agent` at `now`, in `tx`, which also
 /// stores `kept`, the grant replacing them. Returns their requests. They must be
 /// exactly `recorded`, the ones the approval wrote its entries for.
@@ -203,11 +249,17 @@ impl Requests {
     /// `agent`'s active grants of `kind`, longest lasting first: not revoked and not
     /// past their end, as read by every use of a grant and every replacement of one.
     /// Rows of `id`, `not_before`, `not_after`, `window_secs` and `view`.
+    ///
+    /// # Errors
+    /// Storage failures; [`RequestError::UnreadableGrant`] while any active grant of `agent`
+    /// cannot be read (see [`refuse_unreadable`]).
     pub(super) async fn active_rows(
         &self,
         agent: &AgentName,
         kind: &str,
     ) -> Result<Vec<SqliteRow>, RequestError> {
+        let now = self.clock.now();
+        refuse_unreadable(&mut *self.pool.acquire().await?, agent, now).await?;
         let rows = sqlx::query(concat!(snapshot!(),
             "id, not_before, not_after, window_secs, view, \
              (SELECT dedupe_key FROM requests WHERE requests.id = grants.request_id) AS request_slot FROM grants \
@@ -216,7 +268,7 @@ impl Requests {
              ORDER BY not_after DESC, id"
         ))
         .bind(agent.as_str())
-        .bind(self.clock.now())
+        .bind(now)
         .bind(kind)
         .fetch_all(&self.pool)
         .await?;

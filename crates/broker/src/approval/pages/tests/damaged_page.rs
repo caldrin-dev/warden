@@ -18,10 +18,12 @@ fn rules() -> [UnreadableRule; 2] {
         UnreadableRule {
             id: Some(id(9)),
             agent: Some(bot()),
+            agent_revoked: false,
         },
         UnreadableRule {
             id: None,
             agent: None,
+            agent_revoked: false,
         },
     ]
 }

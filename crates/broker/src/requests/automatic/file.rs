@@ -1,8 +1,8 @@
 //! File changes may cut an approved scope. Only the passkey path may reset it.
 use super::{
     AgentName, AuditEvent, AuditOutcome, InstallationPermissions, PermissionSet, RepoName,
-    RequestError, Requests, Rule, RuleInput, RuleScope, RuleTarget, StoredEntries, UnreadableRule,
-    Window, begin, commit_with_entries, detached, end_rule_grants, refused,
+    RequestError, Requests, Rule, RuleInput, RuleScope, RuleTarget, StoredEntries, Window, begin,
+    commit_with_entries, detached, end_rule_grants, refused,
 };
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -232,7 +232,7 @@ impl Requests {
         let rules = self.listed_rules().await?;
         let entries = read(path).await;
         // What one that cannot be read allows cannot be compared with the file.
-        let mut failed = rules.unreadable.first().map(UnreadableRule::error);
+        let mut failed = rules.failure();
         for rule in rules.readable {
             let RuleTarget::Installation { permissions, .. } = &rule.scope.target else {
                 continue;

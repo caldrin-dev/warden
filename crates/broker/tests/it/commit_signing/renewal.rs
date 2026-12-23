@@ -202,6 +202,70 @@ async fn the_owner_hears_once_a_few_days_before_a_grant_ends() {
     assert_eq!(renewal_notices(&broker).len(), 1, "told once");
 }
 
+/// Nothing says what a damaged grant gives. The owner still hears about the others, and
+/// other agents sign and renew. Its own agent does neither until the owner has revoked it.
+#[tokio::test]
+async fn a_damaged_grant_stops_only_its_own_agent() {
+    let (broker, key, grant) = granted().await;
+    let helper = broker.add_agent("helper").await;
+    let other = approve(&broker, "helper").await;
+    let ssh = TestBroker::pi_request("restart the backup job", Window::M15);
+    let (ssh, token) = broker.create_request("bot", ssh).await;
+    let approved = broker.approve(&token, Window::M15).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let damaged: String = sqlx::query_scalar(
+        "UPDATE grants SET view = 'planted', not_after = not_after + 2592000
+         WHERE request_id = ? RETURNING id",
+    )
+    .bind(ssh.id.as_str())
+    .fetch_one(&broker.state().pool)
+    .await
+    .unwrap();
+
+    broker.clock.advance(27 * 86_400);
+    broker.state().requests.notify_ending_grants().await;
+    let told = entries(&broker, "commit_signing_renewal_notified");
+    let mut told: Vec<_> = told
+        .iter()
+        .map(|entry| entry["grant_id"].as_str().unwrap())
+        .collect();
+    told.sort_unstable();
+    let mut both = [grant.as_str(), other.as_str()];
+    both.sort_unstable();
+    assert_eq!(told, both);
+
+    let renew = async |grant: &str| {
+        let renewed = broker
+            .post_json(&format!("/grants/{grant}/renew"), &json!({}))
+            .await;
+        assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
+        let link = renewed.json()["link"].as_str().unwrap().to_owned();
+        broker.approve(&token_of(&link), Window::D30).await
+    };
+    assert_eq!(sign(&broker, &helper).await.status, StatusCode::OK);
+    assert_eq!(renew(&other).await.status, StatusCode::OK);
+    let refused = sign(&broker, &key).await;
+    assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!refused.body.contains("planted"), "{}", refused.body);
+    assert!(!refused.body.contains(&damaged), "{}", refused.body);
+    // The owner is told which grant stands in the way.
+    let refused = renew(&grant).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert!(!refused.body.contains("planted"), "{}", refused.body);
+    assert!(refused.body.contains(&damaged), "{}", refused.body);
+    let ended = entries(&broker, "grant_revoked");
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["grant_id"], other);
+
+    let revoked = broker
+        .post_json(&format!("/grants/{damaged}/revoke"), &json!({}))
+        .await;
+    assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
+    assert_eq!(sign(&broker, &key).await.status, StatusCode::OK);
+    assert_eq!(renew(&grant).await.status, StatusCode::OK);
+    assert_eq!(sign(&broker, &key).await.status, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn a_short_grant_is_told_about_late_and_a_revoked_one_not_at_all() {
     let broker = TestBroker::new().await;

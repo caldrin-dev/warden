@@ -205,17 +205,23 @@ pub(in crate::approval) fn saved_rules(
 
 pub(in crate::approval) fn with_device_reads(
     saved: &Html,
-    reads: &[(String, String, String)],
+    reads: &[(String, Option<(String, String)>)],
 ) -> Html {
     html! {
         (saved)
         @if !reads.is_empty() {
             h2 { "Operator-approved GETs" }
             p.detail { "These exact URLs are set on the broker. Removing a saved rule leaves them in place." }
-            @for (agent, secret, url) in reads {
+            @for (agent, read) in reads {
                 section.card {
-                    strong { bdi { (agent) } " · " bdi { (secret) } }
-                    p { "GET " code { bdi { (url) } } }
+                    @if let Some((secret, url)) = read {
+                        strong { bdi { (agent) } " · " bdi { (secret) } }
+                        p { "GET " code { bdi { (url) } } }
+                    } @else {
+                        span.chip { "Unreadable" }
+                        strong { bdi { (agent) } }
+                        p.detail { "This entry cannot be read, so it allows nothing." }
+                    }
                 }
             }
         }

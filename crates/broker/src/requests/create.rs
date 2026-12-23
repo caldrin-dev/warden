@@ -402,7 +402,10 @@ impl Requests {
             RequestError::GithubUnavailable | RequestError::Unavailable(_) => {
                 "GitHub policy or scope could not be verified"
             }
-            RequestError::Corrupt(_) | RequestError::Encoding { .. } | RequestError::Db(_) => {
+            RequestError::Corrupt(_)
+            | RequestError::UnreadableGrant(_)
+            | RequestError::Encoding { .. }
+            | RequestError::Db(_) => {
                 self.record_github_token_refusal(
                     agent,
                     None,
@@ -737,14 +740,29 @@ fn existing_request(row: &SqliteRow) -> Result<CreatedResponse, RequestError> {
 /// halves read through an index (pending requests are at most
 /// [`PENDING_TTL_SECS`] old; grants are found by `not_after`), so the check
 /// never scans the whole history.
-pub(super) const LIVE_SSH_KEYS: &str = "\
-    SELECT r.agent, r.body, 1 AS pending FROM requests r \
-    WHERE r.created_at > ?2 AND r.status = 'pending' AND r.expires_at > ?1 \
-    AND json_extract(r.body, '$.access.kind') = 'ssh' \
-    UNION ALL \
-    SELECT r.agent, r.body, 0 AS pending FROM grants g JOIN requests r ON r.id = g.request_id \
-    WHERE g.not_after > ?1 AND g.revoked_at IS NULL \
-    AND json_extract(r.body, '$.access.kind') = 'ssh'";
+pub(super) const LIVE_SSH_KEYS: &str = concat!(
+    "SELECT r.id, r.agent, r.body, 1 AS pending FROM requests r \
+     WHERE r.created_at > ?2 AND r.status = 'pending' AND r.expires_at > ?1 AND ",
+    super::grants::access_field!("r.body", "kind"),
+    " = 'ssh' UNION ALL \
+     SELECT r.id, r.agent, r.body, 0 AS pending FROM grants g JOIN requests r ON r.id = g.request_id \
+     WHERE g.not_after > ?1 AND g.revoked_at IS NULL AND ",
+    super::grants::access_field!("r.body", "kind"),
+    " = 'ssh'"
+);
+
+/// The target and key of the SSH request in `row`, or `None` if it cannot be read.
+fn bound_key(row: &SqliteRow) -> Option<(TargetName, ssh_key::PublicKey)> {
+    let request: CreateRequest = serde_json::from_str(row.try_get("body").ok()?).ok()?;
+    let Access::Ssh {
+        target, public_key, ..
+    } = request.access
+    else {
+        return None;
+    };
+    let key = ssh_key::PublicKey::from_openssh(&public_key).ok()?;
+    Some((target, key))
+}
 
 /// Refuse `public_key` for `agent`'s request on `target` if it is bound to
 /// a live SSH access (see [`LIVE_SSH_KEYS`]) other than the agent's own
@@ -752,11 +770,12 @@ pub(super) const LIVE_SSH_KEYS: &str = "\
 /// left to it: each ephemeral key backs exactly one live access, so the
 /// relay can attribute a key to one grant. A live grant holds its key even
 /// for its own agent and target. Keys are compared by key data, so comments
-/// do not matter.
+/// do not matter. A stored request that cannot be read holds no key: the relay
+/// admits nobody by it.
 ///
 /// # Errors
 /// [`RequestError::KeyInUse`]; storage failures; [`RequestError::Corrupt`]
-/// for a stored key that no longer parses.
+/// if whose the same key is cannot be read.
 pub(super) async fn check_key_unbound(
     conn: &mut SqliteConnection,
     agent: &AgentName,
@@ -773,20 +792,15 @@ pub(super) async fn check_key_unbound(
         .fetch_all(&mut *conn)
         .await?;
     for row in &rows {
-        let body: String = row.try_get("body")?;
-        let request: CreateRequest = serde_json::from_str(&body)?;
-        let Access::Ssh {
-            target: bound_target,
-            public_key: bound_key,
-            ..
-        } = &request.access
-        else {
-            return Err(RequestError::Corrupt(
-                "ssh request without ssh access".to_owned(),
-            ));
+        let Some((bound_target, bound_key)) = bound_key(row) else {
+            let id = parse::<Id>(row, "id").ok();
+            let id = id.as_ref().map(Id::as_str);
+            tracing::warn!(
+                id,
+                "a stored SSH request cannot be read, so it holds no key"
+            );
+            continue;
         };
-        let bound_key = ssh_key::PublicKey::from_openssh(bound_key)
-            .map_err(|e| RequestError::Corrupt(format!("bound public key: {e}")))?;
         if bound_key.key_data() != offered.key_data() {
             continue;
         }
@@ -794,7 +808,7 @@ pub(super) async fn check_key_unbound(
         let pending: bool = row.try_get("pending")?;
         // Only the agent's own pending request for the same target may
         // share the key: that is the dedupe path, which returns it.
-        if !pending || bound_agent != *agent || bound_target != target {
+        if !pending || bound_agent != *agent || bound_target != *target {
             return Err(RequestError::KeyInUse);
         }
     }

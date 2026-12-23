@@ -772,26 +772,31 @@ async fn end_rule_grants(
     now: i64,
     events: &mut Vec<AuditEvent>,
 ) -> Result<Vec<Revoked>, RequestError> {
+    const STOPPED: &str = "automatic approval rule stopped";
+    // By its request too, which finds a grant whose own id is damaged.
     let rows = sqlx::query(
-        "UPDATE grants SET revoked_at = ?, revoked_by = 'automatic approval rule stopped'
-         WHERE revoked_at IS NULL AND not_after > ?
-         AND id IN (SELECT grant_id FROM automatic_decisions WHERE rule_id = ? AND reused = 0)
+        "UPDATE grants SET revoked_at = ?1, revoked_by = ?4
+         WHERE revoked_at IS NULL AND not_after > ?2
+         AND (id IN (SELECT grant_id FROM automatic_decisions WHERE rule_id = ?3 AND reused = 0)
+              OR request_id IN
+                 (SELECT request_id FROM automatic_decisions WHERE rule_id = ?3 AND reused = 0))
          RETURNING id, request_id",
     )
     .bind(now)
     .bind(over_by(now))
     .bind(id.as_str())
+    .bind(STOPPED)
     .fetch_all(&mut *conn)
     .await?;
     let mut affected = Vec::new();
     for row in rows {
         let request = revoke_request_of(&mut *conn, &row).await?;
-        let grant: Id = parse(&row, "id")?;
-        events.push(AuditEvent::GrantRevoked {
-            grant_id: grant.clone(),
-            by: "automatic approval rule stopped".to_owned(),
-        });
-        affected.push(Revoked { grant, request });
+        let whose = format!("automatic approval rule {id}");
+        events.push(super::grants::revoked_entry(&row, STOPPED, &whose));
+        // A session or call holds the id from before the damage: its next check ends it.
+        if let Ok(grant) = parse(&row, "id") {
+            affected.push(Revoked { grant, request });
+        }
     }
     Ok(affected)
 }

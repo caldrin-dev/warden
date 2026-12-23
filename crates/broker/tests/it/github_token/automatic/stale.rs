@@ -5,9 +5,11 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::testkit::TestBroker;
-use warden_broker_proto::{RequestStatus, Window};
+use warden_broker_proto::{AutomaticApproval, RequestStatus, Window};
 
-use super::{AGENT, REPO, create, digest, enable, input, parsed, resolved, review, start, status};
+use super::{
+    AGENT, REPO, create, digest, enable, granted, input, parsed, resolved, review, start, status,
+};
 
 #[tokio::test]
 async fn automatic_rule_refuses_to_follow_a_recreated_repository() {
@@ -41,6 +43,47 @@ async fn automatic_rule_refuses_to_follow_a_recreated_repository() {
     assert!(history.body.contains("Change workflows"));
     assert!(history.body.contains("Refused by policy"));
     assert!(!history.body.contains("Push the fix"));
+}
+
+/// The rule cannot tell what a damaged live grant gives, so it adds none beside it until
+/// the owner has revoked that one.
+#[tokio::test]
+async fn a_rule_gives_nothing_beside_a_damaged_live_grant() {
+    for sql in [
+        "UPDATE grants SET view = 'planted' WHERE id = ?",
+        "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = ?",
+    ] {
+        let (broker, upstream, key) = start().await;
+        enable(&broker, &upstream).await;
+        let request = TestBroker::github_token_request("Push the fix", Window::M15, &[REPO]);
+        resolved(&broker, &upstream, 1001);
+        let first = parsed(&create(&broker, &key, &request).await);
+        let damaged = granted(&broker, &first.id).await.grant_id;
+        sqlx::query(sql)
+            .bind(damaged.as_str())
+            .execute(&broker.state().pool)
+            .await
+            .unwrap();
+
+        resolved(&broker, &upstream, 1001);
+        let refused = create(&broker, &key, &request).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{sql}: {}",
+            refused.body
+        );
+        let approved = broker.audit_events("automatically_approved");
+        assert_eq!(approved.len(), 1, "{sql}: {approved:?}");
+
+        let revoked = broker
+            .post_json(&format!("/grants/{damaged}/revoke"), &json!({}))
+            .await;
+        assert_eq!(revoked.status, StatusCode::OK, "{sql}: {}", revoked.body);
+        resolved(&broker, &upstream, 1001);
+        let next = parsed(&create(&broker, &key, &request).await);
+        assert_eq!(next.automatic, Some(AutomaticApproval::Granted), "{sql}");
+    }
 }
 
 #[tokio::test]

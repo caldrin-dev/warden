@@ -1083,11 +1083,23 @@ something else that can write the database, changed it, and more of it can be wr
    damaged too, and only a backup helps.
 4. Start warden. It names the next damaged entry, if there is one.
 
+It does not start with an automatic approval rule that cannot be read either: `automatic approval
+rule <id> cannot be read`. The same steps apply. Once its agent is revoked, the rule no longer stops
+the start, and you can remove it under **Automatic approvals**.
+
 While the server runs, **Access**, **Pending**, **Automatic approvals** and **History** show an
 entry that cannot be read as **Unreadable**, with its id if that can be read, and the server's log
 names it too. You can revoke such a grant, deny such a request and remove such a rule there. If
 the id of a grant or request is damaged as well, the page says how else to end it. While a rule or
-the list of agents cannot be read, you can pause and remove rules but not add or change them.
+the list of agents cannot be read, **Automatic approvals** lets you pause and remove rules but not
+add or change them. The approval page of a request can still add one with **Always approve**.
+
+An agent's own lists leave out an entry that cannot be read, and give an error if none can be.
+While a live grant of an agent cannot be read, that agent gets no GitHub token, commit signature or
+release step, and you cannot approve one of these for it. Revoke the grant on **Access** to end
+that. Other agents are not affected. With a
+[GitHub permission file](github-app.md#file-managed-approvals), a rule that cannot be read stops the
+GitHub tokens of every agent until you remove it.
 
 ### Restoring an older backup
 

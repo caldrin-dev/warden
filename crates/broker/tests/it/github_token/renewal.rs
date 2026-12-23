@@ -660,7 +660,7 @@ async fn renewal_refuses_a_grant_whose_stored_extra_no_longer_parses() {
     assert!(
         matches!(
             lookup,
-            Err(warden_broker::requests::RequestError::Corrupt(_))
+            Err(warden_broker::requests::RequestError::UnreadableGrant(_))
         ),
         "{lookup:?}"
     );

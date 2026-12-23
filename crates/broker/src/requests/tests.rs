@@ -94,7 +94,7 @@ async fn live_access_lookups_never_scan_whole_tables() {
 }
 
 #[tokio::test]
-async fn ended_grants_are_the_listed_revoked_or_expired_ones() {
+async fn ended_grants_are_the_listed_revoked_expired_or_missing_ones() {
     let dir = tempfile::tempdir().unwrap();
     let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
     let mut conn = pool.acquire().await.unwrap();
@@ -138,6 +138,8 @@ async fn ended_grants_are_the_listed_revoked_or_expired_ones() {
         [
             ("both".to_owned(), true),
             ("expired".to_owned(), false),
+            // Nothing says that it is live.
+            ("missing".to_owned(), true),
             ("revoked".to_owned(), true),
         ]
     );

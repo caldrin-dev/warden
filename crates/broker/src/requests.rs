@@ -199,6 +199,10 @@ pub enum RequestError {
     /// Stored data failed validation.
     #[error("stored data invalid: {0}")]
     Corrupt(String),
+    /// A live grant of the agent cannot be read. The text is for the owner: it names the
+    /// grant and the way out, and quotes nothing that is stored.
+    #[error("{0}")]
+    UnreadableGrant(String),
     /// The GitHub token grants an approval would end are no longer those the owner's
     /// page showed; nothing changed and the owner must review the page again.
     #[error("the GitHub grants to replace changed")]
