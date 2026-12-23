@@ -6,12 +6,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use std::time::Duration;
-use warden_broker::audit::AuditEvent;
+use warden_broker::audit::{AppendStall, AuditEvent};
 use warden_broker::github_app::StepLimits;
+use warden_broker::requests::revocation::unwritten_entries;
 use warden_broker::testkit::TestResponse;
 use warden_broker::testkit::github_release::signed_tag_object;
 use warden_broker::testkit::upstream::{Gate, Scripted};
-use warden_broker::testkit::wait::within_hang;
+use warden_broker::testkit::wait::{HANG, within_hang};
 use warden_broker_proto::release::STEP_USED;
 
 use super::{HEAD, Harness, REPO, Shape, TAG, approved, harness, harness_with, repo};
@@ -51,6 +52,18 @@ pub(super) async fn ready(h: &Harness) -> u64 {
 
 pub(super) fn recorded(h: &Harness, event: &str) -> usize {
     h.broker.audit_events(event).len()
+}
+
+/// Make the database keep no entry that waits for the log, whatever it is. The broker then
+/// writes the outcome of a step to the log itself.
+pub(super) const KEEP_NO_ENTRY: &str = "CREATE TRIGGER refuse BEFORE INSERT ON unwritten_audit \
+     BEGIN SELECT RAISE(ABORT, 'refused'); END";
+
+pub(super) async fn execute(h: &Harness, sql: &'static str) {
+    sqlx::query(sql)
+        .execute(&h.broker.state().pool)
+        .await
+        .unwrap();
 }
 
 /// The next notice to the owner whose title contains `title`.
@@ -383,10 +396,60 @@ async fn a_stalled_log_holds_back_neither_the_notice_nor_the_answer() {
     );
     let _message = notice(&h, "may have been published").await;
     assert_eq!(recorded(&h, UNCONFIRMED), 0);
-    assert_eq!(requests.unwritten_entry_count().await.unwrap(), 1);
-    drop(stall);
-    requests.flush_waiting_entries().await;
+    let waiting = unwritten_entries(&h.broker.state().pool).await.unwrap();
+    assert!(
+        waiting
+            .iter()
+            .any(|event| matches!(event, AuditEvent::ReleasePublishUnconfirmed { .. })),
+        "{waiting:?}"
+    );
+    settled(&h, stall).await;
+    assert_eq!(requests.unwritten_entry_count().await.unwrap(), 0);
     assert_eq!(recorded(&h, UNCONFIRMED), 1);
+}
+
+/// Let the log take what `stall` holds, and wait until every entry is written.
+async fn settled(h: &Harness, stall: AppendStall) {
+    drop(stall);
+    let deadline = tokio::time::Instant::now() + HANG;
+    let finished = h.broker.state().requests.finish_at_shutdown(deadline);
+    within_hang("the entries", finished).await;
+}
+
+/// A step that was done ends as done when the log does not take its entry in time: the
+/// entry is safe in the database, and reaches the log once.
+#[tokio::test]
+async fn a_stalled_log_does_not_fail_a_step_that_was_done() {
+    for (shape, name, done) in [
+        (Shape::TagOnly, "tag", "release_tag_created"),
+        (Shape::TagAndManifest, "manifest", "release_manifest_signed"),
+        (Shape::PublishOnly, "publish", "release_published"),
+    ] {
+        let h = harness(shape).await;
+        if name == "publish" {
+            let _draft = ready(&h).await;
+        } else {
+            let _release = approved(&h).await;
+            let _draft = h
+                .upstream
+                .github_release()
+                .add_release(&repo(REPO), TAG, true);
+        }
+        let stall = h.broker.state().audit.stall_appends(|event| {
+            matches!(
+                event,
+                AuditEvent::ReleaseTagCreated { .. }
+                    | AuditEvent::ReleaseManifestSigned { .. }
+                    | AuditEvent::ReleasePublished { .. }
+            )
+        });
+        let response = within_hang("the answer", step(&h, name)).await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+        assert_eq!(recorded(&h, done), 0);
+        settled(&h, stall).await;
+        assert_eq!(recorded(&h, done), 1);
+        assert_eq!(recorded(&h, "release_step_failed"), 0);
+    }
 }
 
 /// Nor does it hold back the comparison of a release that is public.
@@ -409,8 +472,7 @@ async fn a_stalled_log_does_not_hold_back_the_comparison() {
         response.body
     );
     let _message = notice(&h, "published unlike it was checked").await;
-    drop(stall);
-    h.broker.state().requests.flush_waiting_entries().await;
+    settled(&h, stall).await;
     assert_eq!(recorded(&h, "release_published"), 1);
 }
 

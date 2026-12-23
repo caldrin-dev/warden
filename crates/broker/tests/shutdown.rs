@@ -32,6 +32,11 @@ struct Server {
 
 impl Server {
     fn spawn(dir: &Path, ntfy: &str) -> Self {
+        Self::spawn_with(dir, ntfy, &[])
+    }
+
+    /// [`Server::spawn`], with the variables `more` too.
+    fn spawn_with(dir: &Path, ntfy: &str, more: &[(&str, &str)]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_warden-server"))
             .arg("serve")
             .env_clear()
@@ -48,6 +53,7 @@ impl Server {
             .env("WARDEN_NOTIFY_NTFY_URL", ntfy)
             .env("WARDEN_API_LISTEN", "127.0.0.1:0")
             .env("WARDEN_APPROVAL_LISTEN", "127.0.0.1:0")
+            .envs(more.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -147,11 +153,9 @@ async fn stopped_while_telling_the_owner() -> bool {
     true
 }
 
-/// What a stop or a kill cut is made up for at the next start: a publish that was under
-/// way has no outcome, so the server records one and tells the owner. Its grant has ended
-/// long ago.
-#[tokio::test]
-async fn a_started_server_tells_the_owner_of_a_publish_that_was_cut() {
+/// A broker whose database holds a publish that was under way when it stopped, and the
+/// grant of that publish, which has ended long ago.
+async fn with_a_cut_publish() -> (TestBroker, Id) {
     let broker = TestBroker::new().await;
     broker.backend.set_github_app(Some(github_app_key().0));
     broker.add_agent("bot").await;
@@ -175,16 +179,23 @@ async fn a_started_server_tells_the_owner_of_a_publish_that_was_cut() {
         .execute(pool)
         .await
         .unwrap();
+    (broker, grant)
+}
 
-    let ntfy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let url = format!("http://{}/warden", ntfy.local_addr().unwrap());
-    let mut server = Server::spawn(broker.audit_path().parent().unwrap(), &url);
-    let mut told = notified(&ntfy).await;
+/// Let `server` tell the owner of the cut publish of `grant`, check what it records, and
+/// stop it.
+async fn tells_of_the_cut_publish(
+    broker: &TestBroker,
+    grant: &Id,
+    ntfy: &TcpListener,
+    mut server: Server,
+) {
+    let mut told = notified(ntfy).await;
     told.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
         .await
         .unwrap();
     let recorded = |kind| audit_events(broker.audit_path(), kind);
-    until("the outcome in the audit log", || {
+    until("the notice in the audit log", || {
         !recorded("release_publish_unconfirmed_notified").is_empty()
     })
     .await;
@@ -195,6 +206,86 @@ async fn a_started_server_tells_the_owner_of_a_publish_that_was_cut() {
     server.terminate();
     let status = within_hang("the server's exit", server.child.wait()).await;
     assert!(status.unwrap().success());
+}
+
+/// What a kill cut is made up for at the next start: a publish that was under way has no
+/// outcome, so the server records one and tells the owner. Killed while it does, it tells
+/// them again at the next start, and records no second outcome.
+#[tokio::test]
+async fn a_started_server_tells_the_owner_of_a_publish_that_was_cut() {
+    let (broker, grant) = with_a_cut_publish().await;
+    let dir = broker.audit_path().parent().unwrap();
+    let ntfy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let url = format!("http://{}/warden", ntfy.local_addr().unwrap());
+    let mut killed = Server::spawn(dir, &url);
+    let held = notified(&ntfy).await;
+    within_hang("the kill", killed.child.kill()).await.unwrap();
+    drop(held);
+    tells_of_the_cut_publish(&broker, &grant, &ntfy, Server::spawn(dir, &url)).await;
+}
+
+/// A server that cannot start is started over and over: it leaves the cut publish to the
+/// start that succeeds, so that the owner is not told each time.
+#[tokio::test]
+async fn a_server_that_cannot_start_does_not_report_a_cut_publish() {
+    let (broker, grant) = with_a_cut_publish().await;
+    let dir = broker.audit_path().parent().unwrap();
+    let ntfy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let url = format!("http://{}/warden", ntfy.local_addr().unwrap());
+    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let taken = taken.local_addr().map(|addr| (taken, addr.to_string()));
+    let (_listening, relay) = taken.unwrap();
+    let key = dir.join("relay_host_key");
+    let start = |listen: &str| {
+        let more = [
+            ("WARDEN_RELAY_PUBLIC_ADDR", "warden.example.ts.net:2222"),
+            ("WARDEN_RELAY_HOST_KEY_PATH", key.to_str().unwrap()),
+            ("WARDEN_RELAY_LISTEN", listen),
+        ];
+        Server::spawn_with(dir, &url, &more)
+    };
+
+    let mut failing = start(&relay);
+    let log = failing.log_to("nothing: read to the end").await;
+    let status = within_hang("the server's exit", failing.child.wait()).await;
+    assert!(!status.unwrap().success(), "{log}");
+    // It got as far as its other listeners.
+    assert!(log.contains("warden-server listening"), "{log}");
+    assert!(!log.contains("a release publish was cut"), "{log}");
+
+    tells_of_the_cut_publish(&broker, &grant, &ntfy, start("127.0.0.1:0")).await;
+}
+
+/// The entry of a revocation is written on a task of its own once the log is slow, and a
+/// stop waits for that task: cut between the log and the database, it would be written
+/// again.
+#[tokio::test]
+async fn a_stop_waits_for_the_audit_entry_of_a_revocation() {
+    let broker = TestBroker::new().await;
+    broker.backend.set_github_app(Some(github_app_key().0));
+    broker.add_agent("bot").await;
+    let grant = broker
+        .insert_scoped_github_grant("bot", &[("example-owner/example", 1)])
+        .await;
+    let state = broker.state();
+    let requests = &state.requests;
+    let stall = state
+        .audit
+        .stall_appends(|event| matches!(event, AuditEvent::GrantRevoked { .. }));
+    requests.set_audit_write_wait(Duration::ZERO).await;
+    requests.revoke_grant(&grant, "owner").await.unwrap();
+    within_hang("the entry on its way", stall.until_holding(1)).await;
+
+    let mut stopping = pin!(requests.finish_at_shutdown(Instant::now() + HANG));
+    tokio::select! {
+        biased;
+        () = &mut stopping => panic!("it did not wait for the entry"),
+        () = tokio::task::yield_now() => {}
+    }
+    drop(stall);
+    within_hang("the stop", stopping).await;
+    assert_eq!(broker.audit_events("grant_revoked").len(), 1);
+    assert_eq!(requests.unwritten_entry_count().await.unwrap(), 0);
 }
 
 #[tokio::test]

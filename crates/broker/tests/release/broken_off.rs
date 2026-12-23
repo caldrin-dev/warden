@@ -6,13 +6,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use axum::http::StatusCode;
 use warden_broker::audit::AuditEvent;
 use warden_broker::testkit::upstream::{Gate, Scripted};
-use warden_broker::testkit::wait::within_hang;
+use warden_broker::testkit::wait::{HANG, within_hang};
 use warden_broker_proto::release::STEP_USED;
 
-use super::publish_outcome::{UNCONFIRMED, error, notice, ready, recorded, step};
+use super::publish_outcome::{
+    KEEP_NO_ENTRY, UNCONFIRMED, error, execute, notice, ready, recorded, step,
+};
 use super::{Harness, PARENT, REPO, Shape, TAG, approved, harness, repo};
 
-/// Make the broker panic when it is about to write an entry that `when` picks.
+/// Make the broker panic when it is about to write an entry that `when` picks. Only with
+/// [`KEEP_NO_ENTRY`] is it the step's own task that writes how the step ended.
 fn panic_at(h: &Harness, when: fn(&AuditEvent) -> bool) {
     let stall = h.broker.state().audit.stall_appends(when);
     // Nothing is held, and the filter stays for as long as the broker does.
@@ -36,6 +39,7 @@ async fn draft(h: &Harness) -> u64 {
 async fn a_publish_that_breaks_off_is_recorded_and_the_owner_told() {
     let h = harness(Shape::PublishOnly).await;
     let _draft = ready(&h).await;
+    execute(&h, KEEP_NO_ENTRY).await;
     panic_at(&h, |event| {
         panic_if(matches!(event, AuditEvent::ReleasePublished { .. }))
     });
@@ -62,6 +66,7 @@ async fn a_publish_that_breaks_off_is_recorded_and_the_owner_told() {
 async fn a_tag_or_manifest_that_breaks_off_is_recorded() {
     let h = harness(Shape::TagAndManifest).await;
     let _draft = draft(&h).await;
+    execute(&h, KEEP_NO_ENTRY).await;
     panic_at(&h, |event| {
         panic_if(matches!(
             event,
@@ -93,6 +98,7 @@ async fn a_break_after_the_publish_was_recorded_does_not_contradict_it() {
     h.upstream
         .github_release()
         .move_tag_before_publish(&repo(REPO), TAG, PARENT);
+    execute(&h, KEEP_NO_ENTRY).await;
     panic_at(&h, |event| {
         panic_if(
             matches!(event, AuditEvent::ReleasePublishedChanged { .. })
@@ -116,11 +122,47 @@ async fn a_break_after_the_publish_was_recorded_does_not_contradict_it() {
     );
 }
 
+/// Nor when the log has not taken that entry yet and the database keeps it.
+#[tokio::test]
+async fn a_break_while_the_publish_waits_for_the_log_does_not_contradict_it() {
+    static BROKE: AtomicBool = AtomicBool::new(false);
+    let h = harness(Shape::PublishOnly).await;
+    let _draft = ready(&h).await;
+    h.upstream
+        .github_release()
+        .move_tag_before_publish(&repo(REPO), TAG, PARENT);
+    // The step writes this one to the log itself, and so breaks off there.
+    execute(
+        &h,
+        "CREATE TRIGGER refuse BEFORE INSERT ON unwritten_audit \
+         WHEN NEW.event LIKE '%\"release_published_changed\"%' \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    )
+    .await;
+    let stall = h.broker.state().audit.stall_appends(|event| {
+        panic_if(
+            matches!(event, AuditEvent::ReleasePublishedChanged { .. })
+                && !BROKE.swap(true, Ordering::SeqCst),
+        ) || matches!(event, AuditEvent::ReleasePublished { .. })
+    });
+    let response = within_hang("the answer", step(&h, "publish")).await;
+    let said = error(&response);
+    assert!(said.contains("the release was published"), "{said}");
+    drop(stall);
+    let deadline = tokio::time::Instant::now() + HANG;
+    let finished = h.broker.state().requests.finish_at_shutdown(deadline);
+    within_hang("the entries", finished).await;
+    assert_eq!(recorded(&h, "release_published"), 1);
+    assert_eq!(recorded(&h, "release_published_changed"), 1);
+    assert_eq!(recorded(&h, UNCONFIRMED), 0);
+}
+
 /// The answer does not depend on the outcome being recorded.
 #[tokio::test]
 async fn a_break_that_cannot_be_recorded_still_says_that_the_step_may_have_taken_effect() {
     let h = harness(Shape::TagOnly).await;
     let _release = approved(&h).await;
+    execute(&h, KEEP_NO_ENTRY).await;
     panic_at(&h, |event| {
         panic_if(matches!(
             event,
@@ -141,6 +183,7 @@ async fn a_break_that_cannot_be_recorded_still_says_that_the_step_may_have_taken
 async fn a_publish_that_breaks_off_after_the_agent_left_is_recorded() {
     let h = harness(Shape::PublishOnly).await;
     let _draft = ready(&h).await;
+    execute(&h, KEEP_NO_ENTRY).await;
     panic_at(&h, |event| {
         panic_if(matches!(event, AuditEvent::ReleasePublished { .. }))
     });
@@ -170,6 +213,7 @@ async fn a_publish_that_breaks_off_after_the_agent_left_is_recorded() {
 async fn a_call_that_breaks_off_before_its_claim_uses_nothing() {
     let h = harness(Shape::TagAndManifest).await;
     let _release = approved(&h).await;
+    execute(&h, KEEP_NO_ENTRY).await;
     panic_at(&h, |event| {
         panic_if(matches!(event, AuditEvent::ReleaseRefused { .. }))
     });

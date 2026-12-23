@@ -10,7 +10,7 @@ use warden_broker::requests::ReleaseStep;
 use warden_broker::testkit::upstream::Scripted;
 use warden_broker::testkit::wait::{HANG, within_hang};
 
-use super::publish_outcome::{UNCONFIRMED, notice, ready, recorded, step};
+use super::publish_outcome::{KEEP_NO_ENTRY, UNCONFIRMED, execute, notice, ready, recorded, step};
 use super::{Harness, NOW, PARENT, REPO, Shape, TAG, approved, harness, repo};
 
 const NOTIFIED: &str = "release_publish_unconfirmed_notified";
@@ -103,29 +103,74 @@ async fn a_cut_publish_is_reported_once_with_a_log_that_takes_nothing() {
     assert_eq!(recorded(&h, NOTIFIED), 1);
 }
 
-/// A second stop, before the outcome was stored: the next start tells the owner again.
+/// Neither the database nor the log takes the outcome: the owner is told, and the next
+/// start, which can store it, does it all again.
 #[tokio::test]
-async fn a_report_that_is_cut_is_made_again() {
+async fn a_report_that_cannot_be_stored_is_made_again() {
     let h = restarted(cut_after_the_claim().await).await;
-    let pool = &h.broker.state().pool;
-    sqlx::query(
-        "CREATE TRIGGER refuse BEFORE INSERT ON unwritten_audit
-         BEGIN SELECT RAISE(ABORT, 'refused'); END",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
+    execute(&h, KEEP_NO_ENTRY).await;
+    let good = std::fs::read(h.broker.audit_path()).unwrap();
+    let mut broken = good.clone();
+    broken.extend_from_slice(b"not an audit line\n");
+    std::fs::write(h.broker.audit_path(), broken).unwrap();
     report(&h).await;
     let _message = notice(&h, "may have been published").await;
+    std::fs::write(h.broker.audit_path(), good).unwrap();
     assert_eq!(recorded(&h, UNCONFIRMED), 0);
-    sqlx::query("DROP TRIGGER refuse")
-        .execute(pool)
-        .await
-        .unwrap();
+    execute(&h, "DROP TRIGGER refuse").await;
     let h = restarted(h).await;
     report(&h).await;
     let _message = notice(&h, "may have been published").await;
     assert_eq!(recorded(&h, UNCONFIRMED), 1);
+}
+
+/// A stop after the outcome was stored and before the owner was told: the next start tells
+/// them, without a second outcome, and the one after that does not.
+#[tokio::test]
+async fn a_notice_that_was_cut_is_sent_at_the_next_start() {
+    for is_public in [false, true] {
+        let h = harness(Shape::PublishOnly).await;
+        let _draft = ready(&h).await;
+        let github = h.upstream.github_release();
+        let (event, title, says) = if is_public {
+            github.move_tag_before_publish(&repo(REPO), TAG, PARENT);
+            (
+                "release_published_changed",
+                "published unlike it was checked",
+                "its tag is not the one checked",
+            )
+        } else {
+            github.answer_next_publish_with(&repo(REPO), Scripted::status(502));
+            github.fail_release_reads(&repo(REPO), u32::MAX);
+            (
+                UNCONFIRMED,
+                "may have been published",
+                "Check the release on GitHub",
+            )
+        };
+        // As if the broker had stopped before it could store that the owner was told.
+        execute(
+            &h,
+            "CREATE TRIGGER cut BEFORE UPDATE OF publish_untold ON release_steps \
+             WHEN NEW.publish_untold IS NULL AND OLD.publish_untold IS NOT NULL \
+             BEGIN SELECT RAISE(ABORT, 'cut'); END",
+        )
+        .await;
+        let response = step(&h, "publish").await;
+        assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+        let _message = notice(&h, title).await;
+        let h = restarted(h).await;
+        execute(&h, "DROP TRIGGER cut").await;
+        report(&h).await;
+        let message = notice(&h, title).await;
+        assert!(message.contains(says), "{message}");
+        assert_eq!(recorded(&h, event), 1);
+
+        let h = restarted(h).await;
+        report(&h).await;
+        assert_eq!(h.broker.capture.rung().len(), 0);
+        assert_eq!(recorded(&h, event), 1);
+    }
 }
 
 /// The release was recorded as published, and the broker stopped before it compared it:
@@ -136,12 +181,12 @@ async fn a_publish_cut_before_the_comparison_is_reported_as_not_compared() {
     let _draft = ready(&h).await;
     let github = h.upstream.github_release();
     github.move_tag_before_publish(&repo(REPO), TAG, PARENT);
-    // The comparison finds a difference, and is held there until the broker is gone.
+    // The step is held between the publish and the comparison until the broker is gone.
     let stall = h
         .broker
         .state()
         .audit
-        .stall_appends(|event| matches!(event, AuditEvent::ReleasePublishedChanged { .. }));
+        .stall_appends(|event| matches!(event, AuditEvent::ReleasePublished { .. }));
     h.broker
         .state()
         .requests
@@ -158,6 +203,9 @@ async fn a_publish_cut_before_the_comparison_is_reported_as_not_compared() {
     report(&h).await;
     let message = notice(&h, "published unlike it was checked").await;
     assert!(message.contains("could not be compared"), "{message}");
+    // The broker that is gone had claimed this entry, for 5 minutes.
+    h.broker.clock.advance(301);
+    h.broker.state().requests.flush_waiting_entries().await;
     assert_eq!(recorded(&h, "release_published"), 1);
     assert_eq!(recorded(&h, "release_published_changed"), 1);
     assert_eq!(recorded(&h, UNCONFIRMED), 0);

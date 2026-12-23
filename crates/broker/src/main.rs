@@ -786,9 +786,6 @@ async fn serve() -> Result<()> {
         .with_context(|| format!("binding the approval UI on {}", config.approval_listen))?;
     server_cli::log_plain_http(&config);
     log_listening(&config, &api_listener, &approval_listener)?;
-    // Not earlier: a server that cannot listen is started over and over, and each start
-    // would tell the owner again.
-    requests.report_cut_publishes().await;
 
     let (stop, stop_rx) = watch::channel(false);
     let relay = match &relay_key {
@@ -799,6 +796,10 @@ async fn serve() -> Result<()> {
     };
     // The private key now lives only in the relay's SSH configuration.
     drop(relay_key);
+    // Once nothing left in the start can fail: a server that cannot start is started over
+    // and over, and each start could tell the owner again. The API, which runs the steps of
+    // a release, is not served yet.
+    requests.report_cut_publishes().await;
     let sweeper = tokio::spawn(requests::sweep_loop(
         requests.clone(),
         SWEEP_EVERY,

@@ -10,6 +10,7 @@ use warden_broker::audit::{self, AuditEvent};
 use warden_broker::testkit::TestResponse;
 use warden_broker::testkit::github_release::signed_tag_object;
 
+use super::publish_outcome::{KEEP_NO_ENTRY, execute};
 use super::{HEAD, Harness, REPO, Shape, TAG, approved, harness, repo};
 
 const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -202,10 +203,30 @@ async fn without_result(
     response
 }
 
-/// A step that was done, and whose result cannot be recorded, says both.
+/// The log refuses the result of a step that was done: the entry waits in the database, so
+/// nothing is lost and the step ends as done.
+#[tokio::test]
+async fn a_result_that_waits_for_the_log_does_not_fail_the_step() {
+    let h = harness(Shape::TagOnly).await;
+    let _release = approved(&h).await;
+    let tagged = without_result(
+        &h,
+        |event| matches!(event, AuditEvent::ReleaseTagCreated { .. }),
+        tag(&h),
+    )
+    .await;
+    assert_eq!(tagged.status, StatusCode::OK, "{}", tagged.body);
+    h.broker.state().requests.flush_waiting_entries().await;
+    assert_eq!(h.broker.audit_events("release_tag_created").len(), 1);
+    assert_eq!(h.broker.audit_events("release_step_failed").len(), 0);
+}
+
+/// A step that was done, and whose result neither the database nor the log takes, says
+/// both.
 #[tokio::test]
 async fn a_result_that_cannot_be_recorded_is_told_to_the_agent() {
     let h = harness(Shape::TagAndManifest).await;
+    execute(&h, KEEP_NO_ENTRY).await;
     let _release = approved(&h).await;
     let github = h.upstream.github_release();
     let _draft = github.add_release(&repo(REPO), TAG, true);

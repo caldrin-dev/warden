@@ -3,6 +3,10 @@
 ALTER TABLE release_steps ADD COLUMN publish_recorded_at INTEGER;
 ALTER TABLE release_steps ADD COLUMN publish_outcome_at INTEGER;
 
+-- The outcome, as its audit entry in JSON, for as long as the owner is still to be told of
+-- it. Null when there is nothing to tell, or the owner was told.
+ALTER TABLE release_steps ADD COLUMN publish_untold TEXT;
+
 -- What became of the earlier ones was not kept here, so none of them is reported.
 UPDATE release_steps SET publish_outcome_at = publish_claimed_at
 WHERE publish_claimed_at IS NOT NULL;

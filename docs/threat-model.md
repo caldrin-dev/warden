@@ -286,6 +286,9 @@ change.
   to write the `error` entry too, leaves none: an `approved` with no matching grant in
   the database means the approval did not take effect, and no certificate left the
   broker.
+- **How a release step ended does not wait for the log either.** GitHub was changed by then, so
+  refusing would undo nothing. The entry is stored in the database first and then written to the
+  log, as for a change that ends access. The start of the step stays strict: see above.
 - **Written after the fact, and only logged if that fails.** `request_limited`,
   `limit_notified`, `notified`, `proxy_call_limit_reached`, `proxy_call_limit_notified`,
   `proxy_calls_refused_held`, `relay_session_ended`, `relay_session_refused`,
@@ -1637,7 +1640,8 @@ This section covers the request, the approval and the tag, manifest and publish 
   and calls GitHub for it at most 30 seconds after the claim. The call that publishes takes at most
   12 of them, so that the reads after it, described below, still fit. A step it cannot claim in time is
   refused with nothing used. One that runs out of time after the claim ends as one that GitHub did
-  not confirm. So the answer reaches a client that waits as long as
+  not confirm, except a publish that was not sent yet: it ends as `release_step_failed`, which says
+  that GitHub was not changed. So the answer reaches a client that waits as long as
   [the protocol](agent-protocol.md#release-grants-kindrelease) says, and a client that gave up
   early does not have a step start behind its back.
 - **Every claimed step has an outcome in the log.** It is `release_tag_created`,
@@ -1661,19 +1665,25 @@ This section covers the request, the approval and the tag, manifest and publish 
   repeat of the step and says that it may not have finished. The release on GitHub shows what was
   done.
 - **A publish that was cut is reported at the next start.** The database keeps whether each claimed
-  publish has its outcome. When the broker starts, it takes those that have none, whatever became
-  of their grant, tells the owner, and records `release_publish_unconfirmed`, or
-  `release_published_changed` for a release that was recorded as published and not yet compared. The
-  outcome is stored in the database together with its audit entry, once the owner was notified or the
-  notification failed. So a second stop in between repeats the notification rather than losing it,
-  and a log that cannot be written delays the entry only. The broker does not read the release from
-  GitHub again: the owner is told to check it. A claimed tag or manifest step that was cut leaves
-  only its start, as above: neither makes anything public.
+  publish has its outcome, and whether the owner is still to be told of it. When the broker starts,
+  and nothing left in the start can fail, it takes the publishes without an outcome, whatever became
+  of their grant. It records `release_publish_unconfirmed`, or `release_published_changed` for a
+  release that was recorded as published and not yet compared, and tells the owner. A notice that a
+  stop cut, here or right after a publish, is sent at the next start without a second outcome. The
+  owner counts as told once the notice was sent or failed, so a stop just after it repeats it rather
+  than losing it. The broker does not read the release from GitHub again: the owner is told to check
+  it. A claimed tag or manifest step that was cut leaves only its start, as above: neither makes
+  anything public. Residual: a crash after the broker learned how the publish went and before the
+  database has it makes the next start record a more alarming outcome than the true one, such as "could
+  not be compared" for a release that was as checked.
 - **The audit log cannot hold back the outcome of a step.** The start is written before GitHub is
   changed, whatever that takes, and a publish whose time is over by then is not sent. Afterwards the
-  log gets 2 s for an outcome: the comparison, the owner's notice and the answer then go on, and the
-  entry waits in the database for a log that takes it. An entry that the log took only after those
-  2 s can be there twice.
+  outcome of every step is stored in the database, and the log then gets 2 s to take it: the
+  comparison, the owner's notice and the answer go on, and the entry waits for a log that takes it.
+  A step whose entry waits like that ended as done, and the agent is told so: nothing is lost, and
+  the grants page warns the owner while an entry waits. Only if the database cannot store the entry
+  does it go straight to the log, also for 2 s at most. If neither takes it, the agent is told that
+  the step was done and not recorded.
 - **The approve-finish re-check calls GitHub before the passkey assertion.** It mints a release
   App token and reads the commit and the tag. Only someone holding the approval token who has
   started a ceremony reaches it. It is not rate-limited. Accepted: the approval token is the

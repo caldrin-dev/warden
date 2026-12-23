@@ -417,9 +417,10 @@ until the log is put back or you accept another one.
   upgrade and compare the number of entries with your off-host copy.
 - Migration 0019 adds a table, empty, that remembers when you were told that the log was
   refused, or could not be checked or written.
-- Migration 0020 adds two columns that keep whether each release publish has its outcome in the
-  audit log. When the server starts, it tells you of a publish that a stop or a crash cut. Publishes
-  from before the upgrade are not looked at: the older version did not keep their outcome. So do not
+- Migration 0020 adds three columns that keep whether each release publish has its outcome in the
+  audit log, and whether you are still to be told of it. When the server starts, it tells you of a
+  publish that a stop or a crash cut. Publishes from before the upgrade are not looked at: the
+  older version did not keep their outcome. So do not
   stop it for the upgrade while a release is being published.
 - If the audit log has a directory of its own, warden now checks that others cannot write to
   it after it opened and migrated the database, no longer before, so that it can tell you. A

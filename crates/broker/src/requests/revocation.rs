@@ -407,7 +407,7 @@ impl Requests {
             tracing::error!(
                 cause = written.cause.as_deref().unwrap_or("none reported"),
                 ?waiting,
-                "access was ended but this is not in the audit log yet"
+                "what these entries say took effect, but they are not in the audit log yet"
             );
         }
         written.outcome

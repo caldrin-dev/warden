@@ -197,12 +197,14 @@ async fn a_moved_tag_rings_the_owner_when_the_publish_cannot_be_recorded() {
     );
 }
 
-/// A publish that went as checked but could not be recorded is still an error, and
-/// says that the release is out, so that nobody asks to publish it again.
+/// A publish that went as checked but could not be recorded, in the log or in the database,
+/// is still an error, and says that the release is out, so that nobody asks to publish it
+/// again.
 #[tokio::test]
 async fn an_unrecorded_publish_is_reported_as_a_failure() {
     let h = harness(Shape::PublishOnly).await;
     let draft = ready(&h).await;
+    super::publish_outcome::execute(&h, super::publish_outcome::KEEP_NO_ENTRY).await;
     let response = publish_with_broken_audit_log(&h, draft, || {}).await;
     assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
     assert!(
