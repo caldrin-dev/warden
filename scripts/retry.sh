@@ -3,7 +3,7 @@
 # CI (GITHUB_ACTIONS=true) each try also has a time limit, so that a stalled server does
 # not hold a job until its budget cancels it. Only for downloads: never give it a command
 # whose failure is the answer to a check. The command must be safe to run again after a
-# failed or killed try.
+# failed or killed try. For one that is not after a kill, a limit of 0 means none.
 #
 # Usage: scripts/retry.sh <seconds for each try in CI> <command> [<argument>...]
 #   Exits with the status of the last try, or with 130 on SIGINT or SIGTERM, without
