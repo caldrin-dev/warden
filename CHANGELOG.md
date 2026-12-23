@@ -174,6 +174,18 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `warden`, `warden-server` and `warden-demo` no longer panic when their output cannot be
+  written. A reader that leaves, as in `warden status | head -1`, ends the output quietly
+  and the command finishes as usual. Any other failed write, as on a full disk, turns a
+  success into exit 1, except for `warden prime` and the `warden hook` commands, which
+  always exit 0, and for the server's log, which does not change the server's exit code.
+  A command whose output is its result (a token, a key, an enrollment code, an API
+  response) exits 1 in both cases. An output that was already closed when the command
+  started (`>&-`) counts as `/dev/null`: what is written there is lost without an error.
+- An approved `warden request`, `warden request collect` and the `warden release` steps say
+  what was done, and under which grant, when their output cannot be written, so that an
+  agent does not ask the owner again. `warden-server agent add` says how to recover an
+  agent whose key could not be written.
 - `warden-server doctor` fails `release-app` when a repository has a release signing key
   but no release App covers its owner, and names the repository. It passed, though every
   release request for it was refused.

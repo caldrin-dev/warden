@@ -23,6 +23,10 @@ allow_attributes_without_reason = "deny"
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
+# The standard print macros panic when the output is closed: use those of
+# warden_broker_proto::output.
+print_stdout = "deny"
+print_stderr = "deny"
 
 # Warnings, which scripts/gate.sh and so CI refuse. The Dockerfile first builds the
 # dependencies with empty sources, where every one is unused, and "deny" would fail it.

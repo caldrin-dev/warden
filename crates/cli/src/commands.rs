@@ -2,6 +2,7 @@
 //! `warden status` and `warden setup git`.
 
 use anyhow::{Context as _, Result};
+use warden_broker_proto::output::{Stream, println};
 use warden_broker_proto::{Id, SecretName, TargetName};
 
 use crate::client::CallError;
@@ -84,7 +85,8 @@ pub(crate) async fn run_http(call: HttpCall, include: bool, fail: bool) -> Resul
         &reply,
         include,
         &mut std::io::stdout().lock(),
-        &mut std::io::stderr().lock(),
+        // Headers nobody can read do not hold back the body.
+        &mut Stream::Stderr,
     );
     let failed = fail && reply.status >= 400;
     match written {

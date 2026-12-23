@@ -170,6 +170,16 @@ pub fn api_answer_not_written(status: u16, error: &str) -> String {
     )
 }
 
+/// The error for a command that did its work under `grant` but could not write
+/// `report`, which says what it did, because of `error`.
+pub fn done_but_not_written(report: &str, grant: &Id, error: &std::io::Error) -> String {
+    format!(
+        "this was done, but could not be written out ({error}), so do not repeat this command \
+         or ask the owner again: {}. `warden status` shows whether grant {grant} is still live",
+        report.replace('\n', "; ")
+    )
+}
+
 /// The error for a call refused because `grant` ran out, which the local
 /// clock did not expect or which happened while the call was out. `broker` is
 /// the broker's message.

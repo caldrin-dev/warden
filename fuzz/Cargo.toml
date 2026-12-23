@@ -29,6 +29,8 @@ allow_attributes_without_reason = "deny"
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
 
 [dependencies]
 base64 = "0.23.1"
