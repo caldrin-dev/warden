@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-23
+
 Back up warden's whole data directory, with warden stopped, before upgrading: migrations 0018 to
 0020 are one-way.
 Follow the steps in [Upgrading to 0.28.0](https://github.com/caldrin-dev/warden/blob/v0.28.0/docs/upgrading.md#upgrading-to-0280).

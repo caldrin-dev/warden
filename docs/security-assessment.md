@@ -1,5 +1,10 @@
 # Security assessment
 
+**2026-12-23, release 0.28.0.** This release holds the changes that the entries after that of
+0.27.0 describe, each reviewed there. The ratings are those of the table below. It is the first
+release in which the image digests pass between jobs as job outputs, and in which a version's image
+tag is set once by `scripts/tag-image.sh`: both ran in tests only before it.
+
 **2026-12-23, notice of a database that cannot be opened.** A server that cannot open its database,
 as with a full disk or a damaged file, now stays up, tries again every 15 s and notifies the owner
 after 5 minutes and daily while it lasts. Before, it exited and only its log said so. It serves
