@@ -322,18 +322,18 @@ Use separate brokers for different trust levels.
 3. **Webhook**: turn **Active** off. warden never receives events, and there is nothing for a
    webhook to reach.
 4. **Repository permissions**: set exactly these, and no others. (If you change
-   `default_permissions`, add the permissions it names, at those levels.)
+    `default_permissions`, add the permissions it names, at those levels.)
 
-   | Permission | Level |
-   |---|---|
-   | Contents | Read and write |
-   | Issues | Read and write |
-   | Pull requests | Read and write |
-   | Metadata | Read-only (GitHub requires it) |
+    | Permission | Level |
+    |---|---|
+    | Contents | Read and write |
+    | Issues | Read and write |
+    | Pull requests | Read and write |
+    | Metadata | Read-only (GitHub requires it) |
 
-   Leave **Workflows** and **Administration** at no access, and leave account and
-   organization permissions empty. warden never asks for them, but an App that cannot do
-   them is what protects you if warden has a bug.
+    Leave **Workflows** and **Administration** at no access, and leave account and
+    organization permissions empty. warden never asks for them, but an App that cannot do
+    them is what protects you if warden has a bug.
 5. **Where can this GitHub App be installed?** Choose **Only on this account**.
 6. **Create GitHub App**. Note the **App ID** on the App's page.
 7. On the same page, **Generate a private key**. GitHub downloads a `.pem` file, which starts

@@ -229,47 +229,47 @@ change.
   revoked if its entry cannot be written; its key is shown only after that entry, so
   the row cannot be used.
 - **Ending access does not wait for the log (deliberate).** A failing log must not
-  leave an owner unable to end access they have decided to end, and a compromise is
-  when both are most likely to matter. So revoking, denying, cancelling and expiring
-  store their entries in the database, in the transaction that makes the change, and
-  only then write them to the log, waiting 2 s at most. The end of a proxied call
-  stopped because its grant ended goes the same way, just after.
-  - Access stops as usual. A revoked grant or agent is revoked in the database,
-    pending requests of a revoked agent end, relay sessions close, and proxied calls
-    and the agent's key are refused. A call or session waiting to record its start
-    checks the grant again once it has, and does not go out. One already sent is
-    stopped, and a certificate already issued stays valid until it expires, as for
-    any revocation.
-  - The entry is not lost. It waits in the database, and every sweep (each 15 s, and
-    at start) tries again, so it reaches the log once the log works, with a note
-    holding the entry if it is over a minute late, because its own time is when it was
-    written. Until then
-    it has no hash chain, and whoever controls the host could remove it. Writers
-    claim an entry first, so two processes do not both write it, though entries
-    can then reach the log out of order. An entry written meanwhile by a change that
-    does wait for the log, such as a new request, can also come before it: the log's
-    order is the order of writing, and only the entries that wait in the database
-    can trail their change. One can be written more than once:
-    after a crash just after writing it, or when the database is too slow or busy to record
-    that it is in the log or to remove it. Its claim can hold it back for up to 5 minutes,
-    and a write that takes longer than that lets another writer take it too. An entry that cannot be
-    written on its own account, because this version cannot read it back (after a
-    downgrade) or it is too long for the log, stays in the database with the warnings
-    below, and those after it are written.
-  - The owner sees it. The grants page warns for as long as any entry is waiting,
-    whatever the page reloads for. A revocation also sends a notification, with the
-    grant id or agent name, because an agent can revoke its own grant with no owner
-    there. The server log has an error with the entries at each attempt.
-    `warden-server agent revoke` has no server log, so it prints the entries and exits
-    with an error, after revoking. `warden-server doctor` fails while entries wait,
-    and `warden-server audit verify` warns.
-  - What can still stop a revocation is the database: if it cannot commit, the
-    revocation did not happen and the caller gets an error. Other writers hold it only
-    briefly, as none of them writes the log meanwhile; a revocation queues behind them,
-    for 5 s at most. The relay ends its sessions by itself if it cannot read the
-    database for 10 s (see "Fail closed when state cannot be read").
-  - Entries of these changes are written just after the commit, so a session or
-    call that a revocation ends can log its end before the revocation's entry.
+    leave an owner unable to end access they have decided to end, and a compromise is
+    when both are most likely to matter. So revoking, denying, cancelling and expiring
+    store their entries in the database, in the transaction that makes the change, and
+    only then write them to the log, waiting 2 s at most. The end of a proxied call
+    stopped because its grant ended goes the same way, just after.
+    - Access stops as usual. A revoked grant or agent is revoked in the database,
+        pending requests of a revoked agent end, relay sessions close, and proxied calls
+        and the agent's key are refused. A call or session waiting to record its start
+        checks the grant again once it has, and does not go out. One already sent is
+        stopped, and a certificate already issued stays valid until it expires, as for
+        any revocation.
+    - The entry is not lost. It waits in the database, and every sweep (each 15 s, and
+        at start) tries again, so it reaches the log once the log works, with a note
+        holding the entry if it is over a minute late, because its own time is when it was
+        written. Until then
+        it has no hash chain, and whoever controls the host could remove it. Writers
+        claim an entry first, so two processes do not both write it, though entries
+        can then reach the log out of order. An entry written meanwhile by a change that
+        does wait for the log, such as a new request, can also come before it: the log's
+        order is the order of writing, and only the entries that wait in the database
+        can trail their change. One can be written more than once:
+        after a crash just after writing it, or when the database is too slow or busy to record
+        that it is in the log or to remove it. Its claim can hold it back for up to 5 minutes,
+        and a write that takes longer than that lets another writer take it too. An entry that cannot be
+        written on its own account, because this version cannot read it back (after a
+        downgrade) or it is too long for the log, stays in the database with the warnings
+        below, and those after it are written.
+    - The owner sees it. The grants page warns for as long as any entry is waiting,
+        whatever the page reloads for. A revocation also sends a notification, with the
+        grant id or agent name, because an agent can revoke its own grant with no owner
+        there. The server log has an error with the entries at each attempt.
+        `warden-server agent revoke` has no server log, so it prints the entries and exits
+        with an error, after revoking. `warden-server doctor` fails while entries wait,
+        and `warden-server audit verify` warns.
+    - What can still stop a revocation is the database: if it cannot commit, the
+        revocation did not happen and the caller gets an error. Other writers hold it only
+        briefly, as none of them writes the log meanwhile; a revocation queues behind them,
+        for 5 s at most. The relay ends its sessions by itself if it cannot read the
+        database for 10 s (see "Fail closed when state cannot be read").
+    - Entries of these changes are written just after the commit, so a session or
+        call that a revocation ends can log its end before the revocation's entry.
 - **`cert_issued` fails closed.** A certificate cannot be revoked before it
   expires, so one with no entry would be access with no evidence and no way to
   take it back. `cert_issued` is therefore written with `approved`, before the
@@ -310,56 +310,56 @@ change.
   holds those up until it answers. Ending access goes on as above. Watch
   the disk that holds the log.
 - **The size and rate of proxied-call and relay entries are bounded, so that the log cannot
-  be filled quickly.** The log is append-only and never rotated, so an unbounded source of
-  entries would end in the failure above for every agent. The table gives the most proxied
-  calls and relay sessions can write in a day with the defaults. Commit signing, GitHub
-  token and release refusals and local backend errors are limited too, each with its own
-  bound. Sizes are measured from a test log: a `proxy_call` line is about 370 bytes (about
-  410 for a refusal) and `proxy_call_started` about 310, of which about 150 are the
-  sequence number, time and hash chain. What the agent chooses is cut to a bound before it
-  is recorded: the method to 32 bytes, the URL to 512, and the outcome, which can quote a
-  header name of up to 64 KiB, to 512 bytes as the log writes it (a control character counts
-  for the 6 bytes of its escape) plus ` (truncated)` (the agent still gets the whole
-  message). The longest `proxy_call` line is then about 1.4 KB (a refusal with a
-  64 KiB header name measured 891 bytes with a short URL, and a 512 byte URL and a 32 byte
-  method add about 510), taken as 1.5 KB. The relay's entries hold only values of a fixed
-  size: a target or user name of at most 32 characters, a grant id, an address of at most
-  39 characters, counts, and a fixed phrase for a reason (at most 41 characters). The one
-  free text is the command of a session, cut to 200 characters. Measured lines are
-  `relay_session_started` 560 bytes (1560 with a command of 200 control characters, each
-  written as 6 bytes), `relay_session_ended` 382, `relay_session_refused` 284 (about 300
-  with the longest phrase), `relay_login_refused` 317 (a 32 character name and a 39
-  character address) and the two summaries about 300. Every other message whose length a
-  caller or an upstream answer sets is cut the same way, to 512 bytes as written plus
-  ` (truncated)`: the reason of `commit_signing_refused`, `github_token_refused`,
-  `release_refused` and `notify_failed`, and the message of an `error` entry. The one
-  exception is the `error` entry that follows an entry written late, which quotes that entry
-  whole and so takes at most about twice its size (or gives its length and SHA-256, for an entry
-  over 64 KiB). The rest of the text in entries is bounded
-  where it is accepted: names, ids, digests and fingerprints of a fixed form, fixed phrases,
-  a request's summary (a goal of at most 500 characters without control characters, so at
-  most 2000 bytes, and a session label of at most 64 characters), and a signed commit's
-  author (at most 1024 bytes without control characters, so at most 2048 once escaped)
-  and at most 64 parent ids. Typical is the measured size times the count; worst case is
-  the longest size times the count.
+    be filled quickly.** The log is append-only and never rotated, so an unbounded source of
+    entries would end in the failure above for every agent. The table gives the most proxied
+    calls and relay sessions can write in a day with the defaults. Commit signing, GitHub
+    token and release refusals and local backend errors are limited too, each with its own
+    bound. Sizes are measured from a test log: a `proxy_call` line is about 370 bytes (about
+    410 for a refusal) and `proxy_call_started` about 310, of which about 150 are the
+    sequence number, time and hash chain. What the agent chooses is cut to a bound before it
+    is recorded: the method to 32 bytes, the URL to 512, and the outcome, which can quote a
+    header name of up to 64 KiB, to 512 bytes as the log writes it (a control character counts
+    for the 6 bytes of its escape) plus ` (truncated)` (the agent still gets the whole
+    message). The longest `proxy_call` line is then about 1.4 KB (a refusal with a
+    64 KiB header name measured 891 bytes with a short URL, and a 512 byte URL and a 32 byte
+    method add about 510), taken as 1.5 KB. The relay's entries hold only values of a fixed
+    size: a target or user name of at most 32 characters, a grant id, an address of at most
+    39 characters, counts, and a fixed phrase for a reason (at most 41 characters). The one
+    free text is the command of a session, cut to 200 characters. Measured lines are
+    `relay_session_started` 560 bytes (1560 with a command of 200 control characters, each
+    written as 6 bytes), `relay_session_ended` 382, `relay_session_refused` 284 (about 300
+    with the longest phrase), `relay_login_refused` 317 (a 32 character name and a 39
+    character address) and the two summaries about 300. Every other message whose length a
+    caller or an upstream answer sets is cut the same way, to 512 bytes as written plus
+    ` (truncated)`: the reason of `commit_signing_refused`, `github_token_refused`,
+    `release_refused` and `notify_failed`, and the message of an `error` entry. The one
+    exception is the `error` entry that follows an entry written late, which quotes that entry
+    whole and so takes at most about twice its size (or gives its length and SHA-256, for an entry
+    over 64 KiB). The rest of the text in entries is bounded
+    where it is accepted: names, ids, digests and fingerprints of a fixed form, fixed phrases,
+    a request's summary (a goal of at most 500 characters without control characters, so at
+    most 2000 bytes, and a session label of at most 64 characters), and a signed commit's
+    author (at most 1024 bytes without control characters, so at most 2048 once escaped)
+    and at most 64 parent ids. Typical is the measured size times the count; worst case is
+    the longest size times the count.
 
-  | Source | Bound | Typical a day | Worst case a day |
-  |---|---|---|---|
-  | Proxied calls sent, per API grant | 10000 calls, 2 entries each (`proxy_call_started` and `proxy_call`) | about 7 MB (10000 × 680 bytes) | about 30 MB (20000 × 1.5 KB) |
-  | Proxied calls refused before they start, per agent | 30 entries a minute, plus 1 `proxy_calls_refused_held` summary a minute | about 18 MB (44640 × 410 bytes) | about 67 MB (44640 × 1.5 KB) |
-  | Relay sessions started, per grant | 1000 sessions a UTC day (`WARDEN_RELAY_MAX_SESSIONS_PER_DAY`), counted before the start is recorded and not given back if the session then does not open, 2 entries each (`relay_session_started` and `relay_session_ended`) | about 1 MB (1000 × 940 bytes) | about 2 MB (1000 × 1.95 KB) |
-  | Relay sessions refused after login, per grant | 30 entries a minute, plus 1 `relay_sessions_refused_held` summary a minute | about 13 MB (44640 × 290 bytes) | about 13 MB (44640 × 300 bytes) |
-  | Relay logins refused, overall | 5 entries a minute per address (per /64 network for IPv6) and 10 overall, plus 1 `relay_logins_refused_held` summary a minute (its `peers` field at most 1025) | about 5 MB (15840 × 317 bytes) | about 5 MB (15840 × 330 bytes) |
+    | Source | Bound | Typical a day | Worst case a day |
+    |---|---|---|---|
+    | Proxied calls sent, per API grant | 10000 calls, 2 entries each (`proxy_call_started` and `proxy_call`) | about 7 MB (10000 × 680 bytes) | about 30 MB (20000 × 1.5 KB) |
+    | Proxied calls refused before they start, per agent | 30 entries a minute, plus 1 `proxy_calls_refused_held` summary a minute | about 18 MB (44640 × 410 bytes) | about 67 MB (44640 × 1.5 KB) |
+    | Relay sessions started, per grant | 1000 sessions a UTC day (`WARDEN_RELAY_MAX_SESSIONS_PER_DAY`), counted before the start is recorded and not given back if the session then does not open, 2 entries each (`relay_session_started` and `relay_session_ended`) | about 1 MB (1000 × 940 bytes) | about 2 MB (1000 × 1.95 KB) |
+    | Relay sessions refused after login, per grant | 30 entries a minute, plus 1 `relay_sessions_refused_held` summary a minute | about 13 MB (44640 × 290 bytes) | about 13 MB (44640 × 300 bytes) |
+    | Relay logins refused, overall | 5 entries a minute per address (per /64 network for IPv6) and 10 overall, plus 1 `relay_logins_refused_held` summary a minute (its `peers` field at most 1025) | about 5 MB (15840 × 317 bytes) | about 5 MB (15840 × 330 bytes) |
 
-  API and relay rules can issue repeated grants, so the
-  per-grant figures multiply by all grants issued, and the refused-call
-  figure by the agents. An IPv4 address that arrives mapped into IPv6 counts as the IPv4
-  address. What the relay holds is kept in memory (at most 1024 addresses) and written once
-  its minute is over and at a clean shutdown, so a crash can lose up to about the last
-  minute and a quarter of it. Revoking the agent stops every one of them. The bounds keep the log's growth
-  to a rate an owner can watch, not to nothing: an owner still needs to watch the disk.
-  Refused relay logins are the one source that needs no key, so a stranger can use all
-  of their bound every day; the other sources need an enrolled agent with an approved grant.
+    API and relay rules can issue repeated grants, so the
+    per-grant figures multiply by all grants issued, and the refused-call
+    figure by the agents. An IPv4 address that arrives mapped into IPv6 counts as the IPv4
+    address. What the relay holds is kept in memory (at most 1024 addresses) and written once
+    its minute is over and at a clean shutdown, so a crash can lose up to about the last
+    minute and a quarter of it. Revoking the agent stops every one of them. The bounds keep the log's growth
+    to a rate an owner can watch, not to nothing: an owner still needs to watch the disk.
+    Refused relay logins are the one source that needs no key, so a stranger can use all
+    of their bound every day; the other sources need an enrolled agent with an approved grant.
 - **Opening the log does not hold up the server's appends.** Every writer takes the
   log's file lock for each append and waits 5 s at most for it. A `warden-server`
   command that opens the log while the server runs verifies it up to its last complete
@@ -417,24 +417,24 @@ change.
   at that point, which stops or holds the server before it looks at the log, and a wrong clock,
   which also stops new entries.
 - **These cuts are still accepted**, and only a copy of the log off the host shows them:
-  - One made with a matching change to the database: an older copy of both, or an edit of the
-    stored entry. Whoever controls the host can do that.
-  - One made while the database knows no entry: before the first start with a version that
-    stores it, or with a new database or one restored from before then. That start takes the
-    log as it is.
-  - One that removes only entries the database does not know yet: those written just before a
-    crash that came between the two writes, or while the database could not be written, which
-    the server's log reports as an error. A running server still knows them. An entry that
-    waited in the database is deleted there only once the later of the two writes succeeded.
-  - After an older database is restored, one that removes only entries later than that copy.
+    - One made with a matching change to the database: an older copy of both, or an edit of the
+        stored entry. Whoever controls the host can do that.
+    - One made while the database knows no entry: before the first start with a version that
+        stores it, or with a new database or one restored from before then. That start takes the
+        log as it is.
+    - One that removes only entries the database does not know yet: those written just before a
+        crash that came between the two writes, or while the database could not be written, which
+        the server's log reports as an error. A running server still knows them. An entry that
+        waited in the database is deleted there only once the later of the two writes succeeded.
+    - After an older database is restored, one that removes only entries later than that copy.
 
-  An earlier entry edited in place is not a cut: a running server rereads the last entry, not
-  the whole file, so `audit verify`, doctor or the next start finds it, not the next entry. If the
-  database cannot be read when an entry is written, or does not answer within 2 s, the log is
-  checked against the last entry
-  read or written before, and in full once the database answers. And a log file mounted into a
-  container on its own and then renamed on the host is still the file the server has open:
-  mount its directory instead.
+    An earlier entry edited in place is not a cut: a running server rereads the last entry, not
+    the whole file, so `audit verify`, doctor or the next start finds it, not the next entry. If the
+    database cannot be read when an entry is written, or does not answer within 2 s, the log is
+    checked against the last entry
+    read or written before, and in full once the database answers. And a log file mounted into a
+    container on its own and then renamed on the host is still the file the server has open:
+    mount its directory instead.
 - **warden does not write an entry it could not read back.** An entry whose line would
   be over 16 MiB is refused before any byte reaches the log: the action that needed it
   fails as for any entry that cannot be written, the log stays usable for the next one,
@@ -463,109 +463,110 @@ change.
   Both refusals rely on Serve to set its headers, so neither protects a
   listener reached without Serve.
 - Agent endpoints also require the agent to authenticate, in one of three ways.
-  A request with any `Warden-*` header is authenticated by its signature or
-  refused; it is never treated as a bearer request.
-  - **Trusted devices** rely entirely on Serve to replace peer capability
-    headers. The explicit Authorization scheme selects the enrolled name.
-    It has no secrecy or replay protection. A direct listener connection,
-    a compromised proxy or tailnet administrator, or any process on a peer
-    with that capability can impersonate the device. Keep the listener
-    isolated. Never assign a shared source. Removing a capability prevents
-    further requests once policy propagates. Revoke the agent to end grants.
-    The broker operator can enable repeated exact GETs independently of
-    passkeys. Changes in account rights behind a named secret can expand
-    what the same URL returns. Each grant has its own usage limit. See
-    [trusted devices](trusted-devices.md) for constraints and revocation.
-  - **Signed requests** (`warden-request-v1`, see
-    [agent-protocol.md](agent-protocol.md)). The broker checks, in order and
-    stopping at the first failure: the four `Warden-*` headers are present
-    once each and well formed, `Warden-Signature` is at most 4096
-    characters (refused before decoding), and no `Authorization` header
-    comes with them; the public key embedded in the signature is registered to
-    an agent that is not revoked; the timestamp is within 60 s of the broker's
-    clock; there is room to read the body now (503 otherwise) and it fits
-    the route's limit (413 otherwise, before the signature is verified); the
-    SSHSIG verifies in namespace `warden-request-v1`, with hash `sha512` or
-    `sha256`, by exactly the registered key (the key embedded in the
-    signature must equal it), over the canonical message rebuilt from the
-    request as received (audience, agent, method, path and query, timestamp,
-    nonce, body SHA-256); `Warden-Agent` names the agent the key is registered
-    to; and the `(agent, nonce)` pair is new. Every other
-    failure is a 401 with a fixed body (a database failure is a 500); the reason
-    is logged with the key's fingerprint, without private key material or
-    signature bytes. A captured request cannot be replayed (the nonce is
-    single use and remembered for 10 minutes, longer than the ±60 s window),
-    sent to another broker (the audience), or altered (method, target and
-    body are signed). The nonce is recorded only after the signature
-    verified, so callers who cannot sign cannot fill the nonce table, and
-    expired nonces are swept. Other `Warden-*` header names are reserved
-    and refused.
-  - Before a signed request is verified, its body is read capped in size
-    (the route's limit: 16 KiB, 128 KiB for a release manifest, or 2 MiB
-    for proxied calls and commit signing; 413) and in time (the larger of
-    10 s and the limit at 128 KiB/s: 10 s, or 16 s for the 2 MiB routes;
-    408), so a caller that has an agent's public key cannot
-    hold a connection or memory beyond that without a valid signature. A
-    caller whose signature carries no enrolled key is refused before its body
-    is read, whatever agent it names.
-  - **Many connections at once.** The bounds above hold per connection; these
-    bound how many, so that agents, or a peer that has only an agent's public
-    key, cannot use up the file descriptors and memory the approval UI
-    shares with the agent API in one process, at the moment the owner wants
-    to revoke. Bodies read before their signature is verified share one
-    budget of 32 MiB over all callers, counted at their declared length or
-    the route's limit, and those sent with one agent's key may take at most
-    8 MiB of it (503 beyond either, before the body is read). The share is
-    counted by the enrolled key, not by the name in `Warden-Agent`, so
-    naming an agent takes nothing from its share, and made-up names have
-    none. The broker also reads at most 32 bodies at once with one agent's
-    key before their signatures are verified (503 beyond that), so that small
-    slow bodies, which barely touch the byte share, cannot hold all
-    of the listener's connections. A body has its place until it is read, fails,
-    times out or its client goes away; a request without a body takes none,
-    nor does a verified request while it is handled or waits. An agent may
-    have at most 16 status long-polls waiting at once (429 beyond that).
-    Each listener caps its open connections, 256 for the agent API and 64
-    for the approval UI, and closes any beyond its cap as soon as it is
-    accepted, so a full agent API leaves the approval UI its own share; both
-    together, with the default relay and proxy limits, stay within the usual
-    limit of 1024 open files (raise it if you raise those limits a lot). Request headers must arrive within 120 s, which also
-    ends idle keep-alive connections; behind Serve, which forwards only
-    complete request heads, this matters only for a listener reached without
-    it. What remains:
-    - A peer that has an agent's public key can use up that agent's share or
-      its 32 places, so that the agent gets 503s for its requests with a body
-      until it eases. Four agents' shares fill the whole budget, so it takes
-      four public keys, or four compromised agents, to do that to every agent.
-    - The connection cap itself has no share per agent or per address. The
-      limits above count bodies and long-polls, not connections, so a
-      compromised agent, peers that have eight agents' public keys, or a
-      peer that reaches the listener without Serve can still fill it, and
-      other agents get 502s meanwhile. warden sets no limit per source
-      address: behind Tailscale Serve or a reverse proxy every connection
-      comes from the proxy, and warden cannot check an address reported in a
-      header.
+    A request with any `Warden-*` header is authenticated by its signature or
+    refused; it is never treated as a bearer request.
+    - **Trusted devices** rely entirely on Serve to replace peer capability
+        headers. The explicit Authorization scheme selects the enrolled name.
+        It has no secrecy or replay protection. A direct listener connection,
+        a compromised proxy or tailnet administrator, or any process on a peer
+        with that capability can impersonate the device. Keep the listener
+        isolated. Never assign a shared source. Removing a capability prevents
+        further requests once policy propagates. Revoke the agent to end grants.
+        The broker operator can enable repeated exact GETs independently of
+        passkeys. Changes in account rights behind a named secret can expand
+        what the same URL returns. Each grant has its own usage limit. See
+        [trusted devices](trusted-devices.md) for constraints and revocation.
+    - **Signed requests** (`warden-request-v1`, see
+        [agent-protocol.md](agent-protocol.md)). The broker checks, in order and
+        stopping at the first failure: the four `Warden-*` headers are present
+        once each and well formed, `Warden-Signature` is at most 4096
+        characters (refused before decoding), and no `Authorization` header
+        comes with them; the public key embedded in the signature is registered to
+        an agent that is not revoked; the timestamp is within 60 s of the broker's
+        clock; there is room to read the body now (503 otherwise) and it fits
+        the route's limit (413 otherwise, before the signature is verified); the
+        SSHSIG verifies in namespace `warden-request-v1`, with hash `sha512` or
+        `sha256`, by exactly the registered key (the key embedded in the
+        signature must equal it), over the canonical message rebuilt from the
+        request as received (audience, agent, method, path and query, timestamp,
+        nonce, body SHA-256); `Warden-Agent` names the agent the key is registered
+        to; and the `(agent, nonce)` pair is new. Every other
+        failure is a 401 with a fixed body (a database failure is a 500); the reason
+        is logged with the key's fingerprint, without private key material or
+        signature bytes. A captured request cannot be replayed (the nonce is
+        single use and remembered for 10 minutes, longer than the ±60 s window),
+        sent to another broker (the audience), or altered (method, target and
+        body are signed). The nonce is recorded only after the signature
+        verified, so callers who cannot sign cannot fill the nonce table, and
+        expired nonces are swept. Other `Warden-*` header names are reserved
+        and refused.
+    - Before a signed request is verified, its body is read capped in size
+        (the route's limit: 16 KiB, 128 KiB for a release manifest, or 2 MiB
+        for proxied calls and commit signing; 413) and in time (the larger of
+        10 s and the limit at 128 KiB/s: 10 s, or 16 s for the 2 MiB routes;
+        408), so a caller that has an agent's public key cannot
+        hold a connection or memory beyond that without a valid signature. A
+        caller whose signature carries no enrolled key is refused before its body
+        is read, whatever agent it names.
+    - **Many connections at once.** The bounds above hold per connection; these
+        bound how many, so that agents, or a peer that has only an agent's public
+        key, cannot use up the file descriptors and memory the approval UI
+        shares with the agent API in one process, at the moment the owner wants
+        to revoke. Bodies read before their signature is verified share one
+        budget of 32 MiB over all callers, counted at their declared length or
+        the route's limit, and those sent with one agent's key may take at most
+        8 MiB of it (503 beyond either, before the body is read). The share is
+        counted by the enrolled key, not by the name in `Warden-Agent`, so
+        naming an agent takes nothing from its share, and made-up names have
+        none. The broker also reads at most 32 bodies at once with one agent's
+        key before their signatures are verified (503 beyond that), so that small
+        slow bodies, which barely touch the byte share, cannot hold all
+        of the listener's connections. A body has its place until it is read, fails,
+        times out or its client goes away; a request without a body takes none,
+        nor does a verified request while it is handled or waits. An agent may
+        have at most 16 status long-polls waiting at once (429 beyond that).
+        Each listener caps its open connections, 256 for the agent API and 64
+        for the approval UI, and closes any beyond its cap as soon as it is
+        accepted, so a full agent API leaves the approval UI its own share; both
+        together, with the default relay and proxy limits, stay within the usual
+        limit of 1024 open files (raise it if you raise those limits a lot). Request headers must arrive within 120 s, which also
+        ends idle keep-alive connections; behind Serve, which forwards only
+        complete request heads, this matters only for a listener reached without
+        it. What remains:
+        - A peer that has an agent's public key can use up that agent's share or
+            its 32 places, so that the agent gets 503s for its requests with a body
+            until it eases. Four agents' shares fill the whole budget, so it takes
+            four public keys, or four compromised agents, to do that to every agent.
+        - The connection cap itself has no share per agent or per address. The
+            limits above count bodies and long-polls, not connections, so a
+            compromised agent, peers that have eight agents' public keys, or a
+            peer that reaches the listener without Serve can still fill it, and
+            other agents get 502s meanwhile. warden sets no limit per source
+            address: behind Tailscale Serve or a reverse proxy every connection
+            comes from the proxy, and warden cannot check an address reported in a
+            header.
 
-    Both are availability of the agent API only, and fail closed: no access is
-    given, and the owner can still open the approval UI and revoke.
-  - **A signed request does not tell whether an agent name exists.** Until the
-    signature is verified, the answer, the time it takes and the budget it
-    counts in depend on the public key the signature carries, never on the
-    name in `Warden-Agent`: a live agent, a revoked one, one with a bearer key
-    and a made-up name get the same. What remains: a peer that already has a
-    public key can tell whether that key is enrolled and not revoked, because
-    only then is a body read (413, 408 or 503 instead of 401), but not to
-    which name it belongs. This is accepted: a public key gives no way to
-    sign. Agent names are still not secrets: they appear in notifications and
-    logs.
-  - Each refused signed request is logged at warn level with its reason
-    (and, once its headers parsed, the agent name it claims and the
-    fingerprint of its key), and not in the audit log. A caller can therefore
-    add log lines at the rate it can send requests; this is bounded by who the
-    tailnet policy lets reach the API port, and accepted.
-  - **Bearer keys** (legacy): `wdn_` followed by 256 random bits, shown once
-    and stored only as a SHA-256 hash, accepted only with the owner's
-    `Tailscale-User-Login`.
+        Both are availability of the agent API only, and fail closed: no access is
+        given, and the owner can still open the approval UI and revoke.
+
+    - **A signed request does not tell whether an agent name exists.** Until the
+        signature is verified, the answer, the time it takes and the budget it
+        counts in depend on the public key the signature carries, never on the
+        name in `Warden-Agent`: a live agent, a revoked one, one with a bearer key
+        and a made-up name get the same. What remains: a peer that already has a
+        public key can tell whether that key is enrolled and not revoked, because
+        only then is a body read (413, 408 or 503 instead of 401), but not to
+        which name it belongs. This is accepted: a public key gives no way to
+        sign. Agent names are still not secrets: they appear in notifications and
+        logs.
+    - Each refused signed request is logged at warn level with its reason
+        (and, once its headers parsed, the agent name it claims and the
+        fingerprint of its key), and not in the audit log. A caller can therefore
+        add log lines at the rate it can send requests; this is bounded by who the
+        tailnet policy lets reach the API port, and accepted.
+    - **Bearer keys** (legacy): `wdn_` followed by 256 random bits, shown once
+        and stored only as a SHA-256 hash, accepted only with the owner's
+        `Tailscale-User-Login`.
 - **Key-signed agents need no owner login (deliberate).** A key-signed agent
   may run on a tagged device (an agent host), which has no Tailscale user
   login, so the broker does not require `Tailscale-User-Login` for signed
@@ -652,29 +653,29 @@ These were recorded during implementation and are accepted for this release.
   but the running server only re-reads it when a long poll wakes, so a waiting
   client can take up to 30 seconds to see the terminal state.
 - **The approval token is not a second factor against the owner's login.** Since
-  the pending screen can issue a new token, holding the owner's login is enough to
-  get one, so only the passkey separates the login from an approval. Whoever has the
-  login, or can [forge it](#deployment-assumptions), still cannot approve anything.
-  They can deny any pending request without learning a link, and replace links.
-  Replacing kills the link in a notification, and also any page the owner has open:
-  by repeating `POST /pending/{id}/open`, they can kill every page the owner opens
-  before the passkey finishes, for the whole life of the request, with an audit entry
-  each time, at the rate they can send requests. They could read the same requests on
-  `/history` already. All of it is on the record.
+    the pending screen can issue a new token, holding the owner's login is enough to
+    get one, so only the passkey separates the login from an approval. Whoever has the
+    login, or can [forge it](#deployment-assumptions), still cannot approve anything.
+    They can deny any pending request without learning a link, and replace links.
+    Replacing kills the link in a notification, and also any page the owner has open:
+    by repeating `POST /pending/{id}/open`, they can kill every page the owner opens
+    before the passkey finishes, for the whole life of the request, with an audit entry
+    each time, at the rate they can send requests. They could read the same requests on
+    `/history` already. All of it is on the record.
 
-  Stopping access is not the limit of it. Anyone with browser tools on a machine that
-  holds both the login and a passkey the owner can use, such as a synced passkey, can
-  now get a link from `/pending` and put a real passkey prompt in front of the owner,
-  where before they had to learn a link from a notification first. The prompt is for
-  warden's real origin, so an owner who taps it has approved. No credential is forged,
-  so the broker cannot tell this from the owner. The passkey's user verification is
-  what remains, and it does not help a tired owner. This is why the tailnet policy
-  should give the approval listener only to the owner's phone, and why the owner's
-  passkey and sessions should stay off machines that run agents: a device logged in
-  as the owner that the policy lets through, a workstation running an agent for
-  example, has everything above. See [the owner identity design](design/owner-identity.md).
-  Without that network layer, nothing but the owner's attention stands between an
-  agent with those browser tools and an approval.
+    Stopping access is not the limit of it. Anyone with browser tools on a machine that
+    holds both the login and a passkey the owner can use, such as a synced passkey, can
+    now get a link from `/pending` and put a real passkey prompt in front of the owner,
+    where before they had to learn a link from a notification first. The prompt is for
+    warden's real origin, so an owner who taps it has approved. No credential is forged,
+    so the broker cannot tell this from the owner. The passkey's user verification is
+    what remains, and it does not help a tired owner. This is why the tailnet policy
+    should give the approval listener only to the owner's phone, and why the owner's
+    passkey and sessions should stay off machines that run agents: a device logged in
+    as the owner that the policy lets through, a workstation running an agent for
+    example, has everything above. See [the owner identity design](design/owner-identity.md).
+    Without that network layer, nothing but the owner's attention stands between an
+    agent with those browser tools and an approval.
 - **Passkey prompts in progress cannot crowd each other out.** A request keeps its
   4 newest ceremonies, and beginning another drops its oldest, so one request cannot
   fill the table, and replacing a link drops those of the old one. Enrollment has its
@@ -727,126 +728,126 @@ These were recorded during implementation and are accepted for this release.
   only reads: no notification, no audit entry and no use of the request limits, so
   polling it cannot pester the owner or fill the log.
 - **A client dies with a request pending.** The request stays approvable until it
-  expires, 10 minutes after it was made. The broker has no way to tell a dead client
-  from a slow one, and ending requests when polling stops would make a network blip
-  cost the owner's decision. An owner can therefore approve a request nobody is waiting
-  on. The harm is limited: the grant goes only to the same agent, within the window the
-  owner chose, and shows on the owner's Grants page like any other, where it can be
-  revoked.
-  - **An api grant can be collected later**, with `warden request collect`. This gives
-    the agent nothing new, as the grant answers to its login from any machine anyway,
-    and the broker checks every call. The CLI only records it, and has no scope it
-    asked for to compare with, so it prints the scope it found.
-  - **A commit signing grant has nothing to collect.** The broker signs under it for
-    the agent's login, so it works whether or not the run that asked is alive, and
-    `warden request collect` says so and writes nothing.
-  - **A GitHub token grant has nothing to collect** either: the broker mints under it for
-    the agent's login, and the CLI gets tokens as it needs them.
-  - **An SSH or relay grant of a dead `warden request ssh` is unusable.** The private key
-    was only in that run's memory, so the certificate, which the agent can still read,
-    gives no login, and the relay admits no one. Writing the key to disk so that a later
-    run could finish the request would give up "Private keys are written to disk on the
-    workstation" above, for little: a new request costs the owner one more tap. The
-    certificate still cannot be revoked before it expires, but with no key that does not
-    matter. A client of the API that keeps its own key takes on protecting it, and it can
-    complete the request.
+    expires, 10 minutes after it was made. The broker has no way to tell a dead client
+    from a slow one, and ending requests when polling stops would make a network blip
+    cost the owner's decision. An owner can therefore approve a request nobody is waiting
+    on. The harm is limited: the grant goes only to the same agent, within the window the
+    owner chose, and shows on the owner's Grants page like any other, where it can be
+    revoked.
+    - **An api grant can be collected later**, with `warden request collect`. This gives
+        the agent nothing new, as the grant answers to its login from any machine anyway,
+        and the broker checks every call. The CLI only records it, and has no scope it
+        asked for to compare with, so it prints the scope it found.
+    - **A commit signing grant has nothing to collect.** The broker signs under it for
+        the agent's login, so it works whether or not the run that asked is alive, and
+        `warden request collect` says so and writes nothing.
+    - **A GitHub token grant has nothing to collect** either: the broker mints under it for
+        the agent's login, and the CLI gets tokens as it needs them.
+    - **An SSH or relay grant of a dead `warden request ssh` is unusable.** The private key
+        was only in that run's memory, so the certificate, which the agent can still read,
+        gives no login, and the relay admits no one. Writing the key to disk so that a later
+        run could finish the request would give up "Private keys are written to disk on the
+        workstation" above, for little: a new request costs the owner one more tap. The
+        certificate still cannot be revoked before it expires, but with no key that does not
+        matter. A client of the API that keeps its own key takes on protecting it, and it can
+        complete the request.
 - **An agent can still send the owner some notifications.** A flood of requests
-  makes a careless approval more likely and can hide one that matters, so each
-  agent may have 5 requests pending and make 10 new ones per 10 minutes by
-  default ([configuration](configuration.md#request-limits)). The counts come
-  from the database, in the transaction that would store the request: creates
-  cannot race past them, a restart does not reset them, and a database that
-  cannot be read refuses the request. Every stored request counts, so cancelling
-  and asking again gains nothing, but a duplicate of a pending request does not,
-  as it stores nothing and rings nobody. Within the limits an agent can still
-  cause up to 60 notifications an hour. An owner who sees that should revoke the
-  agent. Requests that end in `error` because no notification channel worked
-  count too, so an outage of the channels can use up an agent's allowance for
-  one window.
-  - **The limits cannot block anyone else for long.** The counts are per agent,
-    and there is no shared limit, so one agent cannot use up another's allowance
-    or stop the owner from deciding. An agent that uses up its own waits at most
-    the window (an hour at the highest setting) for a new request, or 10 minutes
-    for a pending slot. A key that is stolen can only block its own agent.
-  - **A clock set back is not a long block.** Requests dated ahead of the clock
-    do not count towards the window, so a step back gives an agent one fresh
-    allowance rather than holding the limit until the clock catches up. Pending
-    requests dated ahead of it do count, as they really are pending until they
-    expire: `Retry-After` then gives that longer wait, and the agent can cancel
-    one to free a slot at once. After a small step back, `Retry-After` for the rate
-    limit can be too short, as requests dated ahead start to count again when the
-    clock reaches them; the next refusal gives the new wait. An agent cannot move
-    the broker's clock.
-  - **Refusals cannot fill the audit log.** An agent can send refused requests as
-    fast as it can sign them. The first is audited as `request_limited` and the
-    rest are counted and written at most once a minute; the count is written by
-    the periodic sweep and at shutdown even if the agent stops. A crash can lose
-    the count of up to a minute of repeats, never the fact of the first refusal.
-    If an entry cannot be written, the request is still refused and the count is
-    tried again a minute later, so an audit outage does not flood the server log. The owner gets one notice per agent per hour at most, with the
-    agent's name and no text the agent chose. A notice that cannot be delivered
-    is audited and not retried until that hour has passed.
-  - **A request cannot make the broker read Connect without counting.** It takes a
-    place in its agent's window, in the database, before its policy is read, and keeps
-    it if it is refused or fails. A repeat of a pending request, or of a live device
-    read, is answered from the database. That answer can be older than the policy, but
-    it gives nothing new: approving a request and using a grant both check the policy
-    as it is then. A device whose policy changed is so given its old read until it
-    revokes it, as the refusal at use says, or it ends, within 15 minutes. The cost is
-    that an outage of the backend, or an agent's own mistakes, can use up its allowance
-    for one window.
-  - **Token calls under an automatic approval count apart.** A `POST /v1/github-token`
-    call that no live grant covers, by an agent with an installation rule, takes a place
-    before the broker reads the App to find the rule, and keeps it whatever comes of it.
-    A scheduled read takes one before its App is read. These places are an allowance of
-    the same size as the one for requests, in the same database, so an agent can cause
-    at most twice as many reads and stored rows as one allowance gives. In return, calls
-    that fail while GitHub is down do not stop the agent's requests, which several
-    sessions can share. These calls ring nobody. After a downgrade to 0.27.0 or earlier,
-    the broker drops the places of these calls, so this allowance starts afresh once.
-  - **Token calls under a live grant are counted before the App is read.** A token is
-    given out only under the policy as it is then, one from the
-    [device cache](trusted-devices.md) included, so every such call reads the App's item
-    in 1Password. The policy is not kept to save those reads: a kept one would let a token
-    out after the App was removed or its permissions changed. Instead, a call the
-    cache may answer, or that names no permissions, takes one of 600 a minute per agent
-    before the first read, and any other takes one of the 60 mints an hour before it. Both
-    bound the reads one agent can cause, at a few for each call. A call that names no
-    permissions reads the App's default first and takes its mint after that, so while
-    1Password is down such calls use up at most the minute's 600, not the hour's mints. The 600 are counted in memory, so a restart of the
-    broker resets them, and a fixed minute lets an agent make up to twice as many around
-    the end of one. The refusal says when to try again and is audited as
-    `github_token_refused`, written one by one up to 30 a minute and counted beyond that.
-  - **Refused requests are not free.** The limits are checked before the policy, so
-    a request over them does not read 1Password Connect. It still reads the shared
-    database and, for a signed request, verifies a signature and stores a nonce,
-    which takes the database's write lock. So a flooding agent can still slow others
-    through the database. This is
-    bounded by who the tailnet policy lets reach the API, as for other refused
-    requests. The server log has one warning per agent per minute at most.
+    makes a careless approval more likely and can hide one that matters, so each
+    agent may have 5 requests pending and make 10 new ones per 10 minutes by
+    default ([configuration](configuration.md#request-limits)). The counts come
+    from the database, in the transaction that would store the request: creates
+    cannot race past them, a restart does not reset them, and a database that
+    cannot be read refuses the request. Every stored request counts, so cancelling
+    and asking again gains nothing, but a duplicate of a pending request does not,
+    as it stores nothing and rings nobody. Within the limits an agent can still
+    cause up to 60 notifications an hour. An owner who sees that should revoke the
+    agent. Requests that end in `error` because no notification channel worked
+    count too, so an outage of the channels can use up an agent's allowance for
+    one window.
+    - **The limits cannot block anyone else for long.** The counts are per agent,
+        and there is no shared limit, so one agent cannot use up another's allowance
+        or stop the owner from deciding. An agent that uses up its own waits at most
+        the window (an hour at the highest setting) for a new request, or 10 minutes
+        for a pending slot. A key that is stolen can only block its own agent.
+    - **A clock set back is not a long block.** Requests dated ahead of the clock
+        do not count towards the window, so a step back gives an agent one fresh
+        allowance rather than holding the limit until the clock catches up. Pending
+        requests dated ahead of it do count, as they really are pending until they
+        expire: `Retry-After` then gives that longer wait, and the agent can cancel
+        one to free a slot at once. After a small step back, `Retry-After` for the rate
+        limit can be too short, as requests dated ahead start to count again when the
+        clock reaches them; the next refusal gives the new wait. An agent cannot move
+        the broker's clock.
+    - **Refusals cannot fill the audit log.** An agent can send refused requests as
+        fast as it can sign them. The first is audited as `request_limited` and the
+        rest are counted and written at most once a minute; the count is written by
+        the periodic sweep and at shutdown even if the agent stops. A crash can lose
+        the count of up to a minute of repeats, never the fact of the first refusal.
+        If an entry cannot be written, the request is still refused and the count is
+        tried again a minute later, so an audit outage does not flood the server log. The owner gets one notice per agent per hour at most, with the
+        agent's name and no text the agent chose. A notice that cannot be delivered
+        is audited and not retried until that hour has passed.
+    - **A request cannot make the broker read Connect without counting.** It takes a
+        place in its agent's window, in the database, before its policy is read, and keeps
+        it if it is refused or fails. A repeat of a pending request, or of a live device
+        read, is answered from the database. That answer can be older than the policy, but
+        it gives nothing new: approving a request and using a grant both check the policy
+        as it is then. A device whose policy changed is so given its old read until it
+        revokes it, as the refusal at use says, or it ends, within 15 minutes. The cost is
+        that an outage of the backend, or an agent's own mistakes, can use up its allowance
+        for one window.
+    - **Token calls under an automatic approval count apart.** A `POST /v1/github-token`
+        call that no live grant covers, by an agent with an installation rule, takes a place
+        before the broker reads the App to find the rule, and keeps it whatever comes of it.
+        A scheduled read takes one before its App is read. These places are an allowance of
+        the same size as the one for requests, in the same database, so an agent can cause
+        at most twice as many reads and stored rows as one allowance gives. In return, calls
+        that fail while GitHub is down do not stop the agent's requests, which several
+        sessions can share. These calls ring nobody. After a downgrade to 0.27.0 or earlier,
+        the broker drops the places of these calls, so this allowance starts afresh once.
+    - **Token calls under a live grant are counted before the App is read.** A token is
+        given out only under the policy as it is then, one from the
+        [device cache](trusted-devices.md) included, so every such call reads the App's item
+        in 1Password. The policy is not kept to save those reads: a kept one would let a token
+        out after the App was removed or its permissions changed. Instead, a call the
+        cache may answer, or that names no permissions, takes one of 600 a minute per agent
+        before the first read, and any other takes one of the 60 mints an hour before it. Both
+        bound the reads one agent can cause, at a few for each call. A call that names no
+        permissions reads the App's default first and takes its mint after that, so while
+        1Password is down such calls use up at most the minute's 600, not the hour's mints. The 600 are counted in memory, so a restart of the
+        broker resets them, and a fixed minute lets an agent make up to twice as many around
+        the end of one. The refusal says when to try again and is audited as
+        `github_token_refused`, written one by one up to 30 a minute and counted beyond that.
+    - **Refused requests are not free.** The limits are checked before the policy, so
+        a request over them does not read 1Password Connect. It still reads the shared
+        database and, for a signed request, verifies a signature and stores a nonce,
+        which takes the database's write lock. So a flooding agent can still slow others
+        through the database. This is
+        bounded by who the tailnet policy lets reach the API, as for other refused
+        requests. The server log has one warning per agent per minute at most.
 - **While the server's clock is wrong, access can be ended but not given.** This is
-  about a clock that cannot be read as a date, such as one before 1970: a clock that
-  is merely off cannot be told from a right one. Everything then counts as expired,
-  but nothing is marked so, as that would last after the repair. Requests,
-  approvals, enrollment, renewals and any use of a grant are refused with 503 and the
-  reason, and an approved request's status does not hand over what it gave. Revoking,
-  denying, cancelling and stopping a rule act on everything not already ended. The
-  owner's pages say that the clock is wrong and list what can be ended, without a way
-  to approve or renew. Some limits remain:
-  - An agent that signs its requests cannot end its own access, as its timestamp
-    cannot be judged. The owner can.
-  - SSH certificates and GitHub tokens already issued work until they end, as at any
-    other time: their targets and GitHub check them, not warden. The Access page says so.
-  - The Access page then also lists grants that ran out by themselves, as nothing
-    tells them from live ones. It lists the 100 that end last, so the live ones come
-    first; revoking some makes room for others, and `warden-server agent revoke` ends
-    everything an agent holds.
-  - A passkey cannot be removed, because its removal is written to the audit log first
-    and the log takes no entry. `warden-server passkey remove` says so. The passkey
-    approves nothing meanwhile, so remove it once the clock is right.
-  - A grant that had run out by itself can be recorded as revoked, as nothing tells it
-    from a live one. The audit entries of these changes wait in the database until the
-    clock is repaired, and a note then says that their time is not that of the change.
+    about a clock that cannot be read as a date, such as one before 1970: a clock that
+    is merely off cannot be told from a right one. Everything then counts as expired,
+    but nothing is marked so, as that would last after the repair. Requests,
+    approvals, enrollment, renewals and any use of a grant are refused with 503 and the
+    reason, and an approved request's status does not hand over what it gave. Revoking,
+    denying, cancelling and stopping a rule act on everything not already ended. The
+    owner's pages say that the clock is wrong and list what can be ended, without a way
+    to approve or renew. Some limits remain:
+    - An agent that signs its requests cannot end its own access, as its timestamp
+        cannot be judged. The owner can.
+    - SSH certificates and GitHub tokens already issued work until they end, as at any
+        other time: their targets and GitHub check them, not warden. The Access page says so.
+    - The Access page then also lists grants that ran out by themselves, as nothing
+        tells them from live ones. It lists the 100 that end last, so the live ones come
+        first; revoking some makes room for others, and `warden-server agent revoke` ends
+        everything an agent holds.
+    - A passkey cannot be removed, because its removal is written to the audit log first
+        and the log takes no entry. `warden-server passkey remove` says so. The passkey
+        approves nothing meanwhile, so remove it once the clock is right.
+    - A grant that had run out by itself can be recorded as revoked, as nothing tells it
+        from a live one. The audit entries of these changes wait in the database until the
+        clock is repaired, and a note then says that their time is not that of the change.
 - **Certificate logins are not audited.** They go straight to the target. warden
   records the approval and the certificate, and the target's `sshd` logs the login
   with the certificate's key id. Ship those logs if you need that trail. The
@@ -889,26 +890,26 @@ These were recorded during implementation and are accepted for this release.
   it can look like a link there. It does not stop one session from using another's
   grant ([#49](https://github.com/caldrin-dev/warden/issues/49)).
 - **A link in a request is the agent's too.** It is off unless the owner lists hosts
-  (`WARDEN_REQUEST_LINK_HOSTS`), matched exactly, and a request linking anywhere else
-  is refused, with nothing stored or notified.
-  - **The host shown is the host it goes to.** A link is reduced to `https`, a plain
-    host name and a path, and anything that could read differently is refused rather
-    than cleaned up: other schemes, a user or password, a port, percent-encoding in
-    the name, non-ASCII (an international name is matched and shown as `xn--…`), IP
-    addresses in any spelling, backslashes, whitespace and control characters that a
-    URL parser would drop. A query and a fragment are refused too, as the usual places
-    for a token and for a redirect's destination. At most 256 bytes.
-  - **On the page.** A link is an escaped `https` address in a new tab with
-    `rel="noopener noreferrer"`, under the details, apart from Approve and Deny, with
-    the host as its text. It is a link only while its host is on the list at that
-    moment. Errors never quote it, and it is not in the audit log.
-  - **What is not stopped.** A listed host can still redirect, or let anyone publish on
-    it, so list hosts accordingly. A secret in a link's path cannot be told from any
-    other path: it would be stored, and shown to the owner. The page behind a link is
-    written or chosen by the agent, so a compromised agent controls that context as
-    well: it must not read as evidence, and the page says so. Opening a link tells
-    that host the owner's address, and acts as the owner if they are signed in there,
-    as any link does.
+    (`WARDEN_REQUEST_LINK_HOSTS`), matched exactly, and a request linking anywhere else
+    is refused, with nothing stored or notified.
+    - **The host shown is the host it goes to.** A link is reduced to `https`, a plain
+        host name and a path, and anything that could read differently is refused rather
+        than cleaned up: other schemes, a user or password, a port, percent-encoding in
+        the name, non-ASCII (an international name is matched and shown as `xn--…`), IP
+        addresses in any spelling, backslashes, whitespace and control characters that a
+        URL parser would drop. A query and a fragment are refused too, as the usual places
+        for a token and for a redirect's destination. At most 256 bytes.
+    - **On the page.** A link is an escaped `https` address in a new tab with
+        `rel="noopener noreferrer"`, under the details, apart from Approve and Deny, with
+        the host as its text. It is a link only while its host is on the list at that
+        moment. Errors never quote it, and it is not in the audit log.
+    - **What is not stopped.** A listed host can still redirect, or let anyone publish on
+        it, so list hosts accordingly. A secret in a link's path cannot be told from any
+        other path: it would be stored, and shown to the owner. The page behind a link is
+        written or chosen by the agent, so a compromised agent controls that context as
+        well: it must not read as evidence, and the page says so. Opening a link tells
+        that host the owner's address, and acts as the owner if they are signed in there,
+        as any link does.
 
 ## Proxy mode residual risks
 
@@ -952,39 +953,39 @@ These were recorded during implementation and are accepted for this release.
   began, about when the container would be killed anyway. If that leaves half a line, the
   next start removes it and records the repair. A kill or a crash waits for nothing.
 - **Revoking stops a call in flight, but cannot undo it.** A revoke refuses new
-  calls and stops those already out: the connection to the upstream closes and the
-  agent gets a 409, including while a response is still arriving. A revocation does
-  not wait for any of this. It commits, tells the calls and moves on, whatever the
-  upstream or the audit log is doing. Limits:
-  - **The upstream may have acted already.** Closing the connection tells it nothing
-    useful: a state-changing call it has received may take effect, in part or in
-    full. The call's `proxy_call` entry has `aborted` with the reason, and the
-    status and bytes received so far, which show how far the answer came, not what
-    the upstream did. Check there when the call could have changed something. The
-    agent is told the same: the outcome is unknown, and `warden http` says to find
-    out before repeating the call. An `outcome` without `during the call` means that
-    the call was stopped while the broker was still connecting, so nothing was sent.
-  - **The log does not hold this up.** A stopped call's `proxy_call` entry is treated
-    like the revocation's (see "Ending access does not wait for the log"): stored in
-    the database, then written to the log, waiting 2 s at most, and a stalled log does
-    not hold up the agent's answer. With every database connection busy, the call is
-    still stopped, but the answer waits for a free connection. The entry is lost only in a crash before it is stored, or if neither
-    the database nor the log can take it, which is what the server log's error then
-    holds; `proxy_call_started` is still there. The entry of a call that ran to its
-    end is different: if it cannot be written, the agent gets an error and no response,
-    and only `proxy_call_started` remains.
-  - **How fast.** Through this broker it is at once. A revoke made by another process
-    (the server CLI) and the end of the window are found by a check every second, so
-    about 1 s, or about 2.5 s if the check is slow. If the grant's state cannot be
-    read for 10 s, the call fails closed with a 503. The longest a call can run on
-    without any of these is still the 30 s limit.
-  - **A complete answer can still be delivered.** The grant is checked once more after
-    redaction. A revoke after that, while the answer waits for its `proxy_call` entry
-    or is on its way, does not hold it back.
-  - **Nothing partial leaves the broker.** The whole response is read before it is
-    redacted and returned, so a response that is cut part-way, which may quote the
-    secret, is dropped unread. The agent gets the fixed message, and the audit entry
-    holds only the counts.
+    calls and stops those already out: the connection to the upstream closes and the
+    agent gets a 409, including while a response is still arriving. A revocation does
+    not wait for any of this. It commits, tells the calls and moves on, whatever the
+    upstream or the audit log is doing. Limits:
+    - **The upstream may have acted already.** Closing the connection tells it nothing
+        useful: a state-changing call it has received may take effect, in part or in
+        full. The call's `proxy_call` entry has `aborted` with the reason, and the
+        status and bytes received so far, which show how far the answer came, not what
+        the upstream did. Check there when the call could have changed something. The
+        agent is told the same: the outcome is unknown, and `warden http` says to find
+        out before repeating the call. An `outcome` without `during the call` means that
+        the call was stopped while the broker was still connecting, so nothing was sent.
+    - **The log does not hold this up.** A stopped call's `proxy_call` entry is treated
+        like the revocation's (see "Ending access does not wait for the log"): stored in
+        the database, then written to the log, waiting 2 s at most, and a stalled log does
+        not hold up the agent's answer. With every database connection busy, the call is
+        still stopped, but the answer waits for a free connection. The entry is lost only in a crash before it is stored, or if neither
+        the database nor the log can take it, which is what the server log's error then
+        holds; `proxy_call_started` is still there. The entry of a call that ran to its
+        end is different: if it cannot be written, the agent gets an error and no response,
+        and only `proxy_call_started` remains.
+    - **How fast.** Through this broker it is at once. A revoke made by another process
+        (the server CLI) and the end of the window are found by a check every second, so
+        about 1 s, or about 2.5 s if the check is slow. If the grant's state cannot be
+        read for 10 s, the call fails closed with a 503. The longest a call can run on
+        without any of these is still the 30 s limit.
+    - **A complete answer can still be delivered.** The grant is checked once more after
+        redaction. A revoke after that, while the answer waits for its `proxy_call` entry
+        or is on its way, does not hold it back.
+    - **Nothing partial leaves the broker.** The whole response is read before it is
+        redacted and returned, so a response that is cut part-way, which may quote the
+        secret, is dropped unread. The agent gets the fixed message, and the audit entry
+        holds only the counts.
 - **An API grant has a daily limit of calls**, 10000 per UTC day by default
   (`WARDEN_PROXY_MAX_CALLS_PER_DAY`), because each call that starts writes two entries
   (`proxy_call_started` and `proxy_call`) and a looping agent could otherwise fill the disk
@@ -2085,36 +2086,36 @@ warden's guarantees depend on its environment being set up as follows.
   is the node's name, so it is not shared with other services. Nothing is
   published on the LAN.
 - **systemd service (no container for warden; not the recommended setup, and
-  not yet tested on a clean host).** warden runs on the host under a dedicated
-  user, with the sandbox of `deploy/systemd/warden.service`, and the host's
-  Tailscale Services publish its listeners from loopback. As in the Services
-  layout, every process on the host can connect to the listeners and forge the
-  header, so the whole host is inside the trust boundary. Further:
-  - Other machines cannot reach loopback as long as `route_localnet` stays 0
-    on every interface; this replaces the Docker Engine 28 requirement. A local
-    process can also bind a listener's port while warden is stopped, and receive
-    what Serve forwards; in a container, it cannot bind warden's address.
-  - warden shares the host's filesystem (read-only) and network stack. Code
-    running in warden can read world-readable files on the host and connect to
-    other services on its loopback, which the image and its network do not
-    allow. `NoExecPaths` limits the programs it can start, and it can open no
-    Unix socket.
-  - The Connect token is readable by root and the `warden` user, not by the
-    `docker` group, and is not in the process environment
-    (`LoadCredential`).
-  - Egress is limited by address but not by port (`IPAddressAllow`), and only
-    if the kernel supports the filter; the service starts without it otherwise.
-    The filter also covers tailnet addresses.
-  - Releases after v0.9.0 attach an attested, signed static binary for the operator
-    to verify, in place of the image's digest. It links musl where the image's links
-    glibc. An operator who builds from a release tag instead has no attestation, and
-    trusts that build.
-  - 1Password publishes Connect only as a container, so it still runs in one, on
-    this host or another. Either way it cannot reach this host's loopback.
-    Connect on another host must be reached over the tailnet or TLS.
-  - SSH relay targets are not supported.
+    not yet tested on a clean host).** warden runs on the host under a dedicated
+    user, with the sandbox of `deploy/systemd/warden.service`, and the host's
+    Tailscale Services publish its listeners from loopback. As in the Services
+    layout, every process on the host can connect to the listeners and forge the
+    header, so the whole host is inside the trust boundary. Further:
+    - Other machines cannot reach loopback as long as `route_localnet` stays 0
+        on every interface; this replaces the Docker Engine 28 requirement. A local
+        process can also bind a listener's port while warden is stopped, and receive
+        what Serve forwards; in a container, it cannot bind warden's address.
+    - warden shares the host's filesystem (read-only) and network stack. Code
+        running in warden can read world-readable files on the host and connect to
+        other services on its loopback, which the image and its network do not
+        allow. `NoExecPaths` limits the programs it can start, and it can open no
+        Unix socket.
+    - The Connect token is readable by root and the `warden` user, not by the
+        `docker` group, and is not in the process environment
+        (`LoadCredential`).
+    - Egress is limited by address but not by port (`IPAddressAllow`), and only
+        if the kernel supports the filter; the service starts without it otherwise.
+        The filter also covers tailnet addresses.
+    - Releases after v0.9.0 attach an attested, signed static binary for the operator
+        to verify, in place of the image's digest. It links musl where the image's links
+        glibc. An operator who builds from a release tag instead has no attestation, and
+        trusts that build.
+    - 1Password publishes Connect only as a container, so it still runs in one, on
+        this host or another. Either way it cannot reach this host's loopback.
+        Connect on another host must be reached over the tailnet or TLS.
+    - SSH relay targets are not supported.
 
-  [deployment-systemd.md](deployment-systemd.md) compares each guarantee.
+    [deployment-systemd.md](deployment-systemd.md) compares each guarantee.
 - **The CLI's `.deb` and `.rpm` are checked like its archives.** From v0.10.0 a release
   attaches them, holding the same binary as the CLI's archive, attested and listed in
   the signed manifest. They are not signed with a package key and come from no

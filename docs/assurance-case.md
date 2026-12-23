@@ -138,31 +138,31 @@ falls short.
   question is size: the relay and its dependencies are the largest part of the
   attack surface, and it can be left off (`WARDEN_RELAY_PUBLIC_ADDR` unset).
 - **Fail-safe defaults.** Access is denied unless a grant says otherwise, and:
-  - a request without `methods` is read-only (`scope` in
-    [`policy/api.rs`](../crates/broker/src/policy/api.rs));
-  - listeners default to loopback ([`config.rs`](../crates/broker/src/config.rs));
-  - an item with a missing or invalid field is unusable
-    ([`policy/onepassword/items.rs`](../crates/broker/src/policy/onepassword/items.rs));
-  - if the grant state cannot be read for 10 s, relay sessions end
-    (`RelayLimits::fail_closed_after` in [`relay/server.rs`](../crates/broker/src/relay/server.rs));
-  - if `proxy_call_started` or `relay_session_started` cannot be written, nothing
-    is sent ([`api/proxy_call.rs`](../crates/broker/src/api/proxy_call.rs),
-    `relay/server/start.rs`);
-  - past its daily limit of calls an API grant gets a 429 and nothing is sent, and a call
-    refused before it starts writes at most 30 entries a minute per agent, the rest
-    counted ([`api/proxy_call.rs`](../crates/broker/src/api/proxy_call.rs),
-    [`requests/daily_use.rs`](../crates/broker/src/requests/daily_use.rs));
-  - past its daily limit of sessions a relay grant has new sessions refused, and a
-    session refused is written one by one up to 30 a minute per grant, the rest counted
-    ([`requests/daily_use.rs`](../crates/broker/src/requests/daily_use.rs),
-    `relay/server/start.rs`);
-  - refused relay logins are written 5 a minute per address (per /64 network for IPv6)
-    and 10 overall, the rest summed in one entry a minute (`relay/server/conn.rs`,
-    `audit_throttle.rs`);
-  - a route that lacks the signature middleware still refuses `Warden-*` headers
-    (`AuthedAgent` in [`identity.rs`](../crates/broker/src/identity.rs));
-  - `doctor` never counts a check that could not run as passed
-    ([`proto/src/doctor.rs`](../crates/proto/src/doctor.rs)).
+    - a request without `methods` is read-only (`scope` in
+        [`policy/api.rs`](../crates/broker/src/policy/api.rs));
+    - listeners default to loopback ([`config.rs`](../crates/broker/src/config.rs));
+    - an item with a missing or invalid field is unusable
+        ([`policy/onepassword/items.rs`](../crates/broker/src/policy/onepassword/items.rs));
+    - if the grant state cannot be read for 10 s, relay sessions end
+        (`RelayLimits::fail_closed_after` in [`relay/server.rs`](../crates/broker/src/relay/server.rs));
+    - if `proxy_call_started` or `relay_session_started` cannot be written, nothing
+        is sent ([`api/proxy_call.rs`](../crates/broker/src/api/proxy_call.rs),
+        `relay/server/start.rs`);
+    - past its daily limit of calls an API grant gets a 429 and nothing is sent, and a call
+        refused before it starts writes at most 30 entries a minute per agent, the rest
+        counted ([`api/proxy_call.rs`](../crates/broker/src/api/proxy_call.rs),
+        [`requests/daily_use.rs`](../crates/broker/src/requests/daily_use.rs));
+    - past its daily limit of sessions a relay grant has new sessions refused, and a
+        session refused is written one by one up to 30 a minute per grant, the rest counted
+        ([`requests/daily_use.rs`](../crates/broker/src/requests/daily_use.rs),
+        `relay/server/start.rs`);
+    - refused relay logins are written 5 a minute per address (per /64 network for IPv6)
+        and 10 overall, the rest summed in one entry a minute (`relay/server/conn.rs`,
+        `audit_throttle.rs`);
+    - a route that lacks the signature middleware still refuses `Warden-*` headers
+        (`AuthedAgent` in [`identity.rs`](../crates/broker/src/identity.rs));
+    - `doctor` never counts a check that could not run as passed
+        ([`proto/src/doctor.rs`](../crates/proto/src/doctor.rs)).
 - **Complete mediation.** Every API call is authenticated by an extractor the
   handler cannot run without. Policy is read from 1Password again at request, at
   approval, and at each call or session start; the vault id is cached, for a minute (up to

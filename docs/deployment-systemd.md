@@ -346,17 +346,17 @@ working, and use a stolen bearer agent key. So the same rules apply:
 - Run nothing else as the `warden` user.
 - If Docker is on the host, run no container with host networking.
 - Optionally, refuse local connections that do not come from tailscaled, which runs
-  as root. Load the rule at boot, as
-  [the deployment guide](deployment.md#lock-wardens-egress) does for its rules, and
-  note that it also blocks `warden-server healthcheck` unless you run that as root:
+    as root. Load the rule at boot, as
+    [the deployment guide](deployment.md#lock-wardens-egress) does for its rules, and
+    note that it also blocks `warden-server healthcheck` unless you run that as root:
 
-  ```sh
-  iptables -I OUTPUT -o lo -p tcp -m multiport --dports 8080,8081 \
-    -m owner ! --uid-owner 0 -j REJECT
-  ```
+    ```sh
+    iptables -I OUTPUT -o lo -p tcp -m multiport --dports 8080,8081 \
+      -m owner ! --uid-owner 0 -j REJECT
+    ```
 
-  This rule does not stop root, or a process that takes over the port (see
-  [section 1](#1-what-holds-what-is-replaced-what-is-lost)).
+    This rule does not stop root, or a process that takes over the port (see
+    [section 1](#1-what-holds-what-is-replaced-what-is-lost)).
 
 The sidecar layout, where nothing on the host can reach the listeners, has no
 equivalent here. If you need that property, use it.
@@ -393,12 +393,12 @@ This differs from the Docker rules in three ways:
   an interface. In the Docker setup they can bypass `DOCKER-USER`. The tailnet policy
   remains the control over what the host may reach.
 - **It does not fail closed if the kernel cannot do it.** Without cgroup v2 the
-  service starts unfiltered. So check that it works on your host. This must fail:
+    service starts unfiltered. So check that it works on your host. This must fail:
 
-  ```sh
-  sudo systemd-run --pipe --wait --collect -p IPAddressDeny=any -p IPAddressAllow=localhost \
-    curl -sS -m 5 -o /dev/null https://www.example.org/
-  ```
+    ```sh
+    sudo systemd-run --pipe --wait --collect -p IPAddressDeny=any -p IPAddressAllow=localhost \
+      curl -sS -m 5 -o /dev/null https://www.example.org/
+    ```
 
 The port rules can also fail silently, with no `+BPF_FRAMEWORK` or no `libbpf1`. This
 must fail with `Operation not permitted`:
@@ -539,12 +539,12 @@ updater should replace the binary, as it would migrate without a backup.
 
 1. Read the [changelog](../CHANGELOG.md) for breaking changes and upgrade notes.
 2. Download and verify the new release's binary, or build the new tag
-   ([above](#get-the-binary)), and install it next to the old binary. Do not delete the
-   old one:
+    ([above](#get-the-binary)), and install it next to the old binary. Do not delete the
+    old one:
 
-   ```sh
-   sudo install -m 0755 warden-server /usr/local/lib/warden/warden-server-<new version>
-   ```
+    ```sh
+    sudo install -m 0755 warden-server /usr/local/lib/warden/warden-server-<new version>
+    ```
 
 3. While warden still runs, run the new version's `doctor`: the
    [`warden_doctor` function](#doctor) with its `/usr/local/bin/warden-server` replaced
@@ -552,20 +552,20 @@ updater should replace the binary, as it would migrate without a backup.
    refuse, as [the upgrade notes](upgrading.md#1password-items-and-signing-keys) explain.
 4. Stop warden and back up its data under the old version's name:
 
-   ```sh
-   sudo systemctl stop warden.service
-   sudo install -d -m 0700 /var/backups/warden
-   sudo rsync -a /var/lib/warden/ /var/backups/warden/before-<new version>/
-   ```
+    ```sh
+    sudo systemctl stop warden.service
+    sudo install -d -m 0700 /var/backups/warden
+    sudo rsync -a /var/lib/warden/ /var/backups/warden/before-<new version>/
+    ```
 
 5. Move the link, take any changes to the unit from the new tag, and start:
 
-   ```sh
-   sudo ln -sfn /usr/local/lib/warden/warden-server-<new version> /usr/local/bin/warden-server
-   sudo install -m 0644 warden.service /etc/systemd/system/warden.service
-   sudo systemctl daemon-reload
-   sudo systemctl start warden.service
-   ```
+    ```sh
+    sudo ln -sfn /usr/local/lib/warden/warden-server-<new version> /usr/local/bin/warden-server
+    sudo install -m 0644 warden.service /etc/systemd/system/warden.service
+    sudo systemctl daemon-reload
+    sudo systemctl start warden.service
+    ```
 
 To roll back, restore that backup together with the old binary. **Never start the old
 binary on a migrated database.** Everything since the upgrade is lost: requests, grants,
