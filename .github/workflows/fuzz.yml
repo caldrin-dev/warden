@@ -85,6 +85,38 @@ jobs:
           cargo fmt --check
           cargo clippy --all-targets --locked -- -D warnings
 
+  # Writes the build cache that every fuzz job reads, on main only. A job of its own,
+  # which does not fuzz: after a toolchain or dependency change a build without the
+  # cache and 3 minutes of fuzzing can pass the budget, and a cancelled job saves none.
+  cache:
+    name: fuzz-cache
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned nightly
+        working-directory: fuzz
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: fuzz
+          shared-key: fuzz
+          cache-bin: "false"
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Refuse a stale fuzz/Cargo.lock
+        working-directory: fuzz
+        run: cargo metadata --locked --format-version 1 > /dev/null
+      # Only dependencies go into the cache, and every target has the same ones.
+      - name: Build one target
+        working-directory: fuzz
+        run: cargo fuzz build "$(cargo fuzz list | sed -n 1p)"
+
   fuzz:
     needs: targets
     name: fuzz (${{ matrix.target }})
@@ -104,13 +136,13 @@ jobs:
         working-directory: fuzz
         run: rustup toolchain install
       # One cache for every target: they share the dependencies, the slow part
-      # to build. Only main writes it, from one job, so the jobs do not race.
+      # to build. The `cache` job writes it.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: fuzz
           shared-key: fuzz
           cache-bin: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' && strategy.job-index == 0 }}
+          save-if: "false"
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --version 0.13.2 --locked
       # cargo-fuzz has no --locked, so check first that it will not change
