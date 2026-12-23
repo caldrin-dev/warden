@@ -47,7 +47,11 @@ pub(super) fn stages(machine: &Machine, extra: &[&str]) -> Vec<String> {
 /// Checks that an undo leaves `expected` wherever `warden setup git` with `extra` is
 /// killed, whether or not setup is run again before.
 fn check_every_stage(machine: &Machine, extra: &[&str], expected: &[&str]) {
-    let stages = stages(machine, extra);
+    check_stages(machine, &stages(machine, extra), extra, expected);
+}
+
+/// The same for the `stages` of a run with `extra`.
+fn check_stages(machine: &Machine, stages: &[String], extra: &[&str], expected: &[&str]) {
     let check = |stage: usize, contents: &str, again: bool| {
         let config = machine.root.path().join(format!("stage-{stage}-{again}"));
         fs::write(&config, contents).unwrap();
@@ -97,6 +101,37 @@ async fn an_interrupted_undo_costs_nobody_their_settings() {
     let s = machine_with(OWN).await;
     succeeded(&run(&s.machine, &[]));
     check_every_stage(&s.machine, &["--undo"], &ALL_OF_OWN);
+}
+
+/// Someone's own program called warden, of which they said that setup did not write it, stays
+/// with what it needs to sign, wherever an undo is killed before its last write. After that
+/// nothing says so any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interrupted_undo_leaves_a_program_called_warden_that_setup_did_not_write() {
+    let s = machine_with(OWN).await;
+    let machine = &s.machine;
+    succeeded(&run(machine, &[]));
+    for change in [
+        &["gpg.ssh.program", "/opt/mine/warden"][..],
+        &["--unset-all", "warden.gpg.ssh.program.wrote"],
+        &["warden.gpg.ssh.program.finished", "undone"],
+    ] {
+        machine.git_ok(&[&["config", "--global"], change].concat());
+    }
+    let extra = &["--undo"];
+    let mut stages = stages(machine, extra);
+    stages.pop();
+    check_stages(
+        machine,
+        &stages,
+        extra,
+        &[
+            "commit.gpgsign",
+            "gpg.format=ssh",
+            "gpg.ssh.program=/opt/mine/warden",
+            "user.signingkey=ABCDEF",
+        ],
+    );
 }
 
 /// Settings with several values take several writes to put back, and one is a signer that

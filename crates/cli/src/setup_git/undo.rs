@@ -8,6 +8,7 @@ use super::state::{NAMES, SHARED, Setting, State};
 use super::{FORMAT, PROGRAM, SIGN_COMMITS};
 use crate::doctor::github::{Entry, is_in, places, signing_entries};
 use crate::doctor::signing::{covers, in_force, is_wardens_program, signs_commits};
+use crate::exe_path::stable_exe;
 use crate::git_settings::{Scope, ensure_exists, ensure_readable, left_elsewhere, quoted};
 use crate::setup_github::paste_quote;
 
@@ -28,7 +29,9 @@ use crate::setup_github::paste_quote;
 pub fn undo(scope: Scope) -> Result<()> {
     ensure_exists(scope)?;
     ensure_readable(scope)?;
-    let mut state = State::open(scope)?;
+    let this = stable_exe().ok();
+    let this = this.as_ref().and_then(|exe| exe.path.to_str());
+    let mut state = State::open(scope, this)?;
     // Only for what is said: a file that has no say here may be what cannot be read.
     let before = signing_entries(&[]);
     let is_set_up = state.is_set_up();
@@ -42,9 +45,13 @@ pub fn undo(scope: Scope) -> Result<()> {
             undo_setting(scope, setting, from_older, &chosen, &mut done)?;
         }
     }
-    let read = before.and_then(|before| Ok((before, signing_entries(&[])?)));
+    let read = before.and_then(|before| {
+        // Without what this file includes.
+        let own = signing_entries(&[scope.flag()])?;
+        Ok((before, own, signing_entries(&[])?))
+    });
     let is_elsewhere = match &read {
-        Ok((before, found)) => say_what_is_elsewhere(scope, before, found),
+        Ok((before, own, found)) => say_what_is_elsewhere(scope, before, own, found),
         Err(why) => {
             println!("Could not check what git goes by now: {why}");
             false
@@ -78,7 +85,7 @@ pub fn undo(scope: Scope) -> Result<()> {
             done.resets.join(" && ")
         );
     }
-    let signs = read.map(|(before, found)| {
+    let signs = read.map(|(before, _, found)| {
         if scope == Scope::Global {
             say_who_relied_on_global(&before, &found);
         }
@@ -112,23 +119,29 @@ fn undo_setting(
 ) -> Result<()> {
     let name = setting.name;
     let replaced = &setting.record.replaced;
+    let when = if replaced.since {
+        "before setup ran again"
+    } else {
+        "before warden"
+    };
     if setting.record.is_none() {
         if from_older && setting.record.is_gone() {
             say_left(
                 setting,
                 "as an older version of warden did not record whether it wrote it",
             );
+        } else if setting.values != replaced.values {
+            say_left(setting, "as no record says that warden wrote it");
+            say_was(name, &replaced.values, when);
+            if replaced.unknown {
+                println!("{name}: an older version of warden did not record what it was before");
+            }
         } else if replaced.unknown {
             // By an undo that was killed.
             done.lost.push(name.to_owned());
         }
         return Ok(());
     }
-    let when = if replaced.since {
-        "before setup ran again"
-    } else {
-        "before warden"
-    };
     let undone = setting.undone();
     // What someone set after the first setup is their own, also where setup ran over it.
     let is_kept = SHARED.contains(&name) && !chosen.is_empty() && !replaced.since;
@@ -137,8 +150,8 @@ fn undo_setting(
             say_left(
                 setting,
                 &format!(
-                    "for the signer in {chosen}, which is neither warden's nor known to be from \
-                     before it"
+                    "for the signer in {chosen}, which is not known to be warden's or from before \
+                     it"
                 ),
             );
             say_was(name, &replaced.values, when);
@@ -212,11 +225,13 @@ fn reset_commands(scope: Scope, name: &str, wanted: &[String]) -> Option<Vec<Str
 }
 
 /// Name warden's program where git still reads one from another file than that of `scope`,
-/// if it does. It read `before`, and now `found`.
-fn say_what_is_elsewhere(scope: Scope, before: &[Entry], found: &[Entry]) -> bool {
+/// if it does. It read `before`, and now `found`, of which `own` is in the file of `scope`:
+/// what an undo leaves there is not warden's.
+fn say_what_is_elsewhere(scope: Scope, before: &[Entry], own: &[Entry], found: &[Entry]) -> bool {
     let elsewhere: Vec<&Entry> = found
         .iter()
         .filter(|entry| entry.key == PROGRAM && is_in(entry, scope))
+        .filter(|entry| own.iter().all(|own| own.origin != entry.origin))
         // By the record that was there before: it is gone from this file.
         .filter(|entry| is_wardens_program(before, &entry.value))
         .collect();

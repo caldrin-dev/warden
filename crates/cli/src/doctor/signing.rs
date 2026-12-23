@@ -30,6 +30,8 @@ pub struct GitSigning {
     /// Whether the current repository's own configuration sets one of these, so that
     /// setting them globally would not reach it.
     pub local: bool,
+    /// Whether `program` is a warden, so that git is set to sign through it.
+    pub through_warden: bool,
     /// What is wrong with the path of `program`, if it is a warden.
     pub problem: Option<Problem>,
     /// Those of these settings that git reads after the ones setup writes, so that running
@@ -199,11 +201,12 @@ fn read_setup() -> Result<GitSigning, String> {
                 && in_force(&own, &entry.key).is_some_and(|own| own.origin != entry.origin))
     };
     let value = |name: &str| in_force(&found, name).map(|entry| entry.value.clone());
-    let warden = found
-        .iter()
-        .rfind(|entry| entry.key == PROGRAM && is_warden(&entry.value));
+    let is_wardens =
+        |entry: &Entry| entry.key == PROGRAM && is_wardens_program(&found, &entry.value);
+    let through_warden = in_force(&found, PROGRAM).is_some_and(is_wardens);
+    let warden = found.iter().rfind(|entry| is_wardens(entry));
     let unfit = used.iter().filter(|entry| match entry.key.as_str() {
-        PROGRAM => !is_warden(&entry.value),
+        PROGRAM => !is_wardens(entry),
         FORMAT => entry.value != "ssh",
         SIGN_COMMITS => entry.value != "true",
         _ => false,
@@ -216,6 +219,7 @@ fn read_setup() -> Result<GitSigning, String> {
         key: value(KEY),
         sign_commits: value(SIGN_COMMITS),
         local,
+        through_warden,
         problem: None,
         later: used
             .into_iter()
@@ -225,21 +229,16 @@ fn read_setup() -> Result<GitSigning, String> {
         overridden: None,
         unfit,
         set_up_here: found.iter().any(|entry| {
-            let is_wardens = entry.key == PROGRAM && is_warden(&entry.value);
-            entry.source.is_repository() && (is_wardens || entry.key == finished_key(PROGRAM))
+            entry.source.is_repository()
+                && (is_wardens(entry) || entry.key == finished_key(PROGRAM))
         }),
     };
-    if through_warden(&git) {
+    if through_warden {
         git.problem = git.program.as_deref().and_then(exe_path::problem);
     } else {
         git.overridden = warden.cloned();
     }
     Ok(git)
-}
-
-/// Whether git is set to sign through warden.
-pub fn through_warden(git: &GitSigning) -> bool {
-    git.program.as_deref().is_some_and(is_warden)
 }
 
 /// The check when git signs with another program than warden, or none. That is a choice,
@@ -299,7 +298,7 @@ pub fn git_signing_check(
     if let Some(reason) = &git.unreadable {
         return Check::could_not_check(GIT_SIGNING, reason.clone(), READ_GIT);
     }
-    if !through_warden(git) {
+    if !git.through_warden {
         return not_through_warden(git);
     }
     let chosen = git.chosen_here();
@@ -397,6 +396,7 @@ mod tests {
             key: Some("key::ssh-ed25519 AAAA".to_owned()),
             sign_commits: Some("true".to_owned()),
             local,
+            through_warden: true,
             problem: Some(Problem {
                 detail: "/opt/warden-1.0.0/warden, a versioned path".to_owned(),
                 fixable,
