@@ -380,8 +380,9 @@ changed between them:
 - 1 of the 4 agents that got SSH access as an administrator left the grant to run out
   instead of revoking it after use, as the block says to.
 
-The last round, with the wording as it is now, was 9 Haiku agents and 1 Sonnet agent,
-and did not repeat the request nobody answered.
+The last round was 9 Haiku agents and 1 Sonnet agent, and did not repeat the request
+nobody answered. What the block says to an agent that cannot run the request in the
+background was completed after it, and has not been tried.
 
 These are small numbers, with one model family and made-up tasks. Instructions
 reduce such mistakes and do not prevent them: keep credentials that bypass warden
