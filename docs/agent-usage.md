@@ -39,12 +39,12 @@ For other setups, follow these steps.
 
 1. Pick the key for the machine:
 
-   | Machine | Use |
-   |---------|-----|
-   | Linux with a TPM | A signing key in the TPM. |
-   | Linux without one | A signing key from a YubiKey or a key file. A bearer key only if neither is possible, through `WARDEN_AGENT_KEY`, as `warden login` cannot store one there. |
-   | macOS, unattended | A [trusted device](trusted-devices.md) or a bearer key in the login Keychain: the macOS key agents refuse to sign while the Mac is locked. |
-   | macOS, someone present | A signing key, for example in the 1Password SSH agent. |
+    | Machine | Use |
+    |---------|-----|
+    | Linux with a TPM | A signing key in the TPM. |
+    | Linux without one | A signing key from a YubiKey or a key file. A bearer key only if neither is possible, through `WARDEN_AGENT_KEY`, as `warden login` cannot store one there. |
+    | macOS, unattended | A [trusted device](trusted-devices.md) or a bearer key in the login Keychain: the macOS key agents refuse to sign while the Mac is locked. |
+    | macOS, someone present | A signing key, for example in the 1Password SSH agent. |
 
 2. The owner runs `warden-server agent add`, which prints the exact
    `warden login` command for the agent's machine.
@@ -180,75 +180,75 @@ Whatever you pick, lock the screen once and check that signing still works
 ### With a signing key
 
 1. **Make a key** the agent can sign with unattended (no touch, PIN or
-   biometric prompt per signature: every call is signed, including a long
-   poll every 30 seconds while a request waits).
+    biometric prompt per signature: every call is signed, including a long
+    poll every 30 seconds while a request waits).
 
-   - **TPM:** create a P-256 key sealed to the TPM with `ssh-tpm-keygen`
-     (no PIN, or one the agent unlocks unattended), run `ssh-tpm-agent`, and
-     use its socket. The key file it writes is usable only with that TPM.
-   - **YubiKey PIV:** generate an ECC P-256 key in a slot and give the slot
-     a certificate (the PKCS#11 module exposes a slot's key only when it
-     holds one; a self-signed one does):
+    - **TPM:** create a P-256 key sealed to the TPM with `ssh-tpm-keygen`
+        (no PIN, or one the agent unlocks unattended), run `ssh-tpm-agent`, and
+        use its socket. The key file it writes is usable only with that TPM.
+    - **YubiKey PIV:** generate an ECC P-256 key in a slot and give the slot
+        a certificate (the PKCS#11 module exposes a slot's key only when it
+        holds one; a self-signed one does):
 
-     ```sh
-     ykman piv keys generate --algorithm ECCP256 --pin-policy NEVER \
-       --touch-policy NEVER 9a build-agent.pem
-     ykman piv certificates generate --subject "CN=build-agent" 9a build-agent.pem
-     ssh-add -s <path to libykcs11>
-     ssh-add -L > ~/.ssh/build-agent.pub
-     ```
+        ```sh
+        ykman piv keys generate --algorithm ECCP256 --pin-policy NEVER \
+          --touch-policy NEVER 9a build-agent.pem
+        ykman piv certificates generate --subject "CN=build-agent" 9a build-agent.pem
+        ssh-add -s <path to libykcs11>
+        ssh-add -L > ~/.ssh/build-agent.pub
+        ```
 
-     Keep only the slot's line in the `.pub` file.
+        Keep only the slot's line in the `.pub` file.
 
-   - **A key file:** `ssh-keygen -t ed25519 -f ~/.ssh/build-agent`, used for
-     nothing else, loaded with `ssh-add ~/.ssh/build-agent`.
+    - **A key file:** `ssh-keygen -t ed25519 -f ~/.ssh/build-agent`, used for
+        nothing else, loaded with `ssh-add ~/.ssh/build-agent`.
 
 2. **Have the owner enroll the public key.** Send the owner the one line of
-   `~/.ssh/build-agent.pub` (it is not secret). The owner runs, on the
-   warden host (in `/srv/warden` with the Compose file of
-   [Deployment](deployment.md#5-run-warden)):
+    `~/.ssh/build-agent.pub` (it is not secret). The owner runs, on the
+    warden host (in `/srv/warden` with the Compose file of
+    [Deployment](deployment.md#5-run-warden)):
 
-   ```sh
-   docker compose exec warden /warden-server agent add build-agent \
-     --server https://warden-api.example.ts.net \
-     --public-key 'ecdsa-sha2-nistp256 AAAA… build-agent'
-   ```
+    ```sh
+    docker compose exec warden /warden-server agent add build-agent \
+      --server https://warden-api.example.ts.net \
+      --public-key 'ecdsa-sha2-nistp256 AAAA… build-agent'
+    ```
 
-   It prints the command for step 3, with the broker's audience pinned.
-   `--server` is the agent API's URL: the server does not know the name agents
-   reach it by. Without it, the command says `<agent-api-url>`. The audience is
-   left out, with a note, if warden has not started yet. Nothing in the command
-   is secret.
+    It prints the command for step 3, with the broker's audience pinned.
+    `--server` is the agent API's URL: the server does not know the name agents
+    reach it by. Without it, the command says `<agent-api-url>`. The audience is
+    left out, with a note, if warden has not started yet. Nothing in the command
+    is secret.
 
-   `docker compose exec warden /warden-server agent list` shows the key's
-   `SHA256:` fingerprint; compare it with
-   `ssh-keygen -lf ~/.ssh/build-agent.pub` on the agent machine.
+    `docker compose exec warden /warden-server agent list` shows the key's
+    `SHA256:` fingerprint; compare it with
+    `ssh-keygen -lf ~/.ssh/build-agent.pub` on the agent machine.
 
-   A key is enrolled for one agent only, and stays with it after the agent
-   is revoked: a revoked agent's key can never be enrolled again. If the
-   agent is revoked (for example because its machine was compromised), make
-   a new key and enroll it under a new name.
+    A key is enrolled for one agent only, and stays with it after the agent
+    is revoked: a revoked agent's key can never be enrolled again. If the
+    agent is revoked (for example because its machine was compromised), make
+    a new key and enroll it under a new name.
 
 3. **Log in** with the public key file (the CLI never reads a private key),
-   using the command `agent add` printed:
+    using the command `agent add` printed:
 
-   ```sh
-   warden login --server https://warden-api.example.ts.net --agent build-agent \
-     --ssh-key ~/.ssh/build-agent.pub --audience 0123456789abcdef0123456789abcdef
-   ```
+    ```sh
+    warden login --server https://warden-api.example.ts.net --agent build-agent \
+      --ssh-key ~/.ssh/build-agent.pub --audience 0123456789abcdef0123456789abcdef
+    ```
 
-   The printed `--ssh-key` path uses the agent's name; change it if the file
-   is elsewhere.
+    The printed `--ssh-key` path uses the agent's name; change it if the file
+    is elsewhere.
 
-   `warden login` fetches the broker's audience from `GET /v1/info` and
-   pins it, checks that the `ssh-agent` holds the key, makes one signed
-   call to confirm the enrollment, and writes the configuration (see
-   [Configuration](configuration.md#cli-environment-and-files)). Add
-   `--ssh-agent-socket <path>` to use an agent other than the one at
-   `$SSH_AUTH_SOCK`.
+    `warden login` fetches the broker's audience from `GET /v1/info` and
+    pins it, checks that the `ssh-agent` holds the key, makes one signed
+    call to confirm the enrollment, and writes the configuration (see
+    [Configuration](configuration.md#cli-environment-and-files)). Add
+    `--ssh-agent-socket <path>` to use an agent other than the one at
+    `$SSH_AUTH_SOCK`.
 
-   The server URL is the agent API's URL, the root of its origin, with no
-   path: the path is part of what is signed.
+    The server URL is the agent API's URL, the root of its origin, with no
+    path: the path is part of what is signed.
 
 **The audience** identifies the broker: a signature for one broker is
 refused by every other. To check it at login, pass `--audience <id>` as the
@@ -673,8 +673,8 @@ warden github token --repo example-owner/example-repo --permissions checks:read
 ```
 
 The set is `name:level` pairs joined with commas (`metadata:read` is always added), and a
-bad one exits 64. The broker refuses a pair the grant does not hold (`403`, "the grant does
-not hold this GitHub permission: <name>"; see the
+bad one exits 64. The broker refuses a pair the grant does not hold (`403`, `the grant does
+not hold this GitHub permission: <name>`; see the
 [protocol](agent-protocol.md#post-v1github-token)), and when a token must be minted (no
 cached one, or `--fresh`) the CLI refuses a broker that does not announce
 `github_token_permissions`. With no active grant, `--permissions` first files the usual request
@@ -827,16 +827,16 @@ warden request ssh web-01 --user build-agent --for 15m \
   separators. An invalid one stops the command (exit 64), including one from the
   variable, so a setup that fills it in must keep it short.
 - **`--link <url>`**: a page about this work, such as a pull request. It works
-  only with hosts the owner has listed in
-  [`WARDEN_REQUEST_LINK_HOSTS`](configuration.md#links-in-requests), which is empty
-  by default. A link to any other host refuses the request, and nothing reaches
-  the owner: make it again without the link. There is no variable for it, so that
-  a setup cannot break every request on a broker without the list.
+    only with hosts the owner has listed in
+    [`WARDEN_REQUEST_LINK_HOSTS`](configuration.md#links-in-requests), which is empty
+    by default. A link to any other host refuses the request, and nothing reaches
+    the owner: make it again without the link. There is no variable for it, so that
+    a setup cannot break every request on a broker without the list.
 
-  A link must be `https://<host>/<path>`, at most 256 bytes: no user or password,
-  no port, no query or fragment, no IP address, only printable ASCII (an
-  international host as `xn--…`). Do not put anything secret in the path: the
-  owner sees it, and the broker stores it.
+    A link must be `https://<host>/<path>`, at most 256 bytes: no user or password,
+    no port, no query or fragment, no IP address, only printable ASCII (an
+    international host as `xn--…`). Do not put anything secret in the path: the
+    owner sees it, and the broker stores it.
 
 The owner sees both on the approval page, Pending, Access and History, as
 what the agent stated. The label is also in the notification and the audit log.
@@ -897,6 +897,7 @@ appending to the file that `CLAUDE_ENV_FILE` names:
 
 ```sh
 #!/bin/bash
+
 # The hook's input is JSON on stdin; session_title is there only for a custom title.
 # An invalid WARDEN_SESSION stops every request, so keep only printable ASCII, which
 # can pass any label check, and cut by bytes, which cannot split a character then.
@@ -1567,11 +1568,11 @@ Give the instructions to an agent one of these ways:
   call is signed, and a key that prompts for each signature would prompt at
   every session start.
 - **One rule** in the agent's `AGENTS.md` or `CLAUDE.md`, for an agent with no
-  hooks or with a key that prompts:
+    hooks or with a key that prompts:
 
-  ```markdown
-  Run `warden prime` before a task that needs an SSH host, an API secret, GitHub, commit signing or a release.
-  ```
+    ```markdown
+    Run `warden prime` before a task that needs an SSH host, an API secret, GitHub, commit signing or a release.
+    ```
 
 - **The block itself**, pasted into `AGENTS.md` or `CLAUDE.md`, for an agent
   with no shell access at session start.
