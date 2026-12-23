@@ -305,7 +305,7 @@ impl Requests {
     /// expiry first, each with the goal and session label of its request. A request
     /// that cannot be read leaves both out: it decides no access, and the agent must
     /// still be able to see its grants and end them. A grant that cannot be read is left
-    /// out (see [`readable`]).
+    /// out, and the log names it.
     ///
     /// # Errors
     /// Storage failures, or stored grants of which none can be read.
