@@ -15,12 +15,12 @@ Follow the steps in [Upgrading to 0.28.0](https://github.com/caldrin-dev/warden/
 **What can stop a working setup:** `WARDEN_GITHUB_REQUEST_ALL` set to anything but `1`, a directory
 of warden's files that others own or can write to, a tool that rotates the audit log, two vaults with
 the configured name, one GitHub App used for both agents and releases, one key used to sign both
-commits and releases, API items that the stricter proxy checks refuse, a relay password of only
-spaces, a target whose host key was only in the machine's `known_hosts`, and a reverse proxy that
-adds a second `Tailscale-User-Login` header. Scripts: `warden request` exits 3 while a request is
-still pending, `warden revoke` refuses another session's grant, and only starting the server creates
-the database. A server that cannot open its database or its audit log can stay up while it waits:
-monitor `warden-server healthcheck`.
+commits and releases, API calls and items that the stricter proxy checks refuse, a relay password of
+only spaces, a target whose host key was only in the machine's `known_hosts`, and a reverse proxy
+that adds a second `Tailscale-User-Login` header. Scripts: `warden request` exits 3, not 1, when it
+stops waiting for a request that is still pending, `warden revoke` refuses another session's grant,
+and only starting the server creates the database. A server that cannot open its database or its
+audit log can stay up while it waits: monitor `warden-server healthcheck`.
 
 **Security:** warden refuses an audit log that was cut or replaced, and checks API calls and their
 answers more strictly. Agents and releases must use separate keys and Apps. One agent's requests can
