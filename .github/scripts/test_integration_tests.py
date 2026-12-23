@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 CRATES = Path(__file__).resolve().parent.parent.parent / "crates"
+MODULE = re.compile(r"^\s*(?:pub(?:\([^)]*\))? )?mod (\w+);", re.MULTILINE)
 
 
 def module_file(directory: Path, name: str) -> Path:
@@ -21,7 +22,7 @@ def compiled(file: Path) -> set[Path]:
     """Return `file` and the files of the modules it declares, all the way down."""
     directory = file.parent if file.name in ("main.rs", "mod.rs") else file.with_suffix("")
     files = {file}
-    for name in re.findall(r"^\s*(?:pub(?:\([^)]*\))? )?mod (\w+);", file.read_text(), re.M):
+    for name in MODULE.findall(file.read_text()):
         files |= compiled(module_file(directory, name))
     return files
 
