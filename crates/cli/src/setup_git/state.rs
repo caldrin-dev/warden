@@ -39,18 +39,15 @@ pub(super) struct Setting {
     pub(super) name: &'static str,
     pub(super) values: Vec<String>,
     pub(super) record: Record,
+    /// Whether any program called warden is warden's. Once that was undone, one that is there
+    /// is someone's own.
+    goes_by_name: bool,
 }
 
 impl Setting {
-    /// Whether `value` is warden's: one recorded, or where none of those is there, a program
-    /// called warden, which someone moved. Once the program is undone, one of that name is
-    /// someone's own.
+    /// Whether `value` is warden's.
     fn is_wardens(&self, value: &String) -> bool {
-        let wrote = &self.record.wrote;
-        if self.values.iter().any(|value| wrote.contains(value)) {
-            return wrote.contains(value);
-        }
-        self.name == PROGRAM && self.record.finished != Some(Finished::Undone) && is_warden(value)
+        (self.goes_by_name && is_warden(value)) || self.record.wrote.contains(value)
     }
 
     /// The values with what warden replaced in the place of its own, or `None` if none is
@@ -95,11 +92,6 @@ impl Setting {
             .collect()
     }
 
-    /// The last of the values that is called warden.
-    fn warden(&self) -> Option<&String> {
-        self.values.iter().rfind(|value| is_warden(value))
-    }
-
     /// What an undo leaves there where it makes no exception.
     fn left(&self) -> Vec<String> {
         self.undone().unwrap_or_else(|| self.values.clone())
@@ -128,6 +120,10 @@ impl State {
         if matches!(state.found, Some(Found::Undone)) {
             state.remove_records(scope)?;
             state = Self::read(scope)?;
+            // What that undo left is not the setup of an older version.
+            for setting in &mut state.settings {
+                setting.goes_by_name = false;
+            }
         }
         for setting in &state.settings {
             let candidates = setting.candidates();
@@ -147,14 +143,16 @@ impl State {
             of_name.map(|(_, value)| value.clone()).collect()
         };
         let settings = NAMES.into_iter().map(|name| {
+            let record = Record::of(&entries, name).map_err(|damaged| damaged.refusal(scope))?;
             Ok(Setting {
                 name,
+                goes_by_name: name == PROGRAM && record.finished != Some(Finished::Undone),
                 values: if name == SIGN_COMMITS {
                     sign_commits.clone()
                 } else {
                     values(name)
                 },
-                record: Record::of(&entries, name).map_err(|damaged| damaged.refusal(scope))?,
+                record,
             })
         });
         Ok(Self {
@@ -168,10 +166,10 @@ impl State {
     /// Whether an older version of warden, which kept no record, wrote the settings.
     fn is_older(&self) -> bool {
         self.settings.iter().any(|setting| {
-            setting.name == PROGRAM
+            setting.goes_by_name
                 && setting.record.is_none()
                 && setting.record.finished.is_none()
-                && setting.warden().is_some()
+                && setting.values.iter().any(|value| is_warden(value))
         })
     }
 
@@ -228,6 +226,7 @@ impl State {
                 name,
                 values,
                 record,
+                ..
             } = setting;
             if let Some(wanted) = &record.undoing
                 && !record.is_none()
@@ -277,22 +276,19 @@ impl State {
                 PROGRAM => is_warden(value),
                 _ => Some(value.as_str()) == key,
             };
-            if !setting.record.is_none() {
-                continue;
-            }
-            let wrote: Vec<String> = setting.values.iter().filter(wardens).cloned().collect();
-            let record = &mut setting.record;
-            // It is there where someone removed the rest of the record of a newer version.
-            let replaced = if record.replaced == Replaced::default() {
-                Replaced {
-                    unknown: true,
-                    ..Replaced::default()
-                }
-            } else {
-                record.replaced.clone()
-            };
-            for wrote in wrote {
-                record.before_writing(scope, setting.name, &wrote, replaced.clone())?;
+            let wrote = setting.values.iter().rfind(wardens).cloned();
+            if let Some(wrote) = wrote.filter(|_| setting.record.is_none()) {
+                let record = &mut setting.record;
+                // It is there where someone removed the rest of the record of a newer version.
+                let replaced = if record.replaced == Replaced::default() {
+                    Replaced {
+                        unknown: true,
+                        ..Replaced::default()
+                    }
+                } else {
+                    record.replaced.clone()
+                };
+                record.before_writing(scope, setting.name, &wrote, replaced)?;
             }
         }
         Ok(())
@@ -437,15 +433,14 @@ mod tests {
             // Not recorded as warden's.
             (FORMAT, &["ssh"], &[], &[], None),
             (KEY, &["key::a"], &[], &[], None),
-            // One that is recorded is, and not another beside it.
+            // Any warden is warden's, whatever its path, also beside the one recorded.
             (
                 PROGRAM,
                 &["/opt/mine/warden", "/opt/bin/warden-cli"],
                 &["/opt/bin/warden-cli"],
                 &[],
-                Some(&["/opt/mine/warden"]),
+                Some(&[]),
             ),
-            // Any warden is warden's where the one recorded is gone, whatever its path.
             (
                 PROGRAM,
                 &["/opt/new/warden"],
@@ -456,6 +451,7 @@ mod tests {
         ] {
             let setting = Setting {
                 name,
+                goes_by_name: name == PROGRAM,
                 values: owned(values),
                 record: Record {
                     wrote: owned(wrote),

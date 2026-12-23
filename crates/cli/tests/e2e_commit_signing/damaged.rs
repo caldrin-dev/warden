@@ -214,7 +214,8 @@ fn paste(machine: &Machine, config: &Path, command: &str) {
 
 /// Without the record, a program called something else, or one of several, is warden's or
 /// someone's own: setup and undo change nothing until someone says which. Each command they
-/// print, pasted as it is, makes an undo take out that program alone, also after another setup.
+/// print, pasted as it is, makes an undo take out that program, and with it any other called
+/// warden, also after another setup. The one for none of them makes it leave them all.
 #[tokio::test(flavor = "multi_thread")]
 async fn another_program_without_its_record_is_refused_until_someone_says_whose_it_is() {
     const OTHER: &str = "/opt/my tools/it's \"$HOME\" `cli`";
@@ -261,7 +262,7 @@ async fn another_program_without_its_record_is_refused_until_someone_says_whose_
             (&[OTHER][..], 0, &[BEFORE][..]),
             (&[OTHER], 1, &[OTHER]),
             (&[MINE, OTHER], 0, &[BEFORE, OTHER]),
-            (&[MINE, OTHER], 1, &[MINE, BEFORE]),
+            (&[MINE, OTHER], 1, &[BEFORE]),
             (&[MINE, OTHER], 2, &[MINE, OTHER]),
         ]
         .into_iter()
@@ -273,6 +274,106 @@ async fn another_program_without_its_record_is_refused_until_someone_says_whose_
             }
         }
     });
+}
+
+/// All that the refusal says is about the scope that it was run for: to follow it word for word
+/// changes that one, and not a setup in the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_refusal_names_the_commands_of_its_own_scope() {
+    let s = with_grant().await;
+    let machine = &s.machine;
+    let global = file(machine, "--global");
+    let repository = file(machine, "--local").canonicalize().unwrap();
+    for (scope, setup, config, other) in [
+        ("--global", "warden setup git", &global, &repository),
+        ("--local", "warden setup git --local", &repository, &global),
+    ] {
+        succeeded(&run(machine, &[]));
+        succeeded(&run(machine, &["--local"]));
+        lose_the_record(machine, config, &["/opt/mine/warden", "/opt/my cli"], false);
+        let untouched = fs::read_to_string(other).unwrap();
+        // As a shell would, of a command without quotes.
+        let warden = |command: &str| {
+            let args = command.split(' ').skip(1);
+            machine.warden().args(args).output().unwrap()
+        };
+        let undo = format!("{setup} --undo");
+        let expected = format!(
+            "nothing was changed: gpg.ssh.program in {config} is \"/opt/mine/warden\", \"/opt/my \
+             cli\", and the record of which program `{setup}` wrote is gone. Say which it was, \
+             then run this again:\n  \
+             If setup wrote \"/opt/mine/warden\": git config {scope} {WROTE_PROGRAM} \
+             '/opt/mine/warden'\n  \
+             If setup wrote \"/opt/my cli\": git config {scope} {WROTE_PROGRAM} '/opt/my cli'\n  \
+             If setup wrote none that is there now: git config {scope} {FINISHED} undone\n\
+             `{undo}` then takes out the program that setup wrote and any other called warden, or \
+             leaves all of them if it wrote none. `{setup}` writes its own in the place of all of \
+             them, and records those that the undo would leave, for an undo after that to put \
+             them back\n",
+            config = config.display(),
+        );
+        for command in [setup, &undo] {
+            let out = warden(command);
+            assert_eq!(out.status.code(), Some(1), "{command}");
+            let said = text(&out.stderr);
+            assert!(said.ends_with(&expected), "{said}\n{expected}");
+        }
+        let none = format!("git config {scope} {FINISHED} undone");
+        paste(machine, &global, &none);
+        for command in [setup, &undo] {
+            succeeded(&warden(command));
+        }
+        let left = programs(machine, config);
+        let kept = [
+            "gpg.ssh.program=/opt/mine/warden",
+            "gpg.ssh.program=/opt/my cli",
+        ];
+        assert_eq!(left, kept, "{scope}");
+        assert_eq!(fs::read_to_string(other).unwrap(), untouched, "{scope}");
+        machine.git_ok(&["config", scope, "--unset-all", "gpg.ssh.program"]);
+    }
+}
+
+/// Undo does not take a program that it left in its own file for warden's in another one, and
+/// still names one that is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_called_warden_that_undo_leaves_is_not_said_to_be_wardens() {
+    let s = with_grant().await;
+    let machine = &s.machine;
+    let start = fs::read_to_string(file(machine, "--local")).unwrap();
+    for scope in ["--global", "--local"] {
+        fs::write(file(machine, "--local"), &start).unwrap();
+        let config = file(machine, scope);
+        let included = config.with_file_name("more");
+        for is_included in [false, true] {
+            if is_included {
+                fs::write(&included, "[gpg \"ssh\"]\n\tprogram = /opt/old/warden\n").unwrap();
+                machine.git_ok(&["config", scope, "include.path", "more"]);
+            }
+            let local = if scope == "--local" {
+                &[scope][..]
+            } else {
+                &[]
+            };
+            // The included one wins over it, which setup says and exits 1.
+            run(machine, local);
+            lose_the_record(machine, &config, &["/opt/mine/warden"], false);
+            machine.git_ok(&["config", scope, FINISHED, "undone"]);
+            let said = succeeded(&run(machine, &[local, &["--undo"]].concat()));
+            let left = programs(machine, &config);
+            assert_eq!(left, ["gpg.ssh.program=/opt/mine/warden"], "{said}");
+            let mut elsewhere = said
+                .lines()
+                .filter(|line| line.starts_with("Git still reads settings of warden's"));
+            let named = elsewhere.next();
+            assert_eq!(named.is_some(), is_included, "{scope}: {said}");
+            if let Some(named) = named {
+                assert_eq!(named.matches("gpg.ssh.program in ").count(), 1, "{named}");
+                assert!(named.contains("/more. "), "{named}");
+            }
+            machine.git_ok(&["config", scope, "--unset-all", "gpg.ssh.program"]);
+        }
+    }
 }
 
 /// No command is given for a program that is not safe to paste.

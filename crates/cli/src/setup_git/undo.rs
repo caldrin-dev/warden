@@ -45,9 +45,13 @@ pub fn undo(scope: Scope) -> Result<()> {
             undo_setting(scope, setting, from_older, &chosen, &mut done)?;
         }
     }
-    let read = before.and_then(|before| Ok((before, signing_entries(&[])?)));
+    let read = before.and_then(|before| {
+        // Without what this file includes.
+        let own = signing_entries(&[scope.flag()])?;
+        Ok((before, own, signing_entries(&[])?))
+    });
     let is_elsewhere = match &read {
-        Ok((before, found)) => say_what_is_elsewhere(scope, before, found),
+        Ok((before, own, found)) => say_what_is_elsewhere(scope, before, own, found),
         Err(why) => {
             println!("Could not check what git goes by now: {why}");
             false
@@ -81,7 +85,7 @@ pub fn undo(scope: Scope) -> Result<()> {
             done.resets.join(" && ")
         );
     }
-    let signs = read.map(|(before, found)| {
+    let signs = read.map(|(before, _, found)| {
         if scope == Scope::Global {
             say_who_relied_on_global(&before, &found);
         }
@@ -221,11 +225,13 @@ fn reset_commands(scope: Scope, name: &str, wanted: &[String]) -> Option<Vec<Str
 }
 
 /// Name warden's program where git still reads one from another file than that of `scope`,
-/// if it does. It read `before`, and now `found`.
-fn say_what_is_elsewhere(scope: Scope, before: &[Entry], found: &[Entry]) -> bool {
+/// if it does. It read `before`, and now `found`, of which `own` is in the file of `scope`:
+/// what an undo leaves there is not warden's.
+fn say_what_is_elsewhere(scope: Scope, before: &[Entry], own: &[Entry], found: &[Entry]) -> bool {
     let elsewhere: Vec<&Entry> = found
         .iter()
         .filter(|entry| entry.key == PROGRAM && is_in(entry, scope))
+        .filter(|entry| own.iter().all(|own| own.origin != entry.origin))
         // By the record that was there before: it is gone from this file.
         .filter(|entry| is_wardens_program(before, &entry.value))
         .collect();

@@ -1127,12 +1127,14 @@ be read, setup and undo both change nothing and exit 1: the message names the ke
 the command that removes it. Where the record of the `gpg.ssh.program` that setup wrote was removed,
 one that was not there before still counts as warden's if it is the only one and is called `warden`,
 or is the program you run. Otherwise setup and undo change nothing and exit 1 until you say which one
-setup wrote, or that it wrote none of them, with one of the commands they print. Undo leaves any
-other setting whose record was removed as it is, and says so, with what it was before if that is
-still recorded.
+setup wrote, or that it wrote none of them, with one of the commands they print. If you name one,
+undo takes that one out, and any other called `warden` with it, as it always does; if you say none,
+undo leaves them all. Undo leaves any other setting whose record was removed as it is, and says so,
+with what it was before if that is still recorded.
 
-A setup by warden 0.27 or older has no record. Undo then removes `gpg.ssh.program`, `gpg.format =
-ssh` and `commit.gpgsign = true`, and leaves `user.signingkey`, which may be yours. If a newer
+Without any record, undo goes by the name `warden`, so a `gpg.ssh.program` of your own by that name
+goes too, also one that an earlier undo left. A setup by warden 0.27 or older has no record. Undo
+then removes `gpg.ssh.program`, `gpg.format = ssh` and `commit.gpgsign = true`, and leaves `user.signingkey`, which may be yours. If a newer
 version's setup ran over it before the undo, the key goes too where it was the broker's key at that
 time. What the older version replaced is lost either way: the last line of the undo lists what it
 removed and says if commits are now unsigned. If you signed over SSH before warden, set all four
@@ -1142,7 +1144,7 @@ before.
 Git reads both `~/.gitconfig` and `$XDG_CONFIG_HOME/git/config`, but `git config --global` changes
 only the first where there is one, and never a file that another includes. When git still reads
 warden's settings from such a file, undo names it: remove them there. Running undo twice does no
-harm.
+harm, unless the first one left a program of your own called `warden`, as said above.
 
 A signature means warden signed the commit for this agent, not that anyone reviewed the
 change. A commit does not say which repository or branch it is for, so warden does not ask.

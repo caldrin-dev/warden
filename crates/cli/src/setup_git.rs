@@ -34,6 +34,14 @@ pub const KEY: &str = "user.signingkey";
 /// The setting that has git sign every commit.
 pub const SIGN_COMMITS: &str = "commit.gpgsign";
 
+/// The command that sets up `scope`, to print.
+const fn command(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Global => "warden setup git",
+        Scope::Local => "warden setup git --local",
+    }
+}
+
 /// The values to set, as [`state::NAMES`]: what makes git call this program with the
 /// broker's public key, for every commit.
 fn settings(program: &str, public_key: &str) -> [(&'static str, String); 4] {
@@ -84,11 +92,7 @@ pub async fn run(client: &Client, scope: Scope) -> Result<()> {
     if let Some(notice) = exe.notice() {
         println!("{notice}");
     }
-    let undo = match scope {
-        Scope::Global => "warden setup git --undo",
-        Scope::Local => "warden setup git --local --undo",
-    };
-    println!("To undo this: {undo}");
+    println!("To undo this: {} --undo", command(scope));
     let found = signing_entries(&[])
         .map_err(|reason| anyhow!("the settings were written, but not checked: {reason}"))?;
     let left = not_in_force(&found, scope, &wanted);

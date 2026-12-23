@@ -19,10 +19,11 @@ All notable changes to this project are recorded here. The format follows
   again, and says how to check other repositories.
   Neither undo changes anything when a global configuration file cannot be read, and neither `setup
   git` nor its undo does when what setup recorded there was damaged, or no longer says which signing
-  program setup wrote and that is not certain: they print the commands that say it. A setup by 0.27 or
-  earlier can be undone too, also after this version's setup ran over it, but what it replaced
-  was not recorded: undo names what it removed and says when commits are now unsigned. It also
-  names another global file, or an included one, that still holds warden's settings.
+  program setup wrote and that is not certain: they print the commands that say it. Undo takes out
+  any signing program called `warden`, unless you said with such a command that setup wrote none. A
+  setup by 0.27 or earlier can be undone too, also after this version's setup ran over it, but what
+  it replaced was not recorded: undo names what it removed and says when commits are now unsigned.
+  It also names another global file, or an included one, that still holds warden's settings.
 - The owner gets a notification when warden refuses the audit log because it was cut,
   replaced or changed, and another kind when the log could not be checked or written for
   5 minutes, as with a full disk or a lock that is never released: when it begins and once

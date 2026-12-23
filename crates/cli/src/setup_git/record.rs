@@ -28,10 +28,15 @@
 //! end here.
 //!
 //! An undo removes `wrote` from each setting once that is put back, so that it is not
-//! touched again. For the program it first makes that `finished = undone`: whatever program is
-//! there from then on is someone's own. Where it has several values to put back, which takes
-//! git several writes, it first records them all in one: `undoing = ["false","true"]`. Once it
-//! has said everything, `found = undone` says that the records only wait to be removed.
+//! touched again. A program called warden goes with the one recorded, whatever its path. After
+//! that, and before `wrote`, it makes `finished = undone`: a program that is there while the
+//! record says so is someone's own, also one called warden, unless `wrote` names it. Where it has several values to put
+//! back, which takes git several writes, it first records them all in one: `undoing =
+//! ["false","true"]`. Once it has said everything, `found = undone` says that the records only
+//! wait to be removed, and the run that removes them takes nothing else out.
+//!
+//! Without any record, a program called warden is taken for the setup of an older version,
+//! which kept none.
 //!
 //! A setup or an undo reads all of it before it changes anything, and refuses where a record
 //! is not as written above. That goes for a field it does not know too: once [`Replaced`] has a
@@ -52,7 +57,7 @@ use serde::{Deserialize, Serialize};
 
 use super::included::target;
 use super::state::NAMES;
-use super::{FORMAT, KEY, PROGRAM, SIGN_COMMITS};
+use super::{FORMAT, KEY, PROGRAM, SIGN_COMMITS, command};
 use crate::git_settings::{Scope, add_value, quoted, set_values};
 use crate::setup_github::paste_quote;
 
@@ -141,11 +146,12 @@ impl Damaged {
         let Self(key) = self;
         let file = file_of(scope);
         anyhow!(
-            "nothing was changed: {key} in {file} is damaged. `warden setup git` keeps there what \
-             it wrote and replaced, and this is not as it wrote it. Correct it with an editor, or \
-             remove it with `git config {} --unset-all {key}`, and run this again. If you remove \
-             it, warden no longer knows what it said and may not put back everything as it was: \
-             check {} after an undo",
+            "nothing was changed: {key} in {file} is damaged. `{}` keeps there what it wrote and \
+             replaced, and this is not as it wrote it. Correct it with an editor, or remove it \
+             with `git config {} --unset-all {key}`, and run this again. If you remove it, warden \
+             no longer knows what it said and may not put back everything as it was: check {} \
+             after an undo",
+            command(scope),
             scope.flag(),
             NAMES.join(", ")
         )
@@ -168,6 +174,7 @@ pub(super) fn unrecorded_refusal(
     candidates: &BTreeSet<&String>,
 ) -> Error {
     let git = format!("git config {}", scope.flag());
+    let setup = command(scope);
     let file = file_of(scope);
     let wrote = wrote_key(PROGRAM);
     let commands: String = candidates
@@ -181,12 +188,13 @@ pub(super) fn unrecorded_refusal(
         })
         .collect();
     anyhow!(
-        "nothing was changed: {PROGRAM} in {file} is {}, and the record of which program `warden \
-         setup git` wrote is gone. Say which it was, then run this again:\n\
+        "nothing was changed: {PROGRAM} in {file} is {}, and the record of which program \
+         `{setup}` wrote is gone. Say which it was, then run this again:\n\
          {commands}  If setup wrote none that is there now: {git} {} {UNDONE}\n\
-         `warden setup git --undo` then takes out the program that setup wrote and leaves any \
-         other as it is. `warden setup git` writes its own in the place of all of them, and \
-         records the others, for an undo after that to put them back",
+         `{setup} --undo` then takes out the program that setup wrote and any other called \
+         warden, or leaves all of them if it wrote none. `{setup}` writes its own in the place \
+         of all of them, and records those that the undo would leave, for an undo after that to \
+         put them back",
         quoted(programs),
         finished_key(PROGRAM)
     )
