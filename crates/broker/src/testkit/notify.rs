@@ -1,6 +1,7 @@
 //! Notifiers for tests: one that records every doorbell, and two that always fail.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use tokio::sync::mpsc;
@@ -8,8 +9,9 @@ use tokio::sync::mpsc;
 use crate::notify::{Doorbell, Notifier, NotifyError};
 use crate::test_wait::HANG;
 
-/// Records every doorbell and always succeeds.
+/// Records every doorbell and succeeds, except during an outage.
 pub struct CapturingNotifier {
+    is_out: AtomicBool,
     rung: Mutex<Vec<Doorbell>>,
     tx: mpsc::UnboundedSender<Doorbell>,
     rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<Doorbell>>,
@@ -21,10 +23,16 @@ impl CapturingNotifier {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         Self {
+            is_out: AtomicBool::new(false),
             rung: Mutex::new(Vec::new()),
             tx,
             rx: tokio::sync::Mutex::new(rx),
         }
+    }
+
+    /// Fail every delivery with HTTP 503 and record none, until this is set back.
+    pub fn set_outage(&self, is_out: bool) {
+        self.is_out.store(is_out, Ordering::SeqCst);
     }
 
     /// Every doorbell rung so far, oldest first.
@@ -75,6 +83,12 @@ impl Notifier for CapturingNotifier {
     }
 
     async fn ring(&self, d: &Doorbell) -> Result<&'static str, NotifyError> {
+        if self.is_out.load(Ordering::SeqCst) {
+            return Err(NotifyError::Status {
+                notifier: self.name(),
+                status: 503,
+            });
+        }
         self.rung
             .lock()
             .expect("capture lock poisoned")
