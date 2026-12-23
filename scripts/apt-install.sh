@@ -16,6 +16,9 @@ download() {
   sudo GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" bash "$retry" 60 \
     apt-get -qq -o Acquire::http::Timeout=20 "$@"
 }
-download update
+# Without --error-on, a failed update only warns and is not tried again. The runners also
+# have package sources that no job here uses, so one that stays down does not end the job:
+# the download below fails if the packages cannot be had.
+download update --error-on=any || echo "apt-install.sh: some package lists were not refreshed" >&2
 download install -y --download-only "$@"
-sudo apt-get install -y "$@"
+sudo apt-get install -y --no-download "$@"
