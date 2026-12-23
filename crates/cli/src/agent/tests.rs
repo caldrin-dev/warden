@@ -2,8 +2,11 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use ssh_key::{Algorithm, PrivateKey};
+use warden_broker::test_keys::nested_certificate;
 use warden_broker_proto::Id;
 
 use super::process::is_agent_command;
@@ -52,6 +55,21 @@ fn known_hosts_brackets_non_default_port() {
         std::fs::read_to_string(&path).unwrap(),
         format!("pi.lan {key}\n")
     );
+}
+
+/// The CLI's own parsers of keys and certificates from the broker: nested
+/// certificates are an error, not a stack overflow.
+#[test]
+fn nested_certificates_from_the_broker_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    for depth in [2, 3_500] {
+        let blob = STANDARD.encode(nested_certificate(depth));
+        for key_type in ["ssh-ed25519-cert-v01@openssh.com", "ssh-ed25519"] {
+            let line = format!("{key_type} {blob}");
+            assert!(write_known_hosts(dir.path(), "h", 22, std::slice::from_ref(&line)).is_err());
+            assert!(ssh_key::Certificate::from_openssh(&line).is_err());
+        }
+    }
 }
 
 #[test]

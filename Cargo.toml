@@ -54,6 +54,8 @@ http = "1.5.0"
 graphql-parser = "0.4.1"
 # Bounded smart Git responses remain cancelable while the client reads.
 tokio-stream = { version = "0.1.19", default-features = false }
+# Tracks the work to finish before the broker exits.
+tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 # Reads a bounded number of 1Password items at once. Already in the tree through hyper.
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 memchr = "2.7"
@@ -66,19 +68,18 @@ sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio
 webauthn-rs = "=0.6.3"
 webauthn-authenticator-rs = { version = "=0.6.3", features = ["softpasskey"] }
 # Use the SSH key stack that russh already links so all Ed25519 operations
-# share the patched curve25519-dalek dependency.
-ssh-key = { version = "=0.7.0-rc.12", default-features = false, features = ["alloc", "ecdsa"] }
+# share the patched curve25519-dalek dependency. `sha2` gives key fingerprints.
+ssh-key = { version = "0.7.1", default-features = false, features = ["alloc", "ecdsa", "sha2"] }
 # The SSH wire-format traits that ssh-key implements (e.g. SshSig decoding).
-ssh-encoding = "0.3.0"
+ssh-encoding = "0.4.1"
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["pkcs8", "pem", "zeroize"] }
 # SSH relay: server for agents, client to targets. The aws-lc-rs crypto
 # backend (already in the tree through rustls). `rsa` lets the relay verify
-# targets' pinned RSA host keys (public-key operations only for
-# the relay). The relay negotiates only rsa-sha2-512/256, but
-# russh 0.65 does not check that the target's signature uses the
-# negotiated hash, so a holder of the pinned key could still sign with
-# SHA-1. No DSA, no compression.
-russh = { version = "=0.65.4", default-features = false, features = ["aws-lc-rs", "rsa"] }
+# targets' pinned RSA host keys (public-key operations only for the relay).
+# russh leaves out every algorithm whose feature is off, so these are the ones
+# the relay offers (`transport_algorithms` in `relay/mod.rs` checks them). Off:
+# CBC, 3DES, SHA-1 MACs, DSA, compression, encrypted private keys.
+russh = { version = "=0.66.2", default-features = false, features = ["aws-lc-rs", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-mlkem", "key-ecdsa", "key-rsa"] }
 # Signs the GitHub App JWT (RS256) with the App's RSA private key. This is the
 # only code that does an RSA private-key operation; the `rsa` crate is never
 # used with a private key. Already in the tree through rustls and russh, at the

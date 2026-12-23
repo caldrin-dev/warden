@@ -29,6 +29,13 @@ refused on Access if the broker no longer holds a GitHub App.
 warden tells you too if a commit signing grant reaches its limit of signatures for the day:
 once that day per grant, with one try. Its commits fail until 00:00 UTC.
 
+warden tells you as well if a release was published unlike it was checked, or may have been
+published without warden knowing, also when a stop or a crash cut the publish. Check that release
+on GitHub before anyone installs it. The notification is tried again hourly, and when the server
+starts, until a channel takes it. The audit log's `release_published_changed_notified` or
+`release_publish_unconfirmed_notified` entry names the channel, and an `error` entry records the
+first try that failed.
+
 warden also tells you if its audit log was cut, replaced or changed by something else, which
 may mean that someone tampered with it. Whatever must be recorded first has then stopped. You
 get one notification when it begins, also if the server does not start because of it, and one a
@@ -204,4 +211,4 @@ channel is one module plus its registration, in `crates/broker/src/notify/`:
    and must not leak webhook ids, and it is never echoed to agents.
 7. Test it against a fake endpoint (wiremock) in
    `crates/broker/tests/notify.rs`, plus config parsing tests in
-   `crates/broker/tests/agents.rs`, and document the channel on this page.
+   `crates/broker/tests/agents/notify.rs`, and document the channel on this page.

@@ -6,13 +6,14 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::Value;
+use sqlx::SqlitePool;
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 use url::Url;
 
 use super::{
     CapturingNotifier, FakeBackend, ManualClock, RELAY_PUBLIC_HOST, RELAY_PUBLIC_PORT,
-    SoftAuthenticator, TEST_ORIGIN, TEST_OWNER, TEST_START,
+    SoftAuthenticator, TEST_ORIGIN, TEST_OWNER, TEST_START, new_database,
 };
 use crate::approval::passkeys::Passkeys;
 use crate::audit::AuditLog;
@@ -170,6 +171,29 @@ impl PolicySources {
     }
 }
 
+/// What a broker keeps on disk, its database open.
+struct Files {
+    /// Holds the files, and deletes them when dropped.
+    dir: Option<TempDir>,
+    pool: SqlitePool,
+    db_path: PathBuf,
+    audit_path: PathBuf,
+}
+
+impl Files {
+    /// Those of a new broker, in a directory of their own.
+    async fn fresh() -> Self {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db_path = dir.path().join("warden.db");
+        Self {
+            pool: new_database(&db_path).await,
+            audit_path: dir.path().join("audit.jsonl"),
+            db_path,
+            dir: Some(dir),
+        }
+    }
+}
+
 impl Drop for TestBroker {
     fn drop(&mut self) {
         if let Ok(servers) = self.servers.get_mut() {
@@ -202,13 +226,8 @@ impl TestBroker {
     /// # Panics
     /// If any part of the setup fails.
     pub async fn with_secret_backend(backend: Arc<dyn SecretBackend>) -> Self {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("warden.db");
-        let audit_path = dir.path().join("audit.jsonl");
         Self::build(
-            Some(dir),
-            db_path,
-            audit_path,
+            Files::fresh().await,
             Arc::new(ManualClock::new(TEST_START)),
             PolicySources {
                 fake: Arc::new(FakeBackend::new()),
@@ -389,13 +408,8 @@ impl TestBroker {
     }
 
     async fn fresh(limits: Limits, relay: Option<String>) -> Self {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("warden.db");
-        let audit_path = dir.path().join("audit.jsonl");
         Self::build(
-            Some(dir),
-            db_path,
-            audit_path,
+            Files::fresh().await,
             Arc::new(ManualClock::new(TEST_START)),
             PolicySources::fake(),
             limits,
@@ -445,10 +459,14 @@ impl TestBroker {
         let ports = std::mem::take(&mut self.ports).down();
         self.state.pool.close().await;
         let passkey = std::mem::take(self.default_passkey.get_mut());
+        let files = Files {
+            pool: store::open(&self.db_path).await.expect("open database"),
+            dir: self.dir.take(),
+            db_path: self.db_path.clone(),
+            audit_path: self.audit_path.clone(),
+        };
         let mut next = Self::build(
-            self.dir.take(),
-            self.db_path.clone(),
-            self.audit_path.clone(),
+            files,
             self.clock.clone(),
             PolicySources {
                 fake: self.backend.clone(),
@@ -464,9 +482,12 @@ impl TestBroker {
     }
 
     async fn build(
-        dir: Option<TempDir>,
-        db_path: PathBuf,
-        audit_path: PathBuf,
+        Files {
+            dir,
+            pool,
+            db_path,
+            audit_path,
+        }: Files,
         clock: Arc<ManualClock>,
         sources: PolicySources,
         limits: Limits,
@@ -476,7 +497,6 @@ impl TestBroker {
             fake: backend,
             asked: policy_source,
         } = sources;
-        let pool = store::open(&db_path).await.expect("open database");
         let audit = AuditLog::open_with_database(&audit_path, &pool);
         let audit = Arc::new(audit.await.expect("open audit log"));
         let host_key_path = db_path.with_file_name("relay_host_ed25519");

@@ -9,6 +9,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use sqlx::SqlitePool;
 use tokio::net::TcpListener;
+use tokio::runtime::Runtime;
 use tokio::signal::unix::{Signal, SignalKind};
 use tokio::sync::watch;
 use url::Url;
@@ -28,6 +29,7 @@ use warden_broker::relay::host_key::RelayHostKey;
 use warden_broker::relay::{RelayEndpoint, RelayLimits, RelayServer, host_key};
 use warden_broker::requests::{self, Clock, Requests, SystemClock, Teller};
 use warden_broker::serve::{self as listen, ServeLimits};
+use warden_broker::shutdown::{run_server, serve_until};
 use warden_broker::{AppState, agents, audience, audit, build_routers, enrollment, store};
 use warden_broker::{doctor, health, server_cli};
 use warden_broker_proto::AgentName;
@@ -185,14 +187,22 @@ async fn open_audit(pool: &SqlitePool) -> Result<AuditLog> {
     server_cli::open_audit(&audit_path()?, pool).await
 }
 
-#[tokio::main]
-async fn main() -> Result<ExitCode> {
+fn main() -> Result<ExitCode> {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => return Ok(server_cli::parse_failure_exit(&e)),
     };
-    let code = run(cli.command).await?;
-    Ok(ExitCode::from(output::exit_code(code)))
+    let runtime = Runtime::new().context("starting the async runtime")?;
+    let ended = if matches!(cli.command, Command::Serve) {
+        run_server(runtime, run(cli.command))
+    } else {
+        let ended = runtime.block_on(run(cli.command));
+        // Waits for blocking work with no limit: an audit entry a command left behind is
+        // still written.
+        drop(runtime);
+        ended
+    };
+    Ok(ExitCode::from(output::exit_code(ended?)))
 }
 
 /// Runs `command` and gives the code to exit with.
@@ -448,9 +458,6 @@ async fn passkey(command: PasskeyCommand) -> Result<()> {
 /// How often pending requests past their deadline are expired.
 const SWEEP_EVERY: Duration = Duration::from_secs(15);
 
-/// How long in-flight requests (long polls) may delay shutdown.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
-
 /// The configured channels in priority order: the first that accepts the
 /// notification wins and the rest are fallbacks.
 fn build_notifier(config: &Config) -> Result<Arc<dyn Notifier>> {
@@ -502,8 +509,7 @@ async fn start_relay(
         max_sessions: config.relay.max_sessions,
         ..RelayLimits::default()
     };
-    let server = RelayServer::new(requests.clone(), backend, audit, key, limits)
-        .context("starting the SSH relay")?;
+    let server = RelayServer::new(requests.clone(), backend, audit, key, limits);
     let listener = TcpListener::bind(config.relay.listen)
         .await
         .with_context(|| format!("binding the SSH relay on {}", config.relay.listen))?;
@@ -716,8 +722,8 @@ async fn build_app_or_stop(config: &Arc<Config>, termination: &mut Termination) 
         app = build_app(config) => app,
         () = termination.requested() => {
             tracing::info!("shutdown requested before the server started");
-            // Not by returning: the runtime waits for blocking work when it shuts down,
-            // and a large audit log may still be being read.
+            // Not by returning: `run_server` gives blocking work 2 seconds, and a large
+            // audit log may still be being read, which nothing needs any more.
             std::process::exit(0);
         }
     }
@@ -789,6 +795,10 @@ async fn serve() -> Result<()> {
     };
     // The private key now lives only in the relay's SSH configuration.
     drop(relay_key);
+    // Once nothing left in the start can fail: a server that cannot start is started over
+    // and over, and each start could tell the owner again. The API, which runs the steps of
+    // a release, is not served yet.
+    requests.report_cut_publishes().await;
     let sweeper = tokio::spawn(requests::sweep_loop(
         requests.clone(),
         SWEEP_EVERY,
@@ -828,29 +838,5 @@ async fn serve() -> Result<()> {
             relay_done,
         )
     };
-    let grace = async {
-        stopped(stop_rx.clone()).await;
-        tokio::time::sleep(SHUTDOWN_GRACE).await;
-    };
-    let signal = async {
-        termination.requested().await;
-        tracing::info!("shutdown requested");
-        // A send error means every receiver is gone, which is shutdown anyway.
-        let _ = stop.send(true);
-        std::future::pending::<Result<()>>().await
-    };
-    tokio::select! {
-        result = servers => { result?; }
-        result = signal => result?,
-        () = grace => tracing::warn!("in-flight requests did not finish in time; exiting"),
-    }
-    // The sender may already be gone if a listener failed first.
-    let _ = stop.send(true);
-    if let Err(e) = sweeper.await {
-        tracing::error!(error = %e, "sweeper task failed");
-    }
-    // The servers record refusals while they stop, after the sweeper's last
-    // flush may have run: write what they held.
-    requests.flush_held_at_shutdown().await;
-    Ok(())
+    serve_until(termination.requested(), &stop, servers, sweeper, &requests).await
 }

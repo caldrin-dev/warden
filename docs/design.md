@@ -297,8 +297,8 @@ timeout per step and verifies the target's **pinned host key**: the item's
 only the algorithms of the pinned keys, so an unpinned algorithm cannot be
 offered. Ed25519, RSA and ECDSA host keys verify (appliances commonly have
 RSA or ECDSA host keys); for RSA, `rsa-sha2-256/512` is negotiated and SHA-1
-never is, though a holder of the pinned private key could still sign with
-SHA-1. Any other key aborts with a fixed message. warden logs in as the
+never is, and a signature with another algorithm than the negotiated one is
+refused. Any other key aborts with a fixed message. warden logs in as the
 approved user with the item's credential: an Ed25519 private key or a password
 (exactly one; see [1password-items.md](1password-items.md)). The credential is
 read and validated whenever the target item is read (at request, at approval

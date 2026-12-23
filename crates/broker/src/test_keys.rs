@@ -1,8 +1,8 @@
 //! Signing keys for tests, of both types agents may sign with.
 //!
-//! `ssh-key` 0.6 only generates and signs with P-256 keys through its `p256`
-//! feature, which stays off because it needs crypto-bigint 0.5
-//! (RUSTSEC-2026-0387). These helpers do both with the `p256` crate.
+//! `ssh-key` only generates and signs with P-256 keys through its `p256`
+//! feature, which warden does not ask for. These helpers do both with the
+//! `p256` crate.
 
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use p256::ecdsa::SigningKey;
 use p256::ecdsa::signature::Signer as _;
-use ssh_encoding::{Decode as _, Encode as _};
+use ssh_encoding::{Decode as _, Decoder, Encode as _};
 use ssh_key::private::{EcdsaKeypair, KeypairData};
 use ssh_key::{Algorithm, EcdsaCurve, HashAlg, LineEnding, Mpint, PrivateKey, Signature, SshSig};
 
@@ -59,10 +59,12 @@ fn p256_key(scalar: &[u8; 32]) -> Option<PrivateKey> {
         .as_ref()
         .encode(&mut encoded)
         .expect("encode point");
-    Mpint::from_positive_bytes(scalar)
+    Mpint::from_bytes(scalar)
+        .expect("scalar")
         .encode(&mut encoded)
         .expect("encode scalar");
-    let keypair = EcdsaKeypair::decode(&mut encoded.as_slice()).expect("decode keypair");
+    let mut reader = Decoder::from_bytes(&encoded).expect("reader");
+    let keypair = EcdsaKeypair::decode(&mut reader).expect("decode keypair");
     Some(PrivateKey::new(KeypairData::Ecdsa(keypair), "").expect("private key"))
 }
 
@@ -81,7 +83,8 @@ pub fn sign(key: &PrivateKey, namespace: &str, hash: HashAlg, message: &[u8]) ->
     let (r, s) = signature.split_bytes();
     let mut raw = Vec::new();
     for part in [r.as_slice(), s.as_slice()] {
-        Mpint::from_positive_bytes(part)
+        Mpint::from_bytes(part)
+            .expect("signature part")
             .encode(&mut raw)
             .expect("encode signature part");
     }
@@ -92,6 +95,56 @@ pub fn sign(key: &PrivateKey, namespace: &str, hash: HashAlg, message: &[u8]) ->
         Signature::new(P256, raw).expect("signature"),
     )
     .expect("SSHSIG")
+}
+
+/// The binary form of an Ed25519 certificate whose CA key is itself a
+/// certificate, and so on, `depth` certificates deep around a plain key. The
+/// signatures are not valid: a parser reaches them last. Built in one pass, so
+/// a great depth is cheap.
+///
+/// # Panics
+/// If the certificate would be too long for its length fields.
+#[must_use]
+pub fn nested_certificate(depth: usize) -> Vec<u8> {
+    fn string(out: &mut Vec<u8>, bytes: &[u8]) {
+        bytes.encode(out).expect("encode string");
+    }
+    let mut key = Vec::new();
+    string(&mut key, b"ssh-ed25519");
+    string(&mut key, &[1; 32]);
+
+    let mut before_ca = Vec::new();
+    string(&mut before_ca, b"ssh-ed25519-cert-v01@openssh.com");
+    string(&mut before_ca, &[0; 32]); // nonce
+    string(&mut before_ca, &[1; 32]); // public key
+    before_ca.extend(0_u64.to_be_bytes()); // serial
+    before_ca.extend(1_u32.to_be_bytes()); // user certificate
+    string(&mut before_ca, b""); // key id
+    string(&mut before_ca, b""); // principals
+    before_ca.extend(0_u64.to_be_bytes()); // valid after
+    before_ca.extend(u64::MAX.to_be_bytes()); // valid before
+    for _ in ["critical options", "extensions", "reserved"] {
+        string(&mut before_ca, b"");
+    }
+
+    let mut signature = Vec::new();
+    string(&mut signature, b"ssh-ed25519");
+    string(&mut signature, &[0; 64]);
+    let mut after_ca = Vec::new();
+    string(&mut after_ca, &signature);
+
+    let level = before_ca.len() + size_of::<u32>() + after_ca.len();
+    let mut out = Vec::with_capacity(key.len() + depth * level);
+    for inside in (0..depth).rev() {
+        out.extend(&before_ca);
+        let ca_len = u32::try_from(key.len() + inside * level).expect("CA key length");
+        out.extend(ca_len.to_be_bytes());
+    }
+    out.extend(&key);
+    for _ in 0..depth {
+        out.extend(&after_ca);
+    }
+    out
 }
 
 /// Load `key` into the `ssh-agent` at `socket` with OpenSSH's `ssh-add`, from

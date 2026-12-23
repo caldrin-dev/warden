@@ -13,7 +13,6 @@ use warden_broker_proto::release::{ReleaseGrant, ReleaseSteps, ReleaseTag, RepoN
 use warden_broker_proto::{AgentName, GrantAccess, Id};
 
 use crate::audit::{AuditEvent, bounded_text};
-use crate::notify::Doorbell;
 
 use super::{RequestError, Requests, parse};
 
@@ -331,145 +330,6 @@ impl Requests {
             .await;
     }
 
-    /// Record that `step` of `release`, which was claimed, ended for the fixed `reason`
-    /// without its usual entry. Nothing here fails the caller: the step is over.
-    pub(crate) async fn release_step_failed(
-        &self,
-        agent: &AgentName,
-        release: &ActiveRelease,
-        step: ReleaseStep,
-        reason: &'static str,
-    ) {
-        let grant = release.grant();
-        let event = AuditEvent::ReleaseStepFailed {
-            grant_id: release.grant_id.clone(),
-            agent: agent.clone(),
-            repository: grant.repository.clone(),
-            tag: grant.tag.clone(),
-            step: step.name().to_owned(),
-            reason: reason.to_owned(),
-        };
-        if let Err(e) = self.audit.append(event).await {
-            tracing::error!(grant = %release.grant_id, step = step.name(), error = %e, "could not audit how a release step ended");
-        }
-    }
-
-    /// Record that the release of `release` was published unlike it was checked,
-    /// for the fixed `reason`, and tell the owner. Nothing here fails the caller:
-    /// the release is published whatever happens to the entry or the notice.
-    pub(crate) async fn release_published_changed(
-        &self,
-        agent: &AgentName,
-        release: &ActiveRelease,
-        reason: &'static str,
-    ) {
-        let grant = release.grant();
-        let event = AuditEvent::ReleasePublishedChanged {
-            grant_id: release.grant_id.clone(),
-            agent: agent.clone(),
-            repository: grant.repository.clone(),
-            tag: grant.tag.clone(),
-            reason: reason.to_owned(),
-        };
-        let notice = ReleaseNotice {
-            kind: "changed release notice",
-            title: format!(
-                "warden: {} {} was published unlike it was checked",
-                grant.repository, grant.tag
-            ),
-            message: format!(
-                "The broker published it, then found that {reason}. Check the release on \
-                 GitHub before anyone installs it."
-            ),
-            delivered: |grant_id, channel| AuditEvent::ReleasePublishedChangedNotified {
-                grant_id,
-                channel,
-            },
-        };
-        self.record_and_tell(release, event, notice).await;
-    }
-
-    /// Record that the release of `release` may have been published, which the broker
-    /// could not find out, and tell the owner. Nothing here fails the caller.
-    pub(crate) async fn release_publish_unconfirmed(
-        &self,
-        agent: &AgentName,
-        release: &ActiveRelease,
-    ) {
-        let grant = release.grant();
-        let event = AuditEvent::ReleasePublishUnconfirmed {
-            grant_id: release.grant_id.clone(),
-            agent: agent.clone(),
-            repository: grant.repository.clone(),
-            tag: grant.tag.clone(),
-        };
-        let notice = ReleaseNotice {
-            kind: "unconfirmed publish notice",
-            title: format!(
-                "warden: {} {} may have been published",
-                grant.repository, grant.tag
-            ),
-            message: "The broker started to publish it and could not find out whether GitHub did. \
-                      Check the release on GitHub before anyone installs it."
-                .to_owned(),
-            delivered: |grant_id, channel| AuditEvent::ReleasePublishUnconfirmedNotified {
-                grant_id,
-                channel,
-            },
-        };
-        self.record_and_tell(release, event, notice).await;
-    }
-
-    /// Write `event`, then send `notice` without waiting for it, whatever became of
-    /// the entry.
-    async fn record_and_tell(
-        &self,
-        release: &ActiveRelease,
-        event: AuditEvent,
-        notice: ReleaseNotice,
-    ) {
-        if let Err(e) = self.audit.append(event).await {
-            tracing::error!(grant = %release.grant_id, error = %e, kind = notice.kind, "could not audit what became of a release");
-        }
-        let this = self.clone();
-        let grant_id = release.grant_id.clone();
-        tokio::spawn(async move { this.tell_of_release(grant_id, notice).await });
-    }
-
-    async fn tell_of_release(&self, grant: Id, notice: ReleaseNotice) {
-        let ReleaseNotice {
-            kind,
-            title,
-            message,
-            delivered,
-        } = notice;
-        let mut url = self.public_url.clone();
-        let Ok(mut path) = url.path_segments_mut() else {
-            tracing::error!(kind, "public URL cannot be a base; not sending the notice");
-            return;
-        };
-        path.pop_if_empty().push("grants");
-        drop(path);
-        let bell = Doorbell {
-            title,
-            message,
-            url,
-        };
-        let event = match self.notifier.ring(&bell).await {
-            Ok(channel) => delivered(grant.clone(), channel.to_owned()),
-            Err(e) => {
-                tracing::warn!(grant = %grant, error = %e, kind, "a release notice failed");
-                AuditEvent::Error {
-                    context: kind.to_owned(),
-                    message: bounded_text(format!("grant {grant}: {e}")),
-                }
-            }
-        };
-        if let Err(e) = self.audit.append(event).await {
-            tracing::error!(grant = %grant, error = %e, kind, "could not audit a release notice");
-        }
-    }
-
     /// Run a step under `release`, until what is returned is dropped. `None` while
     /// another step of the same grant runs: one at a time, so that the end of one never
     /// ends the grant under another.
@@ -479,16 +339,6 @@ impl Requests {
         let is_first = running.grants().insert(release.grant_id.clone());
         is_first.then(|| RunningRelease { release, running })
     }
-}
-
-/// What the owner is told about a release.
-struct ReleaseNotice {
-    /// Names the notice in the log and the audit log.
-    kind: &'static str,
-    title: String,
-    message: String,
-    /// The entry for the notice sent for a grant, through a channel.
-    delivered: fn(Id, String) -> AuditEvent,
 }
 
 /// The release grants with a step running. Kept in memory only: after a restart, no

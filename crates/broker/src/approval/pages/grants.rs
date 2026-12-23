@@ -122,8 +122,8 @@ fn live_area(grant: &ActiveGrant, live: Option<&LiveGrant<'_>>) -> Html {
     }
 }
 
-/// The warning that changes ending access took effect but are not in the audit
-/// log yet.
+/// The warning that entries are not in the audit log yet, although what they record has
+/// happened: access that ended, or how a release step ended.
 /// It comes from the server's state, so it lasts until they are, whatever the
 /// page reloads for.
 fn unwritten_warning(unwritten: i64, now: i64) -> Html {
@@ -131,13 +131,15 @@ fn unwritten_warning(unwritten: i64, now: i64) -> Html {
         @if unwritten > 0 {
             p.warning role="alert" {
                 strong { "Not in the audit log. " }
-                "The access or request was ended, but " (unwritten)
+                (unwritten)
                 @if is_unusable(now) {
-                    " audit log entries are waiting: they cannot be dated while the server's \
-                     clock is wrong. warden writes them once it is right."
+                    " audit log entries are waiting. What they record has happened. They cannot \
+                     be dated while the server's clock is wrong: warden writes them once it is \
+                     right."
                 } @else {
-                    " audit log entries could not be written yet. warden keeps trying. Check \
-                     the server's log and the disk that holds the audit log."
+                    " audit log entries could not be written yet. What they record has happened. \
+                     warden keeps trying. Check the server's log and the disk that holds the \
+                     audit log."
                 }
             }
         }

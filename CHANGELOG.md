@@ -51,6 +51,11 @@ All notable changes to this project are recorded here. The format follows
   before the person decides, and that a token, password or key found on the way, such as in
   a `.env` file, is off limits too. They were tried with Claude Sonnet and Haiku agents on a
   test broker ([#78](https://github.com/caldrin-dev/warden/issues/78)).
+- The approval of a commit signing request reads the item list once each time it checks the
+  key, instead of up to four times. The check is refused if it takes more than 20 seconds,
+  as a signature is.
+- A native controller's SSH login, and each check of its GitHub operations against the
+  policy, read the item list once instead of twice.
 - `warden release publish` sets the release's tag name to the approved tag. When GitHub
   does not confirm the publish, the broker reads the release again: a release that is
   public is recorded and compared with what was checked, as any other. When the broker
@@ -98,6 +103,9 @@ All notable changes to this project are recorded here. The format follows
 - The local demo guide and the README are shorter, and the commands in the
   README and `docs/` carry no shell comments, which broke them when pasted into
   zsh.
+- The SSH code uses the stable `ssh-key` 0.7.1, with russh 0.66.2. The relay
+  offers the same algorithms as before, and a test now fixes that list.
+  `chrono`, which is unmaintained, is no longer in the build.
 - The `request_created` audit entry of a renewal the owner started says
   `"by":"owner"`, so the log tells it from a request the agent made.
 - The `commit_signed` audit entry records the committer as well as the author.
@@ -176,6 +184,41 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A server that starts tells the owner of a release publish that a stop or a crash cut before
+  its outcome was recorded, and records `release_publish_unconfirmed`, or
+  `release_published_changed` for a release that was published and not yet compared. Before,
+  only the start of the step was in the audit log and nobody was told. Migration 0020 keeps
+  which publishes have an outcome; those from before the upgrade are not reported.
+- A release publish that was never sent, because writing its start to the audit log took all of
+  the step's time, is no longer reported as one that may have been published.
+- An audit log that hangs, or refuses the entry, no longer holds back or fails a release step that
+  was done. The outcome of a tag, manifest or publish step is stored in the database first and the
+  log has 2 seconds to take it. The broker then goes on to compare the release, tell the owner and
+  answer the agent, with success for a step that was done, and the entry is written later. Before, a
+  refused entry was lost and the agent got an error.
+- The notice about a release that may be public, or that differs from what was checked, is kept
+  until a channel takes it: it is sent again at the next start and hourly. Before, it got one try,
+  and a stop, a crash or a network that was down lost it.
+- The warning on the grants page about audit entries that are still to be written no longer says
+  that access was ended: how a release step ended can wait there too.
+- When the GitHub permission file cuts several automatic approval rules, one that cannot be cut
+  no longer keeps the others from being cut. If the audit log does not take the entries, the
+  owner is told only of the rules whose entries are missing, and now also of rules that were
+  reduced rather than stopped.
+- A server that panics exits as fast as one that stops: a stuck system call gets 2 seconds. A stop
+  also waits for the audit entries of changes that ended access, within its limit, so that the
+  next start does not write one of them twice.
+- A server that is told to stop finishes the notifications it is sending and the calls whose
+  agent has left, and records how they ended. It dropped them before, and still drops a
+  controller's operation once the controller has left. This shares the 10 seconds that
+  requests in flight already had, and the server log says how many tasks were left if that
+  was not enough. The audit log then gets up to 2 seconds, and a stuck system call, such as
+  the lookup of a name, up to 2 more: that one could hold up the exit until the container
+  was killed. A server that stops because a listener failed now logs the error at once.
+- A device's GitHub token call that waited for another call minting the same token is told
+  why that mint was refused, instead of `token cache busy`. If the mint was a forced
+  refresh, it gets the token the broker still holds. `token cache busy` is now said only
+  when a refresh meets a mint in progress, or too many calls wait or mint at once.
 - `warden`, `warden-server` and `warden-demo` no longer panic when their output cannot be
   written. A reader that leaves, as in `warden status | head -1`, ends the output quietly
   and the command finishes as usual. Any other failed write, as on a full disk, turns a
@@ -319,6 +362,9 @@ All notable changes to this project are recorded here. The format follows
 - Bodies sent with one agent's key may take at most 8 MiB of the 32 MiB the
   broker reads before checking signatures, so one agent cannot use it all.
   Beyond that the agent gets a 503 and can try again (#260).
+- An SSH request, or an agent's signing key, that carries a certificate under a
+  plain key's type name is refused. The type check read the certificate as the
+  Ed25519 key it is for.
 - A request over the agent's limits is refused before the secret backend is
   read.
 - Every request that makes the broker read the secret backend counts towards the

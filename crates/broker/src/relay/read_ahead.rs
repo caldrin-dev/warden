@@ -8,6 +8,8 @@
 //! [`LOGGED_IN_BYTES`]. A chunk's room is given back as the library reads
 //! it, and its memory freed once read.
 
+#![deny(clippy::indexing_slicing, clippy::string_slice)]
+
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -126,8 +128,14 @@ struct Chunk {
 }
 
 impl Chunk {
-    fn unread(&self) -> &[u8] {
-        &self.data[self.read..]
+    /// Move what fits of the unread bytes to `buf`, and return how many are left
+    /// unread. `None` if more was read than there is, which would be a fault here.
+    fn read_into(&mut self, buf: &mut ReadBuf<'_>) -> Option<usize> {
+        let unread = self.data.get(self.read..)?;
+        let (taken, left) = unread.split_at_checked(unread.len().min(buf.remaining()))?;
+        buf.put_slice(taken);
+        self.read += taken.len();
+        Some(left.len())
     }
 }
 
@@ -159,16 +167,17 @@ impl AsyncRead for AheadReader {
         let Some(chunk) = &mut this.current else {
             return Poll::Ready(Ok(()));
         };
-        let taken = chunk.unread().len().min(buf.remaining());
-        buf.put_slice(&chunk.unread()[..taken]);
-        chunk.read += taken;
-        if chunk.unread().is_empty() {
+        let Some(left) = chunk.read_into(buf) else {
+            // Ends the connection: going on could lose some of its bytes.
+            return Poll::Ready(Err(io::Error::other("the read-ahead lost its place")));
+        };
+        if left == 0 {
             // Its room goes back with it.
             this.current = None;
         } else {
             // Room for what is read goes back now; the rest still counts
             // for at least a chunk.
-            let keep = chunk.unread().len().max(CHUNK_MIN_BYTES);
+            let keep = left.max(CHUNK_MIN_BYTES);
             let free = chunk.room.num_permits().saturating_sub(keep);
             drop(chunk.room.split(free));
         }
@@ -239,14 +248,20 @@ async fn pump(
         if buf.len() < want {
             buf.resize(want, 0_u8);
         }
-        let read = match from_agent.read(&mut buf[..want]).await {
+        let Some(free) = buf.get_mut(..want) else {
+            return;
+        };
+        let read = match from_agent.read(free).await {
             Ok(0) | Err(_) => return,
             Ok(read) => read,
+        };
+        let Some(data) = buf.get(..read) else {
+            return;
         };
         // Give back what the read did not use; a chunk keeps its minimum.
         drop(held.split(want - read.max(CHUNK_MIN_BYTES)));
         let chunk = Chunk {
-            data: buf[..read].to_vec(),
+            data: data.to_vec(),
             read: 0,
             room: held,
         };
@@ -257,6 +272,10 @@ async fn pump(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test that reads past the end must fail"
+)]
 mod tests {
     use std::sync::Arc;
 

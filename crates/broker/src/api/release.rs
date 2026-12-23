@@ -396,23 +396,15 @@ async fn create_claimed(
         .await
         .map_err(|e| github_failed_after_claim(agent, step, &e))?;
 
-    let recorded = state
-        .audit
-        .append(AuditEvent::ReleaseTagCreated {
-            grant_id: release.grant_id().clone(),
-            agent: agent.clone(),
-            repository: grant.repository.clone(),
-            tag: grant.tag.clone(),
-            commit: grant.commit.clone(),
-            object: created.clone(),
-        })
+    let is_recorded = state
+        .requests
+        .release_tag_created(agent, release, created.clone())
         .await;
-    if recorded.is_ok() {
+    if is_recorded {
         progress.recorded(Recorded::Outcome);
     }
     end_grant_if_done(state, release).await;
-    if let Err(e) = recorded {
-        tracing::error!(grant = %release.grant_id(), error = %e, "could not audit a created release tag");
+    if !is_recorded {
         return Err(StepFailure::TagUnrecorded);
     }
     tracing::info!(agent = %agent, grant = %release.grant_id(), "release tag created");
