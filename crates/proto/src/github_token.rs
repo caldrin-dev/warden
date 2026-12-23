@@ -200,7 +200,7 @@ impl GithubTokenAccess {
         let repeated = repositories
             .iter()
             .enumerate()
-            .any(|(i, a)| repositories[..i].iter().any(|b| a.matches(b)));
+            .any(|(i, a)| repositories.iter().take(i).any(|b| a.matches(b)));
         if repeated {
             return Err(ParseError::new("repositories", "names a repository twice"));
         }
@@ -364,8 +364,8 @@ impl GrantScope {
             return None;
         }
         let repeated = list.iter().enumerate().any(|(i, a)| {
-            list[..i]
-                .iter()
+            list.iter()
+                .take(i)
                 .any(|b| a.id == b.id || a.name.matches(&b.name))
         });
         (!repeated).then_some(Self::Repositories(list))
@@ -551,4 +551,8 @@ impl fmt::Debug for GithubTokenResponse {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test that reads past the end must fail"
+)]
 mod tests;

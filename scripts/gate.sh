@@ -12,7 +12,7 @@
 #
 # Groups:
 #   lint     fmt fuzz-lock reqwest demo plugin-version docs-blocks sign-release
-#            clippy doc
+#            inner-allow clippy clippy-shipped doc
 #   test     nextest doctest
 # Other checks:
 #   deny scripts crate-age dco zizmor
@@ -81,7 +81,12 @@ run() {
     plugin-version) scripts/check-plugin-version.sh ;;
     docs-blocks) python .github/scripts/docs_blocks.py ;;
     sign-release) scripts/test-sign-release.sh ;;
+    # Refuses the `#![allow]` that clippy's allow_attributes lets through.
+    inner-allow) python .github/scripts/inner_allow.py ;;
     clippy) cargo clippy --workspace --all-targets --all-features --locked -- -D warnings ;;
+    # The code as it ships, without the test helpers' feature: `clippy` never compiles
+    # what is there only without that feature, nor sees that only test helpers use an item.
+    clippy-shipped) cargo clippy --workspace --locked -- -D warnings ;;
     doc) RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked ;;
     # nextest runs the test binaries in parallel and lists every failure
     # (.config/nextest.toml: no fail-fast, no retries); it does not run doctests.
@@ -109,10 +114,12 @@ fi
 checks=()
 for name in "$@"; do
   case "$name" in
-    lint) checks+=(fmt fuzz-lock reqwest demo plugin-version docs-blocks sign-release clippy doc) ;;
+    lint) checks+=(fmt fuzz-lock reqwest demo plugin-version docs-blocks sign-release inner-allow
+      clippy clippy-shipped doc) ;;
     test) checks+=(nextest doctest) ;;
-    fmt | fuzz-lock | reqwest | demo | plugin-version | docs-blocks | sign-release | clippy | doc | \
-      nextest | doctest | deny | advisories | scripts | crate-age | dco | zizmor) checks+=("$name") ;;
+    fmt | fuzz-lock | reqwest | demo | plugin-version | docs-blocks | sign-release | \
+      inner-allow | clippy | clippy-shipped | doc | nextest | doctest | deny | advisories | \
+      scripts | crate-age | dco | zizmor) checks+=("$name") ;;
     *)
       echo "error: no such check: $name" >&2
       usage

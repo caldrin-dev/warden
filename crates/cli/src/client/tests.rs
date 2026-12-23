@@ -423,6 +423,7 @@ async fn recording(
 async fn signed_calls_sign_what_is_sent() {
     use getrandom::{SysRng, rand_core::UnwrapErr};
     use sha2::{Digest as _, Sha256};
+    use ssh_encoding::{Decode as _, Decoder};
     use ssh_key::{Algorithm, PrivateKey};
     use warden_broker_proto::signing::{
         Audience, NAMESPACE, Nonce, SignedRequestParts, canonical_message, parse_timestamp,
@@ -485,7 +486,7 @@ async fn signed_calls_sign_what_is_sent() {
             got.header("warden-signature").unwrap(),
         )
         .unwrap();
-        let sig = <ssh_key::SshSig as ssh_encoding::Decode>::decode(&mut blob.as_slice()).unwrap();
+        let sig = ssh_key::SshSig::decode(&mut Decoder::from_bytes(&blob).unwrap()).unwrap();
         key.public_key()
             .verify(NAMESPACE, message.as_bytes(), &sig)
             .unwrap();

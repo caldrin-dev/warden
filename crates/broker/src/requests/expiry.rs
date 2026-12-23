@@ -8,11 +8,44 @@ use super::revocation::commit_with_entries;
 use super::transition::detached;
 use super::{RequestError, Requests, Scope, begin, parse, revocation};
 use crate::audit::AuditEvent;
+use crate::background::Background;
 
 impl Requests {
+    /// The tasks to finish before the broker exits.
+    pub(crate) fn background(&self) -> Background {
+        self.background.clone()
+    }
+
+    /// Finish the calls, notices and entries under way, until `deadline` at most, then
+    /// write what is held back, as [`Requests::flush_held_at_shutdown`], and wait for the
+    /// audit entries nobody waits for any more. This returns 2 seconds after `deadline`
+    /// at most. Call this once the servers and the sweep have stopped: they start such
+    /// work, and they record refusals while they stop.
+    pub async fn finish_at_shutdown(&self, deadline: tokio::time::Instant) {
+        let left = self.background.finish(deadline).await;
+        if left > 0 {
+            tracing::warn!(
+                tasks = left,
+                "work under way did not finish in time; exiting without it: a notification or an \
+                 audit entry can be missing"
+            );
+        }
+        self.flush_held_at_shutdown().await;
+        let settled = self.audit.settled();
+        if tokio::time::timeout_at(deadline + revocation::WRITE_WAIT, settled)
+            .await
+            .is_err()
+        {
+            // What holds it can also be a check of the log, which leaves nothing out.
+            tracing::error!(
+                "the audit log was still in use at shutdown; exiting: an entry being written \
+                 can be missing"
+            );
+        }
+    }
+
     /// Write every count held back for a limit, whatever the time, waiting
-    /// for the log at most 2 seconds. Run once more after the
-    /// servers have stopped, since they record refusals while they stop.
+    /// for the log at most 2 seconds.
     pub async fn flush_held_at_shutdown(&self) {
         let flushed = self.flush_refusals(true);
         if tokio::time::timeout(revocation::WRITE_WAIT, flushed)
@@ -60,7 +93,10 @@ impl Requests {
 
     pub(super) async fn expire_due(&self, scope: Scope) -> Result<Vec<Id>, RequestError> {
         let this = self.clone();
-        detached(async move { this.expire_due_now(&scope).await }).await
+        detached(&self.background, async move {
+            this.expire_due_now(&scope).await
+        })
+        .await
     }
 
     async fn expire_due_now(&self, scope: &Scope) -> Result<Vec<Id>, RequestError> {
@@ -110,8 +146,9 @@ impl Requests {
 }
 
 /// Expire due pending requests, forget expired nonces, record held-back
-/// limit refusals and check the audit log every `every` until `shutdown` changes (or
-/// its sender is dropped). Failures are logged and never end the loop.
+/// limit refusals, send the owner's notices that are due and check the audit log every
+/// `every` until `shutdown` changes (or its sender is dropped). Failures are logged and
+/// never end the loop.
 pub async fn sweep_loop(
     requests: Requests,
     every: Duration,
@@ -137,14 +174,17 @@ pub async fn sweep_loop(
                 requests.flush_waiting_entries().await;
                 // On its own task: it writes the log, which may have stalled, and
                 // must not hold up expiry or the waiting entries.
+                let background = &requests.background;
                 let flushing = requests.clone();
-                drop(tokio::spawn(async move { flushing.flush_refusals(false).await }));
-                // On its own task too: it waits for the notification channels.
+                background.spawn(async move { flushing.flush_refusals(false).await });
+                // On tasks of their own too: they wait for the notification channels.
                 let noticing = requests.clone();
-                drop(tokio::spawn(async move { noticing.notify_ending_grants().await }));
+                background.spawn(async move { noticing.notify_ending_grants().await });
+                let telling = requests.clone();
+                background.spawn(async move { telling.retry_release_notices().await });
                 // And this waits for both.
                 let checking = requests.clone();
-                drop(tokio::spawn(async move { checking.check_audit_log().await }));
+                background.spawn(async move { checking.check_audit_log().await });
             }
             // Any change, or the sender going away, means stop.
             _ = shutdown.changed() => {

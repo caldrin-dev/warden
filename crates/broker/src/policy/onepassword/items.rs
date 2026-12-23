@@ -1,6 +1,8 @@
 //! 1Password items as Connect returns them, and the validators that turn an
 //! item into a target, an API secret or a key. The local backend uses them too.
 
+#![deny(clippy::indexing_slicing, clippy::string_slice)]
+
 use std::collections::HashMap;
 use std::net::Ipv6Addr;
 
@@ -287,11 +289,10 @@ fn openssh_key_type(text: &str) -> Option<Vec<u8>> {
     for _ in 0..3 {
         ssh_string(&mut rest)?;
     }
-    let count = rest.get(..4)?;
-    if count != 1_u32.to_be_bytes() {
+    let (count, mut rest) = rest.split_first_chunk::<4>()?;
+    if *count != 1_u32.to_be_bytes() {
         return None;
     }
-    rest = &rest[4..];
     let mut public_key = ssh_string(&mut rest)?;
     ssh_string(&mut public_key).map(<[u8]>::to_vec)
 }

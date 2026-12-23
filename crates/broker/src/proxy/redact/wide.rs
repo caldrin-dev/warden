@@ -83,6 +83,10 @@ pub(super) fn views(data: &[u8]) -> impl Iterator<Item = View> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test that reads past the end must fail"
+)]
 mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};

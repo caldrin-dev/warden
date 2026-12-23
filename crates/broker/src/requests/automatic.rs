@@ -441,7 +441,10 @@ impl Requests {
         passkey_id: String,
     ) -> Result<(), RequestError> {
         let this = self.clone();
-        detached(async move { this.enable_rules_now(&plan, &passkey_id).await }).await
+        detached(&self.background, async move {
+            this.enable_rules_now(&plan, &passkey_id).await
+        })
+        .await
     }
 
     async fn enable_rules_now(
@@ -484,7 +487,10 @@ impl Requests {
     ) -> Result<AuditOutcome, RequestError> {
         let this = self.clone();
         let state = if deleted { "deleted" } else { "paused" };
-        detached(async move { this.stop_rule_now(&id, state, None).await }).await
+        detached(&self.background, async move {
+            this.stop_rule_now(&id, state, None).await
+        })
+        .await
     }
 
     async fn stop_rule_now(
@@ -546,7 +552,7 @@ impl Requests {
 
     async fn mark_rule_for_review(&self, rule: Rule) -> Result<(), RequestError> {
         let this = self.clone();
-        let applied = detached(async move {
+        let applied = detached(&self.background, async move {
             this.stop_rule_now(&rule.id, "needs_review", Some(rule.generation))
                 .await
         })

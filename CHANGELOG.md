@@ -24,6 +24,20 @@ All notable changes to this project are recorded here. The format follows
   setup by 0.27 or earlier can be undone too, also after this version's setup ran over it, but what
   it replaced was not recorded: undo names what it removed and says when commits are now unsigned.
   It also names another global file, or an included one, that still holds warden's settings.
+- `warden setup git --undo`, with or without `--local`, and `warden setup github --undo` take
+  the setup out again. They put back what setup replaced, leave what was changed since and say
+  what they did. `setup git` now records in the same git configuration file what it replaced,
+  and `setup github` keeps the helpers and the `useHttpPath` it found, where git ignores them.
+  `setup git --undo` goes by the file that setup wrote alone. It leaves `gpg.format` and
+  `commit.gpgsign` as they are if you set a signer of your own there since, and prints the commands
+  that reset them, also after setup ran again. It names the files included from there that set how
+  commits are signed, as signing may have changed there, prints the commands that turn it on
+  again, and says how to check other repositories.
+  Neither undo changes anything when a global configuration file cannot be read, and neither `setup
+  git` nor its undo does when what setup recorded there was damaged. A setup by 0.27 or
+  earlier can be undone too, also after this version's setup ran over it, but what it replaced
+  was not recorded: undo names what it removed and says when commits are now unsigned. It also
+  names another global file, or an included one, that still holds warden's settings.
 - The owner gets a notification when warden refuses the audit log because it was cut,
   replaced or changed, and another kind when the log could not be checked or written for
   5 minutes, as with a full disk or a lock that is never released: when it begins and once
@@ -63,6 +77,15 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- The agent instructions that `warden prime` prints say to pass on the fingerprint words
+  before the person decides, and that a token, password or key found on the way, such as in
+  a `.env` file, is off limits too. They were tried with Claude Sonnet and Haiku agents on a
+  test broker ([#78](https://github.com/caldrin-dev/warden/issues/78)).
+- The approval of a commit signing request reads the item list once each time it checks the
+  key, instead of up to four times. The check is refused if it takes more than 20 seconds,
+  as a signature is.
+- A native controller's SSH login, and each check of its GitHub operations against the
+  policy, read the item list once instead of twice.
 - `warden release publish` sets the release's tag name to the approved tag. When GitHub
   does not confirm the publish, the broker reads the release again: a release that is
   public is recorded and compared with what was checked, as any other. When the broker
@@ -110,6 +133,9 @@ All notable changes to this project are recorded here. The format follows
 - The local demo guide and the README are shorter, and the commands in the
   README and `docs/` carry no shell comments, which broke them when pasted into
   zsh.
+- The SSH code uses the stable `ssh-key` 0.7.1, with russh 0.66.2. The relay
+  offers the same algorithms as before, and a test now fixes that list.
+  `chrono`, which is unmaintained, is no longer in the build.
 - The `request_created` audit entry of a renewal the owner started says
   `"by":"owner"`, so the log tells it from a request the agent made.
 - The `commit_signed` audit entry records the committer as well as the author.
@@ -188,6 +214,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `warden doctor` recognizes the signing program that `warden setup git` recorded whatever its
+  file is called. With one not called `warden` it said that git does not sign through warden.
 - `warden setup git` checks which signing settings git goes by once it is done. When git reads
   another value after warden's, as from `config.worktree` or an included file, it names the
   setting and its file and exits 1. `warden doctor` names it too, where it suggested a command
@@ -195,10 +223,59 @@ All notable changes to this project are recorded here. The format follows
   global setup, setup says so instead of claiming that commits are now signed, and doctor passes
   and names the setting, as that is a choice. Where warden was set up in the repository itself,
   doctor fails, also when the signing program was changed since.
-- `warden doctor` recognizes the signing program that `warden setup git` recorded whatever its
-  file is called. With one not called `warden` it said that git does not sign through warden.
 - `warden doctor` and `warden setup github` no longer report that they could not check when
   `useHttpPath` for a host other than GitHub is not a boolean.
+- A `warden request api`, `signing` or `release` that is approved with another grant than
+  the one asked for, or with an API grant that has already ended by this machine's clock, now
+  revokes that grant if the request created it. If the revoke fails, the error says that the
+  grant may still be live. A grant that the broker does not say the
+  request created is not revoked. In both cases the error names the grant and gives the
+  command that revokes it.
+- `warden request api` checks that it can record a grant on this machine before it asks the
+  owner. If recording still fails after the approval, the grant is left live, and the error
+  gives the commands that collect it and revoke it.
+- `warden request ssh` no longer revokes a grant of another kind that its request did not
+  create.
+- The notice about a release that may be public, or that differs from what was checked, is kept
+  until a channel takes it: it is sent again at the next start and hourly. Before, it got one try,
+  and a stop, a crash or a network that was down lost it. The notice names the release only if the
+  stored outcome and the grant agree on it. Otherwise, also for a cut publish whose grant cannot be
+  read, it says so and names the grant to look for in the audit log.
+- A server that starts tells the owner of a release publish that a stop or a crash cut before
+  its outcome was recorded, and records `release_publish_unconfirmed`, or
+  `release_published_changed` for a release that was published and not yet compared. Before,
+  only the start of the step was in the audit log and nobody was told. Migration 0020 keeps
+  which publishes have an outcome; those from before the upgrade are not reported.
+- A release publish that was never sent, because writing its start to the audit log took all of
+  the step's time, is no longer reported as one that may have been published.
+- An audit log that hangs, or refuses the entry, no longer holds back or fails a release step that
+  was done. The outcome of a tag, manifest or publish step is stored in the database first and the
+  log has 2 seconds to take it. The broker then goes on to compare the release, tell the owner and
+  answer the agent, with success for a step that was done, and the entry is written later. Before, a
+  refused entry was lost and the agent got an error.
+- The notice about a release that may be public, or that differs from what was checked, is kept
+  until a channel takes it: it is sent again at the next start and hourly. Before, it got one try,
+  and a stop, a crash or a network that was down lost it.
+- The warning on the grants page about audit entries that are still to be written no longer says
+  that access was ended: how a release step ended can wait there too.
+- When the GitHub permission file cuts several automatic approval rules, one that cannot be cut
+  no longer keeps the others from being cut. If the audit log does not take the entries, the
+  owner is told only of the rules whose entries are missing, and now also of rules that were
+  reduced rather than stopped.
+- A server that panics exits as fast as one that stops: a stuck system call gets 2 seconds. A stop
+  also waits for the audit entries of changes that ended access, within its limit, so that the
+  next start does not write one of them twice.
+- A server that is told to stop finishes the notifications it is sending and the calls whose
+  agent has left, and records how they ended. It dropped them before, and still drops a
+  controller's operation once the controller has left. This shares the 10 seconds that
+  requests in flight already had, and the server log says how many tasks were left if that
+  was not enough. The audit log then gets up to 2 seconds, and a stuck system call, such as
+  the lookup of a name, up to 2 more: that one could hold up the exit until the container
+  was killed. A server that stops because a listener failed now logs the error at once.
+- A device's GitHub token call that waited for another call minting the same token is told
+  why that mint was refused, instead of `token cache busy`. If the mint was a forced
+  refresh, it gets the token the broker still holds. `token cache busy` is now said only
+  when a refresh meets a mint in progress, or too many calls wait or mint at once.
 - `warden`, `warden-server` and `warden-demo` no longer panic when their output cannot be
   written. A reader that leaves, as in `warden status | head -1`, ends the output quietly
   and the command finishes as usual. Any other failed write, as on a full disk, turns a
@@ -342,6 +419,9 @@ All notable changes to this project are recorded here. The format follows
 - Bodies sent with one agent's key may take at most 8 MiB of the 32 MiB the
   broker reads before checking signatures, so one agent cannot use it all.
   Beyond that the agent gets a 503 and can try again (#260).
+- An SSH request, or an agent's signing key, that carries a certificate under a
+  plain key's type name is refused. The type check read the certificate as the
+  Ed25519 key it is for.
 - A request over the agent's limits is refused before the secret backend is
   read.
 - Every request that makes the broker read the secret backend counts towards the

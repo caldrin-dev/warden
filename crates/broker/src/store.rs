@@ -4,9 +4,13 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use sqlx::SqlitePool;
+use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
 use crate::private_files;
+
+/// Every migration, in order.
+pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 
 /// Open (creating if missing) the database at `path` in WAL mode with foreign
 /// keys enforced, and apply all pending migrations. The database and the files
@@ -30,7 +34,7 @@ pub async fn open(path: &Path) -> Result<SqlitePool> {
         .connect_with(options)
         .await
         .with_context(|| format!("opening database {}", path.display()))?;
-    sqlx::migrate!("./migrations")
+    MIGRATIONS
         .run(&pool)
         .await
         .context("applying database migrations")?;
@@ -512,5 +516,67 @@ mod tests {
         assert!(nonce("alpha", "n1").await.is_ok());
         assert!(nonce("alpha", "n1").await.is_err());
         assert!(nonce("beta", "n1").await.is_ok());
+    }
+
+    /// Migration 0020 settles the publishes claimed before it, whose outcome was not kept.
+    /// One claimed after it has none until it is stored.
+    #[tokio::test]
+    async fn publish_outcome_migration_settles_the_earlier_publishes_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(dir.path().join("warden.db"))
+            .create_if_missing(true)
+            .foreign_keys(false);
+        let pool = SqlitePoolOptions::new()
+            .connect_with(options)
+            .await
+            .unwrap();
+        let mut old = sqlx::migrate!("./migrations");
+        old.migrations = Cow::Owned(
+            old.migrations
+                .iter()
+                .filter(|m| m.version < 20)
+                .cloned()
+                .collect(),
+        );
+        old.run(&pool).await.unwrap();
+        for (grant, claimed_at) in [("before", Some(7_i64)), ("open", None)] {
+            sqlx::query("INSERT INTO release_steps (grant_id, publish_claimed_at) VALUES (?, ?)")
+                .bind(grant)
+                .bind(claimed_at)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        sqlx::query("UPDATE release_steps SET publish_claimed_at = 9 WHERE grant_id = 'open'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let rows: Vec<(String, Option<i64>, Option<String>)> = sqlx::query(
+            "SELECT grant_id, publish_outcome_at, publish_untold FROM release_steps \
+             ORDER BY grant_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r.get("grant_id"),
+                r.get("publish_outcome_at"),
+                r.get("publish_untold"),
+            )
+        })
+        .collect();
+        assert_eq!(
+            rows,
+            [
+                ("before".into(), Some(7), None),
+                ("open".into(), None, None)
+            ]
+        );
     }
 }

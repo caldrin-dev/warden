@@ -1089,8 +1089,12 @@ omit it and still mint on every call. Reuse needs at least five minutes left,
 the same agent and device identity, grant, installation binding, repository,
 permission set and choice of default or explicit permissions. All delivery
 checks still apply. A concurrent reuse caller can share an in-flight mint.
-A failed shared mint, a concurrent forced refresh or a full queue returns
-`503` to the waiting or excess caller without starting another mint.
+A caller that waited for a mint that was refused gets the same status and
+error, and starts and spends no mint of its own. If that mint was a forced
+refresh, the caller gets the token already held instead, while that one can
+still be reused. A forced refresh during another mint, a call past the 32
+that may wait for one, and a new mint while 32 others are in progress get
+`503` `{"error":"token cache busy"}`.
 
 Mint a GitHub App installation token for one repository, under one of the agent's active
 GitHub token grants that cover it, read anew for each call; the grant id is not sent. Signed.
@@ -1463,7 +1467,7 @@ to 0.27.0 waits 50 seconds.
 | `409` | `the broker could not write the start of the step to its audit log, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | The step was claimed and stays used |
 | `409` | `the broker could not sign for the step, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | The step was claimed and stays used |
 | `409` | `GitHub did not create the tag that was signed, so no tag was put in place, and the step is used; do not call again, ask the owner for a new release grant` | The tag object GitHub made had another id than the one signed; no ref was created |
-| `409` | `the tag was created, but the broker could not write that to its audit log, and the step is used; do not call again, tell the owner` | The tag exists. Only its audit entry is missing |
+| `409` | `the tag was created, but the broker could not write that to its audit log, and the step is used; do not call again, tell the owner` | The tag exists. Neither the audit log nor the broker's database took its entry |
 | `409` | `GitHub could not complete the step, and the step is used; do not call again, check on GitHub what was done, then ask the owner for a new release grant` | GitHub failed, or did not answer in time, after the claim. It may have done part of the step, or all of it |
 | `409` | `the broker failed during the step, which is used and may have taken effect; do not call again, check the release on GitHub and tell the owner` | An internal error of the broker after the claim. It records `release_step_failed` |
 | `503` | `the checks before the step did not finish: GitHub could not be read, or the time ran out; nothing was used, try again later` | GitHub failed, or the broker could not claim the step in time |
@@ -1549,11 +1553,12 @@ such a broker, check the release on GitHub before believing either.
 | `409` | `the draft's files are not the ones signed` | The manifest or its signature is missing from the draft or differs from what the broker attached; nothing was used |
 | `409` | `GitHub did not report the files' digests` | The files cannot be compared; nothing was used |
 | `409` | `the release was published, but its files or tag changed, or could not be compared, after they were checked; do not call again, tell the owner` | The release is public, but read back after the publish, its tag name, its manifest, its signature or its tag differed from what the broker checked, or the broker could not compare them; the broker records it and tells the owner. The step is used |
-| `409` | `the release was published, but the broker could not write that to its audit log; do not call again, tell the owner` | The release is public and was as it was checked. Only its audit entry is missing. |
+| `409` | `the release was published, but the broker could not write that to its audit log; do not call again, tell the owner` | The release is public and was as it was checked. Neither the audit log nor the broker's database took its entry |
 | `400` | `the request body is not valid` | Nothing was used |
 | `400` | `releases are not configured on this broker` | No release key for the repository, or no release App |
 | `403` | `no active release grant for this agent: it ended before the step changed GitHub` | The grant was revoked or ended after the claim |
 | `409` | `the broker could not write the start of the step to its audit log, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | The step was claimed and stays used |
+| `409` | `the time of the step ran out before the release was published, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | Writing the start of the step took all of its time, so the publish was not sent |
 | `409` | `GitHub did not publish the release: it is still a draft, and the step is used; ask the owner for a new release grant` | GitHub refused, or gave no usable answer, and the release was still a draft when the broker read it again |
 | `409` | `the release may have been published: GitHub gave no usable answer and the release could not be read again; do not call again, tell the owner` | The broker cannot tell. It records `release_publish_unconfirmed` and tells the owner. The step is used |
 | `409` | `the broker failed during the step, which is used and may have taken effect; do not call again, check the release on GitHub and tell the owner` | An internal error of the broker after the claim. It records `release_publish_unconfirmed` and tells the owner |

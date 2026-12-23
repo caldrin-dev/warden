@@ -414,12 +414,13 @@ impl Stream {
     ) -> Response {
         let (sender, receiver) = mpsc::channel(2);
         let media = self.media.clone();
+        let background = state.requests.background();
         let target = std::sync::Arc::new((state, name, entry));
         let delivery = target.clone();
         let expires = self.token.expires_at;
         // The HTTP receiver owns the transfer through sender.closed(). A
         // disconnect drops the upstream future but lets its audit finish.
-        tokio::spawn(async move {
+        background.spawn(async move {
             let (state, name, entry) = target.as_ref();
             let grant = Use {
                 state,
