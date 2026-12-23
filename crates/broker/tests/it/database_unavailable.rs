@@ -475,17 +475,17 @@ async fn a_failed_migration_leaves_nothing_half_applied() {
     let start = Start::new().await;
     let mut database = start.before_last_migration().await;
     // The second change of the last migration fails, after its first one.
-    sqlx::query("ALTER TABLE release_steps ADD COLUMN publish_outcome_at INTEGER")
+    sqlx::query("ALTER TABLE grants ADD COLUMN unused_from INTEGER")
         .execute(&mut database)
         .await
         .unwrap();
     let error = start.run_at_once().await.unwrap_err();
     assert!(error.contains("duplicate column name"), "{error}");
-    // Fails if the first change stayed, as this adds the same column.
+    // Fails if the first change stayed, as this creates the same table.
     sqlx::raw_sql(
-        "ALTER TABLE release_steps ADD COLUMN publish_recorded_at INTEGER; \
-         ALTER TABLE release_steps DROP COLUMN publish_recorded_at; \
-         ALTER TABLE release_steps DROP COLUMN publish_outcome_at",
+        "CREATE TABLE broker_run_time (id INTEGER PRIMARY KEY); \
+         DROP TABLE broker_run_time; \
+         ALTER TABLE grants DROP COLUMN unused_from",
     )
     .execute(&mut database)
     .await

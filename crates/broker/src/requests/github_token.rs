@@ -24,7 +24,7 @@ pub struct ActiveGithubToken {
     /// The grant.
     pub grant_id: Id,
     /// What was approved.
-    pub grant: GithubTokenGrant,
+    pub grant: Box<GithubTokenGrant>,
     /// The repository asked for, as the grant stores it.
     pub repository: GrantRepository,
     /// How long the grant lasts, in seconds: the longest that its `window_secs`,
@@ -34,6 +34,8 @@ pub struct ActiveGithubToken {
     /// What the grant's tokens may have, read strictly. What a token gets is
     /// [`Requests::github_mint_set`].
     pub permissions: PermissionSet,
+    /// Whether its unused time is being counted, so that a use must start it again.
+    pub(crate) is_counted_unused: bool,
 }
 
 /// What an agent's active grants say about one repository.
@@ -208,6 +210,7 @@ impl Requests {
                     window_secs,
                     not_after,
                     narrow,
+                    row.try_get::<bool, _>("counted_unused")?,
                 ));
             }
         }
@@ -217,7 +220,7 @@ impl Requests {
             .map(|found| found.id)
             .collect();
         let mut candidates = Vec::new();
-        for (grant_id, grant, window_secs, not_after, narrow) in grants {
+        for (grant_id, grant, window_secs, not_after, narrow, is_counted_unused) in grants {
             let found = grant.repositories.covering(repository).or_else(|| {
                 grant
                     .repositories
@@ -230,6 +233,7 @@ impl Requests {
             };
             let mut candidate = Candidate::new(grant_id, grant, found, window_secs, not_after)?;
             candidate.narrow = narrow;
+            candidate.is_counted_unused = is_counted_unused;
             candidates.push(candidate);
         }
         let picked = match pick(&candidates, wanted) {
@@ -239,10 +243,11 @@ impl Requests {
         };
         Ok(GithubLookup::One(ActiveGithubToken {
             grant_id: picked.grant_id.clone(),
-            grant: picked.grant.clone(),
+            grant: Box::new(picked.grant.clone()),
             repository: picked.repository.clone(),
             window_secs: picked.window_secs,
             permissions: picked.permissions.clone(),
+            is_counted_unused: picked.is_counted_unused,
         }))
     }
 

@@ -1158,12 +1158,17 @@ Which grant a token comes from, when several cover the repository (one per set o
   before minting. An installation rule can separately require a live
   lookup to establish a new grant.
   The suffix is `unapproved name` for a name outside the selected grant.
+  `UNUSED_GRANT_ENDED`, described below, can follow it.
   The audit records `github_token_refused`.
 - `403` if the grant covers the requested rank but GitHub does not offer
   that level. A temporary inability to verify a level returns `503`.
 - `403` `{"error":"no active GitHub token grant for this agent and repository"}`
   (`NO_ACTIVE_GRANT`): no grant covering the repository was ever approved, or it ended or
-  was revoked. Names are matched ignoring case.
+  was revoked. Names are matched ignoring case. Match its start: when the agent's last grant
+  to end for this repository, with the permissions the call names, ended in the last 30 days
+  because it was unused, `; an earlier grant ended because it was unused, so ask for a new one`
+  (`UNUSED_GRANT_ENDED`) follows. Nobody took that access away, so request it again. A scheduled
+  read never asks the owner, and its refusal does not say this.
 - `409` `{"error":"more than one GitHub grant covers this repository; ask the owner to
   revoke one of those with the same extra permissions"}` (`AMBIGUOUS_GRANT`; match its start,
   up to "revoke one"): two grants with the same extra permissions cover the name or its id.

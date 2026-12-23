@@ -30,6 +30,8 @@ set it up.
 - **A grant from 1 minute to 365 days.** The CLI asks for 30 days by default,
   or 15 minutes with a sensitive extra. You can edit the duration before approving.
   The grant determines when warden can mint more tokens.
+- **An unused grant ends by itself**, after 14 days, or 3 with a sensitive permission: see
+  [Grants that nobody uses](#grants-that-nobody-uses).
 - **Several grants at a time per agent**, one for each set of repositories and extra permissions.
   Approving a grant ends the agent's other grants that share a repository with it, by
   GitHub's id or by name (ignoring case), and were approved with exactly the same extra permissions (the owner's default is not compared); the approval
@@ -473,6 +475,29 @@ approved at the commit you approved, and publishes the draft of that tag, and no
 cannot publish a draft early for the agent, but **the agent's own token can**, because it has
 `contents` write (see [the accepted gap](threat-model.md#phone-approved-releases)). That costs a
 version, not the integrity of a release.
+
+## Grants that nobody uses
+
+A grant ends by itself once its agent has asked for no token under it for 14 days, or for 3
+days if it holds a [sensitive permission](#sensitive-permissions). Set another number of days
+with [`WARDEN_GITHUB_UNUSED_DAYS`](configuration.md), or `0` to turn this off.
+
+- **What counts as use:** a token call that the grant covers, also when the token comes from the
+  broker's memory or GitHub then fails. A call for a permission the grant lacks does not count.
+  Neither does a token that the CLI kept on the agent's machine, so the count can start up to an
+  hour early.
+- **How days are counted:** only while the server runs, never by its clock. A server that is
+  often stopped ends a grant later, not earlier. The grant still ends at the time you approved.
+- **What puts the end off:** a request of the same agent that waits for you, until it is decided
+  or expires.
+- **What you see:** History shows "Ended … · unused for 14 days", and the audit log a
+  `github_grant_unused_ended` entry. There is no notification.
+- **What the agent sees:** its next `git` or `gh` call says that the earlier grant went unused and
+  asks you for a new one.
+- **A wrong clock on one side:** calls signed with a key are refused before warden looks at a
+  grant when the clocks of the server and the agent's machine differ by more than a minute. Those
+  calls do not count as use, so a grant can end while its agent keeps asking. It costs one new
+  approval once the clock is right.
 
 ## Revoking
 

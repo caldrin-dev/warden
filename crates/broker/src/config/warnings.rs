@@ -22,7 +22,8 @@ const PREFIX: &str = "WARDEN_";
 const NAME_ECHO_LIMIT: usize = 64;
 
 /// The limits, each a number with a default.
-const LIMITS: [&str; 10] = [
+const LIMITS: [&str; 11] = [
+    "WARDEN_GITHUB_UNUSED_DAYS",
     "WARDEN_PROXY_MAX_RESPONSE_BYTES",
     "WARDEN_PROXY_MAX_CALLS_PER_AGENT",
     "WARDEN_PROXY_MAX_CALLS",

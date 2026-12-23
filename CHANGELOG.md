@@ -58,6 +58,12 @@ has the fix for a known vulnerability.
   to do.
 - A running server now also refuses a symbolic link put in place of its audit log, as it
   already did when it starts.
+- A GitHub token grant that its agent leaves unused ends by itself, after 14 days, or 3 days
+  with a sensitive permission. `WARDEN_GITHUB_UNUSED_DAYS` sets another number, and `0` turns it
+  off. Only time in which the server runs counts, and existing grants get a full new count at the
+  upgrade. History and the audit log say that the grant was unused, without a notification, and
+  the agent is told to ask for a new one. Migration 0021 is one-way:
+  [upgrade notes](docs/upgrading.md#upgrading-from-0280).
 - `warden status` shows the goal and session label of each of the agent's live
   grants, and the methods and path of an API grant. `GET /v1/grants` returns the
   `goal` and `session` for it; an older broker or CLI works without them.

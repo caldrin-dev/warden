@@ -21,6 +21,12 @@ const MAX_DIR_BYTES: usize = 512;
 /// had one, or it ended or was revoked. The CLI recognises it to say how to ask.
 pub const NO_ACTIVE_GRANT: &str = "no active GitHub token grant for this agent and repository";
 
+/// What follows [`NO_ACTIVE_GRANT`] or [`PERMISSIONS_NOT_IN_GRANT`] when the agent's last
+/// grant for the repository ended because the agent left it unused: nobody took it away,
+/// so asking for a new one is right. The CLI recognises it to say so.
+pub const UNUSED_GRANT_ENDED: &str =
+    "; an earlier grant ended because it was unused, so ask for a new one";
+
 /// What the broker says to a CLI that asks for a GitHub token grant without
 /// naming repositories, as CLIs did before grants were scoped.
 pub const OLD_CLIENT: &str = "this warden CLI predates repository-scoped GitHub grants; upgrade it";

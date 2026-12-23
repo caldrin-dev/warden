@@ -1521,6 +1521,16 @@ What holds:
   start refuses a database in which what a live grant or a pending request allows is not JSON,
   whatever its kind: the server does not start and names it. Only the broker writes these, so
   something damaged or changed the database, and ending that grant and going on would hide it.
+- **A grant that its agent leaves unused ends**, after 14 days, or 3 with a sensitive
+  permission ([how it is counted](github-app.md#grants-that-nobody-uses)). This removes
+  forgotten access, not hostile access: whoever holds the agent's key keeps a grant open with one
+  call now and then, until the end you approved. Whatever is unclear, such as a damaged count, a
+  damaged grant of the agent or a time when the check cannot run, makes a grant end later, never
+  earlier. That gives no access by itself, as each use is still checked. The exception is a call
+  refused before its grant is looked up, as when the server's clock or the agent's is wrong by more
+  than a minute: it does not count as use, so a grant can end although its agent keeps asking. The
+  cost is one new approval. The agent is told that its own last grant for the repository went
+  unused, and nothing about other agents. Each end is recorded as `github_grant_unused_ended`.
 - **Git-lfs is not supported through the helper.** It sends paths that warden does not take
   for a repository, so it gets no token, rather than a token for a guessed one.
 - **It fails closed.** A database that cannot be read, an App that cannot be read, a grant

@@ -10,12 +10,13 @@ use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::Window;
 use warden_broker_proto::github_token::REPOSITORY_UNREACHABLE;
 
-const AGENT: &str = "build-agent";
+pub(super) const AGENT: &str = "build-agent";
 const REPO: &str = "example-owner/example-repo";
-const REUSE: &str = "/v1/github-token?cache=reuse";
+pub(super) const REUSE: &str = "/v1/github-token?cache=reuse";
 const REFRESH: &str = "/v1/github-token?cache=refresh";
 
-async fn ask(broker: &TestBroker, path: &str, body: Value) -> TestResponse {
+/// Ask for a token as the device of [`AGENT`].
+pub(super) async fn ask(broker: &TestBroker, path: &str, body: Value) -> TestResponse {
     broker
         .api_send(
             Request::post(path)
