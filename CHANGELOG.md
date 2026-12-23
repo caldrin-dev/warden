@@ -173,8 +173,9 @@ All notable changes to this project are recorded here. The format follows
 ### Fixed
 
 - A `warden request api`, `signing` or `release` that is approved with another grant than
-  the one asked for now revokes that grant if the request created it. If the revoke fails,
-  the error says that the grant may still be live. A grant that the broker does not say the
+  the one asked for, or with an API grant that has already ended by this machine's clock, now
+  revokes that grant if the request created it. If the revoke fails, the error says that the
+  grant may still be live. A grant that the broker does not say the
   request created is not revoked. In both cases the error names the grant and gives the
   command that revokes it.
 - `warden request api` checks that it can record a grant on this machine before it asks the

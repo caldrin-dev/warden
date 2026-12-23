@@ -17,9 +17,7 @@ use url::Url;
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::{ApiGrant, Id, ProxyRequest, ProxyResponse, SecretName, under_prefix};
 
-use crate::agent::{
-    private_dir, remove_stale_temps, state_dir, temp_beside, write_new_private, write_temp,
-};
+use crate::agent::{private_dir, remove_stale_temps, state_dir, temp_beside, write_new_private};
 use crate::client::MAY_HAVE_TAKEN_EFFECT;
 
 /// Largest request body the CLI sends, in bytes.
@@ -99,8 +97,10 @@ pub fn prepare() -> Result<()> {
 }
 
 fn prepare_in(dir: &Path) -> Result<()> {
+    // Written as a record is, since a file system may take the file and refuse its
+    // rename. The name is a temporary one, so that one left by a crash is cleaned up.
     let (_, probe) = temp_beside(&dir.join("probe"))?;
-    let written = write_temp(&probe, b"probe");
+    let written = write_new_private(&probe, b"probe");
     let removed = fs::remove_file(&probe);
     written?;
     removed.with_context(|| format!("cannot remove {}", probe.display()))
@@ -696,8 +696,13 @@ mod tests {
         let mode = |m| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(m));
         mode(0o500).unwrap();
         let refused = prepare_in(dir.path()).unwrap_err().to_string();
-        mode(0o700).unwrap();
         assert!(refused.contains("cannot create"), "{refused}");
+        // Files can be made in it, but it cannot be opened, as `save_in` needs.
+        mode(0o300).unwrap();
+        let refused = prepare_in(dir.path()).unwrap_err().to_string();
+        mode(0o700).unwrap();
+        assert!(refused.contains("cannot sync"), "{refused}");
+        assert_eq!(names_in(dir.path()), [""; 0], "nothing is left behind");
     }
 
     /// The error comes after the record got its name, so `warden http` can use it.
