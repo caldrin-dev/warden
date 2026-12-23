@@ -8,6 +8,23 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading from 0.28.0
+
+This is about the release after 0.28.0. If you come from an older version, also follow
+[Upgrading to 0.28.0](#upgrading-to-0280).
+
+- **GitHub token grants that nobody uses now end by themselves**, after 14 days, or 3 days with a
+  sensitive permission. Every grant you have starts a full new count at the upgrade, so with
+  the default none ends for this in the first 3 days. To keep grants until the end you approved, set
+  `WARDEN_GITHUB_UNUSED_DAYS=0` before you start the new version.
+  [How it works](github-app.md#grants-that-nobody-uses).
+- Migration 0021 adds the count. It is one-way: 0.28.0 cannot open the database after it. It also
+  refuses an audit log that holds the new entry type `github_grant_unused_ended`. Back up warden's
+  whole data directory, with warden stopped, before the upgrade. To go back, restore all of it, as
+  [Audit entries](#audit-entries) says.
+- The server and the CLI can be upgraded in either order. An older CLI also asks for a new grant,
+  without saying that the earlier one went unused.
+
 ## Upgrading to 0.28.0
 
 This is the whole upgrade from 0.27, in order. Each step links to the details. If you come from an

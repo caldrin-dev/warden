@@ -19,7 +19,7 @@ use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::github_token::{
     AMBIGUOUS_GRANT, APP_CHANGED, GithubReadRequest, GithubTokenRequest, GithubTokenResponse,
     HOURLY_LIMIT, INSTALLATION_LOST, NO_ACTIVE_GRANT, OLD_CLIENT, OTHER_GRANT_APPLIES,
-    PERMISSIONS_NOT_IN_GRANT, REPOSITORY_UNREACHABLE,
+    PERMISSIONS_NOT_IN_GRANT, REPOSITORY_UNREACHABLE, UNUSED_GRANT_ENDED,
 };
 use warden_broker_proto::{AgentName, Id, Window};
 
@@ -137,6 +137,42 @@ fn refused(status: StatusCode, message: impl Into<String>) -> Failure {
     Failure::Client(status, message.into())
 }
 
+/// The end of a refusal of `request` for want of a grant: why there is none, if the
+/// agent's last one for it ended because it was unused, and otherwise nothing. It is about
+/// the calling agent's own grants only. A scheduled read is never told: asking the owner
+/// for a grant would not help it.
+async fn because_unused(
+    state: &AppState,
+    agent: &AgentName,
+    request: &GithubTokenRequest,
+    is_scheduled: bool,
+) -> &'static str {
+    let wanted = request.permissions.as_ref();
+    if !is_scheduled
+        && state
+            .requests
+            .last_ended_unused(agent, &request.repository, wanted)
+            .await
+    {
+        UNUSED_GRANT_ENDED
+    } else {
+        ""
+    }
+}
+
+/// The refusal of `request` because no active grant of `agent` covers its repository.
+async fn no_grant(
+    state: &AppState,
+    agent: &AgentName,
+    request: &GithubTokenRequest,
+    is_scheduled: bool,
+) -> Failure {
+    let why = because_unused(state, agent, request, is_scheduled).await;
+    refused(StatusCode::FORBIDDEN, format!("{NO_ACTIVE_GRANT}{why}"))
+}
+
+/// The grant that `body` may be answered under. A grant that covers all the call names is
+/// marked as used, whatever becomes of the call after this.
 async fn authorize(
     state: &AppState,
     agent: &AgentName,
@@ -199,7 +235,9 @@ async fn authorize(
         lookup
     };
     let active = match lookup {
-        GithubLookup::None => return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT)),
+        GithubLookup::None => {
+            return Err(no_grant(state, agent, &request, scheduled.is_some()).await);
+        }
         GithubLookup::Ambiguous(first) => {
             *seen = Some(first);
             return Err(refused(StatusCode::CONFLICT, AMBIGUOUS_GRANT));
@@ -225,6 +263,10 @@ async fn authorize(
         return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
     }
     check_grant_scope(&active, owner)?;
+    let is_use = wanted.is_none_or(|set| active.permissions.covers_all(set));
+    if is_use && !state.requests.mark_used(&active).await? {
+        return Err(no_grant(state, agent, &request, scheduled.is_some()).await);
+    }
     Ok((request, active))
 }
 
@@ -240,7 +282,17 @@ async fn attempt(
     let wanted = request.permissions.as_ref();
     charge(state, agent, mode, wanted)?;
     let mint = state.requests.github_mint_set(&active, wanted).await?;
-    let permissions = narrowed(wanted, mint)?;
+    let permissions = match narrowed(wanted, mint) {
+        Ok(permissions) => permissions,
+        Err(missing) => {
+            let is_scheduled = active.grant.scheduled.is_some();
+            let why = because_unused(state, agent, &request, is_scheduled).await;
+            return Err(refused(
+                StatusCode::FORBIDDEN,
+                format!("{PERMISSIONS_NOT_IN_GRANT}{missing}{why}"),
+            ));
+        }
+    };
     let call = Call {
         state,
         agent,
@@ -623,24 +675,21 @@ async fn still_the_grant(
     }
 }
 
+/// The permissions of `mint` that `wanted` names, or what to call the first it lacks.
 /// Missing names that were never approved are untrusted input. Keep them out
 /// of both the response and audit log. A higher rank on an approved name
 /// can be identified without echoing untrusted text.
-fn narrowed(wanted: Option<&PermissionSet>, mint: PermissionSet) -> Result<PermissionSet, Failure> {
+fn narrowed(wanted: Option<&PermissionSet>, mint: PermissionSet) -> Result<PermissionSet, String> {
     let Some(wanted) = wanted else {
         return Ok(mint);
     };
     match wanted.missing_from(&mint).first() {
         Some(missing) => {
-            let detail = if mint.iter().any(|held| held.name() == missing.name()) {
-                missing.to_string()
+            if mint.iter().any(|held| held.name() == missing.name()) {
+                Err(missing.to_string())
             } else {
-                "unapproved name".to_owned()
-            };
-            Err(refused(
-                StatusCode::FORBIDDEN,
-                format!("{PERMISSIONS_NOT_IN_GRANT}{detail}"),
-            ))
+                Err("unapproved name".to_owned())
+            }
         }
         None => Ok(wanted.clone()),
     }

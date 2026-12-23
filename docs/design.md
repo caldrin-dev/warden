@@ -221,6 +221,11 @@ enabled ones in priority order in `WARDEN_NOTIFY`.
 8. **End.** Expiry or revoke (button on the page; also listed on an index of
    active grants). Revoke kills relay sessions and invalidates proxy grants
    immediately; issued certificates stay valid until their (short) expiry.
+   A GitHub token grant also ends once its agent has left it unused for 14 days, or 3 with a
+   sensitive permission. The database counts the seconds that the server ran, not wall time,
+   so neither a stopped server nor a jump of the clock makes a grant look unused. The sweep
+   checks every 5 minutes, and a token call that the grant covers starts its count again
+   ([details](github-app.md#grants-that-nobody-uses)).
 
 The CLI always gets a terminal state: `approved`, `denied`, `expired`,
 `cancelled`, `revoked`, or `error` with a message.

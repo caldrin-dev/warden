@@ -20,6 +20,8 @@ use super::{ActiveGithubToken, RequestError, Requests, github_extras_of, github_
 #[derive(Debug, Clone)]
 pub(super) struct Candidate {
     pub(super) narrow: bool,
+    /// Whether its unused time is being counted.
+    pub(super) is_counted_unused: bool,
     pub(super) grant_id: Id,
     pub(super) grant: GithubTokenGrant,
     /// The repository asked for, as the grant stores it.
@@ -52,6 +54,7 @@ impl Candidate {
         let extras = github_extras_of(&grant)?.unwrap_or_else(PermissionSet::metadata_only);
         Ok(Self {
             narrow: false,
+            is_counted_unused: false,
             grant_id,
             grant,
             repository,
