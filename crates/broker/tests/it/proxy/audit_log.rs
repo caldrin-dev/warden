@@ -225,7 +225,8 @@ async fn overlong_path_is_listed_as_invalid() {
     let listed = &live.json()["grants"][0]["proxy_calls"];
     assert_eq!(listed[0]["path"], "invalid", "{}", live.body);
     assert_eq!(listed.as_array().map(Vec::len), Some(1), "{}", live.body);
-    assert!(!live.body.contains("aaaa"), "{}", live.body);
+    // More than the 32 random hex digits of the grant's id could be.
+    assert!(!live.body.contains(&"a".repeat(33)), "{}", live.body);
     assert!(live.body.len() < 512, "{}", live.body.len());
     assert_eq!(proxy_calls(&s.broker)[0]["url"], "invalid");
 }
