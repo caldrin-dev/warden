@@ -106,7 +106,7 @@ pub(crate) async fn request_ssh(
         session,
         link,
     };
-    let (grant, _) = request_grant(
+    let (grant, created) = request_grant(
         &config,
         &client,
         &req,
@@ -114,36 +114,12 @@ pub(crate) async fn request_ssh(
         Pending::Same,
     )
     .await?;
-    if let Err(e) = install_grant(&target, &user, &key, &grant).await {
-        let session = req.session.as_ref();
-        return Err(revoke_uninstalled(&client, &grant.grant_id, session, &e).await);
-    }
+    let installed = install_grant(&target, &user, &key, &grant).await;
+    // The broker gives an SSH or relay grant for the key in the request, which only
+    // this process holds: nobody else can be using it, whoever it says created it.
+    let created = created || matches!(grant.access, GrantAccess::Ssh(_) | GrantAccess::Relay(_));
+    used_or_revoked(&client, req.session.as_ref(), &grant, created, installed).await?;
     announce(&grant, None)
-}
-
-/// Revoke grant `id`, whose request had the label `session` and which cannot be used
-/// here for the reason `failure`: an SSH grant that could not be installed, whose key
-/// goes with this process, or a GitHub grant that is not the one asked for. Returns
-/// the error for the command, which says whether the grant is gone, within
-/// [`CANCEL_TIMEOUT`].
-async fn revoke_uninstalled(
-    client: &Client,
-    id: &Id,
-    session: Option<&SessionLabel>,
-    failure: &anyhow::Error,
-) -> anyhow::Error {
-    let problem = match tokio::time::timeout(CANCEL_TIMEOUT, client.revoke(id)).await {
-        Ok(Ok(())) => {
-            return anyhow!("{failure:#}; grant {id} could not be used here and was revoked");
-        }
-        Ok(Err(e)) => e.to_string(),
-        Err(_) => "the broker did not answer in time".to_owned(),
-    };
-    anyhow!(
-        "{failure:#}; grant {id} cannot be used here and may still be live, as revoking it \
-         failed ({problem}): revoke it with `{}`",
-        revoke::command(id, session)
-    )
 }
 
 pub(crate) async fn request_api(
@@ -156,6 +132,7 @@ pub(crate) async fn request_api(
 ) -> Result<()> {
     let (session, link) = resolve_context(context)?;
     let (config, client) = client()?;
+    http::prepare().context("cannot record an API grant here, so the owner was not asked")?;
     let methods: Option<Vec<String>> = methods.map(|m| {
         m.iter()
             .map(|method| method.trim().to_ascii_uppercase())
@@ -172,7 +149,7 @@ pub(crate) async fn request_api(
         session,
         link,
     };
-    let (grant, _) = request_grant(
+    let (grant, created) = request_grant(
         &config,
         &client,
         &req,
@@ -180,29 +157,48 @@ pub(crate) async fn request_api(
         Pending::Same,
     )
     .await?;
-    let GrantAccess::Api(api) = &grant.access else {
-        bail!("the broker returned a non-api grant for an api request");
-    };
-    ensure!(
-        api.secret == secret,
-        "the grant is for secret {}, not {secret}",
-        api.secret
-    );
-    ensure!(grant.not_after > unix_now(), "the grant has already ended");
-    if let Err(problem) = check_scope_not_wider(api, methods.as_deref(), path.as_deref()) {
-        bail!(
-            "the broker granted a wider scope than requested ({problem}); upgrade the broker \
-             to 0.4 or later. Grant {} was not recorded here; revoke it with `{}`",
-            grant.grant_id,
-            revoke::command(&grant.grant_id, req.session.as_ref())
-        );
-    }
+    let session = req.session.as_ref();
+    let checked = check_api_grant(&grant, &secret, methods.as_deref(), path.as_deref());
+    let api = used_or_revoked(&client, session, &grant, created, checked).await?;
     http::save(&http::ApiRecord::new(
         grant.grant_id.clone(),
         api,
         grant.not_after,
-    ))?;
+    ))
+    .map_err(|e| unrecorded(&grant.grant_id, session, &e))?;
     announce(&grant, Some(&api_scope(api)))
+}
+
+/// The API grant in `grant`, if it is a live one for `secret` no wider than the
+/// `methods` and `path` asked for.
+///
+/// # Errors
+/// If it is not one.
+fn check_api_grant<'a>(
+    grant: &'a GrantView,
+    secret: &SecretName,
+    methods: Option<&[String]>,
+    path: Option<&str>,
+) -> Result<&'a ApiGrant> {
+    let GrantAccess::Api(api) = &grant.access else {
+        bail!("the broker returned a non-api grant for an api request");
+    };
+    ensure!(
+        api.secret == *secret,
+        "the grant is for secret {}, not {secret}",
+        api.secret
+    );
+    ensure!(
+        grant.not_after > unix_now(),
+        "the grant has already ended by this machine's clock"
+    );
+    if let Err(problem) = check_scope_not_wider(api, methods, path) {
+        bail!(
+            "the broker granted a wider scope than requested ({problem}); upgrade the broker \
+             to 0.4 or later"
+        );
+    }
+    Ok(api)
 }
 
 pub(crate) async fn request_signing(
@@ -219,11 +215,15 @@ pub(crate) async fn request_signing(
         session,
         link,
     };
-    let (grant, _) =
+    let (grant, created) =
         request_grant(&config, &client, &req, "for commit signing", Pending::Same).await?;
-    let GrantAccess::CommitSigning(signing) = &grant.access else {
-        bail!("the broker returned another kind of grant for a commit signing request");
+    let checked = match &grant.access {
+        GrantAccess::CommitSigning(signing) => Ok(signing),
+        _ => Err(anyhow!(
+            "the broker returned another kind of grant for a commit signing request"
+        )),
     };
+    let signing = used_or_revoked(&client, req.session.as_ref(), &grant, created, checked).await?;
     announce(&grant, Some(&signing_line(&signing.key_fingerprint)))
 }
 
@@ -247,8 +247,10 @@ pub(crate) async fn request_release(
     let (session, link) = resolve_context(context)?;
     let (config, client) = client()?;
     let req = release::release_request(repository, tag, commit, window, goal, session, link);
-    let (grant, _) = request_grant(&config, &client, &req, release::SUBJECT, Pending::Same).await?;
-    let steps = release::approved_steps(&grant)?;
+    let (grant, created) =
+        request_grant(&config, &client, &req, release::SUBJECT, Pending::Same).await?;
+    let checked = release::approved_steps(&grant);
+    let steps = used_or_revoked(&client, req.session.as_ref(), &grant, created, checked).await?;
     announce(&grant, Some(&release::steps_line(steps)))
 }
 
@@ -721,8 +723,10 @@ fn next_retry_delay(delay: Duration) -> Duration {
 }
 
 mod github;
+mod leftover;
 
 pub(crate) use github::{request_github, request_github_for_tool};
+use leftover::{unrecorded, used_or_revoked};
 
 #[cfg(test)]
 mod tests;

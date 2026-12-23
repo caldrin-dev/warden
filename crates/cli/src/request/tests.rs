@@ -9,8 +9,8 @@ use warden_broker_proto::{ApiGrant, Id, RequestStatus, Window};
 use zeroize::Zeroizing;
 
 use super::{
-    CallError, GaveUp, check_scope_not_wider, next_retry_delay, revoke_uninstalled, signing_line,
-    wait_for_decision, withdraw_after_interrupt,
+    CallError, GaveUp, check_scope_not_wider, leftover::revoke_unusable, next_retry_delay,
+    signing_line, wait_for_decision, withdraw_after_interrupt,
 };
 use crate::client::{Auth, Client};
 use crate::{EXIT_ERROR, EXIT_EXPIRED, EXIT_INTERRUPTED};
@@ -170,7 +170,7 @@ async fn failed_install_names_the_grant_it_could_not_revoke() {
     let unknown = Id::random();
     let failure = anyhow::anyhow!("cannot run ssh-agent");
     let session = "release-work".parse().unwrap();
-    let error = revoke_uninstalled(&client, &unknown, Some(&session), &failure).await;
+    let error = revoke_unusable(&client, &unknown, Some(&session), &failure).await;
     let said = error.to_string();
     assert!(said.starts_with("cannot run ssh-agent; "), "{said}");
     // Without the label, `warden revoke` would take it for another session's.

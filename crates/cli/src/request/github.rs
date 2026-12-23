@@ -13,12 +13,13 @@ use warden_broker_proto::{
     SessionLink, Window,
 };
 
+use super::leftover::used_or_revoked;
 use super::{Pending, announce, not_granted, request_grant, resolve_context};
 use crate::client::{Client, fetch_info, require_permissions, require_scoped, scoped_or_refuse};
 use crate::config::Config;
 use crate::github_token;
 use crate::request_context::RequestContext;
-use crate::{EXIT_USAGE, Exit, client, local_time, revoke};
+use crate::{EXIT_USAGE, Exit, client, local_time};
 
 /// What completes "a request …" for a GitHub token request.
 const SUBJECT: &str = "for a github token";
@@ -163,14 +164,11 @@ fn github_request(
     }
 }
 
-/// Check `grant`, approved for `req`, as [`check_github_grant`] does. One that fails
-/// is revoked if this command's request created it (`created_here`): nothing here
-/// would use it, and it would stay live. One reused from an earlier request, or made
-/// elsewhere, may be in use and is left live.
+/// Check `grant`, approved for `req`, as [`check_github_grant`] does, and deal with
+/// one that fails as [`used_or_revoked`] does.
 ///
 /// # Errors
-/// Those of [`check_github_grant`], with the grant and whether it is gone, or the
-/// command that revokes it.
+/// Those of [`check_github_grant`], with what became of the grant.
 async fn checked_or_revoked(
     client: &Client,
     req: &CreateRequest,
@@ -178,19 +176,8 @@ async fn checked_or_revoked(
     created_here: bool,
     repositories: &[RepoName],
 ) -> Result<()> {
-    let Err(e) = check_github_grant(grant, repositories) else {
-        return Ok(());
-    };
-    let session = req.session.as_ref();
-    if created_here {
-        return Err(super::revoke_uninstalled(client, &grant.grant_id, session, &e).await);
-    }
-    bail!(
-        "{e:#}; grant {} cannot be used here and was left live, as this command's request did \
-         not create it: if it is not wanted, revoke it with `{}`",
-        grant.grant_id,
-        revoke::command(&grant.grant_id, session)
-    )
+    let checked = check_github_grant(grant, repositories);
+    used_or_revoked(client, req.session.as_ref(), grant, created_here, checked).await
 }
 
 /// Whether `grant` is a GitHub token grant that covers every one of `repositories`,

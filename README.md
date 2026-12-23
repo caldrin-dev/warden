@@ -67,9 +67,7 @@ expect this to change:
 - **Settings and upgrades.** Releases can include breaking changes, and
   database migrations are one-way. Read the [changelog](CHANGELOG.md) and
   back up before you upgrade.
-- **How you install and set it up.** Setup is
-  manual ([#77](https://github.com/caldrin-dev/warden/issues/77),
-  [#78](https://github.com/caldrin-dev/warden/issues/78)).
+- **How you install and set it up.** Setup is manual.
 - **Which setups exist.** See [Supported setups](#supported-setups).
 
 ## Why warden
@@ -325,7 +323,7 @@ that you reviewed the change.** During a grant, warden signs anything that agent
 With this set up, signing is required: with no active grant, or with the broker out of
 reach, `git commit` fails and says why and how to ask. warden never makes the commit
 unsigned for you. It signs commits only, never tags. See
-[Agent usage](docs/agent-usage.md#signing-commits),
+[Agent usage](docs/agent-usage.md#signing-commits), which also says how to undo the setup,
 [Deployment](docs/deployment.md#3-1password) and the
 [threat model](docs/threat-model.md#commit-signing).
 
@@ -349,6 +347,11 @@ warden request github example-owner/example-repo --goal "Push branches and open 
 warden setup github
 git push
 ```
+
+`warden setup github --undo` and `warden setup git --undo` take the setup out again, and leave
+what you changed since.
+[Upgrading](docs/upgrading.md#undoing-the-git-setup-of-an-older-version) says what they cannot put
+back after a setup by 0.27 or older.
 
 The token is the one credential in warden that the agent holds and can use on its own: it
 lasts an hour, covers one repository of its grant, with the permissions you set

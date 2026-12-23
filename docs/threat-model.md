@@ -1556,7 +1556,8 @@ What holds:
   the repository for every `https://github.com` URL. A helper read after warden's could get
   the token to store, or the agent could push with the owner's login. Setup moves its own
   settings after such an entry in the file it writes to. If one remains, the command fails and
-  names it, and `warden doctor` fails too.
+  names it, and `warden doctor` fails too. `warden setup git` does the same for the signing
+  settings, and moves nothing.
 
 **If GitHub is unavailable**, minting fails with a 503 and the agent's `git` or `gh` call
 fails, saying so. Nothing falls back to another credential.

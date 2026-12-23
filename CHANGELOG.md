@@ -8,6 +8,20 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `warden setup git --undo`, with or without `--local`, and `warden setup github --undo` take
+  the setup out again. They put back what setup replaced, leave what was changed since and say
+  what they did. `setup git` now records in the same git configuration file what it replaced,
+  and `setup github` keeps the helpers and the `useHttpPath` it found, where git ignores them.
+  `setup git --undo` goes by the file that setup wrote alone. It leaves `gpg.format` and
+  `commit.gpgsign` as they are if you set a signer of your own there since, and prints the commands
+  that reset them, also after setup ran again. It names the files included from there that set how
+  commits are signed, as signing may have changed there, prints the commands that turn it on
+  again, and says how to check other repositories.
+  Neither undo changes anything when a global configuration file cannot be read, and neither `setup
+  git` nor its undo does when what setup recorded there was damaged. A setup by 0.27 or
+  earlier can be undone too, also after this version's setup ran over it, but what it replaced
+  was not recorded: undo names what it removed and says when commits are now unsigned. It also
+  names another global file, or an included one, that still holds warden's settings.
 - The owner gets a notification when warden refuses the audit log because it was cut,
   replaced or changed, and another kind when the log could not be checked or written for
   5 minutes, as with a full disk or a lock that is never released: when it begins and once
@@ -47,6 +61,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- The agent instructions that `warden prime` prints say to pass on the fingerprint words
+  before the person decides, and that a token, password or key found on the way, such as in
+  a `.env` file, is off limits too. They were tried with Claude Sonnet and Haiku agents on a
+  test broker ([#78](https://github.com/caldrin-dev/warden/issues/78)).
 - The approval of a commit signing request reads the item list once each time it checks the
   key, instead of up to four times. The check is refused if it takes more than 20 seconds,
   as a signature is.
@@ -193,6 +211,26 @@ All notable changes to this project are recorded here. The format follows
   and a stop, a crash or a network that was down lost it. The notice names the release only if the
   stored outcome and the grant agree on it. Otherwise, also for a cut publish whose grant cannot be
   read, it says so and names the grant to look for in the audit log.
+- `warden setup git` checks which signing settings git goes by once it is done. When git reads
+  another value after warden's, as from `config.worktree` or an included file, it names the
+  setting and its file and exits 1. `warden doctor` names it too, where it suggested a command
+  that changed nothing. In a repository whose own configuration keeps it from signing through a
+  global setup, setup says so instead of claiming that commits are now signed, and doctor passes
+  and names the setting, as that is a choice. Where warden was set up in the repository itself,
+  doctor fails, also when the signing program was changed since.
+- `warden doctor` and `warden setup github` no longer report that they could not check when
+  `useHttpPath` for a host other than GitHub is not a boolean.
+- A `warden request api`, `signing` or `release` that is approved with another grant than
+  the one asked for, or with an API grant that has already ended by this machine's clock, now
+  revokes that grant if the request created it. If the revoke fails, the error says that the
+  grant may still be live. A grant that the broker does not say the
+  request created is not revoked. In both cases the error names the grant and gives the
+  command that revokes it.
+- `warden request api` checks that it can record a grant on this machine before it asks the
+  owner. If recording still fails after the approval, the grant is left live, and the error
+  gives the commands that collect it and revoke it.
+- `warden request ssh` no longer revokes a grant of another kind that its request did not
+  create.
 - A server that starts tells the owner of a release publish that a stop or a crash cut before
   its outcome was recorded, and records `release_publish_unconfirmed`, or
   `release_published_changed` for a release that was published and not yet compared. Before,
