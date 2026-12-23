@@ -28,7 +28,7 @@ use crate::AppState;
 use crate::audit::AuditEvent;
 use crate::github_app;
 use crate::identity::AuthedAgent;
-use crate::requests::device_tokens::{Lookup, Scope, reusable};
+use crate::requests::device_tokens::{Lookup, Refusal, Scope, reusable};
 use crate::requests::{ActiveGithubToken, GithubLookup, RequestError};
 
 /// What the agent is told when GitHub gave no token. Fixed: nothing GitHub said, and
@@ -237,13 +237,19 @@ async fn attempt(
 ) -> Result<GithubTokenResponse, Failure> {
     let (request, active) = authorize(state, agent, authenticated_key, body, seen).await?;
     let wanted = request.permissions.as_ref();
-    let owner = request.repository.owner();
     charge(state, agent, mode, wanted)?;
     let mint = state.requests.github_mint_set(&active, wanted).await?;
     let permissions = narrowed(wanted, mint)?;
-    let default = wanted.is_none().then_some(&permissions);
-    let lookup = if mode == Mode::Direct {
-        None
+    let call = Call {
+        state,
+        agent,
+        key: authenticated_key,
+        request: &request,
+        active: &active,
+        permissions: &permissions,
+    };
+    let (minted, reused) = if mode == Mode::Direct {
+        (call.deliverable(None).await?, false)
     } else {
         let scope = Scope {
             agent: agent.clone(),
@@ -256,71 +262,35 @@ async fn attempt(
             default: wanted.is_none(),
             permissions: permissions.clone(),
         };
-        Some(
-            state
-                .requests
-                .device_tokens
-                .lookup(scope, state.clock.now(), mode == Mode::Refresh)
-                .await
-                .ok_or_else(|| refused(StatusCode::SERVICE_UNAVAILABLE, "token cache busy"))?,
-        )
-    };
-    let reused = matches!(lookup, Some(Lookup::Hit(_)));
-    let minted = if let Some(Lookup::Hit(token)) = &lookup {
-        token.clone()
-    } else {
-        // Request-all can contact GitHub while loading the App or its policy.
-        // Charge before either lookup, after ruling out a device cache hit.
-        take_mint(state, agent).await?;
-        if active.grant.scheduled.is_some() {
-            check_read_policy(state, owner, &permissions).await?;
+        let cache = &state.requests.device_tokens;
+        let refresh = mode == Mode::Refresh;
+        match cache.lookup(scope, state.clock.as_ref(), refresh).await {
+            Lookup::Hit(token) => (call.deliverable(Some(token)).await?, true),
+            Lookup::Miss(reservation) => {
+                let result = call.deliverable(None).await;
+                let outcome = match &result {
+                    Ok(token) => Ok(token.clone()),
+                    // As the agent is told it: a cause that is not described to this
+                    // call is not described to those waiting either.
+                    Err(failure) => Err(Refusal {
+                        status: failure.status(),
+                        message: failure.outcome(),
+                    }),
+                };
+                cache.settle(*reservation, outcome).await;
+                (result?, false)
+            }
+            Lookup::Refused(Refusal { status, message }) => return Err(refused(status, message)),
+            Lookup::Busy => {
+                return Err(refused(StatusCode::SERVICE_UNAVAILABLE, "token cache busy"));
+            }
         }
-        let key = checked_app(state, owner, &active.grant.digest, default).await?;
-        Arc::new(mint_and_record(state, agent, &active, &key, &permissions).await?)
     };
-
-    // Reuse only audited tokens. Both paths must pass the same delivery checks.
     let ActiveGithubToken {
         grant_id,
-        grant,
         repository,
         ..
     } = active;
-    checked_app(state, owner, &grant.digest, default).await?;
-    state.requests.sync_github_file().await?;
-    if !state
-        .requests
-        .automatic_grant_key_matches(&grant_id, agent, authenticated_key)
-        .await?
-    {
-        return Err(ended(state, agent, &grant_id, REVOKED_DURING).await);
-    }
-    if grant.scheduled.is_some() {
-        check_read_policy(state, owner, &permissions).await?;
-        if minted.granted != permissions || !state.requests.scheduled_current(&grant_id).await? {
-            return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
-        }
-    }
-    still_the_grant(
-        state,
-        agent,
-        &request,
-        &grant_id,
-        repository.id,
-        grant.scheduled,
-    )
-    .await?;
-    let now = state.clock.now();
-    if minted.token.expires_at <= now || (reused && !reusable(&minted, now)) {
-        return Err(refused(StatusCode::SERVICE_UNAVAILABLE, GITHUB_UNAVAILABLE));
-    }
-    if let Some(Lookup::Miss(reservation)) = lookup {
-        state
-            .requests
-            .device_tokens
-            .publish(*reservation, minted.clone())
-            .await;
-    }
     if reused {
         tracing::info!(agent = %agent, grant = %grant_id, "GitHub token reused");
     } else {
@@ -334,6 +304,85 @@ async fn attempt(
         repository_id: repository.id,
         permissions: Some(minted.granted.clone().into()),
     })
+}
+
+/// One authorized call, and what a token for it must be.
+struct Call<'a> {
+    state: &'a AppState,
+    agent: &'a AgentName,
+    key: Option<&'a str>,
+    request: &'a GithubTokenRequest,
+    active: &'a ActiveGithubToken,
+    permissions: &'a PermissionSet,
+}
+
+impl Call<'_> {
+    /// `held`, or else a new token, once it may be given to the agent.
+    async fn deliverable(
+        &self,
+        held: Option<Arc<github_app::Minted>>,
+    ) -> Result<Arc<github_app::Minted>, Failure> {
+        let Self {
+            state,
+            agent,
+            permissions,
+            ..
+        } = *self;
+        let owner = self.request.repository.owner();
+        let grant_id = &self.active.grant_id;
+        let grant = &self.active.grant;
+        let repository_id = self.active.repository.id;
+        let default = self
+            .request
+            .permissions
+            .is_none()
+            .then_some(self.permissions);
+        let reused = held.is_some();
+        let minted = if let Some(token) = held {
+            token
+        } else {
+            // Request-all can contact GitHub while loading the App or its policy.
+            // Charge before either lookup, after ruling out a device cache hit.
+            take_mint(state, agent).await?;
+            if grant.scheduled.is_some() {
+                check_read_policy(state, owner, permissions).await?;
+            }
+            let key = checked_app(state, owner, &grant.digest, default).await?;
+            Arc::new(mint_and_record(state, agent, self.active, &key, permissions).await?)
+        };
+
+        // Reuse only audited tokens. Both paths must pass the same delivery checks.
+        checked_app(state, owner, &grant.digest, default).await?;
+        state.requests.sync_github_file().await?;
+        if !state
+            .requests
+            .automatic_grant_key_matches(grant_id, agent, self.key)
+            .await?
+        {
+            return Err(ended(state, agent, grant_id, REVOKED_DURING).await);
+        }
+        if grant.scheduled.is_some() {
+            check_read_policy(state, owner, permissions).await?;
+            if minted.granted != *permissions || !state.requests.scheduled_current(grant_id).await?
+            {
+                return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
+            }
+        }
+        still_the_grant(
+            state,
+            agent,
+            self.request,
+            grant_id,
+            repository_id,
+            grant.scheduled,
+        )
+        .await?;
+        let now = state.clock.now();
+        if minted.token.expires_at <= now || (reused && !reusable(&minted, now)) {
+            return Err(refused(StatusCode::SERVICE_UNAVAILABLE, GITHUB_UNAVAILABLE));
+        }
+        Ok(minted)
+    }
 }
 
 /// Count a call of `agent` that can read the App's item before its mint is taken, or
