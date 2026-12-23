@@ -427,7 +427,7 @@ a live deployment**. Try one before you need it.
 | Credential | Where it lives | How to replace it | What happens to what exists |
 |---|---|---|---|
 | **SSH CA key** | 1Password item tagged `warden:ssh-ca` | [Below](#the-ssh-ca-key) | Read at each approval, so no restart. |
-| **GitHub App's private key** | The account’s 1Password item tagged `warden:github-app` | Add a key to the App on GitHub, replace `private_key` in the item, then delete the old key on GitHub. | Read for each mint, so no restart. Every agents' App key is also read at each release request, approval check and step, and at a repository question that a release signing key matches, to compare it with the release App's. Grants stay: the key is not part of the destination digest. Tokens already minted last until GitHub ends them, at most an hour. Changing the App id or installation blocks grants for that binding. The [mint tests](../crates/broker/tests/github_token/mint.rs) cover transfers and changes during a mint. |
+| **GitHub App's private key** | The account’s 1Password item tagged `warden:github-app` | Add a key to the App on GitHub, replace `private_key` in the item, then delete the old key on GitHub. | Read for each mint, so no restart. Every agents' App key is also read at each release request, approval check and step, and at a repository question that a release signing key matches, to compare it with the release App's. Grants stay: the key is not part of the destination digest. Tokens already minted last until GitHub ends them, at most an hour. Changing the App id or installation blocks grants for that binding. The mint tests ([during a mint](../crates/broker/tests/github_token/mint.rs), [against the approval](../crates/broker/tests/github_token/mint/approved.rs)) cover transfers and changes during a mint. |
 | **Release signing key** | The 1Password item tagged `warden:release-signing`, one per repository | Generate a new key, replace `private_key` in the item, and list the new public key in `docs/release-signers` (and the tap's copy) before the next release. | Read for each step. The key, the tagger, the manifest name and the publish setting are part of what a release grant is bound to: a grant still open fails its remaining steps with `policy changed; request access again`. Tags and manifests already signed stay valid for those who trust the old key. |
 | **Release App's private key** | The matching owner’s 1Password item tagged `warden:github-release-app` | Add a key to the App on GitHub, replace `private_key` in the item, then delete the old key on GitHub. | Read for each step, so no restart. A grant follows the App, not the key, so replacing only the key keeps open grants; changing the App id makes them fail with `policy changed; request access again`. |
 | **API secret** | Its 1Password item | Change the value in the item. | The next call uses it: the value is not part of the destination digest. Changing the origin, prefix, methods, header, format or CA invalidates the grants. |
@@ -518,6 +518,15 @@ It too applies to new logins only.
   ([`scorecard.yml`](../.github/workflows/scorecard.yml)).
 - **The `main` branch** takes pull requests only, with signed commits, linear
   history and required checks.
+- **What the checks do not prove**: the workflows' checks run from the pull request's own
+  files, the workflows and the scripts they call included, so a change can weaken the check
+  that judges it and still be green. They catch mistakes, not a change written to get past
+  them. What stands against that is the maintainer's decision to merge: nobody else has to
+  approve the maintainer's own changes ([governance](../GOVERNANCE.md#review)), and some
+  Dependabot updates [merge by themselves](../.github/workflows/dependabot-automerge.yml)
+  once the checks pass. A release also needs the owner's approval, within the limits of R11
+  [above](#1-security-requirements). A change to a workflow, a script or a test's
+  configuration needs the closest reading.
 - **Releases**: the image, the CLI's packages and the CLI, server and demo binaries have build-provenance attestations
   ([`release.yml`](../.github/workflows/release.yml)). The Homebrew tap's formula
   is bumped from the release's signed manifest, and the tap's required checks verify
