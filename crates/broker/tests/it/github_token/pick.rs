@@ -15,7 +15,7 @@ use warden_broker_proto::github_token::OTHER_GRANT_APPLIES;
 
 use super::extras::{REPO, allow, approve_with_extras};
 use super::permissions::set_default;
-use super::{approve, configured_on_fake, entries, github_calls};
+use super::{approve, configured_on_fake, entries, github_calls, resolved};
 
 const TOKEN: &str = "ghs_test_0123456789";
 
@@ -514,11 +514,19 @@ async fn a_damaged_grant_refuses_its_agents_mints_until_it_is_revoked() {
         let (broker, key, upstream, everyday, _) = everyday_and_sensitive().await;
         let helper = broker.add_agent("helper").await;
         approve(&broker, &upstream, "helper", Window::D30).await;
+        let waiting = TestBroker::github_token_request("push the fix", Window::H1, &[REPO]);
+        let (_, token) = broker.create_request("bot", waiting).await;
         sqlx::query(sql)
             .bind(everyday.as_str())
             .execute(&broker.state().pool)
             .await
             .unwrap();
+
+        upstream.script_github_token(resolved(&broker, &[(1001, REPO)]));
+        let page = broker.get(&format!("/approve/{token}")).await;
+        assert_eq!(page.status, StatusCode::CONFLICT, "{sql}: {}", page.body);
+        assert!(page.body.contains(&everyday), "{sql}: {}", page.body);
+        assert!(!page.body.contains("planted"), "{sql}: {}", page.body);
 
         let before = upstream.received().len();
         for wanted in [None, Some("workflows:write")] {

@@ -465,6 +465,10 @@ async fn approve_page(State(state): State<AppState>, Path(token): Path<String>) 
             pages::unavailable(GITHUB_UNAVAILABLE),
         )
             .into_response(),
+        Err(RequestError::UnreadableGrant(what)) => {
+            tracing::error!(error = %what, "refused beside an unreadable grant");
+            (StatusCode::CONFLICT, pages::unreadable_grant(&what)).into_response()
+        }
         Err(
             e @ (RequestError::UnknownTarget(_)
             | RequestError::UnknownSecret(_)

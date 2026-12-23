@@ -134,6 +134,22 @@ pub fn unavailable(message: &str) -> Html {
     layout("Policy unavailable", None, false, &content)
 }
 
+/// A grant of the request's agent cannot be read, so nothing can be approved for it yet.
+/// `message` names the grant and says what to do on Access, which the page links to.
+#[must_use]
+pub fn unreadable_grant(message: &str) -> Html {
+    let content = end_state(
+        &Chip {
+            icon: warning_icon(),
+            text: "Unreadable grant",
+        },
+        "Cannot approve this yet",
+        &html! { bdi { (message) } },
+        Some(&TO_GRANTS),
+    );
+    layout("Cannot approve this yet", None, false, &content)
+}
+
 /// Something failed on the server; details are in its log.
 #[must_use]
 pub fn internal_error() -> Html {
