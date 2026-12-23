@@ -260,15 +260,31 @@ async fn a_server_that_cannot_start_does_not_report_a_cut_publish() {
 /// moves what is in the file next to it over when the last connection closes.
 #[tokio::test]
 async fn a_stopped_server_leaves_all_its_data_in_one_file() {
+    // On a machine whose disk stalls for longer than a stop may take, the server gives up
+    // and says so: then nothing was shown.
+    within_hang("a stop within the server's own limits", async {
+        while !stopped_with_its_database_closed().await {}
+    })
+    .await;
+}
+
+/// Stop a server, and check that `warden.db` is all that is left of its database. False,
+/// with nothing checked, if the server ran out of time to close it.
+async fn stopped_with_its_database_closed() -> bool {
     let dir = tempfile::tempdir().unwrap();
     let mut server = Server::spawn(dir.path(), "http://127.0.0.1:9/warden");
     server.log_to("warden-server listening").await;
     let wal = dir.path().join("warden.db-wal");
     assert!(wal.exists());
     server.terminate();
+    let log = server.log_to("nothing: read to the end").await;
     let status = within_hang("the server's exit", server.child.wait()).await;
-    assert!(status.unwrap().success());
-    assert!(!wal.exists());
+    assert!(status.unwrap().success(), "{log}");
+    if log.contains("the database was not closed in time") {
+        return false;
+    }
+    assert!(!wal.exists(), "{log}");
+    true
 }
 
 /// The entry of a revocation is written on a task of its own once the log is slow, and a

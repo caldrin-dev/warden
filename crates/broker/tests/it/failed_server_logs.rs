@@ -54,8 +54,9 @@ async fn a_failed_server_is_logged_before_the_wait_for_the_rest() {
     });
     let failed = async { Result::<()>::Err(anyhow!("lost the port").context("SSH relay")) };
     let requests = &broker.state().requests;
-    let served = serve_until(std::future::pending(), &stop, failed, sweeper, requests);
-    let error = within_hang("the stop", served).await.unwrap_err();
+    let stopped = serve_until(std::future::pending(), &stop, failed, sweeper, requests);
+    let stopped = within_hang("the stop", stopped).await;
+    let error = stopped.served.unwrap_err();
     assert_eq!(format!("{error:#}"), "SSH relay: lost the port");
     let log = seen.await.unwrap();
     assert!(log.contains("ERROR"), "{log}");

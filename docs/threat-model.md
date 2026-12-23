@@ -963,10 +963,10 @@ These were recorded during implementation and are accepted for this release.
   log says how many tasks were left: a notification can then be missing, and so can the
   entry of how a call ended, although its start is on record. A controller's operation runs
   in its own request, so it is dropped when the controller leaves, during a stop or not.
-  Closing the database may then take half a second, and system calls still running get 2 s, so
-  the broker exits within 15 s even if one is stuck. An audit entry on a disk that has stalled
-  can be cut there, 14.5 s after the stop began, about when the container would be killed anyway. If that leaves half a line, the
-  next start removes it and records the repair. A kill or a crash waits for nothing.
+  The database is then closed, 12.5 s after the stop began at the latest, and system calls
+  still running get 2 s, so the broker exits within 15 s even if one is stuck. An audit entry
+  on a disk that has stalled can be cut there, 14.5 s after the stop began, about when the
+  container would be killed anyway. If that leaves half a line, the next start removes it and records the repair. A kill or a crash waits for nothing.
 - **Revoking stops a call in flight, but cannot undo it.** A revoke refuses new
     calls and stops those already out: the connection to the upstream closes and the
     agent gets a 409, including while a response is still arriving. A revocation does

@@ -212,7 +212,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
-- A server that is told to stop closes its database. Everything is then in `warden.db`, where
+- A running server that is told to stop closes its database. Everything is then in `warden.db`, where
   recent data could stay in `warden.db-wal`, and a copy of `warden.db` alone could be empty. A
   backup should still hold the whole data directory.
 - One damaged entry in the database no longer makes the Pending, Access, History or Automatic

@@ -21,7 +21,7 @@ use warden_broker::relay::host_key::RelayHostKey;
 use warden_broker::relay::{RelayEndpoint, RelayLimits, RelayServer, host_key};
 use warden_broker::requests::{self, Requests, SystemClock, Teller};
 use warden_broker::serve::{self as listen, ServeLimits};
-use warden_broker::shutdown::{close_database, serve_until};
+use warden_broker::shutdown::serve_until;
 use warden_broker::{AppState, audience, build_routers, server_cli};
 
 /// The log target of these events: the binary's name, not this module's path.
@@ -389,7 +389,6 @@ pub(super) async fn serve() -> Result<()> {
             relay_done,
         )
     };
-    let served = serve_until(termination.requested(), &stop, servers, sweeper, &requests).await;
-    close_database(&pool).await;
-    served
+    let stopped = serve_until(termination.requested(), &stop, servers, sweeper, &requests).await;
+    stopped.close(&pool).await
 }
