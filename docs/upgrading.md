@@ -22,7 +22,52 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Stricter proxy checks
+
+From 0.28.0, the proxy refuses some calls and items it accepted before:
+
+- A path or `path_prefix` with a `%` not followed by two hex digits, or with
+  escapes that decode to a control character (`%00` to `%1F`, `%7F`) or do not
+  decode to UTF-8. Latin-1 escapes such as `%E9` are refused: an API that needs
+  them in the path cannot be called through the proxy. An item whose
+  `path_prefix` holds one is invalid, so fix it, writing `%C3%A9` rather than
+  `%E9` where the API reads UTF-8.
+- An item whose `header` reads as a reserved one once punctuation is `-`, such
+  as `Proxy_Token`. Rename the header.
+- A request header that differs from a refused one only in punctuation, such
+  as `X_Real_IP`, and `Accept-Charset` or a `charset` other than `utf-8` (or
+  `utf8`, `us-ascii`) in `Accept` or `Content-Type`.
+- A response whose `Content-Type` declares a charset redaction cannot read, such
+  as UTF-7, an EBCDIC code page or an unknown name. The agent gets a 502 that says
+  the call may have taken effect, and the audit entry has the upstream's status.
+  UTF-8, UTF-16, UTF-32 and the usual charsets that extend ASCII (ISO 8859, Windows
+  125x, Shift_JIS, GB 18030, ...) still pass, as does an answer that declares none.
+- The request headers `Request-Range` and `A-IM`, which can ask for a part of an answer
+  as `Range` does. Leave them out.
+- A response that says it is a part of one: status 206 or 226, an `IM` header, a
+  `Content-Type` of `multipart/byteranges` or `multipart/x-byteranges`, or a
+  `Content-Range` in bytes or in a form the proxy does not know. The agent gets a 502 as
+  for a charset. A page of a listing still passes when its status is not 206 and its
+  `Content-Range` has another unit (`id a..b`) or is written as PostgREST does
+  (`0-14/*`). An API that answers a page with a 206 is refused: ask it for one that it
+  answers with a 200. PostgREST does so without `Prefer: count=...`.
+
+**Check your items before switching.**
+
+- **Local backend:** one entry that is now invalid stops the whole broker, not only
+  that entry: the server refuses to start, and the error names the entry and the
+  field. Run the new version's `warden-server doctor` while the old version still
+  serves, and fix every entry it names.
+- **1Password:** the server starts, and only that item is refused and missing from
+  `warden list`. Run the new version's `warden-server doctor` first here too: it reads
+  the API secret items and names each invalid one, the field and the reason, never a
+  value. The server's log says the same with the warning `item left out of the listing`.
+
 ## Upgrade the server
+
+**Free text.** New requests refuse more characters. A 0.27 or earlier CLI whose
+working directory name holds a newly refused one gets a 400 on automatic GitHub
+requests until the CLI is upgraded too.
 
 Migration 0017 adds [native controllers](native-controller.md) with empty
 authorization tables. The ordinary client requires no change. Stop new
@@ -82,6 +127,85 @@ Then follow the steps for your setup, which include how to roll back:
 
 Do not let an automatic updater upgrade warden, because it would migrate the
 database without a backup.
+
+## 1Password items and signing keys
+
+From 0.28.0, warden refuses some vault contents that it may have served before:
+
+- **Two vaults with the configured name** that the Connect token can see: every
+  request is refused.
+- **A commit signing key that is also a release signing key**, or a release
+  signing key that cannot be read to tell: no commit signing grant is approved
+  and nothing is signed.
+- **An SSH Key release signing item whose own key differs from a `private_key`
+  field added to it**: all release signing is refused, and commit signing with
+  it.
+- **A release App that is also an agents' App**, by its App id or its private key, or
+  an agents' App item whose `app_id` or `private_key` cannot be read to tell: every release
+  request and step is refused. Agents' tokens keep being issued from the agents' App, so
+  it must come off the tag ruleset's bypass list. Before you upgrade, create a
+  [second App](github-app.md#the-release-app) for releases, put it in the
+  `warden:github-release-app` item, and make it the tag ruleset's only bypass
+  actor in place of the agents' App. Open release grants end with the change of App.
+- **A relay target whose `password` is only spaces**: the field counts as blank, so
+  the target is refused unless it has a private key. The local backend refuses to start with such a
+  `password_file`.
+- **An item in a state that Connect does not document**: every request that
+  reads items with its tag is refused.
+
+Run the new version's `doctor` before you switch to it:
+
+- **Docker:** stop warden, pin the new image in your Compose file and run
+  `docker compose run --rm warden doctor`. The listener checks fail because
+  warden is stopped, as under [Private files](#private-files).
+- **systemd:** install the new binary next to the old one, and leave warden
+  running, as `doctor` reads the unit's credentials. Run the
+  [`warden_doctor` function](deployment-systemd.md#doctor) with its
+  `/usr/local/bin/warden-server` replaced by the new binary's versioned path.
+
+Read the `connect.vault`, `connect.items`, `ssh-ca`, `github-app`, `commit-signing`,
+`release-signing` and `release-app` lines. `release-app` now also fails when a repository
+has a signing key and no release App covers its owner: its releases were already refused. A check that could not run is not a pass, even though
+`doctor` exits 0. The new `doctor` also reads
+every API secret item, so it shows the invalid ones before the switch.
+
+If warden refuses after the switch, fix the item or the vault name in 1Password:
+the next request reads it. A vault renamed or replaced while warden is serving it
+can take up to a minute to be noticed, or five while Connect cannot answer. This
+change has no database migration. Other changes in the same release may have one, so
+follow the usual rollback for your setup.
+
+## Audit entries
+
+After 0.27.0, `request_created` has an optional `by` field and `commit_signed`
+a `committer` field. Existing entries are unchanged and still verify. A 0.27.0
+or older broker refuses a log that holds either field, and does not start with
+it: the first commit signed or grant renewed after the upgrade is enough. To
+downgrade, restore the backup, audit log included, and keep the newer log
+apart: it holds what happened since the backup.
+
+## Directories of warden's files
+
+warden checks more directories than 0.27.0 did, and **a host that only got a
+warning, or none, may now refuse to start**. The directories are those of
+`WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH`, `WARDEN_AUDIENCE_PATH` and, with the relay on,
+`WARDEN_RELAY_HOST_KEY_PATH`. The server does not start if one of them:
+
+- belongs to a user other than warden's and root, even with mode 0755 or 0700; or
+- can be written to by its group or by others. The database's own directory is still
+  corrected when it is [clearly warden's](configuration.md#the-data-directory).
+
+The documented Docker and systemd layouts keep every file in one directory of
+warden's user with mode 0700, and need no change. Check a bind mount made without
+`install -d -o 65532`, a server run as root on another user's directory, and an audit
+log kept elsewhere. Before upgrading, look at the owner and mode of each directory
+as warden sees them. To fix one, give it to warden's user with mode 0700. The error
+names the directory, and `warden-server doctor` of the new version reports it.
+If the owner shown inside the container is wrong or cannot be changed, as on some
+shared mounts, use a named volume.
+
+`WARDEN_GITHUB_REQUEST_ALL` now accepts only `1`, or nothing for off. Remove any other
+value: it never turned the setting on.
 
 ## Trusted devices
 
@@ -196,8 +320,8 @@ grant holds, and GitHub refuses whatever needs an extra. An agent that relied on
 extras by default names them on the command that needs them:
 
 ```sh
-WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push    # a workflow change
-GH_TOKEN=$(warden github token --repo owner/name --permissions actions:write) gh run rerun …
+WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push
+token=$(warden github token --repo owner/name --permissions actions:write) && GH_TOKEN=$token gh run rerun …
 ```
 
 The broker mints from the least privileged grant that holds what is named. A CLI older
@@ -280,6 +404,30 @@ tag of that CLI's version, which runs `warden hook session-start` and `warden ho
 ([The Claude Code plugin](agent-usage.md#the-claude-code-plugin)). A `SessionStart` hook you
 wrote yourself to run `warden prime --brief` can go once the plugin is installed, since the
 plugin prints the same brief. The broker needs no change.
+
+## The audit log's last entry
+
+After 0.27.0, the database keeps the last entry of the audit log, and warden refuses a log
+that was moved, emptied, cut or replaced: access stops, and the server does not start,
+until the log is put back or you accept another one.
+
+- Migration 0018 adds the table for it, empty. The first start, or the first `warden-server`
+  command that writes to the log, verifies the log as before and stores its last entry. It
+  cannot tell if the log was cut earlier, so run `warden-server audit verify` before the
+  upgrade and compare the number of entries with your off-host copy.
+- Migration 0019 adds a table, empty, that remembers when you were told that the log was
+  refused, or could not be checked or written.
+- If the audit log has a directory of its own, warden now checks that others cannot write to
+  it after it opened and migrated the database, no longer before, so that it can tell you. A
+  start that stops there has already migrated the database: correct the directory and start
+  the new version again, or restore the backup to go back.
+- If a tool such as `logrotate` handles `audit.jsonl`, turn that off before upgrading and
+  [archive the log](deployment.md#archive-the-audit-log) with warden stopped. That now takes
+  one more step, `warden-server audit accept`.
+- To go back to an older version, restore the backup of the database made before the upgrade,
+  as for any release with a migration. Keep the current audit log only if it has no
+  `audit_log_accepted` entry and none of the new fields under
+  [Audit entries](#audit-entries), which older versions cannot read.
 
 ## Private files
 

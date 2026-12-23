@@ -9,7 +9,7 @@ after an hour.
 **This is the one access where the agent holds a usable credential.** For an API, SSH
 certificate or relay target, the secret stays on the broker or in the agent's memory for
 minutes. Here the agent has a token it can use on its own, from any machine, for up to an
-hour, and warden cannot take it back. Read [what that means](#what-the-agent-holds) before you
+hour, even if its grant is revoked or expires meanwhile, and warden cannot take it back. Read [what that means](#what-the-agent-holds) before you
 set it up.
 
 ## What an agent gets
@@ -51,15 +51,17 @@ set it up.
 
 ## What the agent holds
 
-- **Revoking a grant does not recall a token already minted.** GitHub, not warden, ends it,
-  within the hour, for each repository the agent held a token for. A token is a bearer secret: whoever has it can use it until then.
+- **Neither revoking a grant nor its expiry recalls a token already minted.** GitHub, not
+  warden, ends it, an hour after it was minted, so up to an hour past the grant's end, for
+  each repository the agent held a token for. A token is a bearer secret: whoever has it can use it until then.
 - **Device logins keep tokens off disk.** The broker rechecks authorization
   and reuses tokens in memory until less than five minutes remain. Only
   new mint attempts count toward the 60 per agent per hour. Other programs
   receiving the token may store it.
 - **For key and bearer logins the CLI keeps the token** in `github-token.json` in its state directory, mode 0600, for
-  that agent and broker, with one entry per repository and asked permission set. It serves that file for the rest of the hour even after you revoke
-  the grant in the approval UI, because nothing tells the CLI. `warden revoke <grant>` on the
+  that agent and broker, with one entry per repository and asked permission set. It serves a token from that file while it has 5 minutes left, without
+  asking the broker, even after the grant expired or you revoked it in the approval UI, because
+  nothing tells the CLI. `warden revoke <grant>` on the
   agent's machine deletes it. To be sure, also remove the App's access on GitHub (below).
 - **A compromised agent machine gets the token**, and the agent's key can mint more for as
   long as the grant lasts, for the repositories it covers. Revoke the grant, then revoke the agent with
@@ -112,7 +114,7 @@ the current request.
 grant can ask again immediately. **Remove rule** revokes its active grants
 and stops future automatic approvals. **Pause rule and revoke** keeps the
 rule for later review. An issued GitHub token can last up to an hour from
-minting. Issued SSH certificates remain valid until expiry and direct
+minting, also after its grant was revoked or expired. Issued SSH certificates remain valid until expiry and direct
 sessions can stay open. Revocation closes SSH relay sessions.
 
 **History** shows the goal and access requested, the approved duration,
@@ -143,7 +145,7 @@ without an owner serves every account it can reach.
 Both rules start with a 15-minute grant cap. Pause and revoke **Allow all**
 to return to the separate selected rule. Pause or remove that rule too to
 stop both. Repository rules, unrelated grants and scheduled reads remain
-separate. Issued tokens can last up to an hour.
+separate. Issued tokens can last up to an hour, past their grant's end.
 
 For one repository use **Repository-specific rules → Defaults and extras →
 Add GitHub permissions**. The default set stays in place. Choose only the
@@ -197,7 +199,8 @@ Existing web-only installation rules stop when file management starts.
 Repository-specific rules, scheduled reads and independent grants remain separate.
 
 The broker reads the file before installation use and token delivery, and
-during its 15-second sweep. Publish edits by atomic rename. On a reduction,
+during its 15-second sweep. Ending access this way does not wait for
+the audit log. Publish edits by atomic rename. On a reduction,
 the broker revokes live grants from the rule and retains the intersection
 of approved and desired rights. Additional rights wait for another passkey.
 Changing the file back cannot undo an observed reduction. Issued tokens
@@ -294,9 +297,11 @@ Give the App those permissions on GitHub first
 approved with, so its tokens never hold more than that set. Narrowing the default narrows
 the plain tokens of grants that exist at once; widening it never widens them, and reaches a
 grant only at the next request or renewal. If you remove a permission from the App after a grant was approved with
-it, GitHub may refuse to mint the grant's tokens: the agent then gets `409` with the
-repository-unreachable error, and you should check the App's permissions on GitHub against
-the grant's set, which the grants page lists. Where GitHub instead grants a token less than
+it, GitHub may refuse to mint the grant's tokens. The broker then reads what the installation
+holds, and the agent gets `409` naming the permissions of the grant that are missing. Give
+them back to the App, or have the agent ask for a new grant. If the broker cannot read the
+installation, the agent gets the repository-unreachable error instead, and you should check
+the App's permissions on GitHub against the grant's set, which the grants page lists. Where GitHub instead grants a token less than
 the grant holds, the token is served with what GitHub granted, and the response and the audit
 entry list that.
 
@@ -416,7 +421,8 @@ passkey. It is optional: with no grant, the first `git` or `gh` call to GitHub f
 request itself, and waits for you. See [Agent usage](agent-usage.md#github-tokens).
 
 `warden setup github` makes git use warden for `https://github.com` and puts a `gh` wrapper
-in `~/.local/bin`. It changes nothing on GitHub. See
+in `~/.local/bin`. With `--local` it sets up git for the current repository only, for a machine
+where other repositories keep their own credentials. It changes nothing on GitHub. See
 [Agent usage](agent-usage.md#github-tokens) for what it writes and checks.
 
 ## The release App
@@ -432,6 +438,13 @@ agent never holds its token: the broker mints it, creates the tag, attaches the 
 publishes the draft with it, and drops it. So this App has none of the risks of
 [the agent's token](#what-the-agent-holds), but it can do more than that one, and the broker
 is the only thing that holds its key.
+
+It must not be the agents' App. warden refuses releases, and `warden-server doctor` fails, when the
+two items share an App id or a private key, or when the id or key of an agents' App item cannot
+be read to compare. Agents' tokens keep being issued from the agents' App all the same, so never
+list it as a bypass actor on the tag ruleset. warden
+[cannot tell](1password-items.md#release-github-app) when they hold different ids and different
+keys of one App.
 
 - **Permissions**: `contents` write and `metadata` read, and no webhooks. warden asks GitHub for
   a token with exactly those two permissions, narrowed to the one repository of the release.
@@ -464,9 +477,9 @@ version, not the integrity of a release.
 ## Revoking
 
 - **Revoke the grant** in the approval UI (or `warden revoke <grant>` on the agent machine).
-  No new token is minted. A token already minted works until GitHub ends it, at most an hour
-  later. The CLI's cached token is served until then too, unless you ran `warden revoke` on
-  the agent's machine.
+  No new token is minted, as after a grant expires. A token already minted works until GitHub
+  ends it, at most an hour later. The CLI's cached token is served until it has less than
+  5 minutes left, unless you ran `warden revoke` on the agent's machine.
 - **To end a token now**, suspend the App or remove its installation on GitHub. That ends
   every token of the App, including other agents'.
 - **If the private key leaks**, delete it in the App's settings on GitHub, add a new one, and

@@ -10,7 +10,7 @@ use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::github_token::GrantScope;
 use warden_broker_proto::{AgentName, GrantAccess, Id};
 
-use super::decide::same_ids;
+use super::decide::{Ending, end_grants, is_exactly};
 use super::{
     ReplacedGrant, RequestError, Requests, github_extras_of, github_permissions_of, parse,
     stored_view,
@@ -121,8 +121,8 @@ impl Requests {
     }
 
     /// The entries for ending the active GitHub token grants of `agent` that the new
-    /// grant `kept` of `access` overlaps with the same extras, and their ids: one `grant_revoked` and one
-    /// `github_token_grant_replaced` for each. Written with the approval, before
+    /// grant `kept` of `access` overlaps with the same extras: one `grant_revoked` and
+    /// one `github_token_grant_replaced` for each. Written with the approval, before
     /// anything changes; [`end_overlapping`] ends what is there when it commits, and
     /// refuses if that is not these. Empty for any other kind.
     pub(super) async fn github_replaced_events(
@@ -130,12 +130,11 @@ impl Requests {
         agent: &AgentName,
         kept: &Id,
         access: &GrantAccess,
-    ) -> Result<(Vec<AuditEvent>, Vec<Id>), RequestError> {
+    ) -> Result<Vec<AuditEvent>, RequestError> {
         let GrantAccess::GithubToken(new) = access else {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(Vec::new());
         };
         let mut events = Vec::new();
-        let mut ids = Vec::new();
         let extras = github_extras_of(new)?;
         for replaced in self
             .overlapping_grants(agent, &new.repositories, extras.as_ref())
@@ -146,13 +145,12 @@ impl Requests {
                 by: REPLACED.to_owned(),
             });
             events.push(AuditEvent::GithubTokenGrantReplaced {
-                grant_id: replaced.grant_id.clone(),
+                grant_id: replaced.grant_id,
                 by_grant: kept.clone(),
                 repository_ids: replaced.scope.overlapping_ids(&new.repositories),
             });
-            ids.push(replaced.grant_id);
         }
-        Ok((events, ids))
+        Ok(events)
     }
 }
 
@@ -188,7 +186,7 @@ pub(super) async fn end_overlapping(
     .bind(now)
     .fetch_all(&mut **tx)
     .await?;
-    let mut grants: Vec<(Id, Id)> = Vec::new();
+    let mut grants = Vec::new();
     for row in &rows {
         super::github_permissions::validate_snapshot(row)?;
         if row
@@ -199,25 +197,11 @@ pub(super) async fn end_overlapping(
         }
         let view: String = row.try_get("view")?;
         if held_by(&view)?.replaced_by(new, extras) {
-            grants.push((parse(row, "id")?, parse(row, "request_id")?));
+            grants.push(Ending::of(row)?);
         }
     }
-    let found: Vec<Id> = grants.iter().map(|(id, _)| id.clone()).collect();
-    if !same_ids(&found, expected) {
+    if !is_exactly(&grants, expected) {
         return Err(RequestError::ReplacedChanged);
     }
-    let mut requests = Vec::new();
-    for (grant, request) in grants {
-        sqlx::query("UPDATE grants SET revoked_at = ?1, revoked_by = 'replaced' WHERE id = ?2 AND revoked_at IS NULL")
-            .bind(now)
-            .bind(grant.as_str())
-            .execute(&mut **tx)
-            .await?;
-        sqlx::query("UPDATE requests SET status = 'revoked' WHERE id = ? AND status = 'approved'")
-            .bind(request.as_str())
-            .execute(&mut **tx)
-            .await?;
-        requests.push(request);
-    }
-    Ok(requests)
+    end_grants(tx, grants, "replaced", now).await
 }

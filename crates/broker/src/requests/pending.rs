@@ -5,10 +5,11 @@ use sqlx::Row as _;
 use url::Url;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Id, PendingRequest};
 
+use super::decide::NotPending;
 use super::transition::detached;
 use super::{
     AuditOutcome, Destination, RequestError, Requests, approval_token, begin, note_if_not_applied,
-    parse, record, sha256_hex,
+    over_by, parse, record, sha256_hex,
 };
 use crate::audit::AuditEvent;
 
@@ -34,7 +35,8 @@ pub struct PendingEntry {
 impl Requests {
     /// Every request still waiting for a decision, soonest expiry first. Their
     /// number is bounded by the agents' pending limit. One past its expiry that
-    /// no sweep has reached yet is left out.
+    /// no sweep has reached yet is left out, except by an unusable clock, which cannot
+    /// tell.
     ///
     /// # Errors
     /// Storage failures or unreadable stored rows. A policy that cannot be read
@@ -44,7 +46,7 @@ impl Requests {
             "SELECT id, agent, fingerprint, body, expires_at FROM requests \
              WHERE status = 'pending' AND expires_at > ? ORDER BY expires_at, rowid",
         )
-        .bind(self.clock.now())
+        .bind(over_by(self.clock.now()))
         .fetch_all(&self.pool)
         .await?;
         let mut entries = Vec::with_capacity(rows.len());
@@ -88,7 +90,7 @@ impl Requests {
             "SELECT id, expires_at FROM requests \
              WHERE status = 'pending' AND expires_at > ? ORDER BY expires_at, rowid",
         )
-        .bind(self.clock.now())
+        .bind(over_by(self.clock.now()))
         .fetch_all(&self.pool)
         .await?;
         rows.iter()
@@ -166,12 +168,12 @@ impl Requests {
         })
     }
 
-    /// Why `token` matches no pending request:
-    /// [`RequestError::AlreadyDecided`] if its request has ended,
-    /// [`RequestError::NotFound`] if no request holds it (it never existed or was
-    /// replaced), or the storage failure.
-    pub async fn why_not_pending(&self, token: &str) -> RequestError {
-        self.not_pending(&sha256_hex(token)).await
+    /// Why `token`, just found to match no pending request, does not.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(crate) async fn why_not_pending(&self, token: &str) -> Result<NotPending, RequestError> {
+        self.not_pending_reason(&sha256_hex(token)).await
     }
 
     /// Give pending request `id` a new approval link, which is returned, and
@@ -248,10 +250,11 @@ impl Requests {
             let mut tx = begin(&this.pool).await?;
             let denied = sqlx::query(
                 "UPDATE requests SET status = 'denied', decided_at = ?1 \
-                 WHERE id = ?2 AND status = 'pending' AND expires_at > ?1",
+                 WHERE id = ?2 AND status = 'pending' AND expires_at > ?3",
             )
             .bind(now)
             .bind(id.as_str())
+            .bind(over_by(now))
             .execute(&mut *tx)
             .await?
             .rows_affected();

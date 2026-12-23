@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use sqlx::sqlite::SqliteRow;
 use sqlx::{Row as _, SqliteConnection};
 use url::Url;
 use warden_broker_proto::{
@@ -12,18 +13,22 @@ use warden_broker_proto::{
 
 use super::github_permissions::{self, StoredPermissions};
 use super::github_scope::{Resolution, resolution_event};
+use super::limits::{Asker, Place};
 use super::revocation::commit_with_entries;
 use super::transition::detached;
 use super::{
     PENDING_TTL_SECS, RELAY_NOT_CONFIGURED, ReleaseFacts, RequestError, Requests, Scope,
     approval_token, begin, check_ed25519, github_scope, limits, note_if_not_applied, parse, record,
-    sha256_hex,
+    release, sha256_hex,
 };
 use crate::audit::{AuditEvent, bounded_text};
 use crate::notify::{Doorbell, doorbell};
 use crate::policy::SshMode;
 
-/// What is stored with a new request, in its transaction.
+/// Recorded as `by` for a request the owner made for an agent.
+const OWNER: &str = "owner";
+
+/// What is recorded and stored with a new request.
 #[derive(Default)]
 pub(super) struct Attached<'a> {
     /// A release request's facts.
@@ -32,6 +37,20 @@ pub(super) struct Attached<'a> {
     pub resolution: Option<&'a Resolution>,
     /// A GitHub token request's permissions.
     pub permissions: Option<&'a StoredPermissions>,
+    /// The place it holds in its agent's window, which storing it gives up.
+    pub place: Option<Place>,
+    /// Whether the owner makes the request for the agent, as in a renewal.
+    pub by_owner: bool,
+}
+
+impl Attached<'_> {
+    const fn asker(&self) -> Asker {
+        if self.by_owner {
+            Asker::Owner
+        } else {
+            Asker::Agent(self.place)
+        }
+    }
 }
 
 /// What checking a request against policy found.
@@ -44,10 +63,18 @@ pub(super) struct Checked {
     pub(super) subject: String,
     /// What GitHub said about a release, to store with the request.
     pub(super) release: Option<ReleaseFacts>,
-    /// The agent's pending request in the slot, found before GitHub was asked.
-    existing: Option<CreatedResponse>,
     /// A GitHub token request's permissions, to store with it.
     pub(super) permissions: Option<StoredPermissions>,
+    /// The place it holds in the agent's window until it is stored, once it has one.
+    pub(super) place: Option<Place>,
+}
+
+/// What is known of a request before the backend is read for it.
+enum Admission {
+    /// The access it asks for is there or waiting already.
+    Answered(CreatedResponse),
+    /// It is new, and holds this place in its agent's window.
+    New(Place),
 }
 
 /// Attempts to claim the pending slot when racing other creates.
@@ -61,6 +88,36 @@ fn github_slot(agent: &AgentName, request: &GithubTokenAccess) -> String {
     )
 }
 
+/// The slot that a pending request of `agent` for `access` holds, or `None` for an API
+/// secret: its slot depends on the methods and the path its policy allows.
+fn known_slot(agent: &AgentName, access: &Access) -> Option<String> {
+    match access {
+        Access::Ssh { target, .. } => Some(format!("{agent}|ssh|{target}")),
+        Access::Api { .. } => None,
+        Access::CommitSigning {} => Some(format!("{agent}|commit_signing")),
+        // One pending request per repositories and extra permissions, as approving
+        // compares them: the owner's default is not part of it.
+        Access::GithubToken(github) => Some(github_slot(agent, github)),
+        Access::Release {
+            repository, tag, ..
+        } => Some(release::slot(agent, repository, tag)),
+    }
+}
+
+/// Refuse an access that no policy could allow.
+fn check_form(access: &Access) -> Result<(), RequestError> {
+    match access {
+        Access::Ssh { public_key, .. } => check_ed25519(public_key),
+        Access::GithubToken(github) => github_scope::owner(&github.repositories).map(drop),
+        Access::Api { .. } | Access::CommitSigning {} | Access::Release { .. } => Ok(()),
+    }
+}
+
+/// Whether `key` authenticated the enrolled device `agent`.
+fn is_device(agent: &AgentName, key: Option<&str>) -> bool {
+    key.is_some_and(|key| key == format!("device:{agent}"))
+}
+
 impl Requests {
     pub(super) fn narrow_token_check(
         agent: &AgentName,
@@ -72,7 +129,7 @@ impl Requests {
             dedupe_key: format!("{agent}|installation|{}|{wanted}", github.slot()),
             subject: format!("GitHub token for {}", github.slot()),
             release: None,
-            existing: None,
+            place: None,
             permissions: Some(StoredPermissions {
                 full: wanted.clone(),
                 beyond_default: wanted.iter().filter(|p| p.name() != "metadata").collect(),
@@ -90,7 +147,7 @@ impl Requests {
             dedupe_key: format!("{agent}|scheduled|{}|{permissions}", github.slot()),
             subject: format!("Scheduled GitHub read for {}", github.slot()),
             release: None,
-            existing: None,
+            place: None,
             permissions: Some(StoredPermissions {
                 full: permissions,
                 beyond_default: Vec::new(),
@@ -126,9 +183,14 @@ impl Requests {
         key: Option<&str>,
     ) -> Result<CreatedResponse, RequestError> {
         self.link_hosts.check(req.link.as_ref())?;
-        let checked = self.check_against_policy(agent, &req).await;
+        let place = match self.admit(agent, &req.access, key).await? {
+            Admission::Answered(existing) => return Ok(existing),
+            Admission::New(place) => place,
+        };
+        let checked = self.check_against_policy(agent, &req, place).await;
         if let Err(e @ RequestError::Rejected(_)) = &checked {
-            self.remember_failed_request(agent, &req, e).await;
+            self.remember_failed_request(agent, &req, Some(place), e)
+                .await;
         }
         let mut checked = checked?;
         if let Some(created) = self.try_automatic(agent, &req, key, &mut checked).await? {
@@ -183,6 +245,8 @@ impl Requests {
                                 release: release.as_ref(),
                                 resolution: None,
                                 permissions: permissions.as_ref(),
+                                place: Some(place),
+                                by_owner: false,
                             },
                         )
                         .await;
@@ -210,6 +274,69 @@ impl Requests {
         Err(RequestError::Contended)
     }
 
+    /// Answer a request for `access` that repeats what `agent` has from the database, or
+    /// take a place for it in the agent's window, before anything reads the backend or
+    /// asks GitHub.
+    ///
+    /// # Errors
+    /// [`RequestError::Limited`], [`RequestError::Rejected`] for an access no policy
+    /// could allow, [`RequestError::KeyInUse`], or storage failures.
+    async fn admit(
+        &self,
+        agent: &AgentName,
+        access: &Access,
+        key: Option<&str>,
+    ) -> Result<Admission, RequestError> {
+        check_form(access)?;
+        let existing = match known_slot(agent, access) {
+            Some(slot) => {
+                // A stale pending row past its expiry must not hold the slot.
+                self.expire_due(Scope::Dedupe(slot.clone())).await?;
+                self.pending_in_slot(&slot).await?
+            }
+            None => match self.pending_for(agent, access).await? {
+                None if is_device(agent, key) => self.live_device_read(agent, access).await?,
+                pending => pending,
+            },
+        };
+        let Some(existing) = existing else {
+            return Ok(Admission::New(self.take_place(agent).await?));
+        };
+        if let Access::Ssh {
+            target, public_key, ..
+        } = access
+        {
+            let mut conn = self.pool.acquire().await?;
+            check_key_unbound(&mut conn, agent, target, public_key, self.clock.now()).await?;
+        }
+        Ok(Admission::Answered(existing))
+    }
+
+    /// The pending request of `agent` that asks for exactly `access`, in the same words.
+    async fn pending_for(
+        &self,
+        agent: &AgentName,
+        access: &Access,
+    ) -> Result<Option<CreatedResponse>, RequestError> {
+        let now = self.clock.now();
+        let rows = sqlx::query(
+            "SELECT id, fingerprint, body FROM requests \
+             WHERE agent = ? AND created_at > ? AND status = 'pending' AND expires_at > ?",
+        )
+        .bind(agent.as_str())
+        .bind(now - PENDING_TTL_SECS)
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await?;
+        for row in &rows {
+            let request: CreateRequest = serde_json::from_str(row.try_get("body")?)?;
+            if request.access == *access {
+                return Ok(Some(existing_request(row)?));
+            }
+        }
+        Ok(None)
+    }
+
     async fn try_automatic(
         &self,
         agent: &AgentName,
@@ -217,23 +344,21 @@ impl Requests {
         key: Option<&str>,
         checked: &mut Checked,
     ) -> Result<Option<CreatedResponse>, RequestError> {
-        if let Some(existing) = checked.existing.take() {
-            return Ok(Some(existing));
-        }
-        let Some(key) = key else { return Ok(None) };
-        let slot = &checked.dedupe_key;
         // An operator-enrolled GET always keeps its exact URL and request
         // restrictions. Only a miss can fall through to a separate owner rule.
-        if key == format!("device:{agent}")
+        if is_device(agent, key)
             && let Some(scope) = checked.read.take()
-            && let Some(created) = self.device_read(agent, req, scope, slot).await?
+            && let Some(created) = self.device_read(agent, req, scope, checked).await?
         {
             return Ok(Some(created));
         }
-        self.expire_due(Scope::Dedupe(slot.clone())).await?;
+        let Some(key) = key else { return Ok(None) };
+        self.expire_due(Scope::Dedupe(checked.dedupe_key.clone()))
+            .await?;
         let decision = Box::pin(self.automatic_request(agent, key, req, checked)).await;
         if let Err(error) = &decision {
-            self.record_rule_failure(agent, req, error).await;
+            self.record_rule_failure(agent, req, checked.place, error)
+                .await;
         }
         decision
     }
@@ -242,12 +367,13 @@ impl Requests {
         &self,
         agent: &AgentName,
         req: &CreateRequest,
+        place: Option<Place>,
         error: &RequestError,
     ) {
         if let RequestError::Limited(refusal) = error {
             self.record_refusal(agent, *refusal).await;
         } else if matches!(req.access, Access::GithubToken(_)) {
-            self.remember_failed_request(agent, req, error).await;
+            self.remember_failed_request(agent, req, place, error).await;
         } else {
             // A corrupt rule or failed policy read must leave evidence,
             // without quoting any stored data or backend error.
@@ -265,14 +391,12 @@ impl Requests {
         &self,
         agent: &AgentName,
         req: &CreateRequest,
+        place: Option<Place>,
         why: &RequestError,
     ) {
         let Access::GithubToken(access) = &req.access else {
             return;
         };
-        if github_scope::owner(&access.repositories).is_err() {
-            return;
-        }
         let reason = match why {
             RequestError::Rejected(reason) => reason,
             RequestError::GithubUnavailable | RequestError::Unavailable(_) => {
@@ -290,7 +414,7 @@ impl Requests {
             _ => return,
         };
         match self
-            .remember_github_refusal(agent, req, &github_slot(agent, access), reason)
+            .remember_github_refusal(agent, req, &github_slot(agent, access), place, reason)
             .await
         {
             Ok(()) => {}
@@ -299,52 +423,21 @@ impl Requests {
         }
     }
 
-    /// Checks a GitHub token request: its dedupe key, subject and the permissions to
-    /// store with it.
-    async fn check_github_token(
-        &self,
-        agent: &AgentName,
-        github: &GithubTokenAccess,
-    ) -> Result<Checked, RequestError> {
-        let owner = github_scope::owner(&github.repositories)?;
-        // Does not read the key: any enrolled agent can get this far. No App is
-        // refused as not configured, an unusable one as unavailable.
-        // The refusals of a request for more than the owner allows are audited: an
-        // agent that probes for permissions it was not offered is what the owner
-        // reads the log for. They hold fixed texts and known permission names only.
-        let permissions = self
-            .new_github_permissions(owner, github.extra_permissions.as_ref())
-            .await?;
-        Ok(Checked {
-            read: None,
-            // One pending request per repositories and extra permissions, as approving
-            // compares them: the owner's default is not part of it.
-            dedupe_key: github_slot(agent, github),
-            subject: github.summary(),
-            release: None,
-            existing: None,
-            permissions: Some(permissions),
-        })
-    }
-
-    /// Check `req` of `agent` against the policy as it is now. Returns its dedupe
-    /// slot, what it asks for in the owner's notification and, for a release,
-    /// what GitHub said about it. For a release, a duplicate of the agent's
-    /// pending request (returned as `existing`) and a request over the agent's
-    /// limits are answered before GitHub is asked.
+    /// Check `req` of `agent`, which holds `place`, against the policy as it is now.
+    /// Returns its dedupe slot, what it asks for in the owner's notification and, for a
+    /// release, what GitHub said about it.
     async fn check_against_policy(
         &self,
         agent: &AgentName,
         req: &CreateRequest,
+        place: Place,
     ) -> Result<Checked, RequestError> {
         let mut read = None;
-        let (dedupe_key, subject) = match &req.access {
-            Access::Ssh {
-                target,
-                user,
-                public_key,
-            } => {
-                check_ed25519(public_key)?;
+        let mut api_slot = None;
+        let mut release = None;
+        let mut permissions = None;
+        let subject = match &req.access {
+            Access::Ssh { target, user, .. } => {
                 let policy = self.backend.ssh_target(target).await?;
                 if !policy.users.contains(user) {
                     return Err(RequestError::Rejected(format!(
@@ -356,10 +449,7 @@ impl Requests {
                         "target {target}: {RELAY_NOT_CONFIGURED}"
                     )));
                 }
-                (
-                    format!("{agent}|ssh|{target}"),
-                    format!("ssh {user}@{target}"),
-                )
+                format!("ssh {user}@{target}")
             }
             Access::Api {
                 secret,
@@ -378,14 +468,12 @@ impl Requests {
                     read = Some(policy.grant_for(&scope));
                 }
                 let methods: Vec<&str> = scope.methods().iter().map(http::Method::as_str).collect();
-                (
-                    format!(
-                        "{agent}|api|{secret}|{}|{}",
-                        methods.join(","),
-                        scope.path_prefix()
-                    ),
-                    scope.subject(secret),
-                )
+                api_slot = Some(format!(
+                    "{agent}|api|{secret}|{}|{}",
+                    methods.join(","),
+                    scope.path_prefix()
+                ));
+                scope.subject(secret)
             }
             Access::CommitSigning {} => {
                 // Does not read the key: any enrolled agent can get this far.
@@ -394,42 +482,40 @@ impl Requests {
                         warden_broker_proto::commit_signing::NOT_CONFIGURED.to_owned(),
                     ));
                 }
-                (
-                    format!("{agent}|commit_signing"),
-                    "commit signing".to_owned(),
-                )
+                "commit signing".to_owned()
             }
             Access::GithubToken(github) => {
-                return self.check_github_token(agent, github).await;
+                // Does not read the key: any enrolled agent can get this far. No App is
+                // refused as not configured, an unusable one as unavailable.
+                // The refusals of a request for more than the owner allows are audited:
+                // an agent that probes for permissions it was not offered is what the
+                // owner reads the log for. They hold fixed texts and known permission
+                // names only.
+                let owner = github_scope::owner(&github.repositories)?;
+                permissions = Some(
+                    self.new_github_permissions(owner, github.extra_permissions.as_ref())
+                        .await?,
+                );
+                github.summary()
             }
-            Access::Release { .. } => {
-                let slot = self.release_slot(&req.access, agent).await?;
-                // GitHub is asked only for a request that would be stored.
-                let existing = self
-                    .release_answered_locally(agent, &slot.dedupe_key)
-                    .await?;
-                let release = if existing.is_some() {
-                    None
-                } else {
-                    Some(self.check_release(&slot).await?)
-                };
-                return Ok(Checked {
-                    read: None,
-                    dedupe_key: slot.dedupe_key,
-                    subject: slot.subject,
-                    release,
-                    existing,
-                    permissions: None,
-                });
+            Access::Release {
+                repository, tag, ..
+            } => {
+                let candidate = self.release_candidate(&req.access).await?;
+                release = Some(self.check_release(&candidate).await?);
+                format!("release {repository} {tag}")
             }
         };
+        let dedupe_key = known_slot(agent, &req.access)
+            .or(api_slot)
+            .ok_or(RequestError::Internal("a request without a slot"))?;
         Ok(Checked {
             read,
             dedupe_key,
             subject,
-            release: None,
-            existing: None,
-            permissions: None,
+            release,
+            permissions,
+            place: Some(place),
         })
     }
 
@@ -452,22 +538,27 @@ impl Requests {
         if active.is_none() {
             return Err(RequestError::AgentRevoked);
         }
-        // Checked here so a refused request writes nothing; the transaction that
-        // stores one checks again.
-        let mut conn = self.pool.acquire().await?;
-        limits::check(&mut conn, &self.limits, agent, dedupe_key, self.clock.now()).await?;
-        drop(conn);
+        let asker = attached.asker();
         let Attached {
             release,
             resolution,
             permissions,
+            place,
+            by_owner,
         } = attached;
+        // Checked here so a refused request writes nothing; the transaction that
+        // stores one checks again.
+        let mut conn = self.pool.acquire().await?;
+        let now = self.clock.now();
+        limits::check(&mut conn, &self.limits, agent, asker, dedupe_key, now).await?;
+        drop(conn);
         let created = AuditEvent::RequestCreated {
             id: id.clone(),
             agent: agent.clone(),
             fingerprint: fp.clone(),
             summary: format!("{subject} for {}: {}", req.window, req.goal),
             session: req.session.as_ref().map(ToString::to_string),
+            by: by_owner.then(|| OWNER.to_owned()),
         };
         let transition = format!("creation of request {id}");
         let mut events = vec![created];
@@ -489,7 +580,8 @@ impl Requests {
                 check_key_unbound(&mut tx, agent, target, public_key, now).await?;
             }
             // Also in the write transaction, so concurrent creates are counted.
-            limits::check(&mut tx, &self.limits, agent, dedupe_key, now).await?;
+            limits::check(&mut tx, &self.limits, agent, asker, dedupe_key, now).await?;
+            limits::give_up(&mut tx, agent, place).await?;
             let inserted = sqlx::query(
                 "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
                  approval_token_hash, status, created_at, expires_at) \
@@ -558,15 +650,7 @@ impl Requests {
         .bind(dedupe_key)
         .fetch_optional(&self.pool)
         .await?;
-        row.map(|row| {
-            Ok(CreatedResponse {
-                id: parse(&row, "id")?,
-                fingerprint: parse(&row, "fingerprint")?,
-                created: Some(false),
-                automatic: None,
-            })
-        })
-        .transpose()
+        row.as_ref().map(existing_request).transpose()
     }
 
     pub(super) fn approval_link(&self, token: &str) -> Result<Url, RequestError> {
@@ -630,10 +714,21 @@ impl Requests {
             channel,
             reason: bounded_text(reason),
         };
-        commit_with_entries(tx, vec![failed], now).await?;
-        self.settle_entries().await;
+        let entries = commit_with_entries(tx, vec![failed], now).await?;
+        self.settle_entries(&entries).await;
         Ok(())
     }
+}
+
+/// The answer to a request that repeats the pending one in `row` (`id` and
+/// `fingerprint`).
+fn existing_request(row: &SqliteRow) -> Result<CreatedResponse, RequestError> {
+    Ok(CreatedResponse {
+        id: parse(row, "id")?,
+        fingerprint: parse(row, "fingerprint")?,
+        created: Some(false),
+        automatic: None,
+    })
 }
 
 /// The bound key of every live SSH access: pending requests not past their

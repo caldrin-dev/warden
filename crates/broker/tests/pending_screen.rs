@@ -264,7 +264,7 @@ async fn lists_what_is_pending_with_enough_to_judge_it() {
         second.fingerprint.as_str(),
         "<bdi>bot</bdi>",
         "<bdi>bot-2</bdi>",
-        "<bdi>fix &lt;script&gt;alert(1)&lt;/script&gt; now</bdi>",
+        "<bdi class=\"said\">fix &lt;script&gt;alert(1)&lt;/script&gt; now</bdi>",
         "ssh alice@pi (",
         "Asks for 30 min",
         "Asks for 1 h",

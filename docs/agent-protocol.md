@@ -110,7 +110,9 @@ The signing key must be one of:
 The broker refuses at enrollment RSA keys, ECDSA keys on other curves,
 security keys (`sk-ssh-ed25519@openssh.com`,
 `sk-ecdsa-sha2-nistp256@openssh.com`: they need a touch for every signature,
-and every API call is signed) and certificates. See
+and every API call is signed) and certificates. A P-256 key's point must be in
+uncompressed form, the one OpenSSH writes, so that each key has one
+fingerprint. See
 [section 9](#9-where-to-keep-the-signing-key) for how to create a key.
 
 ### Registering the key
@@ -147,7 +149,10 @@ same key is enrolled. Fetch it once, when you set the client up:
 
 ```sh
 curl -sS https://warden.example.ts.net/v1/info
-# {"protocols":["warden-request-v1"],"audience":"40ad20029e94984d193159667b296d8a"}
+```
+
+```json
+{"protocols":["warden-request-v1"],"audience":"40ad20029e94984d193159667b296d8a"}
 ```
 
 Store the audience in the client's configuration with the broker URL, the
@@ -308,13 +313,14 @@ ready to put in the blob.
 ### What the broker checks
 
 In this order, stopping at the first failure. Every failure is a 401,
-except a busy broker (503), an oversized body (413), a body too slow to arrive
-(408) and a database failure on the broker's side (500):
+except a busy broker or one whose own clock is unusable (503), an oversized body
+(413), a body too slow to arrive (408) and a database failure on the broker's side (500):
 
 1. The four `Warden-*` headers are present, each once, and well formed;
    `Warden-Signature` is at most 4096 characters; no other `Warden-*` header
    and no `Authorization` header is present.
-2. The agent exists, is not revoked and has a registered signing key.
+2. The public key in the signature is registered to an agent that is not
+   revoked. Whether the name in `Warden-Agent` exists is not looked at here.
 3. The timestamp is within 60 seconds of the broker's clock.
 4. The body is read, if the broker has room for it now (503 if not, see
    [section 5](#5-api-conventions)), within the endpoint's size limit and
@@ -323,8 +329,9 @@ except a busy broker (503), an oversized body (413), a body too slow to arrive
    and a body still incomplete when the time is up with 408, at this step,
    before the signature is checked.
 5. The signature verifies: namespace `warden-request-v1`, hash `sha512` or
-   `sha256`, made by exactly the agent's registered key, over the canonical
-   message rebuilt from the request as received.
+   `sha256`, made by exactly that registered key, over the canonical
+   message rebuilt from the request as received; and `Warden-Agent` names the
+   agent the key is registered to.
 6. The pair (agent, nonce) has not been seen before. It is remembered for 10
    minutes, which covers the whole 60-second window on either side. Only a
    request whose signature verified is remembered.
@@ -468,9 +475,13 @@ U1NIU0lHAAAAAQAAAGgAAAATZWNkc2Etc2hhMi1uaXN0cDI1NgAAAAhuaXN0cDI1NgAAAEEEL5Co4/15
 
 ```sh
 printf 'warden-request-v1\naudience:40ad20029e94984d193159667b296d8a\nagent:build-bot\nmethod:GET\ntarget:/v1/requests/0b8f4c1e9d2a47f3a5c6e7d8f9a0b1c2?wait=30\ntimestamp:1793091600\nnonce:4a445d4dbb87ff887c7ee560e015dadb\nbody-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n' > message
-openssl dgst -sha256 -r message      # 2303c5f7…50a2568 *message
+openssl dgst -sha256 -r message
+```
 
-# Re-armor a Warden-Signature value ($SIG) and verify it against the key.
+The hash is `2303c5f7…50a2568`. Then re-armor a `Warden-Signature` value
+(`$SIG`) and verify it against the key:
+
+```sh
 { echo '-----BEGIN SSH SIGNATURE-----'; printf '%s' "$SIG" | fold -w 70; echo
   echo '-----END SSH SIGNATURE-----'; } > message.sig
 echo 'build-bot ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFtEYSaZPFM5lYU6qb0mU18GImVC77EbHBHD9eXvkSjX' > allowed_signers
@@ -492,21 +503,28 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 - **JSON.** Request and response bodies are JSON (UTF-8). Send
   `Content-Type: application/json` with every JSON body; without it the
   broker answers 415. Unknown fields in a request body are ignored.
-- **Size limits.** A request body is at most 16 KiB, except
-  `POST /v1/grants/{id}/http` which accepts 2 MiB. Over the limit is 413
-  `{"error":"request body rejected"}`. This is checked before the signature,
-  so an oversized signed request gets a 413, not a 401.
+- **Size limits.** A request body is at most 16 KiB, except on
+  `POST /v1/grants/{id}/http` and `POST /v1/commit-signing/sign`, which accept
+  2 MiB, and `POST /v1/release/manifest`, which accepts 128 KiB (a manifest of
+  at most 64 KiB, as base64 in JSON). Over the limit is 413
+  `{"error":"request body rejected"}`. This is checked before the signature
+  is verified, so an oversized request signed with an enrolled key gets a 413,
+  not a 401. With a key that is not enrolled, or whose agent is revoked, it
+  gets a 401.
 - **Time limit.** The body of a signed request must arrive within a time
   that scales with the endpoint's size limit: the larger of 10 seconds and
   the limit at 128 KiB per second, counted from when the broker starts
-  reading it. That is 10 seconds for the 16 KiB endpoints and 16 seconds for
-  `POST /v1/grants/{id}/http` (2 MiB). A body still incomplete then is
+  reading it. That is 10 seconds for the 16 KiB and 128 KiB endpoints and 16
+  seconds for the two 2 MiB ones. A body still incomplete then is
   `408 {"error":"request body timed out"}`, also before the signature is
   checked. Send the body at once: sign it buffered, not streamed slowly.
 - **Load limits.** The broker reads at most 32 MiB of signed request bodies
-  at once before their signatures are checked, over all callers. A body is
+  at once before their signatures are checked, over all callers, and at most
+  8 MiB of them sent with one agent's key. It also reads at most 32 bodies at
+  once with one agent's key before their signatures are checked. A body is
   counted at its `Content-Length`, or at the endpoint's size limit without
-  one; a request with no body is not counted. A body that does not fit is
+  one; a request with no body is not counted. A body that does not fit, or
+  one more than that number, is
   `503 {"error":"broker busy; try again"}` before it is read: retry after a
   moment. Each listener also caps its open connections (256 for the agent
   API, 64 for the approval UI) and closes any connection beyond that without
@@ -527,8 +545,10 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
   failed, or the agent is revoked; branch on the status, as the body varies,
   see [Rules](#rules)), 408 (body too slow), 413 (body over the limit), 500 `{"error":"internal error"}`, 503 (the broker's secret
   backend is unavailable: `{"error":"secret backend unavailable"}`; a
-  short contention, `{"error":"request slot contended; retry"}`; or too
-  many bodies being read, `{"error":"broker busy; try again"}`). An unknown
+  short contention, `{"error":"request slot contended; retry"}`; too
+  many bodies being read, `{"error":"broker busy; try again"}`; or the broker's
+  own clock is unusable, with a message that says so: only the owner can repair
+  that, so do not retry at once). An unknown
   path is `404 {"error":"not found"}`.
 - **Retrying.** 5xx statuses and transport errors may be retried with
   backoff (the CLI starts at 1 s and doubles up to 15 s), each attempt signed
@@ -584,7 +604,7 @@ Ask the owner for access. Signed; JSON body:
 
 | Field | Type | Meaning |
 |-------|------|---------|
-| `goal` | string | Why access is needed: what you will do and why, naming the change, issue or error. 1 to 500 characters after trimming whitespace, one line: no control characters, no line or paragraph separators (U+2028, U+2029) and no invisible characters (Unicode category Cf: bidi controls, zero-width characters, BOM, soft hyphen…; the Hangul fillers, the combining grapheme joiner, the variation selectors other than U+FE0E and U+FE0F, which emoji use, and the blank braille pattern). The session label and the working directory of an automatic request follow the same rule. Requests stored by an earlier version, which refused only control and Cf characters (and separators in a label), are still read and answered as they are. The owner decides on it alone; the notification shows the first 200 characters. |
+| `goal` | string | Why access is needed: what you will do and why, naming the change, issue or error. 1 to 500 characters after trimming whitespace, one line: no control characters, no line or paragraph separators (U+2028, U+2029) and no invisible characters (Unicode category Cf: bidi controls, zero-width characters, BOM, soft hyphen…; the variation selectors other than U+FE0E and U+FE0F, which emoji use; characters that draw blank, such as the Hangul fillers, the blank braille pattern and the object replacement character; and code points no character is assigned to, which the refusal calls unknown to this version of warden), no private-use characters, no space other than U+0020 (no no-break, narrow, em or ideographic spaces) and at most 4 nonspacing or enclosing combining marks (Unicode categories Mn and Me) in a row, the first of them on a visible character. U+FE0E and U+FE0F are allowed only right after a visible character. A refusal names the first such character and its place in the trimmed text, counted from 1, such as `U+202F at character 9`. The session label and the working directory of an automatic request follow the same rule. Requests stored by an earlier version, which refused less, are still read and answered as they are. The owner decides on it alone; the notification shows the first 200 characters. |
 | `access` | object | What is asked for; see below. |
 | `window` | string | Requested duration for any grant kind, from `1m` through `365d` in whole minutes. Use lowercase days, hours and minutes in descending order, such as `2h30m`. The owner can edit the duration within the same range before approving. |
 | `session` | string, optional | The name the session states for itself, shown to the owner as the agent's claim, and written to the notification and the audit log. 1 to 64 characters after trimming whitespace, under the rules of `goal`, and no line or paragraph separators. |
@@ -614,7 +634,9 @@ target's policy decides which, and the agent does not need to know):
 
 - `repository`: `owner/name`. The owner matches `^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`, the name
   `^[A-Za-z0-9._-]{1,100}$` and is not `.` or `..`. Compared ignoring ASCII case.
-- `tag`: `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`, at most 64 characters.
+- `tag`: `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`, at most 64 characters. The
+  pre-release is dot-separated identifiers, none empty, and the tag does not end in
+  `.lock`, so that git takes it as a ref; a `400` otherwise.
 - `commit`: exactly 40 lowercase hex characters.
 - `window` must be `1d`. The broker asks GitHub before the owner is asked, and refuses with a
   `400` (a fixed message, quoting nothing GitHub said) when the commit is not on the default
@@ -657,16 +679,20 @@ Responses:
 - `404`: `unknown target <name>` or `unknown API secret <name>`.
 - `409`: `{"error":"this public key is already bound to another request or grant"}`.
 - `429`: the agent is over a limit: by default 5 requests pending at once and
-  10 new requests per 10 minutes, cancelled ones included. The `Retry-After`
+  10 new requests per 10 minutes, cancelled, refused and failed ones included. The `Retry-After`
   header gives the wait in seconds, and the message says which limit it is. Wait
   that long or, for the pending limit, cancel a request. Nothing is stored and
   the owner is not asked about this request. A duplicate of a pending request
-  (below) is never refused this way.
+  (below) is never refused this way, if an API request gives the same `methods` and
+  `path_prefix` as the pending one, or leaves out the same ones.
 - `401`, `413`, `415`, `500`, `503`: see section 5.
 
 **Only one pending request per agent and target (or secret and scope).**
 If one is already pending, the broker answers `201` with *that* request's
-id and fingerprint instead of making a new one. To tell, compute the
+id and fingerprint instead of making a new one. For SSH this goes by the target
+alone: the answer is the pending request even if yours names another account, also
+one the target does not allow, and approving it gives access only to the account
+the pending request names. To tell, compute the
 fingerprint of your own request and compare: it is the first 6 bytes of
 the SHA-256 of the JSON array `[<agent name>, <request body>]`, as lowercase
 hex in groups of four (`xxxx-xxxx-xxxx`). The broker hashes its own compact
@@ -680,8 +706,9 @@ can hash what you sent:
 
 ```sh
 printf '["build-bot",%s]' "$(cat body.json)" | openssl dgst -sha256 -r | cut -c1-12
-# 42d5403cc2f0  ->  fingerprint 42d5-403c-c2f0
 ```
+
+This prints `42d5403cc2f0`, the fingerprint `42d5-403c-c2f0`.
 
 On a mismatch, do not wait on the other request: it is not yours to use.
 Compare the hex: the API never carries the words.
@@ -834,17 +861,35 @@ approval link then shows "Cancelled by the agent." and cannot be approved.
 
 The agent's live grants (neither revoked nor expired), soonest expiry
 first. Signed; no body. `200` with a JSON array of grants, each
-`{"grant_id","not_before","not_after","access"}` as in section 7:
+`{"grant_id","not_before","not_after","access"}` as in section 7, with the `goal` and
+the `session` label of the request it was approved for:
 
 ```json
-[{"grant_id":"5e1c…","not_before":1793091612,"not_after":1793092512,"access":{"kind":"api","secret":"github","origin":"https://api.github.com","methods":["GET","HEAD"],"path_prefix":"/","header":"Authorization","digest":"…"}}]
+[{"grant_id":"5e1c…","not_before":1793091612,"not_after":1793092512,"access":{"kind":"api","secret":"github","origin":"https://api.github.com","methods":["GET","HEAD"],"path_prefix":"/","header":"Authorization","digest":"…"},"goal":"read the open issues","session":"release-work"}]
 ```
+
+- `session` is absent when the request stated none, as for a grant the owner renewed or
+  one issued automatically without a label. It is a claim, as on the request: the broker
+  does not check it, and `POST /v1/grants/{id}/revoke` ends any grant of the agent
+  whatever its label.
+- A broker older than these two fields leaves both out, and so does one that cannot read
+  the stored request. A missing `goal` therefore means the broker does not say, not that
+  there was no session.
+- Both are text an agent wrote, perhaps under an earlier version's looser rules: replace
+  control and invisible characters before printing them on a terminal.
 
 ### `GET /v1/offers`
 
 What this agent may ask for. Signed; no body. It decides no access, asks no one,
 notifies no one and creates no request, and the audit log does not record it: the log
 holds decisions and grants. The broker's own log notes that an agent listed offers.
+
+The answer is the same for every agent and can be up to a minute old: an item the owner
+adds, changes, hides or removes shows as such within 60 seconds, or 5 seconds after the
+broker's read ended if that read took longer than 55. An answer with something
+in `unavailable`, and the `503`, are given again for 5 seconds before the broker reads
+again. This is only the list: a request, an approval and a use each read the policy as it
+is. There is no limit on how often an agent asks, so this call is never answered `429`.
 
 `200`:
 
@@ -945,10 +990,14 @@ checked before anything else is read.
   - `no_key`: no release signing key names this repository.
   - `no_release_app`: a key names it but no release GitHub App covers its owner.
   - `unavailable`: the release signing keys or the release App could not be read.
-- An answer is kept for 5 minutes per repository, so asking again within that time
+- An answer is kept for 5 minutes per repository, whatever the case of its name, so asking again within that time
   does not ask GitHub again and may not show a change made meanwhile. An answer whose
   `github_token` or `release` is `unavailable` is not kept.
 - `400` `{"error":"..."}` when `owner/name` is not a repository name.
+- `429` `{"error":"this agent has asked about too many repositories; try again within an
+  hour"}` (`REPOSITORY_QUESTIONS_LIMIT`): the agent has asked 60 questions in an hour that no
+  kept answer covered. The hour starts at the first of them. Kept answers are still given,
+  and the limit is apart from the one on GitHub tokens. Go on without the answer.
 - `503` `{"error":"secret backend unavailable"}` when the commit signing key's presence
   could not be read, and section 5.
 - The answer carries no token, repository id, key or secret value.
@@ -974,6 +1023,8 @@ Have the broker make one HTTPS call with an `api` grant's secret; see
 
 The public half of the broker's commit signing key. Signed; no body. It needs an active
 commit signing grant, since answering means reading the private key from the backend.
+After the key is replaced, the old public key can show for up to a minute, and signing is
+refused meanwhile, until a grant for the new key is approved.
 
 - `200`: `{"public_key":"ssh-ed25519 AAAA…","fingerprint":"SHA256:…"}`.
 - `403` `{"error":"no active commit signing grant for this agent"}`.
@@ -993,7 +1044,9 @@ Have a commit signed under the agent's active commit signing grant; see
   `signature` is what `ssh-keygen -Y sign` would write, and `commit` is the id git gives
   the commit with that signature in it.
 - `400`: not the `git` namespace, or not a commit, with the reason: a tag object and
-  anything else are refused.
+  anything else are refused. Also when the broker's commit signing key is one of its release
+  signing keys, or a release signing key cannot be read to tell: the owner has to fix
+  the item, and asking for a new grant does not help.
 - `403` `{"error":"no active commit signing grant for this agent"}`: none was ever
   granted, or it ended or was revoked.
 - `409` `{"error":"the commit signing key changed; request a new grant"}`.
@@ -1114,9 +1167,14 @@ Which grant a token comes from, when several cover the repository (one per set o
   retry; the owner revokes one of the two.
 - `409` `{"error":"GitHub would not issue a token for this repository: the App may no longer
   reach it, or it was deleted or replaced"}` (`REPOSITORY_UNREACHABLE`): GitHub refused to
-  scope a token to the repository's id, or to the grant's permissions (the owner may have
-  removed one from the App since approving: they check the App's permissions on GitHub). No
-  token is given out, it is never retried, and the attempt still costs the hourly budget.
+  scope a token to the repository's id, or refused the grant's permissions while the broker
+  could not read what the installation holds. No token is given out, it is never retried, and
+  the attempt still costs the hourly budget.
+- `409` `{"error":"GitHub would not issue a token with this grant's permissions: the App's
+  installation no longer holds contents:write,issues:write"}` (`INSTALLATION_LOST`; the
+  missing permissions follow the fixed text, joined with `,`): GitHub refused the token and the
+  installation lacks permissions the grant was approved with. Do not retry: the owner gives
+  them back to the App on GitHub. It costs the hourly budget too.
 - `409` `{"error":"the GitHub App changed; request a new grant"}`: the App or installation
   is no longer the one the owner approved.
 - `409` `{"error":"grant revoked during the call"}` or `{"error":"grant expired during the
@@ -1132,7 +1190,16 @@ Which grant a token comes from, when several cover the repository (one per set o
   since the top of the hour (UTC) across all its grants. Reuse does not
   spend this budget. Once a new mint is needed under a grant, the
   broker charges the attempt before live App and permission checks,
-  even if verification later fails.
+  even if verification later fails. Only the App's default permissions, for a call that
+  names none, are read before that: if they cannot be read, nothing is charged.
+- `429` `{"error":"too many GitHub token calls under an automatic approval: …"}` with a
+  `Retry-After` header: no live grant covers the call, and the agent has made 10 such
+  calls (by default) in the last 10 minutes that checked an automatic approval, refused
+  and failed ones included. This limit is apart from the one on new requests.
+- `429` `{"error":"too many GitHub token calls: …"}` with a `Retry-After` header: the agent
+  has made 600 calls that the device cache may answer (`?cache=reuse`, `?cache=refresh` or
+  `POST /v1/github-read-token`) or that name no permissions within a minute, over all its
+  sessions.
 - `503` `{"error":"GitHub could not issue a token; try again later"}`, or `{"error":"secret
   backend unavailable"}`. Nothing GitHub said is passed on.
 - `500`: no token, as with an entry that cannot be written to the audit log.
@@ -1181,7 +1248,8 @@ The broker's SSH CA signed the request's `public_key` into `certificate`
 
    ```sh
    ssh -F /dev/null -o IdentityAgent=<grant agent socket> -o IdentityFile=none \
-     -o UserKnownHostsFile=<grant dir>/known_hosts -o StrictHostKeyChecking=yes \
+     -o UserKnownHostsFile=<grant dir>/known_hosts -o GlobalKnownHostsFile=/dev/null \
+     -o StrictHostKeyChecking=yes \
      -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
      -o ForwardAgent=no -p <port> -- <user>@<host> [command]
    ```
@@ -1212,7 +1280,8 @@ credential that never leaves the broker. To use it:
 
    ```sh
    ssh -F /dev/null -o IdentityAgent=<grant agent socket> -o IdentityFile=none \
-     -o UserKnownHostsFile=<grant dir>/known_hosts -o StrictHostKeyChecking=yes \
+     -o UserKnownHostsFile=<grant dir>/known_hosts -o GlobalKnownHostsFile=/dev/null \
+     -o StrictHostKeyChecking=yes \
      -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
      -o ForwardAgent=no -p <relay_port> -- <target>@<relay_host> [command]
    ```
@@ -1240,8 +1309,8 @@ grant covers; pick the grant whose scope covers the call.
 | Field | Type | Meaning |
 |-------|------|---------|
 | `method` | string | HTTP method, one of the grant's `methods`. |
-| `url` | string | Absolute URL: `https`, exactly the grant's `origin`, a path under `path_prefix` on a segment boundary. Printable ASCII, no spaces, no user info, no fragment; the path has no `.` or `..` segments, `//`, `;`, `\` or encoded separators (`%2e`, `%2f`, `%5c`, `%3b`, `%25`, `%c0`, `%c1`, `%u`, any case). The query is free. |
-| `headers` | array | Request headers, as `[name, value]` pairs: `[["Content-Type","application/json"]]`, at most 100. Not allowed: `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`, the grant's `header`, `Accept-Encoding`, `Range`, `If-Range`, method and URL override headers, forwarding, host-override and client-address headers (`Forwarded`, `Via`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`, `X-Real-IP`, `X-Host`, `X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `*-Client-IP`, `*-Connecting-IP`), and any name or value with CR, LF or NUL. |
+| `url` | string | Absolute URL: `https`, exactly the grant's `origin`, a path under `path_prefix` on a segment boundary. Printable ASCII, no spaces, no user info, no fragment; the path has no `.` or `..` segments, `//`, `;`, `\` or encoded separators (`%2e`, `%2f`, `%5c`, `%3b`, `%25`, any case), no `%` without two hex digits and no escapes that decode to a control character or to other than UTF-8. The query is free. |
+| `headers` | array | Request headers, as `[name, value]` pairs: `[["Content-Type","application/json"]]`, at most 100. Not allowed: `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`, the grant's `header`, `Accept-Encoding`, `Range`, `If-Range`, `Request-Range`, `A-IM`, `Accept-Charset`, a `charset` other than `utf-8`, `utf8` or `us-ascii` in `Accept` or `Content-Type`, method and URL override headers, forwarding, host-override and client-address headers (`Forwarded`, `Via`, `X-Forwarded-*`, `X-Original-*`, `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`, `X-Real-IP`, `X-Host`, `X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `*-Client-IP`, `*-Connecting-IP`), and any name or value with CR, LF or NUL. Names are compared with every character but letters and digits read as `-`. |
 | `body_b64` | string or null | The request body, **standard base64** (RFC 4648 alphabet with `+` and `/`, `=` padding, no line breaks, no whitespace), at most 1 MiB once decoded. Absent or `null` for no body. |
 
 ```json
@@ -1274,7 +1343,9 @@ Errors:
 - `404` `{"error":"not found"}`: unknown id, or another agent's grant.
 - `409`: the grant cannot be used: `grant revoked`, `grant expired`,
   `grant is not for API access`, `policy changed; request access again` (the
-  owner changed the secret's policy after approval), or, when this happens
+  owner changed the secret's policy after approval; for a device's standing read it is
+  `policy changed; revoke this grant, then request access again`, as asking again gives
+  the same grant until it is revoked or ends), or, when this happens
   while the call is out, `grant revoked during the call` / `grant expired
   during the call` (the call is stopped and nothing of its response is returned).
   Its outcome upstream is unknown: the upstream may have acted on it, so do not
@@ -1286,16 +1357,36 @@ Errors:
   owner was told`: the grant has used its calls for this UTC day (10000 by default, set by
   the owner with `WARDEN_PROXY_MAX_CALLS_PER_DAY`). Every further call on it fails the same
   way until 00:00 UTC, so do not retry before then. Stop and tell the person. Other grants
-  are not affected. Only calls that were sent count; a call refused before it started (a
-  400, a 409 before it started, or the concurrent-call 429 above) does not use the budget.
+  are not affected. A call is counted once it has passed every check, just before its start
+  is recorded. One refused before that uses none of the budget: a 400, a changed secret, a
+  grant already over, a device's GET that is not the exact one approved (403), the secret
+  backend unavailable (503), or the concurrent-call 429 above. A counted call stays counted
+  even if it then fails before it reaches the API: its start could not be recorded, the
+  grant ended meanwhile, or the API could not be reached.
 - `502`, `504`: the upstream failed, timed out (30 s per call), sent a
-  compressed or oversized (over 1 MiB by default) response; the message is
+  compressed, partial or oversized (over 1 MiB by default) response, or one in a charset the
+  broker cannot check for the secret; the message is
   fixed and never quotes the upstream.
 - `503` `grant state unavailable during the call`: the broker could not read the
   grant for 10 s while the call was out, so it stopped the call. Its outcome
-  upstream is unknown, as above. The grant may still be good, so a client that
+  upstream is unknown. The grant may still be good, so a client that
   retries 503s must not retry this one blindly. `warden http` exits 8 for it.
+- `503` `grant state unavailable`, without `during the call`: the broker could not read
+  the grant while it was still connecting to the upstream. Nothing was sent.
 - `500`, `503`, and section 5.
+
+**Whether the call may have taken effect.** Once the broker has connected to the
+upstream, the upstream may act on the call whatever the agent gets back. From then on,
+every error says so, whatever its status: it ends in `; the call may have taken effect:
+find out before repeating it`, or, for a grant that ended, in `during the call`. The
+broker says it for every method, because it cannot know what a request does: a call that
+only reads can simply be repeated. An error without either was given before anything was
+sent, such as `upstream unreachable`, or `grant revoked` or `grant state unavailable`
+while the broker was still connecting. A broker up to 0.27 adds the sentence to none of
+its errors, so there a `500`, `502`, `503` or `504` leaves it open. So does an answer
+that never reaches the client, one that is not in the format above, such as a gateway's
+error page, or a 5xx from a gateway between the client and the broker, whatever its
+format.
 
 Every call is recorded in the broker's audit log (method, origin and path,
 never the query; status, size, redactions).
@@ -1353,16 +1444,29 @@ answers `200` with `{"grant_id","tag","object","commit"}`, where `object` is the
 object. Each step is done once: the broker records it as used before it acts, and a repeat is
 refused even when the first attempt failed, so the agent asks the owner again.
 
+A step takes the broker up to 45 seconds, and a few more when it waits to write its audit log. A
+client waits at least 60 seconds for the answer of each of the three steps. The broker finishes a
+step whose client has gone. So a client that gets no answer, or one it cannot read, does not know
+whether the step was done: it checks the release on GitHub and does not repeat the step. The CLI up
+to 0.27.0 waits 50 seconds.
+
 | Status | Body | Meaning |
 |---|---|---|
 | `403` | `no active release grant for this agent` | No grant for this release, or it ended or was revoked |
-| `409` | `this step of the release was already done` | The tag step was used |
+| `409` | `this step of the release was already used, and it may not have finished; check the release on GitHub, and if the step is still to do, ask the owner for a new release grant` | The tag step was used, whatever became of it |
+| `409` | `another call for this release is still running, and this one used nothing; once it has finished, check the release on GitHub before you call again` | The steps of a grant run one at a time. The other call may be an earlier one for this same step |
 | `409` | `this step is not part of the approved release` | The tag was already in place when the owner approved |
 | `409` | `policy changed; request access again` | The release key or the release App is no longer the one the owner approved |
 | `409` | `the tag already exists`, `the approved commit is not on the repository's default branch` | GitHub no longer matches what the owner approved; nothing was used |
 | `400` | `releases are not configured on this broker` | No release key for the repository, or no release App |
-| `502` | `GitHub did not create the tag that was signed` | The tag object GitHub made had another id than the one signed; no ref was created |
-| `503` | `GitHub could not complete the step; try again later` | GitHub failed; if it failed after the claim, the step stays used |
+| `403` | `no active release grant for this agent: it ended before the step changed GitHub` | The grant was revoked or ended after the claim |
+| `409` | `the broker could not write the start of the step to its audit log, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | The step was claimed and stays used |
+| `409` | `the broker could not sign for the step, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | The step was claimed and stays used |
+| `409` | `GitHub did not create the tag that was signed, so no tag was put in place, and the step is used; do not call again, ask the owner for a new release grant` | The tag object GitHub made had another id than the one signed; no ref was created |
+| `409` | `the tag was created, but the broker could not write that to its audit log, and the step is used; do not call again, tell the owner` | The tag exists. Only its audit entry is missing |
+| `409` | `GitHub could not complete the step, and the step is used; do not call again, check on GitHub what was done, then ask the owner for a new release grant` | GitHub failed, or did not answer in time, after the claim. It may have done part of the step, or all of it |
+| `409` | `the broker failed during the step, which is used and may have taken effect; do not call again, check the release on GitHub and tell the owner` | An internal error of the broker after the claim. It records `release_step_failed` |
+| `503` | `the checks before the step did not finish: GitHub could not be read, or the time ran out; nothing was used, try again later` | GitHub failed, or the broker could not claim the step in time |
 
 #### `POST /v1/release/manifest`
 
@@ -1394,14 +1498,21 @@ uses nothing, so the agent may fix the manifest or create the draft and call aga
 | Status | Body | Meaning |
 |---|---|---|
 | `403` | `no active release grant for this agent` | No grant for this release, or it ended or was revoked |
-| `409` | `this step of the release was already done` | The manifest step was used |
+| `409` | `this step of the release was already done` | The manifest was signed and attached |
+| `409` | `this step of the release was already used, and it may not have finished; check the release on GitHub, and if the step is still to do, ask the owner for a new release grant` | The manifest step was used and did not finish |
+| `409` | `another call for this release is still running, and this one used nothing; once it has finished, check the release on GitHub before you call again` | The steps of a grant run one at a time. The other call may be an earlier one for this same step |
 | `409` | `this step is not part of the approved release` | The grant has no manifest step |
 | `409` | `policy changed; request access again` | The release key or the release App is no longer the one the owner approved |
 | `409` | `the tag has no draft release`, `the release is already published` | Nothing was used; create the draft, then call again |
 | `400` | `the request body is not valid`, or a message naming the rule the manifest broke (and a line number) | Nothing was used; the message never quotes the manifest |
 | `400` | `releases are not configured on this broker` | No release key for the repository, or no release App |
-| `500` | `signing the manifest failed` | The step was claimed and stays used |
-| `503` | `GitHub could not complete the step; try again later` | GitHub failed; if it failed after the claim, the step stays used |
+| `403` | `no active release grant for this agent: it ended before the step changed GitHub` | The grant was revoked or ended after the claim |
+| `409` | `the broker could not write the start of the step to its audit log, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | The step was claimed and stays used |
+| `409` | `the broker could not sign for the step, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | The step was claimed and stays used |
+| `409` | `the manifest was signed and attached to the draft, but the broker could not record that, and the step is used; do not call again, tell the owner` | Both files are on the draft. If the broker did not keep their digests, it refuses to publish them |
+| `409` | `GitHub could not complete the step, and the step is used; do not call again, check on GitHub what was done, then ask the owner for a new release grant` | GitHub failed, or did not answer in time, after the claim. It may have done part of the step, or all of it |
+| `409` | `the broker failed during the step, which is used and may have taken effect; do not call again, check the release on GitHub and tell the owner` | An internal error of the broker after the claim. It records `release_step_failed` |
+| `503` | `the checks before the step did not finish: GitHub could not be read, or the time ran out; nothing was used, try again later` | GitHub failed, or the broker could not claim the step in time |
 
 #### `POST /v1/release/publish`
 
@@ -1417,10 +1528,19 @@ broker recorded when it attached them. A file someone replaced, a missing file, 
 does not report refuse the call. A refusal before the claim uses nothing. The grant ends when its
 last step is done.
 
+The publish sets the release's tag name to the approved tag. When GitHub gives no usable answer to
+it, the broker reads the release again, up to 5 times over 15 seconds, within the time of the step: it waits at most 12 seconds for the
+answer to the publish itself. A release that is public then is handled as any other, so the call can still answer `200`.
+
+A broker up to 0.27.0 answers `503` `GitHub could not complete the step; try again later` also when
+the step was used, and `this step of the release was already done` also for a step that failed. With
+such a broker, check the release on GitHub before believing either.
+
 | Status | Body | Meaning |
 |---|---|---|
 | `403` | `no active release grant for this agent` | No grant for this release, or it ended or was revoked |
-| `409` | `this step of the release was already done` | The publish step was used |
+| `409` | `this step of the release was already used, and it may not have finished; check the release on GitHub, and if the step is still to do, ask the owner for a new release grant` | The publish step was used, and the broker did not see it finish |
+| `409` | `another call for this release is still running, and this one used nothing; once it has finished, check the release on GitHub before you call again` | The steps of a grant run one at a time. The other call may be an earlier one for this same step |
 | `409` | `this step is not part of the approved release` | The grant does not publish |
 | `409` | `policy changed; request access again` | The release key or the release App is no longer the one the owner approved |
 | `409` | `the tag has no draft release`, `the release is already published` | Nothing was used |
@@ -1428,10 +1548,16 @@ last step is done.
 | `409` | `the manifest has not been signed` | The grant has a manifest step that did not finish; nothing was used |
 | `409` | `the draft's files are not the ones signed` | The manifest or its signature is missing from the draft or differs from what the broker attached; nothing was used |
 | `409` | `GitHub did not report the files' digests` | The files cannot be compared; nothing was used |
-| `409` | `the release was published, but its files or tag changed after they were checked; do not call again, tell the owner` | The release is public, but read back after the publish, its manifest, its signature or its tag differed from what the broker checked; the broker records it and tells the owner. The step is used |
+| `409` | `the release was published, but its files or tag changed, or could not be compared, after they were checked; do not call again, tell the owner` | The release is public, but read back after the publish, its tag name, its manifest, its signature or its tag differed from what the broker checked, or the broker could not compare them; the broker records it and tells the owner. The step is used |
+| `409` | `the release was published, but the broker could not write that to its audit log; do not call again, tell the owner` | The release is public and was as it was checked. Only its audit entry is missing. |
 | `400` | `the request body is not valid` | Nothing was used |
 | `400` | `releases are not configured on this broker` | No release key for the repository, or no release App |
-| `503` | `GitHub could not complete the step; try again later` | GitHub failed; if it failed after the claim, the step stays used |
+| `403` | `no active release grant for this agent: it ended before the step changed GitHub` | The grant was revoked or ended after the claim |
+| `409` | `the broker could not write the start of the step to its audit log, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | The step was claimed and stays used |
+| `409` | `GitHub did not publish the release: it is still a draft, and the step is used; ask the owner for a new release grant` | GitHub refused, or gave no usable answer, and the release was still a draft when the broker read it again |
+| `409` | `the release may have been published: GitHub gave no usable answer and the release could not be read again; do not call again, tell the owner` | The broker cannot tell. It records `release_publish_unconfirmed` and tells the owner. The step is used |
+| `409` | `the broker failed during the step, which is used and may have taken effect; do not call again, check the release on GitHub and tell the owner` | An internal error of the broker after the claim. It records `release_publish_unconfirmed` and tells the owner |
+| `503` | `the checks before the step did not finish: GitHub could not be read, or the time ran out; nothing was used, try again later` | GitHub failed, or the broker could not claim the step in time |
 
 ### GitHub token grants (`"kind":"github_token"`)
 
@@ -1501,7 +1627,8 @@ the App is installed on, though GitHub still lets it open a new issue on a publi
 the App is installed on, and to be assumed, open issues and comment on any public repository,
 installed or not. A client chooses the repository, and gets an extra permission only by naming it
 in `permissions`; it can never widen the grant's. Unlike the other kinds, this grant gives the agent a credential that outlives
-the grant: tokens last an hour, and revoking does not recall one. A client should keep the
+the grant: tokens last an hour, and neither revoking the grant nor its expiry recalls one,
+so a token can work for up to an hour past the grant's end. A client should keep the
 token only in memory or in a file only its user can read, mint another when less than 5
 minutes of it remain, and never log it. `warden` is a client of this:
 [GitHub tokens](agent-usage.md#github-tokens). Git runs it as `warden git-credential get`.
@@ -1563,31 +1690,31 @@ change the hash), `--path-as-is` stops curl from normalising the path, and
 `--globoff` keeps `[]{}` literal. warden's tests run this script, exactly as
 shown here, against a broker with Ed25519 and P-256 keys in an `ssh-agent`.
 
-A session with it (`jq` only for reading the answers):
+A session with it (`jq` only for reading the answers). Read the audience once, at
+setup, store it and check it is unchanged from then on. `warden-call GET /v1/grants`
+confirms enrollment with `[]`, the loop long-polls until the request is decided
+(each call is signed anew), and the last call ends the grant:
 
 ```sh
 export WARDEN_URL=https://warden.example.ts.net WARDEN_AGENT=build-bot
 export WARDEN_PUBKEY="$HOME/.ssh/warden-build-bot.pub"
-# Once, at setup; store it and check it is unchanged from then on:
 export WARDEN_AUDIENCE=$(curl -sS "$WARDEN_URL/v1/info" | jq -r .audience)
 
-warden-call GET /v1/grants                  # confirms enrollment: []
+warden-call GET /v1/grants
 
 printf '%s' '{"goal":"list open pull requests to triage issue 42","access":{"kind":"api","secret":"github"},"window":"15m"}' > req.json
 id=$(warden-call POST /v1/requests req.json | jq -r .id)
 
-# Long-poll until decided (each call is signed anew).
 while :; do
   state=$(warden-call GET "/v1/requests/$id?wait=30")
   [ "$(printf '%s' "$state" | jq -r .status)" = pending ] || break
 done
 grant=$(printf '%s' "$state" | jq -r .grant_id)
 
-# One API call through the grant.
 printf '%s' '{"method":"GET","url":"https://api.github.com/repos/alice/widgets/pulls","headers":[["Accept","application/vnd.github+json"]],"body_b64":null}' > call.json
 warden-call POST "/v1/grants/$grant/http" call.json | jq -r .body_b64 | openssl base64 -d -A
 
-warden-call POST "/v1/grants/$grant/revoke"  # done: end the grant
+warden-call POST "/v1/grants/$grant/revoke"
 ```
 
 A real client also handles `denied`, `expired`, `cancelled` and `error`

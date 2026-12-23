@@ -90,9 +90,8 @@ async fn api_grant() -> (TestBroker, String, Id) {
 /// the writer a revocation must get past.
 async fn other_writer_held(broker: &TestBroker, stall: &warden_broker::audit::AppendStall) {
     let passkeys = broker.state().passkeys.clone();
-    let now = broker.clock.now();
     drop(tokio::spawn(async move {
-        passkeys.create_enrollment_code(now).await
+        passkeys.create_enrollment_code().await
     }));
     stall.until_holding(1).await;
 }
@@ -188,7 +187,7 @@ async fn the_agent_revoke_command_path_commits_and_answers_with_appends_held() {
     other_writer_held(&broker, &stall).await;
 
     let pool = &broker.state().pool;
-    tokio::time::timeout(
+    let revoked = tokio::time::timeout(
         HANG,
         requests::revoke_agent(pool, &bot(), broker.clock.now()),
     )
@@ -201,7 +200,7 @@ async fn the_agent_revoke_command_path_commits_and_answers_with_appends_held() {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let written = tokio::time::timeout(
         HANG,
-        requests::write_entries_within(pool, &audit, &clock, SHORT_WRITE_WAIT),
+        requests::write_entries_within(pool, &audit, &revoked.entries, &clock, SHORT_WRITE_WAIT),
     )
     .await
     .expect("writing the entries waited for the audit log");

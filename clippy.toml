@@ -1,0 +1,2 @@
+# A test's output is captured by its harness, which never closes it.
+allow-print-in-tests = true

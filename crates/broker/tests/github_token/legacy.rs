@@ -4,6 +4,7 @@
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::github_app::GithubApi;
+use warden_broker::requests::{Clock as _, FAR_FUTURE};
 use warden_broker::testkit::TestBroker;
 use warden_broker::testkit::upstream::HttpsUpstream;
 use warden_broker_proto::github_token::NO_ACTIVE_GRANT;
@@ -61,6 +62,17 @@ async fn startup_ends_unscoped_grants() {
             .iter()
             .any(|e| e["grant_id"].is_null() && e["request_id"] == pending.as_str())
     );
+}
+
+#[tokio::test]
+async fn startup_on_an_unusable_clock_ends_unscoped_grants_too() {
+    let (broker, _key, _grant, _pending) = upgraded().await;
+    let requests = broker.state().requests.clone();
+    let now = broker.clock.now();
+    broker.clock.set(FAR_FUTURE);
+    assert_eq!(requests.end_unscoped_github().await.unwrap(), 2);
+    broker.clock.set(now);
+    assert_eq!(requests.end_unscoped_github().await.unwrap(), 0);
 }
 
 #[tokio::test]

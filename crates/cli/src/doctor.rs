@@ -9,7 +9,8 @@
 //! for it: whether the two versions are compatible is reported as
 //! could-not-check.
 
-mod github;
+pub mod github;
+mod signing;
 
 use anyhow::Error;
 use url::Url;
@@ -18,16 +19,13 @@ use warden_broker_proto::signing::PROTOCOL;
 use warden_broker_proto::{GrantAccess, InfoResponse};
 use zeroize::Zeroizing;
 
+use self::signing::{GIT_SIGNING, GitSigning, SigningState, git_signing_check, through_warden};
 use crate::client::{CallError, Client, fetch_info};
 use crate::config::{self, Config};
 use crate::hook;
-use crate::setup_git::current_value;
 
 /// What replaces a bearer key the broker echoed back.
 const REDACTED: &str = "[REDACTED]";
-
-/// The name of the check of git's signing setup.
-const GIT_SIGNING: &str = "git.signing";
 
 /// What the owner does when a check needs an earlier one to be fixed first.
 const FIX_EARLIER: &str = "Fix the failure above, then run doctor again.";
@@ -52,28 +50,6 @@ pub trait Probes {
     fn github_setup(&self) -> Result<github::GithubSetup, String>;
     /// Whether this agent has an active GitHub token grant.
     async fn github_grant(&self, config: &Config) -> Result<bool, CallError>;
-}
-
-/// Git's settings for signing, each unset if `None`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GitSigning {
-    /// `gpg.ssh.program`.
-    pub program: Option<String>,
-    /// `gpg.format`.
-    pub format: Option<String>,
-    /// `user.signingkey`.
-    pub key: Option<String>,
-    /// `commit.gpgsign`.
-    pub sign_commits: Option<String>,
-}
-
-/// What the broker says about signing for this agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SigningState {
-    /// Whether this agent has an active grant.
-    pub grant_active: bool,
-    /// The broker's public key. Only an agent with an active grant can ask.
-    pub public_key: Option<String>,
 }
 
 /// The real probes.
@@ -117,13 +93,7 @@ impl Probes for Live {
     }
 
     fn git_signing(&self) -> GitSigning {
-        let value = |name: &str| current_value(name).ok().flatten();
-        GitSigning {
-            program: value("gpg.ssh.program"),
-            format: value("gpg.format"),
-            key: value("user.signingkey"),
-            sign_commits: value("commit.gpgsign"),
-        }
+        signing::live_setup()
     }
 
     async fn signing_state(&self, config: &Config) -> Result<SigningState, CallError> {
@@ -275,76 +245,6 @@ async fn checks(probes: &impl Probes) -> Vec<Check> {
     ));
     checks.push(version_check());
     checks
-}
-
-/// Whether git is set to sign through warden.
-fn through_warden(git: &GitSigning) -> bool {
-    git.program.as_deref().is_some_and(|program| {
-        std::path::Path::new(program)
-            .file_name()
-            .is_some_and(|name| name == "warden")
-    })
-}
-
-/// The check of git's signing setup: if it goes through warden, that all of it is
-/// right, and that commits will work now. `state` is `None` when the broker was not
-/// asked.
-fn git_signing_check(git: &GitSigning, state: Option<Result<SigningState, CallError>>) -> Check {
-    const SETUP: &str = "Run `warden setup git`.";
-    if !through_warden(git) {
-        return Check::pass(
-            GIT_SIGNING,
-            "Git does not sign through warden here; `warden setup git` would set that up.",
-        );
-    }
-    if git.format.as_deref() != Some("ssh") {
-        return Check::fail(GIT_SIGNING, "gpg.format is not ssh.", SETUP);
-    }
-    if git.sign_commits.as_deref() != Some("true") {
-        return Check::fail(GIT_SIGNING, "commit.gpgsign is not on.", SETUP);
-    }
-    let state = match state {
-        None => {
-            return Check::could_not_check(
-                GIT_SIGNING,
-                "Not checked: the credential is not available.",
-                FIX_EARLIER,
-            );
-        }
-        Some(Err(CallError::Unavailable(reason) | CallError::CallStopped(reason))) => {
-            return Check::could_not_check(
-                GIT_SIGNING,
-                reason,
-                "Get the broker answering, then run doctor again. Commits fail until it does.",
-            );
-        }
-        Some(Err(e)) => {
-            return Check::fail(
-                GIT_SIGNING,
-                e.to_string(),
-                "Ask the owner whether commit signing is configured on the broker.",
-            );
-        }
-        Some(Ok(state)) => state,
-    };
-    let Some(public_key) = state.public_key.filter(|_| state.grant_active) else {
-        return Check::fail(
-            GIT_SIGNING,
-            "This agent has no active commit signing grant, so `git commit` fails.",
-            "Ask the owner: warden request signing --goal \"<why this agent commits>\"",
-        );
-    };
-    if git.key.as_deref() != Some(format!("key::{public_key}").as_str()) {
-        return Check::fail(
-            GIT_SIGNING,
-            "user.signingkey is not the key the broker signs with, so commits fail.",
-            SETUP,
-        );
-    }
-    Check::pass(
-        GIT_SIGNING,
-        "Git signs through warden, and this agent has an active grant.",
-    )
 }
 
 fn audience_check(config: &Config, info: Option<&InfoResponse>) -> Check {
@@ -598,6 +498,7 @@ mod tests {
             format: Some("ssh".to_owned()),
             key: Some("key::ssh-ed25519 AAAA".to_owned()),
             sign_commits: Some("true".to_owned()),
+            ..GitSigning::default()
         }
     }
 

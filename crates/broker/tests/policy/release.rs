@@ -1,12 +1,26 @@
 //! The release signing and release App items, against a wiremock Connect server.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::SeqCst;
+
+use axum::extract::Path;
+use axum::routing::get;
+use axum::{Json, Router};
+use secrecy::SecretString;
 use serde_json::{Value, json};
-use warden_broker::policy::{PolicyError, ReleaseAppProbe, ReleaseSigningProbe, SecretBackend};
+use tokio::sync::Barrier;
+use warden_broker::policy::{
+    CommitSigningProbe, OnePasswordConnect, PolicyError, RELEASE_UNREADABLE, ReleaseAppProbe,
+    ReleaseSigningProbe, SAME_AS_RELEASE, SecretBackend,
+};
 use warden_broker::testkit::github_app::{APP_ID, RSA2048_PKCS8};
 use warden_broker_proto::release::RepoName;
 use wiremock::MockServer;
 
-use crate::{VAULT_ID, backend, connect_mock, ed25519_openssh, mount_item, mount_items};
+use crate::{
+    THROWAWAY_RSA_PKCS8, VAULT_ID, backend, connect_mock, ed25519_openssh, mount_item, mount_items,
+};
 
 fn repo(name: &str) -> RepoName {
     RepoName::try_from(name.to_owned()).unwrap()
@@ -29,7 +43,7 @@ fn field(label: &str, value: &str) -> Value {
     json!({"id": format!("x{}", label.len()), "type": "CONCEALED", "label": label, "value": value})
 }
 
-fn signing_item(id: &str, repository: &str, private: &str) -> Value {
+pub(crate) fn signing_item(id: &str, repository: &str, private: &str) -> Value {
     json!({
         "id": id, "title": format!("item-{id}"), "vault": {"id": VAULT_ID},
         "tags": ["warden:release-signing"],
@@ -361,6 +375,119 @@ async fn the_probe_fails_on_the_commit_signing_key() {
 }
 
 #[tokio::test]
+async fn the_commit_signing_probe_fails_on_a_shared_or_unreadable_release_key() {
+    let commit = ed25519_openssh();
+    for (release, reason) in [
+        (commit.as_str(), SAME_AS_RELEASE),
+        ("not a key", RELEASE_UNREADABLE),
+    ] {
+        let items = [("rs1", "example-owner/one", release.to_owned())];
+        let server = with_signing_items_and_commit_key(&items, &commit).await;
+        assert_eq!(
+            backend(&server).probe_commit_signing().await,
+            CommitSigningProbe::Invalid(reason.to_owned())
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_signature_reads_the_item_list_once() {
+    let items: Vec<(String, String)> = (0..3)
+        .map(|i| (format!("rs{i}"), format!("example-owner/repo-{i}")))
+        .collect();
+    let items: Vec<(&str, &str, String)> = items
+        .iter()
+        .map(|(id, repository)| (id.as_str(), repository.as_str(), ed25519_openssh()))
+        .collect();
+    let commit = ed25519_openssh();
+    let server = with_signing_items_and_commit_key(&items, &commit).await;
+    let (key, release_keys) = backend(&server)
+        .commit_signing_key_and_release_keys()
+        .await
+        .unwrap();
+    let commit = ssh_key::PrivateKey::from_openssh(&commit).unwrap();
+    assert!(key.is_same_key_as(commit.public_key()));
+    assert_eq!(release_keys.unwrap().len(), 3);
+    let requests = server.received_requests().await.unwrap();
+    let lists = requests
+        .iter()
+        .filter(|r| r.url.path().ends_with("/items"))
+        .count();
+    assert_eq!(lists, 1);
+    assert_eq!(requests.len(), 6, "vault lookup, item list, four items");
+}
+
+#[tokio::test]
+async fn a_signature_tells_a_missing_commit_key_from_a_bad_release_key() {
+    let bad = [("rs1", "example-owner/one", "not a key".to_owned())];
+    let server = with_signing_items(&bad).await;
+    let err = backend(&server)
+        .commit_signing_key_and_release_keys()
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PolicyError::NoCommitSigningKey), "{err:?}");
+
+    let server = with_signing_items_and_commit_key(&bad, &ed25519_openssh()).await;
+    let (_, release_keys) = backend(&server)
+        .commit_signing_key_and_release_keys()
+        .await
+        .unwrap();
+    assert!(
+        matches!(release_keys, Err(PolicyError::ReleaseKey(_))),
+        "{release_keys:?}"
+    );
+}
+
+/// A Connect server with `count` release signing items that answers a read of one only
+/// once `together` reads are waiting. Also returns the most reads it saw waiting.
+async fn connect_answering_in_groups(
+    count: usize,
+    together: usize,
+) -> (OnePasswordConnect, Arc<AtomicUsize>) {
+    let ids: Vec<String> = (0..count).map(|i| format!("rs{i}")).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let list = summaries("warden:release-signing", &ids);
+    let (waiting, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let barrier = Arc::new(Barrier::new(together));
+    let seen = Arc::clone(&most);
+    let item = move |Path((_, id)): Path<(String, String)>| async move {
+        seen.fetch_max(waiting.fetch_add(1, SeqCst) + 1, SeqCst);
+        barrier.wait().await;
+        waiting.fetch_sub(1, SeqCst);
+        let repository = format!("example-owner/{id}");
+        Json(signing_item(&id, &repository, &ed25519_openssh()))
+    };
+    let router = Router::new()
+        .route(
+            "/v1/vaults",
+            get(async || Json(json!([{"id": VAULT_ID, "name": "Warden"}]))),
+        )
+        .route(
+            "/v1/vaults/{vault}/items",
+            get(async move || Json(list.clone())),
+        )
+        .route("/v1/vaults/{vault}/items/{id}", get(item));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let connect = OnePasswordConnect::new(
+        url.parse().unwrap(),
+        SecretString::from("test-token"),
+        "Warden".to_owned(),
+    );
+    (connect, most)
+}
+
+#[tokio::test]
+async fn release_items_are_read_four_at_a_time() {
+    // Read one by one, the first would never be answered.
+    let (connect, most) = connect_answering_in_groups(8, 4).await;
+    let keys = connect.release_signing_public_keys().await.unwrap();
+    assert_eq!(keys.len(), 8);
+    assert_eq!(most.load(SeqCst), 4);
+}
+
+#[tokio::test]
 async fn the_release_app_probe_fails_on_two_items() {
     let server = connect_mock().await;
     mount_items(
@@ -405,6 +532,113 @@ async fn the_release_app_probe_reports_the_app_id() {
         backend(&server).probe_release_app().await,
         ReleaseAppProbe::Loaded { app_id } if app_id == APP_ID
     ));
+}
+
+/// The field an agents' App item has beside its id and key, unless a test says another.
+const INSTALLATION: (&str, &str) = ("installation_id", "456");
+
+/// A vault with one release App and one agents' App, each an App id and a private key,
+/// the latter with the field `also` too.
+async fn release_and_agent_app(
+    release: (&str, &str),
+    agent: (&str, &str),
+    also: (&str, &str),
+) -> MockServer {
+    let server = connect_mock().await;
+    let list = json!([
+        summaries("warden:github-release-app", &["ra1"])[0],
+        summaries("warden:github-app", &["ga1"])[0],
+    ]);
+    mount_items(&server, &list).await;
+    let ids = |(app_id, key)| vec![field("app_id", app_id), field("private_key", key)];
+    mount_item(
+        &server,
+        "ra1",
+        &json!({"id": "ra1", "fields": ids(release)}),
+    )
+    .await;
+    let mut fields = ids(agent);
+    fields.push(field(also.0, also.1));
+    mount_item(&server, "ga1", &json!({"id": "ga1", "fields": fields})).await;
+    server
+}
+
+/// Why the release App is refused, by a request and by doctor alike.
+async fn release_app_refusal(server: &MockServer) -> String {
+    let policy = backend(server);
+    let refused = policy.release_app(&repo("example-owner/one")).await;
+    let Err(PolicyError::ReleaseApp(reason)) = refused else {
+        panic!("expected a refused release App, got {refused:?}");
+    };
+    assert_eq!(
+        policy.probe_release_app().await,
+        ReleaseAppProbe::Invalid(reason.clone())
+    );
+    reason
+}
+
+#[tokio::test]
+async fn the_agents_app_is_refused_as_the_release_app() {
+    let key = std::str::from_utf8(RSA2048_PKCS8).unwrap();
+    for (what, release, agent) in [
+        ("same id", ("123", key), ("123", THROWAWAY_RSA_PKCS8)),
+        (
+            "same id, other case",
+            ("Iv1.AB", key),
+            ("Iv1.ab", THROWAWAY_RSA_PKCS8),
+        ),
+        // One item holds the App's number and the other its client id.
+        ("same key", ("123", key), ("Iv1.ab", key)),
+    ] {
+        let server = release_and_agent_app(release, agent, INSTALLATION).await;
+        let reason = release_app_refusal(&server).await;
+        assert!(reason.contains("agents"), "{what}: {reason}");
+        assert!(!reason.contains("PRIVATE KEY"), "{what}: {reason}");
+    }
+}
+
+#[tokio::test]
+async fn an_agents_app_that_cannot_be_read_refuses_the_release_app() {
+    let key = std::str::from_utf8(RSA2048_PKCS8).unwrap();
+    let agent = ("456", "invalid-pem-marker");
+    let server = release_and_agent_app(("123", key), agent, INSTALLATION).await;
+    let reason = release_app_refusal(&server).await;
+    assert!(reason.contains("cannot be read"), "{reason}");
+    assert!(!reason.contains("invalid-pem-marker"), "{reason}");
+}
+
+#[tokio::test]
+async fn a_release_app_apart_from_the_agents_app_loads() {
+    let key = std::str::from_utf8(RSA2048_PKCS8).unwrap();
+    let agent = ("456", THROWAWAY_RSA_PKCS8);
+    let server = release_and_agent_app(("123", key), agent, INSTALLATION).await;
+    let policy = backend(&server);
+    let app = policy.release_app(&repo("example-owner/one")).await;
+    assert_eq!(app.unwrap().app_id(), "123");
+}
+
+/// Only the id and the key are compared: what else is wrong with the agents' item is
+/// for token requests to refuse.
+#[tokio::test]
+async fn an_agents_app_item_wrong_elsewhere_still_compares() {
+    let key = std::str::from_utf8(RSA2048_PKCS8).unwrap();
+    for also in [
+        ("extra_permissions", ""),
+        ("default_permissions", "no-such-permission"),
+        ("installation_id", "not-a-number"),
+    ] {
+        let agent = ("456", THROWAWAY_RSA_PKCS8);
+        let server = release_and_agent_app(("123", key), agent, also).await;
+        let app = backend(&server)
+            .release_app(&repo("example-owner/one"))
+            .await;
+        assert_eq!(app.expect(also.0).app_id(), "123");
+
+        let agent = ("123", THROWAWAY_RSA_PKCS8);
+        let server = release_and_agent_app(("123", key), agent, also).await;
+        let reason = release_app_refusal(&server).await;
+        assert!(reason.contains("also the agents'"), "{}: {reason}", also.0);
+    }
 }
 
 async fn routed_apps(entries: &[(&str, &[&str], &str)]) -> MockServer {

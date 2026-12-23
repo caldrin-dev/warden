@@ -4,24 +4,23 @@
 use std::time::{Duration, Instant};
 
 use warden_broker::testkit::wait::HANG;
-use warden_broker_proto::{ApiGrant, RequestStatus};
+use warden_broker::testkit::{CapturingNotifier, TestBroker};
+use warden_broker_proto::{ApiGrant, Id, RequestStatus, Window};
+use zeroize::Zeroizing;
 
-use super::{CallError, check_scope_not_wider, next_retry_delay, wait_for_decision};
+use super::{
+    CallError, GaveUp, check_scope_not_wider, next_retry_delay, revoke_uninstalled, signing_line,
+    wait_for_decision, withdraw_after_interrupt,
+};
+use crate::client::{Auth, Client};
+use crate::{EXIT_ERROR, EXIT_EXPIRED, EXIT_INTERRUPTED};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn interrupt_after_approval_revokes_the_grant() {
-    use warden_broker::testkit::{CapturingNotifier, TestBroker};
-    use warden_broker_proto::Window;
-    use zeroize::Zeroizing;
-
-    use super::withdraw_after_interrupt;
-    use crate::EXIT_INTERRUPTED;
-    use crate::client::Client;
-
     let broker = TestBroker::new().await;
     let key = broker.add_agent("bot").await;
     let urls = broker.spawn_behind_serve().await;
-    let client = Client::new(&urls.api, crate::client::Auth::Bearer(Zeroizing::new(key))).unwrap();
+    let client = Client::new(&urls.api, Auth::Bearer(Zeroizing::new(key))).unwrap();
     let req = TestBroker::pi_request("restart the backup job", Window::M30);
     let created = client.create(&req).await.unwrap();
     let token = CapturingNotifier::token(&broker.capture.next().await);
@@ -116,7 +115,10 @@ async fn refusal_ends_the_wait_at_once() {
         Ok(RequestStatus::Denied),
     ]);
     let got = wait_for_decision(poll, soon(), Duration::from_millis(1)).await;
-    assert_eq!(got, Err("broker refused (404 Not Found)".to_owned()));
+    let refused = GaveUp::Refused("broker refused (404 Not Found)".to_owned());
+    assert_eq!(refused.to_string(), "broker refused (404 Not Found)");
+    assert_eq!(refused.exit_code(), EXIT_ERROR);
+    assert_eq!(got, Err(refused));
     assert_eq!(calls.get(), 2);
 }
 
@@ -125,15 +127,57 @@ async fn deadline_ends_retries() {
     let (poll, _) = scripted(Vec::new());
     let deadline = Instant::now() + Duration::from_millis(30);
     let got = wait_for_decision(poll, deadline, Duration::from_millis(1)).await;
-    assert_eq!(got, Err("no decision within 11 minutes".to_owned()));
+    // The owner did not answer: the code of an expired request.
+    assert_eq!(got, Err(GaveUp::NoDecision));
+    assert_eq!(GaveUp::NoDecision.exit_code(), EXIT_EXPIRED);
+    assert_eq!(
+        GaveUp::NoDecision.to_string(),
+        "no decision within 11 minutes"
+    );
 
     let always_down = || std::future::ready(Err(CallError::Unavailable("down".to_owned())));
     let started = Instant::now();
     let got = wait_for_decision(always_down, started + Duration::from_millis(50), HANG).await;
-    assert_eq!(got, Err("no decision within 11 minutes".to_owned()));
+    // Nobody knows whether the owner answered: an error.
+    let down = GaveUp::Unreachable("down".to_owned());
+    assert_eq!(down.exit_code(), EXIT_ERROR);
+    assert_eq!(
+        down.to_string(),
+        "no decision seen within 11 minutes (down)"
+    );
+    assert_eq!(got, Err(down));
     // The pause before a retry never runs past the deadline: a full pause would
     // last until HANG.
     assert!(started.elapsed() < HANG);
+}
+
+/// The broker's fingerprint is printed without the characters that could rewrite
+/// or reorder what the terminal shows.
+#[test]
+fn signing_line_is_safe_to_print() {
+    let line = signing_line("SHA256:ab\u{9b}2J\u{202e}cd\u{1b}[31m");
+    assert!(!line.contains(['\u{9b}', '\u{202e}', '\u{1b}']), "{line:?}");
+    assert!(signing_line("SHA256:abcd").contains("with key SHA256:abcd until"));
+}
+
+/// A grant that could not be revoked is named, with the command to end it.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_install_names_the_grant_it_could_not_revoke() {
+    let broker = TestBroker::new().await;
+    let key = broker.add_agent("bot").await;
+    let urls = broker.spawn_behind_serve().await;
+    let client = Client::new(&urls.api, Auth::Bearer(Zeroizing::new(key))).unwrap();
+    let unknown = Id::random();
+    let failure = anyhow::anyhow!("cannot run ssh-agent");
+    let session = "release-work".parse().unwrap();
+    let error = revoke_uninstalled(&client, &unknown, Some(&session), &failure).await;
+    let said = error.to_string();
+    assert!(said.starts_with("cannot run ssh-agent; "), "{said}");
+    // Without the label, `warden revoke` would take it for another session's.
+    let command = crate::revoke::command(&unknown, Some(&session));
+    assert!(command.contains("--session"), "{command}");
+    assert!(said.contains(&format!("`{command}`")), "{said}");
+    assert!(said.contains("may still be live"), "{said}");
 }
 
 fn api_grant(methods: &[&str], prefix: &str) -> ApiGrant {

@@ -16,6 +16,11 @@ use warden_broker::testkit::upstream::BINARY_BODY;
 use warden_broker::testkit::{CapturingNotifier, HttpsUpstream, TestBroker};
 use warden_broker_proto::Window;
 
+#[path = "e2e_http/closed_output.rs"]
+mod closed_output;
+#[path = "e2e_http/local_failures.rs"]
+mod local_failures;
+
 const SECRET_NAME: &str = "svc";
 const SECRET: &str = "s3cr3t-api-token-0123456789";
 
@@ -605,15 +610,56 @@ async fn e2e_request_cancel() {
     let history = s.broker.state().requests.history(10).await.unwrap();
     let statuses: Vec<&str> = history.iter().map(|e| e.status.as_str()).collect();
     assert_eq!(statuses, ["cancelled", "cancelled"]);
-    assert!(
-        s.broker
-            .state()
-            .requests
-            .active_grants()
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let live = s.broker.state().requests.active_grants().await.unwrap();
+    assert_eq!(live.ids().count(), 0);
+}
+
+/// A harness ends a command with SIGTERM: like Ctrl-C, it withdraws the request
+/// rather than leave the owner one nobody waits for.
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_sigterm_withdraws_the_request_like_ctrl_c() {
+    use std::io::Read as _;
+
+    let s = setup().await;
+    let mut child = spawn_request(&s.cli, &[]);
+    let mut stderr = wait_for_waiting_line(&mut child).await;
+    rustix::process::kill_process(
+        rustix::process::Pid::from_child(&child),
+        rustix::process::Signal::TERM,
+    )
+    .unwrap();
+    let out = tokio::task::spawn_blocking(move || child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut rest = String::new();
+    stderr.read_to_string(&mut rest).unwrap();
+    assert_eq!(out.status.code(), Some(130), "{rest}");
+    assert!(rest.contains("cancelled"), "{rest}");
+    let history = s.broker.state().requests.history(10).await.unwrap();
+    let statuses: Vec<&str> = history.iter().map(|e| e.status.as_str()).collect();
+    assert_eq!(statuses, ["cancelled"]);
+}
+
+/// The harness may be gone, and its end of stderr with it, when the signal comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_sigterm_withdraws_the_request_when_stderr_is_closed() {
+    let s = setup().await;
+    let mut child = spawn_request(&s.cli, &[]);
+    drop(wait_for_waiting_line(&mut child).await);
+    rustix::process::kill_process(
+        rustix::process::Pid::from_child(&child),
+        rustix::process::Signal::TERM,
+    )
+    .unwrap();
+    let out = tokio::task::spawn_blocking(move || child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(130));
+    let history = s.broker.state().requests.history(10).await.unwrap();
+    let statuses: Vec<&str> = history.iter().map(|e| e.status.as_str()).collect();
+    assert_eq!(statuses, ["cancelled"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

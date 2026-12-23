@@ -1,13 +1,14 @@
 //! The commands that use what is set up here: `warden ssh`, `warden http`,
-//! `warden status`, `warden revoke` and `warden setup git`.
+//! `warden status` and `warden setup git`.
 
 use anyhow::{Context as _, Result};
+use warden_broker_proto::output::{Stream, println};
 use warden_broker_proto::{Id, SecretName, TargetName};
 
 use crate::client::CallError;
 use crate::{
-    EXIT_CALL_STOPPED, EXIT_HTTP_FAIL, EXIT_NO_GRANT, EXIT_REVOKED, Exit, agent, client,
-    github_token, guidance, http, local_time, recover, setup_git, ssh, unix_now,
+    EXIT_CALL_STOPPED, EXIT_HTTP_FAIL, EXIT_NO_GRANT, EXIT_REVOKED, Exit, agent, client, guidance,
+    http, local_time, recover, setup_git, ssh, unix_now,
 };
 
 pub(crate) async fn run_setup_git(local: bool) -> Result<()> {
@@ -22,9 +23,7 @@ pub(crate) async fn run_setup_git(local: bool) -> Result<()> {
 
 pub(crate) fn run_ssh(target: &TargetName, command: &[String]) -> Result<()> {
     let grants = agent::grants_dir()?;
-    let Some(grant) = ssh::active_grant(&grants, target, unix_now()) else {
-        return Err(Exit::new(EXIT_NO_GRANT, guidance::no_ssh_grant(target)).into());
-    };
+    let grant = ssh::active_grant(&grants, target, unix_now())?;
     let args = ssh::ssh_args(&grant, command)?;
     Err(ssh::exec(&args)).context("cannot run ssh")
 }
@@ -63,21 +62,13 @@ pub(crate) async fn run_http(call: HttpCall, include: bool, fail: bool) -> Resul
         Ok(resp) => resp,
         Err(CallError::Revoked(message)) => {
             // The owner ended it elsewhere: the local record is dead weight.
-            http::discard(&grant.grant_id)?;
-            return Err(Exit::new(
-                EXIT_REVOKED,
-                guidance::api_grant_revoked(&grant.grant_id, secret, &message),
-            )
-            .into());
+            let told = guidance::api_grant_revoked(&grant.grant_id, secret, &message);
+            return Err(Exit::new(EXIT_REVOKED, forget(&grant.grant_id, told)).into());
         }
         Err(CallError::Expired(message)) => {
             // The local clock thought it live: the record is dead weight.
-            http::discard(&grant.grant_id)?;
-            return Err(Exit::new(
-                EXIT_NO_GRANT,
-                guidance::api_grant_expired(&grant.grant_id, secret, &message),
-            )
-            .into());
+            let told = guidance::api_grant_expired(&grant.grant_id, secret, &message);
+            return Err(Exit::new(EXIT_NO_GRANT, forget(&grant.grant_id, told)).into());
         }
         Err(CallError::CallStopped(message)) => {
             // The grant may well still be good: its record stays.
@@ -90,20 +81,40 @@ pub(crate) async fn run_http(call: HttpCall, include: bool, fail: bool) -> Resul
         Err(e) => return Err(e.into()),
     };
     let reply = http::decode(&resp)?;
-    http::emit(
+    let written = http::emit(
         &reply,
         include,
         &mut std::io::stdout().lock(),
-        &mut std::io::stderr().lock(),
-    )?;
-    if fail && reply.status >= 400 {
-        return Err(Exit::new(
+        // Headers nobody can read do not hold back the body.
+        &mut Stream::Stderr,
+    );
+    let failed = fail && reply.status >= 400;
+    match written {
+        Err(e) => {
+            let message = guidance::api_answer_not_written(reply.status, &format!("{e:#}"));
+            if failed {
+                Err(Exit::new(EXIT_HTTP_FAIL, message).into())
+            } else {
+                Err(anyhow::anyhow!(message))
+            }
+        }
+        Ok(()) if failed => Err(Exit::new(
             EXIT_HTTP_FAIL,
             format!("the server answered with status {}", reply.status),
         )
-        .into());
+        .into()),
+        Ok(()) => Ok(()),
     }
-    Ok(())
+}
+
+/// Delete the record of the ended grant `grant`, and give back `message`, what the
+/// agent is told about the end. That matters more than a failure to delete, which is
+/// added to it: the record is only dead weight.
+fn forget(grant: &Id, message: String) -> String {
+    match http::discard(grant) {
+        Ok(_) => message,
+        Err(e) => format!("{message}\nAlso, the local record of the grant stays: {e:#}"),
+    }
 }
 
 pub(crate) async fn status() -> Result<()> {
@@ -131,8 +142,8 @@ pub(crate) async fn status() -> Result<()> {
     let local = recover::local_grant_ids()?;
     let (_, client) = client()?;
     println!("broker grants:");
-    for g in client.grants().await? {
-        println!("{}", recover::broker_grant_line(&g, &local));
+    for g in client.listed_grants().await? {
+        println!("{}", recover::listed_grant_line(&g, &local));
     }
     recover::print_pending(&client).await
 }
@@ -144,35 +155,6 @@ fn local_subject(record: &agent::GrantRecord) -> String {
         agent::Route::Direct => format!("{user}@{host}:{port}"),
         agent::Route::Relay => format!("{user} via relay {host}:{port}"),
     }
-}
-
-pub(crate) async fn revoke(grant: &Id) -> Result<()> {
-    // Stop the local agent first: the grant is unusable here whatever the
-    // broker answers.
-    let ssh = agent::discard_grant(grant);
-    let api = http::discard(grant);
-    let broker = async {
-        let (_, client) = client()?;
-        client.revoke(grant).await?;
-        Ok::<(), anyhow::Error>(())
-    };
-    let (broker, github) = tokio::join!(broker, github_token::discard(grant));
-    broker?;
-    let local = local_cleanup(ssh, api, github)
-        .context("broker revoked the grant, but local cleanup failed")?;
-    eprintln!(
-        "revoked grant {grant}{}",
-        if local {
-            " and removed its local state"
-        } else {
-            ""
-        }
-    );
-    Ok(())
-}
-
-fn local_cleanup(ssh: Result<bool>, api: Result<bool>, github: Result<bool>) -> Result<bool> {
-    Ok(ssh? | api? | github?)
 }
 
 #[cfg(test)]

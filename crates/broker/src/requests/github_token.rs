@@ -13,8 +13,9 @@ use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, GithubTokenGrant, GrantAccess, Id};
 
 use super::github_pick::{Candidate, Pick, pick};
-use super::{RequestError, Requests, parse};
+use super::{LimitRefusal, RequestError, Requests, parse};
 use crate::audit::{AuditEvent, bounded_text};
+use crate::per_agent::AgentPeriods;
 use crate::policy::GithubTokenPolicy;
 
 /// A usable GitHub token grant, with the repository of it that was asked for.
@@ -52,6 +53,22 @@ pub enum GithubLookup {
 /// every agent shares, or fill the audit log.
 pub const MINTS_PER_HOUR: u32 = 60;
 
+/// Token calls that the device cache may answer or that name no permissions, per agent in
+/// [`CALL_PERIOD_SECS`]. Each reads the App's item, whether it gets a token or not, since
+/// a token is given out only under the policy as it is then. On a trusted device every
+/// `git` and `gh` command makes one, so this is ten a second for a whole minute: more than
+/// several sessions that run `gh` in a loop make, as each command also waits for GitHub.
+const TOKEN_CALLS: u32 = 600;
+
+/// The period [`TOKEN_CALLS`] counts in, in seconds, and so the longest that limit can
+/// hold an agent back.
+const CALL_PERIOD_SECS: u32 = 60;
+
+/// The counter for [`TOKEN_CALLS`].
+pub(super) fn token_calls() -> AgentPeriods {
+    AgentPeriods::new(TOKEN_CALLS, CALL_PERIOD_SECS)
+}
+
 impl Requests {
     /// Allow each agent `limit` GitHub tokens per hour, instead of
     /// [`MINTS_PER_HOUR`].
@@ -83,6 +100,23 @@ impl Requests {
         .await?
         .rows_affected();
         Ok(taken > 0)
+    }
+
+    /// Count a token call of `agent` against [`TOKEN_CALLS`], before it reads the App's
+    /// item, or refuse it.
+    ///
+    /// # Errors
+    /// [`RequestError::Limited`], saying when to try again.
+    pub(crate) fn take_token_call(&self, agent: &AgentName) -> Result<(), RequestError> {
+        self.token_calls
+            .take(agent, self.clock.now())
+            .map_err(|retry_after_secs| {
+                RequestError::Limited(LimitRefusal::TokenCalls {
+                    max: TOKEN_CALLS,
+                    period_secs: CALL_PERIOD_SECS,
+                    retry_after_secs,
+                })
+            })
     }
 
     /// What a GitHub token grant would be bound to now: the App the broker holds.

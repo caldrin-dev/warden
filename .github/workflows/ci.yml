@@ -15,15 +15,23 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces the run of the older one, to free its
+# runners. Any other run has a group of its own, so nothing cancels it or makes it wait.
+# release.yml calls this workflow too, as part of its own run: the name is written out
+# because github.workflow would be the caller's.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   lint:
     runs-on: ubuntu-latest
-    # The budgets are listed in AGENTS.md: a change that needs more raises them
-    # there, with the owner's agreement. This job and test run in parallel.
-    timeout-minutes: 8
+    # The budgets are listed in docs/ci-budgets.md: a change that needs more raises
+    # them there, with the owner's agreement. This job and test run in parallel.
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,28 +53,15 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           key: ${{ hashFiles('Cargo.toml', 'rust-toolchain.toml') }}
-      - run: cargo fmt --check
-      - name: Refuse a stale fuzz/Cargo.lock
-        run: cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null
-      - name: Refuse reqwest decompression features
-        run: scripts/check-no-reqwest-decompression.sh
-      - name: Refuse the demo in anything that ships
-        run: scripts/check-demo-not-shipped.sh
-      - name: Refuse a plugin version that is not the workspace's
-        run: scripts/check-plugin-version.sh
-      - name: Test the release signing script
-        run: scripts/test-sign-release.sh
-      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      - name: Build the documentation
-        run: cargo doc --workspace --all-features --no-deps --locked
-        env:
-          RUSTDOCFLAGS: -D warnings
+      # The checks themselves are listed in the script, for CI and local runs alike.
+      - name: Run the lint checks
+        run: scripts/gate.sh lint
 
   test:
     runs-on: ubuntu-latest
-    # The budgets are listed in AGENTS.md: a change that needs more raises them
-    # there, with the owner's agreement. This job and lint run in parallel.
-    timeout-minutes: 10
+    # The budgets are listed in docs/ci-budgets.md: a change that needs more raises
+    # them there, with the owner's agreement. This job and lint run in parallel.
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -122,10 +117,8 @@ jobs:
           sudo mount --bind "$mounted/source.toml" "$mounted/mounted.toml"
           echo "WARDEN_TEST_BIND_MOUNT_SOURCE=$mounted/source.toml" >> "$GITHUB_ENV"
           echo "WARDEN_TEST_BIND_MOUNTED_FILE=$mounted/mounted.toml" >> "$GITHUB_ENV"
-      # nextest runs the test binaries in parallel and lists every failure
-      # (.config/nextest.toml: no fail-fast, no retries); it does not run doctests.
-      - run: cargo nextest run --workspace --all-features --locked
-      - run: cargo test --doc --workspace --all-features --locked
+      - name: Run the tests
+        run: scripts/gate.sh test
 
   coverage:
     # Measures and reports, and fails below 80% of lines (#97). On pull requests
@@ -240,18 +233,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The runner builds Docker actions before step environment variables
-      # take effect. Build the same pinned action here under DOCKER_CONFIG.
-      - name: Build cargo-deny-action v2.1.5
-        run: docker build -t warden-deny https://github.com/EmbarkStudios/cargo-deny-action.git#bb119f768ea239e765aeaef5769558d4f21213aa
+      # Docker Hub limits pulls by address, and runners share theirs. The macOS
+      # runners have no Docker.
+      - &docker-mirror
+        name: Pull Docker Hub images through a mirror
+        if: runner.os == 'Linux'
+        run: scripts/docker-mirror.sh
+      # Not `uses:` the action: the runner would build it before these steps.
+      - name: Build cargo-deny-action
+        run: scripts/build-cargo-deny.sh
       - name: Check the workspace and fuzz dependencies
-        run: |
-          # The entrypoint takes a toolchain override and three optional
-          # authentication inputs before the cargo-deny arguments.
-          for manifest in Cargo.toml fuzz/Cargo.toml; do
-            docker run --rm -v "$GITHUB_WORKSPACE:/github/workspace" -w /github/workspace \
-              warden-deny '' '' '' '' --log-level warn --manifest-path "$manifest" --all-features check
-          done
+        run: scripts/gate.sh deny
+        env:
+          WARDEN_DENY_IMAGE: warden-deny
 
   crate-age:
     # Compares Cargo.lock with the PR's base, so it only runs on pull requests.
@@ -268,15 +262,9 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - name: Lint and test the CI scripts
-        run: |
-          python3 -m venv "$RUNNER_TEMP/lint"
-          "$RUNNER_TEMP/lint/bin/pip" install --quiet --require-hashes --only-binary :all: \
-            -r .github/requirements-lint.txt
-          "$RUNNER_TEMP/lint/bin/ruff" check .github/scripts
-          "$RUNNER_TEMP/lint/bin/ruff" format --check .github/scripts
-          python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
+        run: scripts/gate.sh scripts
       - name: Refuse crate versions published less than 3 days ago
-        run: python3 -I .github/scripts/crate_age.py --base HEAD^1
+        run: scripts/gate.sh --base HEAD^1 crate-age
 
   binaries:
     # The binaries a release attaches, built the same way, so that a build that
@@ -339,6 +327,7 @@ jobs:
           rustup toolchain install
           rustup target add "$TARGET"
       - *public-docker
+      - *docker-mirror
       - name: Build and pack the binary
         env:
           PRODUCT: ${{ matrix.product }}
@@ -420,7 +409,13 @@ jobs:
         with:
           persist-credentials: false
       - *public-docker
+      - *docker-mirror
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # The BuildKit that release.yml uses. Without a pin, the action takes a moving
+          # tag, which the mirror would then choose the image for.
+          driver-opts: image=moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
+          buildkitd-config: ${{ runner.temp }}/buildkitd.toml
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .

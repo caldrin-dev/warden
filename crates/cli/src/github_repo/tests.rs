@@ -188,3 +188,22 @@ fn origin_url_is_none_outside_a_repository() {
     assert_eq!(origin_url(&dir.path().join("missing")), None);
     assert_eq!(origin_url(Path::new("/nonexistent-warden-test-dir")), None);
 }
+
+#[test]
+fn origin_url_reads_the_origin_of_a_real_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "--quiet"]);
+    assert_eq!(origin_url(dir.path()), None, "no origin yet");
+    let url = "https://github.com/example-owner/example-repo.git";
+    git(&["remote", "add", "origin", url]);
+    assert_eq!(origin_url(dir.path()).as_deref(), Some(url));
+}

@@ -23,6 +23,10 @@ pub enum AuditEvent {
         /// readable whatever later releases accept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<String>,
+        /// `owner` when the owner made it for the agent, by renewing a grant.
+        /// Absent when the agent asked, and in entries of 0.27.0 and older.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     /// The owner was notified.
     Notified {
@@ -197,8 +201,9 @@ pub enum AuditEvent {
         /// Why the broker stopped the upstream call before it finished, if it
         /// did. Absent for a call that ran to its end, including one whose
         /// response was then withheld. `status` and `response_bytes` then say
-        /// how far the answer had come, and the upstream may have acted on the
-        /// call all the same.
+        /// how far the answer had come. If `outcome` ends in `during the call`,
+        /// the upstream may have acted on the call all the same; otherwise it
+        /// was stopped before it was sent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         aborted: Option<CallEnd>,
     },
@@ -280,6 +285,9 @@ pub enum AuditEvent {
         tree: String,
         /// The author header, as the commit says: the agent's word, not checked.
         author: String,
+        /// The committer header, likewise. Absent in entries of 0.27.0 and older.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        committer: Option<String>,
         /// `SHA256:…` fingerprint of the key that signed.
         key_fingerprint: String,
     },
@@ -453,7 +461,8 @@ pub enum AuditEvent {
         tag: ReleaseTag,
     },
     /// The broker published a release, then found it is not what it checked just
-    /// before: GitHub has no conditional publish, so a write can land in between.
+    /// before, or could not compare the two: GitHub has no conditional publish, so a
+    /// write can land in between.
     /// The owner is told.
     ReleasePublishedChanged {
         /// The grant it was done under.
@@ -474,8 +483,46 @@ pub enum AuditEvent {
         /// Name of the channel that delivered the notification.
         channel: String,
     },
-    /// The broker refused a step of a release, or could not finish one it had
-    /// claimed.
+    /// The broker started to publish a draft release, and could find out neither from
+    /// GitHub's answer nor by reading the release whether GitHub did, or failed itself
+    /// before it knew. The owner is told.
+    ReleasePublishUnconfirmed {
+        /// The grant it was done under.
+        grant_id: Id,
+        /// The agent.
+        agent: AgentName,
+        /// The repository.
+        repository: RepoName,
+        /// The tag of the release.
+        tag: ReleaseTag,
+    },
+    /// The owner was told that a release may have been published.
+    ReleasePublishUnconfirmedNotified {
+        /// The grant.
+        grant_id: Id,
+        /// Name of the channel that delivered the notification.
+        channel: String,
+    },
+    /// A step of a release that the broker had claimed ended without its usual entry:
+    /// it was not done, was done in part, or its result could not be recorded. The step
+    /// stays used. Never throttled, as each step is claimed once.
+    ReleaseStepFailed {
+        /// The grant it was claimed under.
+        grant_id: Id,
+        /// The agent.
+        agent: AgentName,
+        /// The repository.
+        repository: RepoName,
+        /// The tag.
+        tag: ReleaseTag,
+        /// The step: `tag`, `manifest` or `publish`.
+        step: String,
+        /// What the agent was told (a fixed phrase, never anything GitHub said).
+        reason: String,
+    },
+    /// The broker refused a call for a step of a release and did not claim the step
+    /// for it. Not the outcome of a step: an earlier call may have used that step. Up
+    /// to 0.27.0 it was also written for a claimed step that failed.
     ReleaseRefused {
         /// The agent.
         agent: AgentName,
@@ -704,6 +751,18 @@ pub enum AuditEvent {
         /// How many.
         count: u64,
     },
+    /// The owner accepted a log that did not hold the last entry the database knew:
+    /// a new one after the old was archived, or what was left after a loss.
+    AuditLogAccepted {
+        /// Number of the last entry the database knew, missing from this log.
+        missing_seq: u64,
+        /// Its hash.
+        missing_hash: String,
+        /// Number of the last entry this log held when it was accepted, 0 for none.
+        after_seq: u64,
+        /// Its hash, 64 zeros for none.
+        after_hash: String,
+    },
     /// An internal error worth recording.
     Error {
         /// Where it happened.
@@ -711,4 +770,25 @@ pub enum AuditEvent {
         /// What happened (never secrets).
         message: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::audit::verify;
+
+    /// Two chained lines as 0.27.0 wrote them, before `by` and `committer`. The
+    /// hashes were computed apart from this code.
+    const V0_27_0: &str = r#"{"seq":1,"ts":1800000000,"prev":"0000000000000000000000000000000000000000000000000000000000000000","event":{"type":"request_created","id":"00112233445566778899aabbccddeeff","agent":"build-agent","fingerprint":"42d5-403c-c2f0","summary":"commit signing for 30d: sign my commits"},"hash":"c78234784bb8c6c4fed5c8bd221a6b30ca2676f75fd05eaf36b15bbe6a00f33e"}
+{"seq":2,"ts":1800000000,"prev":"c78234784bb8c6c4fed5c8bd221a6b30ca2676f75fd05eaf36b15bbe6a00f33e","event":{"type":"commit_signed","grant_id":"00112233445566778899aabbccddeeff","agent":"build-agent","commit":"2222222222222222222222222222222222222222","payload_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parents":["1111111111111111111111111111111111111111"],"tree":"4b825dc642cb6eb9a060e54bf8d69288fbee4904","author":"build-agent <build-agent@example.com> 1800000000 +0000","key_fingerprint":"SHA256:example"},"hash":"5b132eff0618151d72552886e0247073f016074c09613823d415328a41cf42d9"}
+"#;
+
+    /// Each hash covers the event as written again, so this fails if an old entry
+    /// gains, loses or reorders a byte.
+    #[test]
+    fn a_v0_27_0_log_still_verifies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        std::fs::write(&path, V0_27_0).unwrap();
+        assert_eq!(verify(&path).unwrap(), 2);
+    }
 }

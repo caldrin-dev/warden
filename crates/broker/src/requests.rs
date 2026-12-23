@@ -11,7 +11,6 @@
 //! grants are ended.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -30,6 +29,7 @@ use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::audit_throttle::{Allowance, AuditThrottles, Summary, Throttle};
 use crate::github_app::GithubApi;
 use crate::notify::Notifier;
+use crate::per_agent::AgentPeriods;
 use crate::policy::{
     ApiSecretPolicy, CommitSigningPolicy, GithubTokenPolicy, PolicyError, SecretBackend, SshTarget,
 };
@@ -42,11 +42,15 @@ mod transition;
 pub(crate) use self::renewal::renewable;
 #[cfg(feature = "testkit")]
 pub use self::revocation::write_entries_within;
-pub use self::revocation::{AuditOutcome, EntriesWritten, unwritten_entries, write_entries};
-pub(crate) use self::transition::{begin, note_if_not_applied, record};
+pub use self::revocation::{
+    AuditOutcome, EntriesWritten, StoredEntries, unwritten_entries, write_entries,
+};
+pub(crate) use self::transition::{begin, detached, note_if_not_applied, record};
 
+mod audit_notices;
 pub(crate) mod automatic;
 mod bus;
+mod clock;
 mod commit_signing;
 mod daily_use;
 mod device_read;
@@ -65,10 +69,15 @@ mod release_steps;
 mod release_version;
 mod renewal;
 
+pub use self::audit_notices::Teller;
+pub(crate) use self::audit_notices::{NotStarted, TRY_AGAIN, Trouble, trouble_read_only};
 pub use self::bus::StatusBus;
+pub(crate) use self::clock::{CLOCK_WRONG, LISTED_BY_WRONG_CLOCK, is_unusable, over_by};
+pub use self::clock::{Clock, FAR_FUTURE, SystemClock};
 pub use self::commit_signing::{ActiveCommitSigning, SIGNATURES_PER_DAY};
 pub(crate) use self::daily_use::DailyUse;
 pub use self::daily_use::{CALLS_PER_DAY, SESSIONS_PER_DAY};
+pub(crate) use self::decide::NotPending;
 pub use self::github_permissions::{InstallationCheck, StoredPermissions};
 pub use self::github_scope::{GithubPending, ReplacedGrant, Resolution, ScopedRepository};
 pub use self::github_token::{ActiveGithubToken, GithubLookup, MINTS_PER_HOUR};
@@ -78,7 +87,7 @@ pub use self::link_hosts::LinkHosts;
 pub use self::pending::PendingEntry;
 pub use self::release::{ReleaseFacts, ReleasePolicy};
 pub use self::release_approval::ReleaseProgress;
-pub use self::release_steps::{ActiveRelease, RecordedManifest, ReleaseStep};
+pub use self::release_steps::{ActiveRelease, RecordedManifest, ReleaseStep, RunningRelease};
 
 mod create;
 mod decide;
@@ -87,28 +96,10 @@ mod grants;
 pub(crate) mod history;
 
 pub use self::expiry::sweep_loop;
-pub use self::grants::revoke_agent;
+pub use self::grants::{ActiveGrants, AgentRevoked, UnreadableGrant, revoke_agent};
 
 /// How long a request waits for the owner, in seconds.
 const PENDING_TTL_SECS: i64 = 600;
-
-/// Source of the current time, Unix seconds.
-pub trait Clock: Send + Sync {
-    /// Now, Unix seconds.
-    fn now(&self) -> i64;
-}
-
-/// The system clock.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-    }
-}
 
 /// Why a relay target cannot be requested or approved on a broker without
 /// `WARDEN_RELAY_PUBLIC_ADDR`.
@@ -433,6 +424,9 @@ pub struct Requests {
     native_refusals: Arc<Throttle<DelegateName, u64>>,
     /// Held while writing the waiting audit entries to the log.
     entry_writer: Arc<tokio::sync::Mutex<()>>,
+    /// What is wrong with the audit log, and when the owner was told. Held while
+    /// checking the log and telling them.
+    log_watch: Arc<tokio::sync::Mutex<audit_notices::LogWatch>>,
     /// How long a change waits for its entries to be written, when a test has
     /// shortened it: see [`Requests::set_audit_write_wait`].
     #[cfg(feature = "testkit")]
@@ -441,18 +435,25 @@ pub struct Requests {
     /// is written in between, outside any transaction, and without this two racing
     /// changes would both pass the check and both be recorded.
     recorded_change: Arc<tokio::sync::Mutex<()>>,
+    /// Held while the rules are cut to what the GitHub permission file allows, so that
+    /// each pass sees what the one before it did. Never held while the log is written.
+    file_pass: Arc<tokio::sync::Mutex<()>>,
     /// How many requests each agent may make.
     limits: RequestLimits,
     /// What has been recorded and told about refusals under `limits`.
     refusals: Arc<Refusals>,
     /// Signatures per commit signing grant per UTC day.
     commit_signing_per_day: u32,
+    /// The public half of the commit signing key, as last read for an agent.
+    signing_key: Arc<commit_signing::KnownKey>,
     /// Proxied calls per API grant per UTC day.
     proxy_calls_per_day: u32,
     /// Relay sessions per relay grant per UTC day.
     relay_sessions_per_day: u32,
     /// GitHub tokens per agent per hour.
     github_token_per_hour: u32,
+    /// Token calls per agent that the device cache may answer.
+    token_calls: Arc<AgentPeriods>,
     pub(crate) device_tokens: Arc<device_tokens::Cache>,
     /// Failed rule checks for permissions without a GitHub refusal record.
     automatic_refusals: Arc<Throttle<AgentName, u64>>,
@@ -462,6 +463,8 @@ pub struct Requests {
     github_refusals: Arc<Throttle<AgentName, u64>>,
     /// What has been recorded of refusals of release steps.
     release_refusals: Arc<Throttle<AgentName, u64>>,
+    /// The release grants with a step running.
+    running_steps: release_steps::RunningSteps,
     /// What has been recorded of proxied calls refused before they started.
     proxy_refusals: Arc<Throttle<AgentName, u64>>,
     /// Every limiter of audited entries, flushed together.
@@ -590,20 +593,25 @@ impl Requests {
             ),
             proxy_calls: CallSlots::new(calls.max_calls_per_agent, calls.max_calls),
             entry_writer: Arc::default(),
+            log_watch: Arc::default(),
             #[cfg(feature = "testkit")]
             write_wait: Arc::new(tokio::sync::RwLock::new(revocation::WRITE_WAIT)),
             recorded_change: Arc::default(),
+            file_pass: Arc::default(),
             limits: RequestLimits::default(),
             refusals: Arc::default(),
             commit_signing_per_day: SIGNATURES_PER_DAY,
+            signing_key: Arc::default(),
             proxy_calls_per_day: CALLS_PER_DAY,
             relay_sessions_per_day: SESSIONS_PER_DAY,
             github_token_per_hour: MINTS_PER_HOUR,
+            token_calls: Arc::new(github_token::token_calls()),
             device_tokens: Arc::default(),
             automatic_refusals,
             signing_refusals,
             github_refusals,
             release_refusals,
+            running_steps: release_steps::RunningSteps::default(),
             proxy_refusals,
             throttles,
             link_hosts: LinkHosts::default(),

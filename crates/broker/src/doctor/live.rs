@@ -11,14 +11,17 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use tokio::net::TcpStream;
 use warden_broker_proto::doctor::Report;
 
-use super::{Environment, ListenerProbe, PasskeyProbe, PathFacts, examine, invalid_config_report};
+use super::{
+    AuditLogProbe, Environment, ListenerProbe, PasskeyProbe, PathFacts, audit_log, examine,
+    invalid_config_report,
+};
 use crate::approval::passkeys;
 use crate::config::{BackendSettings, Config};
 use crate::health::probe_target;
 use crate::notify::{ChannelSettings, Doorbell, NotifyError};
 use crate::policy::{
-    CaProbe, CommitSigningProbe, GithubAppProbe, LocalBackend, LocalProbe, OnePasswordConnect,
-    ReleaseAppProbe, ReleaseSigningProbe, VaultProbe,
+    CaProbe, CommitSigningProbe, GithubAppProbe, ItemsProbe, LocalBackend, LocalProbe,
+    OnePasswordConnect, ReleaseAppProbe, ReleaseSigningProbe, VaultProbe,
 };
 use crate::requests::revocation::count_waiting_read_only;
 
@@ -89,6 +92,16 @@ impl Environment for Live {
         match self {
             Self::OnePassword(connect) => connect.probe_vault().await,
             Self::Local(_) => VaultProbe::Unhealthy(NOT_CONFIGURED.to_owned()),
+        }
+    }
+
+    async fn items(&self) -> ItemsProbe {
+        match self {
+            Self::OnePassword(connect) => connect.probe_items().await,
+            Self::Local(_) => ItemsProbe {
+                unread: vec![NOT_CONFIGURED.to_owned()],
+                ..ItemsProbe::default()
+            },
         }
     }
 
@@ -167,6 +180,10 @@ impl Environment for Live {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
             _ => count_waiting_read_only(db).await,
         }
+    }
+
+    async fn audit_log(&self, db: &Path, audit: &Path) -> AuditLogProbe {
+        audit_log::probe(db, audit).await
     }
 
     async fn listener(&self, addr: SocketAddr) -> ListenerProbe {
@@ -277,8 +294,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         assert_eq!(live().listener(addr).await, ListenerProbe::Accepted);
-        drop(listener);
-        assert_eq!(live().listener(addr).await, ListenerProbe::Refused);
+        let closed = crate::testkit::ClosedPort::hold();
+        assert_eq!(live().listener(closed.addr()).await, ListenerProbe::Refused);
     }
 
     #[tokio::test]

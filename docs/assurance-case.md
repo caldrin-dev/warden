@@ -64,10 +64,10 @@ its guarantees hold only under the
 
 | # | Requirement | Where it is enforced |
 |---|---|---|
-| R1 | An agent can only ask. The owner's passkey authorizes individual approvals and permission rules. A broker operator can separately pre-authorize [exact device GETs](trusted-devices.md). | [`approve_finish`](../crates/broker/src/approval/mod.rs) and the [rule review](../crates/broker/src/approval/automatic.rs) require user verification through [passkeys](../crates/broker/src/approval/passkeys.rs). |
+| R1 | An agent can only ask. The owner's passkey authorizes individual approvals and permission rules. A broker operator can separately pre-authorize [exact device GETs](trusted-devices.md). | [`approve_finish`](../crates/broker/src/approval/decision.rs) and the [rule review](../crates/broker/src/approval/automatic.rs) require user verification through [passkeys](../crates/broker/src/approval/passkeys.rs). |
 | R2 | An approval applies to the request and window or the rule scope and limits the owner saw. | [`ApprovalBinding`](../crates/broker/src/approval/passkeys.rs) binds individual approvals. [The rule review](../crates/broker/src/approval/automatic.rs) binds the rule version and rechecks it before commit. [Rule scopes](../crates/broker/src/requests/automatic/scope.rs) bind the destination independently of the stated goal and the per-grant SSH key. |
-| R3 | Access is bounded in time and scope, and the agent cannot widen it. A GitHub token is scoped to one repository of an active grant that covers it, by the repository's id, and holds only the permissions of that grant, which a mint may narrow and never widen: the owner's configured set, with no sensitive permission in the default, plus extras allowed by policy and approved for that grant. The grant lasts for the approved window. Each issued token can last up to one hour ([`api/github_token.rs`](../crates/broker/src/api/github_token.rs), [`proto/src/github_permissions.rs`](../crates/proto/src/github_permissions.rs)). On a certificate target the time bound applies to new logins only: [an open login outlives the certificate](threat-model.md#accepted-residual-risks). | `check_policy` in [`approval/mod.rs`](../crates/broker/src/approval/mod.rs); [`ssh_ca::issue`](../crates/broker/src/ssh_ca.rs); [`proxy/rules.rs`](../crates/broker/src/proxy/rules.rs); `scope` in [`policy/api.rs`](../crates/broker/src/policy/api.rs). |
-| R4 | The agent never receives a reusable secret: no CA key, API secret, relay credential, signing key, release key or GitHub App key (the agent's or the release App's). It keeps only its own identity key, which can ask and use active grants, and [can be copied](security-assessment.md#ranked-risks) unless held in hardware. **The one exception is a GitHub token**: a bearer secret the agent holds for an hour, that revoking does not recall ([threat model](threat-model.md#github-tokens)). | Grant types in [`proto/src/grant.rs`](../crates/proto/src/grant.rs) carry no secret field. The token is returned only by `POST /v1/github-token` ([`api/github_token.rs`](../crates/broker/src/api/github_token.rs)), under an active grant. [`proxy/client.rs`](../crates/broker/src/proxy/client.rs) adds the secret itself and [`proxy/redact.rs`](../crates/broker/src/proxy/redact.rs) redacts answers. |
+| R3 | Access is bounded in time and scope, and the agent cannot widen it. A GitHub token is scoped to one repository of an active grant that covers it, by the repository's id, and holds only the permissions of that grant, which a mint may narrow and never widen: the owner's configured set, with no sensitive permission in the default, plus extras allowed by policy and approved for that grant. The grant lasts for the approved window. Each issued token can last up to one hour ([`api/github_token.rs`](../crates/broker/src/api/github_token.rs), [`proto/src/github_permissions.rs`](../crates/proto/src/github_permissions.rs)). On a certificate target the time bound applies to new logins only: [an open login outlives the certificate](threat-model.md#accepted-residual-risks). | `check_policy` in [`approval/decision.rs`](../crates/broker/src/approval/decision.rs); [`ssh_ca::issue`](../crates/broker/src/ssh_ca.rs); [`proxy/rules.rs`](../crates/broker/src/proxy/rules.rs); `scope` in [`policy/api.rs`](../crates/broker/src/policy/api.rs). |
+| R4 | The agent never receives a reusable secret: no CA key, API secret, relay credential, signing key, release key or GitHub App key (the agent's or the release App's). It keeps only its own identity key, which can ask and use active grants, and [can be copied](security-assessment.md#ranked-risks) unless held in hardware. **The one exception is a GitHub token**: a bearer secret the agent holds for an hour, that neither revoking nor the grant's expiry recalls ([threat model](threat-model.md#github-tokens)). | Grant types in [`proto/src/grant.rs`](../crates/proto/src/grant.rs) carry no secret field. The token is returned only by `POST /v1/github-token` ([`api/github_token.rs`](../crates/broker/src/api/github_token.rs)), under an active grant. [`proxy/client.rs`](../crates/broker/src/proxy/client.rs) adds the secret itself and [`proxy/redact.rs`](../crates/broker/src/proxy/redact.rs) redacts answers. |
 | R5 | A secret reaches only the place the owner configured. | Exact origin match in `check_url` ([`proxy/rules.rs`](../crates/broker/src/proxy/rules.rs)); no redirects and no proxy in `client_for` ([`proxy/client.rs`](../crates/broker/src/proxy/client.rs)); pinned host keys in `check_server_key` ([`relay/onward.rs`](../crates/broker/src/relay/onward.rs)). |
 | R6 | Secrets are not logged, audited, sent to notifiers or put in errors. | `Debug` of secret types prints `<redacted>` ([`policy/mod.rs`](../crates/broker/src/policy/mod.rs), [`agents.rs`](../crates/broker/src/agents.rs), [`config.rs`](../crates/broker/src/config.rs)); fixed upstream errors in `ProxyError` ([`proxy/client.rs`](../crates/broker/src/proxy/client.rs)); the `Scrubber` in [`doctor/mod.rs`](../crates/broker/src/doctor/mod.rs). |
 | R7 | Every request, decision and grant is recorded, and every use that passes through warden: relay sessions and proxied calls. A change to the record can be detected unless the whole file is rewritten. **warden does not see certificate logins** (B9 below): it records the issue, and only the target's `sshd` logs the login. | [`audit.rs`](../crates/broker/src/audit.rs) (hash chain), `record` in [`requests/transition.rs`](../crates/broker/src/requests/transition.rs). Exceptions: finding [F15](security-assessment.md#findings-of-this-review), and revocation, which [does not wait for the log](threat-model.md#what-the-audit-log-can-miss) ([`requests/revocation.rs`](../crates/broker/src/requests/revocation.rs)). |
@@ -109,7 +109,7 @@ trusted, but it is weaker than a signature over the request itself.
 | **B4** Operator to broker | Settings, `warden-server` commands | None: the host is inside the trust boundary | Validated settings that are never echoed; secret-file checks; changes to agents and passkeys audited | [`config.rs`](../crates/broker/src/config.rs), [`main.rs`](../crates/broker/src/main.rs) |
 | **B5** Broker to Connect | The token out; policy, secrets and the CA key back | Connect is trusted, but its answers are still validated | Fields are parsed and refused when invalid; redirects off; proxy variables ignored; secrets held in wiped memory. TLS only if the URL says so: see [Cleartext](#5-common-weaknesses) | [`policy/onepassword.rs`](../crates/broker/src/policy/onepassword.rs), [`policy/onepassword/items.rs`](../crates/broker/src/policy/onepassword/items.rs) |
 | **B6** Broker to notifiers | The agent, the access, a stated session label, a shortened goal, a link | The notifier and its push provider | A link alone approves nothing; redirects off; errors drop the URL | [`notify/mod.rs`](../crates/broker/src/notify/mod.rs) |
-| **B7** Broker to API origin | The real secret, the agent's call; the answer | The origin's answer, the agent's call | Rules checked before sending; verified TLS; compressed answers refused; size and time limits; redaction | [`proxy/`](../crates/broker/src/proxy/mod.rs) |
+| **B7** Broker to API origin | The real secret, the agent's call; the answer | The origin's answer, the agent's call | Rules checked before sending; verified TLS; compressed and partial answers and unreadable charsets refused; size and time limits; redaction | [`proxy/`](../crates/broker/src/proxy/mod.rs) |
 | **B8** Broker to relay target | The onward login | The target, until its pinned key is proven | Host key checked before the credential is sent; only pinned algorithms; channels opened by the target are refused | [`relay/onward.rs`](../crates/broker/src/relay/onward.rs) |
 | **B9** Agent to certificate target | A certificate limited to one principal | warden is not on this path | The target's `sshd` decides, using the [principal mapping](threat-model.md#deployment-assumptions); warden sees no logins and cannot end one | [`ssh_ca.rs`](../crates/broker/src/ssh_ca.rs), [`cli/src/ssh.rs`](../crates/cli/src/ssh.rs) |
 | **B10** Broker to GitHub | The App's JWT out; an installation token back | GitHub's answer | Fixed host, verified TLS, redirects off, 64 KiB token response limit and 256 KiB per private catalogue response. The broker returns validated fields only. A token is asked for one repository id and at most the grant's permissions (the named set, or the default limited to the grant), and a refusal for it becomes a fixed text. The JWT lives 9 minutes and the key signs only through `aws-lc-rs` | [`github_app.rs`](../crates/broker/src/github_app.rs), [`api/github_token.rs`](../crates/broker/src/api/github_token.rs) |
@@ -165,8 +165,10 @@ falls short.
     ([`proto/src/doctor.rs`](../crates/proto/src/doctor.rs)).
 - **Complete mediation.** Every API call is authenticated by an extractor the
   handler cannot run without. Policy is read from 1Password again at request, at
-  approval, and at each call or session start; only the vault id is cached. The
-  relay checks live grants every second.
+  approval, and at each call or session start; the vault id is cached, for a minute (up to
+  five while Connect cannot look it up), and so, for a minute at most, are two answers that
+  only show something: the offers and the public commit signing key. The relay checks live
+  grants every second.
 - **Open design.** All of this is public. The only secrets are keys and tokens,
   all of which [can be replaced](#7-replacing-credentials).
 - **Separation of privilege.** Approving takes the owner's Tailscale identity
@@ -219,20 +221,20 @@ constructed, so code holding the type does not check again.
 |---|---|---|
 | Agent, target and secret names | `^[a-z0-9][a-z0-9-]{0,31}$` | `AgentName`, `TargetName`, `SecretName` in [`proto/src/names.rs`](../crates/proto/src/names.rs) |
 | Unix user | `^[a-z_][a-z0-9_-]{0,31}$` | `UnixUser`, same file |
-| Goal | 1 to 500 characters, one line, no control, separator or invisible characters | `Goal`, same file |
+| Goal | 1 to 500 characters, one line, no control, separator, invisible, blank, unassigned or private-use characters, no space but U+0020, combining marks and presentation selectors only on a visible character, at most 4 marks in a row | `Goal`, same file; the rules in [`proto/src/free_text.rs`](../crates/proto/src/free_text.rs) |
 | Ids | 32 lowercase hex characters | `Id` in [`proto/src/lib.rs`](../crates/proto/src/lib.rs) |
 | Window | Whole minutes from `1m` through `365d` | `Window` in [`proto/src/window.rs`](../crates/proto/src/window.rs) |
 | SSH public key in a request | One OpenSSH `ssh-ed25519` key | `check_ed25519` in [`requests.rs`](../crates/broker/src/requests.rs) |
-| Agent signing key | `ssh-ed25519` or `ecdsa-sha2-nistp256`; not `sk-*`, not a certificate, not a published test key | `SigningPublicKey` in [`proto/src/signing.rs`](../crates/proto/src/signing.rs) |
+| Agent signing key | `ssh-ed25519` or `ecdsa-sha2-nistp256`; not `sk-*`, not a certificate, not a published test key; a P-256 point only in uncompressed form | `SigningPublicKey` in [`proto/src/signing.rs`](../crates/proto/src/signing.rs) |
 | Signature headers | Exactly four, each once; visible ASCII; timestamp digits only; nonce 32 hex; signature at most 4096 characters | `SignatureHeaders::parse` in [`signed.rs`](../crates/broker/src/signed.rs) |
-| Request bodies | 16 KiB, or 2 MiB for a proxied call, on the agent API; 64 KiB on the approval UI; JSON into typed structures | `BODY_LIMIT`, `PROXY_BODY_LIMIT` in [`api.rs`](../crates/broker/src/api.rs); `BODY_LIMIT` in [`approval/mod.rs`](../crates/broker/src/approval/mod.rs) |
+| Request bodies | 16 KiB, 128 KiB for a release manifest, or 2 MiB for a proxied call or a commit to sign, on the agent API; 64 KiB on the approval UI; JSON into typed structures | `BODY_LIMIT`, `MANIFEST_BODY_LIMIT`, `PROXY_BODY_LIMIT` in [`api.rs`](../crates/broker/src/api.rs); `BODY_LIMIT` in [`approval/mod.rs`](../crates/broker/src/approval/mod.rs) |
 | Proxied URL, method, headers, body | The rules in [the design](design.md#83-http-proxy-mode-secret-injection), inspected as sent | `check` in [`proxy/rules.rs`](../crates/broker/src/proxy/rules.rs) |
 | Relay session requests | `pty-req`, `env` (`LANG`, `LC_*`, `TERM`), `window-change`, `signal`, `shell`, `exec`; limits before start | [`relay/server/handler/protocol.rs`](../crates/broker/src/relay/server/handler/protocol.rs), `admit_before_start` in [`relay/server/handler.rs`](../crates/broker/src/relay/server/handler.rs) |
 | 1Password items | Every field parsed, an item with an invalid field refused | [`policy/onepassword/items.rs`](../crates/broker/src/policy/onepassword/items.rs) |
 | Local policy and secret files | The same validators as 1Password items, plus owner, mode, link, single-file mount and content digest checks on what was opened, each read. A problem refuses the start or the request. | [`policy/local.rs`](../crates/broker/src/policy/local.rs), [`policy/local/files.rs`](../crates/broker/src/policy/local/files.rs), [`policy/local/seal.rs`](../crates/broker/src/policy/local/seal.rs) |
 | Answers from the broker, in the CLI | Control characters removed from messages; hosts checked by `is_safe_host`; host keys parsed and written again | `sanitize` in [`proto/src/doctor.rs`](../crates/proto/src/doctor.rs); [`cli/src/agent.rs`](../crates/cli/src/agent.rs) |
 | `warden-server agent add --server` | `https` (or `http` on loopback), a root URL, a plain host name, because the printed command is pasted in a shell | `parse_agent_api_url` in [`enrollment.rs`](../crates/broker/src/enrollment.rs) |
-| Release request and steps | Repository `owner/name` by the GitHub rules, tag `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$` of at most 64 characters, commit exactly 40 lowercase hex; a manifest of at most 64 KiB, lines of 64 lowercase hex digits and a plain file name carrying the approved version as a component or an image reference tagged with it, no name twice, every line ending in a line feed. Errors name the rule and never quote the manifest or GitHub | `RepoName`, `ReleaseTag`, `CommitId` in [`proto/src/release.rs`](../crates/proto/src/release.rs); `check` in [`release_signing/manifest.rs`](../crates/broker/src/release_signing/manifest.rs) |
+| Release request and steps | Repository `owner/name` by the GitHub rules, tag `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$` of at most 64 characters (a new request's also has no empty pre-release identifier and does not end in `.lock`), commit exactly 40 lowercase hex; a manifest of at most 64 KiB, lines of 64 lowercase hex digits and a plain file name carrying the approved version as a component or an image reference tagged with it, no name twice, every line ending in a line feed. Errors name the rule and never quote the manifest or GitHub | `RepoName`, `ReleaseTag`, `CommitId` in [`proto/src/release.rs`](../crates/proto/src/release.rs); `check` in [`release_signing/manifest.rs`](../crates/broker/src/release_signing/manifest.rs) |
 | GitHub token requests and grants | Repository `owner/name` by the GitHub rules, one to ten, none twice ignoring case; a mint body of exactly `{"repository": …}`, with an optional `permissions` set; a permission set of `name:level` pairs, each a bounded identifier with a supported `read`, `write` or `admin` level, for the grant's extras and for a mint's narrowing; only parsed ids, validated names and validated levels are kept from GitHub's answers | [`proto/src/github_token.rs`](../crates/proto/src/github_token.rs), [`requests/github_scope.rs`](../crates/broker/src/requests/github_scope.rs) |
 | Secret files | Regular file, no access for others, one line, at most 32 KiB | `read_secret_file` in [`config.rs`](../crates/broker/src/config.rs) |
 
@@ -240,6 +242,42 @@ Two inputs are deliberately not restricted: the query string and the body of a
 proxied call belong to the agent, and the commands of a relay session or
 certificate login are not inspected. The
 [threat model](threat-model.md#proxy-mode-residual-risks) records both.
+
+### SSH input before login
+
+The relay's port takes SSH from peers who have not logged in. **`russh` parses
+that input, not warden**: the version line, packet framing and decryption, key
+exchange, and the login requests, including public keys and certificates (it
+verifies a certificate's signature before warden refuses the login) and the
+password and keyboard-interactive forms, which warden does not offer. Channels
+and session requests are handled only after login.
+
+warden's own code sees two values from such a peer. The user name must be a
+target name (`TargetName`, which the `validated_names` fuzz target covers), and
+warden records only that name, or a fixed placeholder for one that is not valid. The
+public key, as `russh` decoded it, must be Ed25519 and match an approved grant.
+**Decision: warden has no fuzz target of its own for the SSH wire format**, as it
+would test `russh`, not code of warden's.
+
+What limits an attacker here:
+
+- at most 10 connections logging in at once, and 5 per address
+  ([one shared limit behind Tailscale Serve](threat-model.md#relay-mode-residual-risks));
+- connections that end without a login may come 100 at once and then 5 a second per
+  address, and 200 at once and then 10 a second overall: beyond that a new one waits, and
+  `russh` reads nothing from it before its turn; at most 40 wait at once, 20 per address;
+- 10 seconds to log in from its turn, version exchange included, and 3 refused attempts;
+- 64 KiB read ahead of `russh` per connection, 4 KiB before its turn, and `russh`'s own packet size cap;
+- `russh` pinned to an exact version, checked for advisories by `cargo deny` in
+  CI and nightly;
+- the tailnet policy in front of the port, and the relay being optional.
+
+**What this does not cover:** a flaw in `russh` or the libraries under it that no
+advisory reports yet. warden does not fuzz them. These limits bound how long
+one connection can try, how many can try at once and how often a connection without a login reaches `russh`.
+They do not bound what a memory or CPU bug in the parser can use: a panic ends
+that connection's task, but a stack overflow or memory exhaustion would end the
+broker.
 
 ## 5. Common weaknesses
 
@@ -263,15 +301,15 @@ such path, which was searched for on the date above.
 | Secrets in logs or errors (CWE-532, CWE-209) | See R6. Errors from `reqwest` use `without_url()`. Parse errors from Connect's answers are not passed on, because they can quote a value. | With `RUST_LOG` above `info`, dependencies log too, and their output was not reviewed. Keep the default. The goal and `exec` commands are logged as sent, so an agent that puts a secret there has it recorded. |
 | Secrets left in memory (CWE-316) | `secrecy` and `zeroize` types, and the CA key is dropped after each signature. | Best effort: see [the accepted risks](threat-model.md#accepted-residual-risks). |
 | OS command injection (CWE-78) | The CLI runs `ssh` and `ssh-agent` without a shell, with options before `--` and a checked host ([`cli/src/ssh.rs`](../crates/cli/src/ssh.rs)). `warden-server` runs no programs. | |
-| Path traversal (CWE-22) | No path comes from a request. On the proxy, the rules refuse dot segments and encoded separators (`check_url`), and the URL is sent as checked. | |
+| Path traversal (CWE-22) | No path comes from a request. On the proxy, the rules refuse dot segments, encoded separators and malformed, control or non-UTF-8 escapes (`check_url`), and the URL is sent as checked. | |
 | Server-side request forgery (CWE-918) | The origin comes from the vault and must match exactly; redirects are not followed. | The origin's DNS is trusted, within what TLS verifies. |
 | Header injection (CWE-113) | CR, LF and NUL refused; reserved, routing, override and client-address headers refused (`check_headers`). | |
 | Log and terminal injection (CWE-117, CWE-150) | Goals have no control, separator or invisible characters. The CLI removes them from what it prints. Logs are structured fields. | |
 | Unsafe deserialization (CWE-502) | `serde` into typed structures; no code or type names in data. | |
-| Resource exhaustion (CWE-400, CWE-770) | Size and time limits on bodies, proxied calls and relay sessions, with counts per agent and overall; pre-login limits; a nonce is stored only after its signature verifies. A budget for bodies read before their signature is checked, a cap on waiting long-polls per agent, a connection cap per listener and a header read timeout keep agents from using up what the approval UI needs. | **No limit on how many requests an agent makes or on how many notifications they cause, and the database and audit log grow without bound.** See [the assessment](security-assessment.md#findings-of-this-review). Nothing limits how many repositories an agent asks about with `GET /v1/offers/repository/{owner}/{name}`, and each uncached one mints a token at GitHub, so an agent key can spend the agent App's rate limit there; nor how often it calls `GET /v1/offers`, each of which reads every target and API secret item, values read and dropped ([threat model](threat-model.md#what-an-agent-can-learn-about-what-warden-covers), [#254](https://github.com/caldrin-dev/warden/issues/254)). |
+| Resource exhaustion (CWE-400, CWE-770) | Size and time limits on bodies, proxied calls and relay sessions, with counts per agent and overall; pre-login limits, on how many connections there are and how often they come; GitHub token calls counted per agent before the App is read; a nonce is stored only after its signature verifies. A budget for bodies read before their signature is checked, with a share per agent and a limit on how many of one agent's are read at once, a cap on waiting long-polls per agent, a connection cap per listener and a header read timeout keep agents from using up what the approval UI needs. | **The database's request history and the audit log are never pruned, so they grow for as long as warden runs, at a bounded rate.** Access requests are limited per agent ([request limits](configuration.md#request-limits)): by default 5 pending and 10 new ones every 10 minutes, so up to 60 notifications an hour. Calls that only read warden's own state, such as listing grants, have no limit on how often they are made. See [the assessment](security-assessment.md#findings-of-this-review). An agent may ask 60 uncached questions an hour about repositories with `GET /v1/offers/repository/{owner}/{name}`, each of which mints a token at GitHub. It may call `GET /v1/offers` as often as it likes: the broker reads every target and API secret item for it, values read and dropped, about once a minute for all agents together, or every 5 seconds while something cannot be read ([threat model](threat-model.md#what-an-agent-can-learn-about-what-warden-covers)). |
 | Time-of-check to time-of-use (CWE-367) | One item read gives both policy and secret. The destination digest is checked at approval and at use. Approval is one conditional `UPDATE`. A public key's binding is checked inside the write transaction. | |
 | Hash truncation (CWE-328) | The 48-bit fingerprint is for people to compare and is not a security check: the approval is tied by token hash and ceremony. | An agent can find two requests with the same fingerprint, so a match proves little if the agent is the attacker. |
-| Timing leaks on secrets (CWE-208) | Bearer keys and approval tokens are looked up by SHA-256 hash, so no secret is compared byte by byte. | Agent names [can be probed](threat-model.md#authentication-of-callers), which is accepted. |
+| Timing leaks on secrets (CWE-208) | Bearer keys and approval tokens are looked up by SHA-256 hash, so no secret is compared byte by byte. A signed request is looked up by the key it carries, so its answer does not depend on whether the agent name exists. | A peer that has an agent's public key can tell [whether it is enrolled](threat-model.md#authentication-of-callers), which is accepted. |
 
 ## 6. Cryptography
 
@@ -386,7 +424,7 @@ a live deployment**. Try one before you need it.
 | Credential | Where it lives | How to replace it | What happens to what exists |
 |---|---|---|---|
 | **SSH CA key** | 1Password item tagged `warden:ssh-ca` | [Below](#the-ssh-ca-key) | Read at each approval, so no restart. |
-| **GitHub App's private key** | The account’s 1Password item tagged `warden:github-app` | Add a key to the App on GitHub, replace `private_key` in the item, then delete the old key on GitHub. | Read for each mint, so no restart. Grants stay: the key is not part of the destination digest. Tokens already minted last until GitHub ends them, at most an hour. Changing the App id or installation blocks grants for that binding. The [mint tests](../crates/broker/tests/github_token/mint.rs) cover transfers and changes during a mint. |
+| **GitHub App's private key** | The account’s 1Password item tagged `warden:github-app` | Add a key to the App on GitHub, replace `private_key` in the item, then delete the old key on GitHub. | Read for each mint, so no restart. Every agents' App key is also read at each release request, approval check and step, and at a repository question that a release signing key matches, to compare it with the release App's. Grants stay: the key is not part of the destination digest. Tokens already minted last until GitHub ends them, at most an hour. Changing the App id or installation blocks grants for that binding. The [mint tests](../crates/broker/tests/github_token/mint.rs) cover transfers and changes during a mint. |
 | **Release signing key** | The 1Password item tagged `warden:release-signing`, one per repository | Generate a new key, replace `private_key` in the item, and list the new public key in `docs/release-signers` (and the tap's copy) before the next release. | Read for each step. The key, the tagger, the manifest name and the publish setting are part of what a release grant is bound to: a grant still open fails its remaining steps with `policy changed; request access again`. Tags and manifests already signed stay valid for those who trust the old key. |
 | **Release App's private key** | The matching owner’s 1Password item tagged `warden:github-release-app` | Add a key to the App on GitHub, replace `private_key` in the item, then delete the old key on GitHub. | Read for each step, so no restart. A grant follows the App, not the key, so replacing only the key keeps open grants; changing the App id makes them fail with `policy changed; request access again`. |
 | **API secret** | Its 1Password item | Change the value in the item. | The next call uses it: the value is not part of the destination digest. Changing the origin, prefix, methods, header, format or CA invalidates the grants. |
@@ -458,8 +496,9 @@ It too applies to new logins only.
 ## 8. How the project keeps this true
 
 - **Every change** passes `cargo fmt`, clippy with `all` and `pedantic` denied,
-  all tests and `cargo doc` with warnings denied. See the list in
-  [`AGENTS.md`](../AGENTS.md) and [`ci.yml`](../.github/workflows/ci.yml).
+  all tests and `cargo doc` with warnings denied. A lint is silenced only with
+  `#[expect]` and a reason, which clippy enforces. The list is
+  [`gate.sh`](../scripts/gate.sh), which [`ci.yml`](../.github/workflows/ci.yml) calls.
 - **The tests** cover forgery and replay ([`signed/`](../crates/broker/tests/signed/)),
   approval binding ([`approval/`](../crates/broker/tests/approval/)), proxy
   rules and redaction ([`proxy/`](../crates/broker/tests/proxy/)), and the
@@ -481,8 +520,10 @@ It too applies to new logins only.
   is bumped from the release's signed manifest, and the tap's required checks verify
   it against that manifest before it merges
   ([caldrin-dev/homebrew-tap](https://github.com/caldrin-dev/homebrew-tap)).
-- **Fuzzing and coverage**: a scheduled job fuzzes part of the code that parses
-  untrusted input ([#91](https://github.com/caldrin-dev/warden/issues/91)), and CI
+- **Fuzzing and coverage**: a scheduled job fuzzes the code of warden's own that
+  parses the input easiest to reach (the targets are in
+  [`fuzz/`](../fuzz/Cargo.toml)). The SSH wire format is
+  [`russh`'s to parse](#ssh-input-before-login). CI
   measures coverage and fails below 80% of lines
   ([#97](https://github.com/caldrin-dev/warden/issues/97)).
 - **Not yet in place**: an independent review.

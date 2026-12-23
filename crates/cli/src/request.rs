@@ -2,6 +2,7 @@
 //! take the grant, or withdraw a pending request.
 
 use std::time::{Duration, Instant};
+use warden_broker_proto::output::{eprintln, println};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use ssh_key::PrivateKey;
@@ -18,11 +19,13 @@ use zeroize::Zeroizing;
 use crate::client::{CallError, Client, MAX_WAIT_SECS};
 use crate::config::Config;
 use crate::install::install_grant;
+use crate::interruption::Interruption;
 use crate::release;
 use crate::request_context::{self, Answered, RequestContext, compare};
 use crate::{
     EXIT_CANCELLED, EXIT_DENIED, EXIT_ERROR, EXIT_EXPIRED, EXIT_INTERRUPTED, EXIT_NO_GRANT,
-    EXIT_REVOKED, EXIT_USAGE, Exit, client, guidance, http, local_time, unix_now,
+    EXIT_REVOKED, EXIT_USAGE, Exit, agent, client, guidance, http, local_time, revoke, tell,
+    tell_done, unix_now,
 };
 
 /// How long Ctrl-C waits for the broker to confirm the cancellation of the
@@ -80,6 +83,7 @@ pub(crate) async fn request_ssh(
 ) -> Result<()> {
     let (session, link) = resolve_context(context)?;
     let (config, client) = client()?;
+    agent::prepare().context("cannot hold an SSH grant here, so the owner was not asked")?;
     let key = {
         let mut seed = Zeroizing::new([0; 32]);
         getrandom::fill(seed.as_mut())
@@ -102,7 +106,7 @@ pub(crate) async fn request_ssh(
         session,
         link,
     };
-    let grant = request_grant(
+    let (grant, _) = request_grant(
         &config,
         &client,
         &req,
@@ -110,9 +114,36 @@ pub(crate) async fn request_ssh(
         Pending::Same,
     )
     .await?;
-    install_grant(&target, &user, &key, &grant).await?;
-    announce(&grant);
-    Ok(())
+    if let Err(e) = install_grant(&target, &user, &key, &grant).await {
+        let session = req.session.as_ref();
+        return Err(revoke_uninstalled(&client, &grant.grant_id, session, &e).await);
+    }
+    announce(&grant, None)
+}
+
+/// Revoke grant `id`, whose request had the label `session` and which cannot be used
+/// here for the reason `failure`: an SSH grant that could not be installed, whose key
+/// goes with this process, or a GitHub grant that is not the one asked for. Returns
+/// the error for the command, which says whether the grant is gone, within
+/// [`CANCEL_TIMEOUT`].
+async fn revoke_uninstalled(
+    client: &Client,
+    id: &Id,
+    session: Option<&SessionLabel>,
+    failure: &anyhow::Error,
+) -> anyhow::Error {
+    let problem = match tokio::time::timeout(CANCEL_TIMEOUT, client.revoke(id)).await {
+        Ok(Ok(())) => {
+            return anyhow!("{failure:#}; grant {id} could not be used here and was revoked");
+        }
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => "the broker did not answer in time".to_owned(),
+    };
+    anyhow!(
+        "{failure:#}; grant {id} cannot be used here and may still be live, as revoking it \
+         failed ({problem}): revoke it with `{}`",
+        revoke::command(id, session)
+    )
 }
 
 pub(crate) async fn request_api(
@@ -141,7 +172,7 @@ pub(crate) async fn request_api(
         session,
         link,
     };
-    let grant = request_grant(
+    let (grant, _) = request_grant(
         &config,
         &client,
         &req,
@@ -161,9 +192,9 @@ pub(crate) async fn request_api(
     if let Err(problem) = check_scope_not_wider(api, methods.as_deref(), path.as_deref()) {
         bail!(
             "the broker granted a wider scope than requested ({problem}); upgrade the broker \
-             to 0.4 or later. Grant {} was not recorded here; revoke it with `warden revoke {}`",
+             to 0.4 or later. Grant {} was not recorded here; revoke it with `{}`",
             grant.grant_id,
-            grant.grant_id
+            revoke::command(&grant.grant_id, req.session.as_ref())
         );
     }
     http::save(&http::ApiRecord::new(
@@ -171,9 +202,7 @@ pub(crate) async fn request_api(
         api,
         grant.not_after,
     ))?;
-    announce(&grant);
-    println!("{}", api_scope(api));
-    Ok(())
+    announce(&grant, Some(&api_scope(api)))
 }
 
 pub(crate) async fn request_signing(
@@ -190,17 +219,21 @@ pub(crate) async fn request_signing(
         session,
         link,
     };
-    let grant = request_grant(&config, &client, &req, "for commit signing", Pending::Same).await?;
+    let (grant, _) =
+        request_grant(&config, &client, &req, "for commit signing", Pending::Same).await?;
     let GrantAccess::CommitSigning(signing) = &grant.access else {
         bail!("the broker returned another kind of grant for a commit signing request");
     };
-    announce(&grant);
-    println!(
-        "commits are signed with key {} until then. Set git up with `warden setup git` if it \
-         is not yet set up.",
-        signing.key_fingerprint
-    );
-    Ok(())
+    announce(&grant, Some(&signing_line(&signing.key_fingerprint)))
+}
+
+/// What is said once commit signing is approved. The fingerprint comes from the
+/// broker as a plain string, so the line is made safe to print.
+fn signing_line(key_fingerprint: &str) -> String {
+    sanitize(&format!(
+        "commits are signed with key {key_fingerprint} until then. Set git up with `warden \
+         setup git` if it is not yet set up."
+    ))
 }
 
 pub(crate) async fn request_release(
@@ -214,13 +247,9 @@ pub(crate) async fn request_release(
     let (session, link) = resolve_context(context)?;
     let (config, client) = client()?;
     let req = release::release_request(repository, tag, commit, window, goal, session, link);
-    let grant = request_grant(&config, &client, &req, release::SUBJECT, Pending::Same).await?;
-    release::check_release_grant(&grant)?;
-    announce(&grant);
-    if let GrantAccess::Release(release) = &grant.access {
-        println!("{}", release::steps_line(&release.steps));
-    }
-    Ok(())
+    let (grant, _) = request_grant(&config, &client, &req, release::SUBJECT, Pending::Same).await?;
+    let steps = release::approved_steps(&grant)?;
+    announce(&grant, Some(&release::steps_line(steps)))
 }
 
 /// The error for an automatic request that ended without a grant. A broker that
@@ -294,12 +323,21 @@ pub(crate) fn api_scope(api: &ApiGrant) -> String {
     ))
 }
 
-pub(crate) fn announce(grant: &GrantView) {
-    println!(
+/// Says that `grant` was approved and is ready to use, then `more` about it.
+///
+/// # Errors
+/// As [`tell_done`].
+pub(crate) fn announce(grant: &GrantView, more: Option<&str>) -> Result<()> {
+    let mut report = format!(
         "approved: grant {} until {}",
         grant.grant_id,
         local_time(grant.not_after)
     );
+    if let Some(more) = more {
+        report.push('\n');
+        report.push_str(more);
+    }
+    tell_done(&report, &grant.grant_id)
 }
 
 /// Which pending request, already in the broker's slot for this request, may be
@@ -321,27 +359,31 @@ enum Pending {
 /// codes. Ctrl-C while waiting cancels the request (best effort, for at most
 /// [`CANCEL_TIMEOUT`]) and exits 130; a second Ctrl-C during that, or a
 /// Ctrl-C once the grant is returned (while the caller installs it), exits
-/// 130 at once.
+/// 130 at once. "Ctrl-C" stands for either signal of [`Interruption::listen`]
+/// in this module.
 ///
 /// `pending` says whether a request already pending in this one's place, with
 /// another fingerprint, is waited on instead. Ctrl-C withdraws only a request
 /// this command made ([`made_here`]): never such a request, nor one with the
 /// same fingerprint that the broker says was already pending.
+///
+/// Returns the grant, and whether the broker says this command's request created it:
+/// `false` for one reused from an earlier request or made elsewhere, and when the
+/// broker does not say.
 async fn request_grant(
     config: &Config,
     client: &Client,
     req: &CreateRequest,
     subject: &str,
     pending: Pending,
-) -> Result<GrantView> {
-    // Registered before anything is sent, so Ctrl-C is never lost.
-    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-        .context("cannot listen for Ctrl-C")?;
+) -> Result<(GrantView, bool)> {
+    // Registered before anything is sent, so an interruption is never lost.
+    let mut interrupt = Interruption::listen()?;
     let create = client.create(req);
     tokio::pin!(create);
     let created = tokio::select! {
         created = &mut create => Some(created?),
-        _ = interrupt.recv() => None,
+        () = interrupt.recv() => None,
     };
     let Some(created) = created else {
         exit_on_interrupt(
@@ -349,7 +391,7 @@ async fn request_grant(
             "interrupted again; the request may have been made: check `warden status` and revoke any grant it shows"
                 .to_owned(),
         );
-        eprintln!("warden: interrupted; withdrawing the request (Ctrl-C again to stop at once)…");
+        tell("warden: interrupted; withdrawing the request (Ctrl-C again to stop at once)…");
         // The request may be made already: give the broker's answer a
         // moment, then withdraw what it made.
         let exit = match tokio::time::timeout(CANCEL_TIMEOUT, &mut create).await {
@@ -383,7 +425,7 @@ async fn request_grant(
     let poll = || client.status(&created.id, MAX_WAIT_SECS);
     let waited = tokio::select! {
         waited = wait_for_decision(poll, deadline, FIRST_RETRY_DELAY) => Some(waited),
-        _ = interrupt.recv() => None,
+        () = interrupt.recv() => None,
     };
     let Some(waited) = waited else {
         if !ours {
@@ -397,32 +439,36 @@ async fn request_grant(
                 created.id
             ),
         );
-        eprintln!(
+        tell(&format!(
             "warden: interrupted; withdrawing request {} (Ctrl-C again to stop at once)…",
             created.id
-        );
+        ));
         return Err(withdraw_after_interrupt(client, &created.id).await.into());
     };
     let status = match waited {
         Ok(status) => status,
-        Err(reason) => bail!(
-            "{reason}; request {} may still be pending on the broker, where it expires \
-             unanswered at about {}",
-            created.id,
-            local_time(created_at.saturating_add(PENDING_EXPIRY_SECS))
-        ),
+        Err(gave_up) => {
+            let message = format!(
+                "{gave_up}; request {} may still be pending on the broker, where it expires \
+                 unanswered at about {}",
+                created.id,
+                local_time(created_at.saturating_add(PENDING_EXPIRY_SECS))
+            );
+            return Err(Exit::new(gave_up.exit_code(), message).into());
+        }
     };
     match status {
         RequestStatus::Approved(grant) => {
             exit_on_interrupt(
                 interrupt,
                 format!(
-                    "interrupted while installing grant {0}; revoke it with `warden revoke {0}` \
-                     if it is not wanted",
-                    grant.grant_id
+                    "interrupted while installing grant {}; revoke it with `{}` if it is not \
+                     wanted",
+                    grant.grant_id,
+                    revoke::command(&grant.grant_id, req.session.as_ref())
                 ),
             );
-            Ok(grant)
+            Ok((grant, created.created == Some(true)))
         }
         RequestStatus::Error { message } => {
             Err(Exit::new(EXIT_ERROR, format!("request failed: {message}")).into())
@@ -515,12 +561,11 @@ fn left_pending(id: &Id) -> String {
 /// wait) and once a grant is being installed (nothing is left to withdraw).
 /// The exit skips destructors on purpose: it is the user's way out of a
 /// wait, as the default Ctrl-C handling would be.
-fn exit_on_interrupt(mut interrupt: tokio::signal::unix::Signal, message: String) {
+fn exit_on_interrupt(mut interrupt: Interruption, message: String) {
     tokio::spawn(async move {
-        if interrupt.recv().await.is_some() {
-            eprintln!("warden: {message}");
-            std::process::exit(i32::from(EXIT_INTERRUPTED));
-        }
+        interrupt.recv().await;
+        tell(&format!("warden: {message}"));
+        std::process::exit(i32::from(EXIT_INTERRUPTED));
     });
 }
 
@@ -586,6 +631,42 @@ pub(crate) const fn status_word(status: &RequestStatus) -> &'static str {
     }
 }
 
+/// Why the wait for a decision ended without one.
+#[derive(Debug, PartialEq, Eq)]
+enum GaveUp {
+    /// The time ran out, and the broker last said the request was pending.
+    NoDecision,
+    /// The time ran out while the broker could not be reached, for this reason:
+    /// the owner may have decided.
+    Unreachable(String),
+    /// The broker refused to say, with this message.
+    Refused(String),
+}
+
+impl GaveUp {
+    /// Only an owner who did not answer is "no decision in time"; the rest is an
+    /// error to look into.
+    const fn exit_code(&self) -> u8 {
+        match self {
+            Self::NoDecision => EXIT_EXPIRED,
+            Self::Unreachable(_) | Self::Refused(_) => EXIT_ERROR,
+        }
+    }
+}
+
+impl std::fmt::Display for GaveUp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let minutes = DECISION_TIMEOUT.as_secs() / 60;
+        match self {
+            Self::NoDecision => write!(f, "no decision within {minutes} minutes"),
+            Self::Unreachable(message) => {
+                write!(f, "no decision seen within {minutes} minutes ({message})")
+            }
+            Self::Refused(message) => f.write_str(message),
+        }
+    }
+}
+
 /// Long-poll until the request reaches a terminal status. Transport errors,
 /// 5xx answers and the 429 for too many waits are retried with exponential
 /// backoff (from `first_delay`,
@@ -596,36 +677,39 @@ async fn wait_for_decision<F, Fut>(
     mut poll: F,
     deadline: Instant,
     first_delay: Duration,
-) -> Result<RequestStatus, String>
+) -> Result<RequestStatus, GaveUp>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<RequestStatus, CallError>>,
 {
     let mut delay = first_delay;
+    // Why the last poll failed, if it did.
+    let mut unreachable = None;
     loop {
         let Some(left) = deadline
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
         else {
-            return Err(format!(
-                "no decision within {} minutes",
-                DECISION_TIMEOUT.as_secs() / 60
-            ));
+            return Err(unreachable.map_or(GaveUp::NoDecision, GaveUp::Unreachable));
         };
         match poll().await {
             Ok(status) if terminal_exit_code(&status).is_some() => return Ok(status),
-            Ok(_) => delay = first_delay,
+            Ok(_) => {
+                delay = first_delay;
+                unreachable = None;
+            }
             Err(
                 CallError::Refused(message)
                 | CallError::Revoked(message)
                 | CallError::Expired(message)
                 | CallError::CallStopped(message),
-            ) => return Err(message),
+            ) => return Err(GaveUp::Refused(message)),
             Err(CallError::Unavailable(message)) => {
                 let pause = delay.min(left);
                 eprintln!("warden: {message}; retrying in {} ms", pause.as_millis());
                 tokio::time::sleep(pause).await;
                 delay = next_retry_delay(delay);
+                unreachable = Some(message);
             }
         }
     }

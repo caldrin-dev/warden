@@ -1,5 +1,6 @@
 //! Tests of the broker client.
 
+use warden_broker_proto::release::{ReleaseTag, RepoName, SignManifestRequest};
 use warden_broker_proto::{Id, RequestStatus};
 use zeroize::Zeroizing;
 
@@ -115,12 +116,9 @@ async fn server_errors_and_unreachable_broker_are_unavailable() {
         ))
     );
 
-    let closed = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        url::Url::parse(&format!("http://{}/", l.local_addr().unwrap())).unwrap()
-    };
+    let closed = warden_broker::testkit::ClosedPort::hold();
     assert!(matches!(
-        client(&closed).status(&id, 0).await,
+        client(&closed.url()).status(&id, 0).await,
         Err(CallError::Unavailable(_))
     ));
 }
@@ -207,6 +205,101 @@ async fn a_proxied_call_over_the_daily_limit_is_refused_not_retried() {
                 .to_owned()
         ))
     );
+}
+
+/// The broker can have made the call when its own answer is lost or unusable, and
+/// cannot have when it was never reached. Its own errors say which it is, so nothing is
+/// added to them.
+#[tokio::test]
+async fn a_proxied_call_whose_answer_is_lost_says_it_may_have_taken_effect() {
+    use tokio::io::AsyncReadExt as _;
+    const WARNING: &str = "; the call may have taken effect: find out before repeating it";
+    let call = warden_broker_proto::ProxyRequest {
+        method: "POST".to_owned(),
+        url: "https://api.example.com/".to_owned(),
+        headers: Vec::new(),
+        body_b64: None,
+    };
+    let id = Id::random();
+
+    // Reads the request, then closes the connection without an answer.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dropping = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut conn, _)) = listener.accept().await {
+            let _ = conn.read(&mut [0_u8; 4096]).await;
+        }
+    });
+    for (what, broker) in [
+        ("no answer", dropping),
+        ("a garbled answer", answering(200, "garbage").await),
+        ("a gateway's error page", answering(504, "<html>").await),
+        ("a gateway's conflict page", answering(409, "<html>").await),
+        (
+            "a truncated conflict",
+            answering(409, r#"{"error":"grant rev"#).await,
+        ),
+    ] {
+        let lost = client(&broker).proxy(&id, &call).await.unwrap_err();
+        assert!(lost.to_string().ends_with(WARNING), "{what}: {lost}");
+    }
+
+    let closed = warden_broker::testkit::ClosedPort::hold();
+    for (what, broker) in [
+        ("never reached", closed.url()),
+        (
+            "refused by the broker",
+            answering(502, r#"{"error":"upstream unreachable"}"#).await,
+        ),
+    ] {
+        let unsent = client(&broker).proxy(&id, &call).await.unwrap_err();
+        assert!(
+            !unsent.to_string().contains("taken effect"),
+            "{what}: {unsent}"
+        );
+    }
+
+    let body = r#"{"error":"upstream timed out; the call may have taken effect: find out before repeating it"}"#;
+    let told = client(&answering(504, body).await)
+        .proxy(&id, &call)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(told.matches("taken effect").count(), 1, "{told}");
+}
+
+/// The same holds for the three steps of a release, which are never repeated.
+#[tokio::test]
+async fn a_release_step_whose_answer_is_lost_says_what_to_check() {
+    const WARNING: &str = "; the step may have taken effect: check the release on GitHub, and do \
+                           not repeat the step";
+    let repository: RepoName = "example-owner/example-repo".to_owned().try_into().unwrap();
+    let tag: ReleaseTag = "v1.2.3".to_owned().try_into().unwrap();
+    let manifest = SignManifestRequest {
+        repository: repository.clone(),
+        tag: tag.clone(),
+        name: "SHA256SUMS".to_owned(),
+        content_b64: String::new(),
+    };
+    let closed = warden_broker::testkit::ClosedPort::hold();
+    let refused = r#"{"error":"the tag already exists"}"#;
+    for (broker, warns) in [
+        (answering(504, "<html>").await, true),
+        (answering(200, "garbage").await, true),
+        (answering(409, refused).await, false),
+        (closed.url(), false),
+    ] {
+        let client = client(&broker);
+        for error in [
+            client.release_tag(&repository, &tag).await.unwrap_err(),
+            client.release_manifest(&manifest).await.unwrap_err(),
+            client.release_publish(&repository, &tag).await.unwrap_err(),
+        ] {
+            let said = error.to_string();
+            assert_eq!(said.ends_with(WARNING), warns, "{said}");
+            assert_eq!(said.contains("taken effect"), warns, "{said}");
+        }
+    }
 }
 
 /// The broker's words reach the terminal only with control, format and
@@ -406,6 +499,22 @@ async fn signed_calls_sign_what_is_sent() {
         nonces.push(nonce);
     }
     assert_ne!(nonces[0], nonces[1]);
+}
+
+/// Commands that need only the grants work whatever the broker says of their
+/// requests.
+#[tokio::test]
+async fn grants_do_not_depend_on_the_words_of_their_requests() {
+    let (url, _seen) = recording(
+        200,
+        r#"[{"grant_id":"5e1c5e1c5e1c5e1c5e1c5e1c5e1c5e1c","not_before":1,"not_after":2,
+            "access":{"kind":"commit_signing","key_fingerprint":"SHA256:abc","digest":"d"},
+            "goal":"","session":""}]"#,
+    )
+    .await;
+    let client = Client::new(&url, bearer("wdn_x")).unwrap();
+    assert!(client.listed_grants().await.is_err());
+    assert_eq!(client.grants().await.unwrap().len(), 1);
 }
 
 /// A bearer client sends its key and no `Warden-*` header.

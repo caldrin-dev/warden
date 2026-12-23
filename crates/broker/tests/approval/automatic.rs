@@ -6,15 +6,18 @@ mod ceremony;
 use axum::http::{Method, StatusCode};
 use serde_json::json;
 use ssh_key::{Algorithm, PrivateKey};
+use warden_broker::agents::{AgentPublicKey, set_key_audited};
+use warden_broker::audit::AuditEvent;
 use warden_broker::policy::RelayCredential;
+use warden_broker::requests::{Clock as _, FAR_FUTURE};
 use warden_broker::testkit::{FakeBackend, TestBroker};
 use warden_broker_proto::{
     Access, AutomaticApproval, GrantAccess, GrantView, Id, RequestStatus, Window,
 };
 use zeroize::Zeroizing;
 
-use super::status;
-use ceremony::{AGENT, create, enable, revoke, submit};
+use super::{grant_count, status};
+use ceremony::{AGENT, create, enable, revoke, sign_approval_with_rule, submit};
 
 async fn start() -> (TestBroker, PrivateKey) {
     let broker = TestBroker::new().await;
@@ -161,6 +164,21 @@ async fn signing_rule_reuses_one_live_grant_and_issues_again_after_revoke() {
 }
 
 #[tokio::test]
+async fn stopping_a_rule_on_an_unusable_clock_ends_its_grants() {
+    let (broker, key) = start().await;
+    let request = TestBroker::commit_signing_request("Sign commits", Window::M15);
+    let (id, rule) = enable(&broker, &key, &request).await;
+    revoke(&broker, &key, &grant(&broker, &id).await.grant_id).await;
+    let next = create(&broker, &key, &request).await;
+    assert_eq!(next.automatic, Some(AutomaticApproval::Granted));
+    let now = broker.clock.now();
+    broker.clock.set(FAR_FUTURE);
+    remove(&broker, &rule).await;
+    broker.clock.set(now);
+    assert_eq!(status(&broker, &next.id).await, RequestStatus::Revoked);
+}
+
+#[tokio::test]
 async fn unreadable_rule_refuses_and_audits_instead_of_issuing() {
     let (broker, key) = start().await;
     let request = TestBroker::pi_request("Check backups", Window::M15);
@@ -213,4 +231,186 @@ async fn access_keeps_the_rule_visible_without_a_grant_and_removes_it_on_confirm
     let empty = broker.get("/grants").await;
     assert!(empty.body.contains("No saved rules."));
     assert!(!empty.body.contains(rule.as_str()));
+}
+
+/// What stops an approval between its audit entry and its transaction.
+#[derive(Debug, Clone, Copy)]
+enum Interruption {
+    Expiry,
+    AgentRevoked,
+    AgentKeyChanged,
+}
+
+impl Interruption {
+    async fn happen(self, broker: &TestBroker) {
+        let state = broker.state();
+        let agent = AGENT.parse().unwrap();
+        match self {
+            Self::Expiry => broker.clock.advance(600),
+            Self::AgentRevoked => {
+                state.requests.revoke_agent(&agent).await.unwrap();
+            }
+            Self::AgentKeyChanged => {
+                let key = PrivateKey::random(
+                    &mut getrandom::rand_core::UnwrapErr(getrandom::SysRng),
+                    Algorithm::Ed25519,
+                )
+                .unwrap();
+                let key = AgentPublicKey::parse(&key.public_key().to_openssh().unwrap()).unwrap();
+                set_key_audited(&state.pool, &state.audit, &agent, &key)
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+}
+
+/// The rule is paused or removed between the owner's review and their tap on Enable, or
+/// was already gone when they opened the review.
+#[tokio::test]
+async fn a_review_of_a_rule_that_changed_or_is_gone_is_about_the_rule() {
+    for change in ["pause", "delete"] {
+        let (broker, key) = start().await;
+        let request = TestBroker::pi_request("Check backups", Window::M15);
+        let (_, rule) = enable(&broker, &key, &request).await;
+        broker.enroll_soft_passkey().await;
+        let path =
+            format!("/automatic/review?agent={AGENT}&repositories=&extras=&cap=10m&replace={rule}");
+        let review = broker.get(&path).await;
+        let digest = review.body.split_once("data-digest=\"").unwrap().1;
+        let digest = digest.split_once('"').unwrap().0;
+        let changed = broker
+            .post_json(&format!("/automatic/{rule}/{change}"), &json!({}))
+            .await;
+        assert_eq!(changed.status, StatusCode::OK, "{}", changed.body);
+        let input = json!({"rule": {"agent": AGENT, "repositories": [], "cap": "10m",
+            "extras": null, "expires_at": null, "replace": rule}, "approval": null});
+        let begin = json!({"input": input, "digest": digest});
+        let refused = broker.post_json("/automatic/begin", &begin).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+        assert_eq!(
+            refused.json()["error"],
+            "the rule or its access changed after you reviewed it, so nothing was saved; reload \
+             and review it again",
+            "{change}"
+        );
+        if change == "delete" {
+            for path in [path, format!("/automatic?edit={rule}")] {
+                let gone = broker.get(&path).await;
+                assert_eq!(gone.status, StatusCode::NOT_FOUND, "{path}: {}", gone.body);
+                assert_eq!(gone.json()["error"], "this rule no longer exists", "{path}");
+            }
+            let again = broker
+                .post_json(&format!("/automatic/{rule}/pause"), &json!({}))
+                .await;
+            assert_eq!(again.status, StatusCode::NOT_FOUND, "{}", again.body);
+            assert_eq!(again.json()["error"], "this rule no longer exists");
+        }
+    }
+}
+
+/// The rule is paused between the owner's review and their passkey, or while the edit
+/// is being recorded.
+#[tokio::test]
+async fn an_edit_of_a_rule_that_changed_meanwhile_is_about_the_rule() {
+    for while_recording in [false, true] {
+        let (broker, key) = start().await;
+        let request = TestBroker::pi_request("Check backups", Window::M15);
+        let (_, rule) = enable(&broker, &key, &request).await;
+        let mut authenticator = broker.enroll_soft_passkey().await;
+        let review = broker
+            .get(&format!(
+                "/automatic/review?agent={AGENT}&repositories=&extras=&cap=10m&replace={rule}"
+            ))
+            .await;
+        assert_eq!(review.status, StatusCode::OK, "{}", review.body);
+        let digest = review.body.split_once("data-digest=\"").unwrap().1;
+        let digest = digest.split_once('"').unwrap().0;
+        let input = json!({"rule": {"agent": AGENT, "repositories": [], "cap": "10m",
+            "extras": null, "expires_at": null, "replace": rule}, "approval": null});
+        let begun = broker
+            .post_json(
+                "/automatic/begin",
+                &json!({"input": input, "digest": digest}),
+            )
+            .await;
+        let (ceremony, credential) = TestBroker::sign(&mut authenticator, &begun);
+        let finish = json!({"input": input, "ceremony": ceremony, "credential": credential});
+        let pause = async || {
+            let paused = broker
+                .post_json(&format!("/automatic/{rule}/pause"), &json!({}))
+                .await;
+            assert_eq!(paused.status, StatusCode::OK, "{}", paused.body);
+        };
+        let refused = if while_recording {
+            let stall = broker
+                .state()
+                .audit
+                .stall_appends(|event| matches!(event, AuditEvent::AutomaticRuleEnabled { .. }));
+            let finishing = broker.post_json("/automatic/finish", &finish);
+            let (refused, ()) = tokio::join!(finishing, async {
+                stall.until_holding(1).await;
+                pause().await;
+                drop(stall);
+            });
+            refused
+        } else {
+            pause().await;
+            broker.post_json("/automatic/finish", &finish).await
+        };
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+        assert_eq!(
+            refused.json()["error"],
+            "the rule or its access changed after you reviewed it, so nothing was saved; reload \
+             and review it again"
+        );
+        let rules = broker.get("/automatic").await;
+        assert!(rules.body.contains("Paused"), "{}", rules.body);
+    }
+}
+
+#[tokio::test]
+async fn an_approval_with_a_rule_says_why_it_could_not_apply() {
+    for (interruption, expected, message) in [
+        (
+            Interruption::Expiry,
+            StatusCode::GONE,
+            "this request expired before it was approved",
+        ),
+        (
+            Interruption::AgentRevoked,
+            StatusCode::CONFLICT,
+            "the agent that made this request was revoked, so nothing was approved",
+        ),
+        (
+            Interruption::AgentKeyChanged,
+            StatusCode::CONFLICT,
+            "the agent was revoked or its key changed, so nothing was approved; reload and review",
+        ),
+    ] {
+        let (broker, key) = start().await;
+        let request = TestBroker::pi_request("Check backups", Window::M15);
+        let (_, finish) = sign_approval_with_rule(&broker, &key, &request).await;
+        let stall = broker
+            .state()
+            .audit
+            .stall_appends(|event| matches!(event, AuditEvent::Approved { .. }));
+        let (refused, ()) = tokio::join!(broker.post_json("/automatic/finish", &finish), async {
+            stall.until_holding(1).await;
+            interruption.happen(&broker).await;
+            drop(stall);
+        });
+        assert_eq!(
+            refused.status, expected,
+            "{interruption:?}: {}",
+            refused.body
+        );
+        assert_eq!(refused.json()["error"], message, "{interruption:?}");
+        assert_eq!(grant_count(&broker).await, 0, "{interruption:?}");
+        let rules: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM automatic_rules")
+            .fetch_one(&broker.state().pool)
+            .await
+            .unwrap();
+        assert_eq!(rules, 0, "{interruption:?}");
+    }
 }

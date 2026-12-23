@@ -9,22 +9,33 @@
 //! 1. the four `Warden-*` headers are present, each once, and well formed,
 //!    the signature at most [`MAX_SIGNATURE_LEN`] characters, no other
 //!    (reserved) `Warden-*` header and no `Authorization` header is present;
-//! 2. the agent exists, is not revoked and has a registered signing key;
+//! 2. the public key the signature carries is registered to an agent that is
+//!    not revoked: the key's agent;
 //! 3. the timestamp is within [`MAX_CLOCK_SKEW_SECS`] of the broker's clock;
 //! 4. the body fits what is left of the [`BodyBudget`] for bodies read before
-//!    their signature is verified (503 if not), and is read within the
+//!    their signature is verified and of the key's agent's [`BodyShares`]
+//!    share of it, and the agent does not have as many bodies being read as it
+//!    may (503 if not); the body is then read within the
 //!    route's body limit (413 beyond it) and within the time
 //!    [`BodyReadTimeout`] allows for that limit (408 beyond it);
 //! 5. the SSHSIG verifies: namespace [`NAMESPACE`], hash `sha512` or
 //!    `sha256`, made by exactly the registered key, over the canonical
-//!    message rebuilt from the request as received;
+//!    message rebuilt from the request as received; and `Warden-Agent` names
+//!    the key's agent;
 //! 6. the nonce is recorded as new for the agent; only now, so callers that
 //!    cannot sign cannot fill the nonce table.
 //!
+//! Until step 5, nothing looks at whether the agent named in `Warden-Agent`
+//! exists. What a caller is told, how long it takes and whose share its body
+//! counts in depend only on the key its signature carries, so a caller that
+//! has no enrolled public key learns nothing about a name and makes the broker
+//! read no body.
+//!
 //! Every failure except the budget and the body's size and time limits is a 401 with the fixed body
-//! `{"error":"unauthorized"}`; the reason is logged, never key material or
-//! signature bytes. A request that passes carries a [`SignedAgent`]
-//! extension and its body, already read, for the handler.
+//! `{"error":"unauthorized"}`; the reason is logged with the key's
+//! fingerprint, never private key material or signature bytes. A request that
+//! passes carries a [`SignedAgent`] extension and its body, already read, for
+//! the handler.
 
 use std::num::NonZeroU64;
 use std::time::Duration;
@@ -50,8 +61,8 @@ use warden_broker_proto::{AgentName, ApiError};
 
 use crate::AppState;
 use crate::agents::{self, AgentError};
-use crate::identity::AuthRejection;
-use crate::load::BodyBudget;
+use crate::identity::{AuthRejection, clock_wrong};
+use crate::load::{BodyBudget, BodyShares};
 
 /// Longest accepted `Warden-Signature`, in characters; longer values are
 /// refused before they are decoded. Real signatures are under 400.
@@ -64,9 +75,9 @@ pub const NONCE_RETENTION_SECS: i64 = 600;
 
 /// How long reading the body of a signed request may take before it is
 /// verified: the larger of [`BodyReadTimeout::floor`] and the route's body
-/// limit at [`BodyReadTimeout::bytes_per_sec`]. A caller naming a known
-/// agent cannot hold a connection open with a trickled body longer than
-/// this; it gets a 408.
+/// limit at [`BodyReadTimeout::bytes_per_sec`]. A caller that has an agent's
+/// public key but cannot sign cannot hold a connection open with a trickled
+/// body longer than this; it gets a 408.
 ///
 /// The broker always uses [`BodyReadTimeout::default`] (at least 10 s, at
 /// 128 KiB/s: 10 s for 16 KiB, 16 s for 2 MiB); tests shorten it.
@@ -108,18 +119,26 @@ pub struct SignedRoute {
     state: AppState,
     body_limit: usize,
     budget: BodyBudget,
+    shares: BodyShares,
 }
 
 impl SignedRoute {
     /// [`verify`] for a route whose bodies are at most `body_limit` bytes
     /// (the limit of its [`axum::extract::DefaultBodyLimit`]), read within
-    /// `budget` until their signature is verified.
+    /// `budget` overall and `shares` per agent until their signature is
+    /// verified.
     #[must_use]
-    pub const fn new(state: AppState, body_limit: usize, budget: BodyBudget) -> Self {
+    pub const fn new(
+        state: AppState,
+        body_limit: usize,
+        budget: BodyBudget,
+        shares: BodyShares,
+    ) -> Self {
         Self {
             state,
             body_limit,
             budget,
+            shares,
         }
     }
 }
@@ -174,19 +193,29 @@ enum Refusal {
     Body(StatusCode),
     /// The body did not arrive within the route's [`BodyReadTimeout`].
     BodyTimeout,
-    /// The [`BodyBudget`] has no room for the body now.
-    Busy,
+    /// The [`BodyBudget`], the agent's [`BodyShares`] share or its number of
+    /// bodies being read has no room for the body now; which one is only
+    /// logged.
+    Busy(&'static str),
+    /// The broker's clock is unusable: no timestamp can be judged, and a nonce
+    /// dated by it would be kept for good.
+    ClockWrong,
     /// The database failed.
     Internal,
 }
 
 impl Refusal {
-    fn into_response(self, agent: Option<&AgentName>) -> Response {
+    /// The answer, logged with who asked: `caller` is the agent named in
+    /// `Warden-Agent`, which the caller only claims, and the fingerprint of the
+    /// key its signature carries; `None` if the headers did not parse.
+    fn into_response(self, caller: Option<(&AgentName, &str)>) -> Response {
+        let agent = caller.map(|(agent, _)| agent);
+        let key = caller.map(|(_, key)| key);
         match self {
             Self::Unauthorized(reason) => {
-                // The agent is recorded only once its header has parsed.
                 tracing::warn!(
                     agent = agent.map(tracing::field::display),
+                    key,
                     reason,
                     "signed request refused"
                 );
@@ -202,6 +231,7 @@ impl Refusal {
             Self::BodyTimeout => {
                 tracing::warn!(
                     agent = agent.map(tracing::field::display),
+                    key,
                     "signed request body too slow"
                 );
                 (
@@ -212,10 +242,12 @@ impl Refusal {
                 )
                     .into_response()
             }
-            Self::Busy => {
+            Self::Busy(reason) => {
                 tracing::warn!(
                     agent = agent.map(tracing::field::display),
-                    "signed request refused: unverified bodies use the whole budget"
+                    key,
+                    reason,
+                    "signed request refused: no room for its body"
                 );
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -225,6 +257,7 @@ impl Refusal {
                 )
                     .into_response()
             }
+            Self::ClockWrong => clock_wrong(),
             Self::Internal => AuthRejection::Internal.into_response(),
         }
     }
@@ -410,17 +443,24 @@ pub async fn verify(State(route): State<SignedRoute>, req: Request, next: Next) 
         Err(refusal) => return refusal.into_response(None),
     };
     let agent = headers.agent.clone();
-    match authenticate(&route, headers, req).await {
+    let key = headers
+        .signature
+        .public_key()
+        .fingerprint(HashAlg::Sha256)
+        .to_string();
+    match authenticate(&route, headers, &key, req).await {
         Ok(req) => next.run(req).await,
-        Err(refusal) => refusal.into_response(Some(&agent)),
+        Err(refusal) => refusal.into_response(Some((&agent, &key))),
     }
 }
 
-/// Steps 2 to 6 for a request whose headers parsed; the request to hand on,
-/// with its body and a [`SignedAgent`].
+/// Steps 2 to 6 for a request whose headers parsed and whose signature carries
+/// the key of this `fingerprint`; the request to hand on, with its body and a
+/// [`SignedAgent`].
 async fn authenticate(
     route: &SignedRoute,
     headers: SignatureHeaders,
+    fingerprint: &str,
     req: Request,
 ) -> Result<Request, Refusal> {
     let state = &route.state;
@@ -431,20 +471,25 @@ async fn authenticate(
         signature,
     } = headers;
 
-    // 2. A key-signed agent, not revoked.
-    let key = match agents::signing_key(&state.pool, &agent).await {
-        Ok(Some(key)) => key,
-        Ok(None) => return Err(Refusal::Unauthorized("agent has no signing key")),
-        Err(AgentError::Unknown) => return Err(Refusal::Unauthorized("unknown agent")),
-        Err(AgentError::Revoked) => return Err(Refusal::Unauthorized("agent revoked")),
+    // 2. The agent the signature's key is registered to, not revoked. The
+    // agent the caller names plays no part until the signature is checked: an
+    // answer that depended on it would tell which names exist.
+    let (signer, key) = match agents::signer(&state.pool, fingerprint).await {
+        Ok(found) => found,
+        Err(AgentError::Unknown) => {
+            return Err(Refusal::Unauthorized("signing key is not enrolled"));
+        }
+        Err(AgentError::Revoked) => {
+            return Err(Refusal::Unauthorized("the signing key's agent is revoked"));
+        }
         Err(e) => {
-            tracing::error!(agent = %agent, error = %e, "agent signing key lookup failed");
+            tracing::error!(agent = %agent, key = fingerprint, error = %e, "agent signing key lookup failed");
             return Err(Refusal::Internal);
         }
     };
 
     // 3. The clock.
-    let now = state.clock.now();
+    let now = state.clock.usable_now().ok_or(Refusal::ClockWrong)?;
     if now.abs_diff(timestamp) > MAX_CLOCK_SKEW_SECS.unsigned_abs() {
         return Err(Refusal::Unauthorized(
             "timestamp outside the allowed clock skew",
@@ -453,9 +498,12 @@ async fn authenticate(
 
     // 4. The body, within the limit the route's DefaultBodyLimit set and the
     // time allowed for it, and only if the budget of bodies read before their
-    // signature is verified has room for it: as much as its length says, or
-    // the route's limit when it has none. The reservation ends with this
-    // function. The body is read through a request carrying the same
+    // signature is verified, and the signer's share of it, have room for it:
+    // as much as its length says, or the route's limit when it has none. The
+    // reservations end with this function. A body also takes one of the
+    // signer's places while it is read, so that small slow ones cannot hold
+    // the listener's connections; an empty one has nothing to wait for and
+    // takes none. The body is read through a request carrying the same
     // extensions, so the limit applies exactly as it would to the handler's
     // extractor.
     let (mut parts, body) = req.into_parts();
@@ -464,7 +512,23 @@ async fn authenticate(
         .upper()
         .and_then(|upper| usize::try_from(upper).ok())
         .map_or(route.body_limit, |upper| upper.min(route.body_limit));
-    let _reservation = route.budget.try_reserve(size).ok_or(Refusal::Busy)?;
+    let place = (size > 0)
+        .then(|| {
+            route.shares.try_place(&signer).ok_or(Refusal::Busy(
+                "the signing key's agent has as many bodies being read as it may",
+            ))
+        })
+        .transpose()?;
+    let _share = route
+        .shares
+        .try_reserve(&signer, size)
+        .ok_or(Refusal::Busy(
+            "the signing key's agent uses its whole share",
+        ))?;
+    let _reservation = route
+        .budget
+        .try_reserve(size)
+        .ok_or(Refusal::Busy("unverified bodies use the whole budget"))?;
     let body_timeout = state.config.body_read_timeout.for_limit(route.body_limit);
     let mut body_req = Request::new(body);
     body_req.extensions_mut().clone_from(&parts.extensions);
@@ -472,6 +536,8 @@ async fn authenticate(
         .await
         .map_err(|_| Refusal::BodyTimeout)?
         .map_err(|rejection| Refusal::Body(rejection.status()))?;
+    // Read: what follows must not keep the agent's next body out.
+    drop(place);
 
     // 5. The signature, over the request as received: the original target
     // (not one a nested router stripped), byte for byte.
@@ -494,6 +560,11 @@ async fn authenticate(
     })
     .map_err(|_| Refusal::Unauthorized("request cannot be signed"))?;
     check_signature(&key, &signature, message.as_bytes())?;
+    if agent != signer {
+        return Err(Refusal::Unauthorized(
+            "Warden-Agent is not the signing key's agent",
+        ));
+    }
 
     // 6. The nonce, new for this agent; recorded only now.
     match record_nonce(&state.pool, &agent, &nonce, now).await {
@@ -505,10 +576,9 @@ async fn authenticate(
         }
     }
 
-    parts.extensions.insert(SignedAgent(
-        agent,
-        key.fingerprint(ssh_key::HashAlg::Sha256).to_string(),
-    ));
+    parts
+        .extensions
+        .insert(SignedAgent(signer, fingerprint.to_owned()));
     Ok(Request::from_parts(parts, Body::from(bytes)))
 }
 

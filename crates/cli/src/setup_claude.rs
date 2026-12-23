@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
 use anyhow::{Context as _, Result};
+use warden_broker_proto::output::Stream;
 
 use crate::{EXIT_ERROR, Exit};
 
@@ -116,7 +117,8 @@ pub fn run(dry_run: bool) -> Result<()> {
         dry_run,
         env!("CARGO_PKG_VERSION"),
         claude.as_deref(),
-        &mut io::stdout().lock(),
+        // With nobody reading, the commands still have to run.
+        &mut Stream::Stdout,
         &mut run_one,
     )
 }

@@ -16,6 +16,7 @@
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::Path;
+use warden_broker_proto::output::eprintln;
 
 use anyhow::{Context as _, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -23,7 +24,7 @@ use warden_broker_proto::Goal;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::github_token::{
     AMBIGUOUS_GRANT, APP_CHANGED, AutomaticCaller, GithubTokenResponse, HOURLY_LIMIT,
-    NO_ACTIVE_GRANT, NOT_CONFIGURED, OLD_CLIENT, REPOSITORY_UNREACHABLE,
+    INSTALLATION_LOST, NO_ACTIVE_GRANT, NOT_CONFIGURED, OLD_CLIENT, REPOSITORY_UNREACHABLE,
 };
 use warden_broker_proto::release::RepoName;
 use zeroize::Zeroizing;
@@ -105,8 +106,9 @@ impl Identity {
 /// The token for `repository` asked for `asked`, cached at `path` if it was minted
 /// for `identity` and is good for at least [`MIN_REMAINING_SECS`] at `now`, or else
 /// one from `mint`, which then joins the cache under `asked` and replaces any there.
-/// With `fresh`, the cache is not looked at, so `mint` always runs. A cache that cannot be written is reported on stderr
-/// and does not stop the token. The answer of `mint` must be for `repository`.
+/// With `fresh`, the cache is not looked at, so `mint` always runs. A cache that
+/// cannot be written is reported on stderr and does not stop the token. The answer of
+/// `mint` must be for `repository`.
 ///
 /// # Errors
 /// What `mint` failed with; a token that is not well formed; or
@@ -287,6 +289,13 @@ fn explain(e: anyhow::Error) -> anyhow::Error {
             format!(
                 "cannot get a GitHub token: {m}. Something is wrong with that repository's \
                  access, so do not retry; ask the owner whether the App still reaches it"
+            ),
+        ),
+        CallError::Refused(m) if m.contains(INSTALLATION_LOST) => (
+            EXIT_ERROR,
+            format!(
+                "cannot get a GitHub token: {m}. Do not retry: ask the owner to give the App \
+                 those permissions back on GitHub"
             ),
         ),
         CallError::Refused(m) if m.contains(AMBIGUOUS_GRANT) => (

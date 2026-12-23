@@ -134,13 +134,17 @@ impl TestBroker {
             .await
             .expect("bind relay listener");
         let addr = listener.local_addr().expect("relay listener address");
-        self.serve_relay(listener, limits).await;
+        self.serve_relay(listener, &limits).await;
         addr
     }
 
     /// Run the SSH relay with `limits` on `listener` until the broker is
     /// dropped or [`TestBroker::stop_relay`] is called.
-    pub(super) async fn serve_relay(&self, listener: tokio::net::TcpListener, limits: RelayLimits) {
+    pub(super) async fn serve_relay(
+        &self,
+        listener: tokio::net::TcpListener,
+        limits: &RelayLimits,
+    ) {
         let key = host_key::load_or_create(self.db_path.with_file_name("relay_host_ed25519"))
             .await
             .expect("relay host key");
@@ -149,7 +153,7 @@ impl TestBroker {
             self.backend.clone(),
             self.state.audit.clone(),
             &key,
-            limits,
+            *limits,
         );
         let (stop, stop_rx) = tokio::sync::watch::channel(false);
         let task = tokio::spawn(server.serve(listener, stop_rx));

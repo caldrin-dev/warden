@@ -7,6 +7,7 @@
 
 mod accessibility;
 mod approve_page;
+mod automatic_fixtures;
 mod format;
 mod github_extras_page;
 mod github_fixtures;
@@ -17,6 +18,11 @@ mod layout;
 mod release_fixtures;
 mod release_page;
 mod self_contained;
+mod stacked_text;
+mod wrong_clock_page;
+
+use automatic_fixtures::{automatic_pages, remembered_ssh_pages};
+use stacked_text::stacked_pages;
 
 use http::{HeaderName, Method};
 use maud::Html;
@@ -524,184 +530,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(longest_fingerprint_pages())
         .chain(automatic_pages())
         .chain(remembered_ssh_pages())
-}
-
-fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
-    use crate::requests::automatic::{ExactDetails, ExactScope, RuleTarget, page_fixture};
-    let (mut rule, mut plan) = page_fixture();
-    let mut grant = active_grants().pop().unwrap();
-    grant.auto_approved = true;
-    grant.automatic_rule = Some(rule.id.clone());
-    grant.not_before = NOW - 180;
-    grant.not_after = NOW + 720;
-    let view = pending(
-        grant.agent.clone(),
-        grant.request.clone(),
-        ssh_destination(SshMode::Relay),
-    );
-    rule.scope.target = RuleTarget::Exact(ExactScope {
-        access: view.request.access.clone(),
-        destination_digest: view.destination_digest(),
-        details: ExactDetails::Ssh {
-            relay: true,
-            host: "switch-01.lan".to_owned(),
-            port: 22,
-        },
-    });
-    plan.scopes = vec![rule.scope.clone()];
-    let saved = super::automatic::saved(&[rule], NOW);
-    vec![
-        (
-            "automatic-ssh",
-            super::automatic::review(
-                &plan,
-                "reviewed",
-                "{}",
-                Some((Window::M15, &view, "fixture")),
-            ),
-        ),
-        (
-            "access-ssh",
-            super::access(&[grant], &[], &LinkHosts::default(), NOW, 0, &saved),
-        ),
-    ]
-}
-
-fn installation_review() -> Html {
-    let (_, mut plan) = crate::requests::automatic::page_fixture();
-    plan.scopes[0].target = crate::requests::automatic::RuleTarget::Installation {
-        file_owner: Some("example-owner".to_owned()),
-        installation_id: 1234,
-        app_digest: "example".to_owned(),
-        permissions: crate::requests::automatic::InstallationPermissions::Selected(
-            warden_broker_proto::github_permissions::PermissionSet::parse("pull_requests:write")
-                .unwrap(),
-        ),
-    };
-    super::automatic::review(&plan, "reviewed", "{}", None)
-}
-
-fn file_settings() -> Html {
-    let entry: crate::requests::automatic::FileEntry = toml::from_str(
-        "agent='build-agent'\nowner='example-owner'\nmode='selected'\npermissions='pull_requests:write'"
-    ).unwrap();
-    super::automatic::page(&[], &[], None, NOW, Some(&[entry]))
-}
-
-fn picked_review(mut picked: crate::requests::automatic::RulePlan) -> Html {
-    if let crate::requests::automatic::RuleTarget::Github(target) = &mut picked.scopes[0].target {
-        use warden_broker_proto::github_permissions::PermissionSet;
-
-        target.repositories[0].name = "orchard/harvest".parse().unwrap();
-        let extras =
-            PermissionSet::parse("new_permission_2027:read,organization_projects:admin").unwrap();
-        target.permissions = PermissionSet::parse("contents:write,pull_requests:read")
-            .unwrap()
-            .union(&extras);
-        target.extras = Some(extras);
-    }
-    super::automatic::review(&picked, "reviewed", "{}", None)
-}
-
-fn automatic_pages() -> Vec<(&'static str, Html)> {
-    use crate::requests::history::AutomaticDecision;
-
-    let (rule, plan) = crate::requests::automatic::page_fixture();
-    let agent = crate::agents::AgentInfo {
-        name: rule.scope.agent.clone(),
-        created_at: NOW - 86_400,
-        revoked_at: None,
-        auth: crate::agents::AuthKind::SshKey,
-        fingerprint: Some(rule.scope.key_fingerprint.clone()),
-    };
-    let settings = super::automatic::page(
-        std::slice::from_ref(&rule),
-        std::slice::from_ref(&agent),
-        None,
-        NOW,
-        None,
-    );
-    let reviewed = super::automatic::review(&plan, "reviewed", "{}", None);
-    let mut scheduled = plan.clone();
-    if let crate::requests::automatic::RuleTarget::Github(target) = &mut scheduled.scopes[0].target
-    {
-        let profile = warden_broker_proto::github_token::ReadProfile::Reviews;
-        target.scheduled = Some(profile);
-        target.permissions = profile.permissions().unwrap();
-        target.extras = None;
-    }
-    let version = super::automatic::version(&rule.id, rule.revision, &rule.scope);
-    let saved = super::automatic::saved(std::slice::from_ref(&rule), NOW);
-    let crate::requests::automatic::RuleTarget::Github(github) = &rule.scope.target else {
-        unreachable!()
-    };
-    let request = github_fixtures::extras_view("checks:read");
-    let combined = super::automatic::review(
-        &plan,
-        "reviewed",
-        "{}",
-        Some((Window::M15, &request, "fixture")),
-    );
-    let mut grant = github_fixtures::github_grant(
-        12,
-        warden_broker_proto::github_token::GrantScope::repositories(vec![
-            github.repositories[0].clone(),
-        ])
-        .unwrap(),
-    );
-    grant.automatic_rule = Some(rule.id.clone());
-    grant.auto_approved = true;
-    grant.not_before = NOW - 120;
-    grant.not_after = NOW + 780;
-    let mut past = history_entries();
-    past.insert(
-        0,
-        HistoryEntry {
-            id: id(12),
-            agent: grant.agent.clone(),
-            fingerprint: grant.fingerprint.clone(),
-            request: grant.request.clone(),
-            status: "approved".to_owned(),
-            created_at: NOW - 120,
-            granted_secs: Some(900),
-            details: crate::requests::history::Details {
-                automatic: Some(AutomaticDecision {
-                    rule: rule.id,
-                    revision: 1,
-                    reused: false,
-                }),
-                grant: Some(grant.grant_id.clone()),
-                grant_expires: Some(NOW + 780),
-                ..Default::default()
-            },
-        },
-    );
-    vec![
-        ("automatic-settings", settings),
-        ("automatic-installation", installation_review()),
-        ("automatic-file", file_settings()),
-        (
-            "automatic-read-settings",
-            super::automatic::page(&[], std::slice::from_ref(&agent), None, NOW, None),
-        ),
-        (
-            "automatic-read-review",
-            super::automatic::review(&scheduled, "reviewed", "{}", None),
-        ),
-        ("automatic-review", reviewed),
-        ("automatic-picked", picked_review(plan)),
-        ("automatic-combined", combined),
-        (
-            "access-saved-only",
-            super::access(&[], &[], &LinkHosts::default(), NOW, 0, &saved),
-        ),
-        ("automatic-version", version),
-        (
-            "grants-automatic",
-            super::access(&[grant], &[], &LinkHosts::default(), NOW, 0, &saved),
-        ),
-        ("history-automatic", history(&past, &LinkHosts::default())),
-    ]
+        .chain(wrong_clock_page::wrong_clock_pages())
 }
 
 /// Every page with fixture data, named for the screenshot script.
@@ -805,7 +634,18 @@ fn pages() -> Vec<(&'static str, Html)> {
     .into_iter()
     .chain(stated_pages())
     .chain(kind_pages())
+    .chain(stacked_pages())
     .collect()
+}
+
+/// The class that gives a link its colour in both schemes and a full-height target.
+#[test]
+fn standalone_links_on_the_automatic_pages_are_styled() {
+    let settings = super::automatic::page(&[], &[], None, NOW, None).into_string();
+    assert!(
+        settings.contains(r#"<a class="text-link" href="/grants">Back to Access</a>"#),
+        "{settings}"
+    );
 }
 
 #[test]
@@ -819,7 +659,10 @@ fn pending_cards_offer_both_decisions_and_never_guess_at_the_scope() {
         assert!(html.contains(entry.fingerprint.as_str()), "{html}");
         assert!(html.contains(&entry.fingerprint.words()), "{html}");
     }
-    assert!(html.contains("<bdi>Restart switch-01</bdi>"), "{html}");
+    assert!(
+        html.contains(r#"<bdi class="said">Restart switch-01</bdi>"#),
+        "{html}"
+    );
     assert!(html.contains("Can modify: POST"), "{html}");
     // No link to a token, and no form: everything goes through a POST.
     assert!(!html.contains("/approve/"), "{html}");
@@ -864,5 +707,20 @@ fn badges_say_read_only_or_what_can_modify() {
     assert!(
         modify.ends_with("</svg> Can modify: POST, &lt;PUT&gt;</strong>"),
         "{modify}"
+    );
+}
+
+/// The page must also be true where the code was printed by something other than
+/// `warden-server enroll`.
+#[test]
+fn enrollment_page_covers_a_code_already_shown_in_a_terminal() {
+    let html = enroll().into_string();
+    assert!(
+        html.contains("Enter the enrollment code from your terminal."),
+        "{html}"
+    );
+    assert!(
+        html.contains("On a server, <code>warden-server enroll</code> prints one."),
+        "{html}"
     );
 }

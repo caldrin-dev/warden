@@ -47,7 +47,7 @@ specified. Interfaces with a reference of their own are linked, not repeated.
 | Relay targets | Relayed sessions | An SSH login with the item's credential | [SSH relay mode](design.md#82-ssh-relay-mode) |
 | Certificate targets | Nothing: the agent's `ssh` connects, and warden never does | A certificate, presented by the agent | [SSH targets](ssh-targets.md) |
 | OpenSSH tools on the agent's machine | The CLI runs `ssh` and `ssh-agent`, and talks to `ssh-agent` sockets | Keys, and data to sign | [One-time setup](agent-usage.md#one-time-setup) |
-| `git` on the agent's machine | `warden setup github` runs `git config` to set the credential helper, and `warden doctor` reads it. Git runs `warden git-credential` for `https://github.com`. | Settings, and git's credential lines | [GitHub tokens](agent-usage.md#github-tokens) |
+| `git` on the agent's machine | `warden setup github` runs `git config` to set the credential helper, globally or with `--local` for one repository, and `warden doctor` reads it. Git runs `warden git-credential` for `https://github.com`. | Settings, and git's credential lines | [GitHub tokens](agent-usage.md#github-tokens) |
 | `git` and `ssh-keygen` on the agent's machine | `warden setup git` runs `git config`. Git runs `warden` as its signing program, which sends every `-Y` operation except signing on to `ssh-keygen` as it is. | Settings, and what git asked to verify | [Signing commits](agent-usage.md#signing-commits) |
 | Claude Code on the agent's machine | `warden setup claude` runs `claude plugin` to add this repository's marketplace, pinned to the CLI's release tag, and to install and update the `warden` plugin. The plugin's hooks run `warden hook session-start` and `warden hook check`, which read Claude Code's hook event as JSON on standard input and answer on standard output. | Plugin commands; hook events and answers | [The Claude Code plugin](agent-usage.md#the-claude-code-plugin) |
 
@@ -120,7 +120,7 @@ set. The code is in [`relay/`](../crates/broker/src/relay/mod.rs), and the
 | Session | `shell`, or `exec`. |
 | Refused, with a message on stderr | Port forwarding (both ways), agent forwarding, X11, subsystems such as `sftp`, a second session. |
 | Failure | Exit status 255, with a message starting `warden relay:`. The audit log holds the reason. |
-| Limits | 4 sessions per grant and 16 overall (`WARDEN_RELAY_MAX_SESSIONS`); 10 connections before login, 5 per address; 15 minutes without bytes; [flow control](design.md#82-ssh-relay-mode) on data no one reads. |
+| Limits | 4 sessions per grant and 16 overall (`WARDEN_RELAY_MAX_SESSIONS`); 10 connections logging in at once, 5 per address, [paced](design.md#82-ssh-relay-mode) if they do not log in, with 40 more waiting for their turn, 20 per address; 15 minutes without bytes; [flow control](design.md#82-ssh-relay-mode) on data no one reads. |
 | End | The grant's end or revocation, the limits above, or a broker that cannot read grant state. |
 
 ## Stability

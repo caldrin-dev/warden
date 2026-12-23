@@ -2,15 +2,18 @@
 //! header to the policy's origin, and turning the answer into what the agent
 //! may see.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http::header::{
-    ACCEPT_ENCODING, CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, TRANSFER_ENCODING,
+    ACCEPT_ENCODING, CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
+    TRANSFER_ENCODING,
 };
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use reqwest::{Certificate, Client, redirect};
+use tower::util::MapResponseLayer;
 use warden_broker_proto::ProxyResponse;
 
 use super::redact::{Needles, redact, redact_name};
@@ -68,13 +71,18 @@ pub struct Upstream {
 }
 
 /// Why a call produced no response for the agent. The messages are fixed:
-/// none carries upstream text, which could quote the secret.
+/// none carries upstream text, which could quote the secret. Whether the call may
+/// have taken effect all the same is for [`CallProgress::sent`] to say, whatever
+/// the error.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ProxyError {
-    /// No connection or TLS session could be made, or it broke.
+    /// No connection or TLS session could be made.
     #[error("upstream unreachable")]
     Unreachable,
+    /// The connection was made, then broke or carried no valid HTTP answer.
+    #[error("upstream connection failed")]
+    Broken,
     /// The call did not finish within the time limit.
     #[error("upstream timed out")]
     Timeout,
@@ -84,6 +92,12 @@ pub enum ProxyError {
     /// The response is compressed, so redaction could not see into it.
     #[error("compressed responses are not supported")]
     Compressed,
+    /// The response is only a part, so the secret could be split between two.
+    #[error("partial responses are not supported")]
+    Partial,
+    /// The response declares a charset redaction cannot read.
+    #[error("the response's charset is not supported, ask for utf-8")]
+    Charset,
     /// The policy's pinned CA could not be loaded.
     #[error("the pinned CA certificate is unusable")]
     PinnedCa,
@@ -103,9 +117,13 @@ impl ProxyError {
         match self {
             Self::Timeout => StatusCode::GATEWAY_TIMEOUT,
             Self::Credential | Self::Client => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::Unreachable | Self::TooLarge(_) | Self::Compressed | Self::PinnedCa => {
-                StatusCode::BAD_GATEWAY
-            }
+            Self::Unreachable
+            | Self::Broken
+            | Self::TooLarge(_)
+            | Self::Compressed
+            | Self::Partial
+            | Self::Charset
+            | Self::PinnedCa => StatusCode::BAD_GATEWAY,
         }
     }
 }
@@ -119,7 +137,8 @@ impl ProxyError {
 /// followed; no proxy is used; requests are never retried; the response
 /// must be uncompressed. The header value is marked sensitive.
 ///
-/// `progress` follows the answer as it arrives. Dropping the returned future
+/// `progress` follows the call: whether the request may have reached the
+/// upstream, then the answer as it arrives. Dropping the returned future
 /// stops the call: the client and its connection go with it, and what had
 /// arrived of the response is dropped unseen.
 ///
@@ -130,9 +149,9 @@ pub async fn forward(
     secret: &SecretValue,
     prepared: Prepared,
     limits: &ProxyLimits,
-    progress: &CallProgress,
+    progress: &Arc<CallProgress>,
 ) -> Result<Upstream, ProxyError> {
-    let client = client_for(policy, limits)?;
+    let client = client_for(policy, limits, progress)?;
     let rendered = policy.format.render(secret.expose());
     let mut value = HeaderValue::from_str(&rendered).map_err(|_| ProxyError::Credential)?;
     value.set_sensitive(true);
@@ -146,9 +165,14 @@ pub async fn forward(
         .request(prepared.method, prepared.url)
         .headers(headers)
         .body(prepared.body);
+    let failed = |e| failed(e, progress);
     let call = async {
         let mut response = request.send().await.map_err(failed)?;
+        // First, so that the audit entry has the status of a refused answer too.
+        let status = response.status();
+        progress.response_started(status);
         refuse_encoded(response.headers())?;
+        refuse_partial(status, response.headers())?;
         let max = limits.max_response_bytes;
         if response
             .content_length()
@@ -156,8 +180,6 @@ pub async fn forward(
         {
             return Err(ProxyError::TooLarge(max));
         }
-        let status = response.status();
-        progress.response_started(status);
         let headers = std::mem::take(response.headers_mut());
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(failed)? {
@@ -178,9 +200,22 @@ pub async fn forward(
         .map_err(|_| ProxyError::Timeout)?
 }
 
-/// A client for one call under `policy`.
-fn client_for(policy: &ApiSecretPolicy, limits: &ProxyLimits) -> Result<Client, ProxyError> {
+/// A client for one call under `policy`, which tells `progress` once it is
+/// connected.
+fn client_for(
+    policy: &ApiSecretPolicy,
+    limits: &ProxyLimits,
+    progress: &Arc<CallProgress>,
+) -> Result<Client, ProxyError> {
+    let progress = Arc::clone(progress);
     let mut builder = Client::builder()
+        // Runs when TCP and TLS are up, just before the request is written. The
+        // error of a failed call cannot say as much: a time limit that passes
+        // looks the same on either side of this point.
+        .connector_layer(MapResponseLayer::new(move |connection| {
+            progress.connected();
+            connection
+        }))
         .https_only(true)
         .redirect(redirect::Policy::none())
         .referer(false)
@@ -210,11 +245,13 @@ fn client_for(policy: &ApiSecretPolicy, limits: &ProxyLimits) -> Result<Client, 
 
 /// The fixed error for a failed send or body read. The detail goes to the
 /// server log without the URL (its query is the agent's business).
-fn failed(e: reqwest::Error) -> ProxyError {
+fn failed(e: reqwest::Error, progress: &CallProgress) -> ProxyError {
     let timed_out = e.is_timeout();
     tracing::warn!(error = %e.without_url(), "proxied call failed");
     if timed_out {
         ProxyError::Timeout
+    } else if progress.sent() {
+        ProxyError::Broken
     } else {
         ProxyError::Unreachable
     }
@@ -222,8 +259,12 @@ fn failed(e: reqwest::Error) -> ProxyError {
 
 /// Refuse a response whose body is encoded in a way redaction cannot see
 /// through: any `Content-Encoding` other than `identity`, or a
-/// `Transfer-Encoding` other than `chunked`/`identity`.
+/// `Transfer-Encoding` other than `chunked`/`identity`, or a declared charset
+/// it has no reading for.
 fn refuse_encoded(headers: &HeaderMap) -> Result<(), ProxyError> {
+    if !super::charset::is_redactable(headers) {
+        return Err(ProxyError::Charset);
+    }
     let only = |name: HeaderName, allowed: &[&str]| {
         headers.get_all(name).iter().all(|value| {
             value.to_str().is_ok_and(|text| {
@@ -239,6 +280,69 @@ fn refuse_encoded(headers: &HeaderMap) -> Result<(), ProxyError> {
     } else {
         Err(ProxyError::Compressed)
     }
+}
+
+/// Refuse a response that says it is a part of one, or a difference from an earlier
+/// one, whatever was asked: status 206 or 226, an `IM` header, one of the types made of
+/// byte ranges, or a `Content-Range` that [`is_page_range`] does not accept.
+///
+/// Status 206 is refused whatever its `Content-Range` says. RFC 9110 lets a server define
+/// range units of its own, and nothing makes them end between two values of a body. A
+/// range without a unit can as well be one of bytes from a server that left the unit out.
+fn refuse_partial(status: StatusCode, headers: &HeaderMap) -> Result<(), ProxyError> {
+    let of_ranges = headers.get_all(CONTENT_TYPE).iter().any(|value| {
+        value.as_bytes().split(|b| b",;".contains(b)).any(|part| {
+            let part = part.trim_ascii();
+            part.eq_ignore_ascii_case(b"multipart/byteranges")
+                || part.eq_ignore_ascii_case(b"multipart/x-byteranges")
+        })
+    });
+    if matches!(status, StatusCode::PARTIAL_CONTENT | StatusCode::IM_USED)
+        || !headers.get_all(CONTENT_RANGE).iter().all(is_page_range)
+        || headers.contains_key("im")
+        || of_ranges
+    {
+        Err(ProxyError::Partial)
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether a `Content-Range` is one that APIs page with on ordinary answers: a range in
+/// a named unit other than bytes (Heroku: `id a..b`), or the form of `PostgREST`, which
+/// names no unit (`0-14/*`). Anything else may count bytes, so it is not.
+fn is_page_range(value: &HeaderValue) -> bool {
+    let is_token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+    let Ok(value) = value.to_str() else {
+        return false;
+    };
+    // At every comma, as several headers can have been joined into one.
+    let counts_bytes = value.split(',').any(|part| {
+        part.trim()
+            .split(|c| !is_token(c))
+            .next()
+            .is_some_and(|unit| unit.eq_ignore_ascii_case("bytes"))
+    });
+    let names_unit = value.split_once(' ').is_some_and(|(unit, range)| {
+        // A digit or `*` first is a range without its unit, not a unit.
+        unit.starts_with(|c: char| c.is_ascii_alphabetic())
+            && unit.chars().all(is_token)
+            && !range.trim().is_empty()
+    });
+    !counts_bytes && (names_unit || is_postgrest_range(value))
+}
+
+/// Whether `value` is `<first>-<last>` or, for no rows, `*`, then `/` and the number of
+/// rows or, when it was not counted, `*`.
+fn is_postgrest_range(value: &str) -> bool {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    value.split_once('/').is_some_and(|(range, size)| {
+        let range_ok = range == "*"
+            || range
+                .split_once('-')
+                .is_some_and(|(first, last)| is_number(first) && is_number(last));
+        range_ok && (size == "*" || is_number(size))
+    })
 }
 
 /// Response headers that describe the connection or the body's framing, not
@@ -311,7 +415,7 @@ mod tests {
     use base64::engine::general_purpose::STANDARD;
     use http::{HeaderMap, HeaderValue, StatusCode};
 
-    use super::{ProxyError, Upstream, redact_response, refuse_encoded};
+    use super::{ProxyError, Upstream, redact_response, refuse_encoded, refuse_partial};
     use crate::proxy::Needles;
 
     const SECRET: &str = "s3cr3t-value-0123";
@@ -345,6 +449,152 @@ mod tests {
         ] {
             assert_eq!(refuse_encoded(&bad), Err(ProxyError::Compressed), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn partial_responses_are_refused() {
+        for ok in [
+            headers(&[]),
+            headers(&[("accept-ranges", "bytes")]),
+            headers(&[("content-type", "multipart/form-data; boundary=byteranges")]),
+        ] {
+            assert_eq!(refuse_partial(StatusCode::OK, &ok), Ok(()), "{ok:?}");
+        }
+        for bad in [
+            headers(&[("content-range", "bytes 0-9/40")]),
+            headers(&[("im", "range")]),
+            headers(&[("content-type", "multipart/byteranges; boundary=x")]),
+            headers(&[("content-type", "Multipart/X-ByteRanges;boundary=x")]),
+            headers(&[
+                ("content-type", "text/plain"),
+                ("content-type", "multipart/byteranges"),
+            ]),
+        ] {
+            assert_eq!(
+                refuse_partial(StatusCode::OK, &bad),
+                Err(ProxyError::Partial),
+                "{bad:?}"
+            );
+        }
+        for status in [StatusCode::PARTIAL_CONTENT, StatusCode::IM_USED] {
+            for any in [
+                headers(&[]),
+                headers(&[("content-range", "id a..b")]),
+                headers(&[("content-range", "0-24/321")]),
+            ] {
+                assert_eq!(
+                    refuse_partial(status, &any),
+                    Err(ProxyError::Partial),
+                    "{status} {any:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_content_range_passes_only_when_it_does_not_count_bytes() {
+        for ok in [
+            // PostgREST names no unit, and sends the last two for an empty result.
+            "0-14/*",
+            "0-24/3573458",
+            "*/0",
+            "*/*",
+            "id a..b",
+            "items 0-14/100",
+            "name bytes..words",
+        ] {
+            let ok = headers(&[("content-range", ok)]);
+            assert_eq!(refuse_partial(StatusCode::OK, &ok), Ok(()), "{ok:?}");
+        }
+        for bad in [
+            "bytes 0-9/40",
+            "Bytes 0-9/40",
+            "bytes */40",
+            "bytes  0-9/40",
+            "bytes\t0-9/40",
+            "bytes=0-9/40",
+            "bytes",
+            // Several headers joined into one.
+            "items 0-1/2, bytes 0-9/40",
+            "0-14/*,BYTES 0-9/40",
+            // No unit, and not PostgREST's form.
+            "",
+            "items",
+            "0-9",
+            "0-/40",
+            "-9/40",
+            "0-9/",
+            "0-9/4x",
+            "0-9 /40",
+            "* /40",
+            "\"bytes\" 0-9/40",
+            "it(ems 0-9/40",
+        ] {
+            let bad = headers(&[("content-range", bad)]);
+            assert_eq!(
+                refuse_partial(StatusCode::OK, &bad),
+                Err(ProxyError::Partial),
+                "{bad:?}"
+            );
+        }
+        let mixed = headers(&[
+            ("content-range", "items 0-1/2"),
+            ("content-range", "bytes 0-9/40"),
+        ]);
+        assert_eq!(
+            refuse_partial(StatusCode::OK, &mixed),
+            Err(ProxyError::Partial)
+        );
+    }
+
+    #[test]
+    fn responses_in_charsets_redaction_cannot_read_are_refused() {
+        for ok in [
+            "application/json",
+            "application/json; charset=utf-8",
+            "text/html;charset=\"UTF8\"",
+            "text/html; charset='iso-8859-1'",
+            "text/plain; charset=Windows-1252; format=flowed",
+            "text/html; charset=Shift_JIS",
+            "text/html; charset=gb18030",
+            "text/html; charset=",
+            // Redaction reads these.
+            "text/plain; charset=utf-16",
+            "text/plain; charset=UTF-16BE",
+            "text/plain; charset=utf-32le",
+            "text/plain; charset=ucs-2",
+            "application/octet-stream",
+            "image/png",
+        ] {
+            assert_eq!(
+                refuse_encoded(&headers(&[("content-type", ok)])),
+                Ok(()),
+                "{ok}"
+            );
+        }
+        for bad in [
+            "text/plain; charset=utf-7",
+            "text/plain; charset=ibm037",
+            "text/plain; charset=IBM-1047",
+            "text/plain; CharSet=\"cp500\"",
+            "text/plain; charset=ebcdic-cp-us",
+            "text/plain; charset=x-made-up",
+            "text/plain; charset=hz-gb-2312",
+            "text/plain; charset*=us-ascii''ibm037",
+            "text/plain; charset=utf-8; charset=ibm037",
+        ] {
+            assert!(
+                refuse_encoded(&headers(&[("content-type", bad)])).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(
+            refuse_encoded(&headers(&[
+                ("content-type", "text/plain"),
+                ("content-type", "text/plain; charset=utf-7"),
+            ]))
+            .is_err()
+        );
     }
 
     #[test]

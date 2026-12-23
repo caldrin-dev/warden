@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Run fuzz targets for a fixed time each, on the toolchain fuzz/rust-toolchain.toml
-# pins. Needs cargo-fuzz (see "Fuzzing" in AGENTS.md).
+# pins. Needs cargo-fuzz (see fuzz/AGENTS.md).
 #
 # Each target reads its committed inputs in fuzz/seeds/<target>, so every earlier
 # crash is replayed first, and keeps what it discovers in the ignored
 # fuzz/corpus/<target>. A crash leaves the input in fuzz/artifacts/<target>.
+# --jobs runs that many processes at once, and fails on the same things as one.
 #
 # With --quiet the fuzzer's output is discarded: it holds the crashing input and a
 # stack trace, which must not reach the public CI log before a fix (see
@@ -50,25 +51,59 @@ else
   fi
 fi
 
+# Run a command, discarding its output under --quiet.
+run() {
+  if "$quiet"; then
+    "$@" >/dev/null 2>&1
+  else
+    "$@"
+  fi
+}
+
+marker="$(mktemp)"
+trap 'rm -f "$marker"' EXIT
+
 failed=0
 for target in "${targets[@]}"; do
   mkdir -p "corpus/$target"
   # A slow input counts as a crash: it would be a denial of service.
+  limits=("-seed=$seed" -timeout=20 -rss_limit_mb=2048)
   command=(cargo fuzz run --jobs "$jobs" "$target" "corpus/$target" "seeds/$target" --
-    "-max_total_time=$seconds" "-seed=$seed" -timeout=20 -rss_limit_mb=2048)
-  if "$quiet"; then
-    if "${command[@]}" >/dev/null 2>&1; then
+    "-max_total_time=$seconds" "${limits[@]}")
+  ok=true
+  if ((jobs > 1)); then
+    # More than one job is libFuzzer's fork mode, which skips an input that crashes
+    # while it loads the corpus: replay the committed and kept inputs without it first.
+    run cargo fuzz run "$target" "corpus/$target" "seeds/$target" -- -runs=0 "${limits[@]}" || ok=false
+    # Fork mode ignores timeouts and out-of-memory unless told otherwise.
+    command+=(-ignore_timeouts=0 -ignore_ooms=0)
+  fi
+  if "$ok"; then
+    touch "$marker"
+    run "${command[@]}" || ok=false
+  fi
+  # When the time is up, fork mode does not read the result of the jobs still
+  # running, so look for an input one of them left. A slow unit is not a failure.
+  if "$ok" && ((jobs > 1)); then
+    left="$(find "artifacts/$target" -type f -newer "$marker" ! -name 'slow-unit-*')" || ok=false
+    if [[ -n "$left" ]]; then
+      ok=false
+    fi
+  fi
+  if "$ok"; then
+    if "$quiet"; then
       echo "$target: no crash in ${seconds}s (seed $seed)"
-    else
+    fi
+  else
+    failed=1
+    if "$quiet"; then
       # The kind (crash, oom, timeout, leak, slow) says nothing about the input. No
       # kind means the run failed without an input to blame: a tool failure.
       kinds="$(find "artifacts/$target" -type f -exec basename {} \; 2>/dev/null | cut -d- -f1 | sort -u | xargs || true)"
       echo "$target: FAILED (seed $seed, kind: ${kinds:-none}); the output is withheld, rerun it locally"
-      failed=1
+    else
+      echo "$target: FAILED (seed $seed); an input to blame is in fuzz/artifacts/$target"
     fi
-  elif ! "${command[@]}"; then
-    echo "$target: FAILED (seed $seed)"
-    failed=1
   fi
 done
 exit "$failed"

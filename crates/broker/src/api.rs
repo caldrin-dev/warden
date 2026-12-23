@@ -16,17 +16,17 @@ use axum::{Extension, Json, Router, middleware};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use warden_broker_proto::{
-    ApiError, CreateRequest, CreatedResponse, GrantView, Id, InfoResponse, PendingRequest,
+    ApiError, CreateRequest, CreatedResponse, Id, InfoResponse, ListedGrant, PendingRequest,
     RequestStatus, signing,
 };
 
 use warden_broker_proto::release::MAX_MANIFEST_BYTES;
 
 use crate::AppState;
-use crate::identity::{AuthedAgent, refuse_funnel};
+use crate::identity::{AuthedAgent, refuse_funnel, require_usable_clock};
 use crate::load::{ApiLoad, WaitSlots};
 use crate::proxy::CallEnd;
-use crate::requests::{BACKEND_UNAVAILABLE, RequestError};
+use crate::requests::{BACKEND_UNAVAILABLE, CLOCK_WRONG, RequestError};
 use crate::signed;
 
 mod commit_signing;
@@ -50,22 +50,38 @@ const PROXY_BODY_LIMIT: usize = 2 * 1024 * 1024;
 /// grant (or the secret is gone).
 const POLICY_CHANGED: &str = "policy changed; request access again";
 
+/// [`POLICY_CHANGED`] for a device's standing read: asking again would give the same
+/// grant for as long as it lives.
+const READ_POLICY_CHANGED: &str = "policy changed; revoke this grant, then request access again";
+
 /// Longest a status request may wait for a change, in seconds.
 const MAX_WAIT_SECS: u64 = 30;
 
 /// Routes of the agent API listener, with `state` applied, within the bounds
 /// `load` counts.
 pub fn router(state: AppState, load: ApiLoad) -> Router {
-    let ApiLoad { waits, bodies } = load;
-    // An agent route with bodies of at most `limit` bytes. The signature
-    // check sits inside the body limit, which it applies when it reads the
+    let ApiLoad {
+        waits,
+        bodies,
+        body_shares,
+    } = load;
+    // An agent route with bodies of at most `limit` bytes that only ends access. The
+    // signature check sits inside the body limit, which it applies when it reads the
     // body, and times the body by the same limit.
-    let agent = |route: MethodRouter<AppState>, limit: usize| {
+    let ending = |route: MethodRouter<AppState>, limit: usize| {
         let verified: MethodRouter<AppState> = route.layer(middleware::from_fn_with_state(
-            signed::SignedRoute::new(state.clone(), limit, bodies.clone()),
+            signed::SignedRoute::new(state.clone(), limit, bodies.clone(), body_shares.clone()),
             signed::verify,
         ));
         verified.layer(DefaultBodyLimit::max(limit))
+    };
+    // Any other agent route.
+    let agent = |route: MethodRouter<AppState>, limit: usize| {
+        let clocked: MethodRouter<AppState> = route.layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_usable_clock,
+        ));
+        ending(clocked, limit)
     };
     Router::new()
         .route("/healthz", get(healthz))
@@ -80,7 +96,7 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
         )
         .route(
             "/v1/requests/{id}/cancel",
-            agent(post(cancel_request), BODY_LIMIT),
+            ending(post(cancel_request), BODY_LIMIT),
         )
         .route("/v1/grants", agent(get(list_grants), BODY_LIMIT))
         .route("/v1/offers", agent(get(offers::list), BODY_LIMIT))
@@ -115,13 +131,13 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
         )
         .route(
             "/v1/grants/{id}/revoke",
-            agent(post(revoke_grant), BODY_LIMIT),
+            ending(post(revoke_grant), BODY_LIMIT),
         )
         .route(
             "/v1/grants/{id}/http",
             agent(post(proxy_call::proxy_call), PROXY_BODY_LIMIT),
         )
-        .merge(crate::delegate::api::routes())
+        .merge(crate::delegate::api::routes(&state))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn(refuse_funnel))
@@ -141,6 +157,8 @@ enum Failure {
     Request(RequestError),
     /// A malformed call, already described for the agent.
     Client(StatusCode, String),
+    /// The grant ended, or its state was lost, while a proxied call was out.
+    Ended(CallEnd),
 }
 
 impl From<RequestError> for Failure {
@@ -151,7 +169,7 @@ impl From<RequestError> for Failure {
 
 impl From<CallEnd> for Failure {
     fn from(end: CallEnd) -> Self {
-        Self::Client(end.status(), end.message().to_owned())
+        Self::Ended(end)
     }
 }
 
@@ -198,6 +216,7 @@ impl Failure {
     fn outcome(&self) -> String {
         match self {
             Self::Client(_, message) => message.clone(),
+            Self::Ended(end) => end.message().to_owned(),
             Self::Request(RequestError::Unavailable(_)) => BACKEND_UNAVAILABLE.to_owned(),
             Self::Request(e) => match status_of(e) {
                 Some(_) => e.to_string(),
@@ -211,6 +230,7 @@ impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         match self {
             Self::Client(status, message) => error_body(status, message),
+            Self::Ended(end) => error_body(end.status(), end.message()),
             Self::Request(RequestError::Unavailable(detail)) => {
                 tracing::error!(error = %detail, "secret backend unavailable");
                 error_body(StatusCode::SERVICE_UNAVAILABLE, BACKEND_UNAVAILABLE)
@@ -361,6 +381,14 @@ async fn request_status(
         .status(&agent, &id, Duration::from_secs(wait))
         .await?;
     tracing::debug!(agent = %agent, id = %id, status = status_name(&status), "request polled");
+    // The one read that hands over access, such as an SSH certificate. Asked after the
+    // wait, as the approval may have come during it.
+    if matches!(status, RequestStatus::Approved(_)) && state.clock.usable_now().is_none() {
+        return Err(Failure::Client(
+            StatusCode::SERVICE_UNAVAILABLE,
+            CLOCK_WRONG.to_owned(),
+        ));
+    }
     Ok(Json(status))
 }
 
@@ -393,7 +421,7 @@ const fn status_name(status: &RequestStatus) -> &'static str {
 async fn list_grants(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
-) -> Result<Json<Vec<GrantView>>, Failure> {
+) -> Result<Json<Vec<ListedGrant>>, Failure> {
     Ok(Json(state.requests.grants_for(&agent).await?))
 }
 

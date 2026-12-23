@@ -23,7 +23,7 @@ const SLOW_READ: Duration = HANG.saturating_mul(2);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn shutdown_during_onward_setup_records_end() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         onward_timeout: Duration::from_secs(600),
         ..RelayLimits::default()
     })
@@ -260,7 +260,7 @@ async fn login_grant_lookup_is_bounded() {
 #[tokio::test(flavor = "multi_thread")]
 async fn slow_target_read_is_refused_after_its_bound() {
     const READ_BOUND: Duration = Duration::from_secs(2);
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         target_read_timeout: READ_BOUND,
         ..RelayLimits::default()
     })

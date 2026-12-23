@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use russh::{ChannelMsg, Disconnect};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
-use warden_broker::relay::RelayLimits;
+use warden_broker::relay::{Pace, RelayLimits};
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::wait::{self, HANG};
 
@@ -72,7 +72,7 @@ async fn snapshot_tracks_last_activity() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrency_limits_enforced() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         max_sessions: 5,
         ..RelayLimits::default()
     })
@@ -98,6 +98,14 @@ async fn concurrency_limits_enforced() {
         &ssh_b.run(&["true"]).await,
         "warden relay: too many relay sessions",
     );
+    let refused = await_events(&s.broker, "relay_session_refused", 2).await;
+    for (event, agent, reason) in [
+        (&refused[0], &a, "session limit of the grant"),
+        (&refused[1], &b, "session limit of the relay"),
+    ] {
+        assert_eq!(event["grant_id"], agent.grant_id.as_str());
+        assert_eq!(event["reason"], reason);
+    }
 
     // Ending a session frees its place.
     let (c, channel) = held.remove(0);
@@ -121,7 +129,7 @@ async fn concurrency_limits_enforced() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn unauthenticated_connections_limited_and_timed_out() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         max_unauthenticated_per_ip: 2,
         auth_timeout: Duration::from_secs(2),
         ..RelayLimits::default()
@@ -171,6 +179,69 @@ async fn unauthenticated_connections_limited_and_timed_out() {
     assert_eq!(text(&collect(&mut channel).await.stdout), "ok\n");
 }
 
+/// The default limits, with one connection that does not log in at once from an address
+/// and then one every `every`.
+fn paced(every: Duration) -> RelayLimits {
+    RelayLimits {
+        unauthenticated_pace_per_ip: Pace { burst: 1, every },
+        ..RelayLimits::default()
+    }
+}
+
+/// A connection that had its turn (the relay sent its banner) and leaves without
+/// logging in.
+async fn leave_without_login(relay: std::net::SocketAddr) {
+    let mut conn = TcpStream::connect(relay).await.unwrap();
+    let mut banner = [0_u8; 8];
+    wait::within_hang("the relay's banner", conn.read_exact(&mut banner))
+        .await
+        .unwrap();
+    assert_eq!(&banner, b"SSH-2.0-");
+}
+
+/// Were a login to count, the second would wait for an hour.
+#[tokio::test(flavor = "multi_thread")]
+async fn logins_do_not_count_towards_the_pace() {
+    let s = key_target_with(&paced(Duration::from_hours(1))).await;
+    let agent = approved_agent(&s.broker, "bot").await;
+    for _ in 0..3 {
+        let logging_in = login(&s.broker, s.relay, TARGET, &agent.key);
+        drop(wait::within_hang("a login", logging_in).await);
+    }
+}
+
+/// A login after the wait for its turn has the whole login timeout, here shorter than
+/// the wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_that_waited_for_its_turn_is_not_timed_out() {
+    let every = Duration::from_secs(4);
+    let s = key_target_with(&RelayLimits {
+        auth_timeout: Duration::from_secs(3),
+        ..paced(every)
+    })
+    .await;
+    let agent = approved_agent(&s.broker, "bot").await;
+    let began = Instant::now();
+    leave_without_login(s.relay).await;
+    login(&s.broker, s.relay, TARGET, &agent.key).await;
+    assert!(began.elapsed() >= every);
+}
+
+/// Connections that wait for their turn neither hold up a stopping relay nor get the
+/// SSH library's attention.
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_ends_connections_that_wait_for_their_turn() {
+    let s = key_target_with(&paced(Duration::from_hours(1))).await;
+    leave_without_login(s.relay).await;
+    let mut waiting = TcpStream::connect(s.relay).await.unwrap();
+    waiting.write_all(b"SSH-2.0-waiting\r\n").await.unwrap();
+    wait::within_hang("the relay stopped", s.broker.stop_relay()).await;
+    let mut read = Vec::new();
+    // Closed or reset, without a banner.
+    let _ = wait::within_hang("the connection closed", waiting.read_to_end(&mut read)).await;
+    assert_eq!(text(&read), "");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn shutdown_ends_live_sessions_audited() {
     let s = key_target().await;
@@ -189,7 +260,7 @@ const SESSION_LIMIT_MESSAGE: &str =
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_relay_grant_stops_at_its_daily_session_limit_and_the_owner_hears_once() {
-    let s = key_target_daily(2, RelayLimits::default()).await;
+    let s = key_target_daily(2, &RelayLimits::default()).await;
     // A grant of its own, made a minute before a UTC midnight: it lasts past the
     // start of the next day, which its window could not otherwise reach.
     let now = s.broker.clock.now();
@@ -247,7 +318,7 @@ async fn a_relay_grant_stops_at_its_daily_session_limit_and_the_owner_hears_once
 async fn concurrent_sessions_at_the_daily_limit_pass_exactly_the_limit() {
     let s = key_target_daily(
         3,
-        RelayLimits {
+        &RelayLimits {
             max_sessions_per_grant: 8,
             ..RelayLimits::default()
         },
@@ -273,7 +344,7 @@ async fn concurrent_sessions_at_the_daily_limit_pass_exactly_the_limit() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn refused_sessions_beyond_the_allowance_are_counted() {
-    let s = key_target_daily(1, RelayLimits::default()).await;
+    let s = key_target_daily(1, &RelayLimits::default()).await;
     let agent = approved_agent(&s.broker, "bot").await;
     let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
     let out = ssh.run(&["echo", "ok"]).await;
@@ -295,7 +366,7 @@ async fn refused_sessions_beyond_the_allowance_are_counted() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn refused_logins_from_one_address_are_counted_beyond_five_a_minute() {
-    let s = key_target_with(without_refusal_pause()).await;
+    let s = key_target_with(&without_refusal_pause()).await;
     for _ in 0..7 {
         let mut c = connect(&s.broker, s.relay).await;
         let auth = c

@@ -10,12 +10,13 @@ use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{Access, AgentName, Id, Window};
 use webauthn_rs::prelude::PublicKeyCredential;
 
+use super::passkeys::PasskeyError;
 use super::{
     CeremonyStarted, DESTINATION_CHANGED, check_policy, done, grant, internal_page, json_error,
-    pages, passkey_error, request_error,
+    not_approved, pages, passkey_error, request_error,
 };
 use crate::AppState;
-use crate::requests::automatic::{RuleInput, RulePlan};
+use crate::requests::automatic::{REVIEWED_RULE_CHANGED, RuleInput, RulePlan};
 use crate::requests::{AuditOutcome, PendingView, RequestError, sha256_hex};
 
 #[derive(Deserialize, Default)]
@@ -88,9 +89,18 @@ pub(super) async fn page(State(state): State<AppState>, Query(form): Query<Setti
         Ok(entries) => entries,
         Err(e) => return request_error(&e),
     };
+    // By an unusable clock nothing can be enabled, so there is nothing to review or edit.
+    let form = if state.clock.usable_now().is_some() {
+        form
+    } else {
+        Settings::default()
+    };
     if let Some(index) = form.review {
         let Some(entry) = entries.as_ref().and_then(|rows| rows.get(index)) else {
-            return request_error(&RequestError::NotFound);
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "this entry is not in a readable GitHub file; reload the page",
+            );
         };
         return render_review(
             &state,
@@ -115,7 +125,7 @@ pub(super) async fn page(State(state): State<AppState>, Query(form): Query<Setti
         .as_ref()
         .and_then(|id| rules.iter().find(|rule| &rule.id == id));
     if form.edit.is_some() && edit.is_none() {
-        return request_error(&RequestError::NotFound);
+        return rule_gone();
     }
     pages::automatic::page(&rules, &agents, edit, state.clock.now(), entries.as_deref())
         .into_response()
@@ -127,6 +137,9 @@ pub(super) async fn version(
 ) -> Response {
     match state.requests.automatic_version(&id, revision).await {
         Ok(scope) => pages::automatic::version(&id, revision, &scope).into_response(),
+        Err(RequestError::NotFound) => {
+            json_error(StatusCode::NOT_FOUND, "this rule version does not exist")
+        }
         Err(e) => request_error(&e),
     }
 }
@@ -135,6 +148,10 @@ pub(super) async fn review(
     State(state): State<AppState>,
     Query(form): Query<RuleForm>,
 ) -> Response {
+    if state.clock.usable_now().is_none() {
+        // It says why, and lists the rules that can still be stopped.
+        return page(State(state), Query(Settings::default())).await;
+    }
     let input = match parse_form(form) {
         Ok(input) => input,
         Err(e) => return request_error(&e),
@@ -196,6 +213,9 @@ pub(super) async fn for_request(
     Path(token): Path<String>,
     Query(form): Query<RequestForm>,
 ) -> Response {
+    if let Some(wrong) = super::clock_wrong_page(&state) {
+        return wrong;
+    }
     let view = match state.requests.pending_for_token(&token).await {
         Ok(view) => view,
         Err(e) => return request_error(&e),
@@ -230,9 +250,32 @@ fn rule_from_request(view: &PendingView, cap: Window, expires_at: Option<i64>) -
     }
 }
 
+/// The answer about a rule that was removed, or never existed.
+fn rule_gone() -> Response {
+    json_error(StatusCode::NOT_FOUND, "this rule no longer exists")
+}
+
+/// Whether `error`, from [`prepare`], says that the rule `input` edits is gone. An edit
+/// never comes with a request to approve.
+fn edits_missing_rule(input: &ReviewInput, error: &RequestError) -> bool {
+    matches!(error, RequestError::NotFound)
+        && input.approval.is_none()
+        && input.rule.replace.is_some()
+}
+
+/// The answer to an owner who reviewed `input`, when it can no longer be prepared.
+fn reviewed_error(input: &ReviewInput, error: &RequestError) -> Response {
+    if edits_missing_rule(input, error) {
+        json_error(StatusCode::CONFLICT, REVIEWED_RULE_CHANGED)
+    } else {
+        request_error(error)
+    }
+}
+
 async fn render_review(state: &AppState, input: ReviewInput) -> Response {
     let reviewed = match prepare(state, &input).await {
         Ok(reviewed) => reviewed,
+        Err(e) if edits_missing_rule(&input, &e) => return rule_gone(),
         Err(e) => return request_error(&e),
     };
     let json = match serde_json::to_string(&input) {
@@ -349,10 +392,15 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
 pub(super) async fn begin(State(state): State<AppState>, Json(body): Json<Begin>) -> Response {
     let reviewed = match prepare(&state, &body.input).await {
         Ok(reviewed) => reviewed,
-        Err(e) => return request_error(&e),
+        Err(e) => return reviewed_error(&body.input, &e),
     };
     if reviewed.digest != body.digest {
-        return json_error(StatusCode::CONFLICT, DESTINATION_CHANGED);
+        let changed = if reviewed.pending.is_some() {
+            DESTINATION_CHANGED
+        } else {
+            REVIEWED_RULE_CHANGED
+        };
+        return json_error(StatusCode::CONFLICT, changed);
     }
     match state.passkeys.begin_automatic_rule(reviewed.digest).await {
         Ok((ceremony, options)) => Json(CeremonyStarted { ceremony, options }).into_response(),
@@ -363,7 +411,7 @@ pub(super) async fn begin(State(state): State<AppState>, Json(body): Json<Begin>
 pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finish>) -> Response {
     let reviewed = match prepare(&state, &body.input).await {
         Ok(reviewed) => reviewed,
-        Err(e) => return request_error(&e),
+        Err(e) => return reviewed_error(&body.input, &e),
     };
     if let Some(view) = &reviewed.pending
         && let Some(refusal) = super::release::recheck(&state, view).await
@@ -376,6 +424,10 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
         .await
     {
         Ok(passkey) => passkey,
+        // The passkey prompt was for a review that no longer holds.
+        Err(PasskeyError::WrongCeremony) => {
+            return json_error(StatusCode::CONFLICT, REVIEWED_RULE_CHANGED);
+        }
         Err(e) => return passkey_error(&e),
     };
     let result = if let Some((approval, view)) = body.input.approval.zip(reviewed.pending) {
@@ -391,7 +443,7 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
                 .map(|grant| grant.grant_id.clone())
                 .collect()
         });
-        state
+        let approved = state
             .requests
             .mark_approved_with_rules(
                 &approval.token,
@@ -401,7 +453,11 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
                 &replaces,
                 Some(reviewed.plan),
             )
-            .await
+            .await;
+        if let Err(e) = approved {
+            return not_approved(&state, &approval.token, view.expires_at, e).await;
+        }
+        Ok(())
     } else {
         state
             .requests
@@ -410,6 +466,8 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
     };
     match result {
         Ok(()) => done("Automatic approval enabled."),
+        // The owner's input was fine when reviewed: what it applies to changed since.
+        Err(RequestError::Rejected(message)) => json_error(StatusCode::CONFLICT, message),
         Err(e) => request_error(&e),
     }
 }
@@ -436,6 +494,7 @@ async fn stop(state: &AppState, id: Id, deleted: bool) -> Response {
         Ok(AuditOutcome::Missing) => done(format!(
             "{message} Audit entries are waiting to be written."
         )),
+        Err(RequestError::NotFound) => rule_gone(),
         Err(e) => request_error(&e),
     }
 }

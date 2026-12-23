@@ -10,11 +10,11 @@ use warden_broker_proto::{Access, AgentName, Id, Window};
 
 use super::github_permissions::{check_extras, extras_slot, full_set, not_allowed_text};
 use super::github_scope::{Resolution, resolution_of};
-use super::revocation::commit_with_entries;
+use super::revocation::{StoredEntries, commit_with_entries};
 use super::transition::detached;
 use super::{
-    AuditOutcome, PendingView, RequestError, Requests, begin, note_if_not_applied, parse, record,
-    sha256_hex,
+    AuditOutcome, PendingView, RequestError, Requests, begin, note_if_not_applied, over_by, parse,
+    record, sha256_hex,
 };
 use crate::{audit::AuditEvent, github_app};
 
@@ -27,6 +27,12 @@ mod scope;
 pub(crate) use scope::{
     ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleTarget,
 };
+
+/// What the owner is told when a rule they are saving is no longer what they reviewed:
+/// edited, paused or removed since, or its access is no longer the same.
+pub(crate) const REVIEWED_RULE_CHANGED: &str = "the rule or its access changed after you \
+                                                reviewed it, so nothing was saved; reload and \
+                                                review it again";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -447,7 +453,7 @@ impl Requests {
         let prepared = PreparedRules::new(plan, passkey_id)?;
         let transition = "enabling automatic approval rules";
         record(&self.audit, prepared.events().collect(), transition).await?;
-        let applied: Result<Vec<Revoked>, RequestError> = async {
+        let applied: Result<_, RequestError> = async {
             self.check_file_plan(plan).await?;
             let mut tx = begin(&self.pool).await?;
             let now = self.clock.now();
@@ -460,13 +466,14 @@ impl Requests {
                 None => Vec::new(),
             };
             prepared.store(&mut tx, now).await?;
-            commit_with_entries(tx, revocations, now).await?;
-            Ok(affected)
+            let entries = commit_with_entries(tx, revocations, now).await?;
+            Ok((affected, entries))
         }
         .await;
         note_if_not_applied(&self.audit, &applied, transition).await;
-        self.end_rule_activity(applied?);
-        self.settle_entries().await;
+        let (affected, entries) = applied?;
+        self.end_rule_activity(affected);
+        self.settle_entries(&entries).await;
         Ok(())
     }
 
@@ -486,6 +493,22 @@ impl Requests {
         state: &'static str,
         generation: Option<i64>,
     ) -> Result<AuditOutcome, RequestError> {
+        let entries = self.stop_rule(id, state, generation).await?;
+        let outcome = self.settle_entries(&entries).await;
+        if outcome == AuditOutcome::Missing {
+            self.tell_owner_unaudited(format!("Stopping automatic approval rule {id}"));
+        }
+        Ok(outcome)
+    }
+
+    /// Stop rule `id` and end its grants, without writing the log. Returns the stored
+    /// audit entries.
+    async fn stop_rule(
+        &self,
+        id: &Id,
+        state: &'static str,
+        generation: Option<i64>,
+    ) -> Result<StoredEntries, RequestError> {
         let mut tx = begin(&self.pool).await?;
         let now = self.clock.now();
         let revision = sqlx::query_scalar(
@@ -507,13 +530,9 @@ impl Requests {
             needs_review: state == "needs_review",
         }];
         let affected = end_rule_grants(&mut tx, id, now, &mut events).await?;
-        commit_with_entries(tx, events, now).await?;
+        let entries = commit_with_entries(tx, events, now).await?;
         self.end_rule_activity(affected);
-        let outcome = self.settle_entries().await;
-        if outcome == AuditOutcome::Missing {
-            self.tell_owner_unaudited(format!("Stopping automatic approval rule {id}"));
-        }
-        Ok(outcome)
+        Ok(entries)
     }
 
     // Signal running work immediately after commit, before waiting on audit.
@@ -578,7 +597,7 @@ async fn check_plan(
         .fetch_one(&mut *conn)
         .await?;
         if !exists {
-            return Err(RequestError::AlreadyDecided);
+            return Err(refused(REVIEWED_RULE_CHANGED));
         }
     }
     for scope in &plan.scopes {
@@ -758,7 +777,7 @@ async fn end_rule_grants(
          RETURNING id, request_id",
     )
     .bind(now)
-    .bind(now)
+    .bind(over_by(now))
     .bind(id.as_str())
     .fetch_all(&mut *conn)
     .await?;

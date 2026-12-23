@@ -22,8 +22,8 @@ use warden_broker_proto::commit_signing::{
 };
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::{
-    ApiError, CreateRequest, CreatedResponse, GrantView, Id, InfoResponse, PendingRequest,
-    ProxyRequest, ProxyResponse, RequestStatus,
+    ApiError, CreateRequest, CreatedResponse, GrantView, Id, InfoResponse, ListedGrant,
+    PendingRequest, ProxyRequest, ProxyResponse, RequestStatus,
 };
 use zeroize::Zeroizing;
 
@@ -61,12 +61,15 @@ pub struct Client {
     auth: Auth,
 }
 
-/// The HTTP client every call uses: bounded connect and total time (long
-/// polls hold the request for up to [`MAX_WAIT_SECS`]), no redirects.
+/// The longest a call takes, unless it has a limit of its own. Long polls hold the
+/// request for up to [`MAX_WAIT_SECS`].
+const CALL_TIMEOUT: Duration = Duration::from_secs(MAX_WAIT_SECS + 20);
+
+/// The HTTP client every call uses: bounded connect and total time, no redirects.
 fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(MAX_WAIT_SECS + 20))
+        .timeout(CALL_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("warden/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -174,7 +177,23 @@ impl Client {
         url: Url,
         body: Option<Vec<u8>>,
     ) -> Result<Response, CallError> {
-        let mut req = self.http.request(method.clone(), url.clone());
+        self.call_noting(method, url, body, CALL_TIMEOUT, "").await
+    }
+
+    /// Like [`call`](Self::call), for at most `timeout`, with `if_sent` added to the
+    /// error of a call that got no answer but may have reached the broker.
+    async fn call_noting(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<Vec<u8>>,
+        timeout: Duration,
+        if_sent: &str,
+    ) -> Result<Response, CallError> {
+        let mut req = self
+            .http
+            .request(method.clone(), url.clone())
+            .timeout(timeout);
         match &self.auth {
             Auth::Device(name) => {
                 req = req.header(
@@ -200,10 +219,10 @@ impl Client {
         if let Some(body) = body {
             req = req.header(CONTENT_TYPE, "application/json").body(body);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| CallError::Unavailable(format!("cannot reach the broker: {e}")))?;
+        let resp = req.send().await.map_err(|e| {
+            let note = if e.is_connect() { "" } else { if_sent };
+            CallError::Unavailable(format!("cannot reach the broker: {e}{note}"))
+        })?;
         if resp.status() == StatusCode::UNAUTHORIZED
             && let Auth::Signed(signer) = &self.auth
         {
@@ -294,6 +313,20 @@ impl Client {
     /// # Errors
     /// If the server is unreachable or refuses.
     pub async fn grants(&self) -> Result<Vec<GrantView>, CallError> {
+        self.get_grants().await
+    }
+
+    /// The agent's live grants, each with what its request said, for a person or
+    /// an agent to read.
+    ///
+    /// # Errors
+    /// If the server is unreachable or refuses.
+    pub async fn listed_grants(&self) -> Result<Vec<ListedGrant>, CallError> {
+        self.get_grants().await
+    }
+
+    /// The agent's live grants, reading of each only what a `T` holds.
+    async fn get_grants<T: DeserializeOwned>(&self) -> Result<Vec<T>, CallError> {
         let resp = self.call(Method::GET, self.url("v1/grants")?, None).await?;
         json(resp, StatusCode::OK).await
     }
@@ -344,8 +377,11 @@ impl Client {
     /// If the server is unreachable or refuses.
     pub async fn proxy(&self, id: &Id, call: &ProxyRequest) -> Result<ProxyResponse, CallError> {
         let url = self.url(&format!("v1/grants/{id}/http"))?;
-        let resp = self.call(Method::POST, url, Some(json_body(call)?)).await?;
-        json(resp, StatusCode::OK).await
+        let body = Some(json_body(call)?);
+        let resp = self
+            .call_noting(Method::POST, url, body, CALL_TIMEOUT, MAY_HAVE_TAKEN_EFFECT)
+            .await?;
+        json_noting(resp, StatusCode::OK, MAY_HAVE_TAKEN_EFFECT).await
     }
 
     /// Revoke grant `id`.
@@ -398,18 +434,33 @@ impl fmt::Display for CallError {
 
 impl std::error::Error for CallError {}
 
+/// What the error of a proxied call says when the broker may have made the call and
+/// its own word on it is missing. An error in the broker's words says it itself.
+pub(crate) const MAY_HAVE_TAKEN_EFFECT: &str =
+    "; the call may have taken effect: find out before repeating it";
+
 async fn json<T: DeserializeOwned>(resp: Response, expected: StatusCode) -> Result<T, CallError> {
+    json_noting(resp, expected, "").await
+}
+
+/// Like [`json`], with `if_sent` added to an error that is not in the broker's words
+/// and leaves open whether the broker did what was asked.
+async fn json_noting<T: DeserializeOwned>(
+    resp: Response,
+    expected: StatusCode,
+    if_sent: &str,
+) -> Result<T, CallError> {
     if resp.status() != expected {
-        return Err(failure(resp).await);
+        return Err(failure_noting(resp, if_sent).await);
     }
     resp.json().await.map_err(|e| {
         if e.is_decode() {
             CallError::Refused(sanitize(&format!(
-                "the broker sent an unexpected response: {e}"
+                "the broker sent an unexpected response: {e}{if_sent}"
             )))
         } else {
             // The body was cut off, for example by a restart.
-            CallError::Unavailable(format!("cannot read the broker's response: {e}"))
+            CallError::Unavailable(format!("cannot read the broker's response: {e}{if_sent}"))
         }
     })
 }
@@ -428,6 +479,14 @@ const GRANT_STATE_UNAVAILABLE: &str = "grant state unavailable during the call";
 /// The server's error for a failed call, classified by its status, with
 /// the broker's message made safe to print.
 async fn failure(resp: Response) -> CallError {
+    failure_noting(resp, "").await
+}
+
+/// Like [`failure`], with `if_sent` added to an answer without the broker's words,
+/// such as a gateway's error page or a body cut off, when it leaves open whether the
+/// call was made: a 5xx, and a 409, which the broker also answers for a grant that
+/// ended while the call was out. Any other 4xx refuses the call before it is sent.
+async fn failure_noting(resp: Response, if_sent: &str) -> CallError {
     let status = resp.status();
     let what = if status.is_server_error() {
         "broker error"
@@ -437,7 +496,10 @@ async fn failure(resp: Response) -> CallError {
     let body = resp.json::<ApiError>().await.ok();
     let message = match &body {
         Some(body) => format!("{what} ({status}): {}", sanitize(&body.error)),
-        None => format!("{what} ({status})"),
+        None if status.is_client_error() && status != StatusCode::CONFLICT => {
+            format!("{what} ({status})")
+        }
+        None => format!("{what} ({status}){if_sent}"),
     };
     let error = body.map_or_else(String::new, |b| b.error);
     let conflict = if status == StatusCode::CONFLICT {

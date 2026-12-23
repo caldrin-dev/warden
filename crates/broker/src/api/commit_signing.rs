@@ -26,6 +26,7 @@ use crate::AppState;
 use crate::audit::AuditEvent;
 use crate::commit_signing::{self as signer, payload};
 use crate::identity::AuthedAgent;
+use crate::policy::{PolicyError, compare_with_release_keys};
 use crate::requests::{ActiveCommitSigning, RequestError};
 
 /// What the agent is told when the broker's key is no longer the one the owner
@@ -34,7 +35,8 @@ const KEY_CHANGED: &str = "the commit signing key changed; request a new grant";
 
 /// `GET /v1/commit-signing/key`: the public half of the broker's key, which
 /// `warden setup git` writes to the configuration. Getting at it means reading the
-/// private key from the backend, so only an agent with an active grant can cause that.
+/// private key from the backend, so only an agent with an active grant can cause that,
+/// and an answer is reused for a minute.
 pub(super) async fn public_key(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
@@ -53,7 +55,7 @@ pub(super) async fn public_key(
     {
         return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
     }
-    let policy = state.requests.commit_signing_policy().await?;
+    let policy = state.requests.known_commit_signing_policy().await?;
     Ok(Json(CommitSigningKeyView {
         public_key: policy.public_key,
         fingerprint: policy.key_fingerprint,
@@ -120,7 +122,7 @@ async fn attempt(
     // Fixed text, as it goes in the audit log: a parser's message can quote the body.
     let body = body.map_err(|failure| match failure {
         Failure::Client(status, _) => refused(status, "the request body is not valid"),
-        other @ Failure::Request(_) => other,
+        other @ (Failure::Request(_) | Failure::Ended(_)) => other,
     })?;
     if body.namespace != NAMESPACE {
         return Err(refused(
@@ -157,15 +159,20 @@ async fn attempt(
         return Err(refused(StatusCode::TOO_MANY_REQUESTS, DAILY_LIMIT));
     }
 
-    let key = state
+    let (key, release_keys) = state
         .backend
-        .commit_signing_key()
+        .commit_signing_key_and_release_keys()
         .await
         .map_err(RequestError::from)?;
     let policy = key.policy().map_err(RequestError::from)?;
     if policy.destination_digest() != grant.digest {
         return Err(refused(StatusCode::CONFLICT, KEY_CHANGED));
     }
+    // The approval checked this too, but a release item may have gained the key since.
+    compare_with_release_keys(&key, release_keys).map_err(|e| match e {
+        PolicyError::CommitSigningKey(reason) => RequestError::Rejected(reason),
+        e => e.into(),
+    })?;
     let (signed, bytes, parsed) = off_runtime(move || {
         let signed = signer::sign(&key, &bytes, &parsed);
         // The key goes here, on the thread that used it, and its `Drop` wipes it.
@@ -184,6 +191,7 @@ async fn attempt(
         parents: parsed.parents,
         tree: parsed.tree,
         author: parsed.author,
+        committer: Some(parsed.committer),
         key_fingerprint: policy.key_fingerprint,
     };
     state

@@ -15,6 +15,14 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
+# A lint is silenced only with #[expect], which fails once it is no longer needed,
+# and only with its reason.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+# The standard print macros panic when the output is closed: use those of
+# warden_broker_proto::output.
+print_stdout = "deny"
+print_stderr = "deny"
 
 # Line tables keep file:line in backtraces and panics, and leave out the
 # variable and type information that the 38 broker test binaries would each
@@ -37,12 +45,17 @@ axum = "0.8.9"
 hyper = { version = "1.12.0", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "service"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
+# The layer that tells the proxy its client is connected; reqwest uses the same.
+# Also drives routers in tests.
+tower = { version = "0.5.2", features = ["util"] }
 async-trait = "0.1.92"
 http = "1.5.0"
 # Parse the document before authorizing a scoped GitHub GraphQL operation.
 graphql-parser = "0.4.1"
 # Bounded smart Git responses remain cancelable while the client reads.
 tokio-stream = { version = "0.1.19", default-features = false }
+# Reads a bounded number of 1Password items at once. Already in the tree through hyper.
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 memchr = "2.7"
 url = { version = "2.5.9", features = ["serde"] }
 
@@ -117,7 +130,6 @@ wiremock = "0.6.5"
 # used by russh. Production signs GitHub App JWTs through aws-lc-rs.
 rsa = { version = "=0.10.0", default-features = false, features = ["std", "encoding"] }
 tempfile = "3.20.0"
-tower = { version = "0.5.2", features = ["util"] }
 http-body-util = { version = "0.1.5", features = ["channel"] }
 proptest = "1.12.0"
 # Reference encoder for the redaction tests.

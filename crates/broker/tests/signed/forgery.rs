@@ -197,6 +197,14 @@ async fn wrong_agent_or_key_refused() {
             broker.signed_request(&stranger, "legacy", "GET", "/v1/grants", Vec::new()),
         ),
     ];
+    // A valid signature by an enrolled key gets the same answer whether the
+    // agent it names exists or not, so the answer does not tell which do.
+    let refused = refused.into_iter().chain(["other", "ghost"].map(|named| {
+        (
+            "an enrolled key naming another agent",
+            broker.signed_request(&bot, named, "GET", "/v1/grants", Vec::new()),
+        )
+    }));
     for (what, req) in refused {
         let resp = broker.api_send(req).await;
         assert_eq!(

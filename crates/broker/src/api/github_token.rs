@@ -18,8 +18,8 @@ use secrecy::ExposeSecret as _;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::github_token::{
     AMBIGUOUS_GRANT, APP_CHANGED, GithubReadRequest, GithubTokenRequest, GithubTokenResponse,
-    HOURLY_LIMIT, NO_ACTIVE_GRANT, OLD_CLIENT, OTHER_GRANT_APPLIES, PERMISSIONS_NOT_IN_GRANT,
-    REPOSITORY_UNREACHABLE,
+    HOURLY_LIMIT, INSTALLATION_LOST, NO_ACTIVE_GRANT, OLD_CLIENT, OTHER_GRANT_APPLIES,
+    PERMISSIONS_NOT_IN_GRANT, REPOSITORY_UNREACHABLE,
 };
 use warden_broker_proto::{AgentName, Id, Window};
 
@@ -83,7 +83,7 @@ pub(super) async fn mint(
     // Fixed text, as it goes in the audit log: a parser's message can quote the body.
     let body = body.map_err(|failure| match failure {
         Failure::Client(status, _) => refused(status, "the request body is not valid"),
-        other @ Failure::Request(_) => other,
+        other @ (Failure::Request(_) | Failure::Ended(_)) => other,
     });
     let body = body.and_then(|ApiJson(value)| {
         // An empty object is what a CLI sent before grants were scoped.
@@ -238,6 +238,7 @@ async fn attempt(
     let (request, active) = authorize(state, agent, authenticated_key, body, seen).await?;
     let wanted = request.permissions.as_ref();
     let owner = request.repository.owner();
+    charge(state, agent, mode, wanted)?;
     let mint = state.requests.github_mint_set(&active, wanted).await?;
     let permissions = narrowed(wanted, mint)?;
     let default = wanted.is_none().then_some(&permissions);
@@ -270,9 +271,7 @@ async fn attempt(
     } else {
         // Request-all can contact GitHub while loading the App or its policy.
         // Charge before either lookup, after ruling out a device cache hit.
-        if !state.requests.take_mint(agent).await? {
-            return Err(refused(StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT));
-        }
+        take_mint(state, agent).await?;
         if active.grant.scheduled.is_some() {
             check_read_policy(state, owner, &permissions).await?;
         }
@@ -337,6 +336,32 @@ async fn attempt(
     })
 }
 
+/// Count a call of `agent` that can read the App's item before its mint is taken, or
+/// refuse it: one the device cache may answer, as the policy is read at each use, and one
+/// that names no permissions, which reads the default first. Not charged as a mint, so
+/// that calls that fail while 1Password is down do not use up the hour's. Any other reads
+/// nothing before its mint is taken.
+fn charge(
+    state: &AppState,
+    agent: &AgentName,
+    mode: Mode,
+    wanted: Option<&PermissionSet>,
+) -> Result<(), Failure> {
+    if mode != Mode::Direct || wanted.is_none() {
+        state.requests.take_token_call(agent)?;
+    }
+    Ok(())
+}
+
+/// Take one of `agent`'s mints for this hour, or refuse.
+async fn take_mint(state: &AppState, agent: &AgentName) -> Result<(), Failure> {
+    if state.requests.take_mint(agent).await? {
+        Ok(())
+    } else {
+        Err(refused(StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT))
+    }
+}
+
 async fn check_read_policy(
     state: &AppState,
     owner: &str,
@@ -388,7 +413,7 @@ async fn mint_and_record(
             ));
         }
     }
-    let minted = github_app::mint(
+    let minted = match github_app::mint(
         &state.github,
         key,
         repository.id,
@@ -397,7 +422,20 @@ async fn mint_and_record(
         state.clock.now(),
     )
     .await
-    .map_err(|error| mint_refusal(agent, &error))?;
+    {
+        Ok(minted) => minted,
+        Err(error) => {
+            let failure = mint_refusal(agent, &error);
+            // GitHub answers the same for a repository out of reach and for a
+            // permission the installation no longer holds.
+            let lost = if error == github_app::MintError::NotAccessible {
+                lost_permissions(state, agent, key, permissions).await
+            } else {
+                None
+            };
+            return Err(lost.unwrap_or(failure));
+        }
+    };
 
     let event = AuditEvent::GithubTokenMinted {
         grant_id: active.grant_id.clone(),
@@ -465,6 +503,36 @@ fn mint_refusal(agent: &AgentName, error: &github_app::MintError) -> Failure {
             refused(StatusCode::SERVICE_UNAVAILABLE, GITHUB_UNAVAILABLE)
         }
     }
+}
+
+/// The refusal naming what of `permissions` the App's installation does not hold, or
+/// `None` when it holds them all or cannot be read. The names are the grant's, never
+/// GitHub's.
+async fn lost_permissions(
+    state: &AppState,
+    agent: &AgentName,
+    key: &crate::policy::GithubAppKey,
+    permissions: &PermissionSet,
+) -> Option<Failure> {
+    let read = github_app::installation_permissions(&state.github, key, state.clock.now()).await;
+    let held = match read {
+        Ok(held) => held,
+        Err(error) => {
+            tracing::warn!(agent = %agent, %error, "the App's installation could not be read after a refused mint");
+            return None;
+        }
+    };
+    let missing: Vec<String> = held
+        .missing(permissions)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    (!missing.is_empty()).then(|| {
+        refused(
+            StatusCode::CONFLICT,
+            format!("{INSTALLATION_LOST}{}", missing.join(",")),
+        )
+    })
 }
 
 /// The check after GitHub answered and the mint was logged: the same pick for the same

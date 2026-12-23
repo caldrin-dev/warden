@@ -73,7 +73,11 @@ impl RepoName {
 }
 
 /// A release tag: `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`, at most 64
-/// characters.
+/// characters. A new release request is checked further
+/// ([`CreateRequest::check_new`](crate::CreateRequest::check_new)): the
+/// pre-release is dot-separated identifiers, none empty, and the tag does not end
+/// in `.lock`. Deserializing does not ask for this, so that stored requests and
+/// audit lines still load.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ReleaseTag(String);
@@ -118,6 +122,30 @@ impl ReleaseTag {
     pub fn version(&self) -> &str {
         &self.0[1..]
     }
+
+    /// Refuses a tag asked for now that git would not take as `refs/tags/<tag>`,
+    /// or whose pre-release has an empty identifier, before the owner is asked and
+    /// a step of the grant is spent on it. This is not all `SemVer` asks: a number
+    /// with a leading zero, which git takes, passes.
+    pub(crate) fn check_new(&self) -> Result<(), ParseError> {
+        let empty_identifier = self
+            .0
+            .split_once('-')
+            .is_some_and(|(_, pre)| pre.split('.').any(str::is_empty));
+        // Case matters to git, so only the lower-case suffix is refused.
+        if empty_identifier
+            || self
+                .0
+                .rsplit_once('.')
+                .is_some_and(|(_, end)| end == "lock")
+        {
+            return Err(ParseError::new(
+                "release tag",
+                "must have no empty pre-release identifier and must not end in .lock",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// A Git commit id: exactly 40 lowercase hexadecimal characters. GitHub does not
@@ -150,9 +178,16 @@ string_newtype!(CommitId);
 /// one, or it ended or was revoked. The CLI recognises it to say how to ask.
 pub const NO_ACTIVE_GRANT: &str = "no active release grant for this agent";
 
-/// What the broker says when a step was already done under the grant. A step
-/// is claimed once: a repeat is refused, whatever became of the first attempt.
+/// What the broker says when a step is known to have been done under the grant.
+/// Brokers up to 0.27.0 said it of every step that was used, also of one that failed.
 pub const STEP_DONE: &str = "this step of the release was already done";
+
+/// What the broker says when a step was used under the grant and it cannot tell that
+/// the step finished. A step is claimed once: a repeat is refused, whatever became
+/// of the first attempt.
+pub const STEP_USED: &str = "this step of the release was already used, and it may not have \
+                             finished; check the release on GitHub, and if the step is still \
+                             to do, ask the owner for a new release grant";
 
 /// What the broker says when the grant the owner approved does not include the
 /// step asked for, such as the tag when it was already in place.
@@ -160,6 +195,10 @@ pub const STEP_NOT_IN_GRANT: &str = "this step is not part of the approved relea
 
 /// What the broker says when it holds no release signing key or release App.
 pub const NOT_CONFIGURED: &str = "releases are not configured on this broker";
+
+/// The longest the broker works on one step of a release, in seconds, apart from the
+/// writes to its own audit log that follow. A client waits longer than this.
+pub const STEP_MAX_SECS: u64 = 45;
 
 /// The largest manifest the broker signs, in bytes.
 pub const MAX_MANIFEST_BYTES: usize = 65_536;

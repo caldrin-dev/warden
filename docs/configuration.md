@@ -7,7 +7,7 @@ It is independent of which permissions agents can request.
 For 1Password Connect, `WARDEN_GITHUB_REQUEST_ALL=1` makes live read and
 write levels held by both the App and its installation requestable for
 every agent App. Admin still requires an explicit `extra_permissions`
-entry. Leave it unset to use the item limits. Existing fields must still
+entry. Leave it unset to use the item limits. Any value but `1` is refused. Existing fields must still
 parse. The default token set and release App are unchanged. See
 [installation rules](github-app.md#installation-rules).
 
@@ -25,6 +25,11 @@ and `warden` (the agent's CLI). For how to put them together, see
 `warden-server serve` reads its configuration from the environment and
 refuses to start, naming the variable, when one is missing or invalid.
 Values are never echoed in errors.
+
+A `WARDEN_*` variable that the server does not know, such as a misspelled one, has no
+effect, and a limit that is set but blank takes its default. The server logs a warning
+for each at start, and doctor reports them under `settings`. The variables of the
+`warden` CLI are known and not reported.
 
 The broker's own HTTP clients (1Password Connect, the notifiers and the health
 probe) ignore `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`: a proxy named
@@ -108,16 +113,37 @@ it. The [threat model](threat-model.md) says what is checked.
 
 ### Request limits
 
-Automatic approvals and reuse of an active grant count as new requests.
+A request that is approved automatically or gets an active grant back counts as a new
+request like any other. GitHub token calls are counted apart, as described below.
 Configure rules and review decisions in the owner UI. See
 [Automatic approvals](github-app.md#automatic-approvals).
 
 Each agent has its own allowance, so that it cannot flood the owner with
-notifications or grow the database. With the defaults, one agent can have 5
-requests waiting and make 10 new ones every 10 minutes. Every request stored
-counts towards the 10, whatever became of it, including cancelled ones. A
-duplicate of a request already pending is answered with that request and does
-not count, and neither does a request that the policy refuses.
+notifications, grow the database or keep the secret backend busy. With the
+defaults, one agent can have 5 requests waiting and make 10 new ones every 10
+minutes. A request counts from the moment the broker looks up its policy, once,
+whatever becomes of it: cancelled, refused by the policy, or failed because the
+backend or GitHub could not be reached. A request that repeats a pending one is
+answered with that one, without reading the backend, and does not count. An API
+request does so only when it asks in the same words, with the same methods and path:
+otherwise only the policy tells that it is the same, so it counts, although it is
+still answered with the pending one.
+
+`POST /v1/github-token` calls that check an automatic approval rule because no live
+grant covers them have an allowance of their own, as large as the one for new
+requests and over the same window: 10 every 10 minutes by default. Each counts,
+whether it gets a grant, is not covered by the rule or fails, so calls that
+keep failing do not hold back the agent's requests, and requests, pending ones
+included, do not hold back these calls. A grant made this way does not
+count as a new request. A call over this limit is recorded as `github_token_refused`
+like any refused token call, without the `request_limited` entry and the notification
+described below.
+
+On a [trusted device](trusted-devices.md), the broker answers most
+`POST /v1/github-token` calls from its cache, and checks the App's item in 1Password each
+time. An agent may make 600 such calls a minute, over all its sessions, before the broker
+refuses them until the minute is over. Calls that name no permissions count too, on any
+machine. This is fixed, and recorded in the same way.
 
 An agent over a limit gets `429` with a `Retry-After` header and a message
 saying how long to wait. A request held back by the limit on new requests waits
@@ -125,9 +151,11 @@ for the window at most, so 10 minutes by default and an hour at the highest
 setting. One held back by the pending limit waits 10 minutes at most, when a
 pending request expires, and less if the owner decides one or the agent cancels
 one. An agent's refusals do not use up another agent's allowance or stop the
-owner from deciding. They are not free, though: each refused request is first
-checked against the policy, which reads 1Password Connect, shared with everyone
-else.
+owner from deciding. The limits are checked before the policy, so a refused
+request does not read 1Password Connect, which is shared with everyone else. A
+renewal the owner starts is held to the agent's stored requests only, not to those
+that failed or were refused, and when a limit refuses it, the page says so and
+nothing is recorded against the agent.
 
 The first refusal is recorded in the audit log as `request_limited`. Further
 ones are counted and written at most once a minute. The owner gets one
@@ -180,18 +208,21 @@ there.
 | `doctor [--send-test-notification] [--strict]` | Checks the configuration and says what to fix. See [Checking a setup](#checking-a-setup). | The same environment as `serve`. |
 | `enroll` | Prints a one-time code (single use, valid 10 minutes) and the URL of the enrollment page, where the owner creates a passkey. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH`, `WARDEN_PUBLIC_URL` |
 | `passkey list` | Lists enrolled passkeys: id, label, creation time. | `WARDEN_DB_PATH` |
-| `passkey remove <id>` | Removes a passkey. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` |
+| `passkey remove <id>` | Removes a passkey. Refused, with the reason, while the audit log cannot be written or the server's clock is wrong. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` |
 | `agent add <name>` | Creates a bearer-key agent and prints its key once, alone on stdout. On stderr, what to run on the agent's machine; `--server <url>` gives the agent API's URL to use there. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` |
 | `agent add-device <name> [--allow-get SECRET=HTTPS_URL]…` | Enrol one [trusted device](trusted-devices.md). Optional exact GETs are standing authorizations. Revoke the device to remove them. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` |
 | `agent add <name> --public-key '<line>'` | Creates a key-signed agent, with the public key line of its signing key (`ssh-ed25519` or `ecdsa-sha2-nistp256`). No bearer key is made. On stderr, the `warden login` command for the agent's machine, with `--server <url>` as above (`https`, or `http` on loopback; the root of the origin) and the audience from `WARDEN_AUDIENCE_PATH` once the server has created it. | same, and `WARDEN_AUDIENCE_PATH` (optional) |
 | `agent set-key <name> '<line>'` | Switches a non-device agent to key-signed requests, or replaces its signing key. Its bearer key or previous key stops working at once. | same as `agent add <name>` |
 | `agent list` | Lists agents: name, creation time, `active` or `revoked@<time>`, the authentication kind and its identity (`device:<name>`, an SSH fingerprint or `-` for a bearer key). | `WARDEN_DB_PATH` |
 | `agent revoke <name>` | Disables the agent, ends its pending requests and grants, and ends its relay sessions. A running server notices within about 30 seconds for waiting clients and within seconds for relay sessions. It revokes even if the audit log cannot be used, then prints the entries that could not be written and exits with an error; a running server writes them once the log works. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` |
-| `audit verify` | Checks the audit log's hash chain and prints the number of entries. | `WARDEN_AUDIT_PATH` |
+| `audit verify` | Checks the audit log's hash chain and prints the number of entries. With `WARDEN_DB_PATH`, also checks that the log holds the last entry the database knows, and says if entries are waiting there. It fails if that database is missing or cannot be read, and says so if the database knows no entry yet. Without it, a log cut at the end of an entry passes. | `WARDEN_AUDIT_PATH`, `WARDEN_DB_PATH` (optional) |
+| `audit accept [--last-entry <number>]` | Accepts a log that does not hold the last entry the database knows: a new one after you [archived the old](deployment.md#archive-the-audit-log), or what is left after a loss. Stop warden first. Without `--last-entry` it changes nothing, says what is missing and exits with an error. With the number it showed, it adds an `audit_log_accepted` entry naming the missing one. It creates the log if there is none, and refuses one that does not verify. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` |
 | `healthcheck` | Requests `/healthz` on `WARDEN_API_LISTEN` (loopback when it is `0.0.0.0`); exits 0 when healthy, 1 otherwise. For container health checks. | `WARDEN_API_LISTEN` (optional) |
 
 Agent names match `^[a-z0-9][a-z0-9-]{0,31}$`. A key belongs to one agent,
-and a revoked agent keeps its key: make a new key after a revocation.
+and a revoked agent keeps its key: make a new key after a revocation. A P-256
+public key line must hold its point in uncompressed form, as OpenSSH writes it,
+so that one key cannot be registered twice under two encodings.
 
 ### Checking a setup
 
@@ -223,24 +254,28 @@ deployment exits 7 with `--strict`.
 | Check | Passes when | Reports `COULD NOT CHECK` when |
 |-------|-------------|--------------------------------|
 | `config` | The settings are present and valid. A failure names the first bad setting and links this page; there may be more. | Never. When it fails, everything below except `tailscale.*` is not checked. |
+| `settings` | No limit is blank, and every `WARDEN_*` variable is one that warden knows. | One is not: warden cannot tell a misspelled name from another program's. |
 | `plain-http` | Every service URL is `https`, or goes to a host that is clearly local or private; the detail names those that use plain `http`. | A variable in `WARDEN_ALLOW_PLAIN_HTTP` sends plain `http` to any other host: warden cannot see whether that path is safe. |
 | `connect.reachable` | Connect answers. | The vault name is unusable. |
 | `connect.token` | Connect accepts the token. | Connect gave no useful answer. |
-| `connect.vault` | The token can see `WARDEN_OP_VAULT`. | Connect gave no useful answer, or refused the token. |
+| `connect.vault` | The token can see exactly one vault named `WARDEN_OP_VAULT`. | Connect gave no useful answer, or refused the token. |
 | `connect.token-read-only` | Never. | Always: Connect does not report a token's permissions, and doctor will not attempt a write. Check how the token was created. |
+| `connect.items` | Every item tagged `warden:ssh-target` or `warden:api-secret` is valid, by the rules a request applies, or there is none. A failure names each unusable item and field, never a value: a missing or malformed field, a title that is not a valid name or that two items share, or a `list` value that is not `full`, `name` or `hidden`. An item of these two kinds in a state Connect does not document is a failure too. The detail counts the archived and deleted items with any warden tag, which are ignored. | Connect or the vault is not usable, or Connect could not answer for an item. |
 | `ssh-ca` | The CA key loads, or there is no CA item and no certificate target needs one. | Connect or the vault is not usable, or a target item cannot be read. |
-| `commit-signing` | The commit signing key loads, or none is configured, which leaves signing off. A key that cannot be used, or that is also the SSH CA key, is a failure. | Connect or the vault is not usable, or the key cannot be read. |
+| `commit-signing` | The commit signing key loads, or none is configured, which leaves signing off. A key that cannot be used, or that is also the SSH CA key or a release signing key, is a failure, and so is a CA or release signing key that cannot be read to compare. | Connect or the vault is not usable, or the key cannot be read. |
 | `github-app` | The GitHub App loads, or none is configured, which leaves GitHub tokens off. An item that cannot be used is a failure: duplicate owners or installation IDs, missing owners with multiple `warden:github-app` items, a missing or empty field, an `installation_id` that is not a positive number, a `default_permissions` or `extra_permissions` that is repeated, empty, or malformed, or a `default_permissions` that holds a sensitive permission (named, never quoted), an encrypted, non-RSA or short key, or a body Connect sent that cannot be read. The live broker checks GitHub’s level support, App and installation separately. | Connect or the vault is not usable, or Connect could not answer for the item. |
 | `release-signing` | The release signing keys load and differ from one another, the commit signing key and the SSH CA key, or none is configured. It names each repository, never a key. An item that cannot be used is a failure, and so is a key shared with another item, with the commit signing key or with the CA, or, once there is at least one release item, a commit signing key or CA that exists but cannot be read. It cannot tell whether GitHub trusts a key. | Connect or the vault is not usable, or Connect could not answer for an item. |
-| `release-app` | The release GitHub App loads, or none is configured. An item that cannot be used is a failure: duplicate owners or missing owners among multiple `warden:github-release-app` items, a missing or empty field, or an encrypted, non-RSA or short key. It cannot tell whether GitHub still accepts the App. | Connect or the vault is not usable, or Connect could not answer for the item. |
+| `release-app` | The release GitHub App loads, or none is configured. An item that cannot be used is a failure: duplicate owners or missing owners among multiple `warden:github-release-app` items, a missing or empty field, or an encrypted, non-RSA or short key. So is an App that is also an agents' App (the same App id or private key), an agents' App whose id or key cannot be read to compare, and a repository with a release signing key whose owner no release App covers, which it names. It cannot tell whether GitHub still accepts the App, or that two items name one App by different ids and keys. | Connect or the vault is not usable, or Connect could not answer for the item. |
 | `local.policy`, `local.entries`, `local.host-boundary` | Instead of `connect.*`, with `WARDEN_SECRET_BACKEND=local`. See [Checking it](local-backend.md#checking-it). | |
 | `notify` | Never. | Without `--send-test-notification`: nothing was sent. |
 | `notify.<channel>` | With the flag: the channel accepts the message. | Never. |
 | `notify.delivery` | Never. | With the flag: warden sees that a channel accepted the message, not that it reached the phone. Confirm that it did. |
 | `passkey` | At least one passkey is enrolled. | The database exists but cannot be read. |
 | `audit.waiting` | No audit log entries are waiting in the database. They wait there when the log could not take them; a running server writes them once it can. | The database exists but cannot be read. |
+| `audit.log` | The audit log verifies and holds the last entry the database knows, or neither has an entry yet. It fails if warden refuses the log, also for a symbolic link or a directory in its place, and [says what to do](deployment.md#if-the-audit-log-was-cut-or-replaced). It also fails if the running server refused the file it has open, if the server [could not check or write the log](deployment.md#if-the-audit-log-cannot-be-written) when it last looked, or if its disk has less than 1 MiB free. It reads the whole log. | The log or the database cannot be read, or the log ends with part of an entry, which may be one being written. |
 | `listener.api`, `listener.approval`, `listener.relay` | A process accepts TCP connections on the address, and the address is not `0.0.0.0` or `::`. This does not prove the process is warden. The relay is checked only when it is on. | The connection neither succeeds nor is refused. |
 | `data.directory` | The database's directory belongs to doctor's user, with no group or other permissions (0700). | The path cannot be read. |
+| `data.audit-log-directory`, `data.audience-directory`, `data.relay-host-key-directory` | Only for a file in another directory than the ones before it: that directory belongs to doctor's user or root, and neither its group nor others can write to it. The server refuses to start otherwise. The relay's only when the relay is on. | The path cannot be read. |
 | `data.database`, `data.audit-log`, `data.audience` | Each is a regular file (not a symbolic link) of doctor's user, with no group or other permissions (0600). The server corrects the permissions when it starts, or refuses to start if it cannot. | The path cannot be read. |
 | `data.database-wal`, `data.database-shm` | The same, for each that exists. | The path cannot be read. |
 | `data.relay-host-key` | The same, and the server refuses to start rather than correct it. Only when the relay is on. | The path cannot be read. |
@@ -298,7 +333,7 @@ on a private network. Any other scheme is refused.
 | Path (default) | Holds |
 |----------------|-------|
 | `WARDEN_DB_PATH` (with `-wal` and `-shm` files) | Requests, grants, agents, passkeys, enrollment codes, nonces. SQLite in WAL mode. |
-| `WARDEN_AUDIT_PATH` | The audit log: one JSON object per line, each with the hash of the previous one. Every entry is also logged on stdout. |
+| `WARDEN_AUDIT_PATH` | The audit log: one JSON object per line, each with the hash of the previous one. Every entry is also logged on stdout. Do not rotate, truncate or replace it while warden runs: see [Archive the audit log](deployment.md#archive-the-audit-log). |
 | `/data/audience` | The audience id. |
 | `/data/relay_host_ed25519` | The relay's host key. |
 
@@ -328,11 +363,16 @@ If warden leaves a directory with group or other permissions alone:
 
 | Others can | warden | Why |
 |---|---|---|
-| Write to it | Refuses to start, and says why | They could replace the files in it, whatever the files' modes. |
+| Write to it, or it belongs to a user other than warden's and root | Refuses to start, and says why | They could replace the files in it, whatever the files' modes. |
 | Only read it | Logs a warning, and starts | They can see the files' names, sizes and times, not their contents. |
 
 `warden-server doctor` fails `data.directory` in both cases. To fix it, give warden a
 directory of its own, or change this one's mode yourself: warden will not.
+
+If the audit log, the audience or, with the relay on, its host key is in another
+directory, warden never changes that directory. It refuses to start in the first case
+above, or if the directory does not exist, and says nothing in the second. Doctor
+checks each such directory for the same.
 
 ## Server endpoints
 
@@ -384,7 +424,7 @@ requires a reachable broker and a live grant.
 | `warden ssh-config <target> [--output <file>] [--json] [--min-remaining <duration>]` | Prints an `ssh_config` `Host` block for that same grant, for tools that run `ssh` themselves. See [Tools that run ssh themselves](agent-usage.md#tools-that-run-ssh-themselves). |
 | `warden http <secret> <METHOD> <url> [-H 'Name: value']… [-d <body> \| --data-file <path\|->] [-i] [--fail]` | Makes one HTTPS call through an `api` grant. |
 | `warden setup git [--local]` | Has git sign every commit through the broker: sets `gpg.format`, `gpg.ssh.program`, `user.signingkey` and `commit.gpgsign`, in git's global configuration or with `--local` the repository's, and prints what it replaced. Needs an active commit signing grant, to read the broker's public key. |
-| `warden setup github` | Has git and `gh` take GitHub tokens from warden: points git's global `credential.https://github.com.helper` at warden alone (an empty value first, then `!<warden> git-credential`), sets `credential.https://github.com.useHttpPath` to `true` so that git sends the repository, and writes the `gh` wrapper `~/.local/bin/gh`, which sets `GH_TOKEN` from `warden github token --gh-args -- <gh's arguments>`. Refuses to replace a `gh` it did not write, and warns when `~/.local/bin` is not before the real `gh` on `PATH`. Writes no wrapper if `gh` is not on `PATH`. Run it again after the warden binary moves. Needs no grant. See [GitHub tokens](agent-usage.md#github-tokens). |
+| `warden setup github [--local [--undo]]` | Has git and `gh` take GitHub tokens from warden: points git's global `credential.https://github.com.helper` at warden alone (an empty value first, then `!<warden> git-credential`), sets `credential.https://github.com.useHttpPath` to `true` so that git sends the repository, and writes the `gh` wrapper `~/.local/bin/gh`, which sets `GH_TOKEN` from `warden github token --gh-args -- <gh's arguments>`. Refuses to replace a `gh` it did not write, and warns when `~/.local/bin` is not before the real `gh` on `PATH`. Writes no wrapper if `gh` is not on `PATH`. With `--local`, writes the two git settings to the current repository's configuration only, and no wrapper; `--local --undo` removes them, leaving the repository's own values. Moves its settings to the end of the file when git reads another helper, or a `useHttpPath = false`, after them, and exits 1, naming the entry, when git still does. Run it again after the warden binary moves. Needs no grant. See [GitHub tokens](agent-usage.md#github-tokens). |
 | `warden git-credential get` | Git's credential helper, run by git, not by hand (`warden setup github` installs it). Prints a GitHub token for the repository git names, with the default set of permissions. The environment variable `WARDEN_GITHUB_PERMISSIONS` names others, in the syntax of `warden github token --permissions`: `WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push` asks for exactly those, which the grant must hold. Unset, it asks for the default set. Set to an empty or whitespace-only value, or to an invalid or non-UTF-8 one, it prints the error on stderr and nothing on stdout, and exits 64, so git gets no token from warden rather than one with other permissions (with `GIT_TERMINAL_PROMPT=0` or no terminal, git then fails). |
 | `warden setup claude [--dry-run]` | Installs the warden plugin for Claude Code: runs `claude plugin marketplace add caldrin-dev/warden#v<version> --scope user`, `claude plugin install warden@warden --scope user` and `claude plugin update warden@warden --scope user`, without a shell, stopping at the first failure with its exit status. `<version>` is the CLI's own. Run it again after an upgrade. `--dry-run` prints the commands; without `claude` on the `PATH` it prints the `/plugin` commands to type in a session and exits 0. Changes no file itself and needs no grant. See [The Claude Code plugin](agent-usage.md#the-claude-code-plugin). |
 | `warden github token [--repo <owner/name>] [--permissions <set>] [--fresh] [--gh-args -- <gh's arguments>]` | Prints a GitHub token on stdout and nothing else: the cached one for that repository and permission set while it has 5 minutes left, otherwise a new one from the broker. `--permissions` gives the token only those permissions, as `name:level` pairs joined with commas (`checks:read`; `metadata:read` is always added), which the grant must hold. Without it the token has the default set. A bad set is a usage error (exit 64), and when a token must be minted (no cached one, or `--fresh`) a broker that does not announce `github_token_permissions` in `/v1/info` is refused (exit 1); a cached narrowed token is served without asking. `--fresh` skips the cache, mints a new token and caches it in place of the old one. git and the `gh` wrapper ask for the default set, unless `WARDEN_GITHUB_PERMISSIONS` names others for git (see `warden git-credential` below). With no active grant for the repository it asks the owner for one and waits. The token is for one repository on `github.com`: `--repo`, else `GH_REPO`, else the `origin` remote of the current directory. With `--gh-args`, what follows `--` are `gh`'s arguments and the repository is read from their `-R`/`--repo` instead of `--repo`. When none gives one it prints nothing and exits 1. The `gh` wrapper runs it with `--gh-args`. |
@@ -393,8 +433,8 @@ requires a reachable broker and a live grant.
 | `warden prime [--brief]` | Prints instructions for an agent: when and how to ask warden for access, from the copy of [Instructions for an agent](agent-instructions.md) built into the CLI, with what this broker offers in place of the list and only the sections for what it offers. In a checkout whose `origin` is on `github.com` it adds what applies to that repository. `--brief` prints the short form for a session-start hook and does not ask about the repository. Gives the broker 3 seconds in all and always exits 0: when the broker cannot be reached, does not answer in time, cannot read its policy, refuses the call or is too old, it prints the rules and a line saying which; with no configuration, one line saying warden is not set up. See [Instructions to give an agent](agent-usage.md#instructions-to-give-an-agent). |
 | `warden hook check` | Reads a Claude Code `PreToolUse` event on standard input and, when the shell command goes around warden, prints the hook's answer (deny, ask or a note), by the `[hook]` settings. Makes no network call, reads the offers cache and answers within the hook's 2 s timeout, and exits 0 whatever happens. See [The `[hook]` table](#the-hook-table) and [Agent hooks](agent-usage.md#agent-hooks). |
 | `warden hook session-start` | Prints what `warden prime --brief` prints, then the owner's rules file, and saves what the broker offers for `warden hook check`. Keeps `prime`'s 3 s broker limit and always exits 0. See [Agent hooks](agent-usage.md#agent-hooks). |
-| `warden status` | Lists the grants on this machine, and the broker's view of this agent's grants and pending requests. |
-| `warden revoke <grant>` | Revokes a grant on the broker and stops its local `ssh-agent`. |
+| `warden status` | Lists the grants on this machine, and the broker's view of this agent's grants and pending requests: for each grant, the session and goal of its request and, for an API grant, the methods and path. |
+| `warden revoke <grant> [--session <label>] [--other-session]` | Revokes a grant on the broker and stops its local `ssh-agent`. Refuses, with exit 1, a grant whose request had another session label than `--session` or `WARDEN_SESSION`; `--other-session` ends it all the same. An invalid `WARDEN_SESSION` exits 64 without revoking, unless one of the two options is given. Spends at most 3 seconds finding out whose grant it is, then goes ahead. Ctrl-C, SIGTERM or SIGHUP exits 130 once the local state is removed, and the broker may still have the grant. See [Telling sessions apart](agent-usage.md#telling-sessions-apart). |
 
 Every grant accepts a duration from `1m` through `365d` in whole minutes.
 Use lowercase units in descending order, as in `45m`, `2h30m` or `7d`. The
@@ -416,7 +456,7 @@ exits 7 when nothing failed but a check could not run.
 | `protocol` | The broker accepts signed requests. Only for a key-signed agent, when the broker answered. | Never. |
 | `ssh-agent.key` or `bearer-key` | The `ssh-agent` holds the signing key, or the bearer key is available. | There is no usable configuration. |
 | `broker.accepts-agent` | The broker accepts one authenticated `GET /v1/grants`. A 4xx answer is a failure. | The credential is not available, or the broker is unreachable or answers 5xx. |
-| `github.token` | Git does not take GitHub credentials from warden here, or it does and warden's helper is the only one git asks for `https://github.com` (every `credential.helper` and every `credential.<url>.helper` that git matches to some `https://github.com` URL, a repository's or an owner's path included, in order, an empty value dropping those before it), it is this warden's, `credential.https://github.com.useHttpPath` is true (so git sends the repository), and the broker answers. It passes with no grant yet: the first `git` or `gh` call to GitHub asks the owner. A second helper, another warden, `useHttpPath` not true, or a 4xx from the broker is a failure. | Git cannot run or cannot read its configuration, a helper names warden in a form doctor cannot read, the credential is not available, or the broker is unreachable or answers 5xx. |
+| `github.token` | Git does not take GitHub credentials from warden here, or it does and warden's helper is the only one git asks for `https://github.com` (every `credential.helper` and every `credential.<url>.helper` that git matches to some `https://github.com` URL, a repository's or an owner's path included, in order, an empty value dropping those before it), it is this warden's, `useHttpPath` is true for every `https://github.com` URL, going by the last entry that applies to each (so git sends the repository), and the broker answers. It passes with no grant yet: the first `git` or `gh` call to GitHub asks the owner. A second helper, another warden, `useHttpPath` not true, or a 4xx from the broker is a failure. | Git cannot run or cannot read its configuration, a helper names warden in a form doctor cannot read, the credential is not available, or the broker is unreachable or answers 5xx. |
 | `git.signing` | Git does not sign through warden here, or it does and all of it is right, with an active grant. A setting that does not match, or no grant, is a failure: commits would fail. | The credential is not available, or the broker is unreachable or answers 5xx. |
 | `hook.settings` | Only present when the `[hook]` table is invalid, and then a failure: see [The `[hook]` table](#the-hook-table). | Never. |
 | `version` | Never. | Always: the broker does not publish its version. Doctor prints the CLI's, to compare with `warden-server --version`. |
@@ -441,7 +481,7 @@ user decides), `warn` (let it run, with a note to the model) or `off`.
 | `secret-store` | `ask` | A command reads a secret store, such as `op`. |
 | `token-read` | `ask` | A command reads a token that warden holds. |
 | `uncovered-host` | `warn` | A command reaches a host that warden does not cover. |
-| `owner-github` | `warn` | A command reaches GitHub with the owner's own login instead of a token from warden: `gh` with no `GH_TOKEN` or `GITHUB_TOKEN` on the command, unless the first `gh` on the hook's `PATH` is the wrapper `warden setup github` writes (a `gh` run by path, such as `/usr/local/bin/gh`, is not exempt); or `git push` to an `https://github.com` remote whose first credential helper is not warden's. Raised only when the offers say the broker has GitHub tokens. Each simple command is judged alone, so `export GH_TOKEN=$(…); gh pr list` still fires: put the assignment on the same command, `GH_TOKEN=$(…) gh …`. |
+| `owner-github` | `warn` | A command reaches GitHub with the owner's own login instead of a token from warden: `gh` with no `GH_TOKEN` or `GITHUB_TOKEN` on the command, unless the first `gh` on the hook's `PATH` is the wrapper `warden setup github` writes (a `gh` run by path, such as `/usr/local/bin/gh`, is not exempt); or `git push` to an `https://github.com` remote whose first credential helper is not warden's. Raised only when the offers say the broker has GitHub tokens. Each simple command is judged alone, so `export GH_TOKEN=$(…); gh pr list` still fires: put the assignment on the same command, `token=$(…) && GH_TOKEN=$token gh …`, with the `&&` so that `gh` does not run when warden refuses. |
 
 ```toml
 [hook]
@@ -494,7 +534,7 @@ rules further. A file that cannot be read prints one line saying so.
 | `WARDEN_GITHUB_PERMISSIONS` | The permissions `warden git-credential get` asks for, as `warden github token --permissions` takes them: set it on one command, such as `WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push`. Unset, git gets the default set; an empty or invalid value gives git no token (exit 64). Only the credential helper reads it. |
 | `$XDG_STATE_HOME/warden` (Linux default `~/.local/state/warden`, macOS `~/Library/Application Support/warden`) | Grant records, the `known_hosts` files of grants, and `github-token.json`, the cached [GitHub tokens](github-app.md#what-the-agent-holds), one per repository and asked permission set (file version 4; a version 1, 2 or 3 file is ignored and replaced, and a new token replaces only the cached one for the same repository and permission set, and an approval through `warden request github` drops all of that repository's; mode 0600, for one agent and broker, each served only while it has 5 minutes left). Mode 0700. |
 | `$XDG_STATE_HOME/warden/offers-cache.json` | What the broker offered, written by `warden hook session-start` for `warden hook check` (mode 0600). Not used once it is older than 24 hours. |
-| `$TMPDIR/warden-<uid>/` | The sockets of the per-grant `ssh-agent`s (a short path, as Unix socket paths are limited). Mode 0700. |
+| `sockets/` in the state directory above (macOS `$TMPDIR/warden-<uid>/`) | The sockets of the per-grant `ssh-agent`s. Mode 0700. On macOS `$TMPDIR` is private to the user; on Linux `/tmp` is shared, and `$XDG_RUNTIME_DIR` is removed at logout, with the sockets of live grants. Unix socket paths are limited to 103 bytes: on Linux, when the state directory's path is too long for that, they are in `$XDG_RUNTIME_DIR/warden/`, if that variable names a directory that is yours and that no other user can write to. A grant keeps the socket its record names. |
 
 On Linux, `warden login` cannot store a bearer key (there is no Keychain).
 Write the configuration file yourself, mode 0600:

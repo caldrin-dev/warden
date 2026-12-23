@@ -115,6 +115,66 @@ async fn commit_title_is_one_short_plain_line() {
     assert_eq!(client.commit(&id('2')).await.unwrap().title, "evil title");
 }
 
+/// The page collapses plain spaces only, so a title cannot be laid out like
+/// several lines, nor draw over what is around it.
+#[tokio::test]
+async fn commit_title_keeps_its_place_on_the_page() {
+    let (upstream, api, repo) = fixture().await;
+    let four_marks = "\u{301}".repeat(4);
+    let cases = [
+        ("Fix\u{a0}the\u{3000}build", "Fix the build".to_owned()),
+        (
+            "Fix \u{fe0f} \u{fe0e} \u{fffc} it",
+            format!("Fix{}it", " ".repeat(4)),
+        ),
+        (
+            "Fix e\u{301}\u{301}\u{301}\u{301}\u{301}\u{301} it",
+            format!("Fix e{four_marks} it"),
+        ),
+        (
+            "\u{26a0}\u{fe0f}\u{fe0f} 1\u{fe0f}\u{20e3} Vie\u{302}\u{323}t",
+            "\u{26a0}\u{fe0f} 1\u{fe0f}\u{20e3} Vie\u{302}\u{323}t".to_owned(),
+        ),
+    ];
+    let client = connect(&api).await;
+    for (digit, (message, shown)) in ('1'..='9').zip(cases) {
+        upstream.github_release().add_commit(
+            &repo,
+            &sha(digit),
+            message,
+            "2026-11-07T10:00:00Z",
+            &[],
+        );
+        assert_eq!(client.commit(&id(digit)).await.unwrap().title, shown);
+    }
+}
+
+/// Words stay apart whatever divides them, leading blanks do not use up the
+/// length, and a title that shows nothing is empty.
+#[tokio::test]
+async fn commit_title_keeps_words_apart_and_drops_outer_spaces() {
+    let (upstream, api, repo) = fixture().await;
+    let padded = format!("{}Fix", "\t".repeat(300));
+    let cases = [
+        ("do not\u{85}merge", "do not merge"),
+        ("do not\tmerge", "do not merge"),
+        ("do not\u{2028}merge\u{2029}yet", "do not merge yet"),
+        (padded.as_str(), "Fix"),
+        (" \t\u{200b}\u{e000}\u{3000} ", ""),
+    ];
+    let client = connect(&api).await;
+    for (digit, (message, shown)) in ('1'..='9').zip(cases) {
+        upstream.github_release().add_commit(
+            &repo,
+            &sha(digit),
+            message,
+            "2026-11-07T10:00:00Z",
+            &[],
+        );
+        assert_eq!(client.commit(&id(digit)).await.unwrap().title, shown);
+    }
+}
+
 #[tokio::test]
 async fn commit_unknown_to_github_is_not_found() {
     let (_upstream, api, _repo) = fixture().await;
@@ -401,7 +461,35 @@ async fn changelog_of_more_than_a_mebibyte_is_unreadable() {
 }
 
 #[tokio::test]
-async fn release_list_may_be_large_but_other_answers_may_not() {
+async fn answers_that_repeat_a_large_commit_message_are_read_up_to_1_mib() {
+    let (upstream, api, _repo) = fixture().await;
+    history(&upstream);
+    let client = connect(&api).await;
+    let fake = upstream.github_release();
+    let compare = format!("...{}", sha('3'));
+    let with_message = |len: usize| {
+        let commits = json!([{"commit": {"message": "x".repeat(len)}}]);
+        Scripted::with_body(
+            200,
+            json!({"status": "ahead", "commits": commits}).to_string(),
+        )
+    };
+    fake.answer_path_with(&compare, with_message(100 * 1024));
+    let tags = json!([{"name": "v1.2.3", "note": "x".repeat(100 * 1024)}]).to_string();
+    fake.answer_path_with("/tags", Scripted::with_body(200, tags));
+    assert!(client.on_default_branch(&id('1')).await.unwrap());
+    assert_eq!(client.release_tags().await.unwrap(), [tag("v1.2.3")]);
+
+    fake.answer_normally();
+    fake.answer_path_with(&compare, with_message(1024 * 1024));
+    assert_eq!(
+        client.on_default_branch(&id('1')).await.unwrap_err(),
+        GithubError::Unreadable
+    );
+}
+
+#[tokio::test]
+async fn release_list_may_be_large_but_must_be_a_list_of_releases() {
     let (upstream, api, _repo) = fixture().await;
     let client = connect(&api).await;
     let releases: Vec<Value> = (0..100)
@@ -422,7 +510,7 @@ async fn release_list_may_be_large_but_other_answers_may_not() {
             .unwrap()
             .is_some()
     );
-    // The same size is too much for a commit.
+    // The same answer is not a commit.
     upstream
         .github_release()
         .answer_everything_with(Scripted::with_body(200, list));

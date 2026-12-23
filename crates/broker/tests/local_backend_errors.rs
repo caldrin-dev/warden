@@ -12,8 +12,8 @@ mod local_backend_support;
 use local_backend_support::{CREDENTIAL, Files, api_entry, backend_audit};
 
 /// While the files are unusable every read is refused, and `GET /v1/offers` reads
-/// three times: the audit log gets ten of those entries a minute, and the sweep
-/// writes the count of the rest.
+/// three times when it holds no answer: the audit log gets ten of those entries a
+/// minute, and the sweep writes the count of the rest.
 #[tokio::test]
 async fn errors_beyond_ten_a_minute_are_counted() {
     let upstream = HttpsUpstream::start().await;
@@ -44,6 +44,9 @@ async fn errors_beyond_ten_a_minute_are_counted() {
             "{}",
             resp.body
         );
+        // The broker keeps the failure for 5 seconds. The backend counts by the
+        // system's clock, which this does not move.
+        broker.clock.advance(5);
     }
 
     let written = backend_audit(&files);

@@ -15,7 +15,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Write as _;
+use std::io::{ErrorKind, Write as _};
 use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
@@ -90,7 +90,7 @@ impl Sshd {
     /// an Ed25519 host key.
     ///
     /// # Panics
-    /// If `sshd` is missing or does not start listening within 10 s.
+    /// If `sshd` is missing or does not start listening within [`HANG`].
     #[must_use]
     pub fn start(login: &SshdLogin) -> Self {
         Self::start_with(login, &[HostKeyType::Ed25519])
@@ -102,7 +102,7 @@ impl Sshd {
     ///
     /// # Panics
     /// If `sshd` or `ssh-keygen` is missing or fails, or `sshd` does not
-    /// start listening within 10 s.
+    /// start listening within [`HANG`].
     #[must_use]
     pub fn start_with(login: &SshdLogin, host_keys: &[HostKeyType]) -> Self {
         assert!(!host_keys.is_empty(), "an sshd needs a host key");
@@ -176,39 +176,15 @@ impl Sshd {
         write_private(&config_path, &config);
         let log = dir.path().join("sshd.log");
 
-        let port = free_port();
-        let child = Command::new(SSHD)
-            .arg("-D")
-            .arg("-E")
-            .arg(&log)
-            .arg("-f")
-            .arg(&config_path)
-            .arg("-p")
-            .arg(port.to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap_or_else(|e| panic!("cannot start {SSHD}: {e}"));
-        let mut sshd = Self {
+        let (child, port) = spawn_listening(&config_path, &log);
+        Self {
             child,
             port,
             host_keys: public_keys,
             log,
             authorized_keys,
             _dir: dir,
-        };
-        // Wait for its own word rather than probing the port, so the log
-        // shows only the connections tests make.
-        let deadline = Instant::now() + HANG;
-        while !sshd.log().contains("Server listening on") {
-            if let Some(status) = sshd.child.try_wait().expect("sshd status") {
-                panic!("sshd exited early with {status}: {}", sshd.log());
-            }
-            assert!(Instant::now() < deadline, "sshd did not start listening");
-            std::thread::sleep(Duration::from_millis(50));
         }
-        sshd
     }
 
     /// The loopback port it listens on.
@@ -291,6 +267,70 @@ pub fn login_password() -> zeroize::Zeroizing<String> {
     }
 }
 
+/// Start `sshd` in the foreground with the configuration at `config`, on a
+/// free loopback port, logging to `log`. Returns once it says itself that it
+/// listens, with the port. The caller kills it.
+///
+/// # Panics
+/// If `sshd` cannot be started, exits for another reason than a taken port,
+/// does not listen in time, or every port tried was taken.
+#[must_use]
+pub fn spawn_listening(config: &Path, log: &Path) -> (Child, u16) {
+    spawn_on(config, log, std::iter::repeat_with(free_port).take(5))
+}
+
+/// [`spawn_listening`] on the first of `ports` that `sshd` can bind.
+///
+/// `sshd` has to be told its port, so another process can take a free one
+/// before `sshd` binds it. Its own log tells the two apart: connecting to the
+/// port would reach whoever took it.
+fn spawn_on(config: &Path, log: &Path, ports: impl IntoIterator<Item = u16>) -> (Child, u16) {
+    let said = || fs::read_to_string(log).unwrap_or_default();
+    for port in ports {
+        // `-E` appends: only what this attempt says may count.
+        if let Err(e) = fs::remove_file(log) {
+            assert_eq!(e.kind(), ErrorKind::NotFound, "remove the sshd log: {e}");
+        }
+        let mut child = Command::new(SSHD)
+            .arg("-D")
+            .arg("-E")
+            .arg(log)
+            .arg("-f")
+            .arg(config)
+            .arg("-p")
+            .arg(port.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap_or_else(|e| panic!("cannot start {SSHD}: {e}"));
+        let deadline = Instant::now() + HANG;
+        loop {
+            if said().contains("Server listening on") {
+                return (child, port);
+            }
+            if let Some(status) = child.try_wait().expect("sshd status") {
+                let said = said();
+                assert!(
+                    said.contains("Address already in use"),
+                    "sshd exited early with {status}: {said}"
+                );
+                break;
+            }
+            if Instant::now() >= deadline {
+                // Best effort: the panic below is what matters.
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("sshd did not start listening: {}", said());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    panic!("every port tried for sshd was taken: {}", said());
+}
+
+/// A port that was free just now. Only for [`spawn_listening`], which copes
+/// with another process taking it first.
 fn free_port() -> u16 {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|l| l.local_addr())
@@ -307,4 +347,33 @@ fn write_private(path: &Path, contents: &str) {
         .expect("create fixture file");
     file.write_all(contents.as_bytes())
         .expect("write fixture file");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, TcpListener};
+
+    use super::{Sshd, SshdLogin, free_port, spawn_on};
+
+    #[test]
+    fn sshd_moves_on_from_a_taken_port() {
+        let key = ssh_key::PrivateKey::random(
+            &mut getrandom::rand_core::UnwrapErr(getrandom::SysRng),
+            ssh_key::Algorithm::Ed25519,
+        )
+        .expect("generate a login key");
+        // A second sshd with the first one's configuration, offered another
+        // server's port before a free one.
+        let first = Sshd::start(&SshdLogin::Key(key.public_key().clone()));
+        let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind a loopback port");
+        let taken = other.local_addr().expect("the bound address").port();
+        let (mut child, port) = spawn_on(
+            &first.log.with_file_name("sshd_config"),
+            &first.log.with_file_name("second.log"),
+            [taken, free_port()],
+        );
+        child.kill().expect("kill the second sshd");
+        child.wait().expect("reap the second sshd");
+        assert_ne!(port, taken);
+    }
 }

@@ -242,7 +242,7 @@ impl TestBroker {
             .expect("bind relay listener");
         let addr = listener.local_addr().expect("relay listener address");
         let broker = Self::fresh(Limits::default(), Some(addr.to_string())).await;
-        broker.serve_relay(listener, RelayLimits::default()).await;
+        broker.serve_relay(listener, &RelayLimits::default()).await;
         (broker, addr)
     }
 
@@ -477,7 +477,8 @@ impl TestBroker {
             asked: policy_source,
         } = sources;
         let pool = store::open(&db_path).await.expect("open database");
-        let audit = Arc::new(AuditLog::open(&audit_path).await.expect("open audit log"));
+        let audit = AuditLog::open_with_database(&audit_path, &pool);
+        let audit = Arc::new(audit.await.expect("open audit log"));
         let host_key_path = db_path.with_file_name("relay_host_ed25519");
         let audience_path = db_path.with_file_name("audience");
         let mut config = Config::from_lookup(|var| match var {

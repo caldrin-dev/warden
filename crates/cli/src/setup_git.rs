@@ -4,6 +4,7 @@
 //! `--local`. It writes nothing else: no hook, no alias, no key.
 
 use std::process::{Command, Output};
+use warden_broker_proto::output::println;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use warden_broker_proto::commit_signing::NO_ACTIVE_GRANT;
@@ -20,7 +21,8 @@ pub enum Scope {
 }
 
 impl Scope {
-    const fn flag(self) -> &'static str {
+    /// The option of `git config` that names this file.
+    pub const fn flag(self) -> &'static str {
         match self {
             Self::Global => "--global",
             Self::Local => "--local",
@@ -49,7 +51,20 @@ fn git_config(args: &[&str]) -> Result<Output> {
 
 /// The value of `name`, as git would use it.
 pub fn current_value(name: &str) -> Result<Option<String>> {
-    let out = git_config(&["--get", name])?;
+    read_value(&["--get", name])
+}
+
+/// Whether the value of `name` that git would use is the current repository's own: from its
+/// configuration, a file that one includes or the worktree's.
+pub fn is_repositorys(name: &str) -> Result<bool> {
+    let scoped = read_value(&["--show-scope", "--get", name])?;
+    Ok(scoped.is_some_and(|scoped| {
+        matches!(scoped.split_whitespace().next(), Some("local" | "worktree"))
+    }))
+}
+
+fn read_value(args: &[&str]) -> Result<Option<String>> {
+    let out = git_config(args)?;
     Ok(out
         .status
         .success()

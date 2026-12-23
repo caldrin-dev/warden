@@ -14,22 +14,25 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use warden_broker_proto::{Access, ApiError, CreateRequest, Id, UnixUser, Window};
+use warden_broker_proto::{ApiError, Id};
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
 use crate::AppState;
-use crate::identity::{Owner, refuse_funnel};
-use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, SshTarget};
+use crate::identity::{Owner, clock_wrong, refuse_funnel, require_usable_clock};
 use crate::proxy::CallInfo;
-use crate::relay::{LiveSessionInfo, RelayEndpoint};
+use crate::relay::LiveSessionInfo;
 use crate::requests::{
-    ActiveGrant, AuditOutcome, BACKEND_UNAVAILABLE, Destination, GITHUB_UNAVAILABLE, PendingView,
-    RELAY_NOT_CONFIGURED, RequestError, sha256_hex,
+    ActiveGrants, BACKEND_UNAVAILABLE, GITHUB_UNAVAILABLE, RELAY_NOT_CONFIGURED, RequestError,
 };
 
-use self::passkeys::{ApprovalBinding, PasskeyError};
+pub(crate) use self::decision::api_scope;
+use self::decision::{
+    approve_begin, approve_finish, check_policy, deny, not_approved, revoke_grant,
+};
+use self::passkeys::PasskeyError;
 
 mod automatic;
+mod decision;
 mod github_token;
 pub(crate) mod grant;
 pub mod pages;
@@ -66,6 +69,10 @@ const HISTORY_LIMIT: u32 = 100;
 /// methods, header, format, CA) differs from what the owner was shown.
 const DESTINATION_CHANGED: &str = "policy changed; reload and review";
 
+/// The agent an automatic rule was reviewed for no longer holds the reviewed key.
+const RULE_AGENT_CHANGED: &str = "the agent was revoked or its key changed, so nothing was \
+                                  approved; reload and review";
+
 /// What the owner is told when a change could not be recorded. The change was
 /// rolled back, so what they asked for can simply be tried again.
 const AUDIT_UNAVAILABLE: &str = "the audit log could not be written, so nothing changed and no \
@@ -90,19 +97,23 @@ const REVOKED_BY_OWNER: &str = "owner";
 
 /// Routes of the approval listener, with `state` applied.
 pub fn router(state: AppState) -> Router {
+    // These only end access, so an unusable clock does not stop them.
+    let ending = Router::new()
+        .route("/approve/{token}/deny", post(deny))
+        .route("/pending/{id}/deny", post(pending::deny))
+        .route("/grants/{id}/revoke", post(revoke_grant))
+        .route("/automatic/{id}/pause", post(automatic::pause))
+        .route("/automatic/{id}/delete", post(automatic::delete));
     Router::new()
         .route("/approve/{token}", get(approve_page))
         .route("/approve/{token}/begin", post(approve_begin))
         .route("/approve/{token}/finish", post(approve_finish))
-        .route("/approve/{token}/deny", post(deny))
         .route("/approve/{token}/automatic", get(automatic::for_request))
         .route("/pending", get(pending::page))
         .route("/pending/live", get(pending::live))
         .route("/pending/{id}/open", post(pending::open))
-        .route("/pending/{id}/deny", post(pending::deny))
         .route("/grants", get(grants_page))
         .route("/grants/live", get(grants_live))
-        .route("/grants/{id}/revoke", post(revoke_grant))
         .route("/grants/{id}/renew", post(renew::renew))
         .route("/history", get(history_page))
         .route("/automatic", get(automatic::page))
@@ -110,8 +121,6 @@ pub fn router(state: AppState) -> Router {
         .route("/automatic/review", get(automatic::review))
         .route("/automatic/begin", post(automatic::begin))
         .route("/automatic/finish", post(automatic::finish))
-        .route("/automatic/{id}/pause", post(automatic::pause))
-        .route("/automatic/{id}/delete", post(automatic::delete))
         .route(
             "/automatic/{id}/versions/{revision}",
             get(automatic::version),
@@ -121,6 +130,11 @@ pub fn router(state: AppState) -> Router {
         .route("/enroll/finish", post(enroll_finish))
         .route("/static/warden.js", get(script))
         .route("/static/warden.css", get(stylesheet))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_usable_clock,
+        ))
+        .merge(ending)
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn_with_state(
@@ -235,10 +249,13 @@ struct Enrolled {
     passkey_id: String,
 }
 
-/// Body of `GET /grants/live`: every active grant with its live relay
-/// sessions and in-flight proxy calls.
+/// Body of `GET /grants/live`: every grant on the Access page with its live
+/// relay sessions and in-flight proxy calls.
 #[derive(Serialize)]
 struct LiveActivity<'a> {
+    /// The page is another one while the server's clock is wrong. Left out otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    clock_wrong: bool,
     grants: Vec<LiveGrant<'a>>,
 }
 
@@ -282,18 +299,18 @@ pub struct LiveProxyCall<'a> {
 /// to, one entry per grant in `grants` order; entries of any other grant are
 /// left out. `now` is the current time, Unix seconds.
 fn live_grants<'a>(
-    grants: &[ActiveGrant],
+    grants: &ActiveGrants,
     sessions: &[LiveSessionInfo],
     calls: &'a [CallInfo],
     now: i64,
 ) -> Vec<LiveGrant<'a>> {
     grants
-        .iter()
-        .map(|grant| LiveGrant {
-            grant_id: grant.grant_id.clone(),
+        .ids()
+        .map(|grant_id| LiveGrant {
+            grant_id: grant_id.clone(),
             relay_sessions: sessions
                 .iter()
-                .filter(|s| s.grant_id == grant.grant_id)
+                .filter(|s| s.grant_id == *grant_id)
                 .map(|s| LiveRelaySession {
                     started_at: s.started_at,
                     bytes_to_target: s.bytes_to_target,
@@ -304,7 +321,7 @@ fn live_grants<'a>(
                 .collect(),
             proxy_calls: calls
                 .iter()
-                .filter(|c| c.grant_id == grant.grant_id)
+                .filter(|c| c.grant_id == *grant_id)
                 .map(|c| LiveProxyCall {
                     method: &c.method,
                     path: &c.path,
@@ -353,6 +370,8 @@ fn request_error(e: &RequestError) -> Response {
         RequestError::AlreadyDecided => {
             json_error(StatusCode::CONFLICT, "this request was already decided")
         }
+        RequestError::ReplacedChanged => json_error(StatusCode::CONFLICT, DESTINATION_CHANGED),
+        RequestError::AgentRevoked => json_error(StatusCode::CONFLICT, RULE_AGENT_CHANGED),
         RequestError::Rejected(_) => json_error(StatusCode::BAD_REQUEST, e.to_string()),
         RequestError::Unavailable(detail) => backend_unavailable(detail),
         RequestError::GithubUnavailable => {
@@ -387,6 +406,7 @@ fn passkey_error(e: &PasskeyError) -> Response {
         }
         PasskeyError::NotFound => StatusCode::NOT_FOUND,
         PasskeyError::Busy => StatusCode::TOO_MANY_REQUESTS,
+        PasskeyError::ClockWrong => return clock_wrong(),
         PasskeyError::Config(_)
         | PasskeyError::Db(_)
         | PasskeyError::Audit(_)
@@ -398,7 +418,17 @@ fn passkey_error(e: &PasskeyError) -> Response {
 
 // --- pages ------------------------------------------------------------------
 
+/// The page behind an approval link while the server's clock is wrong. Every request
+/// looks expired by such a clock, which is not why this one cannot be approved.
+fn clock_wrong_page(state: &AppState) -> Option<Response> {
+    let wrong = state.clock.usable_now().is_none();
+    wrong.then(|| (StatusCode::SERVICE_UNAVAILABLE, pages::clock_wrong()).into_response())
+}
+
 async fn approve_page(State(state): State<AppState>, Path(token): Path<String>) -> Response {
+    if let Some(wrong) = clock_wrong_page(&state) {
+        return wrong;
+    }
     match state.requests.pending_for_token(&token).await {
         Ok(view) => {
             let can_remember = match state.requests.can_remember(&view.agent).await {
@@ -451,6 +481,10 @@ async fn grants_page(State(state): State<AppState>) -> Response {
     let unwritten = state.requests.unwritten_entry_count().await;
     match (grants, unwritten) {
         (Ok(grants), Ok(unwritten)) => {
+            for grant in &grants.unreadable {
+                // Without the parser's error, which can quote the record.
+                tracing::warn!(grant = %grant.grant_id, "the stored grant cannot be read");
+            }
             let sessions = state.requests.live_sessions().snapshot();
             let calls = state.requests.proxy_calls().snapshot();
             let now = state.clock.now();
@@ -472,7 +506,7 @@ async fn grants_page(State(state): State<AppState>) -> Response {
                 Ok(reads) => pages::automatic::with_device_reads(&rules, &reads),
                 Err(e) => return internal_page("device reads", &e),
             };
-            pages::access(&grants, &live, hosts, now, unwritten, &saved).into_response()
+            pages::access_page(&grants, &live, hosts, now, unwritten, &saved).into_response()
         }
         (Err(e), _) | (_, Err(e)) => internal_page("grants page", &e),
     }
@@ -488,6 +522,7 @@ async fn grants_live(State(state): State<AppState>) -> Response {
     let sessions = state.requests.live_sessions().snapshot();
     let calls = state.requests.proxy_calls().snapshot();
     let live = LiveActivity {
+        clock_wrong: state.clock.usable_now().is_none(),
         grants: live_grants(&grants, &sessions, &calls, state.clock.now()),
     };
     Json(live).into_response()
@@ -527,6 +562,7 @@ async fn history_page(
         state.requests.link_hosts(),
         &filter,
         HISTORY_LIMIT,
+        state.clock.now(),
     )
     .into_response()
 }
@@ -558,233 +594,6 @@ async fn stylesheet() -> Response {
 fn internal_page(context: &str, error: &dyn std::fmt::Display) -> Response {
     tracing::error!(context, error = %error, "approval page failed");
     (StatusCode::INTERNAL_SERVER_ERROR, pages::internal_error()).into_response()
-}
-
-// --- approval ---------------------------------------------------------------
-
-/// Whether the current destination policy still allows the requested access.
-fn check_policy(view: &PendingView, relay: Option<&RelayEndpoint>) -> Result<(), String> {
-    match (&view.request.access, &view.destination) {
-        (Access::Ssh { user, .. }, Destination::Ssh(target)) => check_ssh(target, user, relay),
-        (Access::Api { .. }, Destination::Api(policy)) => {
-            api_scope(&view.request, policy).map(drop)
-        }
-        (Access::GithubToken(_), Destination::GithubToken(_)) => github_token::check(view),
-        (Access::CommitSigning {}, Destination::CommitSigning(_))
-        | (Access::Release { .. }, Destination::Release(_)) => Ok(()),
-        _ => Err("the request does not match its policy kind".to_owned()),
-    }
-}
-
-/// The scope API request `request` asks for, resolved against the current
-/// `policy`.
-///
-/// # Errors
-/// A message when the request is not an API request or asks for more than
-/// `policy` allows now.
-pub(crate) fn api_scope(
-    request: &CreateRequest,
-    policy: &ApiSecretPolicy,
-) -> Result<ApiScope, String> {
-    match &request.access {
-        Access::Api {
-            methods,
-            path_prefix,
-            ..
-        } => policy.scope(methods.as_deref(), path_prefix.as_deref()),
-        Access::Ssh { .. }
-        | Access::CommitSigning {}
-        | Access::GithubToken(_)
-        | Access::Release { .. } => Err("the request does not match its policy kind".to_owned()),
-    }
-}
-
-/// The SSH-specific checks: `user` is allowed, and a relay target needs the
-/// relay configured.
-fn check_ssh(
-    target: &SshTarget,
-    user: &UnixUser,
-    relay: Option<&RelayEndpoint>,
-) -> Result<(), String> {
-    if !target.users.contains(user) {
-        return Err(format!(
-            "user {user} is not allowed on target {}",
-            target.name
-        ));
-    }
-    if target.mode == SshMode::Relay && relay.is_none() {
-        return Err(format!("target {}: {RELAY_NOT_CONFIGURED}", target.name));
-    }
-    Ok(())
-}
-
-async fn approve_begin(
-    State(state): State<AppState>,
-    Path(token): Path<String>,
-    Json(body): Json<BeginApproval>,
-) -> Response {
-    let view = match state.requests.pending_for_token(&token).await {
-        Ok(view) => view,
-        Err(e) => return request_error(&e),
-    };
-    let destination_digest = view.destination_digest();
-    if body.target != destination_digest {
-        return json_error(StatusCode::CONFLICT, DESTINATION_CHANGED);
-    }
-    let window = match body.window.parse::<Window>() {
-        Ok(window) => window,
-        Err(error) => return json_error(StatusCode::BAD_REQUEST, error.to_string()),
-    };
-    if let Err(message) = check_policy(&view, state.requests.relay()) {
-        return json_error(StatusCode::BAD_REQUEST, message);
-    }
-    let binding = ApprovalBinding {
-        request_id: view.id,
-        token_hash: sha256_hex(&token),
-        window,
-        fingerprint: view.fingerprint,
-        destination_digest,
-        request_expires_at: view.expires_at,
-    };
-    match state.passkeys.begin_approval(binding).await {
-        Ok((ceremony, options)) => Json(CeremonyStarted { ceremony, options }).into_response(),
-        Err(e) => passkey_error(&e),
-    }
-}
-
-async fn approve_finish(
-    State(state): State<AppState>,
-    Path(token): Path<String>,
-    Json(body): Json<FinishApproval>,
-) -> Response {
-    let ceremony = match state.passkeys.take_approval(&body.ceremony) {
-        Ok(ceremony) => ceremony,
-        Err(e) => return passkey_error(&e),
-    };
-    let binding = ceremony.binding().clone();
-    if binding.token_hash != sha256_hex(&token) {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "this passkey prompt belongs to another request",
-        );
-    }
-    let now = state.clock.now();
-    // Everything that would refuse this approval regardless of the passkey is
-    // checked before the assertion, so that a request decided meanwhile is
-    // refused as such instead of reaching the counter check: a second
-    // approval finishing after the first would otherwise look like a cloned
-    // authenticator. None of it says more than the approval page shows to
-    // whoever holds the token.
-    let view = match state.requests.pending_for_token(&token).await {
-        Ok(view) => view,
-        Err(RequestError::NotFound) => return undecidable(&state, &token, &binding, now).await,
-        Err(e) => return request_error(&e),
-    };
-    if view.fingerprint != binding.fingerprint {
-        return json_error(StatusCode::CONFLICT, "the request changed; reload the page");
-    }
-    // The grant carries the re-fetched destination (SSH host, port and host
-    // keys; API origin, prefix, methods and header); it must be the one the
-    // owner approved.
-    if view.destination_digest() != binding.destination_digest {
-        return json_error(StatusCode::CONFLICT, DESTINATION_CHANGED);
-    }
-    // The policy was fetched fresh by `pending_for_token`; the window is the
-    // one stored when the ceremony began.
-    let relay = state.requests.relay();
-    if let Err(message) = check_policy(&view, relay) {
-        return json_error(
-            StatusCode::CONFLICT,
-            format!("policy changed since this page loaded: {message}"),
-        );
-    }
-    // A release is looked up on GitHub again, before the passkey is used.
-    if let Some(refusal) = release::recheck(&state, &view).await {
-        return refusal;
-    }
-    let passkey_id = match state
-        .passkeys
-        .finish_approval(ceremony, &body.credential)
-        .await
-    {
-        Ok(passkey_id) => passkey_id,
-        Err(e) => return passkey_error(&e),
-    };
-    let grant = match grant::build_grant(&state, &view, binding.window, now).await {
-        Ok(grant) => grant,
-        Err(refusal) => return *refusal,
-    };
-    let grant_id = grant.grant_id.clone();
-    let not_after = grant.not_after;
-    // The grants the owner's digest bound; approving must end exactly these.
-    let replaces: Vec<Id> = view
-        .github
-        .as_ref()
-        .map(|github| github.replaces.iter().map(|r| r.grant_id.clone()).collect())
-        .unwrap_or_default();
-    // The certificate stays in `grant` until this commits, with its
-    // `cert_issued` entry already written; if that fails, it is dropped here.
-    match state
-        .requests
-        .mark_approved(&token, binding.window, grant, &passkey_id, &replaces)
-        .await
-    {
-        Ok(()) => {}
-        Err(RequestError::NotFound | RequestError::AlreadyDecided) => {
-            return undecidable(&state, &token, &binding, now).await;
-        }
-        Err(RequestError::ReplacedChanged) => {
-            return json_error(StatusCode::CONFLICT, DESTINATION_CHANGED);
-        }
-        Err(e) => return request_error(&e),
-    }
-    tracing::info!(request = %view.id, grant = %grant_id, "request approved");
-    Json(serde_json::json!({
-        "message": format!("Approved for {}.", binding.window),
-        "not_after": not_after,
-    }))
-    .into_response()
-}
-
-/// Why a ceremony bound to `binding` found its request no longer pending at `now`.
-/// A token that matches no request existed when the ceremony began, so a newer
-/// link replaced it.
-async fn undecidable(
-    state: &AppState,
-    token: &str,
-    binding: &ApprovalBinding,
-    now: i64,
-) -> Response {
-    if now >= binding.request_expires_at {
-        return json_error(
-            StatusCode::GONE,
-            "this request expired before it was approved",
-        );
-    }
-    match state.requests.why_not_pending(token).await {
-        RequestError::NotFound => json_error(StatusCode::CONFLICT, LINK_REPLACED),
-        RequestError::AlreadyDecided => {
-            json_error(StatusCode::CONFLICT, "this request was already decided")
-        }
-        e => request_error(&e),
-    }
-}
-
-async fn deny(State(state): State<AppState>, Path(token): Path<String>) -> Response {
-    match state.requests.deny(&token).await {
-        Ok(AuditOutcome::Recorded) => done("Denied."),
-        Ok(AuditOutcome::Missing) => done(DENIED_UNAUDITED),
-        Err(e) => request_error(&e),
-    }
-}
-
-async fn revoke_grant(State(state): State<AppState>, Path(id): Path<Id>) -> Response {
-    match state.requests.revoke_grant(&id, REVOKED_BY_OWNER).await {
-        Ok(AuditOutcome::Recorded) => done("Revoked."),
-        Ok(AuditOutcome::Missing) => done(REVOKED_UNAUDITED),
-        Err(RequestError::NotFound) => json_error(StatusCode::NOT_FOUND, "no such grant"),
-        Err(e) => request_error(&e),
-    }
 }
 
 // --- enrollment -------------------------------------------------------------

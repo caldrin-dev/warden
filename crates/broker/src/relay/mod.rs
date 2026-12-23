@@ -19,6 +19,7 @@ pub(crate) use onward::{Login, connect_with};
 pub(crate) use session::{Program, SessionSlots};
 
 pub use server::{RelayLimits, RelayServer};
+pub use session::Pace;
 pub(crate) use session::{LiveSessionInfo, LiveSessions};
 
 /// What a relay grant tells the agent: where the relay listens for it and

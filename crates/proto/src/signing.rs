@@ -72,6 +72,10 @@ pub enum SigningKeyError {
     /// `(unprintable)`.
     #[error("unsupported key type {0}")]
     Unsupported(String),
+    /// An `ecdsa-sha2-nistp256` key whose point is not in the uncompressed
+    /// form OpenSSH writes. It would give the same key a second fingerprint.
+    #[error("the P-256 point is not in uncompressed form")]
+    CompressedPoint,
     /// One of the [`PUBLISHED_TEST_KEYS`].
     #[error("the published test key")]
     PublishedTestKey,
@@ -136,6 +140,14 @@ impl SigningPublicKey {
                 curve: ssh_key::EcdsaCurve::NistP256,
             } => {}
             _ => return Err(SigningKeyError::Malformed),
+        }
+        // SEC1 also allows a compressed point, which `ssh-key` accepts and
+        // OpenSSH refuses. A key has one fingerprint only if it has one
+        // encoding: 65 bytes, the first 0x04.
+        if let ssh_key::public::KeyData::Ecdsa(point) = parsed.key_data()
+            && !matches!(point.as_ref(), [0x04, rest @ ..] if rest.len() == 64)
+        {
+            return Err(SigningKeyError::CompressedPoint);
         }
         // `PublicKey::new` with an empty comment drops the comment.
         let key = ssh_key::PublicKey::new(parsed.key_data().clone(), "");
@@ -774,6 +786,17 @@ mod tests {
                 "{line:?}"
             );
         }
+    }
+
+    /// [`P256`] with its point in compressed form.
+    const P256_COMPRESSED: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAAAhAyWJQpSZmFxJPPeU/PDoB2NnjgwLS2wmaVYl88TcOy3g bot@host";
+
+    #[test]
+    fn signing_key_policy_refuses_a_compressed_p256_point() {
+        assert_eq!(
+            SigningPublicKey::parse(P256_COMPRESSED).unwrap_err(),
+            SigningKeyError::CompressedPoint
+        );
     }
 
     #[test]

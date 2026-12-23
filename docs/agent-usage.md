@@ -83,10 +83,13 @@ attestation needs a logged-in [`gh`](https://cli.github.com/).
 signature. That also holds if GitHub is compromised later, but only if you got the
 maintainer's public key before then; there is no source for it off GitHub yet:
 
+Set `version` to the release you picked. `platform` is `linux-amd64`, `linux-arm64` or `macos-arm64`; releases up to 0.22.0
+need `publisher=pecheriere`.
+
 ```sh
-version=x.y.z         # the release you picked
-publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
-platform=linux-amd64  # or linux-arm64, macos-arm64
+version=0.27.0
+publisher=caldrin-dev
+platform=linux-amd64
 file="warden-$version-$platform.tar.gz"
 curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
 gh attestation verify "$file" --owner "$publisher" \
@@ -104,18 +107,21 @@ that a browser downloaded.
 On Debian, Ubuntu, Fedora or RHEL, releases after v0.9.0 also attach `.deb` and `.rpm`
 packages of the same binary, which bring in what it needs. Download one, check it the
 same way, and install it. Nothing updates it for you, because there is no package
-repository, so install the next release's package yourself:
+repository, so install the next release's package yourself. The file is
+`warden_${version}_amd64.deb` or `..._arm64.deb`; on Fedora or RHEL it is
+`warden-$version-1.x86_64.rpm` or `...aarch64.rpm`, and the last command is
+`sudo dnf install "./$file"`. If the check fails, install nothing.
+Releases up to 0.22.0 need `publisher=pecheriere`.
 
 ```sh
-version=x.y.z
-publisher=caldrin-dev  # Use pecheriere through 0.22.0 inclusive.
-file="warden_${version}_amd64.deb"      # or arm64
-# file="warden-$version-1.x86_64.rpm"   # or aarch64
+version=0.27.0
+publisher=caldrin-dev
+file="warden_${version}_amd64.deb"
 curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
 gh attestation verify "$file" --owner "$publisher" \
   --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
   --source-ref "refs/tags/v$version"
-sudo apt install "./$file"              # or: sudo dnf install "./$file"
+sudo apt install "./$file"
 ```
 
 The packages hold only the CLI. They are not signed with a package key, so
@@ -189,8 +195,10 @@ Whatever you pick, lock the screen once and check that signing still works
        --touch-policy NEVER 9a build-agent.pem
      ykman piv certificates generate --subject "CN=build-agent" 9a build-agent.pem
      ssh-add -s <path to libykcs11>
-     ssh-add -L > ~/.ssh/build-agent.pub   # keep only the slot's line
+     ssh-add -L > ~/.ssh/build-agent.pub
      ```
+
+     Keep only the slot's line in the `.pub` file.
 
    - **A key file:** `ssh-keygen -t ed25519 -f ~/.ssh/build-agent`, used for
      nothing else, loaded with `ssh-add ~/.ssh/build-agent`.
@@ -314,6 +322,11 @@ the agent must run on one of the owner's (untagged) devices.
 [Checking an agent machine](configuration.md#checking-an-agent-machine).
 
 The server URL must be `https://`, or plain `http://` to a loopback address.
+On a machine other people use, do not combine a loopback `http://` URL with a
+bearer key: the CLI sends the key with every call, and cannot tell the broker
+from another local program listening on that port while the broker is down. Use
+a signing key (`warden login --ssh-key`), which never leaves its `ssh-agent`, or
+the broker's `https://` address.
 The CLI never sets the `Tailscale-User-Login` header: Tailscale Serve adds it
 after authenticating the machine.
 
@@ -347,9 +360,10 @@ this CLI does not know is printed as `unknown` (an SSH mode) or `could not be
 read`.
 
 A target or secret the owner lists as `name` shows no host or origin; one
-listed as `hidden` does not show at all, but can still be requested. What the
-list shows is what the broker says today, and a request is still decided by
-the owner. Exit 0 on success, also when only the repository answer fails (its
+listed as `hidden` does not show at all, but can still be requested. The list
+can be up to a minute old, so an item the owner just changed may take that long
+to show, or to go. A request always uses the current policy and is still decided
+by the owner. Exit 0 on success, also when only the repository answer fails (its
 section says `could not be read`); 1 when the broker cannot be reached, refuses
 the login, fails or is too old to answer `GET /v1/offers` (it says to upgrade
 it), and 64 for a `--repo`
@@ -363,10 +377,11 @@ These rules keep the owner's approval meaningful and the audit trail true.
   for what is already granted teaches them to approve without reading. A session
   uses a grant its own request printed when that grant's goal covers the work. It
   uses another session's grant only when that grant cannot do harm (see
-  [Ending a grant](#ending-a-grant)) and is for the same target and user, or the
-  same repository: `warden status` shows neither goals nor an API grant's methods
-  and path, so the session cannot check more than that. It never uses another
-  session's grant that can do harm, and asks for its own. Otherwise it requests
+  [Ending a grant](#ending-a-grant)), its goal covers the work, and it is for the
+  same target and user, the same repository, or an API secret with the methods
+  and path needed. `warden status` shows all of these; an older broker does not
+  give the goal, and then a session uses only its own grants. It never uses
+  another session's grant that can do harm, and asks for its own. Otherwise it requests
   access for the task in front of it, right before it needs it, and never "in
   case it is needed".
 - **Revoke what can do harm, let the rest run out.** See
@@ -553,6 +568,18 @@ If the owner approves in the instant before the cancel arrives,
 Ctrl-C after approval, while the CLI installs the grant, exits 130 at once
 and names the grant: run `warden revoke <grant>` if you do not want it.
 
+SIGTERM, which a harness sends to end a command, does what Ctrl-C does
+throughout, exit code included. Closing the terminal (SIGHUP) or SIGKILL ends
+`warden request` at once, without withdrawing anything: the request it leaves
+stays pending until the owner answers it, you cancel it, or it expires.
+
+`warden request ssh` checks the local directories it needs, and that it can run
+`ssh-agent`, before it asks the owner, and exits 1 without making a request if it
+cannot. If an
+approved SSH grant still cannot be installed, the CLI revokes it, says so with
+the grant's id and exits 1. When the broker does not confirm that, the message
+gives the `warden revoke <grant>` command to run.
+
 You can cancel only your own requests, and only while they are pending. The
 approval link of a cancelled request shows "Cancelled by the agent." and
 cannot be approved; the request appears as `cancelled` in the owner's
@@ -640,6 +667,9 @@ for the default set; a set that names an extra the grant does not hold is then r
 ask with `warden request github --extra-permissions` first. The CLI caches a narrowed token apart from the
 default-set one, and `--fresh` mints a new token instead of serving the cached one.
 
+Rerunning a workflow, the second example below, works only if `warden list` offers `actions:write`
+and the grant was requested with it. Otherwise tell the owner.
+
 A plain `git push` or `gh` call gets the default set, never an extra permission: name the extra on
 the command that needs it. For git, the credential helper reads `WARDEN_GITHUB_PERMISSIONS`, in the
 same syntax as `--permissions`. It narrows the same way, so a push that changes a workflow names
@@ -647,8 +677,10 @@ same syntax as `--permissions`. It narrows the same way, so a push that changes 
 
 ```sh
 WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push
-GH_TOKEN=$(warden github token --repo owner/name --permissions actions:write) gh run rerun …
+token=$(warden github token --repo owner/name --permissions actions:write) && GH_TOKEN=$token gh run rerun …
 ```
+
+Keep the `&&`: if warden refuses, an empty `GH_TOKEN` would leave `gh` with its own login.
 
 A value that is empty, only whitespace or invalid makes the helper print the error on stderr and
 nothing on stdout, and exit 64, so git gets no token from warden instead of pushing with another
@@ -682,21 +714,24 @@ commit and signed by the repository's release key, leaves out the first.
 
 The broker takes each step itself, under the grant, when you ask. Each runs **once**: it is
 recorded as used before the broker acts, and a repeat is refused even when the first attempt
-failed, so ask the owner again. Each names the repository and tag, and fails closed with the
+failed. Each names the repository and tag, and fails closed with the
 broker's fixed message and a non-zero exit. With no active grant the message says to run
 `warden request release`.
 
 ```sh
 warden release tag example-owner/example-repo v1.2.3
-# tag v1.2.3 object 0f1e2d3c4b5a69788796a5b4c3d2e1f001122334
-
 warden release sign-manifest example-owner/example-repo v1.2.3 warden-1.2.3-SHA256SUMS
-# manifest warden-1.2.3-SHA256SUMS
-# signature warden-1.2.3-SHA256SUMS.sig
-# sha256 <digest of the manifest>
-
 warden release publish example-owner/example-repo v1.2.3
-# published v1.2.3
+```
+
+In order, they print:
+
+```text
+tag v1.2.3 object 0f1e2d3c4b5a69788796a5b4c3d2e1f001122334
+manifest warden-1.2.3-SHA256SUMS
+signature warden-1.2.3-SHA256SUMS.sig
+sha256 <digest of the manifest>
+published v1.2.3
 ```
 
 - **`tag`** signs the tag with the repository's release key and creates it at the approved
@@ -719,13 +754,27 @@ warden release publish example-owner/example-repo v1.2.3
   checked, the call fails with `409` after publishing, the broker tells the owner, and the
   release stays public: do not call again, tell the owner.
 
+The message of a step that failed says what to do next:
+
+- **It says that the step is used**, or was already used or done: do not call again. Check the
+  release on GitHub, and if something is left to do, ask for a new release for the same tag and
+  commit.
+- **It says that the release was or may have been published, or that the step may have taken
+  effect:** do not call again. Check the release on GitHub and tell the owner. The second one comes
+  from the CLI, when the broker's answer was lost, or from the broker, when it failed during the step.
+- **It says that another call is still running:** this call used nothing, but the other one may be
+  your own earlier call for the same step. Once it has finished, check the release on GitHub, and
+  call again only if the step is still to do.
+- **Any other refusal**, such as `the tag has no draft release` or `nothing was used`, came before
+  the step was used. Fix what it names, then call again under the same grant.
+
 An example session for a repository that only needs a signed tag (no `manifest` in its release
-item, and its own workflow publishes):
+item, and its own workflow publishes), where the approved step is to create the
+tag:
 
 ```sh
 warden request release example-owner/example-repo v1.2.3 \
   --commit 0123456789abcdef0123456789abcdef01234567 --goal "Release 1.2.3"
-# approved steps: create the tag
 warden release tag example-owner/example-repo v1.2.3
 ```
 
@@ -737,8 +786,9 @@ only the steps left. When the owner approves it, the earlier grant for that rele
 only the new one is active.
 
 For warden's own releases, `scripts/sign-release.sh` checks the signed manifest after
-`sign-manifest`: publish only after it printed Signed for the tag. If it fails after
-signing, do not publish; ask for a new release for the same tag and commit.
+`sign-manifest`: publish only after it printed Signed for the tag. If it fails
+after signing, do not publish; ask for a new release for the same tag and commit. If warden refused
+to sign, its message says whether the step is used, as above.
 
 A step refused for `policy changed; request access again` means the release item (the key, the
 tagger, the manifest's name and namespace, or the publish setting) or the release App changed
@@ -782,6 +832,31 @@ two are bound to what the owner approves.
 OS user with the same key, so any of them can state any label, and it does not stop
 one session from using another's grant ([issue #49][i49]). Separating sessions
 takes separate OS users and agent keys.
+
+**Grants are shared, so a revoke ends one for every session.** Grants belong to the
+agent. `warden status` shows, for each grant under `broker grants:`, the session label
+and the goal of the request, and for an API grant its methods and path. `warden revoke`
+refuses, with exit 1 and the holder's label, a grant requested under another label than
+this session's (`--session`, or `WARDEN_SESSION`), or under none when this session has
+one, or the reverse:
+
+- A session that named itself with `--session` on the request gives the same
+  `--session` to `warden revoke`. So does one whose label has changed since.
+- `--other-session` ends the grant whatever its label. Use it for a grant that was
+  misused, and for one that can do harm, that only this session used and that shows no
+  session: a grant the owner renewed or a rule issued automatically has no label, even
+  if the session that uses it has one.
+- An invalid `WARDEN_SESSION` stops `warden revoke` too (exit 64), with the grant still
+  live. Either option gets past it, as neither reads the variable.
+
+This prevents accidents only, as a label is a claim. `warden revoke` goes ahead if the
+broker cannot say who asked, because it cannot be reached, is older than these fields or
+cannot read the stored request. It also goes ahead if there is no answer within 3 seconds,
+as when the Keychain or `ssh-agent` that holds the agent's key waits for a person.
+
+Ctrl-C, SIGTERM or closing the terminal (SIGHUP) while `warden revoke` waits still removes
+the grant from this machine, then exits 130. The message says if something could not be
+removed. The broker may still have the grant: run the same command again.
 
 **Only one request per agent and target can be pending, whatever the label.** A
 second session asking for the same thing gets the first one's request back. Its
@@ -830,9 +905,12 @@ not in a real session.
 
 ### SSH
 
+With no command, `warden ssh` opens an interactive shell; after `--`, it runs one
+command:
+
 ```sh
-warden ssh web-01                        # interactive shell
-warden ssh web-01 -- systemctl status x  # one command
+warden ssh web-01
+warden ssh web-01 -- systemctl status x
 ```
 
 `warden ssh` uses the active grant for the target that stays valid longest.
@@ -875,10 +953,11 @@ Host web-01
   HostName 192.0.2.10
   Port 22
   User deploy
-  IdentityAgent "/tmp/warden-501/0123456789ab.sock"
+  IdentityAgent "/home/agent/.local/state/warden/sockets/0123456789ab.sock"
   IdentityFile none
   IdentitiesOnly no
   UserKnownHostsFile "/home/agent/.local/state/warden/grants/<id>/known_hosts"
+  GlobalKnownHostsFile /dev/null
   StrictHostKeyChecking yes
   PasswordAuthentication no
   KbdInteractiveAuthentication no
@@ -888,8 +967,10 @@ Host web-01
 - The `Host` name is the target name, so `ssh -F <file> <target>` stays the
   same from one grant to the next. For a relay grant, `HostName` and `Port`
   are the relay's and `User` is the target name, as with `warden ssh`.
+- Only the grant's pinned host keys are accepted: `GlobalKnownHostsFile
+  /dev/null` leaves out the machine's own `/etc/ssh/ssh_known_hosts`.
 - Paths are quoted, with `%` doubled. A path that quoting cannot carry (a
-  `"`, a `\` or a control character in it) is refused, with exit 1.
+  `"`, a `\`, a `${` or a control character in it) is refused, with exit 1.
 - Without `--output`, the block goes to stdout. `--output <file>` writes it
   0600 and atomically: a temporary file in the same directory, renamed over
   the old one. If `<file>` exists and is not a regular file, such as a symlink
@@ -902,8 +983,10 @@ Host web-01
   the grant ends sooner, so the tool does not start work the grant would cut
   short. The message gives how long the grant has left and the
   `warden request ssh …` command.
-- With no active grant for the target, or if its agent socket is gone, it
-  exits 5 with the `warden request ssh …` command, as `warden ssh` does.
+- With no active grant for the target it exits 5 with the `warden request ssh …`
+  command, as `warden ssh` does. If a grant has not expired but its agent no longer
+  answers, as after a reboot, its key is lost: the message also gives the
+  `warden revoke <grant>` command to run before asking again.
 
 The block names this grant's agent socket, which changes with every grant.
 Make it again right before each connection rather than keeping it: one
@@ -950,21 +1033,27 @@ The broker refuses, with a message that names the rule (exit 1):
 
 - a URL that is not on the secret's origin, not `https`, or whose path is
   outside the allowed prefix or has dot segments, `//`, `;`, `\` or encoded
-  separators;
+  separators, a `%` without two hex digits, or escapes of control characters or that are not UTF-8;
 - a method or path the policy, narrowed to the grant, does not allow;
 - more than 100 headers;
 - headers you may not set: `Host`, `Content-Length`, `Connection` and other
   hop-by-hop headers, the secret's own header, `Accept-Encoding`, `Range`,
-  `If-Range`, method or URL override headers, and forwarding or
+  `If-Range`, `Request-Range`, `A-IM`, `Accept-Charset` (and a `charset` other than `utf-8` in `Accept` or
+  `Content-Type`), method or URL override headers, and forwarding or
   host-override headers (`Forwarded`, `Via`, `X-Forwarded-*`, `X-Original-*`,
   `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`, `X-Real-IP`, `X-Host`) and
   client-address headers (`X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`,
-  `*-Client-IP`).
+  `*-Client-IP`). Punctuation does not matter: `X_Real_IP` is `X-Real-IP`.
 
 Redirects are not followed; a 3xx comes back to you as is. Responses over
-the broker's size limit (1 MiB by default) or compressed are an error, and
+the broker's size limit (1 MiB by default), compressed, partial (a `206`, for example) or in a charset it cannot
+check are an error, and
 the secret is replaced by `[REDACTED]` wherever it shows up in a response. A
-call takes at most 30 seconds. If the owner changes the secret's policy
+call takes at most 30 seconds. An error of a call that may have reached the API, such as
+a timeout, a lost connection or a refused response, says that the call may have taken
+effect: find out before repeating one that changes something. A call that only reads can
+simply be repeated. A 5xx error without those words, from a broker up to 0.27 or from
+a gateway in between, leaves that open too. If the owner changes the secret's policy
 after you were approved, or revokes the grant, or the grant expires, the
 broker answers 409 (also while a call is out: the call stops, and nothing of the
 response comes back) and
@@ -980,15 +1069,24 @@ Once, on each machine, with a grant: `warden setup git`. It makes this program g
 sets `user.signingkey` to the broker's public key and turns on `commit.gpgsign`, so that
 `git commit`, `git rebase` and the rest work as usual. The key stays on the broker, which
 returns only the signature. Verifying goes to the real `ssh-keygen`. The program is recorded
-by the path it was started from (`argv[0]`, looked up in `PATH` for a bare name), such as
-Homebrew's `/opt/homebrew/bin/warden` on macOS or Linux, not the versioned directory behind
-that link, so the setting survives an upgrade. At setup the path must be this same binary,
-and the symlink and every directory leading to it must be owned by you or root and not
-writable by group or others (a sticky bit does not count); otherwise the resolved path is
-recorded. Warden checks this once, at setup, and does not watch those directories afterwards.
-When it records the resolved path instead of the one it was started from (a group-writable
-Linuxbrew prefix is a common case), the command says so in one line, with the reason, because
-that path breaks on upgrade: run the command again after upgrading.
+by a path that survives an upgrade, not by the versioned directory a package manager keeps it
+in: the path it was started from (`argv[0]`, looked up in `PATH` for a bare name), such as
+Homebrew's `/opt/homebrew/bin/warden` on macOS or Linux, or, when it was started by the
+versioned path itself, a `warden` on `PATH` that leads to it. At setup that path must be this
+same binary. Nothing on the way to it, every symlink followed, may be writable by everyone (a
+sticky bit does not make that safe), and nobody may be able to repoint it but you, root and
+those who could replace the binary itself: a Homebrew prefix whose `bin` and `Cellar` belong
+to the same group passes, unless a directory above the `Cellar`, such as a private home, keeps
+that group out. A sticky directory that a group can write, such as a shared Nix store, passes
+when the entry used there is yours or root's. An access control list on the way that lets
+anyone change something is refused (NFSv4 lists on Linux are not read), and so is a path through
+a macOS volume mounted without ownership, as external disks and disk images are by default:
+everyone owns the files there. Otherwise the resolved path is recorded. Warden checks this once, at
+setup, and does not watch those directories afterwards. When the path recorded is a versioned
+one, the command says so in one line, with the reason, because that path breaks on upgrade:
+run the command again after upgrading. `warden doctor` fails when the recorded path no longer
+exists, or is versioned and running setup again would record a better one, as after a setup by
+an older version, and names the command to run.
 
 A signature means warden signed the commit for this agent, not that anyone reviewed the
 change. A commit does not say which repository or branch it is for, so warden does not ask.
@@ -1039,18 +1137,47 @@ on macOS or Linux, not its versioned directory), under the same conditions as fo
 to another path. Run it again after upgrading from a version that did not set
 `useHttpPath`: `warden doctor` fails until you do.
 
-To set up one checkout only, leaving git's global configuration as it is, run these in
-it (what `warden hook check` suggests when a `git push` would use the owner's login):
+After writing, setup asks git (2.26 or later) which helpers it will use, and whether it sends
+the repository. Git goes by the order it reads entries in, so one read after warden's still has
+its say: a `helper`, or a `useHttpPath = false`, in a `[credential]` section or in one for some
+`https://github.com` URL, such as an owner's. Setup never changes such an entry:
+
+- When it is further down the same file, or in a file that one includes, setup moves warden's
+  own section to the end of the file. The entry keeps serving other hosts.
+- When warden's section also holds a comment or another setting, git cannot move it. Setup then
+  names the entry and exits 1: move the entry, or the `include` that reads it, above the
+  `[credential "https://github.com"]` section.
+- When git reads it from `config.worktree`, its environment or its command line, which come
+  after the file, setup names it and exits 1, and so does `warden doctor`: remove it. If it is
+  for every host, the logins to the others may depend on it, so first set the same for each of
+  those, under `credential.https://<host>`.
+
+**One repository only.** Where git should use warden for one repository and keep the
+credentials it has for the others, such as on a machine you share with a person, run this in
+the repository instead (it is what `warden hook check` suggests when a `git push` would use
+the owner's login):
 
 ```sh
-git config --local credential.https://github.com.helper ""
-git config --local --add credential.https://github.com.helper "!$(command -v warden) git-credential"
-git config --local credential.https://github.com.useHttpPath true
+warden setup github --local
 ```
 
-The empty value drops the helpers configured before it, so git asks warden alone for
-`https://github.com` in this checkout. `gh` then still needs `GH_TOKEN` from
-`warden github token` on each command, or the wrapper above.
+It writes the same two git settings to that repository's configuration, which its worktrees
+share, and nothing else: git's global configuration stays as it is and no `gh` wrapper is
+written. A helper the repository already had is kept, but git ignores it. It replaces the
+warden helper of an older version, or one written by hand. `gh` still uses its own login
+there, so give it a token on each command, unless the wrapper above is installed too:
+
+```sh
+token=$(warden github token) && GH_TOKEN=$token gh pr list
+```
+
+Keep the `&&`: with an empty `GH_TOKEN`, `gh` falls back to its own login. To undo it, run
+`warden setup github --local --undo` in the repository. That removes warden's helper and
+`useHttpPath`, and git uses what is configured elsewhere again. A `useHttpPath` the repository
+had of its own is kept before warden's, which says so, and is in force again after `--undo`. If
+a setup or an undo is killed halfway, a `useHttpPath = true` or an empty `helper` of warden's
+can stay behind. `--undo` cannot tell it from the repository's own, so it leaves it and says so.
+`warden doctor`, run in the repository, checks the local setup.
 
 **Which repository.** A token is asked for one repository, and warden works it out. For git, it is
 the repository in the URL git is talking to. For `gh`, it is `-R`/`--repo` if given, else
@@ -1093,6 +1220,7 @@ When no token can be had, `git` or `gh` fails, with the reason on stderr:
 | "the GitHub App changed; request a new grant" (exit 5). | The owner changed the App or its installation. `warden request github <owner/name> --goal "…"`. |
 | "more than one GitHub grant covers this repository; ask the owner to revoke one" (exit 1). | Do not retry. Tell the owner: they revoke one of the two grants. |
 | "GitHub would not issue a token for this repository" (exit 1). | The App may no longer reach the repository, or it was deleted or replaced. The CLI does not retry it, and the attempt still counts against the hourly limit. Ask the owner. |
+| "GitHub would not issue a token with this grant's permissions" (exit 1). | The App's installation no longer holds the permissions named in the message. Do not retry: the owner gives them back to the App, or you ask for a new grant without them. |
 | "this warden CLI predates repository-scoped GitHub grants; upgrade it" (exit 1). | Upgrade warden on this machine. |
 | "the broker does not support repository-scoped GitHub grants: upgrade the broker" (exit 1). | Tell the owner: the broker is upgraded before the CLI. |
 | The grant ended while the token was being minted (exit 5). | If the owner has just approved a new grant, run the command once more. Otherwise tell the owner. |
@@ -1105,13 +1233,14 @@ Do not turn the helper off, give git another credential or ask for a token anoth
 past this. `warden doctor` checks the setup (the `github.token` check), and the owner sees
 every token minted in the audit log.
 
-**Revoking and tokens.** A grant that is revoked or ends stops new tokens at once, but a
-token already minted works until GitHub ends it, at most an hour later. Revocation
-stops broker reuse immediately. A token cached locally by a key or bearer login is
-served for the rest of its hour even after the owner revokes in the approval UI. `warden
+**Revoking, expiry and tokens.** A grant that is revoked or expires stops new tokens at
+once, but a token already minted works until GitHub ends it, an hour after it was minted:
+up to an hour past the grant's end. The broker stops reusing tokens immediately. A token
+cached locally by a key or bearer login is served while it has 5 minutes left, also after
+the grant expired or the owner revoked it in the approval UI. `warden
 revoke <grant>` on this machine deletes it. The owner is told a few days before a GitHub
 token grant ends and can renew it from the approval UI with a passkey; otherwise the next
-call after it ends asks the owner again, and approving a new grant ends the old one.
+call after it ends that needs a new token asks the owner again, and approving a new grant ends the old one.
 
 ## Ending a grant
 
@@ -1128,6 +1257,10 @@ Revoke a grant right after use, also when the task failed, when it can do harm:
 warden revoke <grant-id>
 ```
 
+A revoke ends the grant for every session of the agent, so `warden revoke` refuses
+one that another session asked for. See
+[Telling sessions apart](#telling-sessions-apart).
+
 Let the other grants run out on their own: SSH as a user that cannot run `sudo`,
 read-only API grants, commit signing and GitHub grants with no sensitive
 permission. Their window bounds them, and revoking one only makes the owner
@@ -1136,13 +1269,18 @@ each approval needs.
 
 Grants belong to the agent, not to a session: every session of the agent uses the
 same ones (see [Known limits](#known-limits)), and a revoke ends the grant for all
-of them. A session revokes only a grant its own request printed, with one
-exception: any grant used by mistake, or that someone else may have misused, is
-revoked at once, whoever asked for it, and the owner is told.
+of them. A session revokes only a grant its own request printed, with two
+exceptions. A grant that can do harm, that only this session used and that shows no
+session label is revoked after use. Any grant used by mistake, or that someone else may
+have misused, is revoked at once, whoever asked for it, and the owner is told.
 
 This revokes the grant on the broker, stops its local `ssh-agent` and
 removes the local record of an `api` grant. Relay sessions on the grant end
-within seconds.
+within seconds. If the local record of an SSH grant is missing or damaged, the CLI cannot
+tell which process its `ssh-agent` is: it makes that agent forget the key instead of
+stopping it, removes the rest, and exits 1 saying what may be left. It does the same when
+it may not connect to the agent, as in a sandbox, except that the agent may then keep the
+key until the grant's end.
 
 - **Certificates already issued stay valid on the target** until they
   expire: the target checks them offline. Short windows limit that, so
@@ -1165,7 +1303,7 @@ is reported once on stderr and never stops the command.
 | 0 | Success: the request was approved, the command ran, the block was written, or the grant was revoked. `warden ssh` exits with ssh's own code. |
 | 1 | Error. The message on stderr comes from the broker or the CLI. |
 | 2 | The request was denied. Do not retry the same request. Ask the owner what to change. |
-| 3 | The request expired without a decision. The owner may be away. Retry later, not in a loop. |
+| 3 | The request expired without a decision, or `warden request` stopped waiting while it was still pending. The owner may be away. Retry later, not in a loop. If the broker could not be reached when the wait ended, the exit is 1 instead: the owner may have decided. |
 | 4 | The grant was revoked: reported by `warden request`, or by `warden http` when the broker says the grant it used was revoked. `warden http` then removes the stale local record; request access again. |
 | 5 | Called by git to sign a commit, with no active commit signing grant. `warden github token` or git's credential helper could not get a GitHub token without going around the owner: the request they filed ended without a grant, the grant ended or was revoked, or the App changed. `warden ssh`, `warden ssh-config` or `warden http` found no active grant (for `warden http`, none that covers the method and path; for `warden ssh-config --min-remaining`, none that stays valid that long), or the broker said the grant `warden http` used has expired, whose local record is then removed. The message gives the `warden request …` command to run if the task needs it. `warden request collect` exits 5 too, when the grant is not live or is an SSH grant whose key is lost. |
 | 6 | The request was cancelled while `warden request` waited for it (`warden request cancel` from another terminal). |
@@ -1173,12 +1311,39 @@ is reported once on stderr and never stops the command.
 | 8 | The broker stopped a `warden http` call that was out, because it could not read the grant's state. No response came back, and the API may have acted on the call: find out before repeating one that changes something. The grant stays; if this repeats, tell the owner. |
 | 22 | `warden http --fail` got an upstream status of 400 or more. The body is still written to stdout. |
 | 64 | Wrong arguments: nothing ran. The message on stderr shows the usage. Fix the command and run it again. |
-| 130 | Interrupted with Ctrl-C while `warden request` waited; the pending request it made was cancelled, or left to expire if the broker did not answer in time or Ctrl-C was pressed again; a request made elsewhere is left pending. Also Ctrl-C while an approved grant was being installed; the message names the grant to revoke. |
+| 130 | Interrupted with Ctrl-C or SIGTERM while `warden request` waited; the pending request it made was cancelled, or left to expire if the broker did not answer in time or a second interruption came; a request made elsewhere is left pending. Also an interruption while an approved grant was being installed; the message names the grant to revoke. A closed terminal ends `warden request` without this code and without cancelling. `warden revoke` exits 130 after Ctrl-C, SIGTERM or a closed terminal, once it has removed what this machine keeps of the grant. The broker may still have the grant: run the same command again. |
+
+Closing a command's output early, as with `| head -1`, does not change its exit
+code: the command finishes its work and the rest of the output is dropped. Where
+the output is the result (`warden github token`, `warden github read-token`, git's
+credential helper, `warden ssh-config` and `warden http`), output that cannot be
+delivered is exit 1 (22 for `warden http --fail` and a status of 400 or more). Any
+other failed write, as on a full disk, turns a success into exit 1. An approved
+`warden request`, `warden request collect` and the `warden release` steps then say on
+stderr what was done, and under which grant: do not repeat them or ask the owner again,
+and check `warden status`. `warden prime`, `warden hook check` and `warden hook
+session-start` are the exceptions: they exit 0 even when nothing can be written.
+
+A command started with its output closed (`>&-`) cannot tell that from `>/dev/null`:
+its output is dropped and it exits 0, even where the output is the result.
 
 A broker error includes being over the [request limits](configuration.md#request-limits):
 an agent can have 5 requests pending and make 10 new ones per 10 minutes by
-default. The message says how long to wait. Do not retry sooner: reuse a grant
+default. Requests that were cancelled, that the policy refused or that failed count
+too. GitHub token calls under an automatic approval have a limit of their own, also 10
+per 10 minutes, refused and failed ones included. The message says which limit it is and
+how long to wait. Do not retry sooner: reuse a grant
 or a pending request where you can.
+
+GitHub token calls under a live grant are limited too: 60 new tokens an hour, and 600 calls
+a minute that the broker's device cache may answer or that name no permissions, over all
+of the agent's sessions. The CLI reuses its token, so only a loop gets there.
+
+The SSH relay lets 5 connections of one address log in at once, and all agents can share
+one address. If connections keep coming without logging in, new ones wait for their turn,
+at most about 4 s, and are refused if 20 of the address wait already. If `warden ssh` fails
+before it logs in, for example because the host key does not match, do not run it in a
+loop: that delays every agent's sessions.
 
 An API grant has a daily limit of calls, 10000 by default. Past it, `warden http`
 fails with the broker's 429, `this grant made N calls today, its limit; calls fail until
@@ -1211,8 +1376,9 @@ never try to get around warden by any other route.
 - **Revoking a proxied call in flight cannot undo it.** The call stops, but the API
   may already have acted on it.
 - **Revoking commit signing does not undo a signature.** It stops new ones.
-- **Revoking a GitHub token grant does not recall a token already minted.** It stops new
-  ones. A token already out works for up to an hour, for its repository, and can still open new
+- **Revoking a GitHub token grant, or letting it expire, does not recall a token already
+  minted.** It stops new ones. A token already out works for up to an hour after the grant's
+  end, for its repository, and can still open new
   issues (and, to be assumed, comment) on public repositories, installed or not.
 - **Revoking does not invalidate an issued certificate** on the target
   ([issue #35][i35]).

@@ -1,16 +1,17 @@
 //! Grants and history: the owner's and the relay's views of them, and
 //! revoking a grant or an agent.
 
+use sqlx::sqlite::SqliteRow;
 use sqlx::{Row as _, SqlitePool};
 use warden_broker_proto::{
-    Access, AgentName, CreateRequest, GrantAccess, GrantView, Id, TargetName,
+    Access, AgentName, CreateRequest, GrantAccess, GrantView, Id, ListedGrant, TargetName,
 };
 
-use super::revocation::commit_with_entries;
+use super::revocation::{StoredEntries, commit_with_entries};
 use super::transition::detached;
 use super::{
-    ActiveGrant, AuditOutcome, GrantEnd, RelayGrantRecord, ReleaseProgress, RequestError, Requests,
-    begin, parse,
+    ActiveGrant, AuditOutcome, GrantEnd, LISTED_BY_WRONG_CLOCK, RelayGrantRecord, ReleaseProgress,
+    RequestError, Requests, begin, is_unusable, over_by, parse,
 };
 use crate::agents::{self, AgentError};
 use crate::audit::AuditEvent;
@@ -37,6 +38,61 @@ pub(super) const ENDED_GRANTS: &str = "\
     SELECT id, revoked_at IS NOT NULL AS revoked FROM grants \
     WHERE id IN (SELECT value FROM json_each(?2)) \
     AND (revoked_at IS NOT NULL OR not_after <= ?1)";
+
+/// The grants the owner can end.
+#[derive(Debug, Clone, Default)]
+pub struct ActiveGrants {
+    /// Those whose record can be read.
+    pub readable: Vec<ActiveGrant>,
+    /// The others. Only an unusable clock lists any.
+    pub unreadable: Vec<UnreadableGrant>,
+}
+
+impl ActiveGrants {
+    /// The id of every grant, the readable ones first.
+    pub fn ids(&self) -> impl Iterator<Item = &Id> {
+        let unreadable = self.unreadable.iter().map(|grant| &grant.grant_id);
+        self.readable
+            .iter()
+            .map(|grant| &grant.grant_id)
+            .chain(unreadable)
+    }
+}
+
+/// A grant whose record this version cannot read, such as an old one of a kind it no
+/// longer knows: what is needed to end it.
+#[derive(Debug, Clone)]
+pub struct UnreadableGrant {
+    /// Grant id.
+    pub grant_id: Id,
+    /// The agent holding it, as stored.
+    pub agent: String,
+    /// End of validity, Unix seconds.
+    pub not_after: i64,
+}
+
+fn read_active(row: &SqliteRow) -> Result<ActiveGrant, RequestError> {
+    let body: String = row.try_get("body")?;
+    let view: String = row.try_get("view")?;
+    let view = super::stored_view(&view)?;
+    Ok(ActiveGrant {
+        grant_id: parse(row, "id")?,
+        agent: parse(row, "agent")?,
+        fingerprint: parse(row, "fingerprint")?,
+        request: serde_json::from_str(&body)?,
+        release: matches!(view.access, GrantAccess::Release(_))
+            .then(|| ReleaseProgress::of(row))
+            .transpose()?,
+        access: view.access,
+        not_before: row.try_get("not_before")?,
+        not_after: row.try_get("not_after")?,
+        auto_approved: row.try_get("auto_approved")?,
+        automatic_rule: row
+            .try_get::<Option<String>, _>("rule_id")?
+            .map(|_| parse(row, "rule_id"))
+            .transpose()?,
+    })
+}
 
 impl Requests {
     /// Which of `grant_ids` are revoked or past their window now.
@@ -109,7 +165,8 @@ impl Requests {
             exists.ok_or(RequestError::NotFound)?;
             self.sessions.revoke_grant(grant_id);
             self.proxy_calls.revoke_grant(grant_id);
-            return Ok(self.settle_entries().await);
+            let entries = StoredEntries::of_revoked_grant(&self.pool, grant_id).await?;
+            return Ok(self.settle_entries(&entries).await);
         };
         let request_id: Id = parse(&row, "request_id")?;
         sqlx::query("UPDATE requests SET status = 'revoked' WHERE id = ? AND status = 'approved'")
@@ -120,10 +177,10 @@ impl Requests {
             grant_id: grant_id.clone(),
             by: by.to_owned(),
         };
-        commit_with_entries(tx, vec![revoked], now).await?;
+        let entries = commit_with_entries(tx, vec![revoked], now).await?;
         self.sessions.revoke_grant(grant_id);
         self.proxy_calls.revoke_grant(grant_id);
-        let outcome = self.settle_entries().await;
+        let outcome = self.settle_entries(&entries).await;
         self.bus.publish(&request_id);
         if outcome == AuditOutcome::Missing {
             self.tell_owner_unaudited(format!("Revoking grant {grant_id}"));
@@ -141,10 +198,11 @@ impl Requests {
         let this = self.clone();
         let name = name.clone();
         detached(async move {
-            let affected = revoke_agent(&this.pool, &name, this.clock.now()).await?;
+            let AgentRevoked { affected, entries } =
+                revoke_agent(&this.pool, &name, this.clock.now()).await?;
             this.sessions.revoke_agent(&name);
             this.proxy_calls.revoke_agent(&name);
-            let outcome = this.settle_entries().await;
+            let outcome = this.settle_entries(&entries).await;
             for id in &affected {
                 this.bus.publish(id);
             }
@@ -158,56 +216,67 @@ impl Requests {
 
     /// Grants that are neither revoked nor expired, soonest expiry first.
     ///
+    /// An unusable clock cannot tell which have expired: these are then the grants not
+    /// revoked, latest expiry first, so that the live ones come before those that ran
+    /// out, and at most 100 of them (`LISTED_BY_WRONG_CLOCK`). Among so many old ones,
+    /// one that cannot be read must not hide the others, so it is listed apart.
+    ///
     /// # Errors
-    /// Storage failures or unreadable stored rows.
-    pub async fn active_grants(&self) -> Result<Vec<ActiveGrant>, RequestError> {
-        let rows = sqlx::query(
+    /// Storage failures or, by a usable clock, unreadable stored rows.
+    pub async fn active_grants(&self) -> Result<ActiveGrants, RequestError> {
+        let now = self.clock.now();
+        let wrong = is_unusable(now);
+        // SQLite takes a negative limit as none.
+        let limit = if wrong {
+            i64::from(LISTED_BY_WRONG_CLOCK)
+        } else {
+            -1
+        };
+        let mut rows = sqlx::query(
             "SELECT g.id, g.agent, g.not_before, g.not_after, g.view, r.body, r.fingerprint, d.rule_id, \
              (r.device_read OR r.approval_token_hash LIKE 'automatic:%') AS auto_approved, \
              s.tag_claimed_at, s.manifest_claimed_at, s.publish_claimed_at \
              FROM grants g JOIN requests r ON r.id = g.request_id \
              LEFT JOIN release_steps s ON s.grant_id = g.id \
              LEFT JOIN automatic_decisions d ON d.grant_id = g.id AND d.reused = 0 \
-             WHERE g.revoked_at IS NULL AND g.not_after > ? ORDER BY g.not_after, g.id",
+             WHERE g.id IN (SELECT id FROM grants WHERE revoked_at IS NULL AND not_after > ? \
+                            ORDER BY not_after DESC, id DESC LIMIT ?) \
+             ORDER BY g.not_after, g.id",
         )
-        .bind(self.clock.now())
+        .bind(over_by(now))
+        .bind(limit)
         .fetch_all(&self.pool)
         .await?;
-        rows.iter()
-            .map(|row| {
-                let body: String = row.try_get("body")?;
-                let view: String = row.try_get("view")?;
-                let view = super::stored_view(&view)?;
-                Ok(ActiveGrant {
+        if wrong {
+            rows.reverse();
+        }
+        let mut grants = ActiveGrants::default();
+        for row in &rows {
+            match read_active(row) {
+                Ok(grant) => grants.readable.push(grant),
+                Err(_) if wrong => grants.unreadable.push(UnreadableGrant {
                     grant_id: parse(row, "id")?,
-                    agent: parse(row, "agent")?,
-                    fingerprint: parse(row, "fingerprint")?,
-                    request: serde_json::from_str(&body)?,
-                    release: matches!(view.access, GrantAccess::Release(_))
-                        .then(|| ReleaseProgress::of(row))
-                        .transpose()?,
-                    access: view.access,
-                    not_before: row.try_get("not_before")?,
+                    agent: row.try_get("agent")?,
                     not_after: row.try_get("not_after")?,
-                    auto_approved: row.try_get("auto_approved")?,
-                    automatic_rule: row
-                        .try_get::<Option<String>, _>("rule_id")?
-                        .map(|_| parse(row, "rule_id"))
-                        .transpose()?,
-                })
-            })
-            .collect()
+                }),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(grants)
     }
 
     /// The usable grants (neither revoked nor expired) of `agent`, soonest
-    /// expiry first.
+    /// expiry first, each with the goal and session label of its request. A request
+    /// that cannot be read leaves both out: it decides no access, and the agent must
+    /// still be able to see its grants and end them.
     ///
     /// # Errors
-    /// Storage failures or unreadable stored rows.
-    pub async fn grants_for(&self, agent: &AgentName) -> Result<Vec<GrantView>, RequestError> {
+    /// Storage failures or unreadable stored grants.
+    pub async fn grants_for(&self, agent: &AgentName) -> Result<Vec<ListedGrant>, RequestError> {
         let rows = sqlx::query(
-            "SELECT view FROM grants WHERE agent = ? AND revoked_at IS NULL AND not_after > ? \
-             ORDER BY not_after, id",
+            "SELECT g.view, r.body FROM grants g JOIN requests r ON r.id = g.request_id \
+             WHERE g.agent = ? AND g.revoked_at IS NULL AND g.not_after > ? \
+             ORDER BY g.not_after, g.id",
         )
         .bind(agent.as_str())
         .bind(self.clock.now())
@@ -216,7 +285,22 @@ impl Requests {
         rows.iter()
             .map(|row| {
                 let view: String = row.try_get("view")?;
-                Ok(serde_json::from_str(&view)?)
+                let body: String = row.try_get("body")?;
+                let grant: GrantView = serde_json::from_str(&view)?;
+                let request = serde_json::from_str::<CreateRequest>(&body).ok();
+                if request.is_none() {
+                    // Without the parser's error, which can quote the request.
+                    tracing::warn!(
+                        grant = %grant.grant_id,
+                        "the stored request of a live grant cannot be read"
+                    );
+                }
+                let (goal, session) = request.map_or((None, None), |r| (Some(r.goal), r.session));
+                Ok(ListedGrant {
+                    grant,
+                    goal,
+                    session,
+                })
             })
             .collect()
     }
@@ -322,10 +406,18 @@ impl Requests {
     }
 }
 
+/// What revoking an agent ended.
+#[derive(Debug, Clone)]
+pub struct AgentRevoked {
+    /// Every request it ended, so that a running server can wake their long-polls.
+    pub affected: Vec<Id>,
+    /// Its audit entries, waiting in the database.
+    pub entries: StoredEntries,
+}
+
 /// Revoke agent `name` at `now` in one transaction: its key stops working,
 /// its pending requests end as revoked, and its active grants are revoked
-/// (their requests too). Returns the ids of every affected request so a
-/// running server can wake their long-polls.
+/// (their requests too).
 ///
 /// This does not touch the audit log: the entries wait in the database, and the
 /// caller then writes them with [`write_entries`](crate::requests::write_entries) and reports what it could not.
@@ -342,7 +434,7 @@ pub async fn revoke_agent(
     pool: &SqlitePool,
     name: &AgentName,
     now: i64,
-) -> Result<Vec<Id>, RequestError> {
+) -> Result<AgentRevoked, RequestError> {
     let mut tx = begin(pool).await?;
     agents::revoke(&mut *tx, name, now)
         .await
@@ -364,11 +456,12 @@ pub async fn revoke_agent(
     .collect::<Result<Vec<Id>, _>>()?;
     let grants = sqlx::query(
         "UPDATE grants SET revoked_at = ?1, revoked_by = 'agent revoked' \
-         WHERE agent = ?2 AND revoked_at IS NULL AND not_after > ?1 \
+         WHERE agent = ?2 AND revoked_at IS NULL AND not_after > ?3 \
          RETURNING id, request_id",
     )
     .bind(now)
     .bind(name.as_str())
+    .bind(over_by(now))
     .fetch_all(&mut *tx)
     .await?
     .iter()
@@ -390,6 +483,6 @@ pub async fn revoke_agent(
         });
         affected.push(request_id);
     }
-    commit_with_entries(tx, events, now).await?;
-    Ok(affected)
+    let entries = commit_with_entries(tx, events, now).await?;
+    Ok(AgentRevoked { affected, entries })
 }

@@ -2,8 +2,9 @@
 //! cannot use up the process the approval UI shares with them.
 //!
 //! - [`WaitSlots`]: status long-polls in flight, per agent; one more is a 429.
-//! - [`BodyBudget`]: bytes of request bodies being read before their
-//!   signature is verified, overall; a body that does not fit is a 503.
+//! - [`BodyBudget`] and [`BodyShares`]: request bodies being read before
+//!   their signature is verified: their bytes, overall and per agent, and
+//!   their number per agent. A body beyond any of these is a 503.
 //!
 //! The listeners' connection caps are in [`crate::serve`].
 
@@ -19,13 +20,24 @@ use warden_broker_proto::AgentName;
 pub const MAX_WAITS_PER_AGENT: usize = 16;
 
 /// Most bytes of request bodies read at once before their signature is
-/// verified, over all callers. A caller naming a known agent needs no key to
-/// make the broker read a body, so this bounds the memory such callers can
-/// hold: sixteen proxied calls of the largest size, or a thousand small
-/// requests, at a time.
+/// verified, over all callers. A caller whose signature carries an agent's
+/// public key needs no private key to make the broker read a body, so this
+/// bounds the memory such callers can hold: sixteen proxied calls of the
+/// largest size, or a thousand small requests, at a time.
 pub const PRE_SIGNATURE_BODY_BUDGET: usize = 32 * 1024 * 1024;
 
-/// The unit [`BodyBudget`] counts in: a semaphore's permits are a `u32`.
+/// Most of [`PRE_SIGNATURE_BODY_BUDGET`] that bodies sent with one agent's key
+/// may take: a quarter, or four proxied calls of the largest size at a time.
+pub const PRE_SIGNATURE_BODY_SHARE: usize = PRE_SIGNATURE_BODY_BUDGET / 4;
+
+/// Most bodies sent with one agent's key that may be read at once before their
+/// signature is verified. [`PRE_SIGNATURE_BODY_SHARE`] bounds their bytes, and
+/// this their number, so that small slow bodies cannot hold the listener's
+/// connections. An agent's own bodies arrive in milliseconds.
+pub const MAX_UNVERIFIED_BODIES_PER_KEY: usize = 32;
+
+/// The unit [`BodyBudget`] and [`BodyShares`] count in: a semaphore's permits
+/// are a `u32`.
 const BUDGET_UNIT: usize = 1024;
 
 /// What the agent API's routes share to apply these bounds. Clones share the
@@ -34,8 +46,10 @@ const BUDGET_UNIT: usize = 1024;
 pub struct ApiLoad {
     /// Status long-polls in flight, per agent.
     pub waits: WaitSlots,
-    /// Bodies being read before their signature is verified.
+    /// Bodies being read before their signature is verified, overall.
     pub bodies: BodyBudget,
+    /// The same bodies, per agent.
+    pub body_shares: BodyShares,
 }
 
 impl Default for ApiLoad {
@@ -43,62 +57,145 @@ impl Default for ApiLoad {
         Self {
             waits: WaitSlots::new(MAX_WAITS_PER_AGENT),
             bodies: BodyBudget::new(PRE_SIGNATURE_BODY_BUDGET),
+            body_shares: BodyShares::new(PRE_SIGNATURE_BODY_SHARE),
         }
     }
 }
 
-/// Counts the status long-polls each agent has waiting.
+/// How much of something each agent holds, at most `max_per_agent`. An agent
+/// that holds nothing takes no memory.
 #[derive(Clone, Debug)]
-pub struct WaitSlots {
+struct AgentCounts {
     max_per_agent: usize,
     held: Arc<Mutex<HashMap<AgentName, usize>>>,
 }
 
-/// A waiting long-poll's place, given back when dropped.
+/// What an agent took from [`AgentCounts`], given back when dropped.
 #[derive(Debug)]
-pub struct WaitSlot {
+struct AgentCount {
     held: Arc<Mutex<HashMap<AgentName, usize>>>,
     agent: AgentName,
+    amount: usize,
 }
 
-impl WaitSlots {
-    /// Slots for at most `max_per_agent` waits per agent.
-    #[must_use]
-    pub fn new(max_per_agent: usize) -> Self {
+impl AgentCounts {
+    fn new(max_per_agent: usize) -> Self {
         Self {
             max_per_agent,
             held: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    /// Take a place for one of `agent`'s waits, or `None` if it already has
-    /// as many as allowed.
-    #[must_use]
-    pub fn try_acquire(&self, agent: &AgentName) -> Option<WaitSlot> {
-        // Every update is a single increment or decrement, so the counts
+    /// Take `amount` for `agent`, or `None` if that is more than it has left.
+    fn try_take(&self, agent: &AgentName, amount: usize) -> Option<AgentCount> {
+        // Every update is a single insertion or subtraction, so the counts
         // stay consistent even if a holder panicked while holding the lock.
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        let count = held.entry(agent.clone()).or_insert(0);
-        if *count >= self.max_per_agent {
+        let count = held.get(agent).copied().unwrap_or(0).checked_add(amount)?;
+        if count > self.max_per_agent {
             return None;
         }
-        *count += 1;
-        Some(WaitSlot {
+        held.insert(agent.clone(), count);
+        Some(AgentCount {
             held: Arc::clone(&self.held),
             agent: agent.clone(),
+            amount,
         })
     }
 }
 
-impl Drop for WaitSlot {
+impl Drop for AgentCount {
     fn drop(&mut self) {
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(count) = held.get_mut(&self.agent) {
-            *count = count.saturating_sub(1);
+            *count = count.saturating_sub(self.amount);
             if *count == 0 {
                 held.remove(&self.agent);
             }
         }
+    }
+}
+
+/// Counts the status long-polls each agent has waiting.
+#[derive(Clone, Debug)]
+pub struct WaitSlots(AgentCounts);
+
+/// A waiting long-poll's place, given back when dropped.
+#[derive(Debug)]
+pub struct WaitSlot {
+    // Only held, for its drop.
+    _count: AgentCount,
+}
+
+impl WaitSlots {
+    /// Slots for at most `max_per_agent` waits per agent.
+    #[must_use]
+    pub fn new(max_per_agent: usize) -> Self {
+        Self(AgentCounts::new(max_per_agent))
+    }
+
+    /// Take a place for one of `agent`'s waits, or `None` if it already has
+    /// as many as allowed.
+    #[must_use]
+    pub fn try_acquire(&self, agent: &AgentName) -> Option<WaitSlot> {
+        self.0
+            .try_take(agent, 1)
+            .map(|count| WaitSlot { _count: count })
+    }
+}
+
+/// Counts the bodies each agent has being read before their signature is
+/// verified, and their bytes. The agent is the one whose enrolled key the
+/// signature carries, never a name the caller only claims, so the agents
+/// counted are enrolled ones.
+#[derive(Clone, Debug)]
+pub struct BodyShares {
+    bytes: AgentCounts,
+    reads: AgentCounts,
+}
+
+/// One body's place among those its agent may have read at once, given back
+/// when dropped.
+#[derive(Debug)]
+pub struct BodyPlace {
+    // Only held, for its drop.
+    _count: AgentCount,
+}
+
+/// One body's part of its agent's share, given back when dropped.
+#[derive(Debug)]
+pub struct BodyShare {
+    // Only held, for its drop.
+    _count: AgentCount,
+}
+
+impl BodyShares {
+    /// A share of `bytes` (rounded up to whole KiB) and
+    /// [`MAX_UNVERIFIED_BODIES_PER_KEY`] bodies at once for each agent.
+    #[must_use]
+    pub fn new(bytes: usize) -> Self {
+        Self {
+            bytes: AgentCounts::new(bytes.div_ceil(BUDGET_UNIT)),
+            reads: AgentCounts::new(MAX_UNVERIFIED_BODIES_PER_KEY),
+        }
+    }
+
+    /// Take a place for one of `agent`'s bodies while it is read, or `None` if
+    /// it already has as many being read as allowed.
+    #[must_use]
+    pub fn try_place(&self, agent: &AgentName) -> Option<BodyPlace> {
+        self.reads
+            .try_take(agent, 1)
+            .map(|count| BodyPlace { _count: count })
+    }
+
+    /// Reserve room for a body of at most `bytes` in `agent`'s share, or `None`
+    /// if the share has not that much left. An empty body takes nothing.
+    #[must_use]
+    pub fn try_reserve(&self, agent: &AgentName, bytes: usize) -> Option<BodyShare> {
+        self.bytes
+            .try_take(agent, bytes.div_ceil(BUDGET_UNIT))
+            .map(|count| BodyShare { _count: count })
     }
 }
 
@@ -173,6 +270,44 @@ mod tests {
         assert!(slots.try_acquire(&a).is_none());
         drop(a2);
         assert!(slots.try_acquire(&a).is_some());
+    }
+
+    #[test]
+    fn body_shares_are_counted_per_agent_and_forgotten_when_unused() {
+        let shares = BodyShares::new(4 * 1024);
+        let (a, b) = (agent("build-agent"), agent("other-agent"));
+        let three = shares.try_reserve(&a, 3 * 1024).unwrap();
+        // A partial KiB counts as a whole one.
+        assert!(shares.try_reserve(&a, 1025).is_none());
+        let one = shares.try_reserve(&a, 1).unwrap();
+        assert!(shares.try_reserve(&a, 1).is_none());
+        assert!(shares.try_reserve(&a, 0).is_some());
+        // Another agent has its own share.
+        let whole = shares.try_reserve(&b, 4 * 1024).unwrap();
+        drop(three);
+        assert!(shares.try_reserve(&a, 3 * 1024).is_some());
+        drop((one, whole));
+        // More than a share never fits, and leaves nothing behind.
+        assert!(shares.try_reserve(&a, 4 * 1024 + 1).is_none());
+        assert!(shares.try_reserve(&a, usize::MAX).is_none());
+        assert!(shares.bytes.held.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn body_places_are_counted_per_agent_and_forgotten_when_unused() {
+        let shares = BodyShares::new(4 * 1024);
+        let (a, b) = (agent("build-agent"), agent("other-agent"));
+        let mut held: Vec<_> = (0..MAX_UNVERIFIED_BODIES_PER_KEY)
+            .map(|_| shares.try_place(&a).unwrap())
+            .collect();
+        assert!(shares.try_place(&a).is_none());
+        // Another agent has its own places.
+        let other = shares.try_place(&b).unwrap();
+        held.pop();
+        held.push(shares.try_place(&a).unwrap());
+        assert!(shares.try_place(&a).is_none());
+        drop((held, other));
+        assert!(shares.reads.held.lock().unwrap().is_empty());
     }
 
     #[test]

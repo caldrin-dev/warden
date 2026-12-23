@@ -1,0 +1,204 @@
+"""Tests for scripts/gate.sh: which commands each check runs, and that CI calls them all.
+
+They run the real script in a temporary checkout whose tools only record how they were
+called, so that a check dropped from the list, or no longer called by CI, fails here.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+
+DENY = "--log-level warn --manifest-path {} --all-features check"
+CRATE_AGE = "python3 -I .github/scripts/crate_age.py --base {}"
+DCO = "python3 -I .github/scripts/dco.py pull-request --base {} --head HEAD"
+LINT = [
+    "cargo fmt --check",
+    "cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1",
+    "check-no-reqwest-decompression.sh",
+    "check-demo-not-shipped.sh",
+    "check-plugin-version.sh",
+    "python3 -I .github/scripts/docs_blocks.py",
+    "test-sign-release.sh",
+    "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
+    "RUSTDOCFLAGS=-D warnings cargo doc --workspace --all-features --no-deps --locked",
+]
+LINT_NAMES = [
+    "fmt",
+    "fuzz-lock",
+    "reqwest",
+    "demo",
+    "plugin-version",
+    "docs-blocks",
+    "sign-release",
+    "clippy",
+    "doc",
+]
+TEST = [
+    "cargo nextest run --workspace --all-features --locked",
+    "cargo test --doc --workspace --all-features --locked",
+]
+CARGO_DENY = [f"cargo deny {DENY.format(name)}" for name in ("Cargo.toml", "fuzz/Cargo.toml")]
+SCRIPTS = [
+    "python3 -I -m venv VENV",
+    (
+        "pip install --quiet --disable-pip-version-check --require-hashes --only-binary :all: "
+        "-r .github/requirements-lint.txt"
+    ),
+    "ruff check .github/scripts",
+    "ruff format --check .github/scripts",
+    "python3 -I -m unittest discover -s .github/scripts -p test_*.py",
+]
+ZIZMOR = "uvx zizmor@1.31.1 ."
+
+# Records the call, and fails if it is the one named in FAIL_ON.
+RECORD = """#!/usr/bin/env bash
+call="${RUSTDOCFLAGS:+RUSTDOCFLAGS=$RUSTDOCFLAGS }${0##*/} $*"
+call="${call% }"
+"""
+FINISH = """echo "$call" >> "$GATE_LOG"
+[[ -z "${FAIL_ON:-}" || "$call" != *"$FAIL_ON"* ]]
+"""
+# Answers the version probe, and makes a virtual environment of recording tools.
+PYTHON = """case "$*" in
+  '-I -c '*) exit 0 ;;
+  '-I -m venv '*)
+    mkdir -p "$4/bin"
+    cp "$(dirname "$0")/cargo" "$4/bin/pip"
+    cp "$(dirname "$0")/cargo" "$4/bin/ruff"
+    call='python3 -I -m venv VENV'
+    ;;
+esac
+"""
+
+
+class GateTest(unittest.TestCase):
+    """What the script runs."""
+
+    def setUp(self) -> None:
+        """Make a checkout holding the script and recording stand-ins for its tools."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "scripts").mkdir()
+        shutil.copy(ROOT / "scripts/gate.sh", self.root / "scripts/gate.sh")
+        for name in (*LINT[2:5], LINT[6]):
+            self.tool(f"scripts/{name}")
+        (self.root / "bin").mkdir()
+        for name in ("cargo", "docker", "uvx"):
+            self.tool(f"bin/{name}")
+        self.tool("bin/python3", PYTHON)
+
+    def tool(self, path: str, extra: str = "") -> None:
+        """Write a recording tool."""
+        file = self.root / path
+        file.write_text(RECORD + extra + FINISH)
+        file.chmod(0o755)
+
+    def gate(self, *args: str, **env: str) -> tuple[int, list[str], str]:
+        """Run the gate; return its status, the calls it made and its error output."""
+        log = self.root / "log"
+        log.write_text("")
+        result = subprocess.run(
+            ["bash", "scripts/gate.sh", *args],
+            cwd=self.root,
+            env={"PATH": f"{self.root}/bin:{os.environ['PATH']}", "GATE_LOG": str(log), **env},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.returncode, log.read_text().splitlines(), result.stderr
+
+    def test_no_argument_runs_every_check(self) -> None:
+        """A local run compares with origin/main and leaves nothing out."""
+        status, calls, _ = self.gate()
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            calls,
+            [
+                DCO.format("origin/main"),
+                *LINT,
+                *TEST,
+                *CARGO_DENY,
+                *SCRIPTS,
+                CRATE_AGE.format("origin/main"),
+                ZIZMOR,
+            ],
+        )
+
+    def test_the_groups_ci_calls(self) -> None:
+        """Each of CI's jobs gets exactly its own commands."""
+        for args, expected in (
+            (("lint",), LINT),
+            (("test",), TEST),
+            (("scripts",), SCRIPTS),
+            (("--base", "HEAD^1", "crate-age"), [CRATE_AGE.format("HEAD^1")]),
+        ):
+            with self.subTest(args=args):
+                status, calls, _ = self.gate(*args)
+                self.assertEqual((status, calls), (0, expected))
+
+    def test_deny_runs_from_the_image_ci_built(self) -> None:
+        """Both manifests are checked with the same arguments as a local run."""
+        status, calls, _ = self.gate("deny", WARDEN_DENY_IMAGE="built")
+        self.assertEqual(status, 0)
+        self.assertEqual(len(calls), 2)
+        for call, manifest in zip(calls, ("Cargo.toml", "fuzz/Cargo.toml"), strict=True):
+            self.assertTrue(call.startswith("docker run --rm -v "), call)
+            self.assertTrue(call.endswith(f" built     {DENY.format(manifest)}"), call)
+
+    def test_every_failing_command_fails_the_gate(self) -> None:
+        """Nothing after a failure runs, and the failed check is named."""
+        checks = {
+            "dco": [DCO.format("origin/main")],
+            **{name: [call] for name, call in zip(LINT_NAMES, LINT, strict=True)},
+            "nextest": TEST[:1],
+            "doctest": TEST[1:],
+            "deny": CARGO_DENY,
+            "scripts": SCRIPTS,
+            "crate-age": [CRATE_AGE.format("origin/main")],
+        }
+        for name, commands in checks.items():
+            for index, call in enumerate(commands):
+                with self.subTest(call=call):
+                    status, calls, errors = self.gate(name, "zizmor", FAIL_ON=call)
+                    self.assertNotEqual(status, 0)
+                    self.assertEqual(calls, commands[: index + 1])
+                    self.assertIn(f"FAILED: {name}\n", errors)
+
+    def test_refuses_what_it_does_not_know(self) -> None:
+        """A mistyped check, or a missing base, runs nothing."""
+        for args in (("lint", "clipy"), ("--base",), ("--base", ""), ("",)):
+            with self.subTest(args=args):
+                status, calls, _ = self.gate(*args)
+                self.assertEqual((status, calls), (2, []))
+
+
+class WorkflowTest(unittest.TestCase):
+    """CI calls the script for each group, from the job that the ruleset requires."""
+
+    def test_ci_calls_every_group(self) -> None:
+        """A pull request compares with the first parent of its merge commit."""
+        text = (ROOT / ".github/workflows/ci.yml").read_text()
+        blocks = r"^  ([a-z-]+):\n(.*?)(?=^  [a-z-]+:\n|\Z)"
+        jobs = dict(re.findall(blocks, text, re.MULTILINE | re.DOTALL))
+        for job, args in (
+            ("lint", "lint"),
+            ("test", "test"),
+            ("deny", "deny"),
+            ("crate-age", "scripts"),
+            ("crate-age", "--base HEAD^1 crate-age"),
+        ):
+            with self.subTest(job=job, args=args):
+                self.assertRegex(
+                    jobs[job], rf"(?m)^ +(- )?run: scripts/gate\.sh {re.escape(args)}$"
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

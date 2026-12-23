@@ -8,7 +8,6 @@
 //! the request-signing layer; this module only stores and validates the keys.
 
 use std::fmt;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -21,7 +20,7 @@ use warden_broker_proto::signing::{SigningKeyError, SigningPublicKey};
 use zeroize::Zeroizing;
 
 use crate::audit::{AuditError, AuditEvent, AuditLog};
-use crate::requests::{begin, note_if_not_applied, record};
+use crate::requests::{Clock as _, SystemClock, begin, note_if_not_applied, record};
 
 /// Prefix of every agent key.
 const KEY_PREFIX: &str = "wdn_";
@@ -54,6 +53,12 @@ pub enum PublicKeyError {
     /// algorithm name as written.
     #[error("unsupported key type {0}; use ssh-ed25519 or ecdsa-sha2-nistp256")]
     Unsupported(String),
+    /// A P-256 key whose point is not in uncompressed form.
+    #[error(
+        "this P-256 key's point is not in uncompressed form: give the public key line as \
+         OpenSSH writes it (ssh-keygen -y, or the .pub file)"
+    )]
+    CompressedPoint,
     /// The key is the published test key of the protocol document.
     #[error("this is the published test key from the protocol document; generate your own")]
     PublishedTestKey,
@@ -66,6 +71,7 @@ impl From<SigningKeyError> for PublicKeyError {
             SigningKeyError::SecurityKey => Self::SecurityKey,
             SigningKeyError::Certificate => Self::Certificate,
             SigningKeyError::Unsupported(algorithm) => Self::Unsupported(algorithm),
+            SigningKeyError::CompressedPoint => Self::CompressedPoint,
             SigningKeyError::PublishedTestKey => Self::PublishedTestKey,
         }
     }
@@ -267,10 +273,12 @@ pub(crate) fn key_hash(key: &str) -> String {
     hex::encode(Sha256::digest(key.as_bytes()))
 }
 
-fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+/// The creation time of a new agent. An unusable clock makes none: its audit entry
+/// could not be written either.
+fn created_at() -> Result<i64, AgentError> {
+    SystemClock
+        .usable_now()
+        .ok_or(AgentError::Audit(AuditError::Clock))
 }
 
 /// A single literal, parameterless GET approved during device enrolment.
@@ -340,7 +348,7 @@ pub async fn add_device_with_reads(
         let result = sqlx::query("INSERT INTO agents(name, key_hash, created_at) VALUES (?, ?, ?)")
             .bind(name.as_str())
             .bind(format!("device:{name}"))
-            .bind(unix_now())
+            .bind(created_at()?)
             .execute(&mut *tx)
             .await;
         match result {
@@ -380,7 +388,7 @@ pub async fn add(pool: &SqlitePool, name: &AgentName) -> Result<AgentKey, AgentE
     )
     .bind(name.as_str())
     .bind(key_hash(key.expose()))
-    .bind(unix_now())
+    .bind(created_at()?)
     .execute(pool)
     .await;
     match result {
@@ -408,7 +416,7 @@ pub async fn add_audited(
         agent: name.clone(),
     };
     if let Err(audit_error) = audit.append(added).await {
-        return Err(match revoke(pool, name, unix_now()).await {
+        return Err(match revoke(pool, name, SystemClock.now()).await {
             Ok(()) => AgentError::Unaudited(audit_error),
             Err(revoke_error) => AgentError::UnauditedNotRevoked {
                 audit: audit_error,
@@ -491,7 +499,7 @@ pub async fn add_key_audited(
         .bind(name.as_str())
         .bind(key.openssh())
         .bind(key.fingerprint())
-        .bind(unix_now())
+        .bind(created_at()?)
         .execute(&mut *tx)
         .await;
         match inserted {
@@ -603,33 +611,37 @@ pub async fn authenticate(pool: &SqlitePool, presented: &str) -> Result<AgentNam
     AgentName::try_from(name).map_err(|e| AgentError::Db(sqlx::Error::Decode(Box::new(e))))
 }
 
-/// The signing key registered for agent `name`, or `None` if it
-/// authenticates with a bearer key.
+/// The agent that signs with the key of this `fingerprint` (`SHA256:…`), and
+/// that key. A key belongs to one agent.
 ///
 /// # Errors
 ///
-/// [`AgentError::Unknown`] if no such agent exists, [`AgentError::Revoked`]
-/// if it is revoked; [`AgentError::Db`] on database failure or a stored key
-/// that does not parse.
-pub async fn signing_key(
+/// [`AgentError::Unknown`] if no agent has this key, [`AgentError::Revoked`]
+/// if its agent is revoked; [`AgentError::Db`] on database failure or a stored
+/// name or key that does not parse.
+pub async fn signer(
     pool: &SqlitePool,
-    name: &AgentName,
-) -> Result<Option<PublicKey>, AgentError> {
-    let row = sqlx::query("SELECT revoked_at, public_key FROM agents WHERE name = ?")
-        .bind(name.as_str())
-        .fetch_optional(pool)
-        .await?
-        .ok_or(AgentError::Unknown)?;
+    fingerprint: &str,
+) -> Result<(AgentName, PublicKey), AgentError> {
+    let row = sqlx::query(
+        "SELECT name, revoked_at, public_key FROM agents \
+         WHERE auth_kind = 'ssh-key' AND key_fingerprint = ?",
+    )
+    .bind(fingerprint)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(AgentError::Unknown)?;
     let revoked_at: Option<i64> = row.try_get("revoked_at")?;
     if revoked_at.is_some() {
         return Err(AgentError::Revoked);
     }
-    let key: Option<String> = row.try_get("public_key")?;
-    key.map(|line| {
-        PublicKey::from_openssh(&line)
-            .map_err(|e| AgentError::Db(sqlx::Error::Decode(e.to_string().into())))
-    })
-    .transpose()
+    let name: String = row.try_get("name")?;
+    let name =
+        AgentName::try_from(name).map_err(|e| AgentError::Db(sqlx::Error::Decode(Box::new(e))))?;
+    let key: String = row.try_get("public_key")?;
+    let key = PublicKey::from_openssh(&key)
+        .map_err(|e| AgentError::Db(sqlx::Error::Decode(e.to_string().into())))?;
+    Ok((name, key))
 }
 
 /// List all agents, oldest first.

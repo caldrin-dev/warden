@@ -15,7 +15,8 @@ use super::revocation::commit_with_entries;
 use super::transition::detached;
 use super::{
     AuditOutcome, PendingView, RequestError, Requests, Scope, begin, github_extras_of,
-    github_overlap, note_if_not_applied, parse, record, release_approval, renewal, sha256_hex,
+    github_overlap, note_if_not_applied, over_by, parse, record, release_approval, renewal,
+    sha256_hex,
 };
 use crate::audit::AuditEvent;
 use crate::ssh_ca;
@@ -149,11 +150,12 @@ impl Requests {
         let mut tx = begin(&self.pool).await?;
         let Some(row) = sqlx::query(
             "UPDATE requests SET status = 'denied', decided_at = ?1 \
-             WHERE approval_token_hash = ?2 AND status = 'pending' AND expires_at > ?1 \
+             WHERE approval_token_hash = ?2 AND status = 'pending' AND expires_at > ?3 \
              RETURNING id",
         )
         .bind(now)
         .bind(&hash)
+        .bind(over_by(now))
         .fetch_optional(&mut *tx)
         .await?
         else {
@@ -173,8 +175,8 @@ impl Requests {
         now: i64,
     ) -> Result<AuditOutcome, RequestError> {
         let denied = AuditEvent::Denied { id: id.clone() };
-        commit_with_entries(tx, vec![denied], now).await?;
-        let outcome = self.settle_entries().await;
+        let entries = commit_with_entries(tx, vec![denied], now).await?;
+        let outcome = self.settle_entries(&entries).await;
         self.bus.publish(id);
         Ok(outcome)
     }
@@ -198,11 +200,12 @@ impl Requests {
         let mut tx = begin(&self.pool).await?;
         let cancelled = sqlx::query(
             "UPDATE requests SET status = 'cancelled', decided_at = ?1 \
-             WHERE id = ?2 AND agent = ?3 AND status = 'pending' AND expires_at > ?1",
+             WHERE id = ?2 AND agent = ?3 AND status = 'pending' AND expires_at > ?4",
         )
         .bind(now)
         .bind(id.as_str())
         .bind(agent.as_str())
+        .bind(over_by(now))
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -218,8 +221,8 @@ impl Requests {
             id: id.clone(),
             agent: agent.clone(),
         };
-        commit_with_entries(tx, vec![event], now).await?;
-        self.settle_entries().await;
+        let entries = commit_with_entries(tx, vec![event], now).await?;
+        self.settle_entries(&entries).await;
         self.bus.publish(id);
         Ok(())
     }
@@ -252,7 +255,9 @@ impl Requests {
     /// has expired or its agent was revoked; [`RequestError::Audit`] if an
     /// entry could not be written; [`RequestError::ReplacedChanged`] if the GitHub
     /// token grants this approval ends are not exactly `replaces`, the ones the
-    /// owner's page showed and the passkey was bound to (nothing changes then).
+    /// owner's page showed and the passkey was bound to, or [`RequestError::Rejected`]
+    /// if the grants of another kind it ends are not the ones recorded (nothing changes
+    /// then).
     pub async fn mark_approved(
         &self,
         token: &str,
@@ -301,7 +306,6 @@ impl Requests {
         rules: Option<&RulePlan>,
     ) -> Result<(), RequestError> {
         let hash = sha256_hex(token);
-        let now = self.clock.now();
         let window_secs = u32::try_from(window.secs())
             .map_err(|_| RequestError::Internal("window length out of range"))?;
         // The grant must span exactly the approved window.
@@ -311,6 +315,8 @@ impl Requests {
             ));
         }
         let _change = self.recorded_change.lock().await;
+        // Read only now: another change may have held the lock for long.
+        let now = self.clock.now();
         // Checked here so an approval that cannot apply writes nothing; the
         // update below checks again.
         let Some(row) = sqlx::query(
@@ -330,12 +336,14 @@ impl Requests {
         let agent: AgentName = parse(&row, "agent")?;
         let view = serde_json::to_string(&grant)?;
         let renews = renewal::replaced_kind(&grant.access);
-        let (mut events, github_replaced) = self
+        let mut events = self
             .approval_events(&id, &agent, &grant, renews, passkey_id, window_secs)
             .await?;
+        let ending = ended_by(&events);
         // What the owner saw must be what ends: the digest bound `replaces`, and a
-        // grant approved since then changes the answer.
-        if !same_ids(&github_replaced, replaces) {
+        // grant approved since then changes the answer. Only the page of a GitHub
+        // token request lists them.
+        if matches!(grant.access, GrantAccess::GithubToken(_)) && !same_ids(&ending, replaces) {
             return Err(RequestError::ReplacedChanged);
         }
         let prepared = rules
@@ -380,7 +388,7 @@ impl Requests {
             .execute(&mut *tx)
             .await?;
             let ended = self
-                .end_replaced(&mut tx, &agent, &grant, renews, &github_replaced)
+                .end_replaced(&mut tx, &agent, &grant, renews, &ending)
                 .await?;
             if let Some(prepared) = &prepared {
                 prepared.store(&mut tx, self.clock.now()).await?;
@@ -403,45 +411,43 @@ impl Requests {
 
     /// End, in `tx`, the grants the stored `grant` of `agent` replaces: those of its
     /// release, of its kind when only one is held at a time (`renews`), or sharing a
-    /// repository with it (`github_replaced`, which must be exactly what is found).
-    /// Returns their requests.
+    /// repository with it. They must be exactly `recorded`, the ones the approval wrote
+    /// entries for. Returns their requests.
     async fn end_replaced(
         &self,
         tx: &mut Transaction<'static, Sqlite>,
         agent: &AgentName,
         grant: &GrantView,
         renews: Option<&'static str>,
-        github_replaced: &[Id],
+        recorded: &[Id],
     ) -> Result<Vec<Id>, RequestError> {
         let now = self.clock.now();
-        let mut ended = Vec::new();
+        if let Some(kind) = renews {
+            return renewal::end_renewed(tx, agent, &grant.grant_id, kind, recorded, now).await;
+        }
         match &grant.access {
             GrantAccess::Release(new) => {
                 release_approval::insert_steps(tx, &grant.grant_id).await?;
-                ended =
-                    release_approval::end_replaced(tx, agent, &grant.grant_id, new, now).await?;
+                release_approval::end_replaced(tx, agent, &grant.grant_id, new, recorded, now).await
             }
             GrantAccess::GithubToken(new) => {
-                ended = github_overlap::end_overlapping(
+                github_overlap::end_overlapping(
                     tx,
                     agent,
                     &grant.grant_id,
                     &new.repositories,
                     github_extras_of(new)?.as_ref(),
-                    github_replaced,
+                    recorded,
                     now,
                 )
-                .await?;
+                .await
             }
-            _ => {}
+            _ => Ok(Vec::new()),
         }
-        if let Some(kind) = renews {
-            ended.extend(renewal::end_renewed(tx, agent, &grant.grant_id, kind, now).await?);
-        }
-        Ok(ended)
     }
 
-    /// The entries written with an approval, and the GitHub token grants it ends.
+    /// The entries written with an approval, one `grant_revoked` for each grant it ends
+    /// among them.
     async fn approval_events(
         &self,
         id: &Id,
@@ -450,7 +456,7 @@ impl Requests {
         renews: Option<&'static str>,
         passkey_id: &str,
         window_secs: u32,
-    ) -> Result<(Vec<AuditEvent>, Vec<Id>), RequestError> {
+    ) -> Result<Vec<AuditEvent>, RequestError> {
         let mut events = vec![AuditEvent::Approved {
             id: id.clone(),
             grant_id: grant.grant_id.clone(),
@@ -474,25 +480,147 @@ impl Requests {
         // A rerun's grant replaces the earlier one for the same release.
         events.extend(self.release_replaced_events(agent, &grant.access).await?);
         // A GitHub grant replaces only the agent's grants that share a repository and hold the same extras.
-        let (replaced, github_replaced) = self
-            .github_replaced_events(agent, &grant.grant_id, &grant.access)
-            .await?;
-        events.extend(replaced);
-        Ok((events, github_replaced))
+        events.extend(
+            self.github_replaced_events(agent, &grant.grant_id, &grant.access)
+                .await?,
+        );
+        Ok(events)
     }
 
-    /// Why a token matched no pending request.
-    pub(super) async fn not_pending(&self, hash: &str) -> RequestError {
-        match sqlx::query("SELECT 1 FROM requests WHERE approval_token_hash = ?")
-            .bind(hash)
-            .fetch_optional(&self.pool)
-            .await
-        {
-            Ok(Some(_)) => RequestError::AlreadyDecided,
-            Ok(None) => RequestError::NotFound,
-            Err(e) => e.into(),
+    /// The error for a token, hashed as `hash`, that matched no pending request.
+    async fn not_pending(&self, hash: &str) -> RequestError {
+        match self.not_pending_reason(hash).await {
+            Ok(NotPending::Unknown) => RequestError::NotFound,
+            Ok(NotPending::Expired | NotPending::AgentRevoked | NotPending::Decided) => {
+                RequestError::AlreadyDecided
+            }
+            Err(e) => e,
         }
     }
+
+    /// Why the token hashed as `hash` matched no pending request.
+    pub(super) async fn not_pending_reason(&self, hash: &str) -> Result<NotPending, RequestError> {
+        // Revoking an agent ends its pending requests, which never had a grant; a
+        // revoked request that had one was approved first.
+        let Some(row) = sqlx::query(
+            "SELECT status, \
+                    (EXISTS (SELECT 1 FROM grants WHERE request_id = requests.id) \
+                     OR EXISTS (SELECT 1 FROM automatic_decisions \
+                                WHERE request_id = requests.id)) AS granted, \
+                    EXISTS (SELECT 1 FROM agents WHERE name = requests.agent \
+                            AND revoked_at IS NULL) AS agent_active \
+             FROM requests WHERE approval_token_hash = ?",
+        )
+        .bind(hash)
+        .fetch_optional(&self.pool)
+        .await?
+        else {
+            return Ok(NotPending::Unknown);
+        };
+        let status: String = row.try_get("status")?;
+        let granted: bool = row.try_get("granted")?;
+        let agent_active: bool = row.try_get("agent_active")?;
+        Ok(match status.as_str() {
+            "revoked" if !granted => NotPending::AgentRevoked,
+            "pending" if !agent_active => NotPending::AgentRevoked,
+            // Still stored as pending and yet not found as such: past its expiry, and
+            // not swept yet.
+            "pending" | "expired" => NotPending::Expired,
+            _ => NotPending::Decided,
+        })
+    }
+}
+
+/// Why an approval link leads to no pending request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotPending {
+    /// No request holds the link's token: it never existed or was replaced.
+    Unknown,
+    /// The request expired before anyone decided it.
+    Expired,
+    /// The agent that made the request was revoked before anyone decided it.
+    AgentRevoked,
+    /// The request was decided or cancelled, or could not be sent to the owner.
+    Decided,
+}
+
+/// The grants `events` say are ended.
+fn ended_by(events: &[AuditEvent]) -> Vec<Id> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            AuditEvent::GrantRevoked { grant_id, .. } => Some(grant_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the owner is told when the grants an approval ends are not the recorded ones.
+const ENDING_CHANGED: &str = "the grants this approval ends changed while it was being recorded, \
+                              so nothing was approved; try again";
+
+/// A stored grant and the request it came from.
+pub(super) struct Ending {
+    grant: Id,
+    request: Id,
+}
+
+impl Ending {
+    /// Read from a row of a grant's `id` and `request_id`.
+    pub(super) fn of(row: &SqliteRow) -> Result<Self, RequestError> {
+        Ok(Self {
+            grant: parse(row, "id")?,
+            request: parse(row, "request_id")?,
+        })
+    }
+}
+
+/// Refuse unless `found`, selected in the transaction that ends them, are exactly
+/// `recorded`, the grants the approval wrote entries for: anything else would end a
+/// grant unrecorded, or leave an entry for one that ended another way.
+///
+/// # Errors
+/// [`RequestError::Rejected`] when they differ.
+pub(super) fn check_recorded(found: &[Ending], recorded: &[Id]) -> Result<(), RequestError> {
+    if is_exactly(found, recorded) {
+        Ok(())
+    } else {
+        Err(RequestError::Rejected(ENDING_CHANGED.to_owned()))
+    }
+}
+
+/// Whether `found` are the grants `expected`, in any order.
+pub(super) fn is_exactly(found: &[Ending], expected: &[Id]) -> bool {
+    let found: Vec<Id> = found.iter().map(|ending| ending.grant.clone()).collect();
+    same_ids(&found, expected)
+}
+
+/// End `grants` at `now` in `tx`, stored as ended by `by`, and mark their requests
+/// revoked, as revoking one on the owner's screen does. Returns those requests.
+pub(super) async fn end_grants(
+    tx: &mut Transaction<'static, Sqlite>,
+    grants: Vec<Ending>,
+    by: &'static str,
+    now: i64,
+) -> Result<Vec<Id>, RequestError> {
+    let mut requests = Vec::new();
+    for Ending { grant, request } in grants {
+        sqlx::query(
+            "UPDATE grants SET revoked_at = ?1, revoked_by = ?2 \
+             WHERE id = ?3 AND revoked_at IS NULL",
+        )
+        .bind(now)
+        .bind(by)
+        .bind(grant.as_str())
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query("UPDATE requests SET status = 'revoked' WHERE id = ? AND status = 'approved'")
+            .bind(request.as_str())
+            .execute(&mut **tx)
+            .await?;
+        requests.push(request);
+    }
+    Ok(requests)
 }
 
 fn to_status(row: &SqliteRow) -> Result<RequestStatus, RequestError> {
@@ -519,11 +647,65 @@ fn to_status(row: &SqliteRow) -> Result<RequestStatus, RequestError> {
 }
 
 /// Whether `a` and `b` hold the same ids, in any order.
-pub(super) fn same_ids(a: &[Id], b: &[Id]) -> bool {
+fn same_ids(a: &[Id], b: &[Id]) -> bool {
     let sorted = |ids: &[Id]| {
         let mut ids: Vec<String> = ids.iter().map(|id| id.as_str().to_owned()).collect();
         ids.sort_unstable();
         ids
     };
     sorted(a) == sorted(b)
+}
+
+#[cfg(all(test, feature = "testkit"))]
+mod tests {
+    use std::pin::pin;
+    use std::task::Poll;
+
+    use warden_broker_proto::{GrantAccess, GrantView, Id, SshGrant, Window};
+
+    use crate::requests::{Clock as _, RequestError};
+    use crate::testkit::TestBroker;
+
+    /// An approval can wait for another change. A request that expires meanwhile is
+    /// refused before anything is recorded.
+    #[tokio::test]
+    async fn a_request_expiring_while_its_approval_waits_records_nothing() {
+        let broker = TestBroker::new().await;
+        broker.add_agent("bot").await;
+        let (_, token) = broker
+            .create_request("bot", TestBroker::pi_request("goal", Window::M15))
+            .await;
+        let now = broker.clock.now();
+        let grant = GrantView {
+            grant_id: Id::random(),
+            not_before: now,
+            not_after: now + 900,
+            access: GrantAccess::Ssh(SshGrant {
+                certificate: "ssh-ed25519-cert-v01@openssh.com AAAA".to_owned(),
+                host: "192.0.2.10".to_owned(),
+                port: 22,
+                user: "alice".to_owned().try_into().unwrap(),
+                host_keys: vec![],
+            }),
+        };
+        let requests = &broker.state().requests;
+        let other = requests.recorded_change.lock().await;
+        let mut approving =
+            pin!(requests.mark_approved_now(&token, Window::M15, grant, "passkey", &[], None));
+        // The lock is the first thing an approval waits for, so one poll reaches it.
+        std::future::poll_fn(|cx| {
+            assert!(approving.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        broker.clock.advance(600);
+        drop(other);
+
+        let refused = approving.await;
+        assert!(
+            matches!(refused, Err(RequestError::AlreadyDecided)),
+            "{refused:?}"
+        );
+        assert!(!broker.audit_types().contains(&"approved".to_owned()));
+    }
 }

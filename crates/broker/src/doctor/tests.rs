@@ -12,13 +12,18 @@ use warden_broker_proto::doctor::{
     Check, EXIT_COULD_NOT_CHECK, EXIT_FAILED, EXIT_NOTHING_FAILED, Report, Status,
 };
 
-use super::{Environment, ListenerProbe, PasskeyProbe, PathFacts, examine, invalid_config_report};
+use super::{
+    AuditLogProbe, Environment, ListenerProbe, PasskeyProbe, PathFacts, examine,
+    invalid_config_report,
+};
 use crate::config::{Config, ConfigError};
 use crate::notify::{ChannelSettings, Doorbell, NotifyError};
 use crate::policy::{
-    CaProbe, CommitSigningProbe, GithubAppProbe, LocalProbe, ReleaseAppProbe, ReleaseSigningProbe,
-    VaultProbe,
+    CaProbe, CommitSigningProbe, GithubAppProbe, ItemsProbe, LocalProbe, ReleaseAppProbe,
+    ReleaseSigningProbe, VaultProbe,
 };
+
+mod release;
 
 const TOKEN: &str = "connect-token-do-not-leak-0123456789";
 const WEBHOOK_ID: &str = "webhook-id-do-not-leak-0123456789";
@@ -52,9 +57,11 @@ fn config(extra: &[(&str, &str)]) -> Config {
 /// Everything fine, unless a test changes a field.
 struct Fake {
     vault: VaultProbe,
+    items: ItemsProbe,
     ca: CaProbe,
     local: LocalProbe,
     release_signing: ReleaseSigningProbe,
+    release_app: ReleaseAppProbe,
     ring: fn(&str) -> Result<(), NotifyError>,
     passkeys: PasskeyProbe,
     waiting: Result<i64, String>,
@@ -69,11 +76,13 @@ impl Fake {
     fn healthy() -> Self {
         Self {
             vault: VaultProbe::Found,
+            items: ItemsProbe::default(),
             ca: CaProbe::Loaded {
                 fingerprint: "SHA256:abc".to_owned(),
             },
             local: LocalProbe::Unreadable("not asked for".to_owned()),
             release_signing: ReleaseSigningProbe::NotConfigured,
+            release_app: ReleaseAppProbe::NotConfigured,
             ring: |_| Ok(()),
             passkeys: PasskeyProbe::Enrolled(1),
             waiting: Ok(0),
@@ -97,6 +106,10 @@ impl Environment for Fake {
         self.vault.clone()
     }
 
+    async fn items(&self) -> ItemsProbe {
+        self.items.clone()
+    }
+
     async fn commit_signing(&self) -> CommitSigningProbe {
         CommitSigningProbe::NotConfigured
     }
@@ -110,7 +123,7 @@ impl Environment for Fake {
     }
 
     async fn release_app(&self) -> ReleaseAppProbe {
-        ReleaseAppProbe::NotConfigured
+        self.release_app.clone()
     }
 
     async fn ca(&self) -> CaProbe {
@@ -141,6 +154,10 @@ impl Environment for Fake {
 
     async fn waiting_entries(&self, _db: &Path) -> Result<i64, String> {
         self.waiting.clone()
+    }
+
+    async fn audit_log(&self, _db: &Path, _audit: &Path) -> AuditLogProbe {
+        AuditLogProbe::Whole
     }
 
     async fn listener(&self, _addr: SocketAddr) -> ListenerProbe {
@@ -209,6 +226,19 @@ async fn a_healthy_setup_passes_all_but_what_cannot_be_seen() {
     assert_eq!(report.exit_code(false), EXIT_NOTHING_FAILED);
     assert_eq!(report.exit_code(true), EXIT_COULD_NOT_CHECK);
     every_check_not_passing_says_what_to_do(&report);
+}
+
+#[tokio::test]
+async fn the_items_are_checked_once_the_vault_is_found() {
+    let mut fake = Fake::healthy();
+    fake.items.problems = vec!["item \"nas\": field \"users\": missing".to_owned()];
+    let report = run(&fake).await;
+    assert_eq!(status(&report, "connect.items"), Status::Fail);
+    assert_eq!(report.exit_code(false), EXIT_FAILED);
+
+    fake.vault = VaultProbe::Ambiguous;
+    let report = run(&fake).await;
+    assert_eq!(status(&report, "connect.items"), Status::CouldNotCheck);
 }
 
 #[tokio::test]
@@ -300,12 +330,46 @@ fn an_invalid_configuration_names_the_setting_and_its_documentation() {
     }
 }
 
+/// Each check that a valid configuration runs is listed as not run, by its own name
+/// or by the first part of it (`data` for `data.directory`).
+#[tokio::test]
+async fn an_invalid_configuration_lists_every_check_that_did_not_run() {
+    let invalid = invalid_config_report(&ConfigError::Missing("WARDEN_OWNER_LOGIN"));
+    let listed = |name: &str| {
+        invalid.checks.iter().any(|c| {
+            name.strip_prefix(c.name.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        })
+    };
+    let onepassword = config(&[("WARDEN_RELAY_LISTEN", "127.0.0.1:2222")]);
+    let local = config(&[
+        ("WARDEN_SECRET_BACKEND", "local"),
+        ("WARDEN_LOCAL_POLICY_FILE", "/etc/warden/policy.toml"),
+        ("WARDEN_LOCAL_SECRETS_DIR", "/var/lib/warden/secrets"),
+        ("WARDEN_OP_CONNECT_URL", " "),
+        ("WARDEN_OP_CONNECT_TOKEN", " "),
+    ]);
+    for config in [onepassword, local] {
+        for send in [false, true] {
+            let report = examine(&config, &Fake::healthy(), send).await;
+            let missing: Vec<&str> = report
+                .checks
+                .iter()
+                .map(|c| c.name.as_str())
+                .filter(|name| !listed(name))
+                .collect();
+            assert_eq!(missing, [] as [&str; 0]);
+        }
+    }
+}
+
 #[tokio::test]
 async fn connect_answers_map_to_the_right_checks() {
     use Status::{CouldNotCheck, Fail, Pass};
     let cases = [
         (VaultProbe::Found, Pass, Pass, Pass),
         (VaultProbe::Missing, Pass, Pass, Fail),
+        (VaultProbe::Ambiguous, Pass, Pass, Fail),
         (
             VaultProbe::TokenRefused { status: 401 },
             Pass,
@@ -571,6 +635,66 @@ async fn data_paths_with_the_wrong_owner_or_mode_fail() {
         let report = run(&fake).await;
         assert_eq!(status(&report, name), Status::Fail, "{facts:?}");
     }
+}
+
+#[tokio::test]
+async fn a_separate_directory_fails_only_if_someone_else_can_replace_its_files() {
+    const NAME: &str = "data.audit-log-directory";
+    let apart = config(&[("WARDEN_AUDIT_PATH", "/var/log/warden/audit.jsonl")]);
+    for (uid, mode, expected) in [
+        (EUID, 0o700, Status::Pass),
+        (0, 0o755, Status::Pass),
+        (EUID, 0o775, Status::Fail),
+        (EUID, 0o1777, Status::Fail),
+        (EUID + 1, 0o700, Status::Fail),
+    ] {
+        let fake = Fake {
+            facts: PathFacts {
+                uid,
+                mode,
+                ..Fake::healthy().facts
+            },
+            ..Fake::healthy()
+        };
+        let report = examine(&apart, &fake, false).await;
+        assert_eq!(status(&report, NAME), expected, "mode {mode:o}");
+    }
+    let together = run(&Fake::healthy()).await;
+    assert!(!together.checks.iter().any(|c| c.name == NAME));
+}
+
+#[tokio::test]
+async fn the_item_and_directory_checks_are_each_reported_once() {
+    let apart = config(&[
+        ("WARDEN_AUDIT_PATH", "/var/log/warden/audit.jsonl"),
+        ("WARDEN_AUDIENCE_PATH", "/var/lib/warden/audience"),
+    ]);
+    let report = examine(&apart, &Fake::healthy(), false).await;
+    for name in [
+        "connect.items",
+        "data.directory",
+        "data.audit-log-directory",
+        "data.audience-directory",
+    ] {
+        let reported = report.checks.iter().filter(|c| c.name == name).count();
+        assert_eq!(reported, 1, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_setting_without_effect_is_named_and_not_passed() {
+    let blank = config(&[("WARDEN_PROXY_MAX_CALLS", "")]);
+    let report = examine(&blank, &Fake::healthy(), false).await;
+    let settings = check(&report, "settings");
+    assert_eq!(settings.status, Status::CouldNotCheck);
+    assert!(
+        settings.detail.contains("WARDEN_PROXY_MAX_CALLS"),
+        "{settings:?}"
+    );
+    assert_eq!(
+        status(&run(&Fake::healthy()).await, "settings"),
+        Status::Pass
+    );
 }
 
 #[tokio::test]

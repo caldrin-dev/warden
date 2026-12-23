@@ -67,6 +67,8 @@ pub struct Scripted {
     pub chunked: bool,
     /// Send just headers and leave the response open until disconnected.
     pub stall_body: bool,
+    /// Whether the connection breaks after the body, before the answer's end.
+    pub cut: bool,
 }
 
 impl Scripted {
@@ -80,7 +82,15 @@ impl Scripted {
             gate: None,
             chunked: false,
             stall_body: false,
+            cut: false,
         }
+    }
+
+    /// Break the connection after the body, before the answer's end.
+    #[must_use]
+    pub const fn cut(mut self) -> Self {
+        self.cut = true;
+        self
     }
 
     /// `status` with `body`.
@@ -165,6 +175,7 @@ impl Default for Gate {
 /// - the routes of [`GithubReleaseFake`], which [`HttpsUpstream::github_release`]
 ///   scripts and records;
 /// - `/gzip`: a body labelled `Content-Encoding: gzip`;
+/// - `/ebcdic`: a body labelled `charset=ibm037`;
 /// - `/status/<code>`: that status, body `status <code>`;
 /// - `/binary`: [`BINARY_BODY`], which is not UTF-8;
 /// - anything else: `200` with `hello from upstream`.
@@ -569,6 +580,11 @@ async fn handle(State(shared): State<Shared>, req: Request) -> Response {
             &[("content-encoding", "gzip".to_owned())],
             Body::from(b"\x1f\x8b\x08\x00 not really gzip".to_vec()),
         ),
+        "/ebcdic" => respond(
+            StatusCode::OK,
+            &[("content-type", "text/plain; charset=ibm037".to_owned())],
+            Body::from(b"\x88\x85\x93\x93\x96".to_vec()),
+        ),
         _ => respond(
             StatusCode::OK,
             &[("content-type", "text/plain".to_owned())],
@@ -649,6 +665,11 @@ pub(super) async fn answer_scripted(scripted: Scripted) -> Response {
     }
     let body = if scripted.stall_body {
         Body::from_stream(tokio_stream::pending::<std::io::Result<axum::body::Bytes>>())
+    } else if scripted.cut {
+        Body::from_stream(tokio_stream::iter([
+            Ok(Bytes::from(scripted.body)),
+            Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+        ]))
     } else if scripted.chunked {
         in_chunks(scripted.body)
     } else {

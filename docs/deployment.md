@@ -87,7 +87,8 @@ Why the last point matters: warden trusts the `Tailscale-User-Login` header
 that Tailscale Serve adds. Anything that can open a connection to a warden
 listener directly can forge that header. So the only things that may reach
 the listeners are Tailscale Serve and, if you use one, a reverse proxy that
-Serve targets.
+Serve targets. Such a proxy must pass on the one header Serve set: a request
+that carries it more than once is refused as if it had none.
 
 This layout does not support SSH relay targets yet: they need
 [the sidecar layout](#10-the-sidecar-layout-for-relay-targets).
@@ -335,8 +336,9 @@ publishes it as a Serve TCP forward, if you have relay targets.
 cost: a compromised host gets every secret. 1Password stays the recommendation.
 
 warden reads its policy (targets, API secrets, the SSH CA key) from a
-1Password vault through a [1Password Connect][connect] server. Nothing is
-cached: an edit in 1Password takes effect on the next request.
+1Password vault through a [1Password Connect][connect] server. An edit in
+1Password takes effect on the next request; `warden list` can take up to a
+minute to show it.
 
 [connect]: https://developer.1password.com/docs/connect/
 
@@ -392,8 +394,10 @@ cached: an edit in 1Password takes effect on the next request.
 
    ```sh
    op read "op://Warden/warden-ssh-ca/public key" > warden_ca.pub
-   ssh-keygen -lf warden_ca.pub   # note the fingerprint
+   ssh-keygen -lf warden_ca.pub
    ```
+
+   Note the fingerprint that the second command prints.
 
 5. **Add one item per target and per API secret.** The tags, titles and
    field labels are exact; [1Password item conventions](1password-items.md)
@@ -401,7 +405,7 @@ cached: an edit in 1Password takes effect on the next request.
 
 6. **Optional: create a commit signing key**, for
    [signing commits](threat-model.md#commit-signing). Its own key, used for nothing
-   else (warden refuses the SSH CA key here), in an SSH Key item tagged `warden:commit-signing` (exactly one such item):
+   else (warden refuses the SSH CA key and any release signing key here), in an SSH Key item tagged `warden:commit-signing` (exactly one such item):
 
    ```sh
    op item create --vault Warden --category "SSH Key" \
@@ -542,8 +546,10 @@ Verify it, and pin the digest you verified:
 
 ```sh
 gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.27.0 --owner caldrin-dev
-docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.27.0   # the digest
+docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.27.0
 ```
+
+The second command prints the digest.
 
 Releases after v0.8.1 also list the digest in a manifest the maintainer signs:
 see [Verifying a release](verifying-releases.md).
@@ -790,8 +796,8 @@ script again (or `systemctl restart warden-firewall`) after you edit it.
   through and allows `api.github.com` by its server name (SNI).
   [Releases](github-app.md#the-release-app) also need `uploads.github.com`, where the broker
   attaches the manifest to the draft release. Allow its addresses too (resolve them, or
-  use the relay by name). Without them the manifest step fails with `503` "GitHub could
-  not complete the step; try again later", and the step stays used. Name resolution needs no rule: Docker's embedded
+  use the relay by name). Without them the manifest step fails with `409` "GitHub could
+  not complete the step, and the step is used". Name resolution needs no rule: Docker's embedded
   DNS resolver answers inside the container and queries upstream from the
   host.
 - An address rule pins an IP, not a name. If an origin's addresses change
@@ -814,13 +820,13 @@ script again (or `systemctl restart warden-firewall`) after you edit it.
 ### Check the rules
 
 From throwaway containers in the same network namespaces (warden's image
-has no shell or HTTP client):
+has no shell or HTTP client). Both commands must fail: the first shows that
+warden's listeners are not reachable from Connect's network, the second that warden
+cannot reach an address you did not allow.
 
 ```sh
-# warden's listeners are not reachable from Connect's network (must fail):
 docker run --rm --network warden_connect curlimages/curl:<version> \
   -sS -m 5 http://172.31.250.10:8080/healthz
-# warden cannot reach an address you did not allow (must fail):
 docker run --rm --network container:warden-warden-1 curlimages/curl:<version> \
   -sS -m 5 -o /dev/null https://www.example.org/
 ```
@@ -863,9 +869,11 @@ and says what to fix and what it could not check, such as Funnel:
 
 ```sh
 docker compose exec warden /warden-server doctor
-# Also sends a test message through every channel, to the owner's phone:
 docker compose exec warden /warden-server doctor --send-test-notification
 ```
+
+With `--send-test-notification`, it also sends a test message through every
+channel, to the owner's phone.
 
 It exits 1 when a check failed, and otherwise 0. Exit 0 does not mean
 everything was checked: do the items its summary lists by hand. With `--strict`
@@ -887,15 +895,19 @@ those items make it exit 7. On an agent machine,
 
 2. **Set up each SSH target**, as described in [SSH targets](ssh-targets.md).
 
-3. **Enroll each agent**, as described in [Agent usage](agent-usage.md):
+3. **Enroll each agent**, as described in [Agent usage](agent-usage.md). For a
+   key-signed agent, paste the public key line (the content of its `.pub` file)
+   that the agent machine's user sent you:
 
    ```sh
-   # A key-signed agent: paste the public key line (the content of its .pub
-   # file) that the agent machine's user sent you:
    docker compose exec warden /warden-server agent add build-agent \
      --server https://warden-api.example.ts.net \
      --public-key 'ssh-ed25519 AAAA… build-agent'
-   # Or a bearer-key agent; the key is printed once:
+   ```
+
+   Or enroll a bearer-key agent; the key is printed once:
+
+   ```sh
    docker compose exec warden /warden-server agent add build-agent \
      --server https://warden-api.example.ts.net
    ```
@@ -940,6 +952,122 @@ The Connect data directory (`connect-data`) is a cache that Connect
 rebuilds; the credentials file can be reissued with
 `op connect server create`. Back up neither with warden's data.
 
+### Archive the audit log
+
+warden never rotates `audit.jsonl`, and refuses a log that was moved,
+emptied or cut, also after a restart, so **keep `logrotate` and similar tools away from
+it**, `copytruncate` included. To start a new file, stop warden first, and check the log
+once nothing adds to it any more:
+
+```sh
+docker compose stop warden
+docker compose run --rm warden audit verify
+sudo mv ./data/audit.jsonl /backup/audit-2026-01-31.jsonl
+docker compose run --rm warden audit accept
+docker compose run --rm warden audit accept --last-entry <number>
+docker compose start warden
+```
+
+Note the number of entries that `audit verify` prints. The first `audit accept` shows the
+last entry and changes nothing. The number is the one `audit verify` counted: if it is
+not, stop and find out why. One case is normal: after a crash between the write to the
+log and the write to the database, the log is one entry ahead. Then put the file back,
+start and stop warden once, which brings them level, and begin again.
+
+`audit accept` creates the new file, whose chain starts again at entry 1. That entry,
+`audit_log_accepted`, holds the number and hash of the archive's last entry. Keep the
+archives somewhere the warden host cannot modify.
+
+Mount the data directory into the container, as this guide does, not `audit.jsonl` on its
+own: a file mounted alone stays in the container when the host moves or replaces it. The
+server then notices a file that was deleted or replaced, but not one that was only renamed.
+
+### If the audit log was cut or replaced
+
+The database keeps the number and hash of the last entry in the log. The server and the
+`warden-server` commands that write to the log check, when they open it and before each
+entry they add, that it holds that entry. A running server also checks that the file at
+`WARDEN_AUDIT_PATH` is still the one it opened.
+If not, it adds nothing. No request can be created or approved, and no proxied call or
+relay session can start; [revoking still works](threat-model.md#what-the-audit-log-can-miss),
+also with `warden-server agent revoke`, and its entries wait in the database. The grants
+page then warns that entries are not in the log. The server's log has
+an error, `the audit log does not follow the last entry known here`, with the reason and
+that entry's number in `last_entry`. A server that is restarted does not start, and says
+which entry is missing.
+
+warden sends you a notification when this begins, within about 15 s, and once a day while it
+lasts, also from a server that does not start. `warden-server doctor` fails `audit.log` and says
+why. If the server does not start, run it with `docker compose run --rm warden doctor`.
+
+A running server rereads only the last entry it knows and what follows it. An earlier entry
+that was edited in place is found at the next start, or by `warden-server audit verify` or
+`warden-server doctor`, which read the whole log. Run one of them from time to time.
+
+**Do not run `audit accept` to clear it** before you know what happened: it gives up what
+is missing. Instead:
+
+1. Save the server's log, which has every entry it wrote, and a copy of the file as it is
+   now. If the file was moved, save that one too.
+2. Find what changed it: a rotation tool, a restored backup, a person. If nothing explains
+   it, treat the host as compromised: whoever can write this file can also read warden's
+   database.
+3. Stop warden and put the whole log back: the file that was moved, or the copy that was
+   shipped off the host. A restored copy must belong to warden's user, 65532 in the image,
+   and be private to it:
+
+   ```sh
+   sudo chown 65532:65532 ./data/audit.jsonl
+   sudo chmod 0600 ./data/audit.jsonl
+   ```
+
+4. `docker compose run --rm warden audit verify` must pass: it checks the chain and that the
+   log holds the last entry the database knows.
+5. Start warden. It writes the entries that waited in the database, with a note that they
+   are late.
+
+If no whole copy is left, keep these together, off the host: the damaged file, the server's
+log, the number in `last_entry` and the date. The server's log is then the only place that
+has the missing entries. Then move the damaged file away and accept a new log, as in
+[Archive the audit log](#archive-the-audit-log).
+
+### If the audit log cannot be written
+
+A full disk, a disk that no longer answers, a file that another program keeps locked, or
+wrong permissions stop the same things as a log that was cut, but say nothing of what the log
+holds. warden notifies you once this has lasted 5 minutes, and once a day while it lasts. A
+server that does not start because of it does the same, counting from its first failed start,
+so something must restart it, as `restart: unless-stopped` does. warden finds a full disk
+only when it has something to write.
+
+1. Read the server's log, which has the reason, and run `warden-server doctor`.
+2. Repair the cause: free some space, stop the program that holds the lock, or give the file
+   back to warden's user with mode 0600.
+3. Restart warden. After a failed write it adds nothing until then. It repairs an entry that
+   was cut short by the failure, records that, and writes the entries that waited in the
+   database.
+
+If the database cannot be written either, a server that does not start cannot remember since when
+the trouble lasts, or that it told you. It then stays up, for 5 minutes until it tells you and up
+to an hour after that, so that its own exits do not notify you each time. Its log says so. It
+tries the log again every 15 s and starts by itself once the log opens and the database can be
+written too, so repair both; you need not restart it. If you do stop it, that takes effect at
+once.
+
+A server that waits for its log serves nothing, and answers no health check. `docker ps` shows
+the container as running and then unhealthy, and systemd shows the service as `active`, although
+warden has not started. Docker and systemd leave it alone. A tool that restarts whatever fails
+its health check cuts the wait short, and each start can then notify you again: have it wait
+longer than an hour, or only alert you.
+
+### Restoring an older backup
+
+Restore the database and the audit log from the same backup. A database older than the log
+is accepted, because the log still holds the entry it knows. A log older than the database
+is refused, as above. So is the current log if the database is from before the log was last
+archived. `audit accept` then names the last entry known when that backup was made: check
+that the archive holds an entry with that number and hash, then accept it.
+
 ### Upgrades
 
 For [file-managed GitHub approvals](github-app.md#file-managed-approvals),
@@ -978,7 +1106,10 @@ migrated. So for every upgrade:
    ```
 
 3. Stop warden and back up `/data` (above).
-4. Pin the new digest in `compose.yaml` and run `docker compose up -d`.
+4. Pin the new digest in `compose.yaml`, run the new version's doctor with
+   `docker compose run --rm warden doctor`, and then run `docker compose up -d`.
+   The listener checks fail while warden is stopped.
+   [Upgrading](upgrading.md#1password-items-and-signing-keys) says what else to read.
 5. To roll back, restore the backup of `/data` together with the previous
    image. Never start the previous image on a migrated database.
 
@@ -1157,10 +1288,10 @@ cd /srv/warden
 install -d -m 0700 tailscale-state
 install -d -o 65532 -g 65532 -m 0700 data
 docker compose config -q && docker compose up -d
-docker compose exec tailscale tailscale serve status   # the three ports
+docker compose exec tailscale tailscale serve status
 ```
 
-Then:
+The status lists the three ports. Then:
 
 - `WARDEN_PUBLIC_URL` is `https://warden.example.ts.net` (the approval UI
   on 443), agents log in with `https://warden.example.ts.net:8443`, and the

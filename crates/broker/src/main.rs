@@ -1,24 +1,21 @@
 //! `warden-server` binary.
 
-use std::io::IsTerminal as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
+use sqlx::SqlitePool;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind};
 use tokio::sync::watch;
-use tracing_subscriber::EnvFilter;
 use url::Url;
 use warden_broker::approval::passkeys::{self, Passkeys};
 use warden_broker::audit::AuditLog;
 use warden_broker::audit_throttle::FlushHeld;
-use warden_broker::config::{
-    BackendSettings, Config, DEFAULT_AUDIENCE_PATH, UrlTransport, parse_public_url,
-};
+use warden_broker::config::{BackendSettings, Config, DEFAULT_AUDIENCE_PATH, parse_public_url};
 use warden_broker::delegate::{self, cli::DelegateCommand};
 use warden_broker::github_app::GithubApi;
 use warden_broker::identity::TailscaleServeIdentity;
@@ -29,11 +26,12 @@ use warden_broker::policy::{LocalBackend, OnePasswordConnect, SecretBackend};
 use warden_broker::private_files::{self, DirectoryState};
 use warden_broker::relay::host_key::RelayHostKey;
 use warden_broker::relay::{RelayEndpoint, RelayLimits, RelayServer, host_key};
-use warden_broker::requests::{self, Clock, Requests, SystemClock};
+use warden_broker::requests::{self, Clock, Requests, SystemClock, Teller};
 use warden_broker::serve::{self as listen, ServeLimits};
 use warden_broker::{AppState, agents, audience, audit, build_routers, enrollment, store};
 use warden_broker::{doctor, health, server_cli};
 use warden_broker_proto::AgentName;
+use warden_broker_proto::output::{self, eprintln, print, println};
 
 #[derive(Parser)]
 #[command(
@@ -56,7 +54,7 @@ enum Command {
     /// Manage delegate approvers, apps that may decide some requests.
     #[command(subcommand)]
     Delegate(DelegateCommand),
-    /// Inspect the audit log.
+    /// Verify the audit log, or accept another one.
     #[command(subcommand)]
     Audit(AuditCommand),
     /// Check the configuration and say what to fix. Read-only unless
@@ -104,8 +102,19 @@ enum PasskeyCommand {
 
 #[derive(Subcommand)]
 enum AuditCommand {
-    /// Verify the audit log's hash chain.
+    /// Verify the audit log's hash chain and, with `WARDEN_DB_PATH`, that it
+    /// holds the last entry the database knows. Fails if that database cannot be
+    /// read.
     Verify,
+    /// Accept a log without the last entry the database knows: a new one after
+    /// archiving the old, or what is left after a loss. Stop warden first. Without
+    /// --last-entry it changes nothing and says what is missing.
+    Accept {
+        /// The number of that entry, as this command shows it without this
+        /// option: confirms that you know what is missing.
+        #[arg(long, value_name = "NUMBER")]
+        last_entry: Option<u64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -172,24 +181,32 @@ fn public_url() -> Result<Url> {
     }
 }
 
-async fn open_audit() -> Result<AuditLog> {
-    server_cli::open_audit(&audit_path()?).await
+async fn open_audit(pool: &SqlitePool) -> Result<AuditLog> {
+    server_cli::open_audit(&audit_path()?, pool).await
 }
 
 #[tokio::main]
 async fn main() -> Result<ExitCode> {
-    match Cli::parse().command {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => return Ok(server_cli::parse_failure_exit(&e)),
+    };
+    let code = run(cli.command).await?;
+    Ok(ExitCode::from(output::exit_code(code)))
+}
+
+/// Runs `command` and gives the code to exit with.
+async fn run(command: Command) -> Result<u8> {
+    match command {
         Command::Agent(command) => agent(command).await?,
         Command::Delegate(command) => {
             let pool = store::open(&db_path()?).await?;
             delegate::cli::run(command, &pool, audit_path()).await?;
         }
-        Command::Audit(AuditCommand::Verify) => {
-            let path = audit_path()?;
-            let count =
-                audit::verify(&path).with_context(|| format!("verifying {}", path.display()))?;
-            println!("audit log ok: {count} entries");
-            report_waiting_entries().await;
+        Command::Audit(AuditCommand::Verify) => verify_audit().await?,
+        Command::Audit(AuditCommand::Accept { last_entry }) => {
+            let pool = store::open(&db_path()?).await?;
+            server_cli::accept_audit(&audit_path()?, &pool, last_entry).await?;
         }
         Command::Doctor {
             send_test_notification,
@@ -197,7 +214,7 @@ async fn main() -> Result<ExitCode> {
         } => {
             let report = doctor::live::report(send_test_notification).await;
             print!("{}", report.render(strict));
-            return Ok(ExitCode::from(report.exit_code(strict)));
+            return Ok(report.exit_code(strict));
         }
         Command::Healthcheck => {
             let listen = health::api_listen(|var| std::env::var(var).ok())?;
@@ -234,14 +251,14 @@ async fn main() -> Result<ExitCode> {
             println!("{ACCESS_NOTE}");
         }
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(0)
 }
 
 async fn agent(command: AgentCommand) -> Result<()> {
     let pool = store::open(&db_path()?).await?;
     match command {
         AgentCommand::AddDevice { name, allow_get } => {
-            let audit = open_audit().await?;
+            let audit = open_audit(&pool).await?;
             agents::add_device_with_reads(&pool, &audit, &name, &allow_get).await?;
             eprintln!(
                 "enrolled device {name}; anyone with its Serve capability can act as this agent"
@@ -252,12 +269,11 @@ async fn agent(command: AgentCommand) -> Result<()> {
             server,
             public_key: None,
         } => {
-            let audit = open_audit().await?;
+            let audit = open_audit(&pool).await?;
             let key = agents::add_audited(&pool, &audit, &name)
                 .await
                 .with_context(|| format!("adding agent {name}"))?;
-            eprintln!("warning: this key is shown once and cannot be recovered; store it now.");
-            println!("{}", key.expose());
+            server_cli::show_key(&name, key.expose())?;
             eprintln!("{}", enrollment::bearer_next_steps(&name, server.as_ref()));
         }
         AgentCommand::Add {
@@ -266,7 +282,7 @@ async fn agent(command: AgentCommand) -> Result<()> {
             public_key: Some(line),
         } => {
             let key = agents::AgentPublicKey::parse(&line).context("refusing the public key")?;
-            let audit = open_audit().await?;
+            let audit = open_audit(&pool).await?;
             agents::add_key_audited(&pool, &audit, &name, &key)
                 .await
                 .with_context(|| format!("adding agent {name}"))?;
@@ -293,7 +309,7 @@ async fn agent(command: AgentCommand) -> Result<()> {
         AgentCommand::SetKey { name, public_key } => {
             let key =
                 agents::AgentPublicKey::parse(&public_key).context("refusing the public key")?;
-            let audit = open_audit().await?;
+            let audit = open_audit(&pool).await?;
             agents::set_key_audited(&pool, &audit, &name, &key)
                 .await
                 .with_context(|| format!("setting the key of agent {name}"))?;
@@ -319,48 +335,83 @@ async fn agent(command: AgentCommand) -> Result<()> {
         AgentCommand::Revoke { name } => {
             // Stop access first: nothing about the audit log can prevent this.
             let now = SystemClock.now();
-            let affected = requests::revoke_agent(&pool, &name, now)
+            let revoked = requests::revoke_agent(&pool, &name, now)
                 .await
                 .with_context(|| format!("revoking agent {name}"))?;
-            eprintln!("agent {name} revoked; {} request(s) ended", affected.len());
-            server_cli::record_revocation(&pool, audit_path(), &format!("agent {name}")).await;
+            eprintln!(
+                "agent {name} revoked; {} request(s) ended",
+                revoked.affected.len()
+            );
+            server_cli::record_revocation(
+                &pool,
+                audit_path(),
+                &revoked.entries,
+                &format!("agent {name}"),
+            )
+            .await;
         }
     }
     Ok(())
 }
 
-/// Say if entries are waiting in the database to reach the log just verified, as
-/// the log is then missing them. The database is optional here: the check above
-/// needs only the log.
-async fn report_waiting_entries() {
-    let Some(db) = std::env::var_os("WARDEN_DB_PATH").filter(|path| !path.is_empty()) else {
-        return;
+/// Verify the log and, if the database is configured, that it holds the last entry
+/// the database knows, and say if entries are waiting there to be written. A
+/// configured database that cannot be read fails the check. The database is not
+/// changed.
+async fn verify_audit() -> Result<()> {
+    let path = audit_path()?;
+    let verifying = || format!("verifying {}", path.display());
+    let Ok(db) = db_path() else {
+        let count = audit::verify_holding(&path, None).with_context(verifying)?;
+        println!("audit log ok: {count} entries");
+        return Ok(());
     };
-    match requests::revocation::count_waiting_read_only(PathBuf::from(db).as_path()).await {
-        Ok(0) => {}
-        Ok(n) => eprintln!(
-            "warning: {n} entries are waiting in the database and are not in this log yet: a \
-             running server writes them once the log works"
-        ),
-        Err(reason) => eprintln!("could not check for entries waiting in the database: {reason}"),
+    // Read before the log, which a running server may add to meanwhile.
+    let known = audit::known_entry_read_only(&db).await;
+    // A damaged log is reported even when the database cannot be read.
+    let wanted = known.as_ref().ok().and_then(Option::as_ref);
+    let count = audit::verify_holding(&path, wanted).with_context(verifying)?;
+    let unchecked = |reason| {
+        anyhow!(
+            "the chain of {count} entries is intact, but it could not be checked against the \
+             database {}: {reason}",
+            db.display()
+        )
+    };
+    let known = known.map_err(unchecked)?;
+    let waiting = requests::revocation::count_waiting_read_only(&db)
+        .await
+        .map_err(unchecked)?;
+    println!("audit log ok: {count} entries");
+    if known.is_none() {
+        println!("the database knows no entry yet, so a log cut at the end of an entry would pass");
     }
+    if waiting > 0 {
+        eprintln!(
+            "warning: {waiting} entries are waiting in the database and are not in this log yet: \
+             a running server writes them once the log works"
+        );
+    }
+    Ok(())
 }
 
 async fn enroll() -> Result<()> {
     let public_url = public_url()?;
     let pool = store::open(&db_path()?).await?;
-    let audit = Arc::new(open_audit().await?);
+    let audit = Arc::new(open_audit(&pool).await?);
     let service = Passkeys::new(pool, audit, &public_url, Arc::new(SystemClock))
         .context("configuring WebAuthn for WARDEN_PUBLIC_URL")?;
     let code = service
-        .create_enrollment_code(SystemClock.now())
+        .create_enrollment_code()
         .await
         .context("creating an enrollment code")?;
     let page = public_url
         .join("enroll")
         .context("building the enrollment URL")?;
-    println!("enrollment code: {code}");
-    println!("open {page} on your phone; the code works once, for 10 minutes");
+    output::result(format_args!(
+        "enrollment code: {code}\nopen {page} on your phone; the code works once, for 10 minutes"
+    ))
+    .context("cannot write the enrollment code, so run `warden-server enroll` again")?;
     Ok(())
 }
 
@@ -376,10 +427,18 @@ async fn passkey(command: PasskeyCommand) -> Result<()> {
             }
         }
         PasskeyCommand::Remove { id } => {
-            let audit = open_audit().await?;
-            passkeys::remove(&pool, &audit, &id)
-                .await
-                .with_context(|| format!("removing passkey {id}"))?;
+            let audit = open_audit(&pool).await?;
+            passkeys::remove(&pool, &audit, &id).await.map_err(|e| {
+                // Its entry comes first, and the log cannot date one.
+                let meanwhile = match &e {
+                    passkeys::PasskeyError::Audit(audit::AuditError::Clock) => {
+                        "; it approves nothing until the server's clock is right, so set the \
+                             clock and remove it then"
+                    }
+                    _ => "",
+                };
+                anyhow::Error::new(e).context(format!("passkey {id} was not removed{meanwhile}"))
+            })?;
             eprintln!("passkey {id} removed");
         }
     }
@@ -408,22 +467,6 @@ fn build_notifier(config: &Config) -> Result<Arc<dyn Notifier>> {
         .map(build)
         .collect::<Result<Vec<_>>>()?;
     Ok(Arc::new(Fallback::new(primary, fallbacks)))
-}
-
-/// Say at startup which service URLs send tokens and secrets without TLS. Only
-/// the variable, because a URL can hold a secret.
-fn log_plain_http(config: &Config) {
-    for (variable, transport) in config.plain_http_urls() {
-        if transport == UrlTransport::PlainRemote {
-            tracing::warn!(
-                variable,
-                "plain http to a host that is not clearly local or private: tokens and secrets \
-                 cross that path in clear"
-            );
-        } else {
-            tracing::info!(variable, "plain http to a local or private host");
-        }
-    }
 }
 
 /// Where agents reach the relay and the relay's host key (loaded, and
@@ -470,9 +513,9 @@ async fn start_relay(
     Ok(tokio::spawn(server.serve(listener, stop)))
 }
 
-/// The SIGTERM and Ctrl-C handlers. Installing them before the first
-/// listener opens means a signal that arrives once the server accepts
-/// connections stops it cleanly instead of killing it.
+/// The SIGTERM and Ctrl-C handlers. Installing them before anything else starts means
+/// that a signal ends a server that waits to start, and one that arrives once the
+/// server accepts connections stops it cleanly instead of killing it.
 struct Termination {
     term: Signal,
     interrupt: Signal,
@@ -490,7 +533,7 @@ impl Termination {
 
     /// Resolves on SIGTERM or Ctrl-C, including one received before this is
     /// awaited.
-    async fn requested(mut self) {
+    async fn requested(&mut self) {
         tokio::select! {
             _ = self.term.recv() => {}
             _ = self.interrupt.recv() => {}
@@ -529,11 +572,7 @@ async fn secret_backend(
                     connect.token.clone(),
                     connect.vault.clone(),
                 )
-                .with_requestable_permissions(
-                    (std::env::var_os("WARDEN_GITHUB_REQUEST_ALL").as_deref()
-                        == Some(std::ffi::OsStr::new("1")))
-                    .then(GithubApi::public),
-                ),
+                .with_requestable_permissions(config.github_request_all.then(GithubApi::public)),
             ),
             None,
         )),
@@ -552,14 +591,14 @@ async fn secret_backend(
 }
 
 /// Make the data directory private if it is clearly warden's, and say what
-/// happened if not. Refuses to go on if others can write to it.
-async fn report_data_directory(config: &Config) -> Result<()> {
-    let directory = private_files::data_directory(&config.db_path);
-    let others = [
-        config.audit_path.as_path(),
-        config.audience_path.as_path(),
-        config.relay.host_key_path.as_path(),
-    ];
+/// happened if not. Refuses to go on if someone else can replace the files in it,
+/// or in another directory that holds a file warden uses.
+async fn check_directories(config: &Config) -> Result<()> {
+    let directory = private_files::directory_of(&config.db_path);
+    let audit = config.audit_path.as_path();
+    let audience = config.audience_path.as_path();
+    let relay_key = config.relay.host_key_path.as_path();
+    let others = [audit, audience, relay_key];
     let state = private_files::tighten_data_directory(&config.db_path, &others).await?;
     match state {
         DirectoryState::Tightened => {
@@ -578,17 +617,26 @@ async fn report_data_directory(config: &Config) -> Result<()> {
         ),
         _ => {}
     }
+    // The audit log's is checked when the log is opened, so that the owner is told.
+    private_files::check_directories(&[audience]).await?;
+    if config.relay.public_addr.is_some() {
+        private_files::check_directories(&[relay_key]).await?;
+    }
     Ok(())
 }
 
 async fn build_app(config: &Arc<Config>) -> Result<App> {
-    report_data_directory(config).await?;
+    check_directories(config).await?;
     let pool = store::open(&config.db_path).await?;
-    let audit = Arc::new(
-        AuditLog::open(&config.audit_path)
-            .await
-            .with_context(|| format!("opening audit log {}", config.audit_path.display()))?,
-    );
+    let notifier = build_notifier(config)?;
+    let teller = Teller {
+        notifier: notifier.as_ref(),
+        public_url: &config.public_url,
+        clock: &SystemClock,
+    };
+    let pause = |wait: server_cli::Wait| tokio::time::sleep(wait.duration());
+    let audit =
+        Arc::new(server_cli::open_audit_or_tell(&config.audit_path, &pool, teller, pause).await?);
     let (backend, backend_throttle) = secret_backend(config, &audit).await?;
     let audience = audience::load_or_create(config.audience_path.clone())
         .await
@@ -601,7 +649,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
         pool.clone(),
         audit.clone(),
         backend.clone(),
-        build_notifier(config)?,
+        notifier,
         config.public_url.clone(),
         clock.clone(),
         relay,
@@ -660,6 +708,20 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     })
 }
 
+/// [`build_app`], ending the process at once if it is told to stop meanwhile: a server
+/// that cannot open its audit log may wait an hour before it exits.
+async fn build_app_or_stop(config: &Arc<Config>, termination: &mut Termination) -> Result<App> {
+    tokio::select! {
+        app = build_app(config) => app,
+        () = termination.requested() => {
+            tracing::info!("shutdown requested before the server started");
+            // Not by returning: the runtime waits for blocking work when it shuts down,
+            // and a large audit log may still be being read.
+            std::process::exit(0);
+        }
+    }
+}
+
 /// Log the addresses the HTTP listeners bound, which differ from the
 /// configured ones for port 0.
 fn log_listening(config: &Config, api: &TcpListener, approval: &TcpListener) -> Result<()> {
@@ -689,20 +751,17 @@ fn log_listening(config: &Config, api: &TcpListener, approval: &TcpListener) -> 
 }
 
 async fn serve() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        // Colour only for a person at a terminal: under Docker/systemd the
-        // lines go to a log pipeline, where escape codes are noise.
-        .with_ansi(std::io::stdout().is_terminal())
-        .init();
+    server_cli::start_logging();
     // This reads secret files, so it does not run on the async workers.
     let config = tokio::task::spawn_blocking(Config::from_env)
         .await
         .context("reading configuration")?
         .context("reading configuration")?;
+    for warning in &config.warnings {
+        tracing::warn!("{warning}");
+    }
     let config = Arc::new(config);
+    let mut termination = Termination::install()?;
     let App {
         api,
         approval,
@@ -710,16 +769,14 @@ async fn serve() -> Result<()> {
         backend,
         audit,
         relay_key,
-    } = build_app(&config).await?;
-
-    let termination = Termination::install()?;
+    } = build_app_or_stop(&config, &mut termination).await?;
     let api_listener = TcpListener::bind(config.api_listen)
         .await
         .with_context(|| format!("binding the agent API on {}", config.api_listen))?;
     let approval_listener = TcpListener::bind(config.approval_listen)
         .await
         .with_context(|| format!("binding the approval UI on {}", config.approval_listen))?;
-    log_plain_http(&config);
+    server_cli::log_plain_http(&config);
     log_listening(&config, &api_listener, &approval_listener)?;
 
     let (stop, stop_rx) = watch::channel(false);

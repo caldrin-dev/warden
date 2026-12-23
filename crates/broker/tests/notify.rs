@@ -10,6 +10,7 @@ use warden_broker::config::SecretUrl;
 use warden_broker::notify::{
     ChannelSettings, Doorbell, Fallback, HaWebhook, Notifier, NotifyError, Ntfy, doorbell,
 };
+use warden_broker::testkit::ClosedPort;
 use warden_broker::testkit::wait::HANG;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Goal, TargetName, UnixUser, Window};
 use wiremock::matchers::{body_json, header, method, path};
@@ -32,7 +33,7 @@ fn ha(server: &MockServer) -> Arc<dyn Notifier> {
 
 fn ntfy(server: &MockServer) -> Arc<dyn Notifier> {
     let url = Url::parse(&format!("{}/warden", server.uri())).unwrap();
-    Arc::new(Ntfy::new(url, None).unwrap())
+    Arc::new(Ntfy::new(SecretUrl::new(url), None).unwrap())
 }
 
 fn request(goal: &str) -> CreateRequest {
@@ -81,7 +82,9 @@ async fn ntfy_sets_click_title_priority_and_bearer() {
         .mount(&server)
         .await;
     let url = Url::parse(&format!("{}/warden", server.uri())).unwrap();
-    let n = Ntfy::new(url, Some(SecretString::from("tk_secret".to_owned()))).unwrap();
+    let token = SecretString::from("tk_secret".to_owned());
+    let n = Ntfy::new(SecretUrl::new(url), Some(token)).unwrap();
+    assert!(!format!("{n:?}").contains("/warden"));
     assert_eq!(n.ring(&bell()).await.unwrap(), "ntfy");
     let received = server.received_requests().await.unwrap();
     assert_eq!(received[0].body, b"update packages");
@@ -227,12 +230,9 @@ async fn webhook_url_not_in_error_messages() {
     let err = ha(&redirect).ring(&bell()).await.unwrap_err();
     assert!(matches!(err, NotifyError::Status { status: 302, .. }));
 
-    // Connection failure: the transport error must not echo the URL.
-    let dead = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}", l.local_addr().unwrap())
-    };
-    let url = Url::parse(&format!("{dead}/api/webhook/{HOOK_ID}")).unwrap();
+    // Connection refused: the transport error must not echo the URL.
+    let dead = ClosedPort::hold();
+    let url = dead.url().join(&format!("api/webhook/{HOOK_ID}")).unwrap();
     let n = HaWebhook::new(SecretUrl::new(url)).unwrap();
     let err = n.ring(&bell()).await.unwrap_err();
     assert!(matches!(err, NotifyError::Request { .. }));
@@ -254,7 +254,7 @@ fn ha_settings(server: &MockServer) -> ChannelSettings {
 
 fn ntfy_settings(server: &MockServer) -> ChannelSettings {
     ChannelSettings::Ntfy {
-        url: Url::parse(&format!("{}/warden", server.uri())).unwrap(),
+        url: SecretUrl::new(Url::parse(&format!("{}/warden", server.uri())).unwrap()),
         token: None,
     }
 }

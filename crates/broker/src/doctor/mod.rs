@@ -25,17 +25,22 @@ use warden_broker_proto::doctor::{Check, Report};
 use crate::config::{ALLOW_PLAIN_HTTP, BackendSettings, Config, ConfigError, UrlTransport};
 use crate::notify::{ChannelSettings, Doorbell, NotifyError};
 use crate::policy::{
-    CaProbe, CommitSigningProbe, GithubAppProbe, LocalProbe, ReleaseAppProbe, ReleaseSigningProbe,
-    VaultProbe,
+    CaProbe, CommitSigningProbe, GithubAppProbe, ItemsProbe, LocalProbe, ReleaseAppProbe,
+    ReleaseSigningProbe, VaultProbe,
 };
 use crate::private_files;
 use crate::proxy::{Needles, redact};
 
+mod audit_log;
 mod commit_signing;
+mod connect_items;
+mod directories;
 mod github_app;
 pub mod live;
 mod local;
 mod release;
+
+pub use self::audit_log::AuditLogProbe;
 
 /// Where the settings are documented, for the release this binary is from.
 const SETTINGS_DOC: &str = concat!(
@@ -43,6 +48,15 @@ const SETTINGS_DOC: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     "/docs/configuration.md#server-environment-variables"
 );
+
+/// The checks of what the secret backend holds, which every backend reports.
+const KEY_CHECKS: [&str; 5] = [
+    "ssh-ca",
+    "commit-signing",
+    "github-app",
+    "release-signing",
+    "release-app",
+];
 
 /// The heading of the report.
 const TITLE: &str = "warden-server doctor";
@@ -95,6 +109,8 @@ pub struct PathFacts {
 pub trait Environment: Send + Sync {
     /// Ask Connect for the configured vault.
     async fn vault(&self) -> VaultProbe;
+    /// Validate every SSH target and API secret item in the vault.
+    async fn items(&self) -> ItemsProbe;
     /// Load the SSH CA key and drop it.
     async fn ca(&self) -> CaProbe;
     /// Load the commit signing key and drop it.
@@ -115,6 +131,8 @@ pub trait Environment: Send + Sync {
     /// How many audit entries are waiting in the database for the log, or why
     /// that could not be read.
     async fn waiting_entries(&self, db: &Path) -> Result<i64, String>;
+    /// Verify the log `audit` and compare it with the database `db`, changing neither.
+    async fn audit_log(&self, db: &Path, audit: &Path) -> AuditLogProbe;
     /// Try a TCP connection to a listener.
     async fn listener(&self, addr: SocketAddr) -> ListenerProbe;
     /// The facts about `path`.
@@ -154,6 +172,7 @@ impl Scrubber {
                 ChannelSettings::Ntfy { url, token } => {
                     // The whole URL and not the topic alone, as for the webhook
                     // id: a topic can be an ordinary word of the report.
+                    let url = url.expose_url();
                     secrets.push(url.as_str());
                     secrets.extend(url.password());
                     secrets.extend(token.as_ref().map(ExposeSecret::expose_secret));
@@ -198,15 +217,12 @@ pub fn invalid_config_report(error: &ConfigError) -> Report {
         error.to_string(),
         format!("Fix this setting and run doctor again; there may be more. See {SETTINGS_DOC}"),
     )];
-    for name in [
-        "plain-http",
-        "connect",
-        "ssh-ca",
-        "notify",
-        "passkey",
-        "listeners",
-        "data",
-    ] {
+    // Which backend is configured is not known, so both are named.
+    let names = ["settings", "plain-http", "connect", "local"]
+        .into_iter()
+        .chain(KEY_CHECKS)
+        .chain(["notify", "passkey", "audit", "listener", "data"]);
+    for name in names {
         checks.push(Check::could_not_check(
             name,
             "Not checked: the configuration is invalid.",
@@ -223,6 +239,21 @@ pub fn invalid_config_report(error: &ConfigError) -> Report {
     }
 }
 
+/// The settings that have no effect. warden cannot tell a misspelled name from
+/// another program's, so this never fails.
+fn settings_check(config: &Config) -> Check {
+    const NAME: &str = "settings";
+    if config.warnings.is_empty() {
+        return Check::pass(NAME, "No limit is blank and no WARDEN_ name is unknown.");
+    }
+    let warnings: Vec<String> = config.warnings.iter().map(ToString::to_string).collect();
+    Check::could_not_check(
+        NAME,
+        format!("{}.", warnings.join("; ")),
+        format!("Correct or remove each, or ignore one another program uses. See {SETTINGS_DOC}"),
+    )
+}
+
 /// Run every check against a valid configuration. Sends a notification only
 /// when `send_test_notification` is set.
 pub async fn examine(
@@ -232,11 +263,17 @@ pub async fn examine(
 ) -> Report {
     let mut checks = vec![
         Check::pass("config", "The settings are present and valid."),
+        settings_check(config),
         plain_http_check(config),
     ];
     match &config.backend {
         BackendSettings::OnePassword(connect) => {
             let vault_found = connect_checks(env.vault().await, &connect.vault, &mut checks);
+            checks.push(connect_items::check(if vault_found {
+                Some(env.items().await)
+            } else {
+                None
+            }));
             checks.push(ca_check(if vault_found {
                 Some(env.ca().await)
             } else {
@@ -258,22 +295,15 @@ pub async fn examine(
                 },
                 github_app::Backend::OnePassword,
             ));
-            checks.push(release::signing_check(
-                if vault_found {
-                    Some(env.release_signing().await)
-                } else {
-                    None
-                },
-                release::Backend::OnePassword,
-            ));
-            checks.push(release::app_check(
-                if vault_found {
-                    Some(env.release_app().await)
-                } else {
-                    None
-                },
-                release::Backend::OnePassword,
-            ));
+            let (signing, app) = if vault_found {
+                (
+                    Some(env.release_signing().await),
+                    Some(env.release_app().await),
+                )
+            } else {
+                (None, None)
+            };
+            checks.extend(release::checks(signing, app, release::Backend::OnePassword));
         }
         BackendSettings::Local(_) => local::checks(env.local().await, &mut checks),
     }
@@ -291,6 +321,9 @@ pub async fn examine(
     checks.push(passkey_check(env.passkeys(&config.db_path).await));
     checks.push(waiting_entries_check(
         env.waiting_entries(&config.db_path).await,
+    ));
+    checks.push(audit_log::check(
+        env.audit_log(&config.db_path, &config.audit_path).await,
     ));
     listener_checks(config, env, &mut checks).await;
     data_checks(config, env, &mut checks).await;
@@ -369,6 +402,16 @@ fn connect_checks(probe: VaultProbe, vault: &str, checks: &mut Vec<Check>) -> bo
                 format!("The token cannot see a vault named \"{vault}\"."),
                 "Check WARDEN_OP_VAULT, that the vault exists, and that the Connect server and \
                  this token were given access to it.",
+            ));
+        }
+        VaultProbe::Ambiguous => {
+            checks.push(Check::pass(REACHABLE, "Connect answered."));
+            checks.push(Check::pass(TOKEN, "Connect accepted the token."));
+            checks.push(Check::fail(
+                VAULT,
+                format!("The token sees more than one vault named \"{vault}\"."),
+                "Rename the others, or give this token access to warden's vault only. warden \
+                 refuses every request until one vault has the name.",
             ));
         }
         VaultProbe::TokenRefused { status } => {
@@ -607,9 +650,10 @@ async fn data_checks(config: &Config, env: &dyn Environment, checks: &mut Vec<Ch
     // These are what the server creates and keeps: everything private to its
     // user. Doctor changes nothing, so it reports a loose mode the server would
     // correct at its next start, and a directory the server could not correct.
+    directories::checks(config, env, checks).await;
     let mut rules = vec![PathRule {
         name: "data.directory",
-        path: private_files::data_directory(&config.db_path),
+        path: private_files::directory_of(&config.db_path),
         is_dir: true,
         forbidden_mode: 0o077,
         server_corrects: true,

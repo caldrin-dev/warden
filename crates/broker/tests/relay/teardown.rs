@@ -24,22 +24,20 @@ const CHECK_EVERY: Duration = Duration::from_millis(100);
 
 /// How long the relay may go without reading the state of grants before it
 /// fails closed, in the test where every query fails at once (an unreadable
-/// database): shorter than the 10 s default, and ten checks long.
+/// database): shorter than the 10 s default, and four query timeouts long.
+///
+/// The query timeout stays at the default, 1.5 s. It also bounds the lookups
+/// that admit a login and start a session, so a shorter one refuses those
+/// that are merely slow (an fsync on a loaded machine), before the outage.
 ///
 /// The relay's timer runs from the last query that succeeded, which came up to
 /// one check interval (plus any delay of a tick or of the query on a loaded
 /// machine) before the test notices the outage. The test therefore requires
 /// only half the window (`FAIL_CLOSED_AFTER / 2`) to have passed: a relay that
 /// fails closed on the first failed query ends the session within a tick or
-/// two (about 100 ms), far below that, while a delay of 500 ms or more would
+/// two (about 100 ms), far below that, while a delay of 3 s or more would
 /// be needed to fail the bound by chance.
-const FAIL_CLOSED_AFTER: Duration = Duration::from_secs(1);
-
-/// The longest a query may take in the test of an unreadable database, instead
-/// of 1.5 s: a quarter of the window, so that a slow query before the outage
-/// (an fsync on a loaded machine) cannot fail the relay closed on its own,
-/// while the database is still readable.
-const DB_QUERY_TIMEOUT: Duration = Duration::from_millis(250);
+const FAIL_CLOSED_AFTER: Duration = Duration::from_secs(6);
 
 /// The window of the test that proves expiry needs no query: a tick runs
 /// the expiry before it marks the grant state lost, so expiry shows only if
@@ -257,7 +255,7 @@ async fn agent_revoke_closes_sessions_when_the_audit_log_cannot_be_written() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn db_revoke_with_no_audit_log_closes_session_from_another_process() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         grant_check_every: CHECK_EVERY,
         ..RelayLimits::default()
     })
@@ -284,7 +282,7 @@ async fn db_revoke_with_no_audit_log_closes_session_from_another_process() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn expiry_closes_live_session() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         grant_check_every: CHECK_EVERY,
         ..RelayLimits::default()
     })
@@ -332,7 +330,7 @@ async fn agent_revoke_closes_sessions() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn db_revoke_from_another_process_closes_session() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         grant_check_every: CHECK_EVERY,
         ..RelayLimits::default()
     })
@@ -356,7 +354,7 @@ async fn db_revoke_from_another_process_closes_session() {
 #[tokio::test(flavor = "multi_thread")]
 async fn idle_session_times_out() {
     const IDLE: Duration = Duration::from_millis(750);
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         idle_timeout: IDLE,
         ..RelayLimits::default()
     })
@@ -410,7 +408,7 @@ async fn idle_session_times_out() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn unstarted_authenticated_connection_is_closed() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         start_timeout: Duration::from_secs(2),
         max_sessions_per_grant: 1,
         ..RelayLimits::default()
@@ -447,10 +445,9 @@ async fn unstarted_authenticated_connection_is_closed() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn db_unreadable_fails_closed() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         fail_closed_after: FAIL_CLOSED_AFTER,
         grant_check_every: CHECK_EVERY,
-        grant_query_timeout: DB_QUERY_TIMEOUT,
         ..RelayLimits::default()
     })
     .await;
@@ -460,18 +457,24 @@ async fn db_unreadable_fails_closed() {
     let waiting = login(&s.broker, s.relay, TARGET, &agent.key).await;
     let mut waiting_channel = waiting.handle.channel_open_session().await.unwrap();
 
-    // Every query fails from now on.
-    s.broker.state().pool.close().await;
+    // Every query fails from now on: `close` marks the pool closed as it is
+    // called, and its future only waits for the connections still in use. So
+    // the outage is timed from before the call, and the session is watched
+    // while the pool closes, however long that takes.
     let lost = Instant::now();
+    let closing = s.broker.state().pool.close();
     // The session ends, both sides closed ...
-    assert_both_sides_closed(&s, &running, 0).await;
+    let ending = async {
+        assert_both_sides_closed(&s, &running, 0).await;
+        lost.elapsed()
+    };
+    let ((), ended_after) = tokio::join!(closing, ending);
     // ... not before the state has been unreadable for the window: the last
     // successful check came before `lost`, so only half the window is
     // required (see `FAIL_CLOSED_AFTER`).
     assert!(
-        lost.elapsed() >= FAIL_CLOSED_AFTER / 2,
-        "ended after {:?} of failures",
-        lost.elapsed()
+        ended_after >= FAIL_CLOSED_AFTER / 2,
+        "ended after {ended_after:?} of failures"
     );
     let out = collect(&mut running_channel).await;
     assert!(
@@ -501,7 +504,7 @@ async fn db_unreadable_fails_closed() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn hung_grant_query_still_fails_closed_and_expires() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         fail_closed_after: EXPIRY_FIRST_WINDOW,
         grant_check_every: CHECK_EVERY,
         grant_query_timeout: HUNG_QUERY_TIMEOUT,
@@ -549,7 +552,7 @@ async fn hung_grant_query_still_fails_closed_and_expires() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn connection_closed_once_its_session_is_over() {
-    let s = key_target_with(RelayLimits {
+    let s = key_target_with(&RelayLimits {
         stall_timeout: Duration::from_secs(2),
         // Past the deadline below, so that only the session being over can
         // close the connection in time.

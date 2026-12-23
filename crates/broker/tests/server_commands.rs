@@ -1,9 +1,13 @@
 //! The owner's `warden-server` commands that change who has access, the real
 //! binary against its own database and audit log.
 
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 
+use rustix::process::{Pid, Signal, kill_process};
 use tempfile::TempDir;
 use warden_broker::audit::verify;
 use warden_broker::store;
@@ -103,6 +107,140 @@ fn revoking_an_agent_is_on_record_when_the_log_works() {
         "{}",
         stderr(&verified)
     );
+}
+
+/// The command is a check, so it must not pass when it could not make all of it.
+#[test]
+fn verifying_fails_when_the_database_cannot_be_read() {
+    let server = Server::new();
+    server.succeeds(&["agent", "add", "build-agent"]);
+    let database = server.path("db.sqlite");
+    // With its WAL and SHM files, which `SQLite` would still read it from.
+    for suffix in ["", "-wal", "-shm"] {
+        match std::fs::remove_file(server.path(&format!("db.sqlite{suffix}"))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("{suffix}: {e}"),
+            _ => {}
+        }
+    }
+    let missing = server.run(&["audit", "verify"]);
+    assert!(!database.exists());
+    std::fs::write(&database, "not a database. ".repeat(16)).unwrap();
+    let unreadable = server.run(&["audit", "verify"]);
+    for (case, output) in [("missing", missing), ("unreadable", unreadable)] {
+        assert!(
+            !output.status.success(),
+            "{case}: {}{}",
+            stdout(&output),
+            stderr(&output)
+        );
+        assert!(
+            !stdout(&output).contains("audit log ok"),
+            "{}",
+            stdout(&output)
+        );
+        let said = stderr(&output);
+        assert!(said.contains("against the database"), "{said}");
+    }
+}
+
+#[test]
+fn verifying_says_when_the_database_knows_no_entry() {
+    let server = Server::new();
+    server.succeeds(&["agent", "list"]);
+    std::fs::write(server.path("audit.log"), "").unwrap();
+    let said = stdout(&server.succeeds(&["audit", "verify"]));
+    assert!(said.contains("knows no entry yet"), "{said}");
+    server.succeeds(&["agent", "add", "build-agent"]);
+    let said = stdout(&server.succeeds(&["audit", "verify"]));
+    assert!(!said.contains("knows no entry yet"), "{said}");
+}
+
+/// The first `n` lines of `log`.
+fn first_lines(log: &str, n: usize) -> String {
+    log.split_inclusive('\n').take(n).collect()
+}
+
+/// A command must not write waiting entries to a log that was cut, or they would go
+/// when the owner puts the whole one back.
+#[test]
+fn nothing_is_lost_when_an_agent_is_revoked_on_a_cut_log_that_is_then_restored() {
+    let server = Server::new();
+    for name in ["first", "second", "third"] {
+        server.succeeds(&["agent", "add", name]);
+    }
+    let whole = server.audit();
+    let log = server.path("audit.log");
+    let cuts = [
+        ("first", Some(first_lines(&whole, 1))),
+        ("second", Some(String::new())),
+        ("third", None),
+    ];
+    for (agent, cut) in &cuts {
+        match cut {
+            Some(cut) => std::fs::write(&log, cut).unwrap(),
+            None => std::fs::remove_file(&log).unwrap(),
+        }
+        // It takes effect, and says that it is not on record and why.
+        let revoked = server.run(&["agent", "revoke", agent]);
+        assert!(!revoked.status.success());
+        let said = stderr(&revoked);
+        assert!(said.contains("does not hold entry 3"), "{said}");
+        assert!(said.contains("agent_revoked"), "{said}");
+        // The log is as it was, a missing one is not created, and nothing else that
+        // writes to it goes on, nor does it verify.
+        assert_eq!(std::fs::read_to_string(&log).ok().as_ref(), cut.as_ref());
+        assert!(!server.run(&["agent", "add", "another"]).status.success());
+        assert!(!server.run(&["audit", "verify"]).status.success());
+        assert_eq!(std::fs::read_to_string(&log).ok().as_ref(), cut.as_ref());
+    }
+    let agents = stdout(&server.succeeds(&["agent", "list"]));
+    assert_eq!(agents.matches("revoked@").count(), 3, "{agents}");
+    assert!(!agents.contains("another"), "{agents}");
+
+    std::fs::write(&log, &whole).unwrap();
+    server.succeeds(&["agent", "add", "fourth"]);
+    server.succeeds(&["agent", "revoke", "fourth"]);
+    assert!(server.audit().starts_with(&whole));
+    assert_eq!(server.audited("agent_revoked"), 4);
+    let verified = stderr(&server.succeeds(&["audit", "verify"]));
+    assert!(!verified.contains("waiting"), "{verified}");
+}
+
+#[test]
+fn another_log_is_accepted_only_by_naming_the_entry_it_lacks() {
+    let server = Server::new();
+    server.succeeds(&["agent", "add", "first"]);
+    server.succeeds(&["agent", "add", "second"]);
+    let held = server.succeeds(&["audit", "accept"]);
+    assert!(stdout(&held).contains("nothing to accept"));
+    let whole = server.audit();
+    let log = server.path("audit.log");
+    let archived = server.path("archived.log");
+    std::fs::rename(&log, &archived).unwrap();
+
+    let asked = server.run(&["audit", "accept"]);
+    assert!(!asked.status.success());
+    assert!(
+        stderr(&asked).contains("--last-entry 2"),
+        "{}",
+        stderr(&asked)
+    );
+    let wrong = server.run(&["audit", "accept", "--last-entry", "1"]);
+    assert!(!wrong.status.success());
+    assert!(!log.exists());
+
+    server.succeeds(&["audit", "accept", "--last-entry", "2"]);
+    assert_eq!(server.audited("audit_log_accepted"), 1);
+    let entry: serde_json::Value = serde_json::from_str(server.audit().trim_end()).unwrap();
+    let last: serde_json::Value = serde_json::from_str(whole.lines().last().unwrap()).unwrap();
+    assert_eq!(entry["event"]["missing_seq"], 2);
+    assert_eq!(entry["event"]["missing_hash"], last["hash"]);
+    assert_eq!(entry["event"]["after_seq"], 0);
+    server.succeeds(&["agent", "revoke", "first"]);
+    server.succeeds(&["audit", "verify"]);
+    // Now the archived one is the log that lacks an entry.
+    std::fs::rename(&archived, &log).unwrap();
+    assert!(!server.run(&["audit", "verify"]).status.success());
 }
 
 #[test]
@@ -223,4 +361,109 @@ async fn a_passkey_stays_when_the_audit_log_cannot_be_opened() {
     );
     let listed = stdout(&server.succeeds(&["passkey", "list"]));
     assert!(listed.contains("passkey-1"), "{listed}");
+}
+
+/// The write end of a pipe nothing reads any more, as after `| head` left.
+fn closed() -> std::io::PipeWriter {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    writer
+}
+
+#[tokio::test]
+async fn closed_output_ends_a_listing_quietly_and_fails_a_lost_key_or_code() {
+    let server = Server::new();
+    server.add_passkey("first").await;
+    for args in [&["passkey", "list"][..], &["--help"]] {
+        let out = server.command(args).stdout(closed()).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+        assert!(!stderr(&out).contains("panicked"), "{}", stderr(&out));
+    }
+
+    let code = server
+        .command(&["enroll"])
+        .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
+        .stdout(closed())
+        .output()
+        .unwrap();
+    assert_eq!(code.status.code(), Some(1), "{}", stderr(&code));
+    assert!(
+        stderr(&code).contains("cannot write the enrollment code"),
+        "{}",
+        stderr(&code)
+    );
+
+    let key = server
+        .command(&["agent", "add", "build-agent"])
+        .stdout(closed())
+        .output()
+        .unwrap();
+    assert_eq!(key.status.code(), Some(1), "{}", stderr(&key));
+    let said = stderr(&key);
+    // A revoked name stays taken, so what keeps the agent comes first.
+    let set_key = said.find("`warden-server agent set-key build-agent '<public key>'`");
+    let revoke = said.find("`warden-server agent revoke build-agent`");
+    assert!(set_key.is_some() && set_key < revoke, "{said}");
+    assert!(said.contains("under a new name"), "{said}");
+    server.succeeds(&["agent", "set-key", "build-agent", PUBLIC_KEY]);
+
+    // The revocation is done, and recorded, with nowhere to say so.
+    let revoked = server
+        .command(&["agent", "revoke", "build-agent"])
+        .stderr(closed())
+        .output()
+        .unwrap();
+    assert_eq!(revoked.status.code(), Some(0));
+    assert_eq!(server.audited("agent_revoked"), 1);
+}
+
+/// Kills the server if a test fails before it stopped it.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A full disk must not make a supervisor take a clean stop for a crash.
+#[test]
+fn a_server_whose_log_cannot_be_written_still_stops_cleanly() {
+    let server = Server::new();
+    let (log, stdout) = UnixStream::pair().unwrap();
+    let mut filler = stdout.try_clone().unwrap();
+    let child = server
+        .command(&["serve"])
+        .env("WARDEN_AUDIENCE_PATH", server.path("audience"))
+        .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
+        .env("WARDEN_OWNER_LOGIN", "owner@example.com")
+        .env("WARDEN_OP_CONNECT_URL", "http://127.0.0.1:9")
+        .env("WARDEN_OP_CONNECT_TOKEN", "unused")
+        .env("WARDEN_NOTIFY", "ntfy")
+        .env("WARDEN_NOTIFY_NTFY_URL", "https://ntfy.invalid/warden")
+        .env("WARDEN_API_LISTEN", "127.0.0.1:0")
+        .env("WARDEN_APPROVAL_LISTEN", "127.0.0.1:0")
+        .stdout(OwnedFd::from(stdout))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut running = Running(child);
+    let started = BufReader::new(&log)
+        .lines()
+        .any(|line| line.unwrap().contains("warden-server listening"));
+    assert!(started);
+
+    // From here every write fails: the socket is full, and the server shares its
+    // non-blocking mode with this end.
+    filler.set_nonblocking(true).unwrap();
+    while filler.write(&[b'.'; 1024]).is_ok() {}
+    while filler.write(b".").is_ok() {}
+    kill_process(Pid::from_child(&running.0), Signal::TERM).unwrap();
+    let mut said = String::new();
+    let mut errors = running.0.stderr.take().unwrap();
+    errors.read_to_string(&mut said).unwrap();
+    let status = running.0.wait().unwrap();
+    assert!(said.contains("cannot write to standard output"), "{said}");
+    assert_eq!(status.code(), Some(0), "{said}");
 }

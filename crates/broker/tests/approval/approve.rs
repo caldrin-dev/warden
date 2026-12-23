@@ -8,6 +8,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::json;
 use sqlx::Row as _;
 use ssh_key::Certificate;
+use warden_broker::audit::AuditEvent;
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::{PI_HOST, TEST_ORIGIN, TEST_START, TestBroker};
 use warden_broker_proto::{AgentName, GrantAccess, RequestStatus, Window};
@@ -37,7 +38,7 @@ async fn approve_page_shows_fingerprint_goal_target() {
     assert!(html.contains("<bdi>bot</bdi>"), "{html}");
     assert!(
         html.contains(
-            "<bdi>fix &lt;script&gt;alert(1)&lt;/script&gt; &amp; \u{5e9}\u{5dc}\u{5d5}\u{5dd}.exe</bdi>"
+            "<bdi class=\"said\">fix &lt;script&gt;alert(1)&lt;/script&gt; &amp; \u{5e9}\u{5dc}\u{5d5}\u{5dd}.exe</bdi>"
         ),
         "{html}"
     );
@@ -361,6 +362,85 @@ async fn decided_request_refused_before_passkey_check() {
     // The refused ceremony was used up all the same.
     let replay = broker.finish_approval(&token, &c1, &older).await;
     assert_eq!(replay.status, StatusCode::GONE, "{}", replay.body);
+}
+
+/// The request expires after the passkey was checked, while the approval is being
+/// recorded. Nobody decided it, so the owner is told that it expired.
+#[tokio::test]
+async fn a_request_expiring_during_its_approval_is_reported_as_expired() {
+    let (broker, _, token) = pending().await;
+    let mut auth = broker.enroll_soft_passkey().await;
+    let begin = broker.begin_approval(&token, Window::M15).await;
+    let (ceremony, credential) = TestBroker::sign(&mut auth, &begin);
+
+    let stall = broker
+        .state()
+        .audit
+        .stall_appends(|event| matches!(event, AuditEvent::Approved { .. }));
+    let (finish, ()) = tokio::join!(
+        broker.finish_approval(&token, &ceremony, &credential),
+        async {
+            stall.until_holding(1).await;
+            broker.clock.advance(600);
+            drop(stall);
+        }
+    );
+    assert_eq!(finish.status, StatusCode::GONE, "{}", finish.body);
+    assert_eq!(
+        finish.json()["error"],
+        "this request expired before it was approved"
+    );
+    assert_eq!(grant_count(&broker).await, 0);
+}
+
+#[tokio::test]
+async fn a_request_decided_before_it_expired_is_still_reported_as_decided() {
+    let (broker, _, token) = pending().await;
+    let mut auth = broker.enroll_soft_passkey().await;
+    broker.clock.advance(599);
+    let begin = broker.begin_approval(&token, Window::M15).await;
+    let (ceremony, credential) = TestBroker::sign(&mut auth, &begin);
+    let denied = broker.deny(&token).await;
+    assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
+    broker.clock.advance(1);
+
+    let finish = broker.finish_approval(&token, &ceremony, &credential).await;
+    assert_eq!(finish.status, StatusCode::CONFLICT, "{}", finish.body);
+    assert_eq!(finish.json()["error"], "this request was already decided");
+}
+
+#[tokio::test]
+async fn approving_for_a_revoked_agent_says_so() {
+    let (broker, _, token) = pending().await;
+    let mut auth = broker.enroll_soft_passkey().await;
+    let begin = broker.begin_approval(&token, Window::M15).await;
+    let (ceremony, credential) = TestBroker::sign(&mut auth, &begin);
+    broker
+        .state()
+        .requests
+        .revoke_agent(&"bot".parse().unwrap())
+        .await
+        .unwrap();
+
+    let finish = broker.finish_approval(&token, &ceremony, &credential).await;
+    assert_eq!(finish.status, StatusCode::CONFLICT, "{}", finish.body);
+    assert_eq!(
+        finish.json()["error"],
+        "the agent that made this request was revoked, so nothing was approved"
+    );
+    assert_eq!(grant_count(&broker).await, 0);
+}
+
+#[tokio::test]
+async fn denying_an_expired_request_says_it_expired() {
+    let (broker, _, token) = pending().await;
+    broker.clock.advance(600);
+    let denied = broker.deny(&token).await;
+    assert_eq!(denied.status, StatusCode::GONE, "{}", denied.body);
+    assert_eq!(
+        denied.json()["error"],
+        "this request expired before it was denied"
+    );
 }
 
 #[tokio::test]

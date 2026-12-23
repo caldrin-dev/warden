@@ -49,7 +49,8 @@ and secure by construction.
    short-lived certificates; relay and proxy credentials never leave the
    broker. Its own identity key (§9) is the one thing it keeps, with one
    exception: a GitHub token, which the agent holds for an hour and which
-   revoking does not recall ([threat model](threat-model.md#github-tokens)).
+   neither revoking nor expiry of the grant recalls
+   ([threat model](threat-model.md#github-tokens)).
 4. Every request, decision and grant, and every use that passes through warden,
    is recorded in an audit log. Certificate logins go straight to the target, so
    only the target's `sshd` logs them.
@@ -253,7 +254,7 @@ The CLI always gets a terminal state: `approved`, `denied`, `expired`,
   request, so the certificate is for that exact key. The grant cannot mint further certificates; the grant id is
   not a bearer credential for issuance. The CLI keeps the key alive for the
   window in a dedicated per-grant ssh-agent process (lifetime = window,
-  socket under a 0700 runtime dir), which later `warden ssh` calls reuse. If
+  socket under a 0700 directory), which later `warden ssh` calls reuse. If
   the key is lost, a new request is needed.
 
 ### 8.2 SSH relay mode
@@ -325,7 +326,16 @@ holds the precise reason.
 (`WARDEN_RELAY_MAX_SESSIONS`, 1 to 1024). Before login, at most 10 connections
 overall and 5 per source address. Behind Tailscale Serve every peer arrives
 from `127.0.0.1`, so the per-address limit acts as a global limit of 5
-connections logging in at once.
+connections logging in at once. Connections that end without a login are also
+paced: 100 at once and then 5 a second per address, 200 at once and then 10 a
+second overall. Beyond that a new connection waits for its turn, in order,
+before the SSH library reads from it, and its 10 s to log in start then. It is
+not refused, because one client in a loop would otherwise take every turn from
+the agents that share its address. At most 20 connections per address and 40
+overall wait at once, counted apart from those logging in, so clients in a
+loop do not hold the login places. With those numbers the longest wait is
+about 4 s. At its turn a connection takes a login place, or is refused if none
+is free. A login gives its turn back.
 
 **Flow control.** warden pulls data out of both SSH connections continuously
 and holds it in byte-bounded queues (2 MiB towards the target, 8 MiB towards
@@ -343,10 +353,11 @@ input to the target not drained` (stall).
 The relay reads each agent's connection ahead of the SSH library, so that
 an agent that disconnects is seen even while the library is held up by a
 target that does not read its input. What is read ahead is bounded: the
-bytes it counts are capped at 64 KiB before the agent has logged in and
+bytes it counts are capped at 4 KiB while the connection waits for its turn,
+64 KiB until the agent has logged in and
 4 MiB after (each chunk counts for at least 128 bytes, covering its
 bookkeeping), so its heap use stays within a small constant factor of that,
-plus a 16 KiB read buffer and at most one partly read 16 KiB chunk per
+plus a read buffer of at most 16 KiB and at most one partly read 16 KiB chunk per
 connection; memory is freed as the library reads it. These bounds are per
 session: with its two queues a session counts for at most 4 + 2 + 8 =
 14 MiB, so the total scales with `WARDEN_RELAY_MAX_SESSIONS` (224 MiB at the
@@ -391,7 +402,8 @@ session start refuses the session too. Session setup is bounded and never
 holds up teardown: the grant lookup at session start is bounded to 1.5 s
 (`grant lookup failed`) and the target item read to 10 s (`target lookup
 failed`), and a stop, revocation or expiry during setup refuses the session
-at once. A session is either refused (one `relay_session_refused`) or
+at once. A setup that fails or is stopped always cuts its connection to the
+target. A session is either refused (one `relay_session_refused`) or
 started and ended (one `relay_session_started`, one
 `relay_session_ended`).
 
@@ -400,13 +412,14 @@ command truncated to 200 characters) is written before any byte reaches the
 target; if it cannot be written the session does not start.
 `relay_session_ended` carries the reason, the bytes moved in each direction
 and the exit status. `relay_session_refused` records a start refused after a
-successful login (the grant or the policy changed), and `relay_login_refused`
+successful login (the grant or the policy changed, or a limit on sessions was reached), and `relay_login_refused`
 a connection that tried to log in and was turned away. Neither holds key
 material. Both are limited per minute: refused sessions to 30 per grant, refused
 logins to 5 per address (per /64 network for IPv6) and 10 overall; the rest are counted in
 `relay_sessions_refused_held` and `relay_logins_refused_held`, one entry a minute.
 Past its daily limit of sessions (1000 by default) a grant's new sessions are
-refused until 00:00 UTC.
+refused until 00:00 UTC. A session is counted once it passed the checks, just before
+`relay_session_started` is written, and is not given back if it then does not open.
 
 **Configuration.** `WARDEN_RELAY_PUBLIC_ADDR` (`host:port`, required for relay
 targets; when unset, requests for relay targets are refused) is the address
@@ -465,7 +478,8 @@ stands now (see "Changes during approval and use" below):
   `/apiary`; a prefix ending in `/` covers what is below it). The path is
   inspected as sent, before URL normalisation, and refused if it has `.` or
   `..` segments, `//`, `;`, `\`, or the encodings `%2e`, `%2f`, `%5c`, `%3b`,
-  `%25`, `%c0`, `%c1` and `%u` (any case). A path the URL parser would rewrite
+  `%25` (any case), a `%` not followed by two hex digits, and escapes that
+  decode to an ASCII control character or not to UTF-8 (overlong forms included). A path the URL parser would rewrite
   is refused too, so the path that was checked is the path that is sent. The
   query string is not restricted.
 - *Method:* one of the item's `methods` (default `GET`) and one of the
@@ -474,15 +488,18 @@ stands now (see "Changes during approval and use" below):
 - *Request headers:* the agent may not set hop-by-hop or framing headers
   (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`,
   `TE`, `Trailer`, `Upgrade`, `Proxy-*`), the header that carries the secret,
-  `Accept-Encoding`, `Range`, `If-Range` (they could make the answer carry the
-  secret compressed or in fragments), the method and URL override headers
+  `Accept-Encoding`, `Range`, `If-Range`, `Request-Range`, `A-IM` (they could make the answer carry the
+  secret compressed or in fragments), `Accept-Charset` and any `charset` but
+  `utf-8` (also `utf8`, `us-ascii`) in `Accept` or `Content-Type` (another encoding of it), the method and URL override headers
   (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`,
   `X-Original-URL`, `X-Rewrite-URL`) or the forwarding and host-override
   headers (`Forwarded`, `Via`, `X-Forwarded-Host`, `-For`, `-Proto`, `-Port`,
   `-Server`, `-Prefix`, `-Uri`, `-Path`, ..., `X-Real-IP`, `X-Host`, `X-Original-*`,
   `X-Rewrite-*`, `X-Envoy-*`, `X-Override-*`) or the client-address headers
-  (`X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `*-Client-IP`). Names and
-  values with CR, LF or NUL are refused.
+  (`X-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `*-Client-IP`). Names are
+  compared with every character but letters and digits read as `-`, so
+  `X_Forwarded_Host` is `X-Forwarded-Host`. Names and values with CR, LF or NUL
+  are refused.
 - *Body:* at most 1 MiB once decoded (the route accepts 2 MiB of JSON).
 
 A refusal is a 400 whose message names the rule, never the secret.
@@ -490,7 +507,17 @@ A refusal is a 400 whose message names the rule, never the secret.
 **The outbound call.** warden sends `Accept-Encoding: identity` and refuses a
 response with any other `Content-Encoding` or a `Transfer-Encoding` other than
 `chunked` or `identity` (502), because redaction cannot see inside compressed
-data. Redirects are **not followed** (a redirect to another origin would carry
+data. A partial answer is refused (502) too, as a secret could be split between two of
+them: status 206 or 226, an `IM` header, a `Content-Type` of
+`multipart/byteranges` or `multipart/x-byteranges`, or a `Content-Range`, unless each one
+names a unit other than `bytes` (`id a..b`) or has PostgREST's form without a unit
+(`0-14/*`, `*/0`): some APIs page with those on ordinary answers. Status 206 is refused
+whatever the unit, because nothing makes a unit the proxy does not know end between two
+values, and a range without a unit can be one of bytes. It also refuses (502) a response whose `Content-Type` declares a charset
+redaction cannot read: anything but UTF-8, a list of charsets that write ASCII as
+ASCII bytes, UTF-16 and UTF-32. Names are compared without punctuation. A response
+that declares none passes, and so does an empty charset, `none`, `null` or
+`undefined`. Redirects are **not followed** (a redirect to another origin would carry
 the header); the 3xx is returned to the agent. No outbound proxy is used and
 nothing is retried. Limits: request body 1 MiB, response body 1 MiB
 (`WARDEN_PROXY_MAX_RESPONSE_BYTES`, at most 64 MiB), 30 s for the whole call,
@@ -506,6 +533,15 @@ Upstream trouble is a 502 or 504 with a fixed message that never quotes
 upstream text. A secret that cannot be written into a header, or an HTTP
 client that cannot be built, is a 500.
 
+**A call that may have taken effect.** The HTTP client reports when TCP and TLS are up,
+just before the request is written. Every failure after that point, a 500 of the
+broker's own included, says that the call may have taken effect, to the agent and in the
+audit entry's outcome. No failure before it does: there was no connection to send the
+request on. The failure itself cannot tell, as a time limit can pass on either side. The
+broker errs towards saying it: a connection that breaks before the request is written
+counts as sent. A task that died says it too, as nobody knows how far it had come. The
+method makes no difference, because the broker cannot know what a request does.
+
 **TLS.** Strict verification with hostname checking always on, and no leaf
 pinning. By default the system roots are used. If the item has `ca_pem`,
 **only** those CA certificates are trusted (they replace the default roots,
@@ -519,7 +555,13 @@ unpadded), including base64 inside a larger base64 blob at any of the three
 byte alignments; and, per character, the percent-encoded form (either hex
 case), `+` for a space, JSON `\/`, `\"`, `\\` and `\u00hh`, and HTML `&amp;`,
 `&quot;`, `&lt;`, `&gt;`, `&apos;`, `&#NN;` and `&#xHH;`, mixed freely within
-one occurrence. Overlapping matches merge into one marker. A header whose name
+one occurrence. Data with NUL bytes is also read as UTF-16 and UTF-32, in either
+byte order and from any offset, whatever charset the response declares, and every
+form above is replaced there too. Percent-encoded UTF-16 and UTF-32 bytes of the
+values themselves are matched as well; base64 of such bytes is not, and neither is
+an occurrence written half in one of these charsets and half in another or in plain
+bytes, or one converted to these charsets twice. The marker is always ASCII, so wide
+text after one can be unreadable. Overlapping matches merge into one marker. A header whose name
 contains the secret is dropped (the name cannot be redacted into a valid one)
 and counted; names are matched ASCII-case-insensitively, because the HTTP
 stack lowercases them. Hop-by-hop response headers and `Content-Length` are
@@ -545,7 +587,8 @@ CA), or the secret is gone or invalid, the call is a 409
 (`policy changed; request access again`) and the agent must request again. A
 grant that is revoked or expires while a call is in flight yields a 409
 (`grant revoked during the call` or `grant expired during the call`), and the
-call stops. The window and the secret value are not part of the digest.
+call stops. If it was still connecting, nothing was sent, and the message is that of a
+call refused at the start (`grant revoked` or `grant expired`). The window and the secret value are not part of the digest.
 
 **Ending a call in flight.** Each call holds a slot among the calls in flight,
 as a relay session holds its registration. Revoking a grant or an agent commits
@@ -566,16 +609,19 @@ cannot undo what the upstream has already done with it.
 (`WARDEN_PROXY_MAX_CALLS_PER_DAY`), counted in the database after `proxy::check` passes
 and just before `proxy_call_started` is written. Past it the call is a 429 until
 00:00 UTC, with a `proxy_call_limit_reached` entry and one notification a day per grant
-(`proxy_call_limit_notified`). Calls refused before they start use none of it.
+(`proxy_call_limit_notified`). Calls refused by the checks before that point use none of
+it. A call counted and then not sent (its start could not be recorded, its grant ended
+meanwhile, the API could not be reached) is not given back: the limit bounds the entries
+in the log, and this call may have written them.
 
 **Audit.** `proxy_call_started` is written **before** the request is sent; if
 it cannot be written, the call is refused and nothing is sent. `proxy_call` is
 written after the call ends, whatever the outcome; if that write fails, the
 agent gets a 500 and no response. It records: grant, method, origin and path
 (never the query string, which may carry the agent's own data), status,
-response size, redaction count and outcome. If the broker stopped the call, the
-entry also has `aborted` (`revoked`, `expired` or `grant_state_unavailable`), the
-status and size are as far as the answer had come, and it is written like a
+response size, redaction count and outcome. For a call that failed, was refused its
+answer or was stopped, status and size are as far as the answer had come. If the broker stopped the call, the
+entry also has `aborted` (`revoked`, `expired` or `grant_state_unavailable`), and it is written like a
 revocation's entry: stored in the database first, so the log can neither delay the
 agent's answer nor lose it. The secret never appears. The call
 runs on its own task, so an agent that disconnects can neither stop it halfway
@@ -627,11 +673,12 @@ agent, in one of two ways:
   enrolled with `warden-server agent add <name> --public-key '<line>'`. The
   SSHSIG covers the broker's audience, the agent, method, request target,
   timestamp, a single-use nonce and the body's SHA-256. The broker checks the
-  headers (any other `Warden-*` name is reserved and refused), the agent, the
+  headers (any other `Warden-*` name is reserved and refused), that the key in
+  the signature is enrolled and its agent not revoked, the
   clock (±60 s), the body (within the route's size limit, 413, and within
   a time that scales with that limit, the larger of 10 s and the limit at
   128 KiB/s: 10 s for 16 KiB, 16 s for the 2 MiB of a proxied call; 408),
-  the signature and then the nonce, in that
+  the signature and that the key is the named agent's, and then the nonce, in that
   order; it records a nonce only once the signature
   verified, keeps it 10 minutes and sweeps it with the request sweeper. A
   key in hardware cannot be copied off the agent's machine, a key in a file can,
@@ -705,6 +752,18 @@ unless a revoke is in progress, and only once for a given set of grants
 (remembered in session storage), so a reload cannot loop. The script builds
 the area with DOM text nodes only, never HTML from the answer.
 
+While the server's clock cannot be read as a date, the Access, Pending, History and
+Automatic approvals pages open with a warning that says so and what still works. Access
+then lists every grant not revoked, those that end last first and 100 at most, with
+the date each was set to end instead of the time left, and Pending every request not
+decided, with Deny only. A grant whose record cannot be read, such as an old one of a
+kind no longer known, is listed with its agent and Revoke alone, and logged. Rules can
+be paused or removed, but not added, changed or enabled. `/grants/live` and `/pending/live` carry `clock_wrong` while
+it is wrong: when that no longer matches the page, Access reloads and Pending takes its `main` from the
+server, with the buttons resting for a moment as for a new card. What was revoked or
+decided meanwhile has no time of its own, and History says "while the server's clock
+was wrong", also after the repair.
+
 A call is listed with the method and path its `proxy_call` audit entry
 records, from one sanitization: the path never carries userinfo, query string
 or fragment, and is `invalid` when the URL does not parse or is longer than
@@ -731,7 +790,9 @@ fetched from `/pending` itself, so all markup comes from the server, and goes at
 end, with its buttons disabled for its first second. Messages are overlaid at the
 bottom and take the taps on them, and a tap or the Escape key dismisses one. A plain
 "Denied." fades after 8 s; a warning stays. When one goes, the buttons it may have
-covered are disabled for a second too. No refresh moves focus or scrolls. The list says
+covered are disabled for a second too. No refresh scrolls, and one moves focus only
+when it replaces all of `main`, as when the server's clock goes wrong: back to the same
+details or the same Deny, else to the title. The list says
 so when polling or a refresh fails, or polling has stopped. The empty state polls as well, and what a denial said
 survives onto it. Without script, the page is what the server rendered. No refresh ever
 replaces a token: only pressing Approve… does.
@@ -779,9 +840,17 @@ warden reads policy from Connect on each request; an item without required
 fields is unusable (fail closed). Only the owner, in 1Password, can change
 where a secret may go.
 
-Only the vault id is cached. When Connect answers 404 for a vault-scoped
-request, warden resolves the vault by name again (concurrent callers share
-one lookup) and, if the vault now has a different id, repeats the request
+No item is cached, only the public half of the commit signing key, for a minute and
+only to show it to agents: each signature reads the items. The vault id is
+cached for a minute, so a vault that was renamed or
+replaced stops serving policy. When a lookup gets no answer from Connect (no
+connection, a cut answer or a server error), the id is used until five minutes
+after Connect last gave it, and the lookup is retried every 15 seconds. Any other
+failed lookup drops the id at once. A name that several visible vaults have
+resolves to none of them. Concurrent callers share one lookup, and its failure
+too, so an outage does not make them wait one after another. When Connect
+answers 404 for a vault-scoped request, warden resolves the vault by name
+again and, if the vault now has a different id, repeats the request
 once with it. A 404 for a missing item in an unchanged vault, a vault that
 no longer resolves, or a second 404 is reported as unavailable: no retry loop.
 
@@ -798,7 +867,13 @@ no longer resolves, or a second 404 is reported as unavailable: no retry loop.
   while the server runs, under a file lock, so there is one chain. Opening the
   log verifies it without the lock up to its last complete line, then takes the
   lock only to verify what was appended since and repair a torn tail; both read
-  one line at a time.
+  one line at a time. Each append checks the same way that the file still holds
+  the last entry this process knows, and refuses to add to one that was cut,
+  changed or replaced. The number and hash of the last entry are also stored in
+  the database after each append, and opening and appending check that the log
+  holds that entry, so a restart does not forget a cut. The log is written first
+  and may be ahead of the database, never behind. `warden-server audit accept`
+  takes another log on the owner's word.
 
 ## 12. State
 

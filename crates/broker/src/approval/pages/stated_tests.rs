@@ -144,7 +144,7 @@ fn a_hostile_label_is_escaped_on_every_page() {
         assert!(!html.contains("<script>x"), "{name}");
         assert!(!html.contains("<img"), "{name}");
         assert!(
-            html.contains(&format!("<bdi>{ESCAPED_LABEL}</bdi>")),
+            html.contains(&format!(r#"<bdi class="said">{ESCAPED_LABEL}</bdi>"#)),
             "{name}: the label must be isolated"
         );
     }

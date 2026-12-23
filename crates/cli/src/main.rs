@@ -15,6 +15,7 @@ mod guidance;
 mod hook;
 mod http;
 mod install;
+mod interruption;
 mod list;
 mod login;
 mod prime;
@@ -22,6 +23,7 @@ mod recover;
 mod release;
 mod request;
 mod request_context;
+mod revoke;
 mod setup_claude;
 mod setup_git;
 mod setup_github;
@@ -33,13 +35,15 @@ mod ssh_config;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 use clap::Parser;
+use warden_broker_proto::Id;
 use warden_broker_proto::doctor::EXIT_NOTHING_FAILED;
+use warden_broker_proto::output::{self, Stream, eprintln, print};
 
 use crate::cli::{Cli, Cmd, GithubCmd, HookCmd, ReleaseCmd, RequestKind, SetupWhat};
 use crate::client::Client;
-use crate::commands::{HttpCall, revoke, run_http, run_setup_git, run_ssh, status};
+use crate::commands::{HttpCall, run_http, run_setup_git, run_ssh, status};
 use crate::config::Config;
 use crate::login::{KeyLogin, login, login_with_key};
 use crate::request::{
@@ -97,8 +101,37 @@ impl std::fmt::Display for Exit {
 
 impl std::error::Error for Exit {}
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// Print `message` as a line on stderr.
+fn tell(message: &str) {
+    eprintln!("{message}");
+}
+
+/// Print `report`, which says what was done under `grant`, on stdout.
+///
+/// # Errors
+/// If it cannot be written for another reason than a reader that left. The error
+/// has the report, so that an agent does not repeat the work or ask the owner again.
+fn tell_done(report: &str, grant: &Id) -> Result<()> {
+    output::report(format_args!("{report}"))
+        .map_err(|e| anyhow!(guidance::done_but_not_written(report, grant, &e)))
+}
+
+fn main() -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("warden: cannot start: {e}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    let code = runtime.block_on(start());
+    // Dropping the runtime would wait for a thread that is still blocked, as on a
+    // Keychain prompt, a lock or a name lookup, though nothing needs its result.
+    runtime.shutdown_background();
+    code
+}
+
+async fn start() -> ExitCode {
     // Called by git as its signing program, with `ssh-keygen`'s arguments.
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if git_signing::is_program_call(&args) {
@@ -116,7 +149,7 @@ async fn main() -> ExitCode {
         cleanup_state(unix_now());
     }
     match run(cli.command).await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => ExitCode::from(output::exit_code(0)),
         Err(e) => {
             let code = e
                 .downcast_ref::<Exit>()
@@ -130,13 +163,12 @@ async fn main() -> ExitCode {
 /// Prints what the parser has to say and gives the exit code: 0 for the help
 /// and version output it reports as errors, and otherwise [`EXIT_USAGE`].
 fn parse_failure_exit(e: &clap::Error) -> ExitCode {
-    // A failed write to stdout or stderr leaves nowhere to report it, and the
-    // exit code still says what happened.
-    let _ = e.print();
     if e.use_stderr() {
+        Stream::Stderr.check(e.print());
         ExitCode::from(EXIT_USAGE)
     } else {
-        ExitCode::SUCCESS
+        Stream::Stdout.check(e.print());
+        ExitCode::from(output::exit_code(0))
     }
 }
 
@@ -156,7 +188,8 @@ const fn runs_housekeeping(cmd: &Cmd) -> bool {
 fn cleanup_state(now: i64) {
     let failures: Vec<String> = [
         agent::cleanup_expired(now),
-        http::cleanup_expired(now, &mut std::io::stderr().lock()),
+        // A warning nobody can read does not stop the cleaning.
+        http::cleanup_expired(now, &mut Stream::Stderr),
     ]
     .into_iter()
     .filter_map(Result::err)
@@ -199,15 +232,7 @@ async fn run(cmd: Cmd) -> Result<()> {
             login_with_key(login).await
         }
         Cmd::Request { kind } => run_request(kind).await,
-        Cmd::Setup {
-            what: SetupWhat::Git { local },
-        } => run_setup_git(local).await,
-        Cmd::Setup {
-            what: SetupWhat::Github,
-        } => setup_github::run(),
-        Cmd::Setup {
-            what: SetupWhat::Claude { dry_run },
-        } => setup_claude::run(dry_run),
+        Cmd::Setup { what } => run_setup(what).await,
         Cmd::Github { what } => run_github(what).await,
         Cmd::Http {
             secret,
@@ -261,7 +286,24 @@ async fn run(cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Status => status().await,
-        Cmd::Revoke { grant } => revoke(&grant).await,
+        Cmd::Revoke {
+            grant,
+            session,
+            other_session,
+        } => revoke::revoke(&grant, session, other_session).await,
+    }
+}
+
+/// `warden setup`: points a program of this machine at warden.
+async fn run_setup(what: SetupWhat) -> Result<()> {
+    match what {
+        SetupWhat::Git { local } => run_setup_git(local).await,
+        SetupWhat::Github { local, undo } => match (local, undo) {
+            (_, true) => setup_github::local::undo(),
+            (true, false) => setup_github::local::run(),
+            (false, false) => setup_github::run(),
+        },
+        SetupWhat::Claude { dry_run } => setup_claude::run(dry_run),
     }
 }
 

@@ -6,9 +6,10 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ParseError;
+use crate::free_text::{FreeTextCheck, check_new_free_text, check_stored_free_text};
 use crate::github_permissions::{GrantedPermissions, PermissionSet};
 use crate::release::RepoName;
-use crate::{FreeTextCheck, ParseError, check_new_free_text, check_stored_free_text};
 
 /// The most repositories one request or grant may name.
 pub const MAX_REPOSITORIES: usize = 10;
@@ -29,6 +30,12 @@ pub const OLD_CLIENT: &str = "this warden CLI predates repository-scoped GitHub 
 pub const REPOSITORY_UNREACHABLE: &str = "GitHub would not issue a token for this repository: \
                                           the App may no longer reach it, or it was deleted \
                                           or replaced";
+
+/// What the broker says when GitHub will not issue a token because the App's
+/// installation no longer holds permissions the grant was approved with. They
+/// follow, as `name:level` joined with `,`.
+pub const INSTALLATION_LOST: &str = "GitHub would not issue a token with this grant's \
+                                     permissions: the App's installation no longer holds ";
 
 /// What the broker says when two active grants approved with the same extra
 /// permissions cover the repository, which approving never leaves, so that it cannot

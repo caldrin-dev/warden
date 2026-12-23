@@ -5,7 +5,7 @@ use super::{
     intent::Action,
     requests::{self, Entry},
 };
-use crate::{AppState, commit_signing, policy::check_separate_from_ca, proxy};
+use crate::{AppState, commit_signing, proxy};
 use axum::body::Bytes;
 mod git;
 mod github;
@@ -145,9 +145,7 @@ pub(super) async fn run(
 
 async fn sign(grant: &Use<'_>, bytes: Bytes) -> Result<Value, Failure> {
     let parsed = commit_signing::payload::parse(&bytes).map_err(|_| Failure::Invalid)?;
-    let backend = grant.state.backend.as_ref();
-    let key = backend.commit_signing_key().await?;
-    check_separate_from_ca(backend, &key).await?;
+    let key = grant.state.backend.commit_signing_key_of_its_own().await?;
     let policy = key.policy()?;
     if policy.destination_digest() != grant.entry.destination {
         return Err(Failure::Denied);
@@ -224,7 +222,7 @@ async fn api(
         &secret,
         prepared,
         &limits,
-        &proxy::CallProgress::default(),
+        &std::sync::Arc::default(),
     )
     .await
     .map_err(|_| Failure::Unavailable)?;

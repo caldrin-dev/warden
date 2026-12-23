@@ -1,4 +1,4 @@
-# Fuzz targets, run with cargo-fuzz: see "Fuzzing" in AGENTS.md. The empty
+# Fuzz targets, run with cargo-fuzz: see AGENTS.md here. The empty
 # [workspace] keeps this crate out of the main workspace, so workspace builds,
 # tests and the image never compile it. It has its own Cargo.lock, which the
 # crate-age check and `cargo deny` cover as well.
@@ -21,6 +21,12 @@ unsafe_code = "forbid"
 [lints.clippy]
 all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
+# A lint is silenced only with #[expect], which fails once it is no longer needed,
+# and only with its reason.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
 
 [dependencies]
 base64 = "0.23.1"
@@ -107,6 +113,13 @@ bench = false
 [[bin]]
 name = "hook_check"
 path = "fuzz_targets/hook_check.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_config"
+path = "fuzz_targets/git_config.rs"
 test = false
 doc = false
 bench = false

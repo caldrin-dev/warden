@@ -35,8 +35,8 @@ use warden_broker_proto::DelegateName;
 
 use crate::agents::key_hash;
 use crate::audit::{AuditError, AuditEvent, AuditLog};
-use crate::requests::revocation::commit_with_entries;
 use crate::requests::{RequestError, begin, note_if_not_applied, record};
+use crate::requests::{StoredEntries, revocation::commit_with_entries};
 
 /// Prefix of every delegate token.
 const TOKEN_PREFIX: &str = "wdd_";
@@ -188,13 +188,17 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<DelegateInfo>, DelegateError>
 /// Revoke a delegate at `now`: its token stops working at once. The
 /// [`AuditEvent::DelegateRevoked`] entry is stored in the same transaction and
 /// written to the log later (see [`crate::requests::write_entries`]), so the
-/// log can neither stop the revocation nor lose its entry.
+/// log can neither stop the revocation nor lose its entry. Returns which entry that is.
 ///
 /// # Errors
 /// [`DelegateError::Unknown`] if no such delegate exists;
 /// [`DelegateError::Revoked`] if it was revoked already (nothing changes);
 /// storage failures, which mean it did not happen.
-pub async fn revoke(pool: &SqlitePool, name: &DelegateName, now: i64) -> Result<(), DelegateError> {
+pub async fn revoke(
+    pool: &SqlitePool,
+    name: &DelegateName,
+    now: i64,
+) -> Result<StoredEntries, DelegateError> {
     let mut tx = begin(pool).await?;
     let revoked: Option<Option<i64>> =
         sqlx::query_scalar("SELECT revoked FROM delegates WHERE name = ?")

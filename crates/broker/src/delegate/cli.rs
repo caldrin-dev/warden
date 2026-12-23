@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result};
 use clap::Subcommand;
 use sqlx::SqlitePool;
 use warden_broker_proto::DelegateName;
+use warden_broker_proto::output::{eprintln, println};
 
 use crate::requests::{Clock as _, SystemClock};
 use crate::server_cli::{open_audit, record_revocation};
@@ -52,7 +53,7 @@ pub async fn run(
             std::io::stdin().lock().take(66).read_to_end(&mut input)?;
             let digest = std::str::from_utf8(input.strip_suffix(b"\n").unwrap_or(&input))
                 .map_err(|_| super::DelegateError::InvalidDigest)?;
-            let audit = open_audit(&audit_path?).await?;
+            let audit = open_audit(&audit_path?, pool).await?;
             super::add_audited(pool, &audit, &name, digest, now)
                 .await
                 .with_context(|| format!("adding delegate {name}"))?;
@@ -78,11 +79,11 @@ pub async fn run(
         }
         DelegateCommand::Revoke { name } => {
             // Stop access first: nothing about the audit log can prevent this.
-            super::revoke(pool, &name, now)
+            let entries = super::revoke(pool, &name, now)
                 .await
                 .with_context(|| format!("revoking delegate {name}"))?;
             eprintln!("delegate {name} revoked");
-            record_revocation(pool, audit_path, &format!("delegate {name}")).await;
+            record_revocation(pool, audit_path, &entries, &format!("delegate {name}")).await;
         }
     }
     Ok(())

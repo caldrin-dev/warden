@@ -10,26 +10,34 @@
 //! audit log.
 //!
 //! GitHub has no conditional publish, so a write can land between the checks and
-//! the publish. Afterwards the broker compares the files the release was published
-//! with, as GitHub's answer to the publish lists them, and the tag, with what it
-//! checked; when they differ it records `release_published_changed`, tells the
-//! owner and refuses the call, although the release is published.
+//! the publish. The publish sets the approved tag name itself. Afterwards the
+//! broker compares the release's tag name, the files it was published with and the
+//! tag with what it checked; when they differ it records `release_published_changed`,
+//! tells the owner and refuses the call, although the release is published.
+//!
+//! An error from the publish does not say that GitHub did nothing, so the broker then
+//! reads the release again: one that is public takes the same path as any other, and
+//! when that cannot be found out it records `release_publish_unconfirmed` and tells
+//! the owner.
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
+use warden_broker_proto::AgentName;
 use warden_broker_proto::release::{PublishResponse, ReleaseTarget};
-use warden_broker_proto::{AgentName, Id};
 
 use super::manifest::{NO_DRAFT, PUBLISHED};
-use super::{Ready, claim, github_failed, prepare, record_refusal, record_start, refused};
+use super::{
+    Progress, Ready, Recorded, StepError, StepFailure, claim, connect, end, end_grant_if_done,
+    github_failed, prepare, record_start, refused, supervised,
+};
 use crate::AppState;
 use crate::api::{ApiJson, Failure};
 use crate::audit::AuditEvent;
-use crate::github_release::{Asset, Release, ReleaseClient};
+use crate::github_release::{Asset, GithubError, ReleaseClient, ReleaseState};
 use crate::identity::AuthedAgent;
 use crate::policy::ReleaseSigningKey;
-use crate::requests::{ActiveRelease, RecordedManifest, ReleaseStep, RequestError};
+use crate::requests::{ActiveRelease, RecordedManifest, ReleaseStep};
 
 /// The tag is missing, is on another commit, or is not the release key's signed
 /// annotated tag.
@@ -41,13 +49,10 @@ const MANIFEST_NOT_SIGNED: &str = "the manifest has not been signed";
 const FILES_DIFFER: &str = "the draft's files are not the ones signed";
 /// GitHub gave no digest for one of the two files, so they cannot be compared.
 const NO_DIGESTS: &str = "GitHub did not report the files' digests";
-/// The release was published, but not as it was checked.
-/// A 409, not a 5xx: the step is done, and calling again cannot help.
-const PUBLISHED_CHANGED: &str = "the release was published, but its files or tag changed after \
-                                 they were checked; do not call again, tell the owner";
 
 /// What can differ after the publish, as the audit entry and the owner's notice
 /// say it.
+const TAG_NAME_CHANGED: &str = "its tag name is not the one approved";
 const FILES_CHANGED: &str = "its manifest or signature is not the one signed";
 const TAG_CHANGED: &str = "its tag is not the one checked";
 const TAG_UNREADABLE: &str = "its tag could not be read back";
@@ -62,24 +67,15 @@ pub(in crate::api) async fn publish(
 ) -> Result<Json<PublishResponse>, Failure> {
     let body = body.map(|ApiJson(target)| target);
     let key = identity.map(|axum::Extension(id)| id.0);
-    tokio::spawn(audited(state, agent, key, body))
-        .await
-        .map_err(|_| Failure::Request(RequestError::Internal("release step task failed")))?
-        .map(Json)
-}
-
-async fn audited(
-    state: AppState,
-    agent: AgentName,
-    key: Option<String>,
-    body: Result<ReleaseTarget, Failure>,
-) -> Result<PublishResponse, Failure> {
-    let mut grant_id = None;
-    let result = run(&state, &agent, key.as_deref(), body, &mut grant_id).await;
-    if let Err(failure) = &result {
-        record_refusal(&state, &agent, ReleaseStep::Publish, grant_id, failure).await;
-    }
-    result
+    supervised(
+        state,
+        agent,
+        ReleaseStep::Publish,
+        |state, agent, progress| async move {
+            run(&state, &agent, key.as_deref(), body, &progress).await
+        },
+    )
+    .await
 }
 
 /// Whether the draft's `assets` hold `name` with the digest `sha256`, once.
@@ -142,18 +138,32 @@ async fn check_tag(
         .ok_or_else(|| refused(StatusCode::CONFLICT, TAG_NOT_IN_PLACE))
 }
 
-/// What differs between the release as published and what was checked before:
-/// the two files the manifest step attached, as `published` lists them, and the
-/// tag object `tag_object`.
+/// What the broker checked before the publish, to compare the published release with.
+struct Checked<'a> {
+    /// The manifest's file name and the digests recorded for it, when the grant has a
+    /// manifest step.
+    manifest: Option<(&'a str, RecordedManifest)>,
+    /// The id of the tag object.
+    tag_object: String,
+}
+
+/// What differs between the release as published and what was checked before: its
+/// tag name, the two files the manifest step attached, as `published` lists them, and
+/// the tag object.
 async fn changed_since_checked(
     github: &ReleaseClient<'_>,
     release: &ActiveRelease,
-    published: &Release,
-    manifest: Option<(&str, &RecordedManifest)>,
-    tag_object: &str,
+    published: &ReleaseState,
+    checked: &Checked<'_>,
 ) -> Option<&'static str> {
-    if let Some((name, recorded)) = manifest
-        && check_files(&published.assets, name, recorded).is_err()
+    if !published.has_tag_name {
+        return Some(TAG_NAME_CHANGED);
+    }
+    if let Some((name, recorded)) = &checked.manifest
+        && published
+            .assets
+            .as_deref()
+            .is_none_or(|assets| check_files(assets, name, recorded).is_err())
     {
         return Some(FILES_CHANGED);
     }
@@ -165,9 +175,90 @@ async fn changed_since_checked(
         read => read,
     };
     match read {
-        Ok(Some(tag)) if tag.object_sha == tag_object => None,
+        Ok(Some(tag)) if tag.object_sha == checked.tag_object => None,
         Ok(_) => Some(TAG_CHANGED),
         Err(_) => Some(TAG_UNREADABLE),
+    }
+}
+
+/// What became of a publish that GitHub did not confirm.
+enum Outcome {
+    /// The release is public.
+    Published(ReleaseState),
+    /// It is still a draft, and stays one.
+    Draft,
+    /// It could not be read.
+    Unknown,
+}
+
+/// Read the release with the id `id` until it says what became of its publish, which
+/// failed with `error`.
+///
+/// The statuses with which GitHub refuses a publish are its decision, so one read that
+/// shows a draft settles it. After any other error GitHub may still be at work: only a
+/// draft at the last read, after all the waits, was not published. When the step's time
+/// is over before that, nobody knows.
+async fn settle(
+    state: &AppState,
+    github: &ReleaseClient<'_>,
+    release: &ActiveRelease,
+    id: u64,
+    error: &GithubError,
+) -> Outcome {
+    let refused = matches!(
+        error,
+        GithubError::Refused(
+            StatusCode::UNAUTHORIZED
+                | StatusCode::FORBIDDEN
+                | StatusCode::UNPROCESSABLE_ENTITY
+                | StatusCode::TOO_MANY_REQUESTS
+        )
+    );
+    let mut outcome = Outcome::Unknown;
+    for wait in state.github.reread_waits() {
+        if github.in_time(tokio::time::sleep(*wait)).await.is_err() {
+            return Outcome::Unknown;
+        }
+        outcome = match github.release_state(id, &release.grant().tag).await {
+            Ok(found) if !found.draft => return Outcome::Published(found),
+            Ok(_) if refused => return Outcome::Draft,
+            Ok(_) => Outcome::Draft,
+            Err(_) => Outcome::Unknown,
+        };
+    }
+    outcome
+}
+
+/// Publish the draft with the id `draft`: the release as it is once public, or how the
+/// step failed. The call that publishes has a limit of its own, so that the time of the step
+/// still allows every read of [`settle`].
+async fn publish_draft(
+    state: &AppState,
+    agent: &AgentName,
+    github: &ReleaseClient<'_>,
+    release: &ActiveRelease,
+    draft: u64,
+    progress: &Progress,
+) -> Result<ReleaseState, StepFailure> {
+    let publishing = github.publish(draft, &release.grant().tag);
+    let answered = tokio::time::timeout(state.github.step_limits().publish, publishing).await;
+    let error = match answered.unwrap_or(Err(GithubError::Unreachable)) {
+        Ok(published) => return Ok(published),
+        Err(error) => error,
+    };
+    // The error's text is fixed and carries nothing GitHub said.
+    tracing::warn!(agent = %agent, grant = %release.grant_id(), error = %error, "GitHub did not confirm a publish; reading the release again");
+    match settle(state, github, release, draft, &error).await {
+        Outcome::Published(published) => Ok(published),
+        Outcome::Draft => Err(StepFailure::NotPublished),
+        Outcome::Unknown => {
+            state
+                .requests
+                .release_publish_unconfirmed(agent, release)
+                .await;
+            progress.recorded(Recorded::Outcome);
+            Err(StepFailure::PublishUnconfirmed)
+        }
     }
 }
 
@@ -176,31 +267,32 @@ async fn run(
     agent: &AgentName,
     authenticated_key: Option<&str>,
     body: Result<ReleaseTarget, Failure>,
-    seen: &mut Option<Id>,
-) -> Result<PublishResponse, Failure> {
+    progress: &Progress,
+) -> Result<PublishResponse, StepError> {
     let step = ReleaseStep::Publish;
-    let (target, Ready { release, key, app }) =
-        prepare(state, agent, authenticated_key, body, step, seen).await?;
+    let (target, ready) = prepare(state, agent, authenticated_key, body, step, progress).await?;
+    let Ready {
+        release,
+        key,
+        app,
+        claim_by,
+    } = ready;
     let grant = release.grant();
-    let now = state.clock.now();
 
     // Read-only checks, before the step is claimed.
-    let github = ReleaseClient::connect(&state.github, &app, &grant.repository, now)
-        .await
-        .map_err(|e| github_failed(agent, step, &e))?;
-    drop(app);
+    let github = connect(state, agent, &release, app, step, claim_by).await?;
     let draft = github
         .release_for_tag(&grant.tag)
         .await
         .map_err(|e| github_failed(agent, step, &e))?
         .ok_or_else(|| refused(StatusCode::CONFLICT, NO_DRAFT))?;
     if !draft.draft {
-        return Err(refused(StatusCode::CONFLICT, PUBLISHED));
+        return Err(refused(StatusCode::CONFLICT, PUBLISHED).into());
     }
     // The key checks the tag below and is not needed after that.
     let tag_object = check_tag(state, agent, &github, &release, &key).await?;
     drop(key);
-    let recorded = match &grant.steps.manifest {
+    let manifest = match &grant.steps.manifest {
         Some(name) => {
             let recorded = state
                 .requests
@@ -212,14 +304,34 @@ async fn run(
         }
         None => None,
     };
-    claim(state, agent, &target, &release, step).await?;
-    record_start(state, agent, &release, step, None).await?;
+    let checked = Checked {
+        manifest,
+        tag_object,
+    };
+    let github = claim(state, agent, &target, &release, step, github, progress).await?;
+    let draft = draft.id;
+    let published =
+        publish_claimed(state, agent, &github, &release, draft, &checked, progress).await;
+    end(state, agent, &release, step, published, progress).await
+}
 
-    let published = github
-        .publish(draft.id, &grant.tag)
-        .await
-        .map_err(|e| github_failed(agent, step, &e))?;
-    state
+/// Publish the draft with the id `draft` once the publish step of `release` is claimed,
+/// record it, end the grant, and compare the release with what was `checked`.
+async fn publish_claimed(
+    state: &AppState,
+    agent: &AgentName,
+    github: &ReleaseClient<'_>,
+    release: &ActiveRelease,
+    draft: u64,
+    checked: &Checked<'_>,
+    progress: &Progress,
+) -> Result<PublishResponse, StepFailure> {
+    record_start(state, agent, release, ReleaseStep::Publish, None).await?;
+    let published = publish_draft(state, agent, github, release, draft, progress).await?;
+    let grant = release.grant();
+    // The release is public whatever happens to this entry: the check below must run
+    // and reach the owner even when it cannot be written.
+    let recorded_publish = state
         .audit
         .append(AuditEvent::ReleasePublished {
             grant_id: release.grant_id().clone(),
@@ -227,23 +339,27 @@ async fn run(
             repository: grant.repository.clone(),
             tag: grant.tag.clone(),
         })
-        .await
-        .map_err(RequestError::from)?;
-    // If this fails the grant simply runs out its window, which gives no step back.
-    if let Err(e) = state.requests.end_if_done(release.grant_id(), now).await {
-        tracing::warn!(error = %e, "could not end the release grant");
+        .await;
+    match &recorded_publish {
+        Ok(()) => progress.recorded(Recorded::Published),
+        Err(e) => {
+            tracing::error!(grant = %release.grant_id(), error = %e, "could not audit a published release");
+        }
     }
-    let manifest = recorded.as_ref().map(|(name, recorded)| (*name, recorded));
-    if let Some(reason) =
-        changed_since_checked(&github, &release, &published, manifest, &tag_object).await
-    {
+    end_grant_if_done(state, release).await;
+    if let Some(reason) = changed_since_checked(github, release, &published, checked).await {
         tracing::error!(agent = %agent, grant = %release.grant_id(), reason, "a release was published unlike it was checked");
         state
             .requests
-            .release_published_changed(agent, &release, reason)
+            .release_published_changed(agent, release, reason)
             .await;
-        return Err(refused(StatusCode::CONFLICT, PUBLISHED_CHANGED));
+        progress.recorded(Recorded::Outcome);
+        return Err(StepFailure::PublishedChanged);
     }
+    if recorded_publish.is_err() {
+        return Err(StepFailure::PublishedUnrecorded);
+    }
+    progress.recorded(Recorded::Outcome);
     tracing::info!(agent = %agent, grant = %release.grant_id(), "release published");
     Ok(PublishResponse {
         grant_id: release.grant_id().clone(),

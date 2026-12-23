@@ -9,15 +9,21 @@
 use sqlx::Row as _;
 use warden_broker_proto::{AgentName, CommitSigningGrant, GrantAccess, Id};
 
+use super::transition::detached;
 use super::{RequestError, Requests, parse};
 use crate::audit::{AuditEvent, bounded_text};
+use crate::kept::Kept;
 use crate::notify::Doorbell;
-use crate::policy::{CommitSigningPolicy, PolicyError, check_separate_from_ca};
+use crate::policy::{CommitSigningPolicy, PolicyError, check_separate_from_other_keys};
 
 /// Signatures per grant per UTC day, unless the server says otherwise. Far more than
 /// rebases need, and small enough that a looping agent cannot fill the audit log's
 /// disk in the life of a grant.
 pub const SIGNATURES_PER_DAY: u32 = 5000;
+
+/// The public half of the commit signing key, as last read for an agent. Never the
+/// private key. Only agents wait for its read, never an approval.
+pub(super) type KnownKey = Kept<Result<CommitSigningPolicy, PolicyError>>;
 
 /// A usable commit signing grant.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,28 +132,43 @@ impl Requests {
         }
     }
 
-    /// The commit signing policy as it is now.
+    /// The commit signing policy, as [`Kept`] for a short time: reading it means
+    /// reading the private key, which an agent must not be able to cause at will. Only
+    /// for showing the public key: signing and approving read the key itself.
     ///
     /// # Errors
     /// [`RequestError::Rejected`] if no key is configured,
     /// [`RequestError::Unavailable`] if it cannot be read.
-    pub async fn commit_signing_policy(&self) -> Result<CommitSigningPolicy, RequestError> {
-        let key = self.backend.commit_signing_key().await?;
-        Ok(key.policy()?)
+    pub(crate) async fn known_commit_signing_policy(
+        &self,
+    ) -> Result<CommitSigningPolicy, RequestError> {
+        let this = self.clone();
+        detached(async move {
+            let read = async { this.backend.commit_signing_key().await?.policy() };
+            let known = this
+                .signing_key
+                .get_or_read(this.clock.as_ref(), Result::is_ok, read);
+            Ok(known.await?)
+        })
+        .await
     }
 
     /// The commit signing policy, if a grant may be approved under it: not if the key
-    /// is also the SSH CA key. A grant is bound to the key it was approved for, so
-    /// this is checked for as long as any grant can come to use a key.
+    /// is also the SSH CA key or a release signing key. A grant is bound to the key it
+    /// was approved for, so it cannot come to use another one. A release item can still
+    /// gain this key later, which each signature checks.
     ///
     /// # Errors
-    /// [`RequestError::Rejected`] if there is no key or it is the CA key, and
-    /// [`RequestError::Unavailable`] if either key cannot be read.
+    /// [`RequestError::Rejected`] if there is no key, or it is not known to be a key of
+    /// its own, and [`RequestError::Unavailable`] if the backend cannot answer.
     pub(super) async fn approvable_commit_signing_policy(
         &self,
     ) -> Result<CommitSigningPolicy, RequestError> {
         let key = self.backend.commit_signing_key().await?;
-        match check_separate_from_ca(self.backend.as_ref(), &key).await {
+        // The approval may be for a key that was just replaced, and its agent asks for
+        // the public half right after.
+        self.signing_key.forget();
+        match check_separate_from_other_keys(self.backend.as_ref(), &key).await {
             Err(PolicyError::CommitSigningKey(reason)) => Err(RequestError::Rejected(reason)),
             Err(e) => Err(e.into()),
             Ok(()) => Ok(key.policy()?),

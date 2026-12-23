@@ -1,12 +1,14 @@
 //! The calls of the release steps: `POST /v1/release/{tag,manifest,publish}`.
 
+use std::time::Duration;
+
 use reqwest::{Method, StatusCode};
 use warden_broker_proto::release::{
-    ManifestResponse, PublishResponse, ReleaseTag, ReleaseTarget, RepoName, SignManifestRequest,
-    TagResponse,
+    ManifestResponse, PublishResponse, ReleaseTag, ReleaseTarget, RepoName, STEP_MAX_SECS,
+    SignManifestRequest, TagResponse,
 };
 
-use super::{CallError, Client, json, json_body};
+use super::{CallError, Client, json_body, json_noting};
 
 impl Client {
     /// Have the broker create the tag under this agent's release grant.
@@ -52,10 +54,22 @@ impl Client {
         R: serde::de::DeserializeOwned,
     {
         let url = self.url(path)?;
-        let resp = self.call(Method::POST, url, Some(json_body(body)?)).await?;
-        json(resp, StatusCode::OK).await
+        let body = Some(json_body(body)?);
+        let resp = self
+            .call_noting(Method::POST, url, body, STEP_TIMEOUT, CHECK_THE_RELEASE)
+            .await?;
+        json_noting(resp, StatusCode::OK, CHECK_THE_RELEASE).await
     }
 }
+
+/// The longest a release step may take: the broker's own limit, with time for its last
+/// writes to the audit log and for the network.
+const STEP_TIMEOUT: Duration = Duration::from_secs(STEP_MAX_SECS + 15);
+
+/// What the error of a release step says when the broker may have taken the step and
+/// its own word on it is missing.
+const CHECK_THE_RELEASE: &str = "; the step may have taken effect: check the release on GitHub, \
+                                 and do not repeat the step";
 
 fn target(repository: &RepoName, tag: &ReleaseTag) -> ReleaseTarget {
     ReleaseTarget {

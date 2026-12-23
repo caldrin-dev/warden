@@ -393,7 +393,9 @@
   // and their buttons wake up a moment later, in case a tap was already on its way
   // to that spot. What the page says is overlaid, not in the flow, and takes the taps
   // on it: when it goes, the buttons it may have covered also wake up a moment later.
-  // Nothing here moves focus or scrolls.
+  // Nothing here moves focus or scrolls, except swapMain, which replaces the
+  // whole page (the server's clock changed, or the list was or becomes empty) and
+  // then puts focus back.
 
   const CARD_ARM_MS = 1000;
   const SAID_FADES_MS = 8000;
@@ -470,9 +472,42 @@
           keep.className = said.className;
         }
       }
+      const cardOf = (id) => cards().find((card) => card.dataset.request === id);
+      const opened = cards().map((card) => [card.dataset.request,
+        [...card.querySelectorAll('details')].map((details) => details.open)]);
+      const focused = shown.contains(document.activeElement) ? document.activeElement : null;
+      const from = focused && focused.closest('section.pending');
+      const summary = from ? [...from.querySelectorAll('summary')].indexOf(focused) : -1;
       shown.replaceWith(document.importNode(fresh, true));
       for (const node of document.querySelectorAll('main time[datetime]')) localTime(node);
       for (const card of cards()) wireCard(card, true);
+      for (const [id, states] of opened) {
+        const card = cardOf(id);
+        if (!card) continue;
+        card.querySelectorAll('details').forEach((details, i) => { details.open = Boolean(states[i]); });
+      }
+      if (!focused) return;
+      // The one place that moves focus, as what had it is gone: to the same details, or
+      // from Deny to Deny of the same request once it wakes up, unless the owner has
+      // moved on, else to the title. Never from something else to Deny: a key pressed
+      // for the one would then deny the request.
+      const card = from && cardOf(from.dataset.request);
+      const details = card && summary >= 0 ? card.querySelectorAll('summary')[summary] : null;
+      if (details) {
+        details.focus({ preventScroll: true });
+        return;
+      }
+      const deny = card && focused.matches('button.deny') ? card.querySelector('button.deny') : null;
+      if (deny) {
+        window.setTimeout(() => {
+          if (document.activeElement === document.body) deny.focus({ preventScroll: true });
+        }, CARD_ARM_MS);
+        return;
+      }
+      const title = document.querySelector('main h1');
+      if (!title) return;
+      title.setAttribute('tabindex', '-1');
+      title.focus({ preventScroll: true });
     };
 
     /** Brings in what only the server can draw. Never under an action in progress,
@@ -491,6 +526,13 @@
         if (acting()) return;
         const onPage = new Set(cards().map((card) => card.dataset.request));
         const incoming = [...fresh.querySelectorAll('section.pending')];
+        if (fresh.dataset.clock !== shown.dataset.clock) {
+          // The server's clock went wrong or was set right: every card changes what it
+          // offers. The new buttons wake up a moment later, like those of a new card.
+          for (const card of incoming) if (over.has(card.dataset.request)) card.remove();
+          swapMain(shown, fresh);
+          return;
+        }
         const added = incoming.filter(
           (card) => !onPage.has(card.dataset.request) && !over.has(card.dataset.request));
         if (!incoming.length) {
@@ -538,7 +580,10 @@
 
     const wireCard = (card, armed) => {
       const remaining = card.querySelector('.remaining');
-      if (remaining) setRemaining(card, Number(remaining.dataset.remaining));
+      // Without a time left, the server's clock is wrong: no countdown, and only Deny.
+      if (remaining && remaining.dataset.remaining) {
+        setRemaining(card, Number(remaining.dataset.remaining));
+      }
       const [approve, deny] = buttons(card);
       if (armed) arm(card);
       const act = (action, done) => async () => {
@@ -558,9 +603,11 @@
       };
       // Opening gives this request a new approval link, and the old one stops
       // working; the decision is made on the page it leads to.
-      approve.addEventListener('click', act('open', (opened) => {
-        window.location.assign(opened.link);
-      }));
+      if (approve) {
+        approve.addEventListener('click', act('open', (opened) => {
+          window.location.assign(opened.link);
+        }));
+      }
       deny.addEventListener('click', act('deny', (denied) => {
         // Anything more than this says something is wrong: it stays.
         say(denied.message, true, denied.message === 'Denied.');
@@ -571,7 +618,7 @@
     /** Keeps "(in N min)" true. A card whose time is up is marked by the clock alone
      *  until the next answer settles it, as this device's clock may be wrong. */
     const tick = () => {
-      for (const card of cards().filter(live)) {
+      for (const card of cards().filter((c) => live(c) && deadlines.has(c))) {
         const left = Math.ceil((deadlines.get(card) - Date.now()) / 1000);
         const remaining = card.querySelector('.remaining');
         if (left > 0) {
@@ -590,7 +637,8 @@
         if (!waiting.has(id)) {
           if (!over.has(id)) finish(card, card.dataset.byClock ? 'expired' : 'ended');
         } else if (!over.has(id)) {
-          setRemaining(card, waiting.get(id));
+          if (data.clock_wrong) deadlines.delete(card);
+          else setRemaining(card, waiting.get(id));
           if (card.dataset.byClock) {
             delete card.dataset.byClock;
             card.classList.remove('ended');
@@ -603,8 +651,9 @@
       const added = [...waiting.keys()].some((id) => !onPage.has(id) && !over.has(id));
       const shown = document.querySelector('main[data-pending]');
       const bare = shown && shown.dataset.pending === 'list' && !cards().some(live);
+      const turned = shown && Boolean(data.clock_wrong) !== (shown.dataset.clock === 'wrong');
       // A failure here reaches the poller, which reports it.
-      if (added || bare) await refresh();
+      if (added || bare || turned) await refresh();
     };
 
     // Back from the approval page must not show this page as it was left: the
@@ -704,7 +753,7 @@
     }
     for (const call of calls) {
       list.append(el('li', '',
-        el('code', '', el('bdi', '', `${call.method} ${call.path}`)),
+        el('code', '', el('bdi', 'said', `${call.method} ${call.path}`)),
         el('span', '', 'since ', clock(call.started_at))));
     }
     area.replaceChildren(el('p', 'live', parts.join(' · ')), list);
@@ -772,12 +821,40 @@
     if (!document.querySelector('main.access')) return;
     for (const node of document.querySelectorAll('main time[datetime]')) localTime(node);
 
+    // Session storage key: this page was reloaded because the server's clock changed.
+    const TURNED = 'warden.live.clockTurned';
+    try {
+      if (window.sessionStorage.getItem(TURNED)) {
+        window.sessionStorage.removeItem(TURNED);
+        // The cards moved under a tap that may have been on its way.
+        const buttons = document.querySelectorAll(
+          'button.revoke, button.renew, button[data-stop-rule], button[data-remove-rule]');
+        busy(buttons, true);
+        window.setTimeout(() => busy(buttons, false), CARD_ARM_MS);
+      }
+    } catch (_) {
+      // Without session storage the page works, with no rest after such a reload.
+    }
+
     const shown = new Map();
     let stop = () => {};
 
     const apply = (data) => {
       // Keep the removal prompt in place until the owner has decided.
       if (document.querySelector('.rule-confirm[open], button[data-stop-rule]:disabled')) return;
+      // The server's clock went wrong or was set right: the whole page says so. Never
+      // under a revoke in progress (that one reloads itself).
+      const isWrong = document.querySelector('main.access').dataset.clock === 'wrong';
+      if (Boolean(data.clock_wrong) !== isWrong && !document.querySelector('button.revoke:disabled')) {
+        try {
+          window.sessionStorage.setItem(TURNED, 'yes');
+        } catch (_) {
+          // As above.
+        }
+        stop();
+        window.location.reload();
+        return;
+      }
       const byGrant = new Map((data.grants || []).map((live) => [live.grant_id, live]));
       const ended = [];
       for (const area of document.querySelectorAll('.live-area[data-grant]')) {
@@ -788,7 +865,7 @@
           continue;
         }
         // Nothing live to show on these: the note the server wrote stays.
-        if (['cert', 'commit-signing', 'github-token', 'release'].includes(area.dataset.kind)) continue;
+        if (['cert', 'commit-signing', 'github-token', 'release', 'unreadable'].includes(area.dataset.kind)) continue;
         const key = liveKey(live);
         if (shown.get(area.dataset.grant) === key) {
           updateIdle(area, live);

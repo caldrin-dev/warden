@@ -31,9 +31,11 @@ mod github_http;
 pub mod github_release;
 pub mod health;
 pub mod identity;
+mod kept;
 pub mod load;
 pub mod notify;
 pub mod offers_cache;
+mod per_agent;
 pub mod policy;
 pub mod private_files;
 pub mod proxy;
@@ -63,7 +65,8 @@ pub struct AppState {
     pub identity: Arc<dyn IdentitySource>,
     /// Hash-chained audit log.
     pub audit: Arc<AuditLog>,
-    /// Source of targets and the SSH CA key, read fresh on every use.
+    /// Source of targets and the SSH CA key, read fresh for every request, approval
+    /// and use.
     pub backend: Arc<dyn SecretBackend>,
     /// Current time; the same clock [`AppState::requests`] uses.
     pub clock: Arc<dyn Clock>,
@@ -75,7 +78,8 @@ pub struct AppState {
     pub audience: Audience,
     /// Where GitHub's API is, for minting agent tokens.
     pub github: GithubApi,
-    /// Recent answers of `GET /v1/offers/repository/{owner}/{name}`.
+    /// Recent answers of `GET /v1/offers/repository/{owner}/{name}`, and the last one
+    /// of `GET /v1/offers`.
     pub repository_offers: Arc<RepositoryOfferCache>,
 }
 

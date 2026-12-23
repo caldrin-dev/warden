@@ -22,6 +22,12 @@ on:
 
 permissions: {}
 
+# A newer push to a pull request replaces the run of the older one, to free its
+# runners. Any other run has a group of its own, so nothing cancels it or makes it wait.
+concurrency:
+  group: fuzz-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -54,7 +60,7 @@ jobs:
   lint:
     name: fuzz-lint
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:

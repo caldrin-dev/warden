@@ -1,6 +1,6 @@
 //! A small client for the ssh-agent protocol (`draft-ietf-sshm-ssh-agent`),
-//! with only the three requests the CLI makes: list keys, sign, and add an
-//! Ed25519 key or certificate with a lifetime.
+//! with only the four requests the CLI makes: list keys, sign, add an Ed25519
+//! key or certificate with a lifetime, and remove every key.
 //!
 //! It is written here rather than taken from `ssh-agent-lib` because that
 //! crate turns on every key type of `ssh-key`, and with them `rsa` 0.9
@@ -26,6 +26,7 @@ const REQUEST_IDENTITIES: u8 = 11;
 const IDENTITIES_ANSWER: u8 = 12;
 const SIGN_REQUEST: u8 = 13;
 const SIGN_RESPONSE: u8 = 14;
+const REMOVE_ALL_IDENTITIES: u8 = 19;
 const ADD_ID_CONSTRAINED: u8 = 25;
 const CONSTRAIN_LIFETIME: u8 = 1;
 
@@ -140,6 +141,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AgentClient<S> {
             lifetime_secs.encode(out)
         })?;
         let reply = self.round_trip(&request).await?;
+        let body = expect(&reply, AGENT_SUCCESS)?;
+        ensure!(body.is_empty(), malformed());
+        Ok(())
+    }
+
+    /// Make the agent forget every key it holds.
+    ///
+    /// # Errors
+    /// If the agent cannot be reached, refuses, or answers something else.
+    pub async fn remove_all(&mut self) -> Result<()> {
+        let reply = self
+            .round_trip(&frame(REMOVE_ALL_IDENTITIES, 0, |_| Ok(()))?)
+            .await?;
         let body = expect(&reply, AGENT_SUCCESS)?;
         ensure!(body.is_empty(), malformed());
         Ok(())

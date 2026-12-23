@@ -2,6 +2,7 @@
 
 use axum::http::StatusCode;
 use serde_json::json;
+use warden_broker::audit::AuditEvent;
 use warden_broker::testkit::TestBroker;
 use warden_broker_proto::Window;
 
@@ -22,6 +23,11 @@ async fn renewing_takes_one_passkey_approval_and_replaces_the_grant() {
         .await;
     assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
     let link = renewed.json()["link"].as_str().unwrap().to_owned();
+    // The log tells the owner's renewal from the agent's own request.
+    let created = entries(&broker, "request_created");
+    assert_eq!(created.len(), 2);
+    assert_eq!(created[0].get("by"), None);
+    assert_eq!(created[1]["by"], "owner");
     // The same length as the grant it renews.
     let page = broker.get(&format!("/approve/{}", token_of(&link))).await;
     assert!(
@@ -245,4 +251,56 @@ async fn other_grants_are_never_told_about() {
     broker.clock.advance(3599);
     broker.state().requests.notify_ending_grants().await;
     assert_eq!(renewal_notices(&broker), []);
+}
+
+/// Every grant an approval ends has its entry: one that appears once the entries are
+/// written refuses the approval, and the next try records it.
+#[tokio::test]
+async fn an_approval_never_ends_a_grant_it_did_not_record() {
+    let (broker, _key, old) = granted().await;
+    let revoked = broker
+        .post_json(&format!("/grants/{old}/revoke"), &json!({}))
+        .await;
+    assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
+    let (_, token) = broker
+        .create_request(
+            "bot",
+            TestBroker::commit_signing_request("sign my commits", Window::D30),
+        )
+        .await;
+
+    // Another writer gives the agent a grant that this approval would end, after the
+    // approval wrote its entries.
+    let stall = broker
+        .state()
+        .audit
+        .stall_appends(|event| matches!(event, AuditEvent::Approved { .. }));
+    let (refused, ()) = tokio::join!(broker.approve(&token, Window::D30), async {
+        stall.until_holding(1).await;
+        sqlx::query("UPDATE grants SET revoked_at = NULL, revoked_by = NULL WHERE id = ?")
+            .bind(&old)
+            .execute(&broker.state().pool)
+            .await
+            .unwrap();
+        drop(stall);
+    });
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(
+        refused.json()["error"],
+        "the grants this approval ends changed while it was being recorded, so nothing was \
+         approved; try again"
+    );
+
+    let active: Vec<String> = sqlx::query_scalar("SELECT id FROM grants WHERE revoked_at IS NULL")
+        .fetch_all(&broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(active, [old.as_str()], "rolled back whole");
+
+    let approved = broker.approve(&token, Window::D30).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let ended = entries(&broker, "grant_revoked");
+    let last = ended.last().unwrap();
+    assert_eq!(last["grant_id"], old.as_str());
+    assert_eq!(last["by"], "renewed");
 }

@@ -387,6 +387,10 @@ impl Onward {
     /// Ask for the pty (if any), pass the environment, then start
     /// `program`, waiting for the target to accept each request that needs
     /// an answer. Returns the channel and whatever the target sent meanwhile.
+    ///
+    /// The connection is cut on failure, after a goodbye, and when the returned
+    /// future is dropped: the SSH library alone could keep it until its keepalives
+    /// fail.
     pub(crate) async fn start(
         mut self,
         pty: Option<&PtyRequest>,
@@ -394,6 +398,7 @@ impl Onward {
         program: &Program,
         timeout: Duration,
     ) -> Result<Started, OnwardError> {
+        let mut guard = self.on_cancel();
         let mut early = Early::default();
         let started = tokio::time::timeout(timeout, async {
             if let Some(pty) = pty {
@@ -428,12 +433,16 @@ impl Onward {
         })
         .await;
         match started {
-            Ok(Ok(())) => Ok(Started {
-                handle: self.handle,
-                channel: self.channel,
-                cut: self.cut,
-                early: early.messages,
-            }),
+            Ok(Ok(())) => {
+                // The session cuts it from here on.
+                guard.0 = None;
+                Ok(Started {
+                    handle: self.handle,
+                    channel: self.channel,
+                    cut: self.cut,
+                    early: early.messages,
+                })
+            }
             Ok(Err(e)) => {
                 hang_up(&self.handle).await;
                 Err(e)
