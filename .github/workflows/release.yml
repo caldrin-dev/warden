@@ -242,7 +242,7 @@ jobs:
             exit 1
           fi
       - name: Install the tools that check the packages
-        run: sudo apt-get update && sudo apt-get install -y rpm cpio
+        run: scripts/apt-install.sh rpm cpio
       - name: Make and check the packages
         run: |
           for platform in linux-amd64 linux-arm64; do
