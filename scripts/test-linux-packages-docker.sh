@@ -2,8 +2,8 @@
 # Installs the packages scripts/package-linux.sh made in clean containers, the way the
 # docs say to, runs the installed `warden`, checks that the dependencies came along, and
 # removes it again. Needs only Docker, and changes nothing on this machine. The packages
-# must be for this machine's architecture. Every download has a time limit and is tried
-# again (scripts/retry.sh), apart from the steps that install and check, which run once.
+# must be for this machine's architecture. A download that fails is tried again, with a time
+# limit in CI (scripts/retry.sh); the steps that install and check run once.
 #
 # Usage: scripts/test-linux-packages-docker.sh <linux-amd64|linux-arm64> <dir with packages>
 set -euo pipefail
@@ -29,7 +29,7 @@ docker image inspect "$debian" > /dev/null 2>&1 || "$retry" 60 docker pull --qui
 docker image inspect "$fedora" > /dev/null 2>&1 || "$retry" 60 docker pull --quiet "$fedora"
 
 # shellcheck disable=SC2016 # Expanded by the container's shell, not this one.
-docker run --rm -e "ARCH=$deb_arch" -v "$packages:/packages:ro" -v "$retry:/retry.sh:ro" "$debian" bash -euc '
+docker run --rm -e "ARCH=$deb_arch" -e GITHUB_ACTIONS -v "$packages:/packages:ro" -v "$retry:/retry.sh:ro" "$debian" bash -euc '
   export DEBIAN_FRONTEND=noninteractive
   # Without --error-on, a failed update only warns.
   bash /retry.sh 60 apt-get update -qq --error-on=any -o Acquire::http::Timeout=20
@@ -46,7 +46,7 @@ docker run --rm -e "ARCH=$deb_arch" -v "$packages:/packages:ro" -v "$retry:/retr
 echo 'ok: the .deb installs, runs and removes on Debian 12'
 
 # shellcheck disable=SC2016 # Expanded by the container's shell, not this one.
-docker run --rm -e "ARCH=$rpm_arch" -v "$packages:/packages:ro" -v "$retry:/retry.sh:ro" "$fedora" bash -euc '
+docker run --rm -e "ARCH=$rpm_arch" -e GITHUB_ACTIONS -v "$packages:/packages:ro" -v "$retry:/retry.sh:ro" "$fedora" bash -euc '
   # A mirror slower than minrate for timeout seconds is left for another one.
   bash /retry.sh 90 dnf install -y -q --downloadonly --setopt=timeout=20 --setopt=minrate=10k \
     /packages/warden-*."$ARCH".rpm > /dev/null

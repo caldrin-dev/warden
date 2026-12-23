@@ -3,7 +3,7 @@
 # systemd enforces SocketBind*. Ubuntu's may not, and that script refuses a host where
 # the rules do nothing. Needs only Docker, and changes nothing on this machine.
 #
-# Every download has a time limit and is tried again (scripts/retry.sh).
+# A download that fails is tried again, with a time limit in CI (scripts/retry.sh).
 #
 # Usage: scripts/test-systemd-unit-docker.sh <warden-server binary for this architecture>
 set -euo pipefail
@@ -26,12 +26,14 @@ echo "This host's systemd, for the record:"
 systemctl --version 2> /dev/null | head -n 2 || echo "none"
 
 trap 'docker rm -f "$name" > /dev/null 2>&1 || true' EXIT
+docker image inspect "$image" > /dev/null 2>&1 || scripts/retry.sh 60 docker pull --quiet "$image"
+
 # On a host, systemd makes the root mount shared, and needs that to put a service's
 # credentials in place. In a container it leaves the mounts as Docker made them, private,
 # and the service finds no credentials, so they are made shared before it starts.
-docker image inspect "$image" > /dev/null 2>&1 || scripts/retry.sh 60 docker pull --quiet "$image"
 # shellcheck disable=SC2016 # Expanded by the container's shell, not this one.
 docker run -d --name "$name" --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock \
+  -e GITHUB_ACTIONS \
   -v "$PWD:/repo:ro" -v "$binary:/warden-server-under-test:ro" "$image" bash -euc '
     export DEBIAN_FRONTEND=noninteractive
     packages="systemd systemd-sysv dbus ca-certificates openssh-client openssl libbpf1 python3"

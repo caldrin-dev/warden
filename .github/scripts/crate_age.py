@@ -12,7 +12,9 @@ With --head, the lockfiles and the allow-list are all read at that revision; wit
 Versions that did not change are never looked up, so a PR that leaves Cargo.lock
 alone makes no network request. A request that meets a network error, a server error
 or a rate limit is sent again, at most twice; an answer is never asked for again. A
-lookup that fails fails the check.
+lookup that fails fails the check. Once every attempt at one has met a network error, a
+server error or a rate limit, no further version is looked up: the check names those it
+left unchecked and fails.
 
 Usage: crate_age.py (--base REV | --no-base) [--head REV]
 """
@@ -60,6 +62,10 @@ VERSION = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
 
 class PublishDateError(Exception):
     """The publish date of a crate version could not be established."""
+
+
+class UnreachableError(PublishDateError):
+    """No attempt got an answer, so the next lookup is unlikely to get one."""
 
 
 @dataclass(frozen=True, order=True)
@@ -200,9 +206,8 @@ def check_crates(
     allowed = load_allow_list(allow_text)
 
     errors: list[str] = []
-    for crate in sorted(head - base):
-        if crate in allowed:
-            continue
+    new = sorted(head - base - set(allowed))
+    for index, crate in enumerate(new):
         try:
             published = lookup(crate)
         except PublishDateError as err:
@@ -210,6 +215,14 @@ def check_crates(
                 f"{crate}: could not get its publish date from crates.io, so the check "
                 f"fails rather than pass it unchecked ({err}). Re-run the job.",
             )
+            rest = new[index + 1 :]
+            if isinstance(err, UnreachableError) and rest:
+                # Each would wait as long, and the job would run out of time and say nothing.
+                errors.append(
+                    f"not checked, because crates.io did not answer for {crate}: "
+                    f"{', '.join(map(str, rest))}. Re-run the job.",
+                )
+                break
             continue
         if now - published < MIN_AGE:
             errors.append(
@@ -273,9 +286,11 @@ class CratesIo:
                 with self._opener(request, timeout=TIMEOUT) as reply:
                     return reply.read(MAX_RESPONSE_BYTES + 1)
             except (OSError, http.client.HTTPException) as err:
-                if attempt == ATTEMPTS or not _may_pass(err):
-                    msg = f"request failed: {err!r}"
+                msg = f"request failed: {err!r}"
+                if not _may_pass(err):
                     raise PublishDateError(msg) from err
+                if attempt == ATTEMPTS:
+                    raise UnreachableError(msg) from err
             finally:
                 self._last = self._clock()
             self._sleep(RETRY_DELAY * attempt)

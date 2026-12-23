@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import crate_age
-from crate_age import Crate, CratesIo, PublishDateError
+from crate_age import Crate, CratesIo, PublishDateError, UnreachableError
 
 NOW = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
@@ -304,6 +304,32 @@ class CheckTest(unittest.TestCase):
         self.assertIn("lookup of", errors[0])
         self.assertIn("serde 1.0.1", errors[1])
 
+    def test_no_lookup_follows_one_that_got_no_answer(self) -> None:
+        """A lasting failure ends the lookups, and the check names what it left."""
+        head = lockfile(
+            ("anyhow", "1.0.0", CRATES_IO),
+            ("bytes", "1.5.0", CRATES_IO),
+            ("serde", "1.0.1", CRATES_IO),
+            ("tokio", "1.0.0", CRATES_IO),
+        )
+        calls: list[Crate] = []
+
+        def lookup(crate: Crate) -> datetime:
+            calls.append(crate)
+            if crate.name == "bytes":
+                msg = "request failed: unreachable"
+                raise UnreachableError(msg)
+            return OLD
+
+        stale = allow_list(("left-pad", "1.0.0", "RUSTSEC-2026-0001"))
+        errors = crate_age.check(lockfile(), head, stale, lookup, NOW)
+        self.assertEqual(calls, [Crate("anyhow", "1.0.0"), Crate("bytes", "1.5.0")])
+        self.assertEqual(len(errors), 3)
+        self.assertIn("unreachable", errors[0])
+        self.assertIn("not checked", errors[1])
+        self.assertIn("serde 1.0.1, tokio 1.0.0", errors[1])
+        self.assertIn("left-pad 1.0.0 is stale", errors[2])
+
 
 class BrokenReply(io.BytesIO):
     """A response whose body ends before its declared length."""
@@ -421,7 +447,7 @@ class CratesIoTest(unittest.TestCase):
     def test_a_lasting_failure_fails_after_the_last_attempt(self) -> None:
         """The waits grow, and the check still fails closed."""
         self.replies = [urllib.error.URLError("unreachable") for _ in range(3)]
-        with self.assertRaisesRegex(PublishDateError, "unreachable"):
+        with self.assertRaisesRegex(UnreachableError, "unreachable"):
             self.client()(Crate("serde", "1.0.1"))
         self.assertEqual(len(self.requests), 3)
         self.assertEqual(self.sleeps, [2.0, 4.0])
@@ -438,8 +464,10 @@ class CratesIoTest(unittest.TestCase):
             with self.subTest(case=case):
                 self.requests, self.sleeps = [], []
                 self.replies = [reply]
-                with self.assertRaises(PublishDateError):
+                with self.assertRaises(PublishDateError) as raised:
                     self.client()(Crate("serde", "1.0.1"))
+                # The lookups of other crates go on after an answer.
+                self.assertNotIsInstance(raised.exception, UnreachableError)
                 self.assertEqual(len(self.requests), 1)
                 self.assertEqual(self.sleeps, [])
 
