@@ -89,6 +89,7 @@ pub use self::link_hosts::LinkHosts;
 pub use self::pending::PendingEntry;
 pub use self::release::{ReleaseFacts, ReleasePolicy};
 pub use self::release_approval::ReleaseProgress;
+pub(crate) use self::release_outcome::PublishChange;
 pub use self::release_steps::{ActiveRelease, RecordedManifest, ReleaseStep, RunningRelease};
 
 mod create;

@@ -11,7 +11,7 @@ use crate::AppState;
 use crate::api::Failure;
 use crate::requests::{ActiveRelease, ReleaseStep, RequestError};
 
-/// How much of the outcome of a claimed step is in the audit log.
+/// How much of the outcome of a claimed step is on record, in the log or the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Recorded {
     /// Nothing.
@@ -49,7 +49,7 @@ impl Progress {
         self.known().claimed = Some((release, Recorded::Nothing));
     }
 
-    /// `now` of the claimed step's outcome is in the audit log.
+    /// `now` of the claimed step's outcome is on record, in the log or the database.
     pub(super) fn recorded(&self, now: Recorded) {
         if let Some((_, recorded)) = &mut self.known().claimed {
             *recorded = now;
@@ -107,7 +107,7 @@ where
         .map(Json)
 }
 
-/// Record what the audit log lacks about `step`, whose task died, and give the answer to
+/// Record what is not on record yet about `step`, whose task died, and give the answer to
 /// the call. The reason of the death is not logged here, as it could quote anything.
 async fn record_broken_off(
     state: &AppState,

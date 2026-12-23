@@ -146,8 +146,9 @@ impl Requests {
 }
 
 /// Expire due pending requests, forget expired nonces, record held-back
-/// limit refusals and check the audit log every `every` until `shutdown` changes (or
-/// its sender is dropped). Failures are logged and never end the loop.
+/// limit refusals, send the owner's notices that are due and check the audit log every
+/// `every` until `shutdown` changes (or its sender is dropped). Failures are logged and
+/// never end the loop.
 pub async fn sweep_loop(
     requests: Requests,
     every: Duration,
@@ -176,9 +177,11 @@ pub async fn sweep_loop(
                 let background = &requests.background;
                 let flushing = requests.clone();
                 background.spawn(async move { flushing.flush_refusals(false).await });
-                // On its own task too: it waits for the notification channels.
+                // On tasks of their own too: they wait for the notification channels.
                 let noticing = requests.clone();
                 background.spawn(async move { noticing.notify_ending_grants().await });
+                let telling = requests.clone();
+                background.spawn(async move { telling.retry_release_notices().await });
                 // And this waits for both.
                 let checking = requests.clone();
                 background.spawn(async move { checking.check_audit_log().await });

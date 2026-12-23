@@ -1660,7 +1660,9 @@ This section covers the request, the approval and the tag, manifest and publish 
 - **A stop of the broker during a step leaves its start.** The claim and the
   `release_step_started` entry are written before GitHub is changed. A `release_step_started`
   entry with none of the outcomes above after it, for the same grant and step, means that the broker
-  stopped before it recorded the outcome, or could not write to its log. A clean stop waits for a
+  stopped before it recorded the outcome, that neither its database nor its log took the outcome, or
+  that the outcome still waits in the database for a log that does not take it. `warden-server
+  doctor` fails while entries wait there. A clean stop waits for a
   running step, but for 10 s at most, and a step can take 45 s. The restarted broker refuses a
   repeat of the step and says that it may not have finished. The release on GitHub shows what was
   done.
@@ -1668,14 +1670,21 @@ This section covers the request, the approval and the tag, manifest and publish 
   publish has its outcome, and whether the owner is still to be told of it. When the broker starts,
   and nothing left in the start can fail, it takes the publishes without an outcome, whatever became
   of their grant. It records `release_publish_unconfirmed`, or `release_published_changed` for a
-  release that was recorded as published and not yet compared, and tells the owner. A notice that a
-  stop cut, here or right after a publish, is sent at the next start without a second outcome. The
-  owner counts as told once the notice was sent or failed, so a stop just after it repeats it rather
-  than losing it. The broker does not read the release from GitHub again: the owner is told to check
+  release that was recorded as published and not yet compared, and tells the owner. The broker does not read the release from GitHub again: the owner is told to check
   it. A claimed tag or manifest step that was cut leaves only its start, as above: neither makes
   anything public. Residual: a crash after the broker learned how the publish went and before the
   database has it makes the next start record a more alarming outcome than the true one, such as "could
   not be compared" for a release that was as checked.
+- **The notice about a release is kept until a channel takes it.** This is the notice of
+  `release_publish_unconfirmed` and `release_published_changed`, after a publish or at a start. The
+  database keeps it with the outcome, so a stop just after it was sent repeats it rather than losing
+  it. One that no channel took, as when the network is not up yet after a power loss, is sent again
+  at the next start and an hour after the last try, for as long as it takes, without a second
+  outcome. Only the first failure gets an `error` entry; the later ones are in the server's log. What
+  is kept is used only if it names the grant it is kept for and a reason the broker knows. Otherwise
+  the owner gets a notice that names the grant and repeats nothing else. Residual: an outcome that
+  the database could not store gets one try, and the next start reports that publish as one that was
+  cut.
 - **The audit log cannot hold back the outcome of a step.** The start is written before GitHub is
   changed, whatever that takes, and a publish whose time is over by then is not sent. Afterwards the
   outcome of every step is stored in the database, and the log then gets 2 s to take it: the

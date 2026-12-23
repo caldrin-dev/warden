@@ -22,6 +22,7 @@ mod publish_outcome;
 mod request;
 mod steps;
 mod tag;
+mod untold;
 
 const REPO: &str = "example-owner/example-repo";
 /// The head of the default branch.

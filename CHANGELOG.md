@@ -184,8 +184,11 @@ All notable changes to this project are recorded here. The format follows
   log has 2 seconds to take it. The broker then goes on to compare the release, tell the owner and
   answer the agent, with success for a step that was done, and the entry is written later. Before, a
   refused entry was lost and the agent got an error.
-- The notice about a release that may be public, or that differs from what was checked, is sent at
-  the next start if a stop or a crash cut it.
+- The notice about a release that may be public, or that differs from what was checked, is kept
+  until a channel takes it: it is sent again at the next start and hourly. Before, it got one try,
+  and a stop, a crash or a network that was down lost it.
+- The warning on the grants page about audit entries that are still to be written no longer says
+  that access was ended: how a release step ended can wait there too.
 - When the GitHub permission file cuts several automatic approval rules, one that cannot be cut
   no longer keeps the others from being cut. If the audit log does not take the entries, the
   owner is told only of the rules whose entries are missing, and now also of rules that were

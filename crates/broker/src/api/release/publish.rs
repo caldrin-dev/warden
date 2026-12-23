@@ -36,7 +36,7 @@ use crate::api::{ApiJson, Failure};
 use crate::github_release::{Asset, GithubError, ReleaseClient, ReleaseState};
 use crate::identity::AuthedAgent;
 use crate::policy::ReleaseSigningKey;
-use crate::requests::{ActiveRelease, RecordedManifest, ReleaseStep};
+use crate::requests::{ActiveRelease, PublishChange, RecordedManifest, ReleaseStep};
 
 /// The tag is missing, is on another commit, or is not the release key's signed
 /// annotated tag.
@@ -48,13 +48,6 @@ const MANIFEST_NOT_SIGNED: &str = "the manifest has not been signed";
 const FILES_DIFFER: &str = "the draft's files are not the ones signed";
 /// GitHub gave no digest for one of the two files, so they cannot be compared.
 const NO_DIGESTS: &str = "GitHub did not report the files' digests";
-
-/// What can differ after the publish, as the audit entry and the owner's notice
-/// say it.
-const TAG_NAME_CHANGED: &str = "its tag name is not the one approved";
-const FILES_CHANGED: &str = "its manifest or signature is not the one signed";
-const TAG_CHANGED: &str = "its tag is not the one checked";
-const TAG_UNREADABLE: &str = "its tag could not be read back";
 
 /// `POST /v1/release/publish`. Runs on its own task, so that a disconnecting agent
 /// can neither stop it halfway nor keep it out of the audit log.
@@ -154,9 +147,9 @@ async fn changed_since_checked(
     release: &ActiveRelease,
     published: &ReleaseState,
     checked: &Checked<'_>,
-) -> Option<&'static str> {
+) -> Option<PublishChange> {
     if !published.has_tag_name {
-        return Some(TAG_NAME_CHANGED);
+        return Some(PublishChange::TagName);
     }
     if let Some((name, recorded)) = &checked.manifest
         && published
@@ -164,7 +157,7 @@ async fn changed_since_checked(
             .as_deref()
             .is_none_or(|assets| check_files(assets, name, recorded).is_err())
     {
-        return Some(FILES_CHANGED);
+        return Some(PublishChange::Files);
     }
     let tag = &release.grant().tag;
     // Read once more before saying it could not be read: a passing GitHub error
@@ -175,8 +168,8 @@ async fn changed_since_checked(
     };
     match read {
         Ok(Some(tag)) if tag.object_sha == checked.tag_object => None,
-        Ok(_) => Some(TAG_CHANGED),
-        Err(_) => Some(TAG_UNREADABLE),
+        Ok(_) => Some(PublishChange::Tag),
+        Err(_) => Some(PublishChange::TagUnreadable),
     }
 }
 
@@ -340,11 +333,11 @@ async fn publish_claimed(
         progress.recorded(Recorded::Published);
     }
     end_grant_if_done(state, release).await;
-    if let Some(reason) = changed_since_checked(github, release, &published, checked).await {
-        tracing::error!(agent = %agent, grant = %release.grant_id(), reason, "a release was published unlike it was checked");
+    if let Some(change) = changed_since_checked(github, release, &published, checked).await {
+        tracing::error!(agent = %agent, grant = %release.grant_id(), reason = change.reason(), "a release was published unlike it was checked");
         state
             .requests
-            .release_published_changed(agent, release, reason)
+            .release_published_changed(agent, release, change)
             .await;
         progress.recorded(Recorded::Outcome);
         return Err(StepFailure::PublishedChanged);

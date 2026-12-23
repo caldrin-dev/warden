@@ -13,7 +13,7 @@ use warden_broker::testkit::wait::{HANG, within_hang};
 use super::publish_outcome::{KEEP_NO_ENTRY, UNCONFIRMED, execute, notice, ready, recorded, step};
 use super::{Harness, NOW, PARENT, REPO, Shape, TAG, approved, harness, repo};
 
-const NOTIFIED: &str = "release_publish_unconfirmed_notified";
+pub(super) const NOTIFIED: &str = "release_publish_unconfirmed_notified";
 
 /// A broker that stopped right after it claimed the publish of its one grant.
 async fn cut_after_the_claim() -> Harness {
@@ -26,7 +26,7 @@ async fn cut_after_the_claim() -> Harness {
 }
 
 /// Stop the broker and start it again. Boxed, as the future holds a whole broker.
-fn restarted(h: Harness) -> Pin<Box<dyn Future<Output = Harness>>> {
+pub(super) fn restarted(h: Harness) -> Pin<Box<dyn Future<Output = Harness>>> {
     Box::pin(async move {
         let broker = h.broker.restart().await;
         Harness { broker, ..h }
@@ -34,7 +34,7 @@ fn restarted(h: Harness) -> Pin<Box<dyn Future<Output = Harness>>> {
 }
 
 /// Do what a start does about publishes that were cut, to its end.
-async fn report(h: &Harness) {
+pub(super) async fn report(h: &Harness) {
     let requests = &h.broker.state().requests;
     requests.report_cut_publishes().await;
     let deadline = tokio::time::Instant::now() + HANG;

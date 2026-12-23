@@ -157,6 +157,30 @@ async fn a_break_while_the_publish_waits_for_the_log_does_not_contradict_it() {
     assert_eq!(recorded(&h, UNCONFIRMED), 0);
 }
 
+/// With a working database, it is not the step's task that writes the entry to the log. So
+/// a break there does not break the step off: it was done, and its entry is written later.
+#[tokio::test]
+async fn a_break_while_the_log_takes_a_stored_entry_does_not_fail_the_step() {
+    static BROKE: AtomicBool = AtomicBool::new(false);
+    let h = harness(Shape::PublishOnly).await;
+    let _draft = ready(&h).await;
+    panic_at(&h, |event| {
+        panic_if(
+            matches!(event, AuditEvent::ReleasePublished { .. })
+                && !BROKE.swap(true, Ordering::SeqCst),
+        )
+    });
+    let response = step(&h, "publish").await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+    assert_eq!(recorded(&h, "release_published"), 0);
+    // The task that broke had claimed the entry, for 5 minutes.
+    h.broker.clock.advance(301);
+    h.broker.state().requests.flush_waiting_entries().await;
+    assert_eq!(recorded(&h, "release_published"), 1);
+    assert_eq!(recorded(&h, UNCONFIRMED), 0);
+    assert_eq!(recorded(&h, "release_step_failed"), 0);
+}
+
 /// The answer does not depend on the outcome being recorded.
 #[tokio::test]
 async fn a_break_that_cannot_be_recorded_still_says_that_the_step_may_have_taken_effect() {
