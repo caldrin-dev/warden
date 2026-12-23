@@ -517,6 +517,15 @@ It too applies to new logins only.
   ([`scorecard.yml`](../.github/workflows/scorecard.yml)).
 - **The `main` branch** takes pull requests only, with signed commits, linear
   history and required checks.
+- **What the checks do not prove**: the workflows' checks run from the pull request's own
+  files, the workflows and the scripts they call included, so a change can weaken the check
+  that judges it and still be green. They catch mistakes, not a change written to get past
+  them. What stands against that is the maintainer's decision to merge: nobody else has to
+  approve the maintainer's own changes ([governance](../GOVERNANCE.md#review)), and some
+  Dependabot updates [merge by themselves](../.github/workflows/dependabot-automerge.yml)
+  once the checks pass. A release also needs the owner's approval, within the limits of R11
+  [above](#1-security-requirements). A change to a workflow, a script or a test's
+  configuration needs the closest reading.
 - **Releases**: the image, the CLI's packages and the CLI, server and demo binaries have build-provenance attestations
   ([`release.yml`](../.github/workflows/release.yml)). The Homebrew tap's formula
   is bumped from the release's signed manifest, and the tap's required checks verify
