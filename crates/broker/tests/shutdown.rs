@@ -147,6 +147,56 @@ async fn stopped_while_telling_the_owner() -> bool {
     true
 }
 
+/// What a stop or a kill cut is made up for at the next start: a publish that was under
+/// way has no outcome, so the server records one and tells the owner. Its grant has ended
+/// long ago.
+#[tokio::test]
+async fn a_started_server_tells_the_owner_of_a_publish_that_was_cut() {
+    let broker = TestBroker::new().await;
+    broker.backend.set_github_app(Some(github_app_key().0));
+    broker.add_agent("bot").await;
+    let grant = broker
+        .insert_scoped_github_grant("bot", &[("example-owner/example", 1)])
+        .await;
+    let release = json!({
+        "kind": "release", "repository": "example-owner/example", "tag": "v1.2.3",
+        "commit": "0123456789abcdef0123456789abcdef01234567", "key_fingerprint": "SHA256:x",
+        "steps": {"tag": false, "publish": true}, "digest": "00",
+    });
+    let pool = &broker.state().pool;
+    sqlx::query("UPDATE grants SET view = json_set(view, '$.access', json(?)) WHERE id = ?")
+        .bind(release.to_string())
+        .bind(grant.as_str())
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO release_steps (grant_id, publish_claimed_at) VALUES (?, 1)")
+        .bind(grant.as_str())
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let ntfy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let url = format!("http://{}/warden", ntfy.local_addr().unwrap());
+    let mut server = Server::spawn(broker.audit_path().parent().unwrap(), &url);
+    let mut told = notified(&ntfy).await;
+    told.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+        .await
+        .unwrap();
+    let recorded = |kind| audit_events(broker.audit_path(), kind);
+    until("the outcome in the audit log", || {
+        !recorded("release_publish_unconfirmed_notified").is_empty()
+    })
+    .await;
+    let outcome = recorded("release_publish_unconfirmed");
+    assert_eq!(outcome.len(), 1);
+    assert_eq!(outcome[0]["grant_id"], grant.as_str());
+    assert_eq!(outcome[0]["agent"], "bot");
+    server.terminate();
+    let status = within_hang("the server's exit", server.child.wait()).await;
+    assert!(status.unwrap().success());
+}
+
 #[tokio::test]
 async fn a_stop_waits_for_an_audit_entry_nobody_waits_for() {
     let broker = TestBroker::new().await;

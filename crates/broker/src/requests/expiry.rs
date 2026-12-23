@@ -36,7 +36,11 @@ impl Requests {
             .await
             .is_err()
         {
-            tracing::error!("the audit log did not finish an entry at shutdown");
+            // What holds it can also be a check of the log, which leaves nothing out.
+            tracing::error!(
+                "the audit log was still in use at shutdown; exiting: an entry being written \
+                 can be missing"
+            );
         }
     }
 

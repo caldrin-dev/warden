@@ -1657,9 +1657,23 @@ This section covers the request, the approval and the tag, manifest and publish 
   `release_step_started` entry are written before GitHub is changed. A `release_step_started`
   entry with none of the outcomes above after it, for the same grant and step, means that the broker
   stopped before it recorded the outcome, or could not write to its log. A clean stop waits for a
-  running step, but for 10 s at most, and a step can take 45 s. The restarted broker does
-  not look for such entries and does not tell the owner. It refuses a repeat of the step and says that it may not have finished.
-  The release on GitHub shows what was done.
+  running step, but for 10 s at most, and a step can take 45 s. The restarted broker refuses a
+  repeat of the step and says that it may not have finished. The release on GitHub shows what was
+  done.
+- **A publish that was cut is reported at the next start.** The database keeps whether each claimed
+  publish has its outcome. When the broker starts, it takes those that have none, whatever became
+  of their grant, tells the owner, and records `release_publish_unconfirmed`, or
+  `release_published_changed` for a release that was recorded as published and not yet compared. The
+  outcome is stored in the database together with its audit entry, once the owner was notified or the
+  notification failed. So a second stop in between repeats the notification rather than losing it,
+  and a log that cannot be written delays the entry only. The broker does not read the release from
+  GitHub again: the owner is told to check it. A claimed tag or manifest step that was cut leaves
+  only its start, as above: neither makes anything public.
+- **The audit log cannot hold back the outcome of a step.** The start is written before GitHub is
+  changed, whatever that takes, and a publish whose time is over by then is not sent. Afterwards the
+  log gets 2 s for an outcome: the comparison, the owner's notice and the answer then go on, and the
+  entry waits in the database for a log that takes it. An entry that the log took only after those
+  2 s can be there twice.
 - **The approve-finish re-check calls GitHub before the passkey assertion.** It mints a release
   App token and reads the commit and the tag. Only someone holding the approval token who has
   started a ceremony reaches it. It is not rate-limited. Accepted: the approval token is the

@@ -6,6 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use std::time::Duration;
+use warden_broker::audit::AuditEvent;
 use warden_broker::github_app::StepLimits;
 use warden_broker::testkit::TestResponse;
 use warden_broker::testkit::github_release::signed_tag_object;
@@ -296,12 +297,47 @@ async fn a_step_out_of_time_ends_with_its_outcome() {
     assert_eq!(recorded(&h, "release_step_failed"), 2);
 }
 
+/// A publish whose time is over before it is sent did nothing: nobody is told that the
+/// release may be public.
+#[tokio::test]
+async fn a_publish_that_was_never_sent_is_not_reported_as_maybe_public() {
+    let h = harness_with(Shape::PublishOnly, |api| {
+        api.with_step_limits(limits(Duration::from_secs(60), Duration::ZERO))
+    })
+    .await;
+    let _draft = ready(&h).await;
+    let response = step(&h, "publish").await;
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+    let said = error(&response);
+    assert!(
+        said.contains("GitHub was not changed") && said.contains("the step is used"),
+        "{said}"
+    );
+    assert_eq!(writes(&h), 0);
+    assert_eq!(recorded(&h, UNCONFIRMED), 0);
+    let failed = h.broker.audit_events("release_step_failed");
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0]["reason"], said.as_str());
+}
+
 /// GitHub holds the publish for longer than the step may take: the call still ends, as
 /// one whose outcome is unknown.
 #[tokio::test]
 async fn a_publish_out_of_time_may_have_been_published() {
+    // A machine that stalls can take all of the step's time before the publish is sent,
+    // and then nothing was shown.
+    let mut after_claim = Duration::from_millis(500);
+    while !held_past(after_claim).await {
+        after_claim *= 2;
+        assert!(after_claim < Duration::from_secs(60), "never sent");
+    }
+}
+
+/// Check a publish that GitHub holds until its step is out of time, `after_claim` after
+/// the claim. False, with nothing checked, if it was not sent by then.
+async fn held_past(after_claim: Duration) -> bool {
     let h = harness_with(Shape::PublishOnly, |api| {
-        api.with_step_limits(limits(Duration::from_secs(60), Duration::from_millis(500)))
+        api.with_step_limits(limits(Duration::from_secs(60), after_claim))
     })
     .await;
     let _draft = ready(&h).await;
@@ -311,6 +347,9 @@ async fn a_publish_out_of_time_may_have_been_published() {
         .answer_next_publish_with(&repo(REPO), Scripted::status(200).held_by(&gate));
     let response = within_hang("the publish", step(&h, "publish")).await;
     assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+    if writes(&h) == 0 {
+        return false;
+    }
     assert!(
         error(&response).contains("may have been published"),
         "{}",
@@ -318,6 +357,61 @@ async fn a_publish_out_of_time_may_have_been_published() {
     );
     assert_eq!(recorded(&h, UNCONFIRMED), 1);
     gate.open();
+    true
+}
+
+/// The audit log takes no entry about the outcome: the owner is told and the agent
+/// answered all the same, and the entry is written once the log takes it.
+#[tokio::test]
+async fn a_stalled_log_holds_back_neither_the_notice_nor_the_answer() {
+    let h = harness(Shape::PublishOnly).await;
+    let _draft = ready(&h).await;
+    let github = h.upstream.github_release();
+    github.answer_next_publish_with(&repo(REPO), Scripted::status(502));
+    github.fail_release_reads(&repo(REPO), u32::MAX);
+    let requests = &h.broker.state().requests;
+    let stall = h
+        .broker
+        .state()
+        .audit
+        .stall_appends(|event| matches!(event, AuditEvent::ReleasePublishUnconfirmed { .. }));
+    let response = within_hang("the answer", step(&h, "publish")).await;
+    assert!(
+        error(&response).contains("may have been published"),
+        "{}",
+        response.body
+    );
+    let _message = notice(&h, "may have been published").await;
+    assert_eq!(recorded(&h, UNCONFIRMED), 0);
+    assert_eq!(requests.unwritten_entry_count().await.unwrap(), 1);
+    drop(stall);
+    requests.flush_waiting_entries().await;
+    assert_eq!(recorded(&h, UNCONFIRMED), 1);
+}
+
+/// Nor does it hold back the comparison of a release that is public.
+#[tokio::test]
+async fn a_stalled_log_does_not_hold_back_the_comparison() {
+    let h = harness(Shape::PublishOnly).await;
+    let _draft = ready(&h).await;
+    h.upstream
+        .github_release()
+        .move_tag_before_publish(&repo(REPO), TAG, super::PARENT);
+    let stall = h
+        .broker
+        .state()
+        .audit
+        .stall_appends(|event| matches!(event, AuditEvent::ReleasePublished { .. }));
+    let response = within_hang("the answer", step(&h, "publish")).await;
+    assert!(
+        error(&response).contains("the release was published, but its files or tag changed"),
+        "{}",
+        response.body
+    );
+    let _message = notice(&h, "published unlike it was checked").await;
+    drop(stall);
+    h.broker.state().requests.flush_waiting_entries().await;
+    assert_eq!(recorded(&h, "release_published"), 1);
 }
 
 /// A publish that GitHub does not answer leaves time to read the release again. GitHub

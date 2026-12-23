@@ -11,10 +11,6 @@ use crate::AppState;
 use crate::api::Failure;
 use crate::requests::{ActiveRelease, ReleaseStep, RequestError};
 
-/// What the owner is told when the broker broke off before it compared a release that it
-/// published.
-const NOT_COMPARED: &str = "it could not be compared with what was checked";
-
 /// How much of the outcome of a claimed step is in the audit log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Recorded {
@@ -126,9 +122,7 @@ async fn record_broken_off(
         match (recorded, step) {
             (Recorded::Outcome, _) => {}
             (Recorded::Published, _) => {
-                requests
-                    .release_published_changed(agent, &release, NOT_COMPARED)
-                    .await;
+                requests.release_not_compared(agent, &release).await;
             }
             (Recorded::Nothing, ReleaseStep::Publish) => {
                 requests.release_publish_unconfirmed(agent, &release).await;

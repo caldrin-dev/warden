@@ -33,7 +33,6 @@ use super::{
 };
 use crate::AppState;
 use crate::api::{ApiJson, Failure};
-use crate::audit::AuditEvent;
 use crate::github_release::{Asset, GithubError, ReleaseClient, ReleaseState};
 use crate::identity::AuthedAgent;
 use crate::policy::ReleaseSigningKey;
@@ -327,24 +326,18 @@ async fn publish_claimed(
     progress: &Progress,
 ) -> Result<PublishResponse, StepFailure> {
     record_start(state, agent, release, ReleaseStep::Publish, None).await?;
+    // Writing the start can take all of the step's time. Past it the publish is not sent,
+    // and must not be reported as one that GitHub did not confirm.
+    github
+        .in_time(async {})
+        .await
+        .map_err(|_| StepFailure::NotSent)?;
     let published = publish_draft(state, agent, github, release, draft, progress).await?;
-    let grant = release.grant();
     // The release is public whatever happens to this entry: the check below must run
     // and reach the owner even when it cannot be written.
-    let recorded_publish = state
-        .audit
-        .append(AuditEvent::ReleasePublished {
-            grant_id: release.grant_id().clone(),
-            agent: agent.clone(),
-            repository: grant.repository.clone(),
-            tag: grant.tag.clone(),
-        })
-        .await;
-    match &recorded_publish {
-        Ok(()) => progress.recorded(Recorded::Published),
-        Err(e) => {
-            tracing::error!(grant = %release.grant_id(), error = %e, "could not audit a published release");
-        }
+    let is_recorded = state.requests.release_published(agent, release).await;
+    if is_recorded {
+        progress.recorded(Recorded::Published);
     }
     end_grant_if_done(state, release).await;
     if let Some(reason) = changed_since_checked(github, release, &published, checked).await {
@@ -356,13 +349,14 @@ async fn publish_claimed(
         progress.recorded(Recorded::Outcome);
         return Err(StepFailure::PublishedChanged);
     }
-    if recorded_publish.is_err() {
+    if !is_recorded {
         return Err(StepFailure::PublishedUnrecorded);
     }
+    state.requests.release_compared(release).await;
     progress.recorded(Recorded::Outcome);
     tracing::info!(agent = %agent, grant = %release.grant_id(), "release published");
     Ok(PublishResponse {
         grant_id: release.grant_id().clone(),
-        tag: grant.tag.clone(),
+        tag: release.grant().tag.clone(),
     })
 }

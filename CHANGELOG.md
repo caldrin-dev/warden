@@ -172,6 +172,23 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A server that starts tells the owner of a release publish that a stop or a crash cut before
+  its outcome was recorded, and records `release_publish_unconfirmed`, or
+  `release_published_changed` for a release that was published and not yet compared. Before,
+  only the start of the step was in the audit log and nobody was told. Migration 0020 keeps
+  which publishes have an outcome; those from before the upgrade are not reported.
+- A release publish that was never sent, because writing its start to the audit log took all of
+  the step's time, is no longer reported as one that may have been published.
+- An audit log that hangs no longer holds back the outcome of a release step: after 2 seconds the
+  broker goes on to compare the release, tell the owner and answer the agent. The entry waits in
+  the database and is written later, also when the log refused it, which lost it before.
+- When the GitHub permission file cuts several automatic approval rules, one that cannot be cut
+  no longer keeps the others from being cut. If the audit log does not take the entries, the
+  owner is told only of the rules whose entries are missing, and now also of rules that were
+  reduced rather than stopped.
+- A server that panics exits as fast as one that stops: a stuck system call gets 2 seconds. A stop
+  also waits for the audit entries of changes that ended access, within its limit, so that the
+  next start does not write one of them twice.
 - A server that is told to stop finishes the notifications it is sending and the calls whose
   agent has left, and records how they ended. It dropped them before, and still drops a
   controller's operation once the controller has left. This shares the 10 seconds that
