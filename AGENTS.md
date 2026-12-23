@@ -95,8 +95,9 @@ run in workflows of their own.
   helpers as test code. Run one with `-E 'test(/^name::/)'`. Some tests change what
   a process shares, so they need nextest.
 - CI's `coverage` job also measures test coverage with `cargo llvm-cov
-  nextest`, shown in the run's summary with the lcov file as an artifact. It
-  fails below 80% of lines (#97), but is not a required check.
+  nextest`, shown in the run's summary with the lcov file as an artifact. It is a
+  report for finding untested code: there is no percentage to reach, and the
+  job is not a required check.
 - The toolchain is pinned in `rust-toolchain.toml`. Clippy `all` and
   `pedantic` are denied workspace-wide and `unsafe_code` is forbidden. Clippy
   also refuses `unwrap`, `expect` and `panic!` outside tests, `#[allow]`, and an

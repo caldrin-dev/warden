@@ -534,8 +534,7 @@ It too applies to new logins only.
   parses the input easiest to reach (the targets are in
   [`fuzz/`](../fuzz/Cargo.toml)). The SSH wire format is
   [`russh`'s to parse](#ssh-input-before-login). CI
-  measures coverage and fails below 80% of lines
-  ([#97](https://github.com/caldrin-dev/warden/issues/97)).
+  also reports which lines the tests do not reach.
 - **Not yet in place**: an independent review.
 
 When behaviour changes, [`AGENTS.md`](../AGENTS.md) requires the documents to
