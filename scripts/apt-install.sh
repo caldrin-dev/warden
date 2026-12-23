@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Installs Debian packages on a CI runner, as root through sudo. The downloads are tried
+# again and have a time limit in CI (scripts/retry.sh); the install itself runs once.
+#
+# Usage: scripts/apt-install.sh <package>...
+set -euo pipefail
+
+if [ "$#" -eq 0 ]; then
+  echo "usage: $0 <package>..." >&2
+  exit 2
+fi
+retry=$(cd "$(dirname "$0")" && pwd)/retry.sh
+
+# retry.sh runs as root too: without that, `timeout` may not stop what sudo started.
+download() {
+  sudo GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" bash "$retry" 60 \
+    apt-get -qq -o Acquire::http::Timeout=20 "$@"
+}
+download update
+download install -y --download-only "$@"
+sudo apt-get install -y "$@"

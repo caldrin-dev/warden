@@ -91,7 +91,7 @@ jobs:
       # one is stopped before the runner account gets a password below.
       - name: Install OpenSSH
         run: |
-          sudo apt-get update && sudo apt-get install -y openssh-server openssh-client
+          scripts/apt-install.sh openssh-server openssh-client
           sudo systemctl disable --now ssh.socket ssh.service
           listeners=$(ss -Hltn 'sport = :22')
           if [[ -n "$listeners" ]]; then
@@ -170,7 +170,7 @@ jobs:
       # GITHUB_ENV write there, where it cannot see the workflow's triggers.
       - name: Install OpenSSH
         run: |
-          sudo apt-get update && sudo apt-get install -y openssh-server openssh-client
+          scripts/apt-install.sh openssh-server openssh-client
           sudo systemctl disable --now ssh.socket ssh.service
           listeners=$(ss -Hltn 'sport = :22')
           if [[ -n "$listeners" ]]; then
@@ -347,7 +347,7 @@ jobs:
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
-          sudo apt-get update && sudo apt-get install -y rpm cpio
+          scripts/apt-install.sh rpm cpio
           file=$(python3 -I .github/scripts/collect_archives.py name cli "$PLATFORM")
           scripts/package-linux.sh "$PLATFORM" "dist/$file" "$RUNNER_TEMP/packages"
           scripts/test-linux-packages-docker.sh "$PLATFORM" "$RUNNER_TEMP/packages"
