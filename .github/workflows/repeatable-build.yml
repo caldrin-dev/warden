@@ -20,6 +20,7 @@ on:
       - scripts/docker-mirror.sh
       - scripts/package-binary.sh
       - scripts/package-linux.sh
+      - scripts/retry.sh
       - packaging/nfpm.yaml
       - .github/scripts/collect_archives.py
       - crates/demo/NOT-FOR-REAL-USE.txt

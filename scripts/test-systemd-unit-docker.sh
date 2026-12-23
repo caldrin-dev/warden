@@ -3,6 +3,8 @@
 # systemd enforces SocketBind*. Ubuntu's may not, and that script refuses a host where
 # the rules do nothing. Needs only Docker, and changes nothing on this machine.
 #
+# Every download has a time limit and is tried again (scripts/retry.sh).
+#
 # Usage: scripts/test-systemd-unit-docker.sh <warden-server binary for this architecture>
 set -euo pipefail
 
@@ -27,17 +29,23 @@ trap 'docker rm -f "$name" > /dev/null 2>&1 || true' EXIT
 # On a host, systemd makes the root mount shared, and needs that to put a service's
 # credentials in place. In a container it leaves the mounts as Docker made them, private,
 # and the service finds no credentials, so they are made shared before it starts.
+docker image inspect "$image" > /dev/null 2>&1 || scripts/retry.sh 60 docker pull --quiet "$image"
 # shellcheck disable=SC2016 # Expanded by the container's shell, not this one.
 docker run -d --name "$name" --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock \
-  -v "$PWD:/repo:ro" -v "$binary:/warden-server-under-test:ro" "$image" bash -c '
+  -v "$PWD:/repo:ro" -v "$binary:/warden-server-under-test:ro" "$image" bash -euc '
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    apt-get install -y -qq systemd systemd-sysv dbus ca-certificates openssh-client openssl libbpf1 python3
+    packages="systemd systemd-sysv dbus ca-certificates openssh-client openssl libbpf1 python3"
+    # Without --error-on, a failed update only warns.
+    bash /repo/scripts/retry.sh 60 apt-get update -qq --error-on=any -o Acquire::http::Timeout=20
+    bash /repo/scripts/retry.sh 75 apt-get install -y -qq --download-only \
+      -o Acquire::http::Timeout=20 $packages
+    apt-get install -y -qq --no-download $packages
     mount --make-rshared /
     exec /sbin/init' > /dev/null
 
-# Waits on the condition, with a limit: installing the packages takes a while.
-for _ in $(seq 1 300); do
+# Waits on the condition, with a limit: installing the packages takes a while, and
+# longer when downloads have to be tried again.
+for _ in $(seq 1 480); do
   if docker exec "$name" sh -c 'readlink /proc/1/exe | grep -q systemd' 2> /dev/null; then
     booted=yes
     break

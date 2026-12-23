@@ -390,9 +390,58 @@ class CratesIoTest(unittest.TestCase):
             "no timezone": response(version_body("serde", "1.0.1", "2026-01-01T00:00:00")),
         }
         for case, reply in cases.items():
-            self.replies.append(reply)
+            self.replies = [reply]
+            # A network error is retried, so it has to last.
+            if isinstance(reply, Exception):
+                self.replies *= crate_age.ATTEMPTS
+            elif isinstance(reply, BrokenReply):
+                self.replies += [BrokenReply() for _ in range(crate_age.ATTEMPTS - 1)]
             with self.subTest(case=case), self.assertRaises(PublishDateError):
                 self.client()(Crate("serde", "1.0.1"))
+
+    def test_a_transient_failure_is_retried_after_a_wait(self) -> None:
+        """A network error, a server error or a rate limit is not the crate's answer."""
+        cases: dict[str, io.BytesIO | Exception] = {
+            "network": urllib.error.URLError("connection reset"),
+            "timeout": TimeoutError("timed out"),
+            "incomplete read": BrokenReply(),
+            "server error": urllib.error.HTTPError("u", 503, "Unavailable", Message(), None),
+            "rate limit": urllib.error.HTTPError("u", 429, "Too Many Requests", Message(), None),
+        }
+        for case, failure in cases.items():
+            with self.subTest(case=case):
+                self.requests, self.sleeps = [], []
+                body = version_body("serde", "1.0.1", "2026-01-01T00:00:00Z")
+                self.replies = [failure, response(body)]
+                published = self.client()(Crate("serde", "1.0.1"))
+                self.assertEqual(published, datetime(2026, 1, 1, tzinfo=UTC))
+                self.assertEqual(len(self.requests), 2)
+                self.assertEqual(self.sleeps, [2.0])
+
+    def test_a_lasting_failure_fails_after_the_last_attempt(self) -> None:
+        """The waits grow, and the check still fails closed."""
+        self.replies = [urllib.error.URLError("unreachable") for _ in range(3)]
+        with self.assertRaisesRegex(PublishDateError, "unreachable"):
+            self.client()(Crate("serde", "1.0.1"))
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(self.sleeps, [2.0, 4.0])
+
+    def test_an_answer_is_not_retried(self) -> None:
+        """Only a request that got no usable answer is sent again."""
+        cases: dict[str, io.BytesIO | Exception] = {
+            "not found": urllib.error.HTTPError("u", 404, "Not Found", Message(), None),
+            "forbidden": urllib.error.HTTPError("u", 403, "Forbidden", Message(), None),
+            "not json": io.BytesIO(b"<html>"),
+            "bad date": response(version_body("serde", "1.0.1", "yesterday")),
+        }
+        for case, reply in cases.items():
+            with self.subTest(case=case):
+                self.requests, self.sleeps = [], []
+                self.replies = [reply]
+                with self.assertRaises(PublishDateError):
+                    self.client()(Crate("serde", "1.0.1"))
+                self.assertEqual(len(self.requests), 1)
+                self.assertEqual(self.sleeps, [])
 
     def test_too_large_a_body_fails(self) -> None:
         """A response is read up to a limit; anything larger is refused."""
