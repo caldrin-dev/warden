@@ -171,6 +171,36 @@ fn what_is_left_out_is_told_as_asked() {
     assert_eq!(kept.resolution, asked.resolution, "in the order asked");
 }
 
+/// Since the grant that is renewed, `b` became `c` and then `a` became `b`.
+#[test]
+fn a_repository_that_took_the_name_of_another_is_told_by_its_old_one() {
+    let mut asked = asked(2, "contents:write", None);
+    let (a, b, c) = (
+        repo("example-owner/a"),
+        repo("example-owner/b"),
+        repo("example-owner/c"),
+    );
+    asked.names = vec![b.clone(), a.clone()];
+    asked.resolution = Resolution::Resolved(vec![
+        ScopedRepository {
+            id: 1,
+            name: c,
+            renamed_from: Some(b.clone()),
+        },
+        ScopedRepository {
+            id: 2,
+            name: b.clone(),
+            renamed_from: Some(a.clone()),
+        },
+    ]);
+    for (keep, left) in [(1, a), (2, b)] {
+        let kept = asked.keep(&choice(&[keep], &["contents:write"])).unwrap();
+        let told = kept.left_out.told().unwrap();
+        assert_eq!(told.repositories, [left], "keeping {keep}");
+        assert_eq!(asked.left_out_of(&grant(&kept)).unwrap(), kept.left_out);
+    }
+}
+
 /// What the check of a finished grant refuses, whatever built the grant.
 #[test]
 fn a_grant_wider_than_the_request_is_refused() {

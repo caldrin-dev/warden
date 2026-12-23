@@ -208,15 +208,17 @@ impl Asked {
         })
     }
 
-    /// `repository` under the name the request gave it.
+    /// `repository` under the name the request gave it. A renamed one is found by its old
+    /// name only: another repository of the request may have had its new name.
     fn as_named(
         &self,
         repository: &super::ScopedRepository,
     ) -> Result<GrantRepository, RequestError> {
-        let was = repository.renamed_from.as_ref();
+        let named = repository.renamed_from.as_ref();
+        let named = named.unwrap_or(&repository.name);
         self.names
             .iter()
-            .find(|n| n.matches(&repository.name) || was.is_some_and(|was| n.matches(was)))
+            .find(|name| name.matches(named))
             .map(|name| GrantRepository {
                 name: name.clone(),
                 id: repository.id,

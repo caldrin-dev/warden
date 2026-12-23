@@ -78,7 +78,7 @@ stable API for other clients. The code is in
 | Route | Body | What it does |
 |---|---|---|
 | `GET /approve/{token}` | | The approval page for a pending request. For a GitHub token request, 409 while a live grant of its agent cannot be read: the page then names the grant and can only deny. |
-| `POST /approve/{token}/begin` | `{"window","target"}`: the chosen window, and the destination digest the page showed | Starts a passkey ceremony bound to the request and the duration the owner chose. An invalid duration outside `1m` through `365d` returns 400. A changed destination returns 409. |
+| `POST /approve/{token}/begin` | `{"window","target","keep"}`: the chosen window, and the destination digest the page showed. `keep` is optional and only for a GitHub token request: `{"repositories","permissions"}`, the ids and the `name:level` entries to grant, when that is less than was asked | Starts a passkey ceremony bound to the request and the duration the owner chose. An invalid duration outside `1m` through `365d` returns 400. A changed destination returns 409, and so does a `keep` other than the page's. One that names anything the request did not ask for is refused. |
 | `POST /approve/{token}/finish` | `{"ceremony","credential"}` | Verifies the assertion and makes the grant. Returns the confirmation message and the grant expiry as `not_after` (Unix seconds). |
 | `POST /approve/{token}/deny` | `{}` | Denies the request. Takes no passkey. |
 | `GET /pending` | | The pending requests, each with Approve… and Deny buttons. |
