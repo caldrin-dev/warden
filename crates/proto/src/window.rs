@@ -67,11 +67,13 @@ impl FromStr for Window {
         let mut previous_unit = u32::MAX;
         while !s.is_empty() {
             let digits = s.bytes().take_while(u8::is_ascii_digit).count();
-            let amount = s[..digits].parse::<u32>().map_err(|_| invalid())?;
-            let unit = match s.as_bytes().get(digits) {
-                Some(b'd') => 24 * 60,
-                Some(b'h') => 60,
-                Some(b'm') => 1,
+            let (amount, rest) = s.split_at_checked(digits).ok_or_else(invalid)?;
+            let amount = amount.parse::<u32>().map_err(|_| invalid())?;
+            let mut rest = rest.chars();
+            let unit = match rest.next() {
+                Some('d') => 24 * 60,
+                Some('h') => 60,
+                Some('m') => 1,
                 _ => return Err(invalid()),
             };
             if unit >= previous_unit {
@@ -80,7 +82,7 @@ impl FromStr for Window {
             let minutes = amount.checked_mul(unit).ok_or_else(invalid)?;
             total = total.checked_add(minutes).ok_or_else(invalid)?;
             previous_unit = unit;
-            s = &s[digits + 1..];
+            s = rest.as_str();
         }
         if !(Self::MIN.0..=Self::MAX.0).contains(&total) {
             return Err(invalid());

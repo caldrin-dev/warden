@@ -100,14 +100,11 @@ impl<'a> SshOptions<'a> {
 
     /// One `-o Key=value` or `-o "Key value"`.
     fn setting(&mut self, text: &str) {
-        let split = text.find(|c: char| c == '=' || c.is_whitespace());
-        let (key, value) = match split {
-            Some(at) => (
-                &text[..at],
-                text[at..]
-                    .trim_start_matches(|c: char| c == '=' || c.is_whitespace())
-                    .trim()
-                    .trim_matches('"'),
+        let separator = |c: char| c == '=' || c.is_whitespace();
+        let (key, value) = match text.split_once(separator) {
+            Some((key, value)) => (
+                key,
+                value.trim_start_matches(separator).trim().trim_matches('"'),
             ),
             None => (text, ""),
         };

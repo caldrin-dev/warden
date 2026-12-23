@@ -361,6 +361,10 @@ pub fn canonical_message(parts: &SignedRequestParts<'_>) -> Result<String, Parse
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a test that reads past the end must fail"
+)]
 mod tests {
     use serde::Deserialize;
     use sha2::{Digest as _, Sha256};

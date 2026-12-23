@@ -1,6 +1,8 @@
 //! Removing an API secret from upstream responses, in the encodings an
 //! echoing server is likely to use.
 
+#![deny(clippy::indexing_slicing, clippy::string_slice)]
+
 use std::fmt;
 
 use base64::Engine as _;
@@ -206,18 +208,16 @@ fn html_numeric(b: u8, rest: &[u8]) -> Option<usize> {
         _ => (10, 0),
     };
     let digits = body.get(marker_len..)?;
-    let count = digits
+    let (count, value) = digits
         .iter()
         .take(MAX_ENTITY_DIGITS)
-        .take_while(|d| char::from(**d).is_digit(radix))
-        .count();
+        .map_while(|d| char::from(*d).to_digit(radix))
+        .fold((0, 0u32), |(count, value), d| {
+            (count + 1, value * radix + d)
+        });
     if count == 0 || digits.get(count) != Some(&b';') {
         return None;
     }
-    let value = digits[..count]
-        .iter()
-        .filter_map(|d| char::from(*d).to_digit(radix))
-        .fold(0u32, |acc, d| acc * radix + d);
     (value == u32::from(b)).then_some(2 + marker_len + count + 1)
 }
 
@@ -257,7 +257,7 @@ fn match_len(needle: &[u8], data: &[u8], scratch: &mut Scratch) -> Option<usize>
     }
     scratch.current.clear();
     scratch.current.push(plain);
-    for &b in &needle[plain..] {
+    for &b in needle.iter().skip(plain) {
         scratch.next.clear();
         for &at in &scratch.current {
             let rest = data.get(at..).unwrap_or_default();
@@ -333,6 +333,10 @@ pub fn redact_name(name: &[u8], needles: &Needles) -> (Vec<u8>, u32) {
 /// Where a region of the data starts and ends (exclusive).
 type Region = (usize, usize);
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the regions are inside the data, in order and apart; if they were not, a panic stops the response, and a default could let the secret through"
+)]
 fn redact_with(data: &[u8], needles: &NeedleSet) -> (Vec<u8>, u32) {
     let text: Vec<&[u8]> = needles.text.iter().map(|needle| &needle[..]).collect();
     let wide = needles.wide.iter().map(|needle| &needle[..]);
@@ -362,6 +366,10 @@ fn redact_with(data: &[u8], needles: &NeedleSet) -> (Vec<u8>, u32) {
 }
 
 /// The regions of `data` that occurrences of `needles` cover, in order.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a byte is always an index into 256 entries, and `at` counts the bytes of the data"
+)]
 fn occurrences(data: &[u8], needles: &[&[u8]]) -> Vec<Region> {
     let starts = starts(needles);
     let mut regions = Vec::new();
@@ -384,6 +392,10 @@ fn occurrences(data: &[u8], needles: &[&[u8]]) -> Vec<Region> {
 /// For each byte, whether an occurrence of one of `needles` can start with it.
 /// [`wide::NOT_ASCII`] and, for a secret that can be sent, NUL start none of the
 /// needles a view is searched for. Both can start a wide needle.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a byte is always an index into 256 entries"
+)]
 fn starts(needles: &[&[u8]]) -> [bool; 256] {
     let mut starts = [false; 256];
     for &first in needles.iter().filter_map(|needle| needle.first()) {
