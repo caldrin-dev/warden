@@ -61,6 +61,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- The agent instructions that `warden prime` prints say to pass on the fingerprint words
+  before the person decides, and that a token, password or key found on the way, such as in
+  a `.env` file, is off limits too. They were tried with Claude Sonnet and Haiku agents on a
+  test broker ([#78](https://github.com/caldrin-dev/warden/issues/78)).
 - The approval of a commit signing request reads the item list once each time it checks the
   key, instead of up to four times. The check is refused if it takes more than 20 seconds,
   as a signature is.
@@ -203,6 +207,17 @@ All notable changes to this project are recorded here. The format follows
   doctor fails, also when the signing program was changed since.
 - `warden doctor` and `warden setup github` no longer report that they could not check when
   `useHttpPath` for a host other than GitHub is not a boolean.
+- A `warden request api`, `signing` or `release` that is approved with another grant than
+  the one asked for, or with an API grant that has already ended by this machine's clock, now
+  revokes that grant if the request created it. If the revoke fails, the error says that the
+  grant may still be live. A grant that the broker does not say the
+  request created is not revoked. In both cases the error names the grant and gives the
+  command that revokes it.
+- `warden request api` checks that it can record a grant on this machine before it asks the
+  owner. If recording still fails after the approval, the grant is left live, and the error
+  gives the commands that collect it and revoke it.
+- `warden request ssh` no longer revokes a grant of another kind that its request did not
+  create.
 - The notice about a release that may be public, or that differs from what was checked, is kept
   until a channel takes it: it is sent again at the next start and hourly. Before, it got one try,
   and a stop, a crash or a network that was down lost it. The notice names the release only if the
