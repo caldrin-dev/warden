@@ -119,7 +119,7 @@ signed this list of hashes (for a release signed by the maintainer's own key, us
 warden's release workflow built it from that tag.
 
 ```sh
-version=0.27.0
+version=0.28.0
 publisher=caldrin-dev
 platform=linux-amd64
 file="warden-$version-$platform.tar.gz"
@@ -159,7 +159,7 @@ must equal the manifest's line for `warden-<version>-<platform>.tar.gz`. Set
 `publisher=pecheriere`.
 
 ```sh
-version=0.27.0
+version=0.28.0
 publisher=caldrin-dev
 file=$(brew --cache caldrin-dev/tap/warden)
 shasum -a 256 "$file"
@@ -192,7 +192,7 @@ your git configuration says. The last command checks the name it was signed unde
 and must print one line.
 
 ```sh
-tag=v0.27.0
+tag=v0.28.0
 git cat-file tag "$tag" > tag.txt
 sed -n '/^-----BEGIN SSH SIGNATURE-----$/,$p' tag.txt > tag.sig
 sed '/^-----BEGIN SSH SIGNATURE-----$/,$d' tag.txt > tag.payload
