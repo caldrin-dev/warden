@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Command;
 
 use super::text;
-use super::undo::{OLDER, all_in, append, doctor, file, run, succeeded, with_grant};
+use super::undo::{OLDER, all_in, append, doctor, file, run, succeeded, warden_cli, with_grant};
 
 const SIGNER: &str = "/opt/bin/my-signer";
 const NAME: &str = "[user]\n\tname = someone\n";
@@ -21,9 +21,7 @@ fn signer_config() -> String {
 async fn a_program_not_called_warden_is_known_by_the_record() {
     let s = with_grant().await;
     let machine = &s.machine;
-    let dir = tempfile::tempdir().unwrap();
-    let program = dir.path().join("warden-cli");
-    fs::copy(env!("CARGO_BIN_EXE_warden"), &program).unwrap();
+    let program = warden_cli(machine);
     let run = |extra: &[&str]| {
         let mut cmd = Command::new(&program);
         machine.env(&mut cmd);
@@ -59,6 +57,42 @@ async fn a_program_not_called_warden_is_known_by_the_record() {
     let undo = machine.warden().args(["setup", "git", "--undo"]).output();
     let said = succeeded(&undo.unwrap());
     assert!(!said.contains("names its own signer"), "{said}");
+}
+
+/// Doctor goes by the record too, and checks that program as it does one called warden.
+#[tokio::test(flavor = "multi_thread")]
+async fn doctor_knows_a_program_not_called_warden_by_the_record() {
+    let s = with_grant().await;
+    let machine = &s.machine;
+    let program = warden_cli(machine);
+    let run = |extra: &[&str]| {
+        let mut cmd = Command::new(&program);
+        machine.env(&mut cmd);
+        succeeded(&cmd.args(["setup", "git"]).args(extra).output().unwrap())
+    };
+    for local in [&[][..], &["--local"]] {
+        run(local);
+        let (code, said) = doctor(machine);
+        assert_eq!(code, Some(0), "{local:?}: {said}");
+        assert!(said.contains("Git signs through warden"), "{said}");
+        run(&[local, &["--undo"]].concat());
+    }
+
+    // The repository's choice over it is still one.
+    run(&[]);
+    machine.git_ok(&["config", "--local", "gpg.ssh.program", SIGNER]);
+    let (code, said) = doctor(machine);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("after warden's, gpg.ssh.program in "),
+        "{said}"
+    );
+    machine.git_ok(&["config", "--local", "--unset", "gpg.ssh.program"]);
+
+    fs::remove_file(&program).unwrap();
+    let (code, said) = doctor(machine);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("which no longer exists"), "{said}");
 }
 
 /// Git takes a global configuration that it may not read for one that is not there.

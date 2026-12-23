@@ -28,22 +28,38 @@
 //! end here.
 //!
 //! An undo removes `wrote` from each setting once that is put back, so that it is not
-//! touched again. Where it has several values to put back, which takes git several writes, it
-//! first records them all in one: `undoing = ["false","true"]`. Once it has said everything,
-//! `found = undone` says that the records only wait to be removed.
+//! touched again. A program called warden goes with the one recorded, whatever its path. After
+//! that, and before `wrote`, it makes `finished = undone`: a program that is there while the
+//! record says so is someone's own, also one called warden, unless `wrote` names it. Where it has several values to put
+//! back, which takes git several writes, it first records them all in one: `undoing =
+//! ["false","true"]`. Once it has said everything, `found = undone` says that the records only
+//! wait to be removed, and the run that removes them takes nothing else out.
+//!
+//! Without any record, a program called warden is taken for the setup of an older version,
+//! which kept none.
 //!
 //! A setup or an undo reads all of it before it changes anything, and refuses where a record
-//! is not as written above.
+//! is not as written above. That goes for a field it does not know too: once [`Replaced`] has a
+//! new one, a warden from before it, run after a downgrade, calls each record that holds it
+//! damaged. So leave a new field out of the record wherever it says nothing, as `unknown` and
+//! `since` are.
+//!
+//! Where `wrote` of the program is gone, which is what the refusal of a damaged one says to
+//! do, `finished = true` still says that a setup wrote one. It is certain which if there is
+//! only one that was not there before, and that is called warden or is the program that runs.
+//! Anything else is refused until someone records which it was, or that it was none:
+//! `finished = undone`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Error, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
 use super::included::target;
 use super::state::NAMES;
-use super::{FORMAT, KEY, SIGN_COMMITS};
-use crate::git_settings::{Scope, add_value, set_values};
+use super::{FORMAT, KEY, PROGRAM, SIGN_COMMITS, command};
+use crate::git_settings::{Scope, add_value, quoted, set_values};
+use crate::setup_github::paste_quote;
 
 /// The start of every key warden ever wrote.
 pub(super) const KEY_PREFIX: &str = "key::";
@@ -54,7 +70,8 @@ pub(super) const BEFORE_SIGNERS: &str = "warden.signers.before";
 /// The key that holds the signers that the first setup found, by the names of the settings.
 pub(super) const FOUND: &str = "warden.signers.found";
 
-/// What [`FOUND`] is once an undo has only the records left to remove.
+/// What [`FOUND`] is once an undo has only the records left to remove, and
+/// [`finished_key`] once it has put back the program.
 pub(super) const UNDONE: &str = "undone";
 
 /// The record of one setting. Without a value written, it does not say that the setting is
@@ -65,10 +82,33 @@ pub(super) struct Record {
     pub(super) wrote: Vec<String>,
     /// What an undo puts there.
     pub(super) replaced: Replaced,
-    /// Whether a setup got to its end.
-    pub(super) finished: bool,
+    /// What got to its end, for the program.
+    pub(super) finished: Option<Finished>,
     /// The values that an undo has begun to put back one by one.
     pub(super) undoing: Option<Vec<String>>,
+}
+
+/// What the program says of the setup, once that has written it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Finished {
+    /// A setup got to its end: it wrote a program.
+    Setup,
+    /// That program is not there any more.
+    Undone,
+}
+
+impl Finished {
+    const fn recorded(self) -> &'static str {
+        match self {
+            Self::Setup => "true",
+            Self::Undone => UNDONE,
+        }
+    }
+
+    fn parse(recorded: &str) -> Option<Self> {
+        let all = [Self::Setup, Self::Undone];
+        all.into_iter().find(|one| one.recorded() == recorded)
+    }
 }
 
 /// The values of each setting that chooses a signer, by its name.
@@ -104,20 +144,60 @@ impl Damaged {
     /// Why nothing is done in the file of `scope`, and what to do.
     pub(super) fn refusal(&self, scope: Scope) -> Error {
         let Self(key) = self;
-        let file = match target(scope) {
-            Ok(Some(path)) => path.display().to_string().escape_debug().to_string(),
-            Ok(None) | Err(_) => scope.name().to_owned(),
-        };
+        let file = file_of(scope);
         anyhow!(
-            "nothing was changed: {key} in {file} is damaged. `warden setup git` keeps there what \
-             it wrote and replaced, and this is not as it wrote it. Correct it with an editor, or \
-             remove it with `git config {} --unset-all {key}`, and run this again. If you remove \
-             it, warden no longer knows what it said and may not put back everything as it was: \
-             check {} after an undo",
+            "nothing was changed: {key} in {file} is damaged. `{}` keeps there what it wrote and \
+             replaced, and this is not as it wrote it. Correct it with an editor, or remove it \
+             with `git config {} --unset-all {key}`, and run this again. If you remove it, warden \
+             no longer knows what it said and may not put back everything as it was: check {} \
+             after an undo",
+            command(scope),
             scope.flag(),
             NAMES.join(", ")
         )
     }
+}
+
+/// The file of `scope`, to print.
+fn file_of(scope: Scope) -> String {
+    match target(scope) {
+        Ok(Some(path)) => path.display().to_string().escape_debug().to_string(),
+        Ok(None) | Err(_) => scope.name().to_owned(),
+    }
+}
+
+/// Why nothing is done in the file of `scope` where a setup is recorded, but not which of
+/// `programs`, the values there, it wrote, and what to do. It can be one of `candidates`.
+pub(super) fn unrecorded_refusal(
+    scope: Scope,
+    programs: &[String],
+    candidates: &BTreeSet<&String>,
+) -> Error {
+    let git = format!("git config {}", scope.flag());
+    let setup = command(scope);
+    let file = file_of(scope);
+    let wrote = wrote_key(PROGRAM);
+    let commands: String = candidates
+        .iter()
+        .map(|program| match paste_quote(program) {
+            Some(pasted) => format!("  If setup wrote {program:?}: {git} {wrote} {pasted}\n"),
+            None => format!(
+                "  If setup wrote {program:?}, which is not safe to paste into a command, set \
+                 {wrote} to it in {file} with an editor\n"
+            ),
+        })
+        .collect();
+    anyhow!(
+        "nothing was changed: {PROGRAM} in {file} is {}, and the record of which program \
+         `{setup}` wrote is gone. Say which it was, then run this again:\n\
+         {commands}  If setup wrote none that is there now: {git} {} {UNDONE}\n\
+         `{setup} --undo` then takes out the program that setup wrote and any other called \
+         warden, or leaves all of them if it wrote none. `{setup}` writes its own in the place \
+         of all of them, and records those that the undo would leave, for an undo after that to \
+         put them back",
+        quoted(programs),
+        finished_key(PROGRAM)
+    )
 }
 
 /// What the value of `key` among `entries` says as `read` takes it, if it is there. It is
@@ -237,16 +317,14 @@ impl Record {
         let replaced = read_one(entries, &replaced_key(name), |replaced| {
             Replaced::parse(name, replaced)
         })?;
-        let finished = read_one(entries, &finished_key(name), |finished| {
-            (finished == "true").then_some(())
-        })?;
+        let finished = read_one(entries, &finished_key(name), Finished::parse)?;
         let undoing = read_one(entries, &undoing_key(name), |undoing| {
             restorable(name, serde_json::from_str(undoing).ok()?)
         })?;
         Ok(Self {
             wrote,
             replaced: replaced.unwrap_or_default(),
-            finished: finished.is_some(),
+            finished,
             undoing,
         })
     }
@@ -260,7 +338,7 @@ impl Record {
     pub(super) fn is_gone(&self) -> bool {
         self.wrote.is_empty()
             && self.replaced.is_nothing()
-            && !self.finished
+            && self.finished.is_none()
             && self.undoing.is_none()
     }
 
@@ -294,12 +372,13 @@ impl Record {
         set_values(scope, &wrote_key(name), &self.wrote, &[value.to_owned()])
     }
 
-    /// Record that setup got to its end.
-    pub(super) fn set_finished(&self, scope: Scope, name: &str) -> Result<()> {
-        if self.finished {
+    /// Record what got to its end.
+    pub(super) fn set_finished(&self, scope: Scope, name: &str, finished: Finished) -> Result<()> {
+        if self.finished == Some(finished) {
             return Ok(());
         }
-        set_one(scope, &finished_key(name), false, Some("true".to_owned()))
+        let recorded = finished.recorded().to_owned();
+        set_one(scope, &finished_key(name), false, Some(recorded))
     }
 
     /// Put `wanted` in the place of `old`, all the values of `name`.
@@ -320,6 +399,10 @@ impl Record {
 
     /// Record that nothing in the setting is warden's any more.
     pub(super) fn set_undone(&mut self, scope: Scope, name: &str) -> Result<()> {
+        if !self.is_none() && self.finished.is_some() {
+            self.set_finished(scope, name, Finished::Undone)?;
+            self.finished = Some(Finished::Undone);
+        }
         set_values(scope, &wrote_key(name), &self.wrote, &[])?;
         self.wrote.clear();
         Ok(())
@@ -337,6 +420,6 @@ impl Record {
         self.clear_undoing(scope, name)?;
         let is_recorded = !self.replaced.is_nothing();
         set_one(scope, &replaced_key(name), is_recorded, None)?;
-        set_one(scope, &finished_key(name), self.finished, None)
+        set_one(scope, &finished_key(name), self.finished.is_some(), None)
     }
 }

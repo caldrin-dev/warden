@@ -15,6 +15,7 @@ use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use warden_broker_proto::commit_signing::NO_ACTIVE_GRANT;
 use warden_broker_proto::output::println;
 
+use self::record::Finished;
 pub use self::record::{finished_key, wrote_key};
 use self::state::{Setting, State};
 pub use self::undo::undo;
@@ -32,6 +33,14 @@ pub const PROGRAM: &str = "gpg.ssh.program";
 pub const KEY: &str = "user.signingkey";
 /// The setting that has git sign every commit.
 pub const SIGN_COMMITS: &str = "commit.gpgsign";
+
+/// The command that sets up `scope`, to print.
+const fn command(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Global => "warden setup git",
+        Scope::Local => "warden setup git --local",
+    }
+}
 
 /// The values to set, as [`state::NAMES`]: what makes git call this program with the
 /// broker's public key, for every commit.
@@ -72,7 +81,7 @@ pub async fn run(client: &Client, scope: Scope) -> Result<()> {
         .ok_or_else(|| anyhow!("the path of this program is not valid UTF-8"))?;
     let wanted = settings(program, &key.public_key);
     let [_, _, (_, key_value), _] = &wanted;
-    let mut state = State::open(scope)?;
+    let mut state = State::open(scope, Some(program))?;
     state.resume(scope)?;
     state.adopt(scope, Some(key_value))?;
     state.record(scope, &wanted)?;
@@ -83,11 +92,7 @@ pub async fn run(client: &Client, scope: Scope) -> Result<()> {
     if let Some(notice) = exe.notice() {
         println!("{notice}");
     }
-    let undo = match scope {
-        Scope::Global => "warden setup git --undo",
-        Scope::Local => "warden setup git --local --undo",
-    };
-    println!("To undo this: {undo}");
+    println!("To undo this: {} --undo", command(scope));
     let found = signing_entries(&[])
         .map_err(|reason| anyhow!("the settings were written, but not checked: {reason}"))?;
     let left = not_in_force(&found, scope, &wanted);
@@ -160,7 +165,8 @@ fn write(scope: Scope, setting: &Setting, value: &str) -> Result<()> {
     }
     setting.record.written(scope, name, value)?;
     if name == PROGRAM {
-        setting.record.set_finished(scope, name)?;
+        let record = &setting.record;
+        record.set_finished(scope, name, Finished::Setup)?;
     }
     Ok(())
 }
