@@ -41,7 +41,7 @@ jobs:
       - name: Install the Rust toolchain
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
-          rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt --component clippy
+          scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt --component clippy
           rustup default 1.100.1
       # Only main writes the cache, so pull requests cannot evict main's entries
       # or plant one that main would read; they restore main's. On an exact hit the
@@ -69,7 +69,7 @@ jobs:
       - name: Install the Rust toolchain
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
-          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
           rustup default 1.100.1
       # Only main writes the cache, so pull requests cannot evict main's entries
       # or plant one that main would read; they restore main's. On an exact hit the
@@ -136,14 +136,14 @@ jobs:
       - name: Install the Rust toolchain
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
-          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
           rustup default 1.100.1
       # In the checkout, so the component lands on the toolchain
       # rust-toolchain.toml selects, as the binaries job does for its target.
       - name: Add llvm-tools
         run: |
-          rustup toolchain install
-          rustup component add llvm-tools
+          scripts/rustup-retry.sh toolchain install
+          scripts/rustup-retry.sh component add llvm-tools
       # Only main writes the cache, so pull requests cannot evict main's entries
       # or plant one that main would read; they restore main's. `key` adds what the
       # build depends on and the action does not hash (it sees only the dependencies
@@ -315,7 +315,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
-          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
           rustup default 1.100.1
       # In the checkout, so the target lands on the toolchain rust-toolchain.toml
       # selects, which the action's `targets` input does not reach.
@@ -324,8 +324,8 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          rustup toolchain install
-          rustup target add "$TARGET"
+          scripts/rustup-retry.sh toolchain install
+          scripts/rustup-retry.sh target add "$TARGET"
       - *public-docker
       - *docker-mirror
       - name: Build and pack the binary
@@ -377,14 +377,14 @@ jobs:
       - name: Install the Rust toolchain
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
-          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
           rustup default 1.100.1
       # In the checkout, so the target lands on the toolchain rust-toolchain.toml
       # selects, which the action's `targets` input does not reach.
       - name: Add the build target
         run: |
-          rustup toolchain install
-          rustup target add aarch64-apple-darwin
+          scripts/rustup-retry.sh toolchain install
+          scripts/rustup-retry.sh target add aarch64-apple-darwin
       - name: Build and pack the binary
         run: scripts/package-binary.sh demo aarch64-apple-darwin macos-arm64 dist
       - name: Check what the archive holds

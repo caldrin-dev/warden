@@ -85,7 +85,7 @@ if [[ $target == *-linux-musl && $# == 4 ]]; then
   # repeatability check. Only the output directory is mounted from the host.
   # Only tracked inputs. macOS tar otherwise adds ._ files beside SQL migrations.
   git ls-files -z -- Cargo.toml Cargo.lock rust-toolchain.toml crates docs/agent-instructions.md \
-    scripts/package-binary.sh scripts/retry.sh LICENSE-APACHE LICENSE-MIT NOTICE |
+    scripts/package-binary.sh scripts/retry.sh scripts/rustup-retry.sh LICENSE-APACHE LICENSE-MIT NOTICE |
     COPYFILE_DISABLE=1 tar -cf - --null -T - |
     docker run --rm -i --workdir "/build$PWD" --env "SOURCE_DATE_EPOCH=$epoch" --env GITHUB_ACTIONS \
       --mount "type=bind,src=$output,dst=/out" "$builder" bash -euc '
@@ -96,8 +96,8 @@ if [[ $target == *-linux-musl && $# == 4 ]]; then
         bash scripts/retry.sh 90 apt-get install -y --no-install-recommends --download-only \
           -o Acquire::http::Timeout=20 $musl
         apt-get install -y --no-install-recommends --no-download $musl
-        bash scripts/retry.sh 120 rustup toolchain install
-        bash scripts/retry.sh 60 rustup target add "$2"
+        bash scripts/rustup-retry.sh toolchain install
+        bash scripts/rustup-retry.sh target add "$2"
         exec scripts/package-binary.sh "$1" "$2" "$3" /out --inside-builder
       ' bash "$1" "$2" "$3"
   exit 0
