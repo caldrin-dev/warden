@@ -180,8 +180,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A server that does not start because a live grant or a pending request in its database is
+  damaged says which one and what to do, instead of only `malformed JSON`.
+- An error about stored data that cannot be read no longer quotes that data in the server's log.
 - The notice about a release that may be public, or that differs from what was checked, is kept
-  until a channel takes it: it is sent again at the next start and hourly. Before, it got one try,
+  until a channel takes it: it is sent again at the next start and hourly, and not while it is
+  still being sent, even if the server's clock is set back. Before, it got one try,
   and a stop, a crash or a network that was down lost it. The notice names the release only if the
   stored outcome and the grant agree on it. Otherwise, also for a cut publish whose grant cannot be
   read, it says so and names the grant to look for in the audit log.
@@ -197,9 +201,6 @@ All notable changes to this project are recorded here. The format follows
   log has 2 seconds to take it. The broker then goes on to compare the release, tell the owner and
   answer the agent, with success for a step that was done, and the entry is written later. Before, a
   refused entry was lost and the agent got an error.
-- The notice about a release that may be public, or that differs from what was checked, is kept
-  until a channel takes it: it is sent again at the next start and hourly. Before, it got one try,
-  and a stop, a crash or a network that was down lost it.
 - The warning on the grants page about audit entries that are still to be written no longer says
   that access was ended: how a release step ended can wait there too.
 - When the GitHub permission file cuts several automatic approval rules, one that cannot be cut

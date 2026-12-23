@@ -161,6 +161,29 @@ async fn a_notice_is_tried_again_once_the_clock_is_repaired() {
     assert_eq!(h.broker.capture.rung().len(), before + 1);
 }
 
+/// The clock is set back while the first try is under way: the sweep leaves that notice alone.
+#[tokio::test]
+async fn a_notice_that_is_being_sent_is_not_sent_again_by_a_clock_set_back() {
+    let h = harness(Shape::PublishOnly).await;
+    let _draft = ready(&h).await;
+    let github = h.upstream.github_release();
+    github.answer_next_publish_with(&repo(REPO), Scripted::status(502));
+    github.fail_release_reads(&repo(REPO), u32::MAX);
+    h.broker.capture.set_held(true);
+    let response = step(&h, "publish").await;
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
+    let _message = notice(&h, "may have been published").await;
+    let before = h.broker.capture.rung().len();
+
+    let now = h.broker.clock.now();
+    h.broker.clock.set(now - 1);
+    h.broker.state().requests.retry_release_notices().await;
+    h.broker.capture.set_held(false);
+    finished(&h).await;
+    assert_eq!(h.broker.capture.rung().len(), before);
+    assert_eq!(recorded(&h, NOTIFIED), 1);
+}
+
 /// The outcome that was kept and the grant name different releases, or the grant cannot be
 /// read: the owner is told of the doubt, and of neither release as if it were the right one.
 #[tokio::test]

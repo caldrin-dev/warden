@@ -75,6 +75,75 @@ async fn startup_on_an_unusable_clock_ends_unscoped_grants_too() {
     assert_eq!(requests.end_unscoped_github().await.unwrap(), 0);
 }
 
+/// The database is damaged: the step changes nothing and says which grant or request
+/// it is and what to do, without what is stored there.
+#[tokio::test]
+async fn startup_names_a_grant_or_request_that_is_not_json_and_ends_nothing() {
+    for (damage, what) in [
+        ("UPDATE grants SET view = 'planted' WHERE id = ?", "grant"),
+        (
+            "UPDATE requests SET body = 'planted' WHERE id = ?",
+            "request",
+        ),
+    ] {
+        let (broker, _key, grant, pending) = upgraded().await;
+        let id = if what == "grant" { &grant } else { &pending };
+        let pool = &broker.state().pool;
+        sqlx::query(damage).bind(id).execute(pool).await.unwrap();
+        let requests = broker.state().requests.clone();
+
+        let refused = requests.end_unscoped_github().await.unwrap_err();
+        let refused = format!("{:#}", anyhow::Error::from(refused));
+        assert!(refused.contains(&format!("{what} {id}")), "{refused}");
+        assert!(refused.contains("restore"), "{refused}");
+        assert!(
+            refused.contains("`warden-server agent revoke bot`"),
+            "{refused}"
+        );
+        assert!(!refused.contains("planted"), "{refused}");
+        assert_eq!(
+            entries(&broker, "github_unscoped_ended"),
+            Vec::<serde_json::Value>::new()
+        );
+
+        // What the error says to do is enough for the next start.
+        let now = broker.clock.now();
+        warden_broker::requests::revoke_agent(pool, &"bot".parse().unwrap(), now)
+            .await
+            .unwrap();
+        assert_eq!(requests.end_unscoped_github().await.unwrap(), 0);
+    }
+}
+
+/// An agent name that is damaged too is not repeated, and a grant that has ended does not
+/// stop the start.
+#[tokio::test]
+async fn startup_repeats_no_damaged_agent_name_and_passes_over_ended_grants() {
+    let (broker, _key, grant, _pending) = upgraded().await;
+    let pool = &broker.state().pool;
+    let mut conn = pool.acquire().await.unwrap();
+    for damage in [
+        "PRAGMA foreign_keys = OFF",
+        "UPDATE grants SET view = 'planted', agent = 'planted text'",
+        "PRAGMA foreign_keys = ON",
+    ] {
+        sqlx::query(damage).execute(&mut *conn).await.unwrap();
+    }
+    drop(conn);
+    let requests = broker.state().requests.clone();
+    let refused = requests.end_unscoped_github().await.unwrap_err();
+    let refused = refused.to_string();
+    assert!(refused.contains(&format!("grant {grant}")), "{refused}");
+    assert!(!refused.contains("planted"), "{refused}");
+    assert!(!refused.contains("agent revoke"), "{refused}");
+
+    sqlx::query("UPDATE grants SET revoked_at = not_before")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(requests.end_unscoped_github().await.unwrap(), 1);
+}
+
 #[tokio::test]
 async fn ending_unscoped_is_idempotent() {
     let (broker, _key, _grant, _pending) = upgraded().await;

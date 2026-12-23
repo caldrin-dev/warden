@@ -1496,7 +1496,10 @@ What holds:
   still costs the hourly budget and is never retried.
 - **Grants stored before scoping end at upgrade.** A GitHub grant or pending request that
   names no repository ends, each recorded as `github_unscoped_ended`, and the agent asks
-  again per repository. Nothing is minted under a grant without a repository.
+  again per repository. Nothing is minted under a grant without a repository. This check at
+  start refuses a database in which what a live grant or a pending request allows is not JSON,
+  whatever its kind: the server does not start and names it. Only the broker writes these, so
+  something damaged or changed the database, and ending that grant and going on would hide it.
 - **Git-lfs is not supported through the helper.** It sends paths that warden does not take
   for a repository, so it gets no token, rather than a token for a guessed one.
 - **It fails closed.** A database that cannot be read, an App that cannot be read, a grant

@@ -1066,6 +1066,23 @@ warden has not started. Docker and systemd leave it alone. A tool that restarts 
 its health check cuts the wait short, and each start can then notify you again: have it wait
 longer than an hour, or only alert you.
 
+### If the server says the database was damaged
+
+Before it serves anyone, the server checks that what every live grant and every pending request
+allows is stored as JSON. If one is not, it does not start, and the error names that grant or
+request: `what grant <id> allows is not JSON`. Only warden writes these, so the disk, or
+something else that can write the database, changed it, and more of it can be wrong.
+
+1. Stop warden and keep a copy of `/data` as it is now. If nothing explains the damage, treat
+   the host as compromised.
+2. Restore the database and the audit log [from a backup](#restoring-an-older-backup). A
+   restored database can hold a grant that you have since revoked: check **Access**.
+3. Without a backup, end what the damaged entry belongs to: the error gives the command,
+   `docker compose run --rm warden agent revoke <agent>`. It ends everything that agent holds,
+   and the agent must be enrolled again. If the error gives no command, the agent's name is
+   damaged too, and only a backup helps.
+4. Start warden. It names the next damaged entry, if there is one.
+
 ### Restoring an older backup
 
 Restore the database and the audit log from the same backup. A database older than the log

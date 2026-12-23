@@ -410,7 +410,7 @@ fn passkey_error(e: &PasskeyError) -> Response {
         PasskeyError::Config(_)
         | PasskeyError::Db(_)
         | PasskeyError::Audit(_)
-        | PasskeyError::Encoding(_)
+        | PasskeyError::Encoding
         | PasskeyError::Internal(_) => return internal("passkey", e),
     };
     json_error(status, e.to_string())

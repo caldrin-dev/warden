@@ -645,7 +645,7 @@ fn to_status(row: &SqliteRow) -> Result<RequestStatus, RequestError> {
                 .try_get::<Option<String>, _>("error")?
                 .unwrap_or_else(|| "request failed".to_owned()),
         },
-        other => return Err(RequestError::Corrupt(format!("unknown status {other}"))),
+        _ => return Err(RequestError::Corrupt("unknown request status".to_owned())),
     })
 }
 

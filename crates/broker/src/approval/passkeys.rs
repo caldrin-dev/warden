@@ -111,12 +111,19 @@ pub enum PasskeyError {
     /// The audit log could not record the change.
     #[error(transparent)]
     Audit(#[from] AuditError),
-    /// A stored credential could not be encoded or decoded.
-    #[error("stored passkey unreadable: {0}")]
-    Encoding(#[from] serde_json::Error),
+    /// A stored credential could not be encoded or decoded. This leaves out the parser's
+    /// text, which can quote what is stored.
+    #[error("stored passkey unreadable")]
+    Encoding,
     /// A local resource (randomness, a lock) is unusable.
     #[error("internal error: {0}")]
     Internal(&'static str),
+}
+
+impl From<serde_json::Error> for PasskeyError {
+    fn from(_: serde_json::Error) -> Self {
+        Self::Encoding
+    }
 }
 
 /// What an approval ceremony is bound to, fixed when it begins.

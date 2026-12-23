@@ -33,7 +33,8 @@ warden tells you as well if a release was published unlike it was checked, or ma
 published without warden knowing, also when a stop or a crash cut the publish. Check that release
 on GitHub before anyone installs it. The notification is tried again hourly, and when the server
 starts, until a channel takes it. There is no hourly retry while the server's clock is unusable:
-the next one comes once the clock is repaired, or at a start. The audit log's
+a running server tries once more at most, and again as soon as the clock is repaired. A start
+tries whatever the clock says. The audit log's
 `release_published_changed_notified` or `release_publish_unconfirmed_notified` entry names the
 channel, and an `error` entry records the first try that failed.
 
