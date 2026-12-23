@@ -173,9 +173,12 @@ All notable changes to this project are recorded here. The format follows
 ### Fixed
 
 - A server that is told to stop finishes the notifications it is sending and the calls whose
-  agent has left, and records how they ended. It dropped them before. This shares the 10
-  seconds that requests in flight already had, and the server log says how many tasks were
-  left if that was not enough.
+  agent has left, and records how they ended. It dropped them before, and still drops a
+  controller's operation once the controller has left. This shares the 10 seconds that
+  requests in flight already had, and the server log says how many tasks were left if that
+  was not enough. The audit log then gets up to 2 seconds, and a stuck system call, such as
+  the lookup of a name, up to 2 more: that one could hold up the exit until the container
+  was killed. A server that stops because a listener failed now logs the error at once.
 - `warden`, `warden-server` and `warden-demo` no longer panic when their output cannot be
   written. A reader that leaves, as in `warden status | head -1`, ends the output quietly
   and the command finishes as usual. Any other failed write, as on a full disk, turns a

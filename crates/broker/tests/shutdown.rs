@@ -1,22 +1,28 @@
 //! What is under way when the broker stops is finished first, within a time limit: a
 //! notice to the owner, and a proxied call whose agent has left.
 
+use std::fs::File;
+use std::future::poll_fn;
 use std::net::Ipv4Addr;
 use std::path::Path;
+use std::pin::pin;
 use std::process::Stdio;
+use std::task::Poll;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::http::StatusCode;
+use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader, Lines};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, ChildStdout, Command};
 use tokio::time::Instant;
+use warden_broker::audit::AuditEvent;
 use warden_broker::testkit::upstream::{Gate, Scripted};
 use warden_broker::testkit::wait::{HANG, until, within_hang};
 use warden_broker::testkit::{HttpsUpstream, TestBroker, audit_events, github_app_key};
-use warden_broker_proto::{AgentName, RequestStatus, Window};
+use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
 
 /// `warden-server serve` on the files in `dir`, telling the owner at `ntfy`.
 struct Server {
@@ -51,22 +57,30 @@ impl Server {
         Self { child, lines }
     }
 
-    /// Read the server's log up to a line that contains `needle`.
-    async fn line(&mut self, needle: &str) {
-        within_hang(needle, async {
+    /// Read the server's log up to a line that contains `needle`, or to its end, and
+    /// return what was read.
+    async fn log_to(&mut self, needle: &str) -> String {
+        let mut log = String::new();
+        within_hang("the server's log", async {
             while let Some(line) = self.lines.next_line().await.unwrap() {
+                log.push_str(&line);
+                log.push('\n');
                 if line.contains(needle) {
-                    return;
+                    break;
                 }
             }
-            panic!("warden-server ended without printing {needle:?}");
         })
         .await;
+        log
     }
 
+    /// Ask it to stop. It may have ended already.
     fn terminate(&self) {
         let pid = i32::try_from(self.child.id().unwrap()).unwrap();
-        kill_process(Pid::from_raw(pid).unwrap(), Signal::TERM).unwrap();
+        match kill_process(Pid::from_raw(pid).unwrap(), Signal::TERM) {
+            Ok(()) | Err(Errno::SRCH) => {}
+            Err(e) => panic!("cannot signal warden-server: {e}"),
+        }
     }
 }
 
@@ -84,6 +98,18 @@ async fn notified(listener: &TcpListener) -> TcpStream {
 
 #[tokio::test]
 async fn a_stopping_server_finishes_telling_the_owner() {
+    // The server gives a notification 5 s, and a stop 10 s. On a machine that stalls for
+    // longer, one of them runs out before this test answers: the server says so, and
+    // then nothing was shown.
+    within_hang("a stop within the server's own limits", async {
+        while !stopped_while_telling_the_owner().await {}
+    })
+    .await;
+}
+
+/// Stop a server that is telling the owner something, and check that it finishes that
+/// first. False, with nothing checked, if one of the server's own time limits ran out.
+async fn stopped_while_telling_the_owner() -> bool {
     // A grant that ends within a day, so that the server tells the owner at its start.
     let broker = TestBroker::new().await;
     broker.backend.set_github_app(Some(github_app_key().0));
@@ -101,16 +127,50 @@ async fn a_stopping_server_finishes_telling_the_owner() {
     let mut held = notified(&ntfy).await;
 
     server.terminate();
-    server.line("finishing the work under way").await;
+    let finishing = "finishing the work under way";
+    let mut log = server.log_to(finishing).await;
     // Asking again does not cut it short.
     server.terminate();
-    held.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
-        .await
-        .unwrap();
+    let answered = held
+        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+        .await;
+    log.push_str(&server.log_to("nothing: read to the end").await);
     let status = within_hang("the server's exit", server.child.wait()).await;
-    assert!(status.unwrap().success());
+    assert!(status.unwrap().success(), "{log}");
+    if log.contains("renewal notice failed") || log.contains("did not finish in time") {
+        return false;
+    }
+    answered.unwrap();
+    assert!(log.contains(finishing), "{log}");
     let told = audit_events(broker.audit_path(), "github_token_renewal_notified");
-    assert_eq!(told.len(), 1);
+    assert_eq!(told.len(), 1, "{log}");
+    true
+}
+
+#[tokio::test]
+async fn a_stop_waits_for_an_audit_entry_nobody_waits_for() {
+    let broker = TestBroker::new().await;
+    let state = broker.state();
+    state.audit.set_lock_wait(HANG).await;
+    // Another writer has the log's lock, so the entry is on its way for now.
+    let log = File::open(broker.audit_path()).unwrap();
+    log.lock().unwrap();
+    let id = Id::random();
+    {
+        let mut appending = pin!(state.audit.append(AuditEvent::Denied { id }));
+        let first = poll_fn(|cx| Poll::Ready(appending.as_mut().poll(cx))).await;
+        assert!(first.is_pending(), "the log is locked");
+    }
+
+    let mut stopping = pin!(state.requests.finish_at_shutdown(Instant::now() + HANG));
+    tokio::select! {
+        biased;
+        () = &mut stopping => panic!("it did not wait for the entry"),
+        () = tokio::task::yield_now() => {}
+    }
+    log.unlock().unwrap();
+    within_hang("the stop", stopping).await;
+    assert_eq!(broker.audit_events("denied").len(), 1);
 }
 
 /// A broker with a proxied call that the upstream holds until the gate opens, and whose

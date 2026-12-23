@@ -25,7 +25,7 @@ use crate::notify::Doorbell;
 use crate::store;
 
 /// Longest a change waits for its entries to be written.
-pub(super) const WRITE_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const WRITE_WAIT: Duration = Duration::from_secs(2);
 
 /// An entry written this many seconds after its change is noted as late.
 const LATE_SECS: i64 = 60;

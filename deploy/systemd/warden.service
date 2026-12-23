@@ -36,7 +36,8 @@ Group=warden
 ExecStart=/usr/local/bin/warden-server serve
 Restart=on-failure
 RestartSec=5s
-# warden lets in-flight requests finish for up to 10 s on shutdown.
+# On shutdown warden finishes requests, notifications and calls under way for up to
+# 10 s, then needs up to 4 s more to write its audit log and exit.
 TimeoutStopSec=15s
 
 # Settings that are not secret: the public URL, the owner, Connect's address.

@@ -17,9 +17,10 @@ impl Requests {
     }
 
     /// Finish the calls, notices and entries under way, until `deadline` at most, then
-    /// write what is held back, as [`Requests::flush_held_at_shutdown`]. Call this once
-    /// the servers and the sweep have stopped: they start such work, and they record
-    /// refusals while they stop.
+    /// write what is held back, as [`Requests::flush_held_at_shutdown`], and wait for the
+    /// audit entries nobody waits for any more. This returns 2 seconds after `deadline`
+    /// at most. Call this once the servers and the sweep have stopped: they start such
+    /// work, and they record refusals while they stop.
     pub async fn finish_at_shutdown(&self, deadline: tokio::time::Instant) {
         let left = self.background.finish(deadline).await;
         if left > 0 {
@@ -30,6 +31,13 @@ impl Requests {
             );
         }
         self.flush_held_at_shutdown().await;
+        let settled = self.audit.settled();
+        if tokio::time::timeout_at(deadline + revocation::WRITE_WAIT, settled)
+            .await
+            .is_err()
+        {
+            tracing::error!("the audit log did not finish an entry at shutdown");
+        }
     }
 
     /// Write every count held back for a limit, whatever the time, waiting

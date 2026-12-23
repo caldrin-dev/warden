@@ -9,6 +9,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use sqlx::SqlitePool;
 use tokio::net::TcpListener;
+use tokio::runtime::Runtime;
 use tokio::signal::unix::{Signal, SignalKind};
 use tokio::sync::watch;
 use url::Url;
@@ -28,7 +29,7 @@ use warden_broker::relay::host_key::RelayHostKey;
 use warden_broker::relay::{RelayEndpoint, RelayLimits, RelayServer, host_key};
 use warden_broker::requests::{self, Clock, Requests, SystemClock, Teller};
 use warden_broker::serve::{self as listen, ServeLimits};
-use warden_broker::shutdown::serve_until;
+use warden_broker::shutdown::{end_runtime, serve_until};
 use warden_broker::{AppState, agents, audience, audit, build_routers, enrollment, store};
 use warden_broker::{doctor, health, server_cli};
 use warden_broker_proto::AgentName;
@@ -186,14 +187,22 @@ async fn open_audit(pool: &SqlitePool) -> Result<AuditLog> {
     server_cli::open_audit(&audit_path()?, pool).await
 }
 
-#[tokio::main]
-async fn main() -> Result<ExitCode> {
+fn main() -> Result<ExitCode> {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => return Ok(server_cli::parse_failure_exit(&e)),
     };
-    let code = run(cli.command).await?;
-    Ok(ExitCode::from(output::exit_code(code)))
+    let runtime = Runtime::new().context("starting the async runtime")?;
+    let serving = matches!(cli.command, Command::Serve);
+    let ended = runtime.block_on(run(cli.command));
+    if serving {
+        end_runtime(runtime);
+    } else {
+        // Waits for blocking work with no limit: an audit entry a command left behind is
+        // still written.
+        drop(runtime);
+    }
+    Ok(ExitCode::from(output::exit_code(ended?)))
 }
 
 /// Runs `command` and gives the code to exit with.
@@ -714,8 +723,8 @@ async fn build_app_or_stop(config: &Arc<Config>, termination: &mut Termination) 
         app = build_app(config) => app,
         () = termination.requested() => {
             tracing::info!("shutdown requested before the server started");
-            // Not by returning: the runtime waits for blocking work when it shuts down,
-            // and a large audit log may still be being read.
+            // Not by returning: `end_runtime` gives blocking work 2 seconds, and a large
+            // audit log may still be being read, which nothing needs any more.
             std::process::exit(0);
         }
     }

@@ -844,6 +844,11 @@ impl AuditLog {
         .await
         .map_err(join_error)?
     }
+
+    /// Wait for the appends under way, also those whose caller has given up on them.
+    pub(crate) async fn settled(&self) {
+        drop(self.state.lock().await);
+    }
 }
 
 #[cfg(test)]

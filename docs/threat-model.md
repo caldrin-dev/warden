@@ -939,10 +939,15 @@ These were recorded during implementation and are accepted for this release.
   status other than 206. The real control is the destination rule.
 - **A clean stop finishes what is under way, within a limit.** When it is told to stop, the
   broker waits for the requests in flight, the notifications being sent and the calls whose
-  agent has left, for 10 s at most in all, and then up to 2 s for the counts of refusals.
-  Whatever takes longer is cut, and the server log says how many tasks were left: a
-  notification can then be missing, and so can the entry of how a call ended, although
-  its start is on record. A kill or a crash waits for nothing.
+  agent has left, for 10 s at most in all, and then up to 2 s for the counts of refusals and
+  for an audit entry nobody waits for any more. Whatever takes longer is cut, and the server
+  log says how many tasks were left: a notification can then be missing, and so can the
+  entry of how a call ended, although its start is on record. A controller's operation runs
+  in its own request, so it is dropped when the controller leaves, during a stop or not.
+  System calls still running then get 2 s, so the broker exits within 14 s even if one is
+  stuck. An audit entry on a disk that has stalled can be cut there, 14 s after the stop
+  began, about when the container would be killed anyway. If that leaves half a line, the
+  next start removes it and records the repair. A kill or a crash waits for nothing.
 - **Revoking stops a call in flight, but cannot undo it.** A revoke refuses new
   calls and stops those already out: the connection to the upstream closes and the
   agent gets a 409, including while a response is still arriving. A revocation does
