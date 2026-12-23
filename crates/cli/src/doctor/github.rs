@@ -19,7 +19,7 @@ use std::process::Command;
 use warden_broker_proto::doctor::Check;
 use warden_broker_proto::{GrantAccess, GrantView};
 
-pub use self::config::{Entry, Source, includes, signer_entries, signing_entries};
+pub(crate) use self::config::{Entry, Source, includes, signer_entries, signing_entries};
 use super::FIX_EARLIER;
 use crate::client::CallError;
 use crate::exe_path::{self, Problem};
@@ -28,10 +28,10 @@ use crate::setup_github::local::GH_WITH_TOKEN;
 use crate::setup_github::{USE_HTTP_PATH_KEY, Wrapper, helper_program, installed_wrapper};
 
 /// The check's name.
-pub const NAME: &str = "github.token";
+pub(crate) const NAME: &str = "github.token";
 
 /// What the owner does when git's configuration could not be read.
-pub const READ_GIT: &str = "Check that `git config --list` runs and reads the configuration, then \
+pub(crate) const READ_GIT: &str = "Check that `git config --list` runs and reads the configuration, then \
                         run doctor again.";
 
 /// What the owner does when git's setup for warden is wrong: in the repository's own
@@ -61,7 +61,7 @@ fn remove_action(entries: &[&Entry]) -> String {
 
 /// What the owner does about `left`, the entries still [`in_the_way`] after setup wrote its
 /// settings to `scope`, at the end of the file where it could.
-pub fn leftover_action(left: &[Entry], scope: Scope) -> String {
+pub(crate) fn leftover_action(left: &[Entry], scope: Scope) -> String {
     let (movable, later): (Vec<&Entry>, Vec<&Entry>) =
         left.iter().partition(|entry| is_in(entry, scope));
     let mut actions = Vec::new();
@@ -80,7 +80,7 @@ pub fn leftover_action(left: &[Entry], scope: Scope) -> String {
 }
 
 /// Whether `entry` is in the file that a setup of `scope` writes to, or in one it includes.
-pub fn is_in(entry: &Entry, scope: Scope) -> bool {
+pub(crate) fn is_in(entry: &Entry, scope: Scope) -> bool {
     entry.source
         == match scope {
             Scope::Global => Source::Global,
@@ -89,7 +89,7 @@ pub fn is_in(entry: &Entry, scope: Scope) -> bool {
 }
 
 /// Each of `entries` and where it is, once.
-pub fn places(entries: &[&Entry]) -> String {
+pub(crate) fn places(entries: &[&Entry]) -> String {
     let mut places: Vec<String> = Vec::new();
     for entry in entries {
         let place = entry.place();
@@ -102,7 +102,7 @@ pub fn places(entries: &[&Entry]) -> String {
 
 /// How git is set up to get GitHub credentials.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GithubSetup {
+pub(crate) struct GithubSetup {
     /// The helpers git asks for some `https://github.com` URL, in order.
     pub helpers: Vec<Entry>,
     /// This program's path as `warden setup github` writes it, if it can tell.
@@ -239,7 +239,7 @@ fn setup_with(configure: impl Fn(&mut Command)) -> Result<GithubSetup, String> {
 /// The entries that keep git from taking its GitHub credential from this warden alone, or
 /// from sending it the repository, now that setup has written to `scope`: those of the
 /// current repository do not matter to a global setup.
-pub fn in_the_way(scope: Scope) -> Result<Vec<Entry>, String> {
+pub(crate) fn in_the_way(scope: Scope) -> Result<Vec<Entry>, String> {
     let mut setup = setup_with(|_| {})?;
     if scope == Scope::Global {
         setup.helpers.retain(|e| !e.source.is_repository());
@@ -253,7 +253,7 @@ pub fn in_the_way(scope: Scope) -> Result<Vec<Entry>, String> {
 
 /// The helpers that run a warden for GitHub, in the file that `scope` names or in another
 /// that git reads as part of it.
-pub fn wardens_helpers(scope: Scope) -> Result<Vec<Entry>, String> {
+pub(crate) fn wardens_helpers(scope: Scope) -> Result<Vec<Entry>, String> {
     let mut helpers = config::helpers(&|_: &mut Command| {})?;
     helpers.retain(|helper| {
         is_in(helper, scope)
@@ -263,7 +263,7 @@ pub fn wardens_helpers(scope: Scope) -> Result<Vec<Entry>, String> {
 }
 
 /// How git and `gh` are set up here, or why that could not be told.
-pub fn live_setup() -> Result<GithubSetup, String> {
+pub(crate) fn live_setup() -> Result<GithubSetup, String> {
     let mut setup = setup_with(|_| {})?;
     let problem = setup.used().iter().find_map(|helper| {
         let program = helper_program(&helper.value).filter(|program| is_warden(program))?;
@@ -293,7 +293,7 @@ fn wrapper_problem(wrapper: &Wrapper) -> Option<String> {
 }
 
 /// Whether `grants` hold a GitHub token grant.
-pub fn has_grant(grants: &[GrantView]) -> bool {
+pub(crate) fn has_grant(grants: &[GrantView]) -> bool {
     grants
         .iter()
         .any(|grant| matches!(grant.access, GrantAccess::GithubToken(_)))
@@ -335,7 +335,7 @@ fn kind(value: &str, this_program: Option<&str>) -> Kind {
 }
 
 /// Whether git takes its GitHub credential from a warden, among others or not.
-pub fn through_warden(setup: &GithubSetup) -> bool {
+pub(crate) fn through_warden(setup: &GithubSetup) -> bool {
     setup.helpers.iter().any(|helper| setup.runs_warden(helper))
 }
 
@@ -423,7 +423,7 @@ fn stale_path(setup: &GithubSetup) -> Option<Check> {
 /// be told; `scoped` is whether the broker says it scopes GitHub grants to
 /// repositories, `None` when it could not be asked; `grant` is whether this agent
 /// has an active grant, `None` when the broker was not asked.
-pub fn check(
+pub(crate) fn check(
     setup: &Result<GithubSetup, String>,
     scoped: Option<bool>,
     grant: Option<Result<bool, CallError>>,

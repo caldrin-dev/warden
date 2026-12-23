@@ -27,7 +27,7 @@ use crate::{agent, unix_now};
 const STDIN_LIMIT: u64 = 65_536 + 1;
 
 /// Reads one event from stdin and prints the answer, if there is one.
-pub fn run() {
+pub(crate) fn run() {
     let mut stdin = Vec::new();
     if std::io::stdin()
         .lock()

@@ -30,40 +30,40 @@ const MAX_ENV_VALUE: usize = 256;
 /// Why a session ended, as recorded in `relay_session_ended`.
 pub(crate) mod reason {
     /// The command or shell exited (an exit status or signal came back).
-    pub const EXITED: &str = "exited";
+    pub(crate) const EXITED: &str = "exited";
     /// The target closed the session without an exit status.
-    pub const TARGET_CLOSED: &str = "target closed";
+    pub(crate) const TARGET_CLOSED: &str = "target closed";
     /// The agent closed the session.
-    pub const CLIENT_CLOSED: &str = "client closed";
+    pub(crate) const CLIENT_CLOSED: &str = "client closed";
     /// The relay is stopping.
-    pub const SHUTDOWN: &str = "relay shutting down";
+    pub(crate) const SHUTDOWN: &str = "relay shutting down";
     /// Prefix of the reasons below.
-    pub const FLOW_CONTROL: &str = "flow control: ";
+    pub(crate) const FLOW_CONTROL: &str = "flow control: ";
     /// The agent did not take the target's output.
-    pub const DOWNSTREAM_STALLED: &str = "flow control: output to the agent not drained";
+    pub(crate) const DOWNSTREAM_STALLED: &str = "flow control: output to the agent not drained";
     /// The target did not take the agent's input.
-    pub const UPSTREAM_STALLED: &str = "flow control: input to the target not drained";
+    pub(crate) const UPSTREAM_STALLED: &str = "flow control: input to the target not drained";
     /// Both directions were held up at once with nothing delivered: the
     /// two connections were waiting on each other.
-    pub const WEDGED: &str = "flow control: both directions held up";
+    pub(crate) const WEDGED: &str = "flow control: both directions held up";
     /// The grant (or its agent) was revoked.
-    pub const REVOKED: &str = "revoked";
+    pub(crate) const REVOKED: &str = "revoked";
     /// The grant's window ended.
-    pub const EXPIRED: &str = "expired";
+    pub(crate) const EXPIRED: &str = "expired";
     /// No bytes went either way for the idle timeout.
-    pub const IDLE: &str = "idle timeout";
+    pub(crate) const IDLE: &str = "idle timeout";
     /// The state of grants could not be read for too long: the relay
     /// cannot tell revoked grants, so it ends every session.
-    pub const GRANT_STATE_UNAVAILABLE: &str = "grant state unavailable";
+    pub(crate) const GRANT_STATE_UNAVAILABLE: &str = "grant state unavailable";
 
     /// Told to agents whose session ends, or cannot start, while the state
     /// of grants cannot be read.
-    pub const GRANT_STATE_NOTICE: &str = "warden relay: access cannot be checked right now";
+    pub(crate) const GRANT_STATE_NOTICE: &str = "warden relay: access cannot be checked right now";
 
     /// Whether the relay ends a session ended for `reason` by force: both
     /// connections are cut after a short grace, whatever their state.
     #[must_use]
-    pub fn forced(reason: &str) -> bool {
+    pub(crate) fn forced(reason: &str) -> bool {
         reason.starts_with(FLOW_CONTROL)
             || matches!(reason, REVOKED | EXPIRED | IDLE | GRANT_STATE_UNAVAILABLE)
     }
@@ -71,7 +71,7 @@ pub(crate) mod reason {
     /// What the agent is told when its session ends for `reason`, if
     /// anything.
     #[must_use]
-    pub fn notice(reason: &str) -> Option<&'static str> {
+    pub(crate) fn notice(reason: &str) -> Option<&'static str> {
         match reason {
             REVOKED => Some("warden relay: access revoked"),
             EXPIRED => Some("warden relay: access expired"),

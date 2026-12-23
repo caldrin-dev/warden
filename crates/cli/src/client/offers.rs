@@ -17,7 +17,7 @@ use super::{CallError, Client, failure, json};
 
 /// Why an offers call gave no answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OffersError {
+pub(crate) enum OffersError {
     /// The broker answered with a server error (5xx): it is up, but cannot
     /// read its policy now.
     Broker(String),
@@ -46,7 +46,7 @@ impl From<CallError> for OffersError {
 ///
 /// # Errors
 /// [`CallError::Refused`] if the body is not what this CLI reads.
-pub fn read<T: DeserializeOwned>(body: &Value) -> Result<T, CallError> {
+pub(crate) fn read<T: DeserializeOwned>(body: &Value) -> Result<T, CallError> {
     T::deserialize(body).map_err(|e| {
         CallError::Refused(sanitize(&format!(
             "the broker sent an unexpected response: {e}"
@@ -73,7 +73,7 @@ impl Client {
     ///
     /// # Errors
     /// If the server is unreachable, refuses or fails.
-    pub async fn offers(&self) -> Result<Option<Value>, OffersError> {
+    pub(crate) async fn offers(&self) -> Result<Option<Value>, OffersError> {
         let resp = self
             .call(Method::GET, self.url(Offers::path())?, None)
             .await?;
@@ -85,7 +85,10 @@ impl Client {
     ///
     /// # Errors
     /// If the server is unreachable, refuses or fails.
-    pub async fn repository_offer(&self, repo: &RepoName) -> Result<Option<Value>, OffersError> {
+    pub(crate) async fn repository_offer(
+        &self,
+        repo: &RepoName,
+    ) -> Result<Option<Value>, OffersError> {
         let url = self.url(&RepositoryOffer::path(repo))?;
         let resp = self.call(Method::GET, url, None).await?;
         body(resp).await

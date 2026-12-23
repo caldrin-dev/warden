@@ -2,15 +2,15 @@
 //! the `[hook]` settings, the offers cache, the small-file reader and the
 //! command's checks, Claude Code adapter and session-start output.
 
-pub mod cache;
-pub mod check;
-pub mod claude;
-pub mod files;
-pub mod git;
-pub mod include;
-pub mod session_start;
-pub mod settings;
-pub mod sockets;
+pub(crate) mod cache;
+pub(crate) mod check;
+pub(crate) mod claude;
+pub(crate) mod files;
+pub(crate) mod git;
+pub(crate) mod include;
+pub(crate) mod session_start;
+pub(crate) mod settings;
+pub(crate) mod sockets;
 
 #[cfg(test)]
 mod tests;

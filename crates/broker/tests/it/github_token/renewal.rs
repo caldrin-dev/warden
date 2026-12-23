@@ -396,9 +396,7 @@ async fn renewing_pins_the_ids_of_a_request_already_waiting() {
 }
 
 /// The permissions of the grant `bot` holds for `REPO`.
-async fn held_by_bot(
-    broker: &TestBroker,
-) -> warden_broker_proto::github_permissions::PermissionSet {
+async fn held_by_bot(broker: &TestBroker) -> PermissionSet {
     active_for(broker, "bot", REPO)
         .await
         .expect("a grant for the repository")
@@ -413,10 +411,7 @@ async fn renewal_uses_the_current_default() {
     let (broker, _key, upstream) = configured_on_fake().await;
     // Approved before the default had `checks:read`: a legacy grant.
     let old = approve(&broker, &upstream, "bot", Window::D30).await;
-    assert_eq!(
-        held_by_bot(&broker).await,
-        warden_broker_proto::github_permissions::PermissionSet::legacy()
-    );
+    assert_eq!(held_by_bot(&broker).await, PermissionSet::legacy());
     set_default(&broker, WITH_CHECKS);
     let token = renew(&broker, &upstream, &old).await;
     let approved = broker.approve(&token, Window::D30).await;
@@ -682,10 +677,7 @@ async fn a_renewal_finding_a_pending_request_keeps_that_requests_set_across_a_ch
     let token = renew(&broker, &upstream, &old).await;
     let approved = broker.approve(&token, Window::D7).await;
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
-    assert_eq!(
-        held_by_bot(&broker).await,
-        warden_broker_proto::github_permissions::PermissionSet::legacy()
-    );
+    assert_eq!(held_by_bot(&broker).await, PermissionSet::legacy());
 }
 
 #[tokio::test]

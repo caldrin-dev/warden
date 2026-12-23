@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 use crate::ssh_agent::AgentClient;
 
 /// Environment variable naming the default `ssh-agent` socket.
-pub const SSH_AUTH_SOCK: &str = "SSH_AUTH_SOCK";
+pub(crate) const SSH_AUTH_SOCK: &str = "SSH_AUTH_SOCK";
 
 /// Largest public key file read, in bytes; a `.pub` line is far shorter.
 const MAX_PUBLIC_KEY_FILE: u64 = 16 * 1024;
@@ -46,7 +46,7 @@ const HASH_ALG: HashAlg = HashAlg::Sha512;
 ///
 /// # Errors
 /// Why the line is refused. Messages never echo the line.
-pub fn parse_signing_key(line: &str) -> Result<PublicKey> {
+pub(crate) fn parse_signing_key(line: &str) -> Result<PublicKey> {
     match SigningPublicKey::parse(line) {
         Ok(key) => Ok(key.into_public_key()),
         Err(SigningKeyError::Malformed) => bail!(
@@ -77,7 +77,7 @@ pub fn parse_signing_key(line: &str) -> Result<PublicKey> {
 /// # Errors
 /// If the file cannot be read, is too large, holds a private key, or is not
 /// an acceptable public key ([`parse_signing_key`]).
-pub fn read_signing_key(path: &Path) -> Result<PublicKey> {
+pub(crate) fn read_signing_key(path: &Path) -> Result<PublicKey> {
     let file = std::fs::File::open(path)
         .with_context(|| format!("cannot open the public key {}", path.display()))?;
     // Zeroized: the path may name a private key by mistake.
@@ -102,7 +102,7 @@ pub fn read_signing_key(path: &Path) -> Result<PublicKey> {
 ///
 /// # Errors
 /// If neither is set.
-pub fn agent_socket(configured: Option<&Path>) -> Result<PathBuf> {
+pub(crate) fn agent_socket(configured: Option<&Path>) -> Result<PathBuf> {
     if let Some(path) = configured {
         return Ok(path.to_owned());
     }
@@ -126,7 +126,7 @@ fn unix_now() -> Result<i64> {
 /// Signs requests as one agent, for one broker, with one key in an
 /// `ssh-agent`. Holds nothing secret.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Signer {
+pub(crate) struct Signer {
     agent: AgentName,
     audience: Audience,
     key: PublicKey,
@@ -145,13 +145,13 @@ impl fmt::Debug for Signer {
 }
 
 /// The four `Warden-*` headers of one signed request.
-pub type SignedHeaders = [(&'static str, String); 4];
+pub(crate) type SignedHeaders = [(&'static str, String); 4];
 
 impl Signer {
     /// A signer for `agent` at the broker with `audience`, using `key`
     /// through the `ssh-agent` at `socket`.
     #[must_use]
-    pub const fn new(
+    pub(crate) const fn new(
         agent: AgentName,
         audience: Audience,
         key: PublicKey,
@@ -167,13 +167,13 @@ impl Signer {
 
     /// The pinned audience.
     #[must_use]
-    pub const fn audience(&self) -> &Audience {
+    pub(crate) const fn audience(&self) -> &Audience {
         &self.audience
     }
 
     /// The signing key's `SHA256:…` fingerprint, as `ssh-keygen -lf` shows.
     #[must_use]
-    pub fn fingerprint(&self) -> String {
+    pub(crate) fn fingerprint(&self) -> String {
         self.key.fingerprint(HashAlg::Sha256).to_string()
     }
 
@@ -193,7 +193,7 @@ impl Signer {
     ///
     /// # Errors
     /// If the agent cannot be reached or does not list the key.
-    pub async fn check_key_loaded(&self) -> Result<()> {
+    pub(crate) async fn check_key_loaded(&self) -> Result<()> {
         let listed = tokio::time::timeout(AGENT_TIMEOUT, async {
             self.connect()
                 .await?
@@ -222,7 +222,7 @@ impl Signer {
     ///
     /// # Errors
     /// If the method or target cannot be signed or the agent does not sign.
-    pub async fn sign_request(
+    pub(crate) async fn sign_request(
         &self,
         method: &str,
         target: &str,
@@ -312,7 +312,7 @@ impl Signer {
 
 /// A real `ssh-agent` for the tests of this crate.
 #[cfg(test)]
-pub mod testing {
+pub(crate) mod testing {
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
@@ -321,7 +321,7 @@ pub mod testing {
     use warden_broker::testkit::wait::HANG;
 
     /// A throwaway `ssh-agent` in a private directory, killed on drop.
-    pub struct TestAgent {
+    pub(crate) struct TestAgent {
         child: Child,
         /// The agent's socket.
         pub socket: PathBuf,
@@ -337,7 +337,7 @@ pub mod testing {
 
     impl TestAgent {
         /// Start one.
-        pub fn start() -> Self {
+        pub(crate) fn start() -> Self {
             let dir = tempfile::Builder::new()
                 .prefix("wdns")
                 .tempdir_in("/tmp")
@@ -367,7 +367,7 @@ pub mod testing {
 
         /// Load `key` into the agent with `ssh-add`, as the agent's owner
         /// would: the CLI itself only adds Ed25519 grant keys.
-        pub fn add(&self, key: &PrivateKey) {
+        pub(crate) fn add(&self, key: &PrivateKey) {
             warden_broker::test_keys::ssh_add(key, &self.socket);
         }
     }

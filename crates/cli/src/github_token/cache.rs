@@ -57,7 +57,7 @@ const FILE_OVERHEAD: usize = 1024;
 /// The permissions a token was asked for, which is what it is cached under: not
 /// what GitHub answered, so that asking again for the same finds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AskedSet {
+pub(crate) enum AskedSet {
     /// The default set: no `permissions` on the wire.
     Default,
     /// Exactly these, which the grant must hold.
@@ -98,7 +98,7 @@ pub(super) struct Entry {
 
 impl Entry {
     /// The entry for `response`, which answers a request for `asked`.
-    pub fn new(response: GithubTokenResponse, asked: &AskedSet) -> Self {
+    pub(super) fn new(response: GithubTokenResponse, asked: &AskedSet) -> Self {
         let GithubTokenResponse {
             token,
             expires_at,
@@ -194,7 +194,7 @@ pub(super) struct Cache {
 
 impl Cache {
     /// A cache of no tokens, for `identity`.
-    pub fn empty(identity: Identity) -> Self {
+    pub(super) fn empty(identity: Identity) -> Self {
         Self {
             identity,
             entries: Vec::new(),
@@ -204,7 +204,7 @@ impl Cache {
     /// The cache at `path`, if it is a regular file of this user with mode exactly
     /// 0600, at most [`MAX_CACHE_BYTES`], that parses, with well formed tokens. A
     /// symlink is never followed and a FIFO never waited on.
-    pub fn load(path: &Path) -> Option<Self> {
+    pub(super) fn load(path: &Path) -> Option<Self> {
         use rustix::fs::{Mode, OFlags};
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
         let file = fs::File::from(rustix::fs::open(path, flags, Mode::empty()).ok()?);
@@ -254,7 +254,12 @@ impl Cache {
 
     /// The entry for `repository`, ignoring case, asked for `asked`, with at least
     /// [`MIN_REMAINING_SECS`] left at `now`.
-    pub fn lookup(&self, repository: &RepoName, asked: &AskedSet, now: i64) -> Option<&Entry> {
+    pub(super) fn lookup(
+        &self,
+        repository: &RepoName,
+        asked: &AskedSet,
+        now: i64,
+    ) -> Option<&Entry> {
         let key = asked.key();
         self.entries.iter().find(|e| {
             e.repository.matches(repository)
@@ -264,7 +269,7 @@ impl Cache {
     }
 
     /// Forget the entries that are no longer served at `now`.
-    pub fn drop_expired(&mut self, now: i64) {
+    pub(super) fn drop_expired(&mut self, now: i64) {
         self.entries
             .retain(|e| e.expires_at.saturating_sub(now) >= MIN_REMAINING_SECS);
     }
@@ -274,7 +279,7 @@ impl Cache {
     /// grant minted them: each grant's tokens are its own. What does not fit in
     /// [`MAX_ENTRIES`] entries or [`MAX_CACHE_BYTES`] bytes is dropped, the entry
     /// ending soonest first, but never `entry` itself.
-    pub fn put(&mut self, entry: Entry) {
+    pub(super) fn put(&mut self, entry: Entry) {
         self.entries.retain(|e| {
             let same_repository =
                 e.repository_id == entry.repository_id || e.repository.matches(&entry.repository);
@@ -305,7 +310,7 @@ impl Cache {
     }
 
     /// Forget the entries of grant `grant`. Returns whether there were any.
-    pub fn discard(&mut self, grant: &Id) -> bool {
+    pub(super) fn discard(&mut self, grant: &Id) -> bool {
         let before = self.entries.len();
         self.entries.retain(|e| e.grant_id != *grant);
         self.entries.len() != before
@@ -313,7 +318,7 @@ impl Cache {
 
     /// Forget the entries of `repositories`, ignoring case. Returns whether there
     /// were any.
-    pub fn discard_repositories(&mut self, repositories: &[RepoName]) -> bool {
+    pub(super) fn discard_repositories(&mut self, repositories: &[RepoName]) -> bool {
         let before = self.entries.len();
         self.entries
             .retain(|e| !repositories.iter().any(|r| e.repository.matches(r)));
@@ -323,7 +328,7 @@ impl Cache {
     /// Replace the cache at `path` with this one: written to a new 0600 file beside
     /// it, which is renamed over whatever was there (a rename replaces a symlink,
     /// never what it points to).
-    pub fn write(&self, path: &Path) -> Result<()> {
+    pub(super) fn write(&self, path: &Path) -> Result<()> {
         let stored = StoredRef {
             version: VERSION,
             agent: &self.identity.agent,
@@ -398,7 +403,7 @@ pub(super) fn lock(path: &Path) -> Result<fs::File> {
 ///
 /// # Errors
 /// If the state directory is unusable or the file cannot be rewritten or removed.
-pub fn discard(grant: &Id) -> Result<bool> {
+pub(crate) fn discard(grant: &Id) -> Result<bool> {
     rewrite_without(&cache_path()?, |cache| cache.discard(grant))
 }
 
@@ -409,7 +414,7 @@ pub fn discard(grant: &Id) -> Result<bool> {
 ///
 /// # Errors
 /// If the state directory is unusable or the file cannot be rewritten or removed.
-pub async fn discard_repositories(repositories: &[RepoName]) -> Result<bool> {
+pub(crate) async fn discard_repositories(repositories: &[RepoName]) -> Result<bool> {
     let path = cache_path()?;
     let repositories = repositories.to_vec();
     tokio::task::spawn_blocking(move || {

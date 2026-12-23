@@ -41,7 +41,7 @@ const PERMISSIONS_VAR: &str = "WARDEN_GITHUB_PERMISSIONS";
 const USERNAME: &str = "x-access-token";
 
 /// Whether the command line is git's: `warden git-credential ...`.
-pub fn is_program_call(args: &[OsString]) -> bool {
+pub(crate) fn is_program_call(args: &[OsString]) -> bool {
     args.first().is_some_and(|first| first == "git-credential")
 }
 
@@ -174,7 +174,7 @@ fn credentials(token: &str) -> Zeroizing<String> {
 
 /// Do what git asked and give git its exit code. Failures go to stderr, which git
 /// shows; stdout holds the credential or nothing.
-pub async fn run(args: &[OsString]) -> ExitCode {
+pub(crate) async fn run(args: &[OsString]) -> ExitCode {
     // Read whatever the operation, so that git never writes to a closed pipe.
     let asked = read_asked(std::io::stdin().lock());
     if !wants_token(args, asked.as_ref()) {

@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 /// The signals a command listens for. All of them mean the same to it.
-pub struct Interruption(Vec<Signal>);
+pub(crate) struct Interruption(Vec<Signal>);
 
 impl Interruption {
     /// Listen from now on for SIGINT, which Ctrl-C sends, and SIGTERM, with which
@@ -16,7 +16,7 @@ impl Interruption {
     ///
     /// # Errors
     /// If a signal cannot be listened for.
-    pub fn listen() -> Result<Self> {
+    pub(crate) fn listen() -> Result<Self> {
         Self::listen_for(&[SignalKind::interrupt(), SignalKind::terminate()])
     }
 
@@ -24,7 +24,7 @@ impl Interruption {
     ///
     /// # Errors
     /// As [`Self::listen`].
-    pub fn listen_with_hangup() -> Result<Self> {
+    pub(crate) fn listen_with_hangup() -> Result<Self> {
         Self::listen_for(&[
             SignalKind::interrupt(),
             SignalKind::terminate(),
@@ -38,7 +38,7 @@ impl Interruption {
     }
 
     /// Wait for the next of them.
-    pub async fn recv(&mut self) {
+    pub(crate) async fn recv(&mut self) {
         poll_fn(|cx| {
             if self.0.iter_mut().any(|s| s.poll_recv(cx).is_ready()) {
                 Poll::Ready(())

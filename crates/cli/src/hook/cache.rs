@@ -40,14 +40,14 @@ fn cache_path_for_read() -> Result<PathBuf> {
 ///
 /// # Errors
 /// If the state directory or the file cannot be written.
-pub fn write(offers_json: &Value) -> Result<()> {
+pub(crate) fn write(offers_json: &Value) -> Result<()> {
     write_to(&cache_path()?, offers_json)
 }
 
 /// The cached offers, when there are some, they are readable and less than 24
 /// hours old at `now`.
 #[must_use]
-pub fn read(now: SystemTime) -> Option<Offers> {
+pub(crate) fn read(now: SystemTime) -> Option<Offers> {
     read_from(&cache_path_for_read().ok()?, now)
 }
 

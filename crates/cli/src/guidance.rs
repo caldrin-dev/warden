@@ -10,11 +10,11 @@ use warden_broker_proto::{CreatedResponse, Id, RequestStatus, SecretName, Target
 use crate::request::{PENDING_EXPIRY_SECS, status_word};
 
 /// Explains the placeholders of a suggested `warden request`.
-pub const REQUEST_PLACEHOLDERS: &str = "window: the shortest duration that covers the work, \
+pub(crate) const REQUEST_PLACEHOLDERS: &str = "window: the shortest duration that covers the work, \
                                         from 1m to 365d; goal: what you will do and why";
 
 /// The error for a request that ended without a grant.
-pub fn request_ended(status: &RequestStatus) -> String {
+pub(crate) fn request_ended(status: &RequestStatus) -> String {
     match status {
         RequestStatus::Denied => "request denied by the owner. Do not send the same request \
                                   again or look for another way in: ask the owner what to change"
@@ -31,7 +31,7 @@ pub fn request_ended(status: &RequestStatus) -> String {
 }
 
 /// Said when the broker's request is this one without its session label and link.
-pub const CONTEXT_NOT_SHOWN: &str = "the owner does not see this session label or link: this \
+pub(crate) const CONTEXT_NOT_SHOWN: &str = "the owner does not see this session label or link: this \
      broker may be too old to know them, or the same request without them is already pending";
 
 /// The error for a request the broker answered with `pending`, whose
@@ -39,7 +39,7 @@ pub const CONTEXT_NOT_SHOWN: &str = "the owner does not see this session label o
 /// secret. All the CLI knows is that the fingerprints differ, so this says no
 /// more about why, or about when `pending` was made. The broker's answer has no
 /// expiry time, so this gives the upper limit.
-pub fn already_pending(subject: &str, pending: &CreatedResponse) -> String {
+pub(crate) fn already_pending(subject: &str, pending: &CreatedResponse) -> String {
     format!(
         "a request {subject} is pending (id {id}, fingerprint {words} ({fingerprint})), and its \
          fingerprint differs from this request's, so warden is not waiting on it. It expires within {minutes} \
@@ -55,7 +55,7 @@ pub fn already_pending(subject: &str, pending: &CreatedResponse) -> String {
 /// The error when the broker made `made`, the request `subject`, but its
 /// fingerprint is not the one this CLI computes: the two hash requests differently,
 /// so the owner would not see what this CLI asked for. The caller withdraws it.
-pub fn hashed_otherwise(subject: &str, made: &CreatedResponse) -> String {
+pub(crate) fn hashed_otherwise(subject: &str, made: &CreatedResponse) -> String {
     format!(
         "the broker made request {id} {subject}, but its fingerprint {words} ({fingerprint}) \
          differs from the one this CLI computes, so the owner would not see this request as \
@@ -68,7 +68,7 @@ pub fn hashed_otherwise(subject: &str, made: &CreatedResponse) -> String {
 }
 
 /// The error for `warden ssh` without an active grant for `target`.
-pub fn no_ssh_grant(target: &TargetName) -> String {
+pub(crate) fn no_ssh_grant(target: &TargetName) -> String {
     format!(
         "no active grant for {target}: none was requested from this machine, or it expired or \
          was revoked. If the task needs it, ask the owner with: warden request ssh {target} \
@@ -80,7 +80,7 @@ pub fn no_ssh_grant(target: &TargetName) -> String {
 /// The error for `warden ssh` when `grants`, of which there is at least one, are
 /// still valid for `target` but their agents are gone, with the only copy of
 /// their keys.
-pub fn ssh_agent_gone(target: &TargetName, grants: &[Id]) -> String {
+pub(crate) fn ssh_agent_gone(target: &TargetName, grants: &[Id]) -> String {
     let revoke: Vec<String> = grants
         .iter()
         .map(|grant| format!("warden revoke {grant}"))
@@ -99,7 +99,7 @@ pub fn ssh_agent_gone(target: &TargetName, grants: &[Id]) -> String {
 /// The error for `warden ssh-config --min-remaining` when even the active
 /// grant for `target` that stays valid longest, `grant`, ends within `wanted`:
 /// it has `remaining` left.
-pub fn ssh_grant_ends_too_soon(
+pub(crate) fn ssh_grant_ends_too_soon(
     target: &TargetName,
     grant: &Id,
     remaining: jiff::SignedDuration,
@@ -114,7 +114,7 @@ pub fn ssh_grant_ends_too_soon(
 }
 
 /// The error for `warden http` without an active grant for the item `name`.
-pub fn no_api_grant(name: &SecretName) -> String {
+pub(crate) fn no_api_grant(name: &SecretName) -> String {
     format!(
         "no active api grant for {name}: none was requested from this machine, or it expired \
          or was revoked. If the task needs it, ask the owner with: warden request api {name} \
@@ -125,7 +125,7 @@ pub fn no_api_grant(name: &SecretName) -> String {
 
 /// The error for a call refused because `grant` was revoked. `broker` is the
 /// broker's message.
-pub fn api_grant_revoked(grant: &Id, name: &SecretName, broker: &str) -> String {
+pub(crate) fn api_grant_revoked(grant: &Id, name: &SecretName, broker: &str) -> String {
     let out = call_was_out(broker);
     format!(
         "grant {grant} for {name} was revoked on the broker ({broker}).{out} The owner may have \
@@ -151,7 +151,7 @@ fn call_was_out(broker: &str) -> &'static str {
 
 /// The error for a call the broker stopped while it was out, as it could not
 /// tell if `grant` still holds. `broker` is the broker's message.
-pub fn api_call_stopped(grant: &Id, name: &SecretName, broker: &str) -> String {
+pub(crate) fn api_call_stopped(grant: &Id, name: &SecretName, broker: &str) -> String {
     format!(
         "the broker stopped this call using grant {grant} for {name} ({broker}). No response was \
          returned, and the call was already out, so it may have taken effect: find out before \
@@ -162,7 +162,7 @@ pub fn api_call_stopped(grant: &Id, name: &SecretName, broker: &str) -> String {
 
 /// The error for a call that was made and answered with `status`, whose answer
 /// could not be written out because of `error`.
-pub fn api_answer_not_written(status: u16, error: &str) -> String {
+pub(crate) fn api_answer_not_written(status: u16, error: &str) -> String {
     format!(
         "the call was made and the server answered with status {status}, but the answer could \
          not be written out ({error}). The call may have taken effect: find out before \
@@ -172,7 +172,7 @@ pub fn api_answer_not_written(status: u16, error: &str) -> String {
 
 /// The error for a command that did its work under `grant` but could not write
 /// `report`, which says what it did, because of `error`.
-pub fn done_but_not_written(report: &str, grant: &Id, error: &std::io::Error) -> String {
+pub(crate) fn done_but_not_written(report: &str, grant: &Id, error: &std::io::Error) -> String {
     format!(
         "this was done, but could not be written out ({error}), so do not repeat this command \
          or ask the owner again: {}. `warden status` shows whether grant {grant} is still live",
@@ -183,7 +183,7 @@ pub fn done_but_not_written(report: &str, grant: &Id, error: &std::io::Error) ->
 /// The error for a call refused because `grant` ran out, which the local
 /// clock did not expect or which happened while the call was out. `broker` is
 /// the broker's message.
-pub fn api_grant_expired(grant: &Id, name: &SecretName, broker: &str) -> String {
+pub(crate) fn api_grant_expired(grant: &Id, name: &SecretName, broker: &str) -> String {
     let out = call_was_out(broker);
     format!(
         "grant {grant} for {name} has expired ({broker}).{out} If the task still needs it, ask \

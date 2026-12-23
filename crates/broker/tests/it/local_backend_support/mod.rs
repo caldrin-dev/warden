@@ -9,21 +9,21 @@ use warden_broker::config::LocalSettings;
 use warden_broker::policy::local::seal_text;
 use warden_broker::testkit::HttpsUpstream;
 
-pub const CREDENTIAL: &str = "local-backend-credential-do-not-leak";
+pub(crate) const CREDENTIAL: &str = "local-backend-credential-do-not-leak";
 
 /// The backend's files in a private directory, at their real paths.
-pub struct Files {
+pub(crate) struct Files {
     _guard: TempDir,
     pub root: PathBuf,
     pub settings: LocalSettings,
 }
 
-pub fn chmod(path: &Path, mode: u32) {
+pub(crate) fn chmod(path: &Path, mode: u32) {
     fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
 }
 
 impl Files {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let guard = tempfile::tempdir().unwrap();
         let root = guard.path().canonicalize().unwrap();
         chmod(&root, 0o700);
@@ -41,25 +41,25 @@ impl Files {
     }
 
     /// Write a complete policy file: `text` and the end marker.
-    pub fn policy(&self, text: &str) {
+    pub(crate) fn policy(&self, text: &str) {
         let sealed = seal_text(&format!("{text}\n[end_of_policy]\n")).unwrap();
         fs::write(&self.settings.policy_file, sealed.as_bytes()).unwrap();
         chmod(&self.settings.policy_file, 0o600);
     }
 
-    pub fn secret(&self, name: &str, content: &str) {
+    pub(crate) fn secret(&self, name: &str, content: &str) {
         let path = self.secret_path(name);
         fs::write(&path, content).unwrap();
         chmod(&path, 0o600);
     }
 
-    pub fn secret_path(&self, name: &str) -> PathBuf {
+    pub(crate) fn secret_path(&self, name: &str) -> PathBuf {
         self.settings.secrets_dir.join(name)
     }
 }
 
 /// `[api_secrets.svc]` for `upstream`, trusting its CA, with extra settings.
-pub fn api_entry(upstream: &HttpsUpstream, extra: &str) -> String {
+pub(crate) fn api_entry(upstream: &HttpsUpstream, extra: &str) -> String {
     format!(
         r#"
 [api_secrets.svc]
@@ -76,6 +76,6 @@ ca_pem = """
 }
 
 /// What the backend wrote to the audit log.
-pub fn backend_audit(files: &Files) -> String {
+pub(crate) fn backend_audit(files: &Files) -> String {
     warden_broker::testkit::audit_text(&files.root.join("backend-audit.jsonl"))
 }

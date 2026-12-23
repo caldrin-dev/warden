@@ -83,7 +83,7 @@ impl Cache {
     /// Only the caller holding the reservation can mint. The others for `scope` wait
     /// and share how it ended, without starting another mint. If it exits without
     /// saying, one of them takes its place.
-    pub async fn lookup(&self, scope: Scope, clock: &dyn Clock, refresh: bool) -> Lookup {
+    pub(crate) async fn lookup(&self, scope: Scope, clock: &dyn Clock, refresh: bool) -> Lookup {
         loop {
             let mut receiver = {
                 let mut entries = self.0.lock().await;
@@ -124,7 +124,7 @@ impl Cache {
     /// Say how the mint of `reservation` ended: with a token only after audit and
     /// authorization succeed. A refusal is not kept, and cannot evict a usable token
     /// even when the cache is full.
-    pub async fn settle(&self, reservation: Reservation, outcome: Outcome) {
+    pub(crate) async fn settle(&self, reservation: Reservation, outcome: Outcome) {
         let mut entries = self.0.lock().await;
         entries.pending.retain(|(key, _)| key != &reservation.scope);
         if let Ok(token) = &outcome {
@@ -140,7 +140,7 @@ impl Cache {
 
     /// How many callers wait for a mint in progress.
     #[cfg(any(test, feature = "testkit"))]
-    pub async fn waiting(&self) -> usize {
+    pub(crate) async fn waiting(&self) -> usize {
         let entries = self.0.lock().await;
         let senders = entries
             .pending
@@ -149,7 +149,7 @@ impl Cache {
         senders.map(|sender| sender.receiver_count()).sum()
     }
 
-    pub async fn sweep(&self, now: i64) {
+    pub(crate) async fn sweep(&self, now: i64) {
         let mut entries = self.0.lock().await;
         entries.ready.retain(|(_, token)| reusable(token, now));
         entries.pending.retain(|(_, weak)| weak.strong_count() > 0);

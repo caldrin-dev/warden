@@ -16,7 +16,7 @@ const MAX_ENTRIES: usize = 256;
 
 /// The sockets of live grants, read when first asked for: most commands name no
 /// socket at all.
-pub struct RecordedSockets {
+pub(crate) struct RecordedSockets {
     grants: Option<PathBuf>,
     now: i64,
     sockets: OnceCell<HashSet<String>>,
@@ -26,7 +26,7 @@ impl RecordedSockets {
     /// The sockets that the records under `grants` name for grants still valid
     /// at `now` (Unix seconds); none without a directory.
     #[must_use]
-    pub const fn new(grants: Option<PathBuf>, now: i64) -> Self {
+    pub(crate) const fn new(grants: Option<PathBuf>, now: i64) -> Self {
         Self {
             grants,
             now,
@@ -37,7 +37,7 @@ impl RecordedSockets {
     /// Whether `path` is exactly one of them, as it is or with `%` doubled, as
     /// `warden ssh-config` writes it.
     #[must_use]
-    pub fn contains(&self, path: &str) -> bool {
+    pub(crate) fn contains(&self, path: &str) -> bool {
         self.sockets.get_or_init(|| self.read()).contains(path)
     }
 

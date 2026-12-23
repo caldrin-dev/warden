@@ -104,7 +104,7 @@ async fn scope_violations_are_rejected_without_notifying() {
         broker.capture.rung(),
         [] as [warden_broker::notify::Doorbell; 0]
     );
-    assert_eq!(dedupe_keys(&broker).await, [] as [std::string::String; 0]);
+    assert_eq!(dedupe_keys(&broker).await, [] as [String; 0]);
     assert!(!broker.audit_types().contains(&"request_created".to_owned()));
 }
 

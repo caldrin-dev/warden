@@ -558,7 +558,7 @@ fn renewing_scope(row: &SqliteRow, kind: OneAtATime) -> Result<Option<GrantScope
         return Ok(None);
     }
     let view: String = row.try_get("view")?;
-    let view = super::stored_view(&view)?;
+    let view = stored_view(&view)?;
     let renewable = renewable(&view.access);
     match view.access {
         GrantAccess::GithubToken(grant) if renewable => Ok(Some(grant.repositories)),

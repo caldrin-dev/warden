@@ -13,7 +13,8 @@ use crate::git_settings::{Scope, ensure_exists};
 
 /// How to run `gh` without a wrapper. A failed `warden` stops it before `gh` runs, as
 /// `gh` takes an empty `GH_TOKEN` for none and uses its own login.
-pub const GH_WITH_TOKEN: &str = "token=$(warden github token) && GH_TOKEN=$token gh \u{2026}";
+pub(crate) const GH_WITH_TOKEN: &str =
+    "token=$(warden github token) && GH_TOKEN=$token gh \u{2026}";
 
 /// Set the current repository up.
 ///
@@ -22,7 +23,7 @@ pub const GH_WITH_TOKEN: &str = "token=$(warden github token) && GH_TOKEN=$token
 /// git refuses a value, the message says so; what was changed before stays changed. If
 /// another entry of git's configuration keeps it from asking warden alone, everything is
 /// written and the message names the entry.
-pub fn run() -> Result<()> {
+pub(crate) fn run() -> Result<()> {
     ensure_exists(Scope::Local)?;
     let (exe, notice) = this_exe()?;
     settings::write(Scope::Local, &exe)?;

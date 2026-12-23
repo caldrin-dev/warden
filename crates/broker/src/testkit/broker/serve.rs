@@ -41,7 +41,7 @@ impl TestBroker {
     pub async fn spawn_for_device(&self, agent: &warden_broker_proto::AgentName) -> BaseUrls {
         let cap = serde_json::json!({"github.com/pecheriere/warden/device":[{"agent":agent}]})
             .to_string()
-            .parse::<axum::http::HeaderValue>()
+            .parse::<http::HeaderValue>()
             .expect("validated name");
         let api = self.api_router.clone().layer(axum::middleware::map_request(
             move |mut req: Request<Body>| {
@@ -182,7 +182,7 @@ impl TestBroker {
 async fn as_owner(mut req: Request<Body>) -> Request<Body> {
     req.headers_mut().insert(
         "Tailscale-User-Login",
-        axum::http::HeaderValue::from_static(TEST_OWNER),
+        http::HeaderValue::from_static(TEST_OWNER),
     );
     req
 }

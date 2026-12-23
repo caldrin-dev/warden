@@ -21,11 +21,11 @@ use crate::agent::{private_dir, remove_stale_temps, state_dir, temp_beside, writ
 use crate::client::MAY_HAVE_TAKEN_EFFECT;
 
 /// Largest request body the CLI sends, in bytes.
-pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 1024 * 1024;
 
 /// What an api grant's record holds. No secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ApiRecord {
+pub(crate) struct ApiRecord {
     /// Grant identifier.
     pub grant_id: Id,
     /// Secret the broker injects for this grant.
@@ -55,7 +55,7 @@ fn default_path_prefix() -> String {
 impl ApiRecord {
     /// The record for `grant`, valid until `not_after`.
     #[must_use]
-    pub fn new(grant_id: Id, api: &ApiGrant, not_after: i64) -> Self {
+    pub(crate) fn new(grant_id: Id, api: &ApiGrant, not_after: i64) -> Self {
         Self {
             grant_id,
             secret: api.secret.clone(),
@@ -77,7 +77,7 @@ impl ApiRecord {
 ///
 /// # Errors
 /// As [`state_dir`].
-pub fn api_grants_dir() -> Result<PathBuf> {
+pub(crate) fn api_grants_dir() -> Result<PathBuf> {
     let dir = state_dir()?.join("api-grants");
     private_dir(&dir)?;
     Ok(dir)
@@ -92,7 +92,7 @@ fn record_path(dir: &Path, grant_id: &Id) -> PathBuf {
 ///
 /// # Errors
 /// If the directory cannot be used or a file cannot be written in it.
-pub fn prepare() -> Result<()> {
+pub(crate) fn prepare() -> Result<()> {
     prepare_in(&api_grants_dir()?)
 }
 
@@ -112,7 +112,7 @@ fn prepare_in(dir: &Path) -> Result<()> {
 ///
 /// # Errors
 /// If the file cannot be written.
-pub fn save(record: &ApiRecord) -> Result<()> {
+pub(crate) fn save(record: &ApiRecord) -> Result<()> {
     save_in(&api_grants_dir()?, record)
 }
 
@@ -152,13 +152,13 @@ fn load_in(dir: &Path) -> Vec<(PathBuf, Result<ApiRecord>)> {
 ///
 /// # Errors
 /// If the state directory is unusable.
-pub fn load() -> Result<Vec<(PathBuf, Result<ApiRecord>)>> {
+pub(crate) fn load() -> Result<Vec<(PathBuf, Result<ApiRecord>)>> {
     Ok(load_in(&api_grants_dir()?))
 }
 
 /// The grants for `secret` still valid at `now`, the one that stays valid longest first.
 #[must_use]
-pub fn active_in(dir: &Path, secret: &SecretName, now: i64) -> Vec<ApiRecord> {
+pub(crate) fn active_in(dir: &Path, secret: &SecretName, now: i64) -> Vec<ApiRecord> {
     let mut records: Vec<ApiRecord> = load_in(dir)
         .into_iter()
         .filter_map(|(_, r)| r.ok())
@@ -172,19 +172,23 @@ pub fn active_in(dir: &Path, secret: &SecretName, now: i64) -> Vec<ApiRecord> {
 ///
 /// # Errors
 /// If the state directory is unusable.
-pub fn active(secret: &SecretName, now: i64) -> Result<Vec<ApiRecord>> {
+pub(crate) fn active(secret: &SecretName, now: i64) -> Result<Vec<ApiRecord>> {
     Ok(active_in(&api_grants_dir()?, secret, now))
 }
 
 /// The first of `active` (longest-lived first) that allows `method` on `path`.
 #[must_use]
-pub fn covering<'a>(active: &'a [ApiRecord], method: &str, path: &str) -> Option<&'a ApiRecord> {
+pub(crate) fn covering<'a>(
+    active: &'a [ApiRecord],
+    method: &str,
+    path: &str,
+) -> Option<&'a ApiRecord> {
     active.iter().find(|r| r.covers(method, path))
 }
 
 /// The error for a call no active grant of the item `name` covers.
 #[must_use]
-pub fn no_covering_message(name: &SecretName, method: &str, path: &str) -> String {
+pub(crate) fn no_covering_message(name: &SecretName, method: &str, path: &str) -> String {
     let method = method.to_ascii_uppercase();
     format!(
         "no active grant for {name} allows {method} {path}. If the task needs it, ask the \
@@ -198,7 +202,7 @@ pub fn no_covering_message(name: &SecretName, method: &str, path: &str) -> Strin
 ///
 /// # Errors
 /// If the file cannot be removed.
-pub fn discard(grant_id: &Id) -> Result<bool> {
+pub(crate) fn discard(grant_id: &Id) -> Result<bool> {
     let path = record_path(&api_grants_dir()?, grant_id);
     match fs::remove_file(&path) {
         Ok(()) => Ok(true),
@@ -214,7 +218,7 @@ pub fn discard(grant_id: &Id) -> Result<bool> {
 /// # Errors
 /// If the state directory is unusable or a record cannot be removed; every
 /// record is still attempted.
-pub fn cleanup_expired(now: i64, warn: &mut impl std::io::Write) -> Result<()> {
+pub(crate) fn cleanup_expired(now: i64, warn: &mut impl std::io::Write) -> Result<()> {
     cleanup_expired_in(&api_grants_dir()?, now, warn)
 }
 
@@ -255,7 +259,7 @@ fn cleanup_expired_in(dir: &Path, now: i64, warn: &mut impl std::io::Write) -> R
 /// # Errors
 /// If there is no colon, the name is empty or not a token, or the value
 /// holds control characters.
-pub fn parse_header(raw: &str) -> Result<(String, String), String> {
+pub(crate) fn parse_header(raw: &str) -> Result<(String, String), String> {
     let (name, value) = raw
         .split_once(':')
         .ok_or_else(|| format!("header {raw:?} must look like 'Name: value'"))?;
@@ -282,7 +286,7 @@ fn is_token_byte(b: u8) -> bool {
 ///
 /// # Errors
 /// If the file or stdin cannot be read or the body is over 1 MiB.
-pub fn read_body(data: Option<&str>, data_file: Option<&str>) -> Result<Option<Vec<u8>>> {
+pub(crate) fn read_body(data: Option<&str>, data_file: Option<&str>) -> Result<Option<Vec<u8>>> {
     let body = match (data, data_file) {
         (Some(data), _) => data.as_bytes().to_vec(),
         (None, Some("-")) => read_limited(std::io::stdin().lock(), "standard input")?,
@@ -317,7 +321,7 @@ fn read_limited(reader: impl std::io::Read, what: &str) -> Result<Vec<u8>> {
 ///
 /// # Errors
 /// If the method is not a token or the URL is not an absolute https URL.
-pub fn proxy_request(
+pub(crate) fn proxy_request(
     method: &str,
     url: &str,
     headers: Vec<(String, String)>,
@@ -341,7 +345,7 @@ pub fn proxy_request(
 
 /// The broker's answer, decoded: status, printable header lines and body.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Reply {
+pub(crate) struct Reply {
     /// Upstream status code.
     pub status: u16,
     /// `name: value` lines with control characters replaced, so an upstream
@@ -355,7 +359,7 @@ pub struct Reply {
 ///
 /// # Errors
 /// If the body is not valid base64.
-pub fn decode(resp: &ProxyResponse) -> Result<Reply> {
+pub(crate) fn decode(resp: &ProxyResponse) -> Result<Reply> {
     let body = STANDARD.decode(&resp.body_b64).with_context(|| {
         format!("the broker sent an invalid response body{MAY_HAVE_TAKEN_EFFECT}")
     })?;
@@ -376,7 +380,7 @@ pub fn decode(resp: &ProxyResponse) -> Result<Reply> {
 ///
 /// # Errors
 /// If writing fails.
-pub fn emit(
+pub(crate) fn emit(
     reply: &Reply,
     include: bool,
     out: &mut impl std::io::Write,

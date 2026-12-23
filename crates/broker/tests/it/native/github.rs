@@ -23,7 +23,7 @@ pub(super) struct Setup {
     pub upstream: HttpsUpstream,
 }
 impl Setup {
-    pub async fn new(permissions: &[Value]) -> Self {
+    pub(super) async fn new(permissions: &[Value]) -> Self {
         let upstream = HttpsUpstream::start().await;
         let api = GithubApi::pinned(
             upstream.origin().parse().unwrap(),
@@ -45,7 +45,7 @@ impl Setup {
         .unwrap();
         Self { b, key, upstream }
     }
-    pub fn answer(&self, permissions: &[(&str, &str)]) {
+    pub(super) fn answer(&self, permissions: &[(&str, &str)]) {
         self.upstream
             .script_github_token(self.token(REPO, permissions));
     }

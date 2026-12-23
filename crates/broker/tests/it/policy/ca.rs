@@ -65,11 +65,8 @@ async fn ca_accepts_openssh_and_pkcs8_ed25519() {
 
     let keypair = key.key_data().ed25519().unwrap();
     let signing = ed25519_dalek::SigningKey::from_bytes(&keypair.private.to_bytes());
-    let pkcs8 = ed25519_dalek::pkcs8::EncodePrivateKey::to_pkcs8_pem(
-        &signing,
-        ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF,
-    )
-    .unwrap();
+    let pkcs8 =
+        ed25519_dalek::pkcs8::EncodePrivateKey::to_pkcs8_pem(&signing, LineEnding::LF).unwrap();
     let ca = ca_with(&pkcs8).await.unwrap();
     assert_eq!(ca.public_key(), key.public_key());
 }

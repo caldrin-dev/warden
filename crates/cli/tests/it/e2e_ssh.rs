@@ -321,10 +321,7 @@ async fn e2e_private_key_never_on_disk() {
     );
     // The agent socket and grant metadata exist, so the scan covers the
     // directories the CLI actually wrote.
-    assert_ne!(
-        s.cli.files_containing("\"grant_id\""),
-        [] as [std::path::PathBuf; 0]
-    );
+    assert_ne!(s.cli.files_containing("\"grant_id\""), [] as [PathBuf; 0]);
     assert_eq!(s.cli.files_containing("PRIVATE KEY"), Vec::<PathBuf>::new());
     let mode = fs::metadata(s.cli.root.path().join(STATE_DIR).join("warden"))
         .unwrap()

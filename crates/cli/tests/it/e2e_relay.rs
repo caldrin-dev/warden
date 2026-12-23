@@ -100,10 +100,7 @@ fn assert_echo_ok(cli: &Cli) {
 fn assert_no_secret_on_disk(cli: &Cli, secrets: &[&str]) {
     // The agent socket and grant metadata exist, so the scan covers the
     // directories the CLI actually wrote.
-    assert_ne!(
-        cli.files_containing("\"grant_id\""),
-        [] as [std::path::PathBuf; 0]
-    );
+    assert_ne!(cli.files_containing("\"grant_id\""), [] as [PathBuf; 0]);
     assert_eq!(cli.files_containing("PRIVATE KEY"), Vec::<PathBuf>::new());
     for secret in secrets {
         assert_eq!(cli.files_containing(secret), Vec::<PathBuf>::new());

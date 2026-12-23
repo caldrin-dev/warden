@@ -53,7 +53,7 @@ async fn count(h: &super::Harness, table: &str) -> i64 {
 
 #[tokio::test]
 async fn creates_a_pending_release_request() {
-    let h = super::harness(Shape::Everything).await;
+    let h = harness(Shape::Everything).await;
     let github = h.upstream.github_release();
     let repository = repo(REPO);
     github.add_file(

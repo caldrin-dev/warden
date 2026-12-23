@@ -60,7 +60,7 @@ async fn other_agents_grant_not_found() {
         .await;
     assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{}", resp.body);
     assert!(s.upstream.received().is_empty());
-    assert_eq!(proxy_calls(&s.broker), [] as [serde_json::Value; 0]);
+    assert_eq!(proxy_calls(&s.broker), [] as [Value; 0]);
 }
 
 #[tokio::test]

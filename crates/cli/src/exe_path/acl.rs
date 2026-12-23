@@ -10,7 +10,7 @@ use std::path::Path;
 
 /// What the access control list of an entry changes, if it has one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Acl {
+pub(super) struct Acl {
     /// It lets someone it names change the entry.
     pub grants_change: bool,
     /// It may keep out someone whom the permission bits let in.
@@ -19,7 +19,7 @@ pub struct Acl {
 
 /// The access control list of the entry at `path`, `None` when it cannot be read.
 #[cfg(target_os = "macos")]
-pub fn read(path: &Path) -> Option<Acl> {
+pub(super) fn read(path: &Path) -> Option<Acl> {
     use std::process::{Command, Stdio};
     let out = Command::new("/bin/ls")
         .args(["-lndeq", "--"])

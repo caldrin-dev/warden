@@ -336,7 +336,7 @@ fn sshd_connections(sshd: &Sshd) -> usize {
 
 /// Accepts only the relay's host key.
 struct Client {
-    host_key: russh::keys::PublicKey,
+    host_key: PublicKey,
 }
 
 impl client::Handler for Client {
@@ -354,7 +354,7 @@ impl client::Handler for Client {
 }
 
 fn russh_key(key: &PrivateKey) -> PrivateKeyWithHashAlg {
-    let key = russh::keys::PrivateKey::from_openssh(openssh_private(key).as_str()).unwrap();
+    let key = PrivateKey::from_openssh(openssh_private(key).as_str()).unwrap();
     PrivateKeyWithHashAlg::new(Arc::new(key), None)
 }
 
@@ -365,8 +365,7 @@ struct Connected {
 /// Connect to the relay, without logging in yet.
 async fn connect(broker: &TestBroker, relay: SocketAddr) -> Connected {
     let host_key =
-        russh::keys::PublicKey::from_openssh(&broker.state().requests.relay().unwrap().host_key)
-            .unwrap();
+        PublicKey::from_openssh(&broker.state().requests.relay().unwrap().host_key).unwrap();
     let handle = client::connect(
         Arc::new(client::Config::default()),
         relay,

@@ -15,7 +15,7 @@ impl Client {
     ///
     /// # Errors
     /// If the server is unreachable or refuses.
-    pub async fn release_tag(
+    pub(crate) async fn release_tag(
         &self,
         repository: &RepoName,
         tag: &ReleaseTag,
@@ -28,7 +28,7 @@ impl Client {
     ///
     /// # Errors
     /// If the server is unreachable or refuses.
-    pub async fn release_manifest(
+    pub(crate) async fn release_manifest(
         &self,
         request: &SignManifestRequest,
     ) -> Result<ManifestResponse, CallError> {
@@ -39,7 +39,7 @@ impl Client {
     ///
     /// # Errors
     /// If the server is unreachable or refuses.
-    pub async fn release_publish(
+    pub(crate) async fn release_publish(
         &self,
         repository: &RepoName,
         tag: &ReleaseTag,

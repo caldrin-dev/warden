@@ -13,7 +13,7 @@ use warden_broker_proto::output::println;
 
 /// Which of git's configuration files to change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Scope {
+pub(crate) enum Scope {
     /// `git config --global`.
     Global,
     /// `git config --local`.
@@ -22,7 +22,7 @@ pub enum Scope {
 
 impl Scope {
     /// The option of `git config` that names this file.
-    pub const fn flag(self) -> &'static str {
+    pub(crate) const fn flag(self) -> &'static str {
         match self {
             Self::Global => "--global",
             Self::Local => "--local",
@@ -30,7 +30,7 @@ impl Scope {
     }
 
     /// What this file is, to start a sentence with.
-    pub const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Global => "Git's global configuration",
             Self::Local => "This repository's configuration",
@@ -39,7 +39,7 @@ impl Scope {
 }
 
 /// Whether `program` is a path to, or the name of, a program called `warden`.
-pub fn is_warden(program: &str) -> bool {
+pub(crate) fn is_warden(program: &str) -> bool {
     Path::new(program)
         .file_name()
         .is_some_and(|name| name == "warden")
@@ -47,7 +47,7 @@ pub fn is_warden(program: &str) -> bool {
 
 /// Refuse outside a git repository when `scope` is one's, before anything is read or
 /// written.
-pub fn ensure_exists(scope: Scope) -> Result<()> {
+pub(crate) fn ensure_exists(scope: Scope) -> Result<()> {
     if scope == Scope::Local {
         common_dir()?;
     }
@@ -58,7 +58,7 @@ pub fn ensure_exists(scope: Scope) -> Result<()> {
 ///
 /// # Errors
 /// If there is no repository here that git can use.
-pub fn common_dir() -> Result<PathBuf> {
+pub(crate) fn common_dir() -> Result<PathBuf> {
     let mut out = Command::new("git")
         .args(["rev-parse", "--git-common-dir"])
         .output()
@@ -77,7 +77,7 @@ pub fn common_dir() -> Result<PathBuf> {
 
 /// The files that git takes for its global configuration, there or not, in the order it
 /// reads them. The last one there is what `git config --global` changes.
-pub fn global_files() -> Vec<PathBuf> {
+pub(crate) fn global_files() -> Vec<PathBuf> {
     let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
     if let Some(only) = std::env::var_os("GIT_CONFIG_GLOBAL") {
         return vec![only.into()];
@@ -96,7 +96,7 @@ pub fn global_files() -> Vec<PathBuf> {
 /// Refuse when a file of the global configuration is there but cannot be read, before
 /// anything is changed: git takes it for one that is not there, and what it says of the
 /// settings would be wrong. For a repository's own, git fails by itself.
-pub fn ensure_readable(scope: Scope) -> Result<()> {
+pub(crate) fn ensure_readable(scope: Scope) -> Result<()> {
     if scope == Scope::Local {
         return Ok(());
     }
@@ -114,7 +114,7 @@ pub fn ensure_readable(scope: Scope) -> Result<()> {
 
 /// Whether there is a configuration file at `path`: git goes on without one that is not
 /// there. The error says why one that is there cannot be read.
-pub fn is_there(path: &Path) -> Result<bool, String> {
+pub(crate) fn is_there(path: &Path) -> Result<bool, String> {
     // Before it is opened, which would wait for whatever writes to a pipe.
     let opened = match path.metadata() {
         Ok(meta) if meta.is_dir() => return Err("it is a directory".to_owned()),
@@ -155,18 +155,18 @@ fn change(scope: Scope, action: &str, key: &str, value: Option<&str>) -> Result<
 }
 
 /// The values of `key` in `scope`, in order.
-pub fn values(scope: Scope, key: &str) -> Result<Vec<String>> {
+pub(crate) fn values(scope: Scope, key: &str) -> Result<Vec<String>> {
     values_as(scope, &[], key)
 }
 
 /// The values of `key` in `scope`, in order, each `true` or `false` however it is written.
-pub fn bool_values(scope: Scope, key: &str) -> Result<Vec<String>> {
+pub(crate) fn bool_values(scope: Scope, key: &str) -> Result<Vec<String>> {
     values_as(scope, &["--type=bool"], key)
 }
 
 /// The keys in `scope` that match `pattern`, as git writes them, each with a value, in
 /// order.
-pub fn matching(scope: Scope, pattern: &str) -> Result<Vec<(String, String)>> {
+pub(crate) fn matching(scope: Scope, pattern: &str) -> Result<Vec<(String, String)>> {
     Ok(listed(scope, &["--null", "--get-regexp", pattern])?
         .into_iter()
         .map(|entry| match entry.split_once('\n') {
@@ -196,14 +196,14 @@ fn listed(scope: Scope, args: &[&str]) -> Result<Vec<String>> {
 }
 
 /// `values` to print: in quotes and escaped, as anything may be in a configuration file.
-pub fn quoted(values: &[String]) -> String {
+pub(crate) fn quoted(values: &[String]) -> String {
     let values: Vec<String> = values.iter().map(|value| format!("{value:?}")).collect();
     values.join(", ")
 }
 
 /// What to say of warden's settings that git still reads at `places` once `scope` is
 /// undone.
-pub fn left_elsewhere(scope: Scope, places: &str) -> String {
+pub(crate) fn left_elsewhere(scope: Scope, places: &str) -> String {
     let why = match scope {
         Scope::Global => {
             "`git config --global` changes only ~/.gitconfig where there is one, and never a file \
@@ -219,7 +219,7 @@ pub fn left_elsewhere(scope: Scope, places: &str) -> String {
 
 /// Replace `old`, all the values of `key` in `scope`, by `wanted`. The first of `wanted`
 /// takes the place of `old` in one write, so that stopping there loses no more.
-pub fn set_values(scope: Scope, key: &str, old: &[String], wanted: &[String]) -> Result<()> {
+pub(crate) fn set_values(scope: Scope, key: &str, old: &[String], wanted: &[String]) -> Result<()> {
     if old == wanted {
         return Ok(());
     }
@@ -234,7 +234,12 @@ pub fn set_values(scope: Scope, key: &str, old: &[String], wanted: &[String]) ->
 }
 
 /// [`set_values`], printing `old` first.
-pub fn replace_values(scope: Scope, key: &str, old: &[String], wanted: &[String]) -> Result<()> {
+pub(crate) fn replace_values(
+    scope: Scope,
+    key: &str,
+    old: &[String],
+    wanted: &[String],
+) -> Result<()> {
     for value in old {
         println!("{key}: was {value:?}");
     }
@@ -242,7 +247,7 @@ pub fn replace_values(scope: Scope, key: &str, old: &[String], wanted: &[String]
 }
 
 /// Add `value` to `key` in `scope`, after those it has there.
-pub fn add_value(scope: Scope, key: &str, value: &str) -> Result<()> {
+pub(crate) fn add_value(scope: Scope, key: &str, value: &str) -> Result<()> {
     change(scope, "--add", key, Some(value))
 }
 

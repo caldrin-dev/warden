@@ -16,23 +16,23 @@ use warden_broker_proto::commit_signing::NO_ACTIVE_GRANT;
 use warden_broker_proto::output::println;
 
 use self::record::Finished;
-pub use self::record::{finished_key, wrote_key};
+pub(crate) use self::record::{finished_key, wrote_key};
 use self::state::{Setting, State};
-pub use self::undo::undo;
+pub(crate) use self::undo::undo;
 use crate::client::Client;
 use crate::doctor::github::{Entry, places, signing_entries};
 use crate::doctor::signing::{later_action, not_in_force, own_choices};
-pub use crate::git_settings::Scope;
+pub(crate) use crate::git_settings::Scope;
 use crate::git_settings::{ensure_exists, replace_values};
 
 /// The setting for the kind of signature git makes.
-pub const FORMAT: &str = "gpg.format";
+pub(crate) const FORMAT: &str = "gpg.format";
 /// The setting for the program git signs with.
-pub const PROGRAM: &str = "gpg.ssh.program";
+pub(crate) const PROGRAM: &str = "gpg.ssh.program";
 /// The setting for the key git signs with.
-pub const KEY: &str = "user.signingkey";
+pub(crate) const KEY: &str = "user.signingkey";
 /// The setting that has git sign every commit.
-pub const SIGN_COMMITS: &str = "commit.gpgsign";
+pub(crate) const SIGN_COMMITS: &str = "commit.gpgsign";
 
 /// The command that sets up `scope`, to print.
 const fn command(scope: Scope) -> &'static str {
@@ -60,7 +60,7 @@ fn settings(program: &str, public_key: &str) -> [(&'static str, String); 4] {
 /// nothing is changed. If git refuses a value, the message names it; what was set before
 /// it stays set. If git goes by another value than one written here, all four are written
 /// and the message names the other.
-pub async fn run(client: &Client, scope: Scope) -> Result<()> {
+pub(crate) async fn run(client: &Client, scope: Scope) -> Result<()> {
     ensure_exists(scope)?;
     let key = match client.commit_signing_key().await {
         Ok(key) => key,

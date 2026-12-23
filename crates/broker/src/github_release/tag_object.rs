@@ -13,7 +13,7 @@ use sha1::{Digest as _, Sha1};
 
 /// The fields of a tag object as `GET /git/tags/{sha}` reports them.
 #[derive(Debug, Deserialize)]
-pub struct GitTagResponse {
+pub(crate) struct GitTagResponse {
     /// The tag object's id.
     pub sha: String,
     /// The tag's name.
@@ -28,7 +28,7 @@ pub struct GitTagResponse {
 
 /// A tag's `tagger` line.
 #[derive(Debug, Deserialize)]
-pub struct Tagger {
+pub(crate) struct Tagger {
     /// The name.
     pub name: String,
     /// The email address.
@@ -39,7 +39,7 @@ pub struct Tagger {
 
 /// What a tag points at.
 #[derive(Debug, Deserialize)]
-pub struct TaggedObject {
+pub(crate) struct TaggedObject {
     /// The object's id.
     pub sha: String,
     /// `commit`, `tree`, `blob` or `tag`.
@@ -58,7 +58,7 @@ pub struct TaggedObject {
 ///
 /// Whether the bytes are the object `tag.sha` names is for the caller to say, by comparing the SHA-1 of the bytes.
 #[must_use]
-pub fn rebuild(tag: &GitTagResponse) -> Option<Vec<u8>> {
+pub(crate) fn rebuild(tag: &GitTagResponse) -> Option<Vec<u8>> {
     if !matches!(tag.object.kind.as_str(), "commit" | "tree" | "blob" | "tag") {
         return None;
     }
@@ -86,7 +86,7 @@ pub fn rebuild(tag: &GitTagResponse) -> Option<Vec<u8>> {
 /// The id Git gives a tag object with these bytes: the SHA-1 of `tag <length>`,
 /// a NUL and the bytes, in hexadecimal.
 #[must_use]
-pub fn object_id(raw: &[u8]) -> String {
+pub(crate) fn object_id(raw: &[u8]) -> String {
     hex::encode(
         Sha1::new()
             .chain_update(format!("tag {}\0", raw.len()).as_bytes())

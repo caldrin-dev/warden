@@ -18,7 +18,7 @@ use crate::{EXIT_NO_GRANT, Exit, agent, guidance, unix_now};
 
 /// What `warden ssh-config` was asked for: its command line.
 #[derive(Debug, Args)]
-pub struct Request {
+pub(crate) struct Request {
     /// Target name, which is also the Host name.
     pub target: TargetName,
     /// Write the block to this file (0600, replaced atomically; a symlink is
@@ -37,7 +37,7 @@ pub struct Request {
 
 /// The block and what it was made from, as `--json` prints it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct HostConfig {
+pub(crate) struct HostConfig {
     /// Target name, which is also the `Host` name.
     pub target: TargetName,
     /// Grant identifier.
@@ -63,7 +63,7 @@ pub struct HostConfig {
 ///
 /// # Errors
 /// If it does not parse or is negative.
-pub fn parse_min_remaining(text: &str) -> Result<SignedDuration, String> {
+pub(crate) fn parse_min_remaining(text: &str) -> Result<SignedDuration, String> {
     let duration: SignedDuration = text
         .parse()
         .map_err(|e| format!("not a duration such as 10m or 1h30m: {e}"))?;
@@ -78,7 +78,7 @@ pub fn parse_min_remaining(text: &str) -> Result<SignedDuration, String> {
 /// # Errors
 /// [`Exit`] with [`EXIT_NO_GRANT`] when there is no usable grant, or any
 /// failure to build or write the block.
-pub fn run(request: &Request) -> Result<()> {
+pub(crate) fn run(request: &Request) -> Result<()> {
     let grants = agent::grants_dir()?;
     let config = host_config(&grants, &request.target, unix_now(), request.min_remaining)?;
     emit(request, &config, &mut std::io::stdout().lock())
@@ -106,7 +106,7 @@ fn emit(request: &Request, config: &HostConfig, out: &mut impl std::io::Write) -
 /// # Errors
 /// [`Exit`] with [`EXIT_NO_GRANT`] when there is no active grant whose agent
 /// answers, or it ends too soon; otherwise as [`ssh::connection`].
-pub fn host_config(
+pub(crate) fn host_config(
     grants: &Path,
     target: &TargetName,
     now: i64,

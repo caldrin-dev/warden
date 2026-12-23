@@ -443,7 +443,7 @@ async fn info_says_scoped_github_tokens() {
     let broker = TestBroker::new().await;
     let resp = broker
         .api_send(
-            axum::http::Request::get("/v1/info")
+            http::Request::get("/v1/info")
                 .body(axum::body::Body::empty())
                 .unwrap(),
         )
@@ -660,8 +660,7 @@ async fn unreachable_repository_costs_the_hourly_budget() {
 #[tokio::test]
 async fn mints_over_the_hourly_limit_read_no_app() {
     let upstream = fake_github().await;
-    let (broker, key) =
-        configured(TestBroker::with_github(super::api_of(&upstream), 1).await).await;
+    let (broker, key) = configured(TestBroker::with_github(api_of(&upstream), 1).await).await;
     approve(&broker, &upstream, "bot", Window::D30).await;
     upstream.script_github_token(created(&broker, TOKEN));
     assert_eq!(mint(&broker, &key).await.status, StatusCode::OK);
@@ -688,8 +687,7 @@ async fn mints_over_the_hourly_limit_read_no_app() {
 async fn an_outage_costs_calls_that_name_no_permissions_a_minute_at_most() {
     const PER_MINUTE: usize = 600;
     let upstream = fake_github().await;
-    let (broker, key) =
-        configured(TestBroker::with_github(super::api_of(&upstream), 1).await).await;
+    let (broker, key) = configured(TestBroker::with_github(api_of(&upstream), 1).await).await;
     approve(&broker, &upstream, "bot", Window::D30).await;
 
     broker

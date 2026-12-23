@@ -27,7 +27,7 @@ const LEFT_OUT: &str = "\nwarden: the owner's rules were left out: the output li
 const UNREADABLE: &str = "warden: the owner's rules file cannot be read.";
 
 /// Prints the brief and the owner's rules, then saves the offers.
-pub async fn run() {
+pub(crate) async fn run() {
     let (brief, offers) = prime::brief_and_offers(prime::OFFERS_TIMEOUT).await;
     let dir = config::config_path()
         .ok()

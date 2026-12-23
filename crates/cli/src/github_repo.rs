@@ -18,15 +18,15 @@ use warden_broker_proto::release::RepoName;
 const HOST: &str = "github.com";
 
 /// Said when no repository can be told for `warden github token`.
-pub const UNDETERMINED_TOKEN: &str =
+pub(crate) const UNDETERMINED_TOKEN: &str =
     "cannot tell which repository this token is for; pass --repo owner/name";
 
 /// Said when no repository can be told for the `gh` wrapper.
-pub const UNDETERMINED_GH: &str = "cannot tell which repository; pass -R owner/name";
+pub(crate) const UNDETERMINED_GH: &str = "cannot tell which repository; pass -R owner/name";
 
 /// Why a repository argument was refused. The messages do not quote the value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub enum RepoArgError {
+pub(crate) enum RepoArgError {
     /// A repository on a host other than github.com.
     #[error("only repositories on github.com are supported")]
     OtherHost,
@@ -37,12 +37,12 @@ pub enum RepoArgError {
 
 /// No repository could be told from any source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Undetermined;
+pub(crate) struct Undetermined;
 
 /// The repository named by the `path` git sends to a credential helper: `owner/name`
 /// with one optional trailing `/`, then one optional `.git`. Anything else, such as
 /// the `/info/lfs` paths git-lfs sends, is `None`.
-pub fn from_helper_path(path: &str) -> Option<RepoName> {
+pub(crate) fn from_helper_path(path: &str) -> Option<RepoName> {
     let path = path.strip_suffix('/').unwrap_or(path);
     let path = path.strip_suffix(".git").unwrap_or(path);
     path.parse().ok()
@@ -50,7 +50,7 @@ pub fn from_helper_path(path: &str) -> Option<RepoName> {
 
 /// The repository a remote URL names: `https://github.com/<o>/<r>[.git][/]` or
 /// `git@github.com:<o>/<r>[.git]`. Any other host, scheme, port or user is `None`.
-pub fn from_remote_url(url: &str) -> Option<RepoName> {
+pub(crate) fn from_remote_url(url: &str) -> Option<RepoName> {
     if let Some(rest) = url.strip_prefix("https://github.com/") {
         return from_helper_path(rest);
     }
@@ -68,7 +68,7 @@ pub fn from_remote_url(url: &str) -> Option<RepoName> {
 ///
 /// # Errors
 /// [`RepoArgError::OtherHost`] for another host, [`RepoArgError::Invalid`] otherwise.
-pub fn from_gh_value(value: &str) -> Result<RepoName, RepoArgError> {
+pub(crate) fn from_gh_value(value: &str) -> Result<RepoName, RepoArgError> {
     let (rest, had_scheme) = value
         .strip_prefix("https://")
         .map_or((value, false), |rest| (rest, true));
@@ -101,7 +101,7 @@ fn parse_pair(owner: &str, name: &str) -> Result<RepoName, RepoArgError> {
 /// # Errors
 /// If a value is not a usable repository, is missing, or two flags name different
 /// repositories.
-pub fn repo_flag(args: &[OsString]) -> Result<Option<RepoName>, RepoArgError> {
+pub(crate) fn repo_flag(args: &[OsString]) -> Result<Option<RepoName>, RepoArgError> {
     let mut found: Option<RepoName> = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -143,7 +143,7 @@ pub fn repo_flag(args: &[OsString]) -> Result<Option<RepoName>, RepoArgError> {
 ///
 /// # Errors
 /// [`Undetermined`] when no source gives a repository on github.com.
-pub fn choose(
+pub(crate) fn choose(
     explicit: Option<RepoName>,
     gh_repo: Option<&str>,
     origin: impl FnOnce() -> Option<String>,
@@ -161,7 +161,7 @@ pub fn choose(
 
 /// The `origin` remote URL of the repository at `dir`, or `None` if there is none or
 /// `git` fails.
-pub fn origin_url(dir: &Path) -> Option<String> {
+pub(crate) fn origin_url(dir: &Path) -> Option<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(dir)

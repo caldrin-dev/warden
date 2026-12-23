@@ -161,12 +161,9 @@ async fn relay_ed25519_key_accepted() {
     let pkcs8 = {
         let pair = key.key_data().ed25519().unwrap();
         let signing = ed25519_dalek::SigningKey::from_bytes(&pair.private.to_bytes());
-        ed25519_dalek::pkcs8::EncodePrivateKey::to_pkcs8_pem(
-            &signing,
-            ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF,
-        )
-        .unwrap()
-        .to_string()
+        ed25519_dalek::pkcs8::EncodePrivateKey::to_pkcs8_pem(&signing, LineEnding::LF)
+            .unwrap()
+            .to_string()
     };
     let openssh = key.to_openssh(LineEnding::LF).unwrap().to_string();
     for text in [openssh, pkcs8] {

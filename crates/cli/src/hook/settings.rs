@@ -16,7 +16,7 @@ const CHECK: &str = "hook.settings";
 
 /// A failed check carrying the note when the `[hook]` table of `config` is
 /// invalid, and nothing when it is valid or absent.
-pub fn doctor_check(config: &Config) -> Option<Check> {
+pub(crate) fn doctor_check(config: &Config) -> Option<Check> {
     let (_, note) = from_value(config.hook.as_ref());
     note.map(|note| {
         Check::fail(
@@ -45,7 +45,7 @@ fn from_value(value: Option<&toml::Value>) -> (Settings, Option<String>) {
 /// invalid `[hook]` table. A missing or unreadable configuration, or one
 /// that does not parse, gives the defaults and no note: `warden doctor`
 /// reports those.
-pub fn load() -> (Settings, Option<String>) {
+pub(crate) fn load() -> (Settings, Option<String>) {
     match config_path() {
         Ok(path) => load_from(&path),
         Err(_) => Settings::from_table(None),

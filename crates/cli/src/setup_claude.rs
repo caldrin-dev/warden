@@ -36,7 +36,7 @@ fn source(version: &str) -> String {
 }
 
 /// The commands that install the plugin of `version`, each as its argv.
-pub fn commands(version: &str) -> Vec<Vec<String>> {
+pub(crate) fn commands(version: &str) -> Vec<Vec<String>> {
     let source = source(version);
     [
         vec!["plugin", "marketplace", "add", &source, "--scope", "user"],
@@ -109,7 +109,7 @@ fn run_with(
 }
 
 /// `warden setup claude`.
-pub fn run(dry_run: bool) -> Result<()> {
+pub(crate) fn run(dry_run: bool) -> Result<()> {
     let path_var = std::env::var_os("PATH").unwrap_or_default();
     let claude = find_on_path(&path_var, CLAUDE);
     let mut run_one = |program: &Path, args: &[String]| Command::new(program).args(args).status();

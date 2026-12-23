@@ -36,15 +36,15 @@ use crate::{EXIT_ERROR, EXIT_NO_GRANT, Exit, request, unix_now};
 
 mod cache;
 
-pub use cache::{AskedSet, discard, discard_repositories};
+pub(crate) use cache::{AskedSet, discard, discard_repositories};
 use cache::{Cache, Entry};
 
 /// A cached token is served only while it has at least this long left, in seconds.
-pub const MIN_REMAINING_SECS: i64 = 300;
+pub(crate) const MIN_REMAINING_SECS: i64 = 300;
 
 /// Which program wants the token, for the goal of a request made on its behalf.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Caller {
+pub(crate) enum Caller {
     /// `warden git-credential get`.
     CredentialHelper,
     /// `warden github token`, which the `gh` wrapper runs.
@@ -86,7 +86,7 @@ fn goal_for(caller: Caller, repository: &RepoName, dir: Option<&Path>) -> Result
 /// using the previous identity's token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Identity {
+pub(crate) struct Identity {
     /// The agent's name.
     pub agent: String,
     /// The broker's agent API URL.
@@ -95,7 +95,7 @@ pub struct Identity {
 
 impl Identity {
     /// The identity `config` logs in as.
-    pub fn of(config: &Config) -> Self {
+    pub(crate) fn of(config: &Config) -> Self {
         Self {
             agent: config.agent.to_string(),
             server: config.server.to_string(),
@@ -183,7 +183,7 @@ fn checked_entry(
 /// # Errors
 /// If the state directory is unusable, the broker does not scope GitHub grants, or
 /// as [`serve_from`].
-pub async fn cached_or_mint(
+pub(crate) async fn cached_or_mint(
     config: &Config,
     client: &Client,
     repository: &RepoName,
@@ -227,7 +227,7 @@ fn is_no_grant(e: &anyhow::Error) -> bool {
 /// # Errors
 /// [`Exit`] with [`EXIT_NO_GRANT`] when the owner does not approve or no grant is
 /// usable, and otherwise as [`explain`] says.
-pub async fn obtain(
+pub(crate) async fn obtain(
     caller: Caller,
     repository: &RepoName,
     asked: &AskedSet,
@@ -346,7 +346,7 @@ fn explain(e: anyhow::Error) -> anyhow::Error {
 /// # Errors
 /// [`Exit`] with [`EXIT_ERROR`] when the repository cannot be told, so that nothing
 /// reaches stdout.
-pub fn repository_for(
+pub(crate) fn repository_for(
     repo: Option<RepoName>,
     gh_args: bool,
     args: &[OsString],
@@ -379,7 +379,7 @@ pub fn repository_for(
 ///
 /// # Errors
 /// As [`obtain`], or if stdout cannot be written.
-pub async fn print_token(
+pub(crate) async fn print_token(
     repository: &RepoName,
     permissions: Option<PermissionSet>,
     fresh: bool,

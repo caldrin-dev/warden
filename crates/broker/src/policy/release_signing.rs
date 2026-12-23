@@ -356,7 +356,7 @@ pub(super) fn parse_key(title: &str, fields: &[SecretField]) -> Result<PrivateKe
 ///
 /// # Errors
 /// A reason naming the field that is missing, repeated or unusable.
-pub fn parse_item(title: &str, fields: &[SecretField]) -> Result<ReleaseSigningKey, String> {
+pub(super) fn parse_item(title: &str, fields: &[SecretField]) -> Result<ReleaseSigningKey, String> {
     let values = values_by_label(fields, &LABELS)
         .map_err(|label| format!("item \"{title}\": field \"{label}\" appears more than once"))?;
     let bad = |label: &str, why: &str| format!("item \"{title}\": field \"{label}\" {why}");

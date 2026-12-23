@@ -139,12 +139,7 @@ async fn approve_repositories(
         .await;
     upstream.script_github_token(resolved(broker, repositories));
     let approved = broker.approve(&token, window).await;
-    assert_eq!(
-        approved.status,
-        axum::http::StatusCode::OK,
-        "{}",
-        approved.body
-    );
+    assert_eq!(approved.status, http::StatusCode::OK, "{}", approved.body);
     approved_grant(broker, agent, &created.id).await
 }
 

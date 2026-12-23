@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::fmt;
 
 /// The document the instructions come from.
-pub const DOC: &str = include_str!("../../../../docs/agent-instructions.md");
+pub(super) const DOC: &str = include_str!("../../../../docs/agent-instructions.md");
 
 /// The line that opens an instruction block, and the one that closes it.
 const FENCE_OPEN: &str = "````markdown";
@@ -23,7 +23,7 @@ const MARKER_END: &str = " -->";
 
 /// A marked part of the instructions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Section {
+pub(super) enum Section {
     Ssh,
     Api,
     Signing,
@@ -34,7 +34,7 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 6] = [
+    pub(super) const ALL: [Self; 6] = [
         Self::Ssh,
         Self::Api,
         Self::Signing,
@@ -74,13 +74,13 @@ struct Part {
 
 /// The instructions, parsed.
 #[derive(Debug, Clone)]
-pub struct Template {
+pub(super) struct Template {
     parts: Vec<Part>,
 }
 
 /// Why the document is not a valid template, at which line.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TemplateError {
+pub(super) struct TemplateError {
     line: usize,
     problem: String,
 }
@@ -227,7 +227,7 @@ impl Template {
     /// On a marker that is unknown, unbalanced, nested, repeated or not on its
     /// own line, or a missing section or offers marker. The error names the
     /// marker and the line.
-    pub fn parse(doc: &str) -> Result<Self, TemplateError> {
+    pub(super) fn parse(doc: &str) -> Result<Self, TemplateError> {
         let mut parser = Parser {
             parts: vec![Part {
                 section: None,
@@ -277,7 +277,7 @@ impl Template {
     /// The full text: what is outside the sections, and the sections in `keep`
     /// (the brief section never), with `offers` at the marker.
     #[must_use]
-    pub fn full(&self, keep: &HashSet<Section>, offers: &str) -> String {
+    pub(super) fn full(&self, keep: &HashSet<Section>, offers: &str) -> String {
         let lines = self
             .parts
             .iter()
@@ -292,7 +292,7 @@ impl Template {
 
     /// The brief section, with `offers` at its marker.
     #[must_use]
-    pub fn brief(&self, offers: &str) -> String {
+    pub(super) fn brief(&self, offers: &str) -> String {
         let lines = self
             .parts
             .iter()

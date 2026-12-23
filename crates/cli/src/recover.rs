@@ -20,7 +20,7 @@ use crate::{EXIT_ERROR, EXIT_NO_GRANT, Exit, agent, client, http, local_time};
 
 /// The ids of the grants recorded on this machine. A record that cannot be read
 /// counts for nothing here; `warden status` shows it as unreadable.
-pub fn local_grant_ids() -> Result<Vec<Id>> {
+pub(crate) fn local_grant_ids() -> Result<Vec<Id>> {
     let ssh = agent::load_grants(&agent::grants_dir()?)
         .into_iter()
         .filter_map(|(_, record)| record.ok().map(|r| r.grant_id));
@@ -32,7 +32,7 @@ pub fn local_grant_ids() -> Result<Vec<Id>> {
 
 /// What `warden status` adds to a live grant of this agent that is not recorded
 /// on this machine, which is empty for one that is.
-pub fn elsewhere_note(grant: &GrantView, local: &[Id]) -> String {
+pub(crate) fn elsewhere_note(grant: &GrantView, local: &[Id]) -> String {
     let id = &grant.grant_id;
     if local.contains(id) {
         return String::new();
@@ -55,7 +55,7 @@ pub fn elsewhere_note(grant: &GrantView, local: &[Id]) -> String {
 /// One line of `warden status` about an api grant recorded here. The origin,
 /// methods and path are plain strings from the broker, kept as they came, so the
 /// line is made safe to print.
-pub fn api_record_line(record: &http::ApiRecord) -> String {
+pub(crate) fn api_record_line(record: &http::ApiRecord) -> String {
     sanitize(&format!(
         "  api:{} {} under {}  {}  grant {}  until {}",
         record.secret,
@@ -71,7 +71,7 @@ pub fn api_record_line(record: &http::ApiRecord) -> String {
 /// request said. The label and the goal are an agent's text, and one stored
 /// before the rules for new text may hold separators, so the line is made safe to
 /// print. The goal comes last: nothing after it can be mistaken for warden's words.
-pub fn listed_grant_line(listed: &ListedGrant, local: &[Id]) -> String {
+pub(crate) fn listed_grant_line(listed: &ListedGrant, local: &[Id]) -> String {
     let grant = broker_grant_line(&listed.grant, local);
     let session = session_field(listed.session.as_ref());
     let goal = listed
@@ -197,7 +197,7 @@ fn pending_line(request: &PendingRequest) -> String {
 ///
 /// # Errors
 /// If the broker cannot be reached or refuses.
-pub async fn print_pending(client: &Client) -> Result<()> {
+pub(crate) async fn print_pending(client: &Client) -> Result<()> {
     match client.pending().await? {
         Some(requests) => {
             println!("pending requests:");
@@ -265,7 +265,7 @@ fn plan(grant_id: &Id, live: Vec<GrantView>, local: &[Id]) -> Result<Collected, 
 /// [`Exit`] with [`EXIT_NO_GRANT`] when no usable grant can be collected, which
 /// calls for a new request, and with [`EXIT_ERROR`] for a commit signing or GitHub
 /// token grant, which does not; a failed call or write.
-pub async fn collect(grant_id: &Id) -> Result<()> {
+pub(crate) async fn collect(grant_id: &Id) -> Result<()> {
     let (_, client) = client()?;
     let live = client.grants().await?;
     let grant = match plan(grant_id, live, &local_grant_ids()?) {

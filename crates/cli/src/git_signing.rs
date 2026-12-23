@@ -50,7 +50,7 @@ enum Call<'a> {
 }
 
 /// Whether the command line is git's, not a person's: `warden` has no `-Y` of its own.
-pub fn is_program_call(args: &[OsString]) -> bool {
+pub(crate) fn is_program_call(args: &[OsString]) -> bool {
     args.first().is_some_and(|first| first == "-Y")
 }
 
@@ -82,7 +82,7 @@ fn parse(args: &[OsString]) -> Result<Call<'_>> {
 }
 
 /// Do what git asked and give git its exit code.
-pub async fn run(args: &[OsString]) -> ExitCode {
+pub(crate) async fn run(args: &[OsString]) -> ExitCode {
     let failed = match parse(args) {
         Ok(Call::PassThrough) => {
             // Only comes back if `ssh-keygen` could not be started.

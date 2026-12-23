@@ -172,7 +172,7 @@ async fn approved_tag(h: &Harness, tag: &str) -> warden_broker::requests::Active
         .broker
         .approve(&token, warden_broker_proto::Window::D1)
         .await;
-    assert_eq!(done.status, axum::http::StatusCode::OK, "{}", done.body);
+    assert_eq!(done.status, http::StatusCode::OK, "{}", done.body);
     h.broker
         .state()
         .requests

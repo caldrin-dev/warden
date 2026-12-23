@@ -215,7 +215,7 @@ fn hook_table_can_turn_a_signal_off() {
 
 /// What `warden ssh-config` renders for a relay grant, with the agent socket
 /// at `socket`.
-fn rendered_block(socket: &std::path::Path) -> String {
+fn rendered_block(socket: &Path) -> String {
     format!(
         "# warden grant 0123456789ab for switch-01, not_after=1800000000 (2027-01-15T08:00:00Z)\n\
          Host switch-01\n  HostName switch-01.example.internal\n  Port 22\n  User admin\n  \
@@ -251,11 +251,7 @@ fn ssh_config_with_another_agent_socket_is_denied() {
     let env = Env::new();
     env.write_cache(SWITCH_CACHE);
     let file = env.path("home/other.conf");
-    fs::write(
-        &file,
-        rendered_block(std::path::Path::new("/work/other.sock")),
-    )
-    .unwrap();
+    fs::write(&file, rendered_block(Path::new("/work/other.sock"))).unwrap();
     let command = format!("ssh -F {} switch-01", file.display());
     assert_eq!(
         decision(&answer(&env.check(&bash_event(&command, None)))),

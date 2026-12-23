@@ -65,7 +65,7 @@ pub(crate) fn steps_line(steps: &ReleaseSteps) -> String {
     if steps.publish {
         done.push("publish the release".to_owned());
     }
-    warden_broker_proto::doctor::sanitize(&format!("approved steps: {}", done.join(", ")))
+    sanitize(&format!("approved steps: {}", done.join(", ")))
 }
 
 /// `warden release tag`: have the broker create the approved tag.

@@ -663,7 +663,7 @@ pub(super) async fn answer_scripted(scripted: Scripted) -> Response {
         let _ = gate.subscribe().wait_for(|open| *open).await;
     }
     let body = if scripted.stall_body {
-        Body::from_stream(tokio_stream::pending::<std::io::Result<axum::body::Bytes>>())
+        Body::from_stream(tokio_stream::pending::<std::io::Result<Bytes>>())
     } else if scripted.cut {
         Body::from_stream(tokio_stream::iter([
             Ok(Bytes::from(scripted.body)),

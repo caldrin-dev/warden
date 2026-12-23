@@ -227,7 +227,7 @@ fn proxy_calls(broker: &TestBroker) -> Vec<Value> {
 async fn device_post(broker: &TestBroker, path: &str, body: &Value) -> TestResponse {
     broker
         .api_send(
-            axum::http::Request::post(path)
+            http::Request::post(path)
                 .header("Authorization", "WardenDevice build-agent")
                 .header(
                     "Tailscale-App-Capabilities",
@@ -354,7 +354,7 @@ async fn a_device_whose_policy_changed_is_told_to_revoke_its_read() {
         };
         view.grant_id
     };
-    let call = async |grant: &warden_broker_proto::Id| {
+    let call = async |grant: &Id| {
         let body = json!({"url":url,"method":"GET","headers":[],"body_b64":null});
         device_post(&broker, &format!("/v1/grants/{grant}/http"), &body).await
     };

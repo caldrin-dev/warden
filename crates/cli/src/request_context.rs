@@ -10,11 +10,11 @@ use warden_broker_proto::{
 
 /// Sets the label for every request made from this environment. An empty value
 /// counts as unset, so a setup can export whatever it has.
-pub const SESSION_ENV: &str = "WARDEN_SESSION";
+pub(crate) const SESSION_ENV: &str = "WARDEN_SESSION";
 
 /// The options, as given on the command line.
 #[derive(Debug, Clone, Default, Args)]
-pub struct RequestContext {
+pub(crate) struct RequestContext {
     /// This session's name, shown to the owner as stated by the agent, not as
     /// verified: one line, at most 64 characters. Default: `WARDEN_SESSION`.
     #[arg(long, value_name = "LABEL")]
@@ -34,7 +34,7 @@ impl RequestContext {
     ///
     /// # Errors
     /// What is wrong with them, without quoting the value.
-    pub fn resolve(
+    pub(crate) fn resolve(
         self,
         env: Option<OsString>,
     ) -> Result<(Option<SessionLabel>, Option<SessionLink>), String> {
@@ -52,7 +52,7 @@ impl RequestContext {
 ///
 /// # Errors
 /// What is wrong with the variable, without quoting its value.
-pub fn resolve_session(
+pub(crate) fn resolve_session(
     option: Option<SessionLabel>,
     env: Option<OsString>,
 ) -> Result<Option<SessionLabel>, String> {
@@ -79,7 +79,7 @@ fn session_from_env(env: Option<OsString>) -> Result<Option<SessionLabel>, Strin
 
 /// How the request a broker answered with compares to the one this CLI made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Answered {
+pub(crate) enum Answered {
     /// The same request.
     Same,
     /// The same request without its label and link: the owner sees it so.
@@ -91,7 +91,7 @@ pub enum Answered {
 /// Compare `answered`, the fingerprint a broker answered with, to `req`. A broker
 /// that does not know labels and links hashes the request without them.
 #[must_use]
-pub fn compare(answered: &Fingerprint, agent: &AgentName, req: &CreateRequest) -> Answered {
+pub(crate) fn compare(answered: &Fingerprint, agent: &AgentName, req: &CreateRequest) -> Answered {
     if *answered == fingerprint(agent, req) {
         return Answered::Same;
     }
