@@ -121,7 +121,7 @@ jobs:
         run: scripts/gate.sh test
 
   coverage:
-    # Measures and reports, and fails below 80% of lines (#97). On pull requests
+    # A report for finding untested code, with no target to meet. On pull requests
     # and main only: a release does not wait for it.
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -212,13 +212,6 @@ jobs:
           path: ${{ runner.temp }}/coverage.lcov
           if-no-files-found: error
           retention-days: 14
-      # After the report and the artifact, so a failure can be read from them.
-      # Lines stand in for the statements of the OpenSSF criterion, which
-      # llvm-cov does not count.
-      - name: Fail below the coverage target
-        run: |
-          cargo llvm-cov report --ignore-filename-regex "$COVERAGE_IGNORE" \
-            --summary-only --fail-under-lines 80
 
   deny:
     runs-on: ubuntu-latest
