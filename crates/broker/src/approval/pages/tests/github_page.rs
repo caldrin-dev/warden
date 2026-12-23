@@ -400,6 +400,8 @@ fn legacy_request_never_says_unreadable() {
             replaces: Vec::new(),
             also_live: Vec::new(),
             permissions: StoredPermissions::legacy(),
+            extras: None,
+            left_out: crate::requests::LeftOut::default(),
             not_allowed: Vec::new(),
             installation: InstallationCheck::Unreadable,
         }),

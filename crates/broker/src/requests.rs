@@ -52,6 +52,7 @@ pub(crate) use self::transition::{begin, detached, note_if_not_applied, record};
 mod audit_notices;
 pub(crate) mod automatic;
 mod bus;
+mod choice;
 mod clock;
 mod commit_signing;
 mod daily_use;
@@ -71,10 +72,12 @@ mod release_outcome;
 mod release_steps;
 mod release_version;
 mod renewal;
+mod trimmed;
 
 pub use self::audit_notices::Teller;
 pub(crate) use self::audit_notices::{NotStarted, TRY_AGAIN, Trouble, trouble_read_only};
 pub use self::bus::StatusBus;
+pub use self::choice::{ALL_REPOSITORIES, Choice, LEAVE_ONE, LeftOut, NOT_ASKED};
 pub(crate) use self::clock::{CLOCK_WRONG, LISTED_BY_WRONG_CLOCK, is_unusable, over_by};
 pub use self::clock::{Clock, FAR_FUTURE, SystemClock};
 pub use self::commit_signing::{ActiveCommitSigning, SIGNATURES_PER_DAY};
@@ -92,6 +95,7 @@ pub use self::release::{ReleaseFacts, ReleasePolicy};
 pub use self::release_approval::ReleaseProgress;
 pub(crate) use self::release_outcome::PublishChange;
 pub use self::release_steps::{ActiveRelease, RecordedManifest, ReleaseStep, RunningRelease};
+pub(crate) use self::trimmed::Extent;
 
 mod create;
 mod decide;

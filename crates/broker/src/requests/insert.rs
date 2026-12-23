@@ -31,6 +31,9 @@ pub(super) struct Attached<'a> {
     pub place: Option<Place>,
     /// Whether the owner makes the request for the agent, as in a renewal.
     pub by_owner: bool,
+    /// Whether a GitHub token grant with fewer repositories can be used: the client said
+    /// so, or the owner made the request and no client waits for it.
+    pub accepts_partial: bool,
 }
 
 impl Attached<'_> {
@@ -44,6 +47,16 @@ impl Attached<'_> {
 }
 
 impl Requests {
+    /// Refuse a request of an agent that is unknown or revoked.
+    async fn require_active(&self, agent: &AgentName) -> Result<(), RequestError> {
+        sqlx::query("SELECT 1 FROM agents WHERE name = ? AND revoked_at IS NULL")
+            .bind(agent.as_str())
+            .fetch_optional(&self.pool)
+            .await?
+            .map(drop)
+            .ok_or(RequestError::AgentRevoked)
+    }
+
     pub(super) async fn insert(
         &self,
         agent: &AgentName,
@@ -56,13 +69,7 @@ impl Requests {
         let id = Id::random();
         let fp = fingerprint(agent, req);
         let body = serde_json::to_string(req)?;
-        let active = sqlx::query("SELECT 1 FROM agents WHERE name = ? AND revoked_at IS NULL")
-            .bind(agent.as_str())
-            .fetch_optional(&self.pool)
-            .await?;
-        if active.is_none() {
-            return Err(RequestError::AgentRevoked);
-        }
+        self.require_active(agent).await?;
         let asker = attached.asker();
         let Attached {
             release,
@@ -70,7 +77,9 @@ impl Requests {
             permissions,
             place,
             by_owner,
+            accepts_partial,
         } = attached;
+        let accepts_partial = accepts_partial && matches!(req.access, Access::GithubToken(_));
         // Checked here so a refused request writes nothing; the transaction that
         // stores one checks again.
         let mut conn = self.pool.acquire().await?;
@@ -109,8 +118,8 @@ impl Requests {
             limits::give_up(&mut tx, agent, place).await?;
             let inserted = sqlx::query(
                 "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
-                 approval_token_hash, status, created_at, expires_at) \
-                 SELECT ?, ?, ?, ?, ?, ?, 'pending', ?, ? \
+                 approval_token_hash, status, created_at, expires_at, accepts_partial) \
+                 SELECT ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ? \
                  WHERE EXISTS (SELECT 1 FROM agents WHERE name = ? AND revoked_at IS NULL)",
             )
             .bind(id.as_str())
@@ -121,6 +130,7 @@ impl Requests {
             .bind(sha256_hex(token))
             .bind(now)
             .bind(now + PENDING_TTL_SECS)
+            .bind(accepts_partial)
             .bind(agent.as_str())
             .execute(&mut *tx)
             .await?;

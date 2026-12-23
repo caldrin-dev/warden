@@ -22,6 +22,7 @@ mod permissions;
 mod pick;
 mod renewal;
 mod scope;
+mod trimmed;
 mod windows;
 
 /// A broker that holds a GitHub App, with an enrolled agent `bot` whose key is

@@ -17,7 +17,7 @@ use crate::AppState;
 use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, SshTarget};
 use crate::relay::RelayEndpoint;
 use crate::requests::{
-    AuditOutcome, Destination, NotPending, PendingView, RELAY_NOT_CONFIGURED, RequestError,
+    AuditOutcome, Destination, Extent, NotPending, PendingView, RELAY_NOT_CONFIGURED, RequestError,
     sha256_hex,
 };
 
@@ -85,10 +85,13 @@ pub(super) async fn approve_begin(
     Path(token): Path<String>,
     Json(body): Json<BeginApproval>,
 ) -> Response {
-    let view = match state.requests.pending_for_token(&token).await {
+    let choice = body.keep.as_ref();
+    let view = match state.requests.pending_with_choice(&token, choice).await {
         Ok(view) => view,
         Err(e) => return request_error(&e),
     };
+    // Of the access that `keep` leaves: a page of a part of the request that does not
+    // send it, or sends another one, does not match.
     let destination_digest = view.destination_digest();
     if body.target != destination_digest {
         return json_error(StatusCode::CONFLICT, DESTINATION_CHANGED);
@@ -106,6 +109,7 @@ pub(super) async fn approve_begin(
         window,
         fingerprint: view.fingerprint,
         destination_digest,
+        choice: body.keep,
         request_expires_at: view.expires_at,
     };
     match state.passkeys.begin_approval(binding).await {
@@ -137,7 +141,8 @@ pub(super) async fn approve_finish(
     // approval finishing after the first would otherwise look like a cloned
     // authenticator. None of it says more than the approval page shows to
     // whoever holds the token.
-    let view = match state.requests.pending_for_token(&token).await {
+    let choice = binding.choice.as_ref();
+    let view = match state.requests.pending_with_choice(&token, choice).await {
         Ok(view) => view,
         Err(RequestError::NotFound) => {
             return undecidable(&state, &token, binding.request_expires_at).await;
@@ -187,9 +192,17 @@ pub(super) async fn approve_finish(
         .map_or_default(|github| github.replaces.iter().map(|r| r.grant_id.clone()).collect());
     // The certificate stays in `grant` until this commits, with its
     // `cert_issued` entry already written; if that fails, it is dropped here.
+    let extent = Extent::from(binding.choice);
     if let Err(e) = state
         .requests
-        .mark_approved(&token, binding.window, grant, &passkey_id, &replaces)
+        .mark_approved_to(
+            &token,
+            binding.window,
+            grant,
+            &passkey_id,
+            &replaces,
+            extent,
+        )
         .await
     {
         return not_approved(&state, &token, binding.request_expires_at, e).await;

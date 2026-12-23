@@ -474,18 +474,20 @@ async fn a_damaged_list_of_migrations_is_waited_for() {
 async fn a_failed_migration_leaves_nothing_half_applied() {
     let start = Start::new().await;
     let mut database = start.before_last_migration().await;
-    // The second change of the last migration fails, after its first one.
-    sqlx::query("ALTER TABLE release_steps ADD COLUMN publish_outcome_at INTEGER")
+    // The last change of the last migration fails, after its first ones.
+    sqlx::query("CREATE TABLE trimmed_approvals (request_id TEXT)")
         .execute(&mut database)
         .await
         .unwrap();
     let error = start.run_at_once().await.unwrap_err();
-    assert!(error.contains("duplicate column name"), "{error}");
-    // Fails if the first change stayed, as this adds the same column.
+    assert!(error.contains("already exists"), "{error}");
+    // Fails if one of the first changes stayed, as this adds the same columns.
     sqlx::raw_sql(
-        "ALTER TABLE release_steps ADD COLUMN publish_recorded_at INTEGER; \
-         ALTER TABLE release_steps DROP COLUMN publish_recorded_at; \
-         ALTER TABLE release_steps DROP COLUMN publish_outcome_at",
+        "ALTER TABLE requests ADD COLUMN accepts_partial INTEGER; \
+         ALTER TABLE requests DROP COLUMN accepts_partial; \
+         ALTER TABLE github_permissions ADD COLUMN left_out TEXT; \
+         ALTER TABLE github_permissions DROP COLUMN left_out; \
+         DROP TABLE trimmed_approvals",
     )
     .execute(&mut database)
     .await

@@ -9,10 +9,12 @@ use warden_broker_proto::{
     Access, AgentName, CreateRequest, GrantAccess, GrantView, Id, RequestStatus, Window,
 };
 
-use super::automatic::{PreparedRules, RulePlan};
+use super::automatic::PreparedRules;
 use super::bus::next_change;
+use super::choice::{Choice, ONLY_GITHUB};
 use super::revocation::commit_with_entries;
 use super::transition::detached;
+use super::trimmed::{self, CheckedGithub, Extent};
 use super::{
     AuditOutcome, PendingView, RequestError, Requests, Scope, begin, github_extras_of,
     github_overlap, note_if_not_applied, over_by, parse, record, release_approval, renewal,
@@ -67,10 +69,11 @@ impl Requests {
         sqlx::query(
             "SELECT CASE WHEN d.reused AND g.revoked_at IS NOT NULL THEN 'revoked' \
                           WHEN d.reused AND g.not_after <= ?1 THEN 'expired' \
-                          ELSE r.status END AS status, r.error, r.expires_at, g.view \
+                          ELSE r.status END AS status, r.error, r.expires_at, g.view, t.withheld \
              FROM requests r LEFT JOIN automatic_decisions d ON d.request_id = r.id \
              LEFT JOIN grants g ON g.agent = r.agent AND \
                  (g.id = d.grant_id OR (d.grant_id IS NULL AND g.request_id = r.id)) \
+             LEFT JOIN trimmed_approvals t ON t.request_id = r.id AND g.request_id = r.id \
              WHERE r.id = ?2 AND r.agent = ?3",
         )
         .bind(self.clock.now())
@@ -88,8 +91,24 @@ impl Requests {
     /// [`RequestError::NotFound`] if the token is unknown or its request is
     /// no longer pending; backend and storage failures.
     pub async fn pending_for_token(&self, token: &str) -> Result<PendingView, RequestError> {
+        self.pending_with_choice(token, None).await
+    }
+
+    /// As [`Self::pending_for_token`], for what `choice` keeps of the request: the grants
+    /// approving would end, what cannot be granted now and the digest are those of the
+    /// access that is left.
+    ///
+    /// # Errors
+    /// Those of [`Self::pending_for_token`]; [`RequestError::Rejected`], with a fixed
+    /// text, for a choice that is not made of what was asked or keeps too little.
+    pub async fn pending_with_choice(
+        &self,
+        token: &str,
+        choice: Option<&Choice>,
+    ) -> Result<PendingView, RequestError> {
         let row = sqlx::query(
-            "SELECT id, agent, fingerprint, body, expires_at FROM requests \
+            "SELECT id, agent, fingerprint, body, expires_at, accepts_partial = 1 AS partial \
+             FROM requests \
              WHERE approval_token_hash = ? AND status = 'pending' AND expires_at > ?",
         )
         .bind(sha256_hex(token))
@@ -115,8 +134,14 @@ impl Requests {
                     super::github_scope::owner(&access.repositories)?
                 };
                 let app = self.backend.github_app(owner).await?;
-                let pending = self.github_pending(&id, &agent, access, &app).await?;
+                let partial = row.try_get("partial")?;
+                let pending = self
+                    .github_pending(&id, &agent, access, &app, choice, partial)
+                    .await?;
                 (super::Destination::GithubToken(app.policy()), Some(pending))
+            }
+            _ if choice.is_some() => {
+                return Err(RequestError::Rejected(ONLY_GITHUB.to_owned()));
             }
             _ => (self.destination(&request).await?, None),
         };
@@ -269,32 +294,28 @@ impl Requests {
         passkey_id: &str,
         replaces: &[Id],
     ) -> Result<(), RequestError> {
-        self.mark_approved_with_rules(token, window, grant, passkey_id, replaces, None)
+        self.mark_approved_to(token, window, grant, passkey_id, replaces, Extent::Whole)
             .await
     }
 
-    pub(crate) async fn mark_approved_with_rules(
+    /// As [`Self::mark_approved`], for the `extent` the owner approved. A GitHub token
+    /// `grant` that is not exactly that much of its request is refused before anything
+    /// is written.
+    pub(crate) async fn mark_approved_to(
         &self,
         token: &str,
         window: Window,
         grant: GrantView,
         passkey_id: &str,
         replaces: &[Id],
-        rules: Option<RulePlan>,
+        extent: Extent,
     ) -> Result<(), RequestError> {
         let this = self.clone();
         let (token, passkey_id) = (token.to_owned(), passkey_id.to_owned());
         let replaces = replaces.to_vec();
         detached(&self.background, async move {
-            this.mark_approved_now(
-                &token,
-                window,
-                grant,
-                &passkey_id,
-                &replaces,
-                rules.as_ref(),
-            )
-            .await
+            this.mark_approved_now(&token, window, grant, &passkey_id, &replaces, &extent)
+                .await
         })
         .await
     }
@@ -306,7 +327,7 @@ impl Requests {
         grant: GrantView,
         passkey_id: &str,
         replaces: &[Id],
-        rules: Option<&RulePlan>,
+        extent: &Extent,
     ) -> Result<(), RequestError> {
         let hash = sha256_hex(token);
         let window_secs = u32::try_from(window.secs())
@@ -338,9 +359,11 @@ impl Requests {
         let id: Id = parse(&row, "id")?;
         let agent: AgentName = parse(&row, "agent")?;
         let view = serde_json::to_string(&grant)?;
+        let checked = self.check_extent(&id, &grant, extent).await?;
+        let approved = approved_event(&id, &grant, passkey_id, window_secs, checked.as_ref());
         let renews = renewal::replaced_kind(&grant.access);
         let mut events = self
-            .approval_events(&id, &agent, &grant, renews, passkey_id, window_secs)
+            .approval_events(&agent, &grant, renews, approved)
             .await?;
         let ending = ended_by(&events);
         // What the owner saw must be what ends: the digest bound `replaces`, and a
@@ -349,7 +372,8 @@ impl Requests {
         if matches!(grant.access, GrantAccess::GithubToken(_)) && !same_ids(&ending, replaces) {
             return Err(RequestError::ReplacedChanged);
         }
-        let prepared = rules
+        let prepared = extent
+            .rules()
             .map(|plan| PreparedRules::new(plan, passkey_id))
             .transpose()?;
         if let Some(prepared) = &prepared {
@@ -390,6 +414,7 @@ impl Requests {
             .bind(&view)
             .execute(&mut *tx)
             .await?;
+            trimmed::store(&mut tx, &id, checked.as_ref()).await?;
             let ended = self
                 .end_replaced(&mut tx, &agent, &grant, renews, &ending)
                 .await?;
@@ -449,27 +474,16 @@ impl Requests {
         }
     }
 
-    /// The entries written with an approval, one `grant_revoked` for each grant it ends
-    /// among them.
+    /// The entries written with an approval, `approved` first, one `grant_revoked` for
+    /// each grant it ends among them.
     async fn approval_events(
         &self,
-        id: &Id,
         agent: &AgentName,
         grant: &GrantView,
         renews: Option<&'static str>,
-        passkey_id: &str,
-        window_secs: u32,
+        approved: AuditEvent,
     ) -> Result<Vec<AuditEvent>, RequestError> {
-        let mut events = vec![AuditEvent::Approved {
-            id: id.clone(),
-            grant_id: grant.grant_id.clone(),
-            window_secs,
-            passkey_id: passkey_id.to_owned(),
-            permissions: match &grant.access {
-                GrantAccess::GithubToken(token) => Some(token.permissions.to_string()),
-                _ => None,
-            },
-        }];
+        let mut events = vec![approved];
         if matches!(grant.access, GrantAccess::Ssh(_)) {
             events.push(AuditEvent::CertIssued {
                 key_id: ssh_ca::key_id(agent, &grant.grant_id),
@@ -545,6 +559,30 @@ pub(crate) enum NotPending {
     AgentRevoked,
     /// The request was decided or cancelled, or could not be sent to the owner.
     Decided,
+}
+
+/// The `approved` entry for giving `grant` to request `id`. For a GitHub token it holds
+/// what was asked too, whether or not all of it is granted.
+fn approved_event(
+    id: &Id,
+    grant: &GrantView,
+    passkey_id: &str,
+    window_secs: u32,
+    github: Option<&CheckedGithub>,
+) -> AuditEvent {
+    AuditEvent::Approved {
+        id: id.clone(),
+        grant_id: grant.grant_id.clone(),
+        window_secs,
+        passkey_id: passkey_id.to_owned(),
+        permissions: match &grant.access {
+            GrantAccess::GithubToken(token) => Some(token.permissions.to_string()),
+            _ => None,
+        },
+        repository_ids: github.map(|checked| checked.granted_ids.clone()),
+        asked_permissions: github.map(|checked| checked.asked_permissions.clone()),
+        asked_repository_ids: github.map(|checked| checked.asked_ids.clone()),
+    }
 }
 
 /// The grants `events` say are ended.
@@ -634,7 +672,7 @@ fn to_status(row: &SqliteRow) -> Result<RequestStatus, RequestError> {
             let view: Option<String> = row.try_get("view")?;
             let view = view
                 .ok_or_else(|| RequestError::Corrupt("approved request has no grant".to_owned()))?;
-            RequestStatus::Approved(serde_json::from_str(&view)?)
+            RequestStatus::Approved(trimmed::grant_told(row, &view)?)
         }
         "denied" => RequestStatus::Denied,
         "expired" => RequestStatus::Expired,
@@ -666,7 +704,7 @@ mod tests {
 
     use warden_broker_proto::{GrantAccess, GrantView, Id, SshGrant, Window};
 
-    use crate::requests::{Clock as _, RequestError};
+    use crate::requests::{Clock as _, Extent, RequestError};
     use crate::testkit::TestBroker;
 
     /// An approval can wait for another change. A request that expires meanwhile is
@@ -694,8 +732,14 @@ mod tests {
         };
         let requests = &broker.state().requests;
         let other = requests.recorded_change.lock().await;
-        let mut approving =
-            pin!(requests.mark_approved_now(&token, Window::M15, grant, "passkey", &[], None));
+        let mut approving = pin!(requests.mark_approved_now(
+            &token,
+            Window::M15,
+            grant,
+            "passkey",
+            &[],
+            &Extent::Whole
+        ));
         // The lock is the first thing an approval waits for, so one poll reaches it.
         std::future::poll_fn(|cx| {
             assert!(approving.as_mut().poll(cx).is_pending());

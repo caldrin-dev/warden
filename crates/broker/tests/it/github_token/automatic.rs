@@ -2,6 +2,7 @@ mod catalogue;
 mod file;
 mod mint_limit;
 mod stale;
+mod trimmed;
 
 use super::active_for;
 use axum::http::StatusCode;

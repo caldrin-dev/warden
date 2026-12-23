@@ -142,14 +142,19 @@ impl Requests {
         agent: &AgentName,
         req: CreateRequest,
     ) -> Result<CreatedResponse, RequestError> {
-        self.create_authenticated(agent, req, None).await
+        self.create_authenticated(agent, req, None, false).await
     }
 
+    /// As [`Self::create`], for the agent that signed with `key`. `accepts_partial` says
+    /// that the client can use a GitHub token grant with fewer repositories. It is no part
+    /// of the request, which a client that does not say so makes in the same words; one
+    /// that joins a pending request changes nothing about it.
     pub(crate) async fn create_authenticated(
         &self,
         agent: &AgentName,
         req: CreateRequest,
         key: Option<&str>,
+        accepts_partial: bool,
     ) -> Result<CreatedResponse, RequestError> {
         self.link_hosts.check(req.link.as_ref())?;
         let place = match self.admit(agent, &req.access, key).await? {
@@ -216,6 +221,7 @@ impl Requests {
                                 permissions: permissions.as_ref(),
                                 place: Some(place),
                                 by_owner: false,
+                                accepts_partial,
                             },
                         )
                         .await;

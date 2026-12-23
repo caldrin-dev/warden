@@ -83,13 +83,17 @@ pub(super) fn not_allowed_text(refused: &Permission, policy: &GithubPermissionPo
 /// Columns for binding a grant to the independent records of its approval.
 macro_rules! snapshot {
     () => {
-        "SELECT (SELECT permissions FROM github_permissions WHERE request_id = grants.request_id) AS approved_github, \
-         (SELECT json_extract(body, '$.access.extra_permissions') FROM requests WHERE id = grants.request_id) AS approved_extras, "
+        concat!(
+            "SELECT (SELECT permissions FROM github_permissions WHERE request_id = grants.request_id) AS approved_github, \
+             (SELECT json_extract(body, '$.access.extra_permissions') FROM requests WHERE id = grants.request_id) AS approved_extras, ",
+            $crate::requests::trimmed::approved_part!()
+        )
     };
 }
 pub(super) use snapshot;
 
-/// New syntax must never make a changed grant usable. Only grants predating
+/// New syntax must never make a changed grant usable. A grant approved in part is
+/// compared with the record of that, any other with what was asked. Only grants predating
 /// configurable permissions have no snapshot, and those have no extras.
 pub(super) fn validate_snapshot(row: &SqliteRow) -> Result<(), RequestError> {
     let view: String = row.try_get("view")?;
@@ -102,14 +106,15 @@ pub(super) fn validate_snapshot(row: &SqliteRow) -> Result<(), RequestError> {
     let extras = super::github_extras_of(&grant)?;
     let approved = row.try_get::<Option<String>, _>("approved_github")?;
     let requested = row.try_get::<Option<String>, _>("approved_extras")?;
+    if super::trimmed::validate(row, &grant, approved.as_deref(), requested.as_deref())? {
+        return Ok(());
+    }
     let matches = match approved {
         Some(text) => text == grant.permissions.as_str(),
         None => full == PermissionSet::legacy() && extras.is_none(),
     };
     if !matches || requested != extras.as_ref().map(ToString::to_string) {
-        return Err(RequestError::Corrupt(
-            "GitHub grant differs from its approval".into(),
-        ));
+        return Err(super::choice::differs());
     }
     Ok(())
 }

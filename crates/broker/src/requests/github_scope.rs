@@ -11,6 +11,7 @@ use warden_broker_proto::github_token::{
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, Id};
 
+use super::choice::{Asked, Choice, Kept, LeftOut};
 use super::github_permissions::{InstallationCheck, StoredPermissions, refused_extras};
 use super::revocation::commit_with_entries;
 use super::{RequestError, Requests, begin, over_by, parse};
@@ -108,51 +109,67 @@ pub struct GithubPending {
     /// extras, which approving leaves alone. Shown, never bound: the owner does not
     /// decide on them here.
     pub also_live: Vec<ReplacedGrant>,
-    /// The permissions the request was created with, which the grant will hold.
+    /// The permissions the grant will hold: those the request was created with, less
+    /// what the owner left out.
     pub permissions: StoredPermissions,
-    /// The request's extras that the owner's allowlist does not hold now, in name
+    /// The extras the grant will hold; `None` for none.
+    pub extras: Option<PermissionSet>,
+    /// What was asked and the grant will not hold. The rest of this describes the
+    /// access without it.
+    pub left_out: LeftOut,
+    /// The extras above that the owner's allowlist does not hold now, in name
     /// order, read at this render: approving is refused while there are any.
     pub not_allowed: Vec<Permission>,
-    /// Whether the App's installation holds them, read at this render.
+    /// Whether the App's installation holds the permissions, read at this render.
     pub installation: InstallationCheck,
 }
 
+/// `text` behind its length in bytes, so that no two lists of parts read the same.
+fn part(text: &str) -> String {
+    format!("{}:{text}", text.len())
+}
+
+/// Every one of `items` as a [`part`].
+fn parts(items: impl Iterator<Item = String>) -> String {
+    items.map(|item| part(&item)).collect()
+}
+
 impl GithubPending {
-    /// What the approval binds besides the App: every resolved id and lowercased
-    /// name in order, then the full permission set in its written form, then the
-    /// grants replaced, each followed by `\0`. What the installation holds is not
-    /// bound: it is checked at render, at approval and at each mint.
+    /// What the approval binds, each part behind its length: the App's digest, the id and
+    /// lowercased name of every repository granted, the full permission set, its extras or
+    /// `none`, the ids of the repositories and the permissions left out, and the grants
+    /// replaced. What the installation holds is not bound: it is checked at render, at
+    /// approval and at each mint.
     #[must_use]
-    pub fn digest_input(&self) -> String {
-        let mut input = String::from("warden github-token scope v2\0");
-        match &self.resolution {
-            Resolution::Resolved(list) => {
-                for repository in list {
-                    input.push_str(&repository.id.to_string());
-                    input.push('\0');
-                    input.push_str(&repository.name.as_str().to_ascii_lowercase());
-                    input.push('\0');
-                }
-            }
-            Resolution::NotAccessible => input.push_str("not accessible\0"),
-        }
-        input.push_str(&self.permissions.full.to_string());
-        input.push('\0');
-        for replaced in &self.replaces {
-            input.push_str(replaced.grant_id.as_str());
-            input.push('\0');
-        }
-        input
+    pub fn digest_input(&self, app_digest: &str) -> String {
+        let repositories = match &self.resolution {
+            Resolution::Resolved(list) => parts(
+                list.iter()
+                    .flat_map(|r| [r.id.to_string(), r.name.as_str().to_ascii_lowercase()]),
+            ),
+            Resolution::NotAccessible => "not accessible".to_owned(),
+        };
+        let extras = self
+            .extras
+            .as_ref()
+            .map_or_else(|| "none".to_owned(), ToString::to_string);
+        let left_out = &self.left_out;
+        let bound = [
+            app_digest.to_owned(),
+            repositories,
+            self.permissions.full.to_string(),
+            extras,
+            parts(left_out.repositories.iter().map(|r| r.id.to_string())),
+            parts(left_out.permissions.iter().map(ToString::to_string)),
+            parts(self.replaces.iter().map(|r| r.grant_id.to_string())),
+        ];
+        format!("warden github-token scope v3\0{}", parts(bound.into_iter()))
     }
 
-    /// Lowercase hex SHA-256 over the App's digest and what this binds.
+    /// Lowercase hex SHA-256 over what this binds, the App's digest among it.
     #[must_use]
-    pub fn digest(&self, policy_digest: &str) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(policy_digest.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(self.digest_input().as_bytes());
-        hex::encode(hasher.finalize())
+    pub fn digest(&self, app_digest: &str) -> String {
+        hex::encode(Sha256::digest(self.digest_input(app_digest).as_bytes()))
     }
 }
 
@@ -249,11 +266,14 @@ impl Requests {
     /// on the first call: the broker asks GitHub, writes `github_repositories_resolved`
     /// and stores the answer, which later calls reuse. With the agent's grants that
     /// approving would end, the permissions the request was created with and, read
-    /// from GitHub at each call, whether the App's installation holds them.
+    /// from GitHub at each call, whether the App's installation holds them. With a
+    /// `choice`, all of this is for what it keeps; `accepts_partial` says whether the
+    /// client can use a grant with fewer repositories.
     ///
     /// # Errors
-    /// [`RequestError::Corrupt`] when the stored permissions do not parse,
-    /// [`RequestError::GithubUnavailable`] when GitHub cannot say, or
+    /// [`RequestError::Rejected`] for a `choice` that is not made of what was asked (see
+    /// [`Asked::keep`]), [`RequestError::Corrupt`] when the stored permissions do not
+    /// parse, [`RequestError::GithubUnavailable`] when GitHub cannot say, or
     /// [`RequestError::Unavailable`] when the App cannot be read (nothing
     /// is stored, so a later call asks again); the audit and storage failures.
     pub(super) async fn github_pending(
@@ -262,32 +282,56 @@ impl Requests {
         agent: &AgentName,
         access: &GithubTokenAccess,
         app: &crate::policy::GithubAppKey,
+        choice: Option<&Choice>,
+        accepts_partial: bool,
     ) -> Result<GithubPending, RequestError> {
         let permissions = self.stored_permissions(id).await?;
-        if access.is_legacy() {
-            // Nothing to ask GitHub; approving it is refused.
+        let legacy = access.is_legacy();
+        let resolution = if legacy {
+            // Nothing to ask GitHub; approving it is refused, and so is any choice.
+            Resolution::Resolved(Vec::new())
+        } else if let Some(resolution) = self.stored_resolution(id).await? {
+            resolution
+        } else {
+            self.resolve_and_store(id, access, app).await?
+        };
+        let asked = Asked {
+            names: access.repositories.clone(),
+            resolution,
+            permissions,
+            extras: access.extra_permissions.clone(),
+            accepts_partial,
+        };
+        // Before anything is worked out from it, so that all of it is about what is kept.
+        let Kept {
+            resolution,
+            permissions,
+            extras,
+            left_out,
+        } = match choice {
+            Some(choice) => asked.keep(choice)?,
+            None => asked.whole(),
+        };
+        if legacy {
             return Ok(GithubPending {
-                resolution: Resolution::Resolved(Vec::new()),
+                resolution,
                 replaces: Vec::new(),
                 also_live: Vec::new(),
                 permissions,
+                extras,
+                left_out,
                 not_allowed: Vec::new(),
                 installation: InstallationCheck::Unreadable,
             });
         }
-        let resolution = match self.stored_resolution(id).await? {
-            Some(resolution) => resolution,
-            None => self.resolve_and_store(id, access, app).await?,
-        };
         let replaces = self
-            .replaced_grants(agent, &resolution, access.extra_permissions.as_ref())
+            .replaced_grants(agent, &resolution, extras.as_ref())
             .await?;
         let also_live = self
-            .also_live_grants(agent, &resolution, access.extra_permissions.as_ref())
+            .also_live_grants(agent, &resolution, extras.as_ref())
             .await?;
         let allowlist = app.permissions();
-        let not_allowed = access
-            .extra_permissions
+        let not_allowed = extras
             .as_ref()
             .map_or_else(Vec::new, |extras| refused_extras(extras, allowlist));
         let installation = self.installation_check(app, &permissions.full).await?;
@@ -296,6 +340,8 @@ impl Requests {
             replaces,
             also_live,
             permissions,
+            extras,
+            left_out,
             not_allowed,
             installation,
         })

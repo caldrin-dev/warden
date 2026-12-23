@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, RawQuery, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get, post};
@@ -324,10 +324,22 @@ async fn not_found() -> Failure {
     Failure::Client(StatusCode::NOT_FOUND, "not found".to_owned())
 }
 
+/// Whether `query` says `partial=1`: the client can use a grant with fewer repositories
+/// than it asked for. Anything else, that twice included, does not say so, and the owner
+/// then cannot leave one out.
+fn accepts_partial(query: Option<&str>) -> bool {
+    let query = query.unwrap_or_default().as_bytes();
+    let mut values = url::form_urlencoded::parse(query)
+        .filter(|(name, _)| name == "partial")
+        .map(|(_, value)| value);
+    values.next().is_some_and(|value| value == "1") && values.next().is_none()
+}
+
 async fn create_request(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
     identity: Option<Extension<crate::identity::RuleIdentity>>,
+    RawQuery(query): RawQuery,
     ApiJson(req): ApiJson<CreateRequest>,
 ) -> Result<(StatusCode, Json<CreatedResponse>), Failure> {
     // Parsing applies the rules stored requests are read with; a new request
@@ -337,7 +349,7 @@ async fn create_request(
     let key = identity.as_ref().map(|Extension(id)| id.0.as_str());
     let created = state
         .requests
-        .create_authenticated(&agent, req, key)
+        .create_authenticated(&agent, req, key, accepts_partial(query.as_deref()))
         .await?;
     tracing::info!(agent = %agent, id = %created.id, "request created");
     Ok((StatusCode::CREATED, Json(created)))

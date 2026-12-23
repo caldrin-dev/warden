@@ -25,7 +25,7 @@ use webauthn_rs::prelude::{
 
 use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::json_fault::JsonFault;
-use crate::requests::{CLOCK_WRONG, Clock, begin, note_if_not_applied, record};
+use crate::requests::{CLOCK_WRONG, Choice, Clock, begin, note_if_not_applied, record};
 
 /// How long a begun ceremony may be finished, in seconds.
 pub const CEREMONY_TTL_SECS: i64 = 120;
@@ -160,6 +160,9 @@ pub struct ApprovalBinding {
     /// [`crate::requests::Destination::digest`] of the destination
     /// the owner was shown.
     pub destination_digest: String,
+    /// What the owner kept of the request; `None` for all of it. `finish` works the
+    /// access out from this again, and takes nothing about it from the browser.
+    pub choice: Option<Choice>,
     /// When the request expires, Unix seconds.
     pub request_expires_at: i64,
 }

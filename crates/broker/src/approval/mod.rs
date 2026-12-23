@@ -22,7 +22,8 @@ use crate::identity::{Owner, clock_wrong, refuse_funnel, require_usable_clock};
 use crate::proxy::CallInfo;
 use crate::relay::LiveSessionInfo;
 use crate::requests::{
-    ActiveGrants, BACKEND_UNAVAILABLE, GITHUB_UNAVAILABLE, RELAY_NOT_CONFIGURED, RequestError,
+    ActiveGrants, BACKEND_UNAVAILABLE, Choice, GITHUB_UNAVAILABLE, RELAY_NOT_CONFIGURED,
+    RequestError,
 };
 
 pub(crate) use self::decision::api_scope;
@@ -212,6 +213,8 @@ struct BeginApproval {
     window: String,
     /// Destination digest the page was rendered with.
     target: String,
+    /// What the page shows of the request, when that is not all of it.
+    keep: Option<Choice>,
 }
 
 #[derive(Deserialize)]

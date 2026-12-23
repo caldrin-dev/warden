@@ -9,6 +9,7 @@ use warden_broker_proto::{
 
 use super::revocation::{StoredEntries, commit_with_entries};
 use super::transition::detached;
+use super::trimmed::grant_told;
 use super::{
     ActiveGrant, AuditOutcome, GrantEnd, LISTED_BY_WRONG_CLOCK, RelayGrantRecord, ReleaseProgress,
     RequestError, Requests, begin, is_unusable, over_by, parse,
@@ -311,7 +312,9 @@ impl Requests {
     /// Storage failures, or stored grants of which none can be read.
     pub async fn grants_for(&self, agent: &AgentName) -> Result<Vec<ListedGrant>, RequestError> {
         let rows = sqlx::query(
-            "SELECT g.id, g.view, r.body FROM grants g LEFT JOIN requests r ON r.id = g.request_id \
+            "SELECT g.id, g.view, r.body, t.withheld \
+             FROM grants g LEFT JOIN requests r ON r.id = g.request_id \
+             LEFT JOIN trimmed_approvals t ON t.request_id = g.request_id \
              WHERE g.agent = ? AND g.revoked_at IS NULL AND g.not_after > ? \
              ORDER BY g.not_after, g.id",
         )
@@ -321,7 +324,7 @@ impl Requests {
         .await?;
         readable(&rows, "grant", |row| {
             let view: String = row.try_get("view")?;
-            let grant: GrantView = serde_json::from_str(&view)?;
+            let grant = grant_told(row, &view)?;
             let request = row
                 .try_get::<String, _>("body")
                 .ok()
