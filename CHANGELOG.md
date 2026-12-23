@@ -6,6 +6,20 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+Back up warden's whole data directory, with warden stopped, before upgrading: migrations 0018 to
+0020 are one-way.
+Follow the steps in [Upgrading to 0.28.0](https://github.com/caldrin-dev/warden/blob/v0.28.0/docs/upgrading.md#upgrading-to-0280).
+
+**What can stop a working setup:** `WARDEN_GITHUB_REQUEST_ALL` set to anything but `1`, a directory
+of warden's files that others own or can write to, a tool that rotates the audit log, two vaults with
+the configured name, one GitHub App used for both agents and releases, one key used to sign both
+commits and releases, and API items that the stricter proxy checks refuse.
+
+**Security:** warden refuses an audit log that was cut or replaced, and checks API calls and their
+answers more strictly. Agents and releases must use separate keys and Apps. One agent's requests can
+hold back the others less. `warden ssh` trusts only the host keys you gave warden. The bundled SQLite
+has the fix for a known vulnerability.
+
 ### Added
 
 - The owner gets a notification when a server has not been able to open its database for 5
@@ -416,7 +430,7 @@ All notable changes to this project are recorded here. The format follows
   wrapping to a wrong number, as it already did in test builds. No overflow is known.
 - A release App that is also the agents' GitHub App is refused, and `warden-server doctor`
   fails: warden compares the App ids and the private keys. Agents' tokens are still issued
-  from that App, so take the agents' App off the tag ruleset's bypass list. See [Upgrading](docs/upgrading.md#1password-items-and-signing-keys).
+  from that App, so take the agents' App off the tag ruleset's bypass list. See [Upgrading](https://github.com/caldrin-dev/warden/blob/v0.28.0/docs/upgrading.md#1password-items-and-signing-keys).
 - The broker removes the second link to the relay's host key that a crash during its
   creation could leave next to it, at a later start.
 - A change to the GitHub rules file (`WARDEN_GITHUB_RULES_FILE`) that removes or reduces
@@ -425,7 +439,7 @@ All notable changes to this project are recorded here. The format follows
 - Proxied calls refuse an answer that says it is partial (status 206 or 226, a
   `Content-Range` in bytes or an unknown form, an `IM` header, `multipart/byteranges`)
   with a 502, and the request headers `Request-Range` and `A-IM`, so that redaction sees
-  whole answers. See [Upgrading](docs/upgrading.md#stricter-proxy-checks).
+  whole answers. See [Upgrading](https://github.com/caldrin-dev/warden/blob/v0.28.0/docs/upgrading.md#stricter-proxy-checks).
 - A relay session that is revoked, stopped or fails while it is being set up always cuts
   its connection to the target. It could stay open until its keepalives failed.
 - A relay login refused by the limit on sessions writes a `relay_session_refused` audit
@@ -474,7 +488,7 @@ All notable changes to this project are recorded here. The format follows
 - An item that Connect reports as archived or deleted counts as absent, and the
   `connect.items` check of doctor says how many it ignored. An item in a state that
   Connect does not document refuses every request that reads items with its tag. See
-  [upgrade notes](docs/upgrading.md#1password-items-and-signing-keys) before upgrading.
+  [upgrade notes](https://github.com/caldrin-dev/warden/blob/v0.28.0/docs/upgrading.md#1password-items-and-signing-keys) before upgrading.
 - The broker answers `GET /v1/offers`, which `warden list`, `warden prime` and the
   session-start hook call, from memory for up to a minute instead of reading every
   target and API secret item for each call. When something could not be read, it
@@ -504,7 +518,7 @@ All notable changes to this project are recorded here. The format follows
   `Accept` or `Content-Type`. Redaction also reads responses as UTF-16 and
   UTF-32, escaped and base64 forms of the secret included, and a response that
   declares a charset redaction cannot read is refused with a 502. See
-  [upgrading](docs/upgrading.md#stricter-proxy-checks).
+  [upgrading](https://github.com/caldrin-dev/warden/blob/v0.28.0/docs/upgrading.md#stricter-proxy-checks).
 - The Connect and ntfy tokens read from `*_FILE` settings are no longer copied
   into memory that is not wiped while the configuration is read.
 - The broker no longer adds to an audit log that was cut, emptied, moved, replaced or
@@ -513,8 +527,8 @@ All notable changes to this project are recorded here. The format follows
   refuse one without it, also after a restart. What gives access is refused until the log
   is put back; revoking still works, and its entries wait in the database. Do not rotate
   the log while warden runs: the deployment guide now says how to
-  [archive it](docs/deployment.md#archive-the-audit-log) and
-  [recover](docs/deployment.md#if-the-audit-log-was-cut-or-replaced).
+  [archive it](https://github.com/caldrin-dev/warden/blob/v0.28.0/docs/deployment.md#archive-the-audit-log) and
+  [recover](https://github.com/caldrin-dev/warden/blob/v0.28.0/docs/deployment.md#if-the-audit-log-was-cut-or-replaced).
 - The ntfy topic URL is redacted in debug output, like the webhook URL. Both
   URLs are redacted, not wiped from memory.
 - The signing key fingerprint printed after a commit signing approval is
