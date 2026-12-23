@@ -1,8 +1,10 @@
 # A hung test fails instead of stalling the run: nextest has no limit by default.
-# The limit is 5 minutes (60s x 5) so a loaded machine does not fail a slow test.
+# The limit is 3 minutes (60s x 3): about ten times the slowest test when all run at
+# once on a busy machine (19 s), as CI runners are 2 to 4 times slower, and more than
+# the 2 minutes (`test_wait::HANG`) after which a test says itself what never happened.
 # A timeout means a test hung or got slower: investigate before raising it.
 [profile.default]
-slow-timeout = { period = "60s", terminate-after = 5 }
+slow-timeout = { period = "60s", terminate-after = 3 }
 # Report every failure in one run, not only the first.
 fail-fast = false
 # No retries: a flaky test is a bug to fix, not to hide.

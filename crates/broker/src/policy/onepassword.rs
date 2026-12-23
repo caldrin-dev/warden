@@ -15,9 +15,9 @@ use zeroize::Zeroizing;
 
 use super::commit_signing_key::{compare_with_ca, compare_with_release_keys};
 use super::{
-    ApiSecretPolicy, CaKey, CommitSigningKey, GithubAppKey, GithubPermissionPolicy, PolicyError,
-    RelayCredential, ReleaseAppKey, ReleaseSigningKey, SecretBackend, SecretValue, SshTarget,
-    not_a_relay_target,
+    ApiSecretPolicy, CaKey, CommitSigningKey, GithubAppKey, GithubPermissionPolicy, LoginSecret,
+    PolicyError, RelayCredential, ReleaseAppKey, ReleaseSigningKey, SecretBackend, SecretValue,
+    SshTarget, not_a_relay_target,
 };
 
 const TARGET_TAG: &str = "warden:ssh-target";
@@ -41,6 +41,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 mod item_probe;
 mod items;
 mod listing;
+mod one_list;
 mod probe;
 mod release;
 mod vault;
@@ -54,6 +55,7 @@ pub(super) use items::{
     required_field, values_by_label,
 };
 pub use probe::{CaProbe, VaultProbe};
+use release::CommitKeys;
 use vault::VaultId;
 
 #[derive(Clone, Deserialize)]
@@ -154,6 +156,74 @@ fn app_owner(fields: &[SecretField], multiple: bool) -> Result<Option<String>, S
         ));
     }
     Ok(owner)
+}
+
+/// A GitHub App item as read: its account, its title and its body.
+type AppItem = (Option<String>, String, KeyItem);
+
+/// Every App of `items`, each parsed. One that cannot be used fails the lot.
+fn apps_among(items: Vec<AppItem>) -> Result<Vec<GithubAppKey>, PolicyError> {
+    items
+        .into_iter()
+        .map(|(account, title, item)| {
+            let mut app = parse_github_app(&title, &item.fields)?;
+            app.owner = account;
+            Ok(app)
+        })
+        .collect()
+}
+
+/// The App of `apps` for `owner`.
+fn select_app(apps: Vec<GithubAppKey>, owner: Option<&str>) -> Result<GithubAppKey, PolicyError> {
+    apps.into_iter()
+        .find(|app| {
+            app.owner
+                .as_ref()
+                .is_none_or(|name| owner.is_some_and(|o| name.eq_ignore_ascii_case(o)))
+        })
+        .ok_or(PolicyError::NoGithubApp)
+}
+
+/// The permissions the item for `owner` configures, once those of every item parse.
+/// Does not look at the Apps' keys.
+fn permissions_among(
+    items: &[AppItem],
+    owner: Option<&str>,
+) -> Result<GithubPermissionPolicy, PolicyError> {
+    let mut selected = None;
+    for (account, title, item) in items {
+        let permissions = parse_permission_fields(title, &item.fields)?;
+        if account
+            .as_ref()
+            .is_none_or(|name| owner.is_some_and(|o| name.eq_ignore_ascii_case(o)))
+        {
+            selected = Some(permissions);
+        }
+    }
+    selected.ok_or(PolicyError::NoGithubApp)
+}
+
+/// The one item of `items` tagged `tag` and titled `title`; `Ok(None)` if there is
+/// none, [`PolicyError::Invalid`] if there are several.
+fn titled_among(
+    items: &[ItemSummary],
+    tag: &str,
+    title: &str,
+    what: &str,
+) -> Result<Option<ItemSummary>, PolicyError> {
+    let mut matches: Vec<ItemSummary> = with_tag(items, tag)?
+        .into_iter()
+        .filter(|i| i.title == title)
+        .collect();
+    match matches.len() {
+        0 => Ok(None),
+        1 => Ok(Some(matches.remove(0))),
+        _ => Err(invalid(
+            title,
+            "title",
+            &format!("more than one item is tagged as {what} with this title"),
+        )),
+    }
 }
 
 /// Reads policy from a 1Password Connect server. Items are fetched on every
@@ -290,7 +360,7 @@ impl OnePasswordConnect {
 
     /// Validate the complete routing table before selecting an account. A missing
     /// owner is compatible only with the original single-item configuration.
-    async fn github_items(&self) -> Result<Vec<(Option<String>, String, KeyItem)>, PolicyError> {
+    async fn github_items(&self) -> Result<Vec<AppItem>, PolicyError> {
         let summaries = self.tagged(GITHUB_APP_TAG).await?;
         if summaries.is_empty() {
             return Err(PolicyError::NoGithubApp);
@@ -345,42 +415,18 @@ impl OnePasswordConnect {
     }
 
     async fn github_apps(&self) -> Result<Vec<GithubAppKey>, PolicyError> {
-        self.github_items()
-            .await?
-            .into_iter()
-            .map(|(account, title, item)| {
-                let mut app = parse_github_app(&title, &item.fields)?;
-                app.owner = account;
-                Ok(app)
-            })
-            .collect()
+        apps_among(self.github_items().await?)
     }
 
     async fn configured_permissions(
         &self,
         owner: Option<&str>,
     ) -> Result<GithubPermissionPolicy, PolicyError> {
-        let mut selected = None;
-        for (account, title, item) in self.github_items().await? {
-            let permissions = parse_permission_fields(&title, &item.fields)?;
-            if account.is_none_or(|name| owner.is_some_and(|o| name.eq_ignore_ascii_case(o))) {
-                selected = Some(permissions);
-            }
-        }
-        selected.ok_or(PolicyError::NoGithubApp)
+        permissions_among(&self.github_items().await?, owner)
     }
 
     async fn selected_app(&self, owner: Option<&str>) -> Result<GithubAppKey, PolicyError> {
-        let app = self
-            .github_apps()
-            .await?
-            .into_iter()
-            .find(|app| {
-                app.owner
-                    .as_ref()
-                    .is_none_or(|name| owner.is_some_and(|o| name.eq_ignore_ascii_case(o)))
-            })
-            .ok_or(PolicyError::NoGithubApp)?;
+        let app = select_app(self.github_apps().await?, owner)?;
         let Some(api) = &self.request_all else {
             return Ok(app);
         };
@@ -501,40 +547,14 @@ impl OnePasswordConnect {
         with_tag(&self.summaries().await?, tag)
     }
 
-    /// The one item tagged `tag` and titled `title`; `Ok(None)` if there is
-    /// none, [`PolicyError::Invalid`] if there are several.
-    async fn tagged_titled(
-        &self,
-        tag: &str,
-        title: &str,
-        what: &str,
-    ) -> Result<Option<ItemSummary>, PolicyError> {
-        let mut matches: Vec<ItemSummary> = self
-            .tagged(tag)
-            .await?
-            .into_iter()
-            .filter(|i| i.title == title)
-            .collect();
-        match matches.len() {
-            0 => Ok(None),
-            1 => Ok(Some(matches.remove(0))),
-            _ => Err(invalid(
-                title,
-                "title",
-                &format!("more than one item is tagged as {what} with this title"),
-            )),
-        }
-    }
-
     /// Fetch and validate the API secret item `name`. The body and the
     /// credential stay in `Zeroizing` buffers throughout.
     async fn api_item(
         &self,
         name: &SecretName,
     ) -> Result<(ApiSecretPolicy, SecretValue), PolicyError> {
-        let summary = self
-            .tagged_titled(API_TAG, name.as_str(), "an API secret")
-            .await?
+        let items = self.summaries().await?;
+        let summary = titled_among(&items, API_TAG, name.as_str(), "an API secret")?
             .ok_or_else(|| PolicyError::UnknownSecret(name.as_str().to_owned()))?;
         self.read_api_item(name, &summary.id).await
     }
@@ -565,11 +585,7 @@ impl OnePasswordConnect {
         &self,
         name: &TargetName,
     ) -> Result<(SshTarget, Option<RelayCredential>), PolicyError> {
-        let summary = self
-            .tagged_titled(TARGET_TAG, name.as_str(), "a target")
-            .await?
-            .ok_or_else(|| PolicyError::NotFound(name.as_str().to_owned()))?;
-        self.read_target_item(name, &summary.id).await
+        self.target_item_among(&self.summaries().await?, name).await
     }
 
     /// Read the item with Connect id `id` and validate it as the SSH target
@@ -701,13 +717,30 @@ impl SecretBackend for OnePasswordConnect {
         Ok((keys.key, keys.release))
     }
 
-    async fn commit_signing_key_of_its_own(&self) -> Result<CommitSigningKey, PolicyError> {
-        let keys = self.keys_for_a_commit(true).await?;
-        if let Some(ca) = keys.ca {
-            compare_with_ca(&keys.key, ca)?;
-        }
-        compare_with_release_keys(&keys.key, keys.release)?;
-        Ok(keys.key)
+    async fn commit_signing_key_compared(
+        &self,
+    ) -> Result<(CommitSigningKey, Result<(), PolicyError>), PolicyError> {
+        let CommitKeys { key, ca, release } = self.keys_for_a_commit(true).await?;
+        let own = ca
+            .map_or(Ok(()), |ca| compare_with_ca(&key, ca))
+            .and_then(|()| compare_with_release_keys(&key, release));
+        Ok((key, own))
+    }
+
+    async fn ssh_target_for_login(
+        &self,
+        name: &TargetName,
+        accept: &(dyn for<'t> Fn(&'t SshTarget) -> bool + Sync),
+    ) -> Result<Option<(SshTarget, LoginSecret)>, PolicyError> {
+        self.target_for_login(name, accept).await
+    }
+
+    async fn github_app_if(
+        &self,
+        owner: &str,
+        accept: &(dyn for<'p> Fn(&'p GithubPermissionPolicy) -> bool + Sync),
+    ) -> Result<Option<GithubAppKey>, PolicyError> {
+        self.app_if(owner, accept).await
     }
 
     async fn release_app(&self, repository: &RepoName) -> Result<ReleaseAppKey, PolicyError> {

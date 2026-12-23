@@ -147,6 +147,19 @@ impl TestBroker {
         crate::testkit::wait_for_audit_kind(&self.audit_path, kind, count).await
     }
 
+    /// Wait until `count` device calls wait for a GitHub token another call is minting.
+    ///
+    /// # Panics
+    /// After the hang guard in [`crate::test_wait`].
+    pub async fn wait_for_token_waiters(&self, count: usize) {
+        crate::test_wait::within_hang("device calls waiting for a mint", async {
+            while self.state.requests.device_tokens.waiting().await < count {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+
     /// The `type` of every audit entry, oldest first.
     ///
     /// # Panics

@@ -212,6 +212,18 @@ fn error_body(status: StatusCode, message: impl Into<String>) -> Response {
 }
 
 impl Failure {
+    /// The HTTP status the agent gets.
+    const fn status(&self) -> StatusCode {
+        match self {
+            Self::Client(status, _) => *status,
+            Self::Ended(end) => end.status(),
+            Self::Request(e) => match status_of(e) {
+                Some(status) => status,
+                None => StatusCode::INTERNAL_SERVER_ERROR,
+            },
+        }
+    }
+
     /// What the agent is told, as recorded in the audit log.
     fn outcome(&self) -> String {
         match self {

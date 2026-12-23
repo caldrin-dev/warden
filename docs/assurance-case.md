@@ -329,7 +329,7 @@ the signed data to `p256`, and the CLI has its own small `ssh-agent` client
 | Relay host key | Ed25519 | about 128 bits | `ssh-key`, `russh` | [`relay/host_key.rs`](../crates/broker/src/relay/host_key.rs) |
 | Relay target login key | Ed25519, refused otherwise | about 128 bits | `ssh-key`, `russh` | `RelayCredential` in [`policy/mod.rs`](../crates/broker/src/policy/mod.rs) |
 | Pinned target host keys | Ed25519, ECDSA P-256, P-384 or P-521, or RSA; verified only | at least 128 bits for the elliptic curves; for RSA, what the operator pinned ([below](#key-lengths)) | `russh`, `ssh-key` | `host_key_algorithms` in [`relay/onward.rs`](../crates/broker/src/relay/onward.rs) |
-| SSH transport (relay, both sides) | `mlkem768x25519-sha256`, `curve25519-sha256`, then Diffie-Hellman with SHA-2: group exchange (at least 3072 bits as a client), groups 14 to 18. ChaCha20-Poly1305, AES-GCM, AES-CTR. HMAC with SHA-2. No compression. | at least 112 bits | `russh` defaults, with `aws-lc-rs` | `SAFE_KEX_ORDER`, `CIPHER_ORDER` and `SAFE_HMAC_ORDER` in `russh` 0.65.0 `negotiation.rs` |
+| SSH transport (relay, both sides) | `mlkem768x25519-sha256`, `curve25519-sha256`, then Diffie-Hellman with SHA-2: group exchange (at least 3072 bits as a client), groups 14 to 18. ChaCha20-Poly1305, AES-GCM, AES-CTR. HMAC with SHA-2. No compression. | at least 112 bits | `russh` defaults, with `aws-lc-rs` and the features `Cargo.toml` lists | the test `transport_algorithms` in [`relay/mod.rs`](../crates/broker/src/relay/mod.rs) |
 | Passkeys | ES256, ES384 or RS256; user verification required; origin and RP id checked | about 128 bits for ES256 | `webauthn-rs` (RustCrypto) | `COSEAlgorithm::secure_algs` in `webauthn-rs-proto` 0.6.2 |
 | TLS out of the broker and CLI | TLS through `rustls`, certificates verified | as `rustls` configures | `reqwest` with `rustls` | `client_for` in [`proxy/client.rs`](../crates/broker/src/proxy/client.rs) |
 | Approval tokens | 256 random bits; stored as SHA-256 | 256 bits | `getrandom`, `sha2` | `approval_token` in [`requests.rs`](../crates/broker/src/requests.rs) |
@@ -355,13 +355,12 @@ relay's own algorithms come from `host_key_algorithms` in
 [`relay/onward.rs`](../crates/broker/src/relay/onward.rs), with tests in the
 same file.
 
-Exceptions you should know about:
+Points you should know about:
 
-- **SHA-1 on a pinned RSA host key.** warden asks a target for `rsa-sha2-512` or
-  `rsa-sha2-256`, never `ssh-rsa`. But `russh` 0.65 does not check that the
-  signature uses the negotiated hash, so the holder of the pinned private key
-  could sign with SHA-1. That holder is already the target, so this gives them
-  nothing they did not have. It is recorded in [`Cargo.toml`](../Cargo.toml).
+- **No SHA-1 on a pinned RSA host key.** warden asks a target for `rsa-sha2-512` or
+  `rsa-sha2-256`, never `ssh-rsa`, and `russh` refuses a host key signature
+  whose algorithm is not the negotiated one
+  (`matches_negotiated_host_key_algorithm` in `russh` 0.66.2 `client/kex.rs`).
 - **The `russh` default list for the relay's own host key names `ssh-rsa`.** The
   relay holds only an Ed25519 host key and accepts only Ed25519 logins, so it is
   never used.
@@ -377,9 +376,8 @@ NIST minimum through 2030 (112 bits of security): see "Strength" above. The keys
 warden holds are Ed25519, and other types are refused rather than warned about, with one
 exception: the GitHub Apps' keys (the agent's and the release App's), which GitHub makes RSA, and which warden refuses below 2048
 bits. Otherwise RSA keys appear only as pinned host keys of targets. **warden does not check their
-length**, and we found no such check in the libraries it reads with: `ssh-key` 0.6
-parses the item's key without one, and the conversion in `ssh-key` 0.7.0-rc.12, used
-for verifying, has none. So the operator can pin an RSA key that is too short, and must not: pin
+length**: `ssh-key` parses the item's key without a check, and the `rsa` crate, used
+for verifying, refuses only a key under 1024 bits. So the operator can pin an RSA key that is too short, and must not: pin
 one of at least 2048 bits, or a better type. The operator can weaken only what the
 operator supplies from outside: a target's host key, or a pinned `ca_pem`, whose
 key sizes warden does not inspect beyond what `rustls` accepts.
@@ -426,7 +424,7 @@ a live deployment**. Try one before you need it.
 | Credential | Where it lives | How to replace it | What happens to what exists |
 |---|---|---|---|
 | **SSH CA key** | 1Password item tagged `warden:ssh-ca` | [Below](#the-ssh-ca-key) | Read at each approval, so no restart. |
-| **GitHub App's private key** | The account’s 1Password item tagged `warden:github-app` | Add a key to the App on GitHub, replace `private_key` in the item, then delete the old key on GitHub. | Read for each mint, so no restart. Every agents' App key is also read at each release request, approval check and step, and at a repository question that a release signing key matches, to compare it with the release App's. Grants stay: the key is not part of the destination digest. Tokens already minted last until GitHub ends them, at most an hour. Changing the App id or installation blocks grants for that binding. The [mint tests](../crates/broker/tests/github_token/mint.rs) cover transfers and changes during a mint. |
+| **GitHub App's private key** | The account’s 1Password item tagged `warden:github-app` | Add a key to the App on GitHub, replace `private_key` in the item, then delete the old key on GitHub. | Read for each mint, so no restart. Every agents' App key is also read at each release request, approval check and step, and at a repository question that a release signing key matches, to compare it with the release App's. Grants stay: the key is not part of the destination digest. Tokens already minted last until GitHub ends them, at most an hour. Changing the App id or installation blocks grants for that binding. The mint tests ([during a mint](../crates/broker/tests/github_token/mint.rs), [against the approval](../crates/broker/tests/github_token/mint/approved.rs)) cover transfers and changes during a mint. |
 | **Release signing key** | The 1Password item tagged `warden:release-signing`, one per repository | Generate a new key, replace `private_key` in the item, and list the new public key in `docs/release-signers` (and the tap's copy) before the next release. | Read for each step. The key, the tagger, the manifest name and the publish setting are part of what a release grant is bound to: a grant still open fails its remaining steps with `policy changed; request access again`. Tags and manifests already signed stay valid for those who trust the old key. |
 | **Release App's private key** | The matching owner’s 1Password item tagged `warden:github-release-app` | Add a key to the App on GitHub, replace `private_key` in the item, then delete the old key on GitHub. | Read for each step, so no restart. A grant follows the App, not the key, so replacing only the key keeps open grants; changing the App id makes them fail with `policy changed; request access again`. |
 | **API secret** | Its 1Password item | Change the value in the item. | The next call uses it: the value is not part of the destination digest. Changing the origin, prefix, methods, header, format or CA invalidates the grants. |
@@ -517,6 +515,15 @@ It too applies to new logins only.
   ([`scorecard.yml`](../.github/workflows/scorecard.yml)).
 - **The `main` branch** takes pull requests only, with signed commits, linear
   history and required checks.
+- **What the checks do not prove**: the workflows' checks run from the pull request's own
+  files, the workflows and the scripts they call included, so a change can weaken the check
+  that judges it and still be green. They catch mistakes, not a change written to get past
+  them. What stands against that is the maintainer's decision to merge: nobody else has to
+  approve the maintainer's own changes ([governance](../GOVERNANCE.md#review)), and some
+  Dependabot updates [merge by themselves](../.github/workflows/dependabot-automerge.yml)
+  once the checks pass. A release also needs the owner's approval, within the limits of R11
+  [above](#1-security-requirements). A change to a workflow, a script or a test's
+  configuration needs the closest reading.
 - **Releases**: the image, the CLI's packages and the CLI, server and demo binaries have build-provenance attestations
   ([`release.yml`](../.github/workflows/release.yml)). The Homebrew tap's formula
   is bumped from the release's signed manifest, and the tap's required checks verify
