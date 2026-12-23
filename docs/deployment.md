@@ -943,8 +943,10 @@ rsync -a ./data/ /backup/warden-data/
 docker compose start warden
 ```
 
-warden stops within a few seconds (it lets requests in flight finish for up
-to 10 s). Also ship the audit log somewhere the warden host cannot modify:
+warden usually stops within a few seconds. It lets requests in flight,
+notifications being sent and calls whose agent has left finish for up to 10 s in
+all, then takes up to 2 s to write the refusals it had only counted. Keep the 15 s of
+`stop_grace_period`: a shorter one can cut this. Also ship the audit log somewhere the warden host cannot modify:
 the hash chain detects edits, but whoever can rewrite the whole file can
 rewrite the chain too.
 

@@ -172,6 +172,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A server that is told to stop finishes the notifications it is sending and the calls whose
+  agent has left, and records how they ended. It dropped them before. This shares the 10
+  seconds that requests in flight already had, and the server log says how many tasks were
+  left if that was not enough.
 - `warden-server doctor` fails `release-app` when a repository has a release signing key
   but no release App covers its owner, and names the repository. It passed, though every
   release request for it was refused.

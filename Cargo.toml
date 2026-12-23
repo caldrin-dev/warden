@@ -50,6 +50,8 @@ http = "1.5.0"
 graphql-parser = "0.4.1"
 # Bounded smart Git responses remain cancelable while the client reads.
 tokio-stream = { version = "0.1.19", default-features = false }
+# Tracks the work to finish before the broker exits.
+tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 # Reads a bounded number of 1Password items at once. Already in the tree through hyper.
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 memchr = "2.7"

@@ -62,7 +62,10 @@ pub(super) async fn read(
     let body = body
         .map(|ApiJson(value)| Input::Scheduled(value))
         .map_err(|_| refused(StatusCode::BAD_REQUEST, "invalid scheduled read"));
-    tokio::spawn(audited(state, agent, key, Mode::Reuse, body))
+    state
+        .requests
+        .background()
+        .spawn(audited(state, agent, key, Mode::Reuse, body))
         .await
         .map_err(|_| Failure::Request(RequestError::Internal("scheduled read task failed")))?
         .map(Json)
@@ -100,16 +103,14 @@ pub(super) async fn mint(
         (Some(_), Some("cache=refresh")) => Mode::Refresh,
         _ => Mode::Direct,
     };
-    tokio::spawn(audited(
-        state,
-        agent,
-        key,
-        mode,
-        body.map(Input::Interactive),
-    ))
-    .await
-    .map_err(|_| Failure::Request(RequestError::Internal("minting task failed")))?
-    .map(Json)
+    let body = body.map(Input::Interactive);
+    state
+        .requests
+        .background()
+        .spawn(audited(state, agent, key, mode, body))
+        .await
+        .map_err(|_| Failure::Request(RequestError::Internal("minting task failed")))?
+        .map(Json)
 }
 
 async fn audited(

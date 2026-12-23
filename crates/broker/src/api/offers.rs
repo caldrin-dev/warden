@@ -36,7 +36,7 @@ pub(super) async fn list(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
 ) -> Result<Json<Offers>, Failure> {
-    let offers = detached(async move {
+    let offers = detached(&state.requests.background(), async move {
         let whole = |found: &Result<Offers, String>| {
             found
                 .as_ref()

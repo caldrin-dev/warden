@@ -94,7 +94,8 @@ impl Requests {
         }
         let this = self.clone();
         let (agent, grant) = (agent.clone(), grant.clone());
-        tokio::spawn(async move { this.notify_signature_limit(&agent, &grant).await });
+        self.background
+            .spawn(async move { this.notify_signature_limit(&agent, &grant).await });
     }
 
     async fn notify_signature_limit(&self, agent: &AgentName, grant: &Id) {
@@ -143,7 +144,7 @@ impl Requests {
         &self,
     ) -> Result<CommitSigningPolicy, RequestError> {
         let this = self.clone();
-        detached(async move {
+        detached(&self.background, async move {
             let read = async { this.backend.commit_signing_key().await?.policy() };
             let known = this
                 .signing_key

@@ -312,7 +312,10 @@ impl Requests {
             link: None,
         };
         let this = self.clone();
-        detached(async move { this.create_renewal(&agent, kind, req, renewing).await }).await
+        detached(&self.background, async move {
+            this.create_renewal(&agent, kind, req, renewing).await
+        })
+        .await
     }
 
     async fn create_renewal(

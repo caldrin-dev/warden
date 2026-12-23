@@ -32,6 +32,7 @@ use warden_broker::relay::host_key::RelayHostKey;
 use warden_broker::relay::{RelayEndpoint, RelayLimits, RelayServer, host_key};
 use warden_broker::requests::{self, Clock, Requests, SystemClock, Teller};
 use warden_broker::serve::{self as listen, ServeLimits};
+use warden_broker::shutdown::serve_until;
 use warden_broker::{AppState, agents, audience, audit, build_routers, enrollment, store};
 use warden_broker::{doctor, health, server_cli};
 use warden_broker_proto::AgentName;
@@ -440,9 +441,6 @@ async fn passkey(command: PasskeyCommand) -> Result<()> {
 /// How often pending requests past their deadline are expired.
 const SWEEP_EVERY: Duration = Duration::from_secs(15);
 
-/// How long in-flight requests (long polls) may delay shutdown.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
-
 /// The configured channels in priority order: the first that accepts the
 /// notification wins and the rest are fallbacks.
 fn build_notifier(config: &Config) -> Result<Arc<dyn Notifier>> {
@@ -843,29 +841,5 @@ async fn serve() -> Result<()> {
             relay_done,
         )
     };
-    let grace = async {
-        stopped(stop_rx.clone()).await;
-        tokio::time::sleep(SHUTDOWN_GRACE).await;
-    };
-    let signal = async {
-        termination.requested().await;
-        tracing::info!("shutdown requested");
-        // A send error means every receiver is gone, which is shutdown anyway.
-        let _ = stop.send(true);
-        std::future::pending::<Result<()>>().await
-    };
-    tokio::select! {
-        result = servers => { result?; }
-        result = signal => result?,
-        () = grace => tracing::warn!("in-flight requests did not finish in time; exiting"),
-    }
-    // The sender may already be gone if a listener failed first.
-    let _ = stop.send(true);
-    if let Err(e) = sweeper.await {
-        tracing::error!(error = %e, "sweeper task failed");
-    }
-    // The servers record refusals while they stop, after the sweeper's last
-    // flush may have run: write what they held.
-    requests.flush_held_at_shutdown().await;
-    Ok(())
+    serve_until(termination.requested(), &stop, servers, sweeper, &requests).await
 }

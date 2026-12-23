@@ -937,6 +937,12 @@ These were recorded during implementation and are accepted for this release.
   the secret could be split between two. An answer cut by a query parameter, such as a page
   of a listing, passes, also when it has a `Content-Range` that does not count bytes and a
   status other than 206. The real control is the destination rule.
+- **A clean stop finishes what is under way, within a limit.** When it is told to stop, the
+  broker waits for the requests in flight, the notifications being sent and the calls whose
+  agent has left, for 10 s at most in all, and then up to 2 s for the counts of refusals.
+  Whatever takes longer is cut, and the server log says how many tasks were left: a
+  notification can then be missing, and so can the entry of how a call ended, although
+  its start is on record. A kill or a crash waits for nothing.
 - **Revoking stops a call in flight, but cannot undo it.** A revoke refuses new
   calls and stops those already out: the connection to the upstream closes and the
   agent gets a 409, including while a response is still arriving. A revocation does
@@ -1645,7 +1651,8 @@ This section covers the request, the approval and the tag, manifest and publish 
 - **A stop of the broker during a step leaves its start.** The claim and the
   `release_step_started` entry are written before GitHub is changed. A `release_step_started`
   entry with none of the outcomes above after it, for the same grant and step, means that the broker
-  stopped before it recorded the outcome, or could not write to its log. The restarted broker does
+  stopped before it recorded the outcome, or could not write to its log. A clean stop waits for a
+  running step, but for 10 s at most, and a step can take 45 s. The restarted broker does
   not look for such entries and does not tell the owner. It refuses a repeat of the step and says that it may not have finished.
   The release on GitHub shows what was done.
 - **The approve-finish re-check calls GitHub before the passkey assertion.** It mints a release

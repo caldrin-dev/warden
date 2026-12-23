@@ -233,7 +233,7 @@ impl Requests {
                     release.clone(),
                     permissions.clone(),
                 );
-                detached(async move {
+                detached(&self.background, async move {
                     let created = this
                         .insert(
                             &agent,
@@ -664,7 +664,7 @@ impl Requests {
 
     fn spawn_notify(&self, id: Id, bell: Doorbell) {
         let this = self.clone();
-        tokio::spawn(async move {
+        self.background.spawn(async move {
             if let Err(e) = this.notify(&id, &bell).await {
                 tracing::error!(request = %id, error = %e, "recording notification outcome failed");
             }

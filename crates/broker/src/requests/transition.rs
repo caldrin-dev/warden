@@ -13,6 +13,7 @@ use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use super::RequestError;
 use crate::audit::{AuditError, AuditEvent, AuditLog, bounded_text};
+use crate::background::Background;
 
 /// Write `events`, which come before `transition` is applied. Call this with no
 /// write transaction open. If a later entry fails, the record says `transition`
@@ -61,15 +62,17 @@ async fn record_not_committed(audit: &AuditLog, transition: &str, cause: &str) {
 }
 
 /// Run `work`, a state transition or a read whose answer is kept, to completion on
-/// its own task, so dropping the caller (for example a disconnected HTTP client)
-/// never stops it halfway.
+/// its own task among those of `background`, so neither dropping the caller (for example
+/// a disconnected HTTP client) nor a clean stop of the broker ends it halfway.
 pub(crate) async fn detached<T>(
+    background: &Background,
     work: impl Future<Output = Result<T, RequestError>> + Send + 'static,
 ) -> Result<T, RequestError>
 where
     T: Send + 'static,
 {
-    tokio::spawn(work)
+    background
+        .spawn(work)
         .await
         .map_err(|_| RequestError::Internal("detached task failed"))?
 }

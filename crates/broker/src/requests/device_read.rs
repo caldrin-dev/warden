@@ -156,7 +156,11 @@ impl Requests {
             slot: slot.clone(),
             place: checked.place,
         };
-        let result = detached(async move { this.issue_read(&read).await }).await;
+        let result = detached(
+            &self.background,
+            async move { this.issue_read(&read).await },
+        )
+        .await;
         if let Err(RequestError::Limited(refusal)) = &result {
             self.record_refusal(agent, *refusal).await;
         }

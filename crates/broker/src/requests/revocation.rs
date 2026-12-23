@@ -444,7 +444,7 @@ impl Requests {
     /// revoked its own grant may be the only one to know of it otherwise.
     pub(super) fn tell_owner_unaudited(&self, what: String) {
         let this = self.clone();
-        tokio::spawn(async move {
+        self.background.spawn(async move {
             let mut url = this.public_url.clone();
             if let Ok(mut path) = url.path_segments_mut() {
                 path.pop_if_empty().push("grants");
