@@ -102,6 +102,8 @@ run in workflows of their own.
   also refuses `unwrap`, `expect` and `panic!` outside tests, `#[allow]`, and an
   `#[expect]` without its `reason`; the gate's
   `inner-allow` refuses `#![allow]`, which clippy lets through.
+  `unreachable_pub` is denied too: a check on macOS does not see code compiled only
+  for Linux, so look for `pub` in it by hand.
 - On Linux, the relay's password-target tests need
   `WARDEN_TEST_LOGIN_PASSWORD` (the current user's login password) and an
   OpenSSH server binary at `/usr/sbin/sshd`; they fail rather than skip
