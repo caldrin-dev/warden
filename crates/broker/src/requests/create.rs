@@ -1,57 +1,26 @@
-//! Creating a request: policy checks, the key binding and limit checks, the
-//! pending row and the owner's notification.
+//! Creating a request: the repeat and policy checks, and the owner's
+//! notification. Storing it is in [`insert`](super::insert).
 
 use std::sync::Arc;
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row as _, SqliteConnection};
+use sqlx::Row as _;
 use url::Url;
 use warden_broker_proto::{
-    Access, AgentName, CreateRequest, CreatedResponse, GithubTokenAccess, Id, TargetName,
-    fingerprint,
+    Access, AgentName, CreateRequest, CreatedResponse, GithubTokenAccess, Id,
 };
 
 use super::github_permissions::{self, StoredPermissions};
-use super::github_scope::{Resolution, resolution_event};
-use super::limits::{Asker, Place};
+use super::insert::{Attached, check_key_unbound, existing_request};
+use super::limits::Place;
 use super::revocation::commit_with_entries;
 use super::transition::detached;
 use super::{
     PENDING_TTL_SECS, RELAY_NOT_CONFIGURED, ReleaseFacts, RequestError, Requests, Scope,
-    approval_token, begin, check_ed25519, github_scope, limits, note_if_not_applied, parse, record,
-    release, sha256_hex,
+    approval_token, begin, check_ed25519, github_scope, release,
 };
 use crate::audit::{AuditEvent, bounded_text};
 use crate::notify::{Doorbell, doorbell};
 use crate::policy::SshMode;
-
-/// Recorded as `by` for a request the owner made for an agent.
-const OWNER: &str = "owner";
-
-/// What is recorded and stored with a new request.
-#[derive(Default)]
-pub(super) struct Attached<'a> {
-    /// A release request's facts.
-    pub release: Option<&'a ReleaseFacts>,
-    /// What a renewal's repositories resolved to.
-    pub resolution: Option<&'a Resolution>,
-    /// A GitHub token request's permissions.
-    pub permissions: Option<&'a StoredPermissions>,
-    /// The place it holds in its agent's window, which storing it gives up.
-    pub place: Option<Place>,
-    /// Whether the owner makes the request for the agent, as in a renewal.
-    pub by_owner: bool,
-}
-
-impl Attached<'_> {
-    const fn asker(&self) -> Asker {
-        if self.by_owner {
-            Asker::Owner
-        } else {
-            Asker::Agent(self.place)
-        }
-    }
-}
 
 /// What checking a request against policy found.
 #[derive(Clone)]
@@ -522,140 +491,6 @@ impl Requests {
         })
     }
 
-    pub(super) async fn insert(
-        &self,
-        agent: &AgentName,
-        req: &CreateRequest,
-        subject: &str,
-        dedupe_key: &str,
-        token: &str,
-        attached: Attached<'_>,
-    ) -> Result<CreatedResponse, RequestError> {
-        let id = Id::random();
-        let fp = fingerprint(agent, req);
-        let body = serde_json::to_string(req)?;
-        let active = sqlx::query("SELECT 1 FROM agents WHERE name = ? AND revoked_at IS NULL")
-            .bind(agent.as_str())
-            .fetch_optional(&self.pool)
-            .await?;
-        if active.is_none() {
-            return Err(RequestError::AgentRevoked);
-        }
-        let asker = attached.asker();
-        let Attached {
-            release,
-            resolution,
-            permissions,
-            place,
-            by_owner,
-        } = attached;
-        // Checked here so a refused request writes nothing; the transaction that
-        // stores one checks again.
-        let mut conn = self.pool.acquire().await?;
-        let now = self.clock.now();
-        limits::check(&mut conn, &self.limits, agent, asker, dedupe_key, now).await?;
-        drop(conn);
-        let created = AuditEvent::RequestCreated {
-            id: id.clone(),
-            agent: agent.clone(),
-            fingerprint: fp.clone(),
-            summary: format!("{subject} for {}: {}", req.window, req.goal),
-            session: req.session.as_ref().map(ToString::to_string),
-            by: by_owner.then(|| OWNER.to_owned()),
-        };
-        let transition = format!("creation of request {id}");
-        let mut events = vec![created];
-        if let Some(resolution) = resolution {
-            events.push(resolution_event(&id, resolution));
-        }
-        record(&self.audit, events, &transition).await?;
-        let applied = async {
-            let mut tx = begin(&self.pool).await?;
-            // Read after the write lock: a create that queued for it must see the
-            // requests made meanwhile as earlier than itself, or the limits miss them.
-            let now = self.clock.now();
-            if let Access::Ssh {
-                target, public_key, ..
-            } = &req.access
-            {
-                // In the write transaction, so no concurrent create can bind the
-                // key between this check and the insert.
-                check_key_unbound(&mut tx, agent, target, public_key, now).await?;
-            }
-            // Also in the write transaction, so concurrent creates are counted.
-            limits::check(&mut tx, &self.limits, agent, asker, dedupe_key, now).await?;
-            limits::give_up(&mut tx, agent, place).await?;
-            let inserted = sqlx::query(
-                "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
-                 approval_token_hash, status, created_at, expires_at) \
-                 SELECT ?, ?, ?, ?, ?, ?, 'pending', ?, ? \
-                 WHERE EXISTS (SELECT 1 FROM agents WHERE name = ? AND revoked_at IS NULL)",
-            )
-            .bind(id.as_str())
-            .bind(agent.as_str())
-            .bind(fp.as_str())
-            .bind(dedupe_key)
-            .bind(&body)
-            .bind(sha256_hex(token))
-            .bind(now)
-            .bind(now + PENDING_TTL_SECS)
-            .bind(agent.as_str())
-            .execute(&mut *tx)
-            .await?;
-            if inserted.rows_affected() == 0 {
-                return Err(RequestError::AgentRevoked);
-            }
-            if let Some(facts) = release {
-                // With the request, so a release request never exists without
-                // what the owner is shown.
-                sqlx::query("INSERT INTO release_facts (request_id, facts) VALUES (?, ?)")
-                    .bind(id.as_str())
-                    .bind(serde_json::to_string(facts)?)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            if let Some(resolution) = resolution {
-                // With the request, so a page opened in between never resolves it
-                // by name first.
-                sqlx::query(
-                    "INSERT INTO github_repositories (request_id, resolution) VALUES (?, ?)",
-                )
-                .bind(id.as_str())
-                .bind(serde_json::to_string(resolution)?)
-                .execute(&mut *tx)
-                .await?;
-            }
-            if let Some(permissions) = permissions {
-                // With the request, so it never exists without the set it grants.
-                github_permissions::store(&mut tx, &id, permissions).await?;
-            }
-            tx.commit().await?;
-            Ok(())
-        }
-        .await;
-        note_if_not_applied(&self.audit, &applied, &transition).await;
-        applied?;
-        Ok(CreatedResponse {
-            id,
-            fingerprint: fp,
-            created: Some(true),
-            automatic: None,
-        })
-    }
-
-    pub(super) async fn pending_in_slot(
-        &self,
-        dedupe_key: &str,
-    ) -> Result<Option<CreatedResponse>, RequestError> {
-        let row = sqlx::query(
-            "SELECT id, fingerprint FROM requests WHERE dedupe_key = ? AND status = 'pending'",
-        )
-        .bind(dedupe_key)
-        .fetch_optional(&self.pool)
-        .await?;
-        row.as_ref().map(existing_request).transpose()
-    }
-
     pub(super) fn approval_link(&self, token: &str) -> Result<Url, RequestError> {
         let mut url = self.public_url.clone();
         url.path_segments_mut()
@@ -721,96 +556,4 @@ impl Requests {
         self.settle_entries(&entries).await;
         Ok(())
     }
-}
-
-/// The answer to a request that repeats the pending one in `row` (`id` and
-/// `fingerprint`).
-fn existing_request(row: &SqliteRow) -> Result<CreatedResponse, RequestError> {
-    Ok(CreatedResponse {
-        id: parse(row, "id")?,
-        fingerprint: parse(row, "fingerprint")?,
-        created: Some(false),
-        automatic: None,
-    })
-}
-
-/// The bound key of every live SSH access: pending requests not past their
-/// deadline (`pending` = 1), and requests whose grant is neither revoked nor
-/// expired (`pending` = 0). `?1` is now, `?2` now minus the pending TTL. Both
-/// halves read through an index (pending requests are at most
-/// [`PENDING_TTL_SECS`] old; grants are found by `not_after`), so the check
-/// never scans the whole history.
-pub(super) const LIVE_SSH_KEYS: &str = concat!(
-    "SELECT r.id, r.agent, r.body, 1 AS pending FROM requests r \
-     WHERE r.created_at > ?2 AND r.status = 'pending' AND r.expires_at > ?1 AND ",
-    super::grants::access_field!("r.body", "kind"),
-    " = 'ssh' UNION ALL \
-     SELECT r.id, r.agent, r.body, 0 AS pending FROM grants g JOIN requests r ON r.id = g.request_id \
-     WHERE g.not_after > ?1 AND g.revoked_at IS NULL AND ",
-    super::grants::access_field!("r.body", "kind"),
-    " = 'ssh'"
-);
-
-/// The target and key of the SSH request in `row`, or `None` if it cannot be read.
-fn bound_key(row: &SqliteRow) -> Option<(TargetName, ssh_key::PublicKey)> {
-    let request: CreateRequest = serde_json::from_str(row.try_get("body").ok()?).ok()?;
-    let Access::Ssh {
-        target, public_key, ..
-    } = request.access
-    else {
-        return None;
-    };
-    let key = ssh_key::PublicKey::from_openssh(&public_key).ok()?;
-    Some((target, key))
-}
-
-/// Refuse `public_key` for `agent`'s request on `target` if it is bound to
-/// a live SSH access (see [`LIVE_SSH_KEYS`]) other than the agent's own
-/// pending request for the same target, which is the dedupe path and is
-/// left to it: each ephemeral key backs exactly one live access, so the
-/// relay can attribute a key to one grant. A live grant holds its key even
-/// for its own agent and target. Keys are compared by key data, so comments
-/// do not matter. A stored request that cannot be read holds no key: the relay
-/// admits nobody by it.
-///
-/// # Errors
-/// [`RequestError::KeyInUse`]; storage failures; [`RequestError::Corrupt`]
-/// if whose the same key is cannot be read.
-pub(super) async fn check_key_unbound(
-    conn: &mut SqliteConnection,
-    agent: &AgentName,
-    target: &TargetName,
-    public_key: &str,
-    now: i64,
-) -> Result<(), RequestError> {
-    let offered = ssh_key::PublicKey::from_openssh(public_key).map_err(|_| {
-        RequestError::Rejected("public_key must be an OpenSSH ssh-ed25519 public key".to_owned())
-    })?;
-    let rows = sqlx::query(LIVE_SSH_KEYS)
-        .bind(now)
-        .bind(now - PENDING_TTL_SECS)
-        .fetch_all(&mut *conn)
-        .await?;
-    for row in &rows {
-        let Some((bound_target, bound_key)) = bound_key(row) else {
-            let id = parse::<Id>(row, "id").ok();
-            let id = id.as_ref().map(Id::as_str);
-            tracing::warn!(
-                id,
-                "a stored SSH request cannot be read, so it holds no key"
-            );
-            continue;
-        };
-        if bound_key.key_data() != offered.key_data() {
-            continue;
-        }
-        let bound_agent: AgentName = parse(row, "agent")?;
-        let pending: bool = row.try_get("pending")?;
-        // Only the agent's own pending request for the same target may
-        // share the key: that is the dedupe path, which returns it.
-        if !pending || bound_agent != *agent || bound_target != *target {
-            return Err(RequestError::KeyInUse);
-        }
-    }
-    Ok(())
 }

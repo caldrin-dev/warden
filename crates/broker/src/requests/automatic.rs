@@ -1,28 +1,30 @@
 //! Owner-authorized approval rules. The durable versions record what
 //! the owner saw. Only the current enabled version may authorize a request.
+//! Here are a rule's types, reading it, storing it and stopping it.
 
 use serde::{Deserialize, Serialize};
 use sqlx::{Row as _, SqliteConnection};
 use warden_broker_proto::github_permissions::PermissionSet;
-use warden_broker_proto::github_token::{GrantRepository, MAX_REPOSITORIES};
+#[cfg(test)]
+use warden_broker_proto::github_token::GrantRepository;
 use warden_broker_proto::release::RepoName;
-use warden_broker_proto::{Access, AgentName, Id, Window};
+use warden_broker_proto::{AgentName, Id, Window};
 
-use super::github_permissions::{check_extras, extras_slot, full_set, not_allowed_text};
-use super::github_scope::{Resolution, resolution_of};
+use super::github_permissions::extras_slot;
 use super::grants::revoke_request_of;
 use super::revocation::{StoredEntries, commit_with_entries};
 use super::transition::detached;
 use super::{
-    AuditOutcome, PendingView, RequestError, Requests, begin, note_if_not_applied, over_by, parse,
-    record, sha256_hex,
+    AuditOutcome, RequestError, Requests, begin, note_if_not_applied, over_by, parse, record,
+    sha256_hex,
 };
-use crate::{audit::AuditEvent, github_app};
+use crate::audit::AuditEvent;
 
 mod file;
 mod issue;
 pub(crate) use file::FileEntry;
 mod listed;
+mod prepare;
 mod scheduled;
 mod scope;
 
@@ -234,196 +236,6 @@ impl Requests {
         .await?
         .ok_or(RequestError::NotFound)?;
         RuleScope::decode(&scope)
-    }
-
-    pub(crate) async fn prepare_rule(
-        &self,
-        input: &RuleInput,
-        pending: Option<&PendingView>,
-    ) -> Result<RulePlan, RequestError> {
-        let now = self.clock.now();
-        let mut existing = if let Some(id) = &input.replace {
-            if pending.is_some() || input.repositories.len() > 1 {
-                return Err(refused("edit one rule at a time"));
-            }
-            Some(self.automatic_rule(id).await?)
-        } else {
-            None
-        };
-        let key_fingerprint = enrolled_key(&mut *self.pool.acquire().await?, &input.agent)
-            .await?
-            .ok_or_else(|| refused("choose an active key-signed agent or enrolled device"))?;
-        if pending.is_some_and(|view| view.agent != input.agent) {
-            return Err(refused("the requesting agent changed"));
-        }
-        if input.scheduled.is_some()
-            && (input.extras.is_some()
-                || pending.is_some()
-                || existing.is_some()
-                || input.repositories.is_empty())
-        {
-            return Err(refused(
-                "scheduled reads require a separate repository rule without extras",
-            ));
-        }
-        let targets = if let Some(owner) = &input.installation {
-            if pending.is_some()
-                || input.scheduled.is_some()
-                || !input.repositories.is_empty()
-                || existing.is_some()
-            {
-                return Err(refused("choose a separate installation rule"));
-            }
-            vec![
-                self.installation_target(input, owner, &mut existing, now)
-                    .await?,
-            ]
-        } else if !input.repositories.is_empty() {
-            self.github_targets(input, pending, now).await?
-        } else if input.extras.is_some() {
-            return Err(refused("choose at least one GitHub repository"));
-        } else if let Some(view) = pending {
-            vec![RuleTarget::Exact(ExactScope::new(
-                &view.request.access,
-                &view.destination,
-                view.release.as_ref(),
-            )?)]
-        } else if let Some(rule) = &existing {
-            if matches!(
-                rule.scope.target,
-                RuleTarget::Installation {
-                    file_owner: Some(_),
-                    ..
-                }
-            ) || (self.github_rules.get().is_some()
-                && matches!(rule.scope.target, RuleTarget::Installation { .. }))
-            {
-                return Err(refused("review the GitHub configuration file instead"));
-            }
-            // Limit-only edits preserve the exact destination. Issuance
-            // still checks current policy and marks drift for review.
-            if rule.scope.agent != input.agent {
-                return Err(refused("the requesting agent changed"));
-            }
-            vec![rule.scope.target.clone()]
-        } else {
-            return Err(refused("choose one to ten GitHub repositories"));
-        };
-        let plan = RulePlan {
-            scopes: targets
-                .into_iter()
-                .map(|target| RuleScope {
-                    agent: input.agent.clone(),
-                    key_fingerprint: key_fingerprint.clone(),
-                    target,
-                    cap: input.cap,
-                    expires_at: input.expires_at,
-                })
-                .collect(),
-            replacement: existing.map(|rule| Replacement {
-                id: rule.id,
-                generation: rule.generation,
-                revision: rule.revision,
-            }),
-        };
-        let mut conn = self.pool.acquire().await?;
-        check_plan(&mut conn, &plan, now).await?;
-        Ok(plan)
-    }
-
-    async fn github_targets(
-        &self,
-        input: &RuleInput,
-        pending: Option<&PendingView>,
-        now: i64,
-    ) -> Result<Vec<RuleTarget>, RequestError> {
-        if input.repositories.len() > MAX_REPOSITORIES {
-            return Err(refused("choose one to ten GitHub repositories"));
-        }
-        let app = self
-            .backend
-            .github_app(super::github_scope::owner(&input.repositories)?)
-            .await?;
-        let extras = input.extras.clone().filter(|set| !set.is_only_metadata());
-        if let Some(extras) = &extras {
-            check_extras(extras, app.permissions())
-                .map_err(|extra| refused(&not_allowed_text(&extra, app.permissions())))?;
-        }
-        let permissions = if let Some(profile) = input.scheduled {
-            let reads = profile
-                .permissions()
-                .map_err(|_| refused("unknown scheduled permissions"))?;
-            if !app
-                .permissions()
-                .default
-                .union(&app.permissions().allowed_extras)
-                .covers_all(&reads)
-            {
-                return Err(refused(
-                    "GitHub policy does not cover these scheduled reads",
-                ));
-            }
-            reads
-        } else {
-            full_set(&app.permissions().default, extras.as_ref())?.full
-        };
-        let app_digest = app.policy().destination_digest();
-        let resolution = resolution_of(
-            github_app::resolve(&self.github, &app, &input.repositories, now).await,
-            None,
-        )?;
-        let Resolution::Resolved(repositories) = resolution else {
-            return Err(refused(
-                "the GitHub App cannot reach every repository selected",
-            ));
-        };
-        let mut repositories = repositories
-            .into_iter()
-            .map(|repo| GrantRepository {
-                id: repo.id,
-                name: repo.name,
-            })
-            .collect::<Vec<_>>();
-        if warden_broker_proto::github_token::GrantScope::repositories(repositories.clone())
-            .is_none()
-        {
-            return Err(refused("select each repository once"));
-        }
-        require_installation(self, &app, &permissions, now).await?;
-        let target = |repositories| {
-            RuleTarget::Github(GithubScope {
-                scheduled: input.scheduled,
-                repositories,
-                app_digest: app_digest.clone(),
-                permissions: permissions.clone(),
-                extras: extras.clone(),
-            })
-        };
-        // A request for several repositories approves that exact set only.
-        // The separate settings form creates one rule per repository as before.
-        if let Some(view) = pending {
-            let Some(github) = &view.github else {
-                return Err(refused("the GitHub request changed"));
-            };
-            if !matches!(&view.request.access, Access::GithubToken(token)
-                if token.repositories == input.repositories && token.extra_permissions == extras)
-                || view.destination.digest() != app_digest
-                || github.permissions.full != permissions
-                || !github
-                    .resolution
-                    .scope()
-                    .is_some_and(|scope| scope.list() == repositories)
-            {
-                return Err(refused("the GitHub request changed"));
-            }
-            repositories.sort_by_key(|repo| repo.name.as_str().to_ascii_lowercase());
-            Ok(vec![target(repositories)])
-        } else {
-            Ok(repositories
-                .into_iter()
-                .map(|repo| target(vec![repo]))
-                .collect())
-        }
     }
 
     pub(crate) async fn enable_automatic_rules(

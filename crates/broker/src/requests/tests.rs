@@ -1,7 +1,7 @@
 //! Query plans and results of the request lifecycle's constant queries.
 
-use super::create::LIVE_SSH_KEYS;
 use super::grants::{ACTIVE_RELAY_GRANTS, ENDED_GRANTS};
+use super::insert::LIVE_SSH_KEYS;
 use crate::store;
 use sqlx::Row as _;
 
