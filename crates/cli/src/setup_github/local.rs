@@ -6,6 +6,7 @@
 //! so none is written: a `gh` here is given its token on the command.
 
 use anyhow::Result;
+use warden_broker_proto::output::println;
 
 use super::{settings, this_exe};
 use crate::git_settings::{Scope, ensure_exists};

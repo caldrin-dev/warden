@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use anyhow::{Context as _, Result, bail, ensure};
+use warden_broker_proto::output::println;
 
 /// Which of git's configuration files to change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

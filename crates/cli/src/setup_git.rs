@@ -13,6 +13,7 @@ use std::process::Command;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use warden_broker_proto::commit_signing::NO_ACTIVE_GRANT;
+use warden_broker_proto::output::println;
 
 pub use self::record::{finished_key, wrote_key};
 use self::state::{Setting, State};

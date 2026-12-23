@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
+use warden_broker_proto::output::{eprintln, print, println};
 
 use anyhow::Result;
 use serde_json::json;

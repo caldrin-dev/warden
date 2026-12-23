@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result};
+use warden_broker_proto::output::println;
 
 use super::record::{BEFORE_SIGNERS, FOUND, Record, Replaced, UNDONE};
 use super::{FORMAT, KEY, PROGRAM, SIGN_COMMITS};

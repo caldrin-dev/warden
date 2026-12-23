@@ -2,6 +2,7 @@
 //! pinned host keys.
 
 use std::time::Duration;
+use warden_broker_proto::output::eprintln;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use ssh_key::{Certificate, PrivateKey};

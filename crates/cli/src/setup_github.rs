@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 pub use warden_agent_hook::context::helper_program;
+use warden_broker_proto::output::{eprintln, println};
 
 use crate::agent;
 use crate::git_settings::Scope;

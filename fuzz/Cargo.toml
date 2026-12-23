@@ -25,6 +25,8 @@ pedantic = { level = "deny", priority = -1 }
 # and only with its reason.
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
 
 [dependencies]
 base64 = "0.23.1"

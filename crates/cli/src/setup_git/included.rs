@@ -6,6 +6,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use warden_broker_proto::output::println;
 
 use super::{FORMAT, SIGN_COMMITS};
 use crate::doctor::github::{Entry, includes, places, signer_entries};

@@ -15,6 +15,7 @@
 //! those it kept, which it prints before it removes them.
 
 use anyhow::{Context as _, Result, anyhow, ensure};
+use warden_broker_proto::output::println;
 
 use super::{HELPER_KEY, USE_HTTP_PATH_KEY, helper_program, helper_value};
 use crate::doctor::github::{Entry, in_the_way, is_in, leftover_action, places, wardens_helpers};

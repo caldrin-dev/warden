@@ -1,6 +1,5 @@
 //! `warden-server` binary.
 
-use std::io::IsTerminal as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -12,14 +11,11 @@ use sqlx::SqlitePool;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind};
 use tokio::sync::watch;
-use tracing_subscriber::EnvFilter;
 use url::Url;
 use warden_broker::approval::passkeys::{self, Passkeys};
 use warden_broker::audit::AuditLog;
 use warden_broker::audit_throttle::FlushHeld;
-use warden_broker::config::{
-    BackendSettings, Config, DEFAULT_AUDIENCE_PATH, UrlTransport, parse_public_url,
-};
+use warden_broker::config::{BackendSettings, Config, DEFAULT_AUDIENCE_PATH, parse_public_url};
 use warden_broker::delegate::{self, cli::DelegateCommand};
 use warden_broker::github_app::GithubApi;
 use warden_broker::identity::TailscaleServeIdentity;
@@ -35,6 +31,7 @@ use warden_broker::serve::{self as listen, ServeLimits};
 use warden_broker::{AppState, agents, audience, audit, build_routers, enrollment, store};
 use warden_broker::{doctor, health, server_cli};
 use warden_broker_proto::AgentName;
+use warden_broker_proto::output::{self, eprintln, print, println};
 
 #[derive(Parser)]
 #[command(
@@ -190,7 +187,17 @@ async fn open_audit(pool: &SqlitePool) -> Result<AuditLog> {
 
 #[tokio::main]
 async fn main() -> Result<ExitCode> {
-    match Cli::parse().command {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => return Ok(server_cli::parse_failure_exit(&e)),
+    };
+    let code = run(cli.command).await?;
+    Ok(ExitCode::from(output::exit_code(code)))
+}
+
+/// Runs `command` and gives the code to exit with.
+async fn run(command: Command) -> Result<u8> {
+    match command {
         Command::Agent(command) => agent(command).await?,
         Command::Delegate(command) => {
             let pool = store::open(&db_path()?).await?;
@@ -207,7 +214,7 @@ async fn main() -> Result<ExitCode> {
         } => {
             let report = doctor::live::report(send_test_notification).await;
             print!("{}", report.render(strict));
-            return Ok(ExitCode::from(report.exit_code(strict)));
+            return Ok(report.exit_code(strict));
         }
         Command::Healthcheck => {
             let listen = health::api_listen(|var| std::env::var(var).ok())?;
@@ -244,7 +251,7 @@ async fn main() -> Result<ExitCode> {
             println!("{ACCESS_NOTE}");
         }
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(0)
 }
 
 async fn agent(command: AgentCommand) -> Result<()> {
@@ -266,8 +273,7 @@ async fn agent(command: AgentCommand) -> Result<()> {
             let key = agents::add_audited(&pool, &audit, &name)
                 .await
                 .with_context(|| format!("adding agent {name}"))?;
-            eprintln!("warning: this key is shown once and cannot be recovered; store it now.");
-            println!("{}", key.expose());
+            server_cli::show_key(&name, key.expose())?;
             eprintln!("{}", enrollment::bearer_next_steps(&name, server.as_ref()));
         }
         AgentCommand::Add {
@@ -402,8 +408,10 @@ async fn enroll() -> Result<()> {
     let page = public_url
         .join("enroll")
         .context("building the enrollment URL")?;
-    println!("enrollment code: {code}");
-    println!("open {page} on your phone; the code works once, for 10 minutes");
+    output::result(format_args!(
+        "enrollment code: {code}\nopen {page} on your phone; the code works once, for 10 minutes"
+    ))
+    .context("cannot write the enrollment code, so run `warden-server enroll` again")?;
     Ok(())
 }
 
@@ -459,22 +467,6 @@ fn build_notifier(config: &Config) -> Result<Arc<dyn Notifier>> {
         .map(build)
         .collect::<Result<Vec<_>>>()?;
     Ok(Arc::new(Fallback::new(primary, fallbacks)))
-}
-
-/// Say at startup which service URLs send tokens and secrets without TLS. Only
-/// the variable, because a URL can hold a secret.
-fn log_plain_http(config: &Config) {
-    for (variable, transport) in config.plain_http_urls() {
-        if transport == UrlTransport::PlainRemote {
-            tracing::warn!(
-                variable,
-                "plain http to a host that is not clearly local or private: tokens and secrets \
-                 cross that path in clear"
-            );
-        } else {
-            tracing::info!(variable, "plain http to a local or private host");
-        }
-    }
 }
 
 /// Where agents reach the relay and the relay's host key (loaded, and
@@ -760,14 +752,7 @@ fn log_listening(config: &Config, api: &TcpListener, approval: &TcpListener) -> 
 }
 
 async fn serve() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        // Colour only for a person at a terminal: under Docker/systemd the
-        // lines go to a log pipeline, where escape codes are noise.
-        .with_ansi(std::io::stdout().is_terminal())
-        .init();
+    server_cli::start_logging();
     // This reads secret files, so it does not run on the async workers.
     let config = tokio::task::spawn_blocking(Config::from_env)
         .await
@@ -792,7 +777,7 @@ async fn serve() -> Result<()> {
     let approval_listener = TcpListener::bind(config.approval_listen)
         .await
         .with_context(|| format!("binding the approval UI on {}", config.approval_listen))?;
-    log_plain_http(&config);
+    server_cli::log_plain_http(&config);
     log_listening(&config, &api_listener, &approval_listener)?;
 
     let (stop, stop_rx) = watch::channel(false);
