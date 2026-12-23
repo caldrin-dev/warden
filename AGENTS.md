@@ -90,12 +90,17 @@ run in workflows of their own.
   fail-fast, so one run lists every failure, no retries, and a test that runs
   over 3 minutes is killed. nextest runs each test in its own process and does
   not run doctests, hence the separate `cargo test --doc` line.
+- A crate's integration tests are one binary, `tests/it/main.rs`: a new file is a
+  module declared there as `#[cfg(test)] mod name;`, which also lets clippy see its
+  helpers as test code. Run one with `-E 'test(/^name::/)'`. Some tests change what
+  a process shares, so they need nextest.
 - CI's `coverage` job also measures test coverage with `cargo llvm-cov
   nextest`, shown in the run's summary with the lcov file as an artifact. It
   fails below 80% of lines (#97), but is not a required check.
 - The toolchain is pinned in `rust-toolchain.toml`. Clippy `all` and
   `pedantic` are denied workspace-wide and `unsafe_code` is forbidden. Clippy
-  also refuses `#[allow]`, and an `#[expect]` without its `reason`; the gate's
+  also refuses `unwrap`, `expect` and `panic!` outside tests, `#[allow]`, and an
+  `#[expect]` without its `reason`; the gate's
   `inner-allow` refuses `#![allow]`, which clippy lets through.
 - On Linux, the relay's password-target tests need
   `WARDEN_TEST_LOGIN_PASSWORD` (the current user's login password) and an

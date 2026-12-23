@@ -2,30 +2,30 @@
 
 For [native controllers](native-controller.md), separate credentials,
 tables and routes keep authorizations out of the agent grant pool.
-[Authentication tests](../crates/broker/tests/delegate_auth.rs) cover the
-two principal types. [Operation tests](../crates/broker/tests/native/main.rs)
+[Authentication tests](../crates/broker/tests/it/delegate_auth.rs) cover the
+two principal types. [Operation tests](../crates/broker/tests/it/native.rs)
 exercise concurrent consumption, expiry, revocation and recovery against
 the broker. The controller must separately demonstrate local caller identity.
 
 For a [file-managed installation](github-app.md#file-managed-approvals), a
 passkey approves the ceiling. Migration 0016 records reductions. The
-[integration tests](../crates/broker/tests/github_token/automatic/file.rs)
+[integration tests](../crates/broker/tests/it/github_token/automatic/file.rs)
 cover concurrent cuts, rollback, malformed files and grant revocation.
 
 For R3, the operator may allow all live read and write requests. Admin
-requires an explicit extra. The [catalogue tests](../crates/broker/tests/native/catalogue.rs)
+requires an explicit extra. The [catalogue tests](../crates/broker/tests/it/native/catalogue.rs)
 cover the boundary between live permissions and controller scope.
 The passkey holder can delegate current and future permissions to one agent
 for an entire installation. [Installation rules](github-app.md#installation-rules)
 still require live repository and permission checks before issuance.
 
 Device authentication depends on isolated Serve ingress. The
-[identity tests](../crates/broker/tests/identity.rs) cover malformed and
-mismatched claims and revocation. [Proxy tests](../crates/broker/tests/proxy/main.rs)
+[identity tests](../crates/broker/tests/it/identity.rs) cover malformed and
+mismatched claims and revocation. [Proxy tests](../crates/broker/tests/it/proxy.rs)
 check the exact GET restriction. The tests simulate Serve and cannot establish
 the deployment's ingress isolation.
 
-[Device token tests](../crates/broker/tests/github_token/device.rs) check
+[Device token tests](../crates/broker/tests/it/github_token/device.rs) check
 that concurrent requests can share one audited mint without crossing
 repository, permission or grant boundaries. Revocation and missing App
 configuration prevent reuse.
@@ -391,7 +391,7 @@ or anything like them, which a search of `crates/` confirms.
 
 | Client | Verification | Code |
 |---|---|---|
-| Proxied API calls | Hostname always checked. System roots, or only the item's `ca_pem`. `https_only`. Redirects not followed. | `client_for` in [`proxy/client.rs`](../crates/broker/src/proxy/client.rs); `untrusted_cert_refused_without_ca_pem` in [`tests/proxy/upstream.rs`](../crates/broker/tests/proxy/upstream.rs) and `redirect_is_returned_not_followed` in [`tests/proxy/forwarding.rs`](../crates/broker/tests/proxy/forwarding.rs) |
+| Proxied API calls | Hostname always checked. System roots, or only the item's `ca_pem`. `https_only`. Redirects not followed. | `client_for` in [`proxy/client.rs`](../crates/broker/src/proxy/client.rs); `untrusted_cert_refused_without_ca_pem` in [`tests/proxy/upstream.rs`](../crates/broker/tests/it/proxy/upstream.rs) and `redirect_is_returned_not_followed` in [`tests/proxy/forwarding.rs`](../crates/broker/tests/it/proxy/forwarding.rs) |
 | CLI to broker | `reqwest` defaults, which verify. `http` only to loopback. Redirects not followed. | `http_client` in [`cli/src/client.rs`](../crates/cli/src/client.rs) |
 | Notifiers | `reqwest` defaults. Redirects not followed. | `http_client` in [`notify/mod.rs`](../crates/broker/src/notify/mod.rs) |
 | Connect | `reqwest` defaults, when the URL is `https`. Redirects not followed. | `OnePasswordConnect::new` in [`policy/onepassword.rs`](../crates/broker/src/policy/onepassword.rs) |
@@ -425,7 +425,7 @@ a live deployment**. Try one before you need it.
 | Credential | Where it lives | How to replace it | What happens to what exists |
 |---|---|---|---|
 | **SSH CA key** | 1Password item tagged `warden:ssh-ca` | [Below](#the-ssh-ca-key) | Read at each approval, so no restart. |
-| **GitHub App's private key** | The account’s 1Password item tagged `warden:github-app` | Add a key to the App on GitHub, replace `private_key` in the item, then delete the old key on GitHub. | Read for each mint, so no restart. Every agents' App key is also read at each release request, approval check and step, and at a repository question that a release signing key matches, to compare it with the release App's. Grants stay: the key is not part of the destination digest. Tokens already minted last until GitHub ends them, at most an hour. Changing the App id or installation blocks grants for that binding. The mint tests ([during a mint](../crates/broker/tests/github_token/mint.rs), [against the approval](../crates/broker/tests/github_token/mint/approved.rs)) cover transfers and changes during a mint. |
+| **GitHub App's private key** | The account’s 1Password item tagged `warden:github-app` | Add a key to the App on GitHub, replace `private_key` in the item, then delete the old key on GitHub. | Read for each mint, so no restart. Every agents' App key is also read at each release request, approval check and step, and at a repository question that a release signing key matches, to compare it with the release App's. Grants stay: the key is not part of the destination digest. Tokens already minted last until GitHub ends them, at most an hour. Changing the App id or installation blocks grants for that binding. The mint tests ([during a mint](../crates/broker/tests/it/github_token/mint.rs), [against the approval](../crates/broker/tests/it/github_token/mint/approved.rs)) cover transfers and changes during a mint. |
 | **Release signing key** | The 1Password item tagged `warden:release-signing`, one per repository | Generate a new key, replace `private_key` in the item, and list the new public key in `docs/release-signers` (and the tap's copy) before the next release. | Read for each step. The key, the tagger, the manifest name and the publish setting are part of what a release grant is bound to: a grant still open fails its remaining steps with `policy changed; request access again`. Tags and manifests already signed stay valid for those who trust the old key. |
 | **Release App's private key** | The matching owner’s 1Password item tagged `warden:github-release-app` | Add a key to the App on GitHub, replace `private_key` in the item, then delete the old key on GitHub. | Read for each step, so no restart. A grant follows the App, not the key, so replacing only the key keeps open grants; changing the App id makes them fail with `policy changed; request access again`. |
 | **API secret** | Its 1Password item | Change the value in the item. | The next call uses it: the value is not part of the destination digest. Changing the origin, prefix, methods, header, format or CA invalidates the grants. |
@@ -500,10 +500,10 @@ It too applies to new logins only.
   all tests and `cargo doc` with warnings denied. A lint is silenced only with
   `#[expect]` and a reason, which clippy enforces. The list is
   [`gate.sh`](../scripts/gate.sh), which [`ci.yml`](../.github/workflows/ci.yml) calls.
-- **The tests** cover forgery and replay ([`signed/`](../crates/broker/tests/signed/)),
-  approval binding ([`approval/`](../crates/broker/tests/approval/)), proxy
-  rules and redaction ([`proxy/`](../crates/broker/tests/proxy/)), and the
-  relay against a real OpenSSH server ([`relay/`](../crates/broker/tests/relay/main.rs)).
+- **The tests** cover forgery and replay ([`signed/`](../crates/broker/tests/it/signed/)),
+  approval binding ([`approval/`](../crates/broker/tests/it/approval/)), proxy
+  rules and redaction ([`proxy/`](../crates/broker/tests/it/proxy/)), and the
+  relay against a real OpenSSH server ([`relay/`](../crates/broker/tests/it/relay.rs)).
   This document's claims are not themselves tested, but the
   [protocol's test vectors and worked client](agent-protocol.md#4-test-vectors) are.
 - **Dependencies**: `cargo deny` for advisories, licences and sources, nightly

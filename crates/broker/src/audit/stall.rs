@@ -73,9 +73,9 @@ impl AppendStall {
     /// # Panics
     /// Never: this holds the sender it waits on.
     pub async fn until_holding(&self, count: usize) {
-        self.waiting
-            .subscribe()
-            .wait_for(|waiting| *waiting >= count)
+        let mut held = self.waiting.subscribe();
+        #[expect(clippy::expect_used, reason = "the sender waited on lives in self")]
+        held.wait_for(|waiting| *waiting >= count)
             .await
             .expect("the sender lives in self");
     }

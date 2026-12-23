@@ -27,6 +27,11 @@ unimplemented = "deny"
 # warden_broker_proto::output.
 print_stdout = "deny"
 print_stderr = "deny"
+# Shipped code does not panic: it returns an error, or says with #[expect] why it
+# cannot fail. clippy.toml exempts tests.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
 
 # Warnings, which scripts/gate.sh and so CI refuse. The Dockerfile first builds the
 # dependencies with empty sources, where every one is unused, and "deny" would fail it.
@@ -35,8 +40,8 @@ unused_dependencies = "warn"
 unused_workspace_dependencies = "warn"
 
 # Line tables keep file:line in backtraces and panics, and leave out the
-# variable and type information that the 38 broker test binaries would each
-# link. `test` inherits this profile.
+# variable and type information that every test binary would link. `test`
+# inherits this profile.
 [profile.dev]
 debug = "line-tables-only"
 

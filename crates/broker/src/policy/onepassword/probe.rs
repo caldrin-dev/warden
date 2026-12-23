@@ -224,6 +224,7 @@ mod tests {
             SecretString::from(TOKEN),
             "Warden".to_owned(),
         )
+        .unwrap()
     }
 
     async fn answer(server: &MockServer, at: &str, status: u16, body: serde_json::Value) {
@@ -315,6 +316,7 @@ mod tests {
         let closed = crate::testkit::ClosedPort::hold();
         let probe =
             OnePasswordConnect::new(closed.url(), SecretString::from(TOKEN), "Warden".to_owned())
+                .unwrap()
                 .probe_vault()
                 .await;
         assert!(matches!(probe, VaultProbe::Unreachable(_)), "{probe:?}");
@@ -328,6 +330,7 @@ mod tests {
             SecretString::from(TOKEN),
             "We\"ird".to_owned(),
         )
+        .unwrap()
         .probe_vault()
         .await;
         assert_eq!(probe, VaultProbe::UnusableName);

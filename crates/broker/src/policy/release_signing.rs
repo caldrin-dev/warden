@@ -192,6 +192,7 @@ impl ReleaseSigningKey {
 }
 
 #[cfg(feature = "testkit")]
+#[expect(clippy::expect_used, reason = "test helper: a panic fails the test")]
 impl ReleaseSigningKey {
     /// A key for tests, without going through an item: `manifest` is the file
     /// name pattern and namespace.

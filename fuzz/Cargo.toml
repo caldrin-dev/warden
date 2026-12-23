@@ -14,7 +14,8 @@ cargo-fuzz = true
 
 [workspace]
 
-# The workspace's lints; a separate workspace cannot inherit them.
+# The workspace's lints; a separate workspace cannot inherit them. Those against
+# panics are left out: a fuzz target reports a finding by panicking.
 [lints.rust]
 unsafe_code = "forbid"
 rust_2018_idioms = { level = "deny", priority = -1 }

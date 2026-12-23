@@ -216,5 +216,5 @@ channel is one module plus its registration, in `crates/broker/src/notify/`:
    `NotifyError::request` and `check_status`. Error text reaches the audit log
    and must not leak webhook ids, and it is never echoed to agents.
 7. Test it against a fake endpoint (wiremock) in
-   `crates/broker/tests/notify.rs`, plus config parsing tests in
-   `crates/broker/tests/agents/notify.rs`, and document the channel on this page.
+   `crates/broker/tests/it/notify.rs`, plus config parsing tests in
+   `crates/broker/tests/it/agents/notify.rs`, and document the channel on this page.

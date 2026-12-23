@@ -87,7 +87,9 @@ impl GithubApi {
     pub fn public() -> Self {
         Self {
             reference: std::sync::Arc::default(),
+            #[expect(clippy::expect_used, reason = "a constant URL that parses")]
             base: Url::parse("https://api.github.com").expect("constant URL"),
+            #[expect(clippy::expect_used, reason = "a constant URL that parses")]
             uploads: Url::parse("https://uploads.github.com").expect("constant URL"),
             ca_pem: None,
             reread_waits: REREAD_WAITS,
