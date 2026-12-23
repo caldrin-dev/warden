@@ -226,6 +226,10 @@ has the fix for a known vulnerability.
 
 ### Fixed
 
+- The approval page of a request that cannot be approved because a grant of its agent is damaged now
+  has a Deny button. Before, the request could only be denied on Pending.
+- While a server waits for a database that it cannot open, it logs a warning about its data directory
+  once, and again only when it changes, instead of every 15 s.
 - A running server that is told to stop closes its database. Everything is then in `warden.db`, where
   recent data could stay in `warden.db-wal`, and a copy of `warden.db` alone could be empty. A
   backup should still hold the whole data directory.

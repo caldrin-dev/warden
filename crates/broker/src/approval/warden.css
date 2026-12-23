@@ -122,6 +122,7 @@ gap:10px;text-decoration:none;font-family:inherit;cursor:pointer}
 .halo .mascot{width:160px;height:160px}
 .done p{margin:0;font-size:17px;color:var(--muted)}
 .done strong{color:var(--ink)}
+.done>.actions{width:100%}
 .access h2{margin:10px 0 0;font-size:20px;letter-spacing:-.025em}
 .access .card,.pending .who{overflow-wrap:anywhere}
 .grant .meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;color:var(--muted);font-size:14px}

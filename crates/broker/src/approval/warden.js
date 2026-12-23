@@ -216,6 +216,34 @@
     }
   };
 
+  /** The page of a request that cannot be approved beside an unreadable grant: Deny alone. */
+  const setupDenyOnly = () => {
+    const deny = document.getElementById('deny');
+    if (!deny || document.getElementById('approval')) return;
+    const base = window.location.pathname.replace(/\/+$/, '');
+    deny.addEventListener('click', async () => {
+      busy([deny], true);
+      try {
+        const done = await post(`${base}/deny`, {});
+        if (!done.message) throw new Error('Decision unknown. Check Pending before retrying.');
+        const main = deny.closest('main');
+        const status = el('p', 'receipt-status', done.message);
+        status.tabIndex = -1;
+        main.querySelector('h1').textContent = 'Request denied';
+        // What it said of approving no longer applies. Access still shows the grant.
+        main.querySelector('h1 + p').replaceWith(status);
+        const back = el('a', 'btn ghost', 'Back to requests');
+        back.href = '/pending';
+        document.getElementById('result').remove();
+        deny.replaceWith(back);
+        status.focus();
+      } catch (error) {
+        show(error.message, false);
+        busy([deny], false);
+      }
+    });
+  };
+
   const setupAutomaticRules = () => {
     if (window.location.pathname === '/grants') {
       const notice = sessionStorage.getItem('warden-rule-stop');
@@ -922,6 +950,7 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     setupApproval();
+    setupDenyOnly();
     setupAutomaticRules();
     setupGrants();
     setupPending();

@@ -1,5 +1,5 @@
 //! End states: the large mascot in a halo, a chip, a heading and a message, for
-//! a page with nothing to act on.
+//! a page with nothing to act on, or nothing but Deny.
 
 use maud::{Html, html};
 
@@ -135,19 +135,31 @@ pub fn unavailable(message: &str) -> Html {
 }
 
 /// A grant of the request's agent cannot be read, so nothing can be approved for it yet.
-/// `message` names the grant and says what to do on Access, which the page links to.
+/// `message` names the grant and says what to do on Access, which the page links to. Only
+/// for a request that is still pending: Deny, which needs nothing of the grant, ends it.
 #[must_use]
 pub fn unreadable_grant(message: &str) -> Html {
-    let content = end_state(
+    let parts = end_state_parts(
         &Chip {
             icon: warning_icon(),
             text: "Unreadable grant",
         },
         "Cannot approve this yet",
         &html! { bdi { (message) } },
-        Some(&TO_GRANTS),
+        None,
     );
-    layout("Cannot approve this yet", None, false, &content)
+    // The actions are one element, as a short screen lays out four beside the mascot.
+    let content = html! {
+        main.done {
+            (parts)
+            div.actions {
+                a.btn.ghost href=(TO_GRANTS.href) { (TO_GRANTS.text) }
+                button.btn.deny #deny type="button" { "Deny" }
+                p.result #result role="status" {}
+            }
+        }
+    };
+    layout("Cannot approve this yet", None, true, &content)
 }
 
 /// Something failed on the server; details are in its log.

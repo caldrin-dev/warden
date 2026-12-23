@@ -132,17 +132,25 @@ pub async fn open_audit(path: &Path, pool: &SqlitePool) -> Result<AuditLog> {
 /// Make the data directory private if it is clearly warden's, and say what
 /// happened if not. Refuses to go on if someone else can replace the files in it,
 /// or in another directory that holds a file warden uses.
-async fn check_directories(config: &Config) -> Result<()> {
+///
+/// `before` is what the check before this one found, if any: a warning that would only
+/// say the same again is not logged. Returns what this one found.
+async fn check_directories(
+    config: &Config,
+    before: Option<&DirectoryState>,
+) -> Result<DirectoryState> {
     let directory = private_files::directory_of(&config.db_path);
     let audit = config.audit_path.as_path();
     let audience = config.audience_path.as_path();
     let relay_key = config.relay.host_key_path.as_path();
     let others = [audit, audience, relay_key];
     let state = private_files::tighten_data_directory(&config.db_path, &others).await?;
-    match state {
+    match &state {
+        // Each time, as it is something warden did.
         DirectoryState::Tightened => {
             tracing::info!(path = %directory.display(), "data directory set to mode 0700");
         }
+        same if before == Some(same) => {}
         DirectoryState::Readable { reason } => tracing::warn!(
             path = %directory.display(),
             %reason,
@@ -161,7 +169,7 @@ async fn check_directories(config: &Config) -> Result<()> {
     if config.relay.public_addr.is_some() {
         private_files::check_directories(&[relay_key]).await?;
     }
-    Ok(())
+    Ok(state)
 }
 
 /// Open the database for the server. While it cannot be opened, the server stays up,
@@ -190,8 +198,9 @@ pub async fn open_database_or_tell(
 ) -> Result<SqlitePool> {
     let mut tell_at = DATABASE_PATIENCE;
     let mut first = true;
+    let mut directory = None;
     loop {
-        check_directories(config).await?;
+        directory = Some(check_directories(config, directory.as_ref()).await?);
         let opened = if first {
             store::open(&config.db_path).await
         } else {

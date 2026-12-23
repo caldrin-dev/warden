@@ -60,7 +60,6 @@ fn end_states_show_the_mascot_in_a_halo_with_a_chip() {
         ("cancelled", cancelled()),
         ("not_found", not_found()),
         ("unavailable", unavailable("x")),
-        ("unreadable_grant", unreadable_grant("x")),
         ("internal_error", internal_error()),
         ("history_empty", history(&[], &LinkHosts::default())),
     ] {
@@ -82,6 +81,25 @@ fn end_states_show_the_mascot_in_a_halo_with_a_chip() {
             .into_string()
             .contains(r#"<a class="btn ghost block" href="/pending">View pending requests</a>"#)
     );
+}
+
+/// It is the one end state with something to act on, and that can only deny.
+#[test]
+fn a_request_beside_an_unreadable_grant_can_only_be_denied() {
+    let html = unreadable_grant("<b>x").into_string();
+    assert!(
+        html.contains(r#"<main class="done"><div class="halo"><svg class="mascot" "#),
+        "{html}"
+    );
+    assert!(html.contains("<bdi>&lt;b&gt;x</bdi>"), "{html}");
+    assert!(
+        html.contains(r#"<button class="btn deny" id="deny" type="button">Deny</button>"#),
+        "{html}"
+    );
+    assert_eq!(html.matches("<button").count(), 1, "{html}");
+    assert!(html.contains(r#"href="/grants">View active grants</a>"#));
+    assert!(html.contains(r#"id="result" role="status""#), "{html}");
+    assert!(html.contains(r#"<script src="/static/warden.js" defer>"#));
 }
 
 #[test]
