@@ -376,7 +376,7 @@ pub(crate) fn store_agent_key(config: &Config, key: &str) -> Result<()> {
 /// # Errors
 /// Always: there is no Keychain on this platform.
 #[cfg(not(target_os = "macos"))]
-pub fn store_agent_key(_config: &Config, _key: &str) -> Result<()> {
+pub(crate) fn store_agent_key(_config: &Config, _key: &str) -> Result<()> {
     bail!("no Keychain on this platform; set {AGENT_KEY_ENV} instead of running `warden login`")
 }
 

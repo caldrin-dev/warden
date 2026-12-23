@@ -76,7 +76,7 @@ const ATTRIBUTE: &str = "system.posix_acl_access";
 
 /// The access control list of the entry at `path`, `None` when it cannot be read.
 #[cfg(target_os = "linux")]
-pub fn read(path: &Path) -> Option<Acl> {
+pub(super) fn read(path: &Path) -> Option<Acl> {
     use rustix::io::Errno;
     // The most Linux stores in one attribute.
     let mut value = vec![0_u8; 64 * 1024];
