@@ -9,6 +9,8 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
 use crate::private_files::{self, PrivateFileError};
 
+mod together;
+
 /// Every migration, in order.
 pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 
@@ -51,18 +53,20 @@ pub(crate) fn may_open_later(e: &anyhow::Error) -> bool {
     };
     match e {
         Some(sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut) => true,
-        Some(sqlx::Error::Database(e)) => {
-            let code = e.code().and_then(|code| code.parse::<i32>().ok());
-            // The low byte is the kind of error: busy, locked, read-only, I/O, corrupt,
-            // full, cannot open, the WAL locking protocol (lost to other connections that
-            // kept racing), not a database.
-            matches!(
-                code.map(|code| code & 0xff),
-                Some(5 | 6 | 8 | 10 | 11 | 13 | 14 | 15 | 26)
-            )
-        }
-        _ => false,
+        // Busy, locked, read-only, I/O, corrupt, full, cannot open, the WAL locking protocol
+        // (lost to other connections that kept racing), not a database.
+        Some(e) => matches!(
+            sqlite_error_kind(e),
+            Some(5 | 6 | 8 | 10 | 11 | 13 | 14 | 15 | 26)
+        ),
+        None => false,
     }
+}
+
+/// The primary result code of an error from `SQLite`: the low byte of its code.
+fn sqlite_error_kind(e: &sqlx::Error) -> Option<i32> {
+    let code = e.as_database_error()?.code()?.parse::<i32>().ok()?;
+    Some(code & 0xff)
 }
 
 async fn open_prepared(
@@ -79,12 +83,10 @@ async fn open_prepared(
         .create_if_missing(false)
         .journal_mode(SqliteJournalMode::Wal)
         .foreign_keys(true);
-    let pool = SqlitePoolOptions::new()
-        .connect_with(options)
+    let pool = together::connect(|| SqlitePool::connect_with(options.clone()))
         .await
         .with_context(|| format!("opening database {}", path.display()))?;
-    MIGRATIONS
-        .run(&pool)
+    together::migrate(&MIGRATIONS, &pool)
         .await
         .context("applying database migrations")?;
     Ok(pool)
@@ -219,7 +221,7 @@ mod tests {
         .await
         .unwrap();
 
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        together::migrate(&MIGRATIONS, &pool).await.unwrap();
         pool
     }
 
@@ -359,7 +361,7 @@ mod tests {
             .unwrap();
         }
 
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        together::migrate(&MIGRATIONS, &pool).await.unwrap();
 
         let counters: Vec<(String, i64)> =
             sqlx::query("SELECT id, counter FROM passkeys ORDER BY id")
@@ -435,7 +437,7 @@ mod tests {
         .await
         .unwrap();
 
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        together::migrate(&MIGRATIONS, &pool).await.unwrap();
         pool
     }
 
@@ -637,7 +639,7 @@ mod tests {
                 .unwrap();
         }
 
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        together::migrate(&MIGRATIONS, &pool).await.unwrap();
         sqlx::query("UPDATE release_steps SET publish_claimed_at = 9 WHERE grant_id = 'open'")
             .execute(&pool)
             .await

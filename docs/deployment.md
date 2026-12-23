@@ -940,7 +940,7 @@ The database runs in WAL mode, so copy it only while warden is stopped:
 
 ```sh
 docker compose stop warden
-rsync -a ./data/ /backup/warden-data/
+rsync -a --delete ./data/ /backup/warden-data/
 docker compose start warden
 ```
 
@@ -1184,13 +1184,26 @@ migrated. So for every upgrade:
     gh attestation verify oci://ghcr.io/caldrin-dev/warden:<version> --owner caldrin-dev
     ```
 
-3. Stop warden and back up `/data` (above).
+3. Stop warden, back up `/data` to a directory of its own, and leave warden stopped. A routine
+   backup into the same directory would replace the data that the old version can read:
+
+    ```sh
+    docker compose stop warden
+    sudo install -d -m 0700 /backup/warden-before-<new version>
+    sudo rsync -a --delete ./data/ /backup/warden-before-<new version>/
+    ```
+
 4. Pin the new digest in `compose.yaml`, run the new version's doctor with
    `docker compose run --rm warden doctor`, and then run `docker compose up -d`.
    The listener checks fail while warden is stopped.
    [Upgrading](upgrading.md#1password-items-and-signing-keys) says what else to read.
-5. To roll back, restore the backup of `/data` together with the previous
-   image. Never start the previous image on a migrated database.
+5. To roll back, stop warden, copy the current `audit.jsonl` somewhere else, restore the whole of
+   `/data`, pin the previous image and run `docker compose up -d`. Never start the previous image on
+   a migrated database. `--delete` also removes the newer files that are not in the backup:
+
+    ```sh
+    sudo rsync -a --delete /backup/warden-before-<new version>/ ./data/
+    ```
 
 Do not let an automatic image updater upgrade warden: it would migrate the
 database without a backup.
