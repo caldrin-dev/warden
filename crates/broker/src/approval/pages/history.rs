@@ -8,7 +8,7 @@ use super::format::secs_label;
 use super::server_clock::{timestamp, warning};
 use super::stated::stated_lines;
 use super::{Chip, Nav, empty_icon, fingerprint_forms, layout, utc_parts};
-use crate::requests::history::{Filter, Limited, OUTCOMES};
+use crate::requests::history::{Filter, ListedLimited, OUTCOMES};
 use crate::requests::{HistoryEntry, LinkHosts, is_unusable};
 
 /// What still works while the clock is wrong. Nothing can be ended from this page.
@@ -26,7 +26,7 @@ pub fn history(entries: &[HistoryEntry], hosts: &LinkHosts) -> Html {
 /// shows it. An `Err` is an entry that cannot be read, with its id if that can be told.
 pub(in crate::approval) fn filtered(
     entries: &[Result<&HistoryEntry, Option<&Id>>],
-    limited: &[Limited],
+    limited: &[ListedLimited],
     hosts: &LinkHosts,
     filter: &Filter,
     limit: u32,
@@ -113,24 +113,37 @@ pub(in crate::approval) fn filtered(
             }
             }
             @if !limited.is_empty() {
-                section.card {
-                    h2 { "Requests over the limit" }
-                    ul {
-                        @for entry in limited.iter().take(limit) {
-                            li { (timestamp(entry.created_at)) " · " bdi { (entry.agent) }
-                                " · " (entry.rate) " over rate limit, " (entry.pending) " over pending limit" }
-                        }
-                    }
-                    @if limited.len() > limit {
-                        @if let Some(last) = limited.iter().take(limit).next_back() {
-                            a.btn.ghost href=(filter.older(filter.before.as_ref(), Some(last.id))) { "Older rate limits" }
-                        }
-                    }
-                }
+                (over_the_limit(limited, filter, limit))
             }
         }
     };
     layout("History", Some(Nav::History), false, &content)
+}
+
+/// At most `limit` of the refused requests, with a link to the older ones.
+fn over_the_limit(limited: &[ListedLimited], filter: &Filter, limit: usize) -> Html {
+    html! {
+        section.card {
+            h2 { "Requests over the limit" }
+            ul {
+                @for entry in limited.iter().take(limit) {
+                    @match entry {
+                        Err(number) => li { span.chip { "Unreadable" } " Entry " (number) },
+                        Ok(entry) => li {
+                            (timestamp(entry.created_at)) " · " bdi { (entry.agent) }
+                            " · " (entry.rate) " over rate limit, " (entry.pending) " over pending limit"
+                        },
+                    }
+                }
+            }
+            @if limited.len() > limit {
+                @if let Some(last) = limited.iter().take(limit).next_back() {
+                    @let number = last.as_ref().map_or_else(|number| *number, |entry| entry.id);
+                    a.btn.ghost href=(filter.older(filter.before.as_ref(), Some(number))) { "Older rate limits" }
+                }
+            }
+        }
+    }
 }
 
 /// The id of the last of `entries` that has one, to go on from.

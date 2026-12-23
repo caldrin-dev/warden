@@ -83,7 +83,7 @@ pub enum AuditEvent {
     AutomaticRuleStopped {
         /// Rule id.
         rule_id: Id,
-        /// Version that was stopped.
+        /// Version that was stopped, or 0 if the database no longer tells.
         revision: i64,
         /// Whether the rule was deleted.
         deleted: bool,

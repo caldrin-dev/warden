@@ -1,0 +1,394 @@
+//! The owner's pages with a damaged row in the database: it is shown as unreadable and can
+//! be ended, and the others are shown as ever.
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use ssh_key::Algorithm;
+use warden_broker::testkit::{FakeBackend, TestBroker};
+use warden_broker_proto::{Id, Window};
+
+use super::{bot, grant_count, pending};
+use crate::common::automatic::{AGENT, enable, submit};
+
+/// Run `sql` with `id` as its parameter, as whatever damages a database keeps to no
+/// foreign key.
+async fn damage(broker: &TestBroker, sql: &'static str, id: &str) {
+    let mut conn = broker.state().pool.acquire().await.unwrap();
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let changed = sqlx::query(sql).bind(id).execute(&mut *conn).await.unwrap();
+    assert_eq!(changed.rows_affected(), 1, "{sql}");
+    sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+}
+
+/// The page at `path`, which must come up without any planted text.
+async fn page(broker: &TestBroker, path: &str) -> String {
+    let page = broker.get(path).await;
+    assert_eq!(page.status, StatusCode::OK, "{path}: {}", page.body);
+    assert!(!page.body.contains("planted"), "{path}: {}", page.body);
+    page.body
+}
+
+/// The answer to `POST path`, which must succeed.
+async fn done(broker: &TestBroker, path: &str) {
+    let answer = broker.post_json(path, &json!({})).await;
+    assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.body);
+}
+
+/// The ids listed under `key` in the answer of `path`.
+async fn live(broker: &TestBroker, path: &str, key: &str, id: &str) -> Vec<Value> {
+    let answer = broker.get(path).await;
+    assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.body);
+    let listed = answer.json();
+    let listed = listed[key].as_array().unwrap();
+    listed.iter().map(|entry| entry[id].clone()).collect()
+}
+
+fn api_request() -> warden_broker_proto::CreateRequest {
+    TestBroker::api_request("github", "list issues", Window::M30)
+}
+
+/// A broker with a request of `bot` and one of `helper`, and their ids and tokens.
+async fn two_pending() -> (TestBroker, [(Id, String); 2]) {
+    let (broker, created, token) = pending().await;
+    broker
+        .backend
+        .set_api_secret(FakeBackend::example_api_secret(), "not-a-real-secret");
+    broker.add_agent("helper").await;
+    let (other, other_token) = broker.create_request("helper", api_request()).await;
+    (broker, [(created.id, token), (other.id, other_token)])
+}
+
+/// A broker with a live grant of `bot` and one of `helper`, and the grants' ids.
+async fn two_grants() -> (TestBroker, [String; 2]) {
+    let (broker, requests) = two_pending().await;
+    let mut grants = Vec::new();
+    for (id, token) in requests {
+        let approved = broker.approve(&token, Window::M15).await;
+        assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+        let grant: String = sqlx::query_scalar("SELECT id FROM grants WHERE request_id = ?")
+            .bind(id.as_str())
+            .fetch_one(&broker.state().pool)
+            .await
+            .unwrap();
+        grants.push(grant);
+    }
+    (broker, grants.try_into().unwrap())
+}
+
+fn revoke_button(grant: &str) -> String {
+    format!(r#"class="revoke" type="button" data-grant="{grant}""#)
+}
+
+#[tokio::test]
+async fn access_lists_a_damaged_grant_and_can_end_it() {
+    for (sql, names_agent) in [
+        ("UPDATE grants SET view = 'planted' WHERE id = ?", true),
+        (
+            "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = ?",
+            true,
+        ),
+        (
+            "UPDATE requests SET body = 'planted'
+             WHERE id = (SELECT request_id FROM grants WHERE id = ?)",
+            true,
+        ),
+        (
+            "UPDATE grants SET request_id = 'planted' WHERE id = ?",
+            true,
+        ),
+        ("UPDATE grants SET not_after = 'planted' WHERE id = ?", true),
+        (
+            "UPDATE grants SET agent = 'planted <b>' WHERE id = ?",
+            false,
+        ),
+    ] {
+        let (broker, [damaged, good]) = two_grants().await;
+        damage(&broker, sql, &damaged).await;
+
+        let access = page(&broker, "/grants").await;
+        assert_eq!(access.matches("Unreadable").count(), 1, "{sql}: {access}");
+        assert_eq!(access.contains("<bdi>bot</bdi>"), names_agent, "{sql}");
+        assert!(access.contains("list issues"), "{sql}: {access}");
+        for grant in [&damaged, &good] {
+            assert!(access.contains(&revoke_button(grant)), "{sql}: {access}");
+        }
+        let mut listed = live(&broker, "/grants/live", "grants", "grant_id").await;
+        listed.sort_by_key(ToString::to_string);
+        let mut both = [json!(damaged), json!(good)];
+        both.sort_by_key(ToString::to_string);
+        assert_eq!(listed, both, "{sql}");
+
+        done(&broker, &format!("/grants/{damaged}/revoke")).await;
+        let revoked = broker.audit_events("grant_revoked");
+        assert_eq!(revoked.len(), 1, "{sql}: {revoked:?}");
+        assert_eq!(revoked[0]["grant_id"], json!(damaged), "{sql}");
+        assert_eq!(revoked[0]["by"], "owner", "{sql}");
+        let access = page(&broker, "/grants").await;
+        assert!(!access.contains(&damaged), "{sql}: {access}");
+        assert!(access.contains(&revoke_button(&good)), "{sql}: {access}");
+    }
+}
+
+/// Without its id a grant cannot be revoked by itself: the page says what ends it, and
+/// that works and is on record.
+#[tokio::test]
+async fn a_grant_with_a_damaged_id_ends_with_its_agent() {
+    let (broker, [damaged, good]) = two_grants().await;
+    damage(
+        &broker,
+        "UPDATE grants SET id = 'planted' WHERE id = ?",
+        &damaged,
+    )
+    .await;
+    let access = page(&broker, "/grants").await;
+    assert_eq!(access.matches("Unreadable").count(), 1, "{access}");
+    assert!(
+        access.contains("warden-server agent revoke bot"),
+        "{access}"
+    );
+    assert_eq!(access.matches("Revoke grant</button>").count(), 1);
+    let listed = live(&broker, "/grants/live", "grants", "grant_id").await;
+    assert_eq!(listed, [json!(good)]);
+
+    let requests = &broker.state().requests;
+    requests.revoke_agent(&bot()).await.unwrap();
+    let access = page(&broker, "/grants").await;
+    assert!(!access.contains("Unreadable"), "{access}");
+    assert!(access.contains(&revoke_button(&good)), "{access}");
+    let noted = broker.audit_events("error");
+    assert_eq!(noted.len(), 1, "{noted:?}");
+    let noted = noted[0]["message"].as_str().unwrap();
+    assert!(noted.contains("a grant of bot"), "{noted}");
+    assert!(!noted.contains("planted"), "{noted}");
+}
+
+#[tokio::test]
+async fn pending_lists_a_damaged_request_and_can_deny_it() {
+    for sql in [
+        "UPDATE requests SET body = 'planted' WHERE id = ?",
+        "UPDATE requests SET fingerprint = 'planted' WHERE id = ?",
+        "UPDATE requests SET expires_at = 'planted' WHERE id = ?",
+    ] {
+        let (broker, [(damaged, _), (good, _)]) = two_pending().await;
+        damage(&broker, sql, damaged.as_str()).await;
+
+        let list = page(&broker, "/pending").await;
+        assert_eq!(list.matches("Unreadable").count(), 1, "{sql}: {list}");
+        for id in [&damaged, &good] {
+            let card = format!(r#"data-request="{id}""#);
+            assert!(list.contains(&card), "{sql}: {list}");
+        }
+        assert_eq!(list.matches(">Deny</button>").count(), 2, "{sql}: {list}");
+        assert_eq!(list.matches("Review</button>").count(), 1, "{sql}: {list}");
+        let mut listed = live(&broker, "/pending/live", "requests", "id").await;
+        listed.sort_by_key(ToString::to_string);
+        let mut both = [json!(damaged), json!(good)];
+        both.sort_by_key(ToString::to_string);
+        assert_eq!(listed, both, "{sql}");
+
+        done(&broker, &format!("/pending/{damaged}/deny")).await;
+        assert_eq!(
+            broker.audit_events("denied")[0]["id"],
+            json!(damaged),
+            "{sql}"
+        );
+        let list = page(&broker, "/pending").await;
+        assert!(!list.contains(damaged.as_str()), "{sql}: {list}");
+        assert!(list.contains(good.as_str()), "{sql}: {list}");
+    }
+}
+
+/// What cannot be read cannot be approved either, by its own link.
+#[tokio::test]
+async fn a_damaged_request_is_not_approved_by_its_link() {
+    let (broker, [(damaged, token), _]) = two_pending().await;
+    let sql = "UPDATE requests SET body = 'planted' WHERE id = ?";
+    damage(&broker, sql, damaged.as_str()).await;
+    let link = broker.get(&format!("/approve/{token}")).await;
+    assert_eq!(link.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!link.body.contains("planted"), "{}", link.body);
+    assert_eq!(grant_count(&broker).await, 0);
+}
+
+#[tokio::test]
+async fn a_request_with_a_damaged_id_is_shown_and_ends_with_its_agent() {
+    let (broker, [(damaged, _), (good, _)]) = two_pending().await;
+    let sql = "UPDATE requests SET id = 'planted' WHERE id = ?";
+    damage(&broker, sql, damaged.as_str()).await;
+    let list = page(&broker, "/pending").await;
+    assert_eq!(list.matches("Unreadable").count(), 1, "{list}");
+    assert_eq!(list.matches(">Deny</button>").count(), 1, "{list}");
+    assert!(list.contains("warden-server agent revoke bot"), "{list}");
+    let listed = live(&broker, "/pending/live", "requests", "id").await;
+    assert_eq!(listed, [json!(good)]);
+
+    let requests = &broker.state().requests;
+    requests.revoke_agent(&bot()).await.unwrap();
+    let list = page(&broker, "/pending").await;
+    assert!(!list.contains("Unreadable"), "{list}");
+}
+
+/// Store a limited request for each of `times`, the first with id 1.
+async fn store_limited(broker: &TestBroker, times: &[i64]) {
+    for time in times {
+        sqlx::query(
+            "INSERT INTO request_limit_history (agent, created_at, pending, rate)
+             VALUES ('bot', ?, 3, 4)",
+        )
+        .bind(time)
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn history_shows_the_other_limited_requests_when_one_is_damaged() {
+    for sql in [
+        "UPDATE request_limit_history SET agent = 'planted <b>' WHERE id = ?",
+        "UPDATE request_limit_history SET created_at = 'planted' WHERE id = ?",
+        "UPDATE request_limit_history SET rate = 'planted' WHERE id = ?",
+    ] {
+        let (broker, _, _) = pending().await;
+        store_limited(&broker, &[100, 200, 300]).await;
+        damage(&broker, sql, "2").await;
+        let history = page(&broker, "/history").await;
+        assert_eq!(history.matches("Unreadable").count(), 1, "{sql}: {history}");
+        let read = history.matches("4 over rate limit, 3 over pending limit");
+        assert_eq!(read.count(), 2, "{sql}: {history}");
+        // Going on from the damaged one.
+        page(&broker, "/history?before_limit=2").await;
+    }
+}
+
+/// A page ends on a request whose time is damaged: the next one goes on from there, with
+/// each of the others on one of the two.
+#[tokio::test]
+async fn history_goes_on_from_a_request_with_a_damaged_time() {
+    let (broker, [(damaged, _), (other, _)]) = two_pending().await;
+    let sql = "UPDATE requests SET created_at = 'planted' WHERE id = ?";
+    damage(&broker, sql, damaged.as_str()).await;
+
+    let first = page(&broker, "/history").await;
+    assert!(first.contains(damaged.as_str()), "{first}");
+    assert!(first.contains("Unreadable"), "{first}");
+    // Text sorts after every number, so the damaged one comes first and the other after it.
+    let next = page(&broker, &format!("/history?before={damaged}")).await;
+    assert!(!next.contains("Unreadable"), "{next}");
+    assert!(next.contains("list issues"), "{next}");
+    let last = page(&broker, &format!("/history?before={other}")).await;
+    assert!(last.contains("No requests match."), "{last}");
+
+    let unknown = broker
+        .get(&format!("/history?before={}", "f".repeat(32)))
+        .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+}
+
+/// The id of the only grant.
+async fn only_grant(broker: &TestBroker) -> String {
+    sqlx::query_scalar("SELECT id FROM grants")
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap()
+}
+
+/// Removing a rule ends its grant and is on record, whichever of the two is damaged.
+#[tokio::test]
+async fn removing_a_damaged_rule_ends_its_grant() {
+    for (sql, revision) in [
+        (
+            "UPDATE automatic_rules SET revision = 'planted' WHERE id = ?",
+            0,
+        ),
+        (
+            "UPDATE automatic_rule_versions SET scope = 'planted' WHERE rule_id = ?",
+            1,
+        ),
+        (
+            "UPDATE grants SET request_id = 'planted' WHERE id =
+             (SELECT grant_id FROM automatic_decisions WHERE rule_id = ?)",
+            1,
+        ),
+    ] {
+        let broker = TestBroker::new().await;
+        let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+        let request = TestBroker::pi_request("Check backups", Window::M15);
+        let (_, rule) = enable(&broker, &key, &request).await;
+        let grant = only_grant(&broker).await;
+        damage(&broker, sql, rule.as_str()).await;
+        let access = page(&broker, "/grants").await;
+        assert_eq!(access.matches("Unreadable").count(), 1, "{sql}: {access}");
+        assert!(access.contains(&revoke_button(&grant)), "{sql}: {access}");
+
+        done(&broker, &format!("/automatic/{rule}/delete")).await;
+        let access = page(&broker, "/grants").await;
+        assert!(!access.contains("Unreadable"), "{sql}: {access}");
+        assert!(!access.contains(&grant), "{sql}: {access}");
+        let stopped = broker.audit_events("automatic_rule_stopped");
+        assert_eq!(stopped.len(), 1, "{sql}: {stopped:?}");
+        assert_eq!(stopped[0]["revision"], revision, "{sql}");
+        let revoked = broker.audit_events("grant_revoked");
+        assert_eq!(revoked.len(), 1, "{sql}: {revoked:?}");
+        assert_eq!(revoked[0]["grant_id"], json!(grant), "{sql}");
+    }
+}
+
+/// Without the list of agents no rule can be added, but the saved ones can be removed.
+#[tokio::test]
+async fn a_damaged_agent_does_not_keep_the_rules_from_being_removed() {
+    let broker = TestBroker::new().await;
+    let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+    let request = TestBroker::pi_request("Check backups", Window::M15);
+    let (_, rule) = enable(&broker, &key, &request).await;
+    broker.add_agent("helper").await;
+    let sql = "UPDATE agents SET created_at = 'planted' WHERE name = ?";
+    damage(&broker, sql, "helper").await;
+
+    let shown = page(&broker, "/automatic").await;
+    assert!(shown.contains("Not everything here can be read"), "{shown}");
+    assert!(!shown.contains("rule-form"), "{shown}");
+    let remove = format!("/automatic/{rule}/delete");
+    assert!(shown.contains(&remove), "{shown}");
+    done(&broker, &remove).await;
+}
+
+/// A damaged rule approves nothing, and hides neither the grants nor the other rules.
+#[tokio::test]
+async fn a_damaged_rule_is_listed_approves_nothing_and_can_be_removed() {
+    let broker = TestBroker::new().await;
+    let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+    let request = TestBroker::pi_request("Check backups", Window::M15);
+    let (_, rule) = enable(&broker, &key, &request).await;
+    let grant = only_grant(&broker).await;
+    let sql = "UPDATE automatic_rule_versions SET scope = 'planted' WHERE rule_id = ?";
+    damage(&broker, sql, rule.as_str()).await;
+
+    let remove = format!(r#"data-stop-rule="/automatic/{rule}/delete""#);
+    let access = page(&broker, "/grants").await;
+    assert!(access.contains(&revoke_button(&grant)), "{access}");
+    for shown in [access, page(&broker, "/automatic").await] {
+        assert_eq!(shown.matches("Unreadable").count(), 1, "{shown}");
+        assert!(shown.contains(&remove), "{shown}");
+        for wrong in ["No saved rules", "Edit rule", "Review and enable"] {
+            assert!(!shown.contains(wrong), "{wrong}: {shown}");
+        }
+    }
+
+    done(&broker, &format!("/grants/{grant}/revoke")).await;
+    let again = submit(&broker, &key, &request).await;
+    assert_ne!(again.status, StatusCode::CREATED, "{}", again.body);
+    assert_eq!(grant_count(&broker).await, 1);
+
+    done(&broker, &format!("/automatic/{rule}/delete")).await;
+    for path in ["/grants", "/automatic"] {
+        let shown = page(&broker, path).await;
+        assert!(!shown.contains("Unreadable"), "{shown}");
+    }
+}

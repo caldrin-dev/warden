@@ -16,8 +16,8 @@ use super::{
     not_approved, pages, passkey_error, request_error,
 };
 use crate::AppState;
-use crate::requests::automatic::{REVIEWED_RULE_CHANGED, RuleInput, RulePlan};
-use crate::requests::{AuditOutcome, PendingView, RequestError, sha256_hex};
+use crate::requests::automatic::{REVIEWED_RULE_CHANGED, RuleInput, RuleList, RulePlan};
+use crate::requests::{AuditOutcome, PendingView, RequestError, is_unusable, sha256_hex};
 
 #[derive(Deserialize, Default)]
 pub(super) struct Settings {
@@ -84,9 +84,27 @@ struct Review {
     digest: String,
 }
 
+/// Log the rules that cannot be read, without the parser's error, which can quote them.
+pub(super) fn log_unreadable(rules: &RuleList) {
+    for rule in &rules.unreadable {
+        let rule = rule.id.as_ref().map(Id::as_str);
+        tracing::warn!(rule, "a saved rule cannot be read");
+    }
+}
+
+/// `GET /automatic`. What cannot be read must not keep the owner from ending the rules
+/// that can, so the page then comes up with those and offers nothing that adds access.
 pub(super) async fn page(State(state): State<AppState>, Query(form): Query<Settings>) -> Response {
-    let entries = match state.requests.github_entries().await {
-        Ok(entries) => entries,
+    let entries = state.requests.github_entries().await;
+    let rules = match state.requests.listed_rules().await {
+        Ok(rules) => rules,
+        Err(e) => return internal_page("automatic approvals", &e),
+    };
+    log_unreadable(&rules);
+    // The file is not applied to a rule that cannot be read. Any other failure is an error.
+    let entries = match entries {
+        Ok(entries) => Some(entries),
+        Err(_) if !rules.unreadable.is_empty() => None,
         Err(e) => return request_error(&e),
     };
     // By an unusable clock nothing can be enabled, so there is nothing to review or edit.
@@ -95,7 +113,7 @@ pub(super) async fn page(State(state): State<AppState>, Query(form): Query<Setti
     } else {
         Settings::default()
     };
-    if let Some(index) = form.review {
+    if let (Some(index), Some(entries)) = (form.review, &entries) {
         let Some(entry) = entries.as_ref().and_then(|rows| rows.get(index)) else {
             return json_error(
                 StatusCode::NOT_FOUND,
@@ -112,23 +130,30 @@ pub(super) async fn page(State(state): State<AppState>, Query(form): Query<Setti
         )
         .await;
     }
-    let rules = match state.requests.automatic_rules().await {
-        Ok(rules) => rules,
-        Err(e) => return internal_page("automatic approvals", &e),
+    let agents = crate::agents::list(&state.pool)
+        .await
+        .inspect_err(|e| tracing::error!(error = %e, "the agents cannot be read"))
+        .ok();
+    let now = state.clock.now();
+    let stoppable = |damaged| {
+        pages::automatic::stoppable(&rules.readable, &rules.unreadable, damaged, now)
+            .into_response()
     };
-    let agents = match crate::agents::list(&state.pool).await {
-        Ok(agents) => agents,
-        Err(e) => return internal_page("automatic approvals agents", &e),
+    let (Some(entries), Some(agents), true) = (&entries, &agents, rules.unreadable.is_empty())
+    else {
+        return stoppable(true);
     };
+    if is_unusable(now) {
+        return stoppable(false);
+    }
     let edit = form
         .edit
         .as_ref()
-        .and_then(|id| rules.iter().find(|rule| &rule.id == id));
+        .and_then(|id| rules.readable.iter().find(|rule| &rule.id == id));
     if form.edit.is_some() && edit.is_none() {
         return rule_gone();
     }
-    pages::automatic::page(&rules, &agents, edit, state.clock.now(), entries.as_deref())
-        .into_response()
+    pages::automatic::page(&rules.readable, agents, edit, now, entries.as_deref()).into_response()
 }
 
 pub(super) async fn version(

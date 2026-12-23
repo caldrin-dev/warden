@@ -7,6 +7,7 @@ mod api;
 mod approve;
 mod automatic;
 mod counters;
+mod damaged;
 mod enrollment;
 mod grants;
 mod hardening;

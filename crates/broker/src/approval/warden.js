@@ -580,7 +580,8 @@
 
     const wireCard = (card, armed) => {
       const remaining = card.querySelector('.remaining');
-      // Without a time left, the server's clock is wrong: no countdown, and only Deny.
+      // Without a time left, the server's clock is wrong or the request cannot be read:
+      // no countdown yet, and only Deny.
       if (remaining && remaining.dataset.remaining) {
         setRemaining(card, Number(remaining.dataset.remaining));
       }
@@ -637,7 +638,8 @@
         if (!waiting.has(id)) {
           if (!over.has(id)) finish(card, card.dataset.byClock ? 'expired' : 'ended');
         } else if (!over.has(id)) {
-          if (data.clock_wrong) deadlines.delete(card);
+          // No time left is given for an expiry that the server cannot read either.
+          if (data.clock_wrong || waiting.get(id) === null) deadlines.delete(card);
           else setRemaining(card, waiting.get(id));
           if (card.dataset.byClock) {
             delete card.dataset.byClock;

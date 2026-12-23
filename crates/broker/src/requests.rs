@@ -87,7 +87,7 @@ pub use self::github_token::{ActiveGithubToken, GithubLookup, MINTS_PER_HOUR};
 use self::limits::Refusals;
 pub use self::limits::{LimitRefusal, RequestLimits};
 pub use self::link_hosts::LinkHosts;
-pub use self::pending::PendingEntry;
+pub use self::pending::{PendingEntry, PendingList, UnreadableRequest};
 pub use self::release::{ReleaseFacts, ReleasePolicy};
 pub use self::release_approval::ReleaseProgress;
 pub(crate) use self::release_outcome::PublishChange;

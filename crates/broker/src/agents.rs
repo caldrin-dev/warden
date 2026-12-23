@@ -141,8 +141,9 @@ impl AuthKind {
             "device" => Ok(Self::Device),
             "bearer" => Ok(Self::Bearer),
             "ssh-key" => Ok(Self::SshKey),
-            other => Err(AgentError::Db(sqlx::Error::Decode(
-                format!("unknown auth kind {other:?}").into(),
+            // Without the value: what is stored is not quoted in logs.
+            _ => Err(AgentError::Db(sqlx::Error::Decode(
+                "unknown auth kind".into(),
             ))),
         }
     }

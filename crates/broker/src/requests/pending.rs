@@ -2,6 +2,7 @@
 //! decision, a new approval link for one, and denying one by its id.
 
 use sqlx::Row as _;
+use sqlx::sqlite::SqliteRow;
 use url::Url;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Id, PendingRequest};
 
@@ -32,16 +33,60 @@ pub struct PendingEntry {
     pub expires_at: i64,
 }
 
+/// The requests waiting for the owner's decision.
+#[derive(Debug, Clone, Default)]
+pub struct PendingList {
+    /// Those that can be read.
+    pub readable: Vec<PendingEntry>,
+    /// The others, which can only be denied.
+    pub unreadable: Vec<UnreadableRequest>,
+}
+
+/// A pending request that cannot be read, because the database is damaged. It holds what
+/// can still be told and is needed to deny it, each `None` if that is damaged too.
+#[derive(Debug, Clone)]
+pub struct UnreadableRequest {
+    /// Request id.
+    pub id: Option<Id>,
+    /// Requesting agent.
+    pub agent: Option<AgentName>,
+    /// When the request expires, Unix seconds.
+    pub expires_at: Option<i64>,
+}
+
+impl UnreadableRequest {
+    fn of(row: &SqliteRow) -> Self {
+        Self {
+            id: parse(row, "id").ok(),
+            agent: parse(row, "agent").ok(),
+            expires_at: row.try_get("expires_at").ok(),
+        }
+    }
+}
+
+/// The entry in `row`, with no policy yet.
+fn read_pending(row: &SqliteRow) -> Result<PendingEntry, RequestError> {
+    let body: String = row.try_get("body")?;
+    Ok(PendingEntry {
+        id: parse(row, "id")?,
+        agent: parse(row, "agent")?,
+        fingerprint: parse(row, "fingerprint")?,
+        request: serde_json::from_str(&body)?,
+        destination: None,
+        expires_at: row.try_get("expires_at")?,
+    })
+}
+
 impl Requests {
     /// Every request still waiting for a decision, soonest expiry first. Their
     /// number is bounded by the agents' pending limit. One past its expiry that
     /// no sweep has reached yet is left out, except by an unusable clock, which cannot
-    /// tell.
+    /// tell. One that cannot be read does not hide the others: it is listed apart.
     ///
     /// # Errors
-    /// Storage failures or unreadable stored rows. A policy that cannot be read
-    /// is not an error: see [`PendingEntry::destination`].
-    pub async fn pending_requests(&self) -> Result<Vec<PendingEntry>, RequestError> {
+    /// Storage failures. A policy that cannot be read is not an error: see
+    /// [`PendingEntry::destination`].
+    pub async fn pending_requests(&self) -> Result<PendingList, RequestError> {
         let rows = sqlx::query(
             "SELECT id, agent, fingerprint, body, expires_at FROM requests \
              WHERE status = 'pending' AND expires_at > ? ORDER BY expires_at, rowid",
@@ -49,43 +94,36 @@ impl Requests {
         .bind(over_by(self.clock.now()))
         .fetch_all(&self.pool)
         .await?;
-        let mut entries = Vec::with_capacity(rows.len());
+        let mut list = PendingList::default();
         // Once the backend is out, one wait for it is enough: the list must still
         // come up, for the owner to deny from.
         let mut backend_out = false;
         for row in &rows {
-            let body: String = row.try_get("body")?;
-            let request: CreateRequest = serde_json::from_str(&body)?;
-            let destination = if backend_out {
-                None
-            } else {
-                match self.destination(&request).await {
-                    Ok(destination) => Some(destination),
+            let Ok(mut entry) = read_pending(row) else {
+                list.unreadable.push(UnreadableRequest::of(row));
+                continue;
+            };
+            if !backend_out {
+                match self.destination(&entry.request).await {
+                    Ok(destination) => entry.destination = Some(destination),
                     Err(e) => {
                         backend_out = matches!(e, RequestError::Unavailable(_));
                         tracing::warn!(error = %e, "policy of a pending request unreadable");
-                        None
                     }
                 }
-            };
-            entries.push(PendingEntry {
-                id: parse(row, "id")?,
-                agent: parse(row, "agent")?,
-                fingerprint: parse(row, "fingerprint")?,
-                request,
-                destination,
-                expires_at: row.try_get("expires_at")?,
-            });
+            }
+            list.readable.push(entry);
         }
-        Ok(entries)
+        Ok(list)
     }
 
-    /// The id and expiry of every request [`Requests::pending_requests`] lists, in
-    /// its order. Reads no stored request and no policy.
+    /// The id and expiry of every request [`Requests::pending_requests`] lists, soonest
+    /// expiry first. Reads no stored request and no policy. An expiry that cannot be read
+    /// is `None`, and a request whose id cannot be read is left out.
     ///
     /// # Errors
-    /// Storage failures or unreadable stored rows.
-    pub async fn pending_expiries(&self) -> Result<Vec<(Id, i64)>, RequestError> {
+    /// Storage failures.
+    pub async fn pending_expiries(&self) -> Result<Vec<(Id, Option<i64>)>, RequestError> {
         let rows = sqlx::query(
             "SELECT id, expires_at FROM requests \
              WHERE status = 'pending' AND expires_at > ? ORDER BY expires_at, rowid",
@@ -93,9 +131,10 @@ impl Requests {
         .bind(over_by(self.clock.now()))
         .fetch_all(&self.pool)
         .await?;
-        rows.iter()
-            .map(|row| Ok((parse(row, "id")?, row.try_get("expires_at")?)))
-            .collect()
+        Ok(rows
+            .iter()
+            .filter_map(|row| Some((parse(row, "id").ok()?, row.try_get("expires_at").ok())))
+            .collect())
     }
 
     /// `agent`'s own requests still waiting for a decision, soonest expiry first.

@@ -526,9 +526,8 @@ async fn a_killed_runs_signing_request_is_listed_and_needs_no_collecting() {
         assert!(pending.contains(part), "{listed}");
     }
     let id = s.broker.state().requests.pending_expiries().await.unwrap();
-    let fingerprint = s.broker.state().requests.pending_requests().await.unwrap()[0]
-        .fingerprint
-        .clone();
+    let waiting = s.broker.state().requests.pending_requests().await.unwrap();
+    let fingerprint = waiting.readable[0].fingerprint.clone();
     assert!(pending.contains(&id[0].0.to_string()), "{listed}");
     assert!(pending.contains(&fingerprint.words()), "{listed}");
     assert!(pending.contains(fingerprint.as_str()), "{listed}");

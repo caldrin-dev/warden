@@ -40,7 +40,7 @@ pub async fn report(send_test_notification: bool) -> Report {
         Err(e) => invalid_config_report(&e),
         Ok(config) => match Live::new(&config) {
             Ok(env) => examine(&config, &env, send_test_notification).await,
-            Err(e) => unusable_client_report(&e),
+            Err(e) => unusable_client_report(&e.into()),
         },
     }
 }

@@ -140,6 +140,7 @@ async fn maximum_counts_defaults_and_extras_together_once() {
             .pending_requests()
             .await
             .unwrap()
+            .readable
             .len(),
         1
     );
@@ -292,7 +293,7 @@ async fn creation_refused_when_the_permission_fields_cannot_be_read() {
 
 /// A stored grant whose set this version cannot act on, as a newer broker could
 /// leave after a downgrade, is refused, not read leniently: no token is minted
-/// and the grants page refuses.
+/// and the grants page does not say what it gives.
 #[tokio::test]
 async fn a_stored_grant_with_an_unknown_permission_refuses() {
     let (broker, key, upstream) = configured_on_fake().await;
@@ -327,12 +328,9 @@ async fn a_stored_grant_with_an_unknown_permission_refuses() {
     assert!(!resp.body.contains("new_thing"), "{}", resp.body);
     assert_eq!(upstream.received().len(), before, "GitHub was not asked");
     let page = broker.get("/grants").await;
-    assert_eq!(
-        page.status,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "{}",
-        page.body
-    );
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("Unreadable"), "{}", page.body);
+    assert!(!page.body.contains("new_thing"), "{}", page.body);
 }
 
 #[tokio::test]

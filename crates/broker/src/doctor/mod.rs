@@ -228,10 +228,11 @@ pub fn invalid_config_report(error: &ConfigError) -> Report {
 }
 
 /// The report when the client for 1Password Connect cannot be built.
-fn unusable_client_report(error: &reqwest::Error) -> Report {
+fn unusable_client_report(error: &anyhow::Error) -> Report {
     let failed = Check::fail(
         "connect",
-        format!("The client for 1Password Connect cannot be built: {error}."),
+        // With its causes: a `reqwest::Error` alone says only "builder error".
+        format!("The client for 1Password Connect cannot be built: {error:#}."),
         "Fix the TLS configuration of this host and run doctor again.",
     );
     nothing_else_checked(

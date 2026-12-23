@@ -1,8 +1,8 @@
 //! File changes may cut an approved scope. Only the passkey path may reset it.
 use super::{
     AgentName, AuditEvent, AuditOutcome, InstallationPermissions, PermissionSet, RepoName,
-    RequestError, Requests, Rule, RuleInput, RuleScope, RuleTarget, StoredEntries, Window, begin,
-    commit_with_entries, detached, end_rule_grants, refused,
+    RequestError, Requests, Rule, RuleInput, RuleScope, RuleTarget, StoredEntries, UnreadableRule,
+    Window, begin, commit_with_entries, detached, end_rule_grants, refused,
 };
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -218,8 +218,8 @@ impl Requests {
     }
 
     /// Cut the enabled rules to what the file at `path` allows. Returns the file's
-    /// entries, or `None` if it is missing or invalid. One rule that cannot be cut does
-    /// not keep the others: the first error is returned at the end. Adds what it cut to
+    /// entries, or `None` if it is missing or invalid. One rule that cannot be read or cut
+    /// does not keep the others: the first error is returned at the end. Adds what it cut to
     /// `cuts`, whose entries the caller settles even after an error.
     async fn cut_rules(
         &self,
@@ -229,10 +229,11 @@ impl Requests {
         let _pass = self.file_pass.lock().await;
         // The rules first: one approved from a newer file than the one read here
         // then has another generation, and is left alone.
-        let rules = self.automatic_rules().await?;
+        let rules = self.listed_rules().await?;
         let entries = read(path).await;
-        let mut failed = None;
-        for rule in rules {
+        // What one that cannot be read allows cannot be compared with the file.
+        let mut failed = rules.unreadable.first().map(UnreadableRule::error);
+        for rule in rules.readable {
             let RuleTarget::Installation { permissions, .. } = &rule.scope.target else {
                 continue;
             };

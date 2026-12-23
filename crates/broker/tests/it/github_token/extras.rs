@@ -108,6 +108,7 @@ async fn pending_count(broker: &TestBroker) -> usize {
         .pending_requests()
         .await
         .unwrap()
+        .readable
         .len()
 }
 

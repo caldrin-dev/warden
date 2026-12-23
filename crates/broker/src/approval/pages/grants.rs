@@ -8,11 +8,10 @@ use super::format::{bytes, idle_label};
 use super::stated::stated_lines;
 use super::{
     Nav, clock, commit_signing, ends, fingerprint_forms, github_token, grant_access, layout,
-    release, server_clock,
+    release, server_clock, unreadable,
 };
 use crate::requests::{
-    ActiveGrant, ActiveGrants, LISTED_BY_WRONG_CLOCK, LinkHosts, UnreadableGrant, is_unusable,
-    renewable,
+    ActiveGrant, ActiveGrants, LISTED_BY_WRONG_CLOCK, LinkHosts, is_unusable, renewable,
 };
 
 /// What warden can see of a grant's use, by its kind.
@@ -229,44 +228,17 @@ pub(in crate::approval) fn access_page(
             (server_clock::warning(now, "You can still revoke grants, and pause or remove rules. \
                 SSH certificates and GitHub tokens already issued work until they end."))
             (unwritten_warning(unwritten, now))
-            (heading(grants.ids().count(), now))
+            (heading(grants.count(), now))
             @for grant in &grants.readable {
                 (grant_card(grant, live.iter().find(|l| l.grant_id == grant.grant_id), hosts, now))
             }
-            @for grant in &grants.unreadable { (unreadable_card(grant, now)) }
+            @for grant in &grants.unreadable { (unreadable::grant(grant)) }
             h2 #saved { "Always approved" }
             (rules)
             p.result #result role="status" {}
         }
     };
     layout("Access", Some(Nav::Grants), true, &content)
-}
-
-/// The card of a grant whose record cannot be read: whose it is, and Revoke. Its live
-/// area has nothing to refresh, but lets the script remove the card with its grant.
-fn unreadable_card(grant: &UnreadableGrant, now: i64) -> Html {
-    let (agent, id) = (
-        format!("agent-{}", grant.grant_id),
-        format!("grant-{}", grant.grant_id),
-    );
-    html! {
-        section.card.grant {
-            div.meta { (end(grant.not_after, now)) }
-            div.field.tight {
-                span.who #(agent) { bdi { (grant.agent) } }
-            }
-            div.live-area data-grant=(grant.grant_id) data-kind="unreadable" {
-                p.detail {
-                    "The record of this grant cannot be read, so what it gives is not shown."
-                }
-            }
-            div.grant-actions {
-                span.detail #(id) { "Grant " code { (grant.grant_id) } }
-                button.revoke type="button" data-grant=(grant.grant_id)
-                    aria-describedby=(format!("{agent} {id}")) { "Revoke grant" }
-            }
-        }
-    }
 }
 
 fn grant_card(
