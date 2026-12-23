@@ -213,22 +213,47 @@ impl Scrubber {
 /// on it.
 #[must_use]
 pub fn invalid_config_report(error: &ConfigError) -> Report {
-    let mut checks = vec![Check::fail(
+    let failed = Check::fail(
         "config",
         error.to_string(),
         format!("Fix this setting and run doctor again; there may be more. See {SETTINGS_DOC}"),
-    )];
+    );
     // Which backend is configured is not known, so both are named.
-    let names = ["settings", "plain-http", "connect", "local"]
-        .into_iter()
+    nothing_else_checked(
+        failed,
+        &["settings", "plain-http", "connect", "local"],
+        "Not checked: the configuration is invalid.",
+        FIX_CONFIG_FIRST,
+    )
+}
+
+/// The report when the client for 1Password Connect cannot be built.
+fn unusable_client_report(error: &anyhow::Error) -> Report {
+    let failed = Check::fail(
+        "connect",
+        // With its causes: a `reqwest::Error` alone says only "builder error".
+        format!("The client for 1Password Connect cannot be built: {error:#}."),
+        "Fix the TLS configuration of this host and run doctor again.",
+    );
+    nothing_else_checked(
+        failed,
+        &["settings", "plain-http"],
+        "Not checked: the client for 1Password Connect cannot be built.",
+        "Fix the failed check first.",
+    )
+}
+
+/// A report of one failure: the checks named in `first`, and those every backend
+/// has, are not made.
+fn nothing_else_checked(failed: Check, first: &[&str], why: &str, action: &str) -> Report {
+    let mut checks = vec![failed];
+    let names = first
+        .iter()
+        .copied()
         .chain(KEY_CHECKS)
         .chain(["notify", "passkey", "audit", "listener", "data"]);
     for name in names {
-        checks.push(Check::could_not_check(
-            name,
-            "Not checked: the configuration is invalid.",
-            FIX_CONFIG_FIRST,
-        ));
+        checks.push(Check::could_not_check(name, why, action));
     }
     checks.extend(by_hand_checks());
     Report {

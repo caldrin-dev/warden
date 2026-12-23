@@ -13,7 +13,7 @@ use warden_broker_proto::doctor::Report;
 
 use super::{
     AuditLogProbe, Environment, ListenerProbe, PasskeyProbe, PathFacts, audit_log, examine,
-    invalid_config_report,
+    invalid_config_report, unusable_client_report,
 };
 use crate::approval::passkeys;
 use crate::config::{BackendSettings, Config};
@@ -38,10 +38,10 @@ pub async fn report(send_test_notification: bool) -> Report {
     // which `block_in_place` needs.
     match tokio::task::block_in_place(Config::from_env) {
         Err(e) => invalid_config_report(&e),
-        Ok(config) => {
-            let env = Live::new(&config);
-            examine(&config, &env, send_test_notification).await
-        }
+        Ok(config) => match Live::new(&config) {
+            Ok(env) => examine(&config, &env, send_test_notification).await,
+            Err(e) => unusable_client_report(&e.into()),
+        },
     }
 }
 
@@ -55,15 +55,15 @@ enum Live {
 }
 
 impl Live {
-    fn new(config: &Config) -> Self {
-        match &config.backend {
+    fn new(config: &Config) -> reqwest::Result<Self> {
+        Ok(match &config.backend {
             BackendSettings::OnePassword(connect) => Self::OnePassword(OnePasswordConnect::new(
                 connect.url.clone(),
                 connect.token.clone(),
                 connect.vault.clone(),
-            )),
+            )?),
             BackendSettings::Local(settings) => Self::Local(LocalBackend::unaudited(settings)),
-        }
+        })
     }
 }
 
@@ -226,11 +226,14 @@ mod tests {
     use crate::store;
 
     fn live() -> Live {
-        Live::OnePassword(crate::policy::OnePasswordConnect::new(
-            Url::parse("http://connect.invalid").unwrap(),
-            SecretString::from("unused"),
-            "Warden".to_owned(),
-        ))
+        Live::OnePassword(
+            crate::policy::OnePasswordConnect::new(
+                Url::parse("http://connect.invalid").unwrap(),
+                SecretString::from("unused"),
+                "Warden".to_owned(),
+            )
+            .unwrap(),
+        )
     }
 
     #[tokio::test]

@@ -242,11 +242,10 @@ pub struct OnePasswordConnect {
 impl OnePasswordConnect {
     /// Create a client for `vault` on the Connect server at `url`.
     ///
-    /// # Panics
+    /// # Errors
     /// If the TLS backend cannot be initialised, which only happens on a
     /// broken platform configuration.
-    #[must_use]
-    pub fn new(url: Url, token: SecretString, vault: String) -> Self {
+    pub fn new(url: Url, token: SecretString, vault: String) -> reqwest::Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(TIMEOUT)
             // The token and the secrets it returns go to the configured Connect
@@ -254,16 +253,15 @@ impl OnePasswordConnect {
             .no_proxy()
             // The bearer token must never follow a redirect to another host.
             .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("reqwest client with static configuration");
-        Self {
+            .build()?;
+        Ok(Self {
             request_all: None,
             client,
             base: url,
             token,
             vault,
             vault_id: VaultId::default(),
-        }
+        })
     }
 
     /// The URL of an API path on the Connect server.

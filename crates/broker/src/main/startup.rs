@@ -156,6 +156,7 @@ async fn secret_backend(
                     connect.token.clone(),
                     connect.vault.clone(),
                 )
+                .context("cannot build the client for 1Password Connect")?
                 .with_requestable_permissions(config.github_request_all.then(GithubApi::public)),
             ),
             None,

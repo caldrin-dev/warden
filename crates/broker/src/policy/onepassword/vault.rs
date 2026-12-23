@@ -206,7 +206,8 @@ mod tests {
             Url::parse("http://127.0.0.1:9").unwrap(),
             SecretString::from("test-token"),
             "Warden".to_owned(),
-        );
+        )
+        .unwrap();
         // A vault lookup that never ends: the paused clock runs to the deadline.
         let _lookup = connect.vault_id.state.lock().await;
         let started = tokio::time::Instant::now();

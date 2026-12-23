@@ -1,6 +1,6 @@
 # Building and dependencies
 
-Use `cargo nextest run -p warden-broker --all-features --locked --test native --test delegate_auth --test delegate_cli`
+Use `cargo nextest run -p warden-broker --all-features --locked -E 'test(/^(native|delegate_auth|delegate_cli)::/)'`
 for the [native controller](native-controller.md). The integration tests use
 disposable TLS and SSH endpoints. Fuzz targets `controller_envelope` and
 `controller_transport` check the time and identity fields, Git packet
@@ -89,8 +89,9 @@ cargo nextest run --workspace --all-features --locked
 cargo test --doc --workspace --all-features --locked
 ```
 
-`cargo test --workspace --all-features --locked` runs the same tests without
-nextest, more slowly.
+The integration tests need nextest: each crate links them into one binary
+(`tests/it/`), and some of them change what a whole process shares, such as the
+log subscriber, so `cargo test` would let them disturb one another.
 
 On Linux, the password-target tests of the relay also need
 `WARDEN_TEST_LOGIN_PASSWORD`. [`AGENTS.md`](../AGENTS.md#before-you-push) has

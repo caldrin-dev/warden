@@ -51,10 +51,18 @@ pub mod signed;
 pub mod ssh_ca;
 pub mod store;
 #[cfg(any(test, feature = "testkit"))]
+#[expect(clippy::expect_used, reason = "test helpers: a panic fails the test")]
 pub mod test_keys;
 #[cfg(any(test, feature = "testkit"))]
+#[expect(clippy::panic, reason = "test helpers: a panic fails the test")]
 pub mod test_wait;
 #[cfg(feature = "testkit")]
+#[expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers: a panic fails the test"
+)]
 pub mod testkit;
 
 /// Shared state handed to every request handler.

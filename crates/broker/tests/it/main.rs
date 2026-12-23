@@ -1,0 +1,106 @@
+//! All the broker's integration tests, linked into one binary. Run one area with
+//! `cargo nextest run -p warden-broker --all-features -E 'test(/^approval::/)'`.
+//!
+//! The tests rely on nextest running each one in its own process: several install a
+//! process-wide log subscriber or change the umask.
+
+#[cfg(test)]
+mod agent_add;
+#[cfg(test)]
+mod agent_pending_list;
+#[cfg(test)]
+mod agents;
+#[cfg(test)]
+mod api_load;
+#[cfg(test)]
+mod approval;
+#[cfg(test)]
+mod approval_refusals;
+#[cfg(test)]
+mod audit;
+#[cfg(test)]
+mod audit_gaps;
+#[cfg(test)]
+mod audit_refused;
+#[cfg(test)]
+mod audit_stall;
+#[cfg(test)]
+mod commit_signing;
+#[cfg(test)]
+mod commit_signing_logs;
+#[cfg(test)]
+mod common;
+#[cfg(test)]
+mod delegate_auth;
+#[cfg(test)]
+mod delegate_cli;
+#[cfg(test)]
+mod doc_client;
+#[cfg(test)]
+mod doctor;
+#[cfg(test)]
+mod e2e_server;
+#[cfg(test)]
+mod failed_server_logs;
+#[cfg(test)]
+mod github_release_logs;
+#[cfg(test)]
+mod github_token;
+#[cfg(test)]
+mod github_token_logs;
+#[cfg(test)]
+mod healthcheck;
+#[cfg(test)]
+mod identity;
+#[cfg(test)]
+mod listing_logs;
+#[cfg(test)]
+mod local_backend;
+#[cfg(test)]
+mod local_backend_errors;
+#[cfg(test)]
+mod local_backend_support;
+#[cfg(test)]
+mod native;
+#[cfg(test)]
+mod nested_certificates;
+#[cfg(test)]
+mod notify;
+#[cfg(test)]
+mod passkey_compat;
+#[cfg(test)]
+mod pending_ceremonies;
+#[cfg(test)]
+mod pending_screen;
+#[cfg(test)]
+mod policy;
+#[cfg(test)]
+mod policy_refusals;
+#[cfg(test)]
+mod private_files;
+#[cfg(test)]
+mod proxy;
+#[cfg(test)]
+mod proxy_ended_calls;
+#[cfg(test)]
+mod relay;
+#[cfg(test)]
+mod release;
+#[cfg(test)]
+mod request_limits;
+#[cfg(test)]
+mod requests;
+#[cfg(test)]
+mod server_commands;
+#[cfg(test)]
+mod session_label;
+#[cfg(test)]
+mod shutdown;
+#[cfg(test)]
+mod signed;
+#[cfg(test)]
+mod signed_refusals;
+#[cfg(test)]
+mod unreadable_request_logs;
+#[cfg(test)]
+mod unusable_clock;

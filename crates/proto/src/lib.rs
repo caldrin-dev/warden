@@ -109,6 +109,10 @@ pub use github_token::{GithubTokenAccess, GithubTokenGrant};
 /// safe way to continue.
 fn random_hex16() -> String {
     let mut bytes = [0_u8; 16];
+    #[expect(
+        clippy::expect_used,
+        reason = "without OS randomness there is no safe identifier to give, so stop"
+    )]
     getrandom::fill(&mut bytes).expect("OS random number generator unavailable");
     hex::encode(bytes)
 }
@@ -313,6 +317,10 @@ string_newtype!(Fingerprint);
 /// Never in practice: serializing these plain types to JSON cannot fail.
 #[must_use]
 pub fn fingerprint(agent: &AgentName, req: &CreateRequest) -> Fingerprint {
+    #[expect(
+        clippy::expect_used,
+        reason = "these are plain types with string keys, which serde_json cannot refuse"
+    )]
     let bytes = serde_json::to_vec(&(agent, req)).expect("wire types always serialize");
     let [b0, b1, b2, b3, b4, b5, ..]: [u8; 32] = Sha256::digest(bytes).into();
     Fingerprint(format!(

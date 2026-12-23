@@ -34,9 +34,12 @@ const _: () =
 pub fn run_server<T>(runtime: Runtime, server: impl Future<Output = T>) -> T {
     let ending = EndsInTime(Some(runtime));
     let runtime = ending.0.as_ref();
-    runtime
-        .expect("only its drop takes the runtime")
-        .block_on(server)
+    #[expect(
+        clippy::expect_used,
+        reason = "the runtime is there until `ending` is dropped, after this use"
+    )]
+    let runtime = runtime.expect("only its drop takes the runtime");
+    runtime.block_on(server)
 }
 
 /// Ends the runtime within [`BLOCKING_GRACE`] when dropped.
