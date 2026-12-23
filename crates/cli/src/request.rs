@@ -106,7 +106,7 @@ pub(crate) async fn request_ssh(
         session,
         link,
     };
-    let (grant, _) = request_grant(
+    let (grant, created) = request_grant(
         &config,
         &client,
         &req,
@@ -115,67 +115,11 @@ pub(crate) async fn request_ssh(
     )
     .await?;
     let installed = install_grant(&target, &user, &key, &grant).await;
-    // Whatever the broker says of who created it, this grant is for a key only this
-    // process holds: nobody else can be using it.
-    used_or_revoked(&client, req.session.as_ref(), &grant, true, installed).await?;
+    // The broker gives an SSH or relay grant for the key in the request, which only
+    // this process holds: nobody else can be using it, whoever it says created it.
+    let created = created || matches!(grant.access, GrantAccess::Ssh(_) | GrantAccess::Relay(_));
+    used_or_revoked(&client, req.session.as_ref(), &grant, created, installed).await?;
     announce(&grant, None)
-}
-
-/// Pass on `used`, what came of checking `grant` and keeping what using it takes.
-/// The request had the label `session`. If that failed, the grant is not left live
-/// and unnamed: one this command's request created (`created_here`) is revoked, as
-/// nothing here would use it. One reused from an earlier request, or made elsewhere,
-/// may be in use and is left live. One that has ended needs neither.
-///
-/// # Errors
-/// That of `used`, with the grant and whether it is gone, or the command that
-/// revokes it.
-async fn used_or_revoked<T>(
-    client: &Client,
-    session: Option<&SessionLabel>,
-    grant: &GrantView,
-    created_here: bool,
-    used: Result<T>,
-) -> Result<T> {
-    let e = match used {
-        Ok(value) => return Ok(value),
-        Err(e) => e,
-    };
-    let id = &grant.grant_id;
-    if grant.not_after <= unix_now() {
-        bail!("{e:#} (grant {id}, which needs no revoke as it has ended)");
-    }
-    if created_here {
-        return Err(revoke_uninstalled(client, id, session, &e).await);
-    }
-    bail!(
-        "{e:#}; grant {id} cannot be used here and was left live, as this command's request did \
-         not create it: if it is not wanted, revoke it with `{}`",
-        revoke::command(id, session)
-    )
-}
-
-/// Revoke grant `id`, whose request had the label `session` and which cannot be used
-/// here for the reason `failure`. Returns the error for the command, which says
-/// whether the grant is gone, within [`CANCEL_TIMEOUT`].
-async fn revoke_uninstalled(
-    client: &Client,
-    id: &Id,
-    session: Option<&SessionLabel>,
-    failure: &anyhow::Error,
-) -> anyhow::Error {
-    let problem = match tokio::time::timeout(CANCEL_TIMEOUT, client.revoke(id)).await {
-        Ok(Ok(())) => {
-            return anyhow!("{failure:#}; grant {id} could not be used here and was revoked");
-        }
-        Ok(Err(e)) => e.to_string(),
-        Err(_) => "the broker did not answer in time".to_owned(),
-    };
-    anyhow!(
-        "{failure:#}; grant {id} cannot be used here and may still be live, as revoking it \
-         failed ({problem}): revoke it with `{}`",
-        revoke::command(id, session)
-    )
 }
 
 pub(crate) async fn request_api(
@@ -188,6 +132,7 @@ pub(crate) async fn request_api(
 ) -> Result<()> {
     let (session, link) = resolve_context(context)?;
     let (config, client) = client()?;
+    http::prepare().context("cannot record an API grant here, so the owner was not asked")?;
     let methods: Option<Vec<String>> = methods.map(|m| {
         m.iter()
             .map(|method| method.trim().to_ascii_uppercase())
@@ -212,17 +157,24 @@ pub(crate) async fn request_api(
         Pending::Same,
     )
     .await?;
-    let recorded = record_api_grant(&grant, &secret, methods.as_deref(), path.as_deref());
-    let api = used_or_revoked(&client, req.session.as_ref(), &grant, created, recorded).await?;
+    let session = req.session.as_ref();
+    let checked = check_api_grant(&grant, &secret, methods.as_deref(), path.as_deref());
+    let api = used_or_revoked(&client, session, &grant, created, checked).await?;
+    http::save(&http::ApiRecord::new(
+        grant.grant_id.clone(),
+        api,
+        grant.not_after,
+    ))
+    .map_err(|e| unrecorded(&grant.grant_id, session, &e))?;
     announce(&grant, Some(&api_scope(api)))
 }
 
-/// Record `grant` for `warden http`, if it is a live API grant for `secret` no wider
-/// than the `methods` and `path` asked for.
+/// The API grant in `grant`, if it is a live one for `secret` no wider than the
+/// `methods` and `path` asked for.
 ///
 /// # Errors
-/// If it is not one, or the record cannot be written.
-fn record_api_grant<'a>(
+/// If it is not one.
+fn check_api_grant<'a>(
     grant: &'a GrantView,
     secret: &SecretName,
     methods: Option<&[String]>,
@@ -236,18 +188,16 @@ fn record_api_grant<'a>(
         "the grant is for secret {}, not {secret}",
         api.secret
     );
-    ensure!(grant.not_after > unix_now(), "the grant has already ended");
+    ensure!(
+        grant.not_after > unix_now(),
+        "the grant has already ended by this machine's clock"
+    );
     if let Err(problem) = check_scope_not_wider(api, methods, path) {
         bail!(
             "the broker granted a wider scope than requested ({problem}); upgrade the broker \
              to 0.4 or later"
         );
     }
-    http::save(&http::ApiRecord::new(
-        grant.grant_id.clone(),
-        api,
-        grant.not_after,
-    ))?;
     Ok(api)
 }
 
@@ -773,8 +723,10 @@ fn next_retry_delay(delay: Duration) -> Duration {
 }
 
 mod github;
+mod leftover;
 
 pub(crate) use github::{request_github, request_github_for_tool};
+use leftover::{unrecorded, used_or_revoked};
 
 #[cfg(test)]
 mod tests;

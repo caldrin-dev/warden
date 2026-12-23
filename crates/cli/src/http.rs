@@ -17,7 +17,9 @@ use url::Url;
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::{ApiGrant, Id, ProxyRequest, ProxyResponse, SecretName, under_prefix};
 
-use crate::agent::{private_dir, remove_stale_temps, state_dir, write_new_private};
+use crate::agent::{
+    private_dir, remove_stale_temps, state_dir, temp_beside, write_new_private, write_temp,
+};
 use crate::client::MAY_HAVE_TAKEN_EFFECT;
 
 /// Largest request body the CLI sends, in bytes.
@@ -87,7 +89,26 @@ fn record_path(dir: &Path, grant_id: &Id) -> PathBuf {
     dir.join(format!("{grant_id}.json"))
 }
 
-/// Write the record of an approved api grant (0600).
+/// Check that the record of an api grant can be written here, before the owner is
+/// asked for one: a problem found after the approval would waste it.
+///
+/// # Errors
+/// If the directory cannot be used or a file cannot be written in it.
+pub fn prepare() -> Result<()> {
+    prepare_in(&api_grants_dir()?)
+}
+
+fn prepare_in(dir: &Path) -> Result<()> {
+    let (_, probe) = temp_beside(&dir.join("probe"))?;
+    let written = write_temp(&probe, b"probe");
+    let removed = fs::remove_file(&probe);
+    written?;
+    removed.with_context(|| format!("cannot remove {}", probe.display()))
+}
+
+/// Write the record of an approved api grant (0600). A record that is there despite
+/// an error, as when its directory cannot be synced, is whole: it was synced before
+/// it got its name. It stays, as its grant does.
 ///
 /// # Errors
 /// If the file cannot be written.
@@ -379,7 +400,7 @@ mod tests {
 
     use super::{
         ApiRecord, MAX_BODY_BYTES, active_in, cleanup_expired_in, covering, decode, emit,
-        parse_header, proxy_request, read_body, read_limited, save_in,
+        parse_header, prepare_in, proxy_request, read_body, read_limited, save_in,
     };
 
     fn scoped(secret: &str, not_after: i64, methods: &[&str], prefix: &str) -> ApiRecord {
@@ -663,5 +684,35 @@ mod tests {
         assert!(save_in(dir.path(), &changed).is_err());
         let secret = SecretName::try_from("svc".to_owned()).unwrap();
         assert_eq!(active_in(dir.path(), &secret, 100), [rec]);
+    }
+
+    #[test]
+    fn a_directory_that_takes_no_records_is_found_before_one_is_needed() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        prepare_in(dir.path()).unwrap();
+        assert_eq!(names_in(dir.path()), [""; 0], "nothing is left behind");
+        let mode = |m| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(m));
+        mode(0o500).unwrap();
+        let refused = prepare_in(dir.path()).unwrap_err().to_string();
+        mode(0o700).unwrap();
+        assert!(refused.contains("cannot create"), "{refused}");
+    }
+
+    /// The error comes after the record got its name, so `warden http` can use it.
+    #[test]
+    fn a_record_whose_directory_cannot_be_synced_is_whole_and_stays() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let rec = record("svc", 500);
+        let mode = |m| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(m));
+        // Files can be made in it, but it cannot be opened.
+        mode(0o300).unwrap();
+        let refused = save_in(dir.path(), &rec).unwrap_err().to_string();
+        mode(0o700).unwrap();
+        assert!(refused.contains("cannot sync"), "{refused}");
+        assert_eq!(active_in(dir.path(), &rec.secret, 100), [rec]);
     }
 }

@@ -13,7 +13,8 @@ use warden_broker_proto::{
     SessionLink, Window,
 };
 
-use super::{Pending, announce, not_granted, request_grant, resolve_context, used_or_revoked};
+use super::leftover::used_or_revoked;
+use super::{Pending, announce, not_granted, request_grant, resolve_context};
 use crate::client::{Client, fetch_info, require_permissions, require_scoped, scoped_or_refuse};
 use crate::config::Config;
 use crate::github_token;

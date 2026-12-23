@@ -172,11 +172,16 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
-- A `warden request api`, `signing` or `release` that fails after the owner approved (the
-  broker answers with another grant than the one asked for, or an API grant cannot be
-  recorded here) no longer leaves that grant live. A grant the request created is revoked;
-  one it did not create is left live, and the error names it with the command that revokes
-  it.
+- A `warden request api`, `signing` or `release` that is approved with another grant than
+  the one asked for now revokes that grant if the request created it. If the revoke fails,
+  the error says that the grant may still be live. A grant that the broker does not say the
+  request created is not revoked. In both cases the error names the grant and gives the
+  command that revokes it.
+- `warden request api` checks that it can record a grant on this machine before it asks the
+  owner. If recording still fails after the approval, the grant is left live, and the error
+  gives the commands that collect it and revoke it.
+- `warden request ssh` no longer revokes a grant of another kind that its request did not
+  create.
 - `warden`, `warden-server` and `warden-demo` no longer panic when their output cannot be
   written. A reader that leaves, as in `warden status | head -1`, ends the output quietly
   and the command finishes as usual. Any other failed write, as on a full disk, turns a

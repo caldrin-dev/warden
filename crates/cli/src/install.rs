@@ -102,7 +102,7 @@ pub(crate) async fn install_grant(
         u64::try_from(remaining)
             .ok()
             .filter(|s| *s > 0)
-            .context("the grant has already ended")?,
+            .context("the grant has already ended by this machine's clock")?,
     );
 
     let agent = agent::start(&grant.grant_id, lifetime)?;
