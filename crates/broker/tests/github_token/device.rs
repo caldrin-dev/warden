@@ -8,6 +8,7 @@ use warden_broker::testkit::github_app::minted_answer;
 use warden_broker::testkit::upstream::{Gate, Scripted};
 use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::Window;
+use warden_broker_proto::github_token::REPOSITORY_UNREACHABLE;
 
 const AGENT: &str = "build-agent";
 const REPO: &str = "example-owner/example-repo";
@@ -119,6 +120,92 @@ async fn failed_device_mint_releases_its_reservation_and_blocks_overlapping_refr
     ));
     assert_eq!(get().await.status, StatusCode::OK);
     assert_eq!(broker.audit_events("github_token_minted").len(), 1);
+}
+
+/// A call that waits for another's mint is told why that mint was refused. It neither
+/// mints itself nor spends one of the hour's mints.
+#[tokio::test]
+async fn a_waiting_call_gets_the_refusal_it_waited_for() {
+    let (broker, _, upstream) = super::configured_on_fake().await;
+    let state = broker.state();
+    warden_broker::agents::add_device(&state.pool, &state.audit, &AGENT.parse().unwrap())
+        .await
+        .unwrap();
+    let grant = super::approve(&broker, &upstream, AGENT, Window::D7).await;
+    for (answer, status, error) in [
+        (
+            Scripted::with_body(422, r#"{"message":"ghs_test_echoed is gone"}"#),
+            StatusCode::CONFLICT,
+            REPOSITORY_UNREACHABLE,
+        ),
+        (
+            Scripted::status(503),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "GitHub could not issue a token; try again later",
+        ),
+    ] {
+        let calls = super::github_calls(&upstream).len();
+        let refusals = broker.audit_events("github_token_refused").len();
+        let gate = Gate::new();
+        upstream.script_github_token(answer.held_by(&gate));
+        let get = || ask(&broker, REUSE, json!({"repository": REPO}));
+        let second = async {
+            let minting = u64::try_from(calls + 1).unwrap();
+            upstream.wait_for_github_token_calls(minting).await;
+            let release = async {
+                broker.wait_for_token_waiters(1).await;
+                gate.open();
+            };
+            tokio::join!(get(), release).0
+        };
+        let (first, second) = tokio::join!(get(), second);
+        for response in [first, second] {
+            assert_eq!(response.status, status, "{}", response.body);
+            assert_eq!(response.json()["error"], error);
+        }
+        assert_eq!(super::github_calls(&upstream).len(), calls + 1);
+        let refused = broker.audit_events("github_token_refused");
+        assert_eq!(refused.len(), refusals + 2, "{refused:?}");
+        for entry in &refused[refusals..] {
+            assert_eq!(entry["reason"], error);
+            assert_eq!(entry["grant_id"], grant);
+        }
+    }
+}
+
+/// A forced refresh that is refused says nothing about the token already held, which a
+/// call that waited for it gets, as one made a moment later would.
+#[tokio::test]
+async fn a_call_that_waited_for_a_refused_refresh_gets_the_usable_token() {
+    let (broker, _, upstream) = super::configured_on_fake().await;
+    let state = broker.state();
+    warden_broker::agents::add_device(&state.pool, &state.audit, &AGENT.parse().unwrap())
+        .await
+        .unwrap();
+    super::approve(&broker, &upstream, AGENT, Window::D7).await;
+    upstream.script_github_token(minted_answer(
+        "ghs_device_0123456789",
+        broker.clock.now() + 3600,
+        &[(1001, REPO)],
+    ));
+    let get = || ask(&broker, REUSE, json!({"repository": REPO}));
+    assert_eq!(get().await.status, StatusCode::OK);
+    let gate = Gate::new();
+    upstream.script_github_token(Scripted::status(503).held_by(&gate));
+    let reuse = async {
+        upstream.wait_for_github_token_calls(3).await;
+        let release = async {
+            broker.wait_for_token_waiters(1).await;
+            gate.open();
+        };
+        tokio::join!(get(), release).0
+    };
+    let refresh = ask(&broker, REFRESH, json!({"repository": REPO}));
+    let (refresh, reuse) = tokio::join!(refresh, reuse);
+    assert_eq!(refresh.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(reuse.status, StatusCode::OK, "{}", reuse.body);
+    assert_eq!(reuse.json()["token"], "ghs_device_0123456789");
+    assert_eq!(super::github_calls(&upstream).len(), 3);
 }
 
 /// Every answer from the device cache reads the App's item again, so that it follows

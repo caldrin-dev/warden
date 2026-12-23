@@ -741,6 +741,12 @@ fn check_ed25519(public_key: &str) -> Result<(), RequestError> {
     let key = ssh_key::PublicKey::from_openssh(public_key).map_err(|_| {
         RequestError::Rejected("public_key must be an OpenSSH ssh-ed25519 public key".to_owned())
     })?;
+    // A certificate reports its key's algorithm, and parses under that name too.
+    if key.key_data().certificate().is_some() {
+        return Err(RequestError::Rejected(
+            "public_key must be a plain ssh-ed25519 public key, not a certificate".to_owned(),
+        ));
+    }
     if key.algorithm() == ssh_key::Algorithm::Ed25519 {
         Ok(())
     } else {
