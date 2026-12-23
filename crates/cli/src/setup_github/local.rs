@@ -20,6 +20,7 @@
 
 use std::path::Path;
 use std::process::Command;
+use warden_broker_proto::output::println;
 
 use anyhow::{Context as _, Result, ensure};
 

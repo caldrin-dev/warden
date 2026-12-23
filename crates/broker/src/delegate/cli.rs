@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result};
 use clap::Subcommand;
 use sqlx::SqlitePool;
 use warden_broker_proto::DelegateName;
+use warden_broker_proto::output::{eprintln, println};
 
 use crate::requests::{Clock as _, SystemClock};
 use crate::server_cli::{open_audit, record_revocation};
