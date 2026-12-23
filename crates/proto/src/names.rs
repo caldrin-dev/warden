@@ -146,7 +146,7 @@ string_newtype!(UnixUser);
 /// like several lines, draw over its neighbours or show nothing. The stored value
 /// is trimmed.
 ///
-/// [`TryFrom`] and [`FromStr`](std::str::FromStr) apply all of these rules, for a
+/// [`TryFrom`] and [`FromStr`] apply all of these rules, for a
 /// goal written now. Deserializing applies only the rules of earlier versions (no
 /// control or Cf characters), so that a stored request still loads; whatever
 /// takes a goal from an agent checks it with

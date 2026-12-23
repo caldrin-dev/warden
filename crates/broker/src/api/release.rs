@@ -1,5 +1,5 @@
 //! The steps of a release: `POST /v1/release/tag` here, `POST /v1/release/manifest`
-//! in [`manifest`] and `POST /v1/release/publish` in [`publish`].
+//! in [`mod@manifest`] and `POST /v1/release/publish` in [`mod@publish`].
 //!
 //! Each step runs only under the release grant the agent holds for that release,
 //! looked up for every call. The order is the same for every step: find the grant

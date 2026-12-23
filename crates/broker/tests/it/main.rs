@@ -31,6 +31,8 @@ mod commit_signing_logs;
 #[cfg(test)]
 mod common;
 #[cfg(test)]
+mod database_unavailable;
+#[cfg(test)]
 mod delegate_auth;
 #[cfg(test)]
 mod delegate_cli;

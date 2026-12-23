@@ -8,6 +8,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- The owner gets a notification when a server has not been able to open its database for 5
+  minutes, as with a full disk or a damaged file, and once a day while that lasts. Such a server
+  now stays up, tries again every 15 s and starts once the database opens, where it used to exit
+  at once. While it waits it never creates a new database. What waiting does not help, such as a
+  database of a later version or a directory that others can write to, still ends it at once.
 - `warden setup git --undo`, with or without `--local`, and `warden setup github --undo` take
   the setup out again. They put back what setup replaced, leave what was changed since and say
   what they did. `setup git` now records in the same git configuration file what it replaced,

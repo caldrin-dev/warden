@@ -1066,6 +1066,37 @@ warden has not started. Docker and systemd leave it alone. A tool that restarts 
 its health check cuts the wait short, and each start can then notify you again: have it wait
 longer than an hour, or only alert you.
 
+### If the database cannot be opened
+
+A full disk, a damaged file, a file that another program keeps locked, wrong permissions, a volume
+that is not mounted or a wrong `WARDEN_DB_PATH` can keep warden from opening its database. It then
+does not start and nothing works, revoking included. It stays up and tries again every 15 s,
+notifies you once this has lasted 5 minutes and once a day while it lasts, and starts by itself once
+the database opens. Its own exits would otherwise make each restart notify you again. As with a
+server that waits for its log, `docker ps` shows the container as running and then unhealthy.
+
+1. Read the server's log, which has the reason.
+2. Repair the cause: free some space, stop the program that holds the lock, mount the volume, correct
+   the path, or give the file back to warden's user with mode 0600, with those next to it whose names
+   end in `-wal` and `-shm`.
+3. If the log says `file is not a database` or `database disk image is malformed`, stop warden, keep
+   a copy of `/data` and [restore a backup](#restoring-an-older-backup). Do not put a file in place
+   while warden is up: it could open one that is only half copied.
+
+Only the first try of a start creates a database. If the file is missing or empty later, warden waits
+for it, and the log says `there is no database at`. **Do not restart warden then unless you want a new,
+empty database**, without your agents, passkeys and grants. The other `warden-server` commands, except
+`doctor`, can create one too, so do not run them until your database is back. On a first installation
+whose disk was full, restart warden once there is room.
+
+These end the server at once, without a notification, because waiting does not help:
+
+- a database that a later version of warden has used, or that cannot be migrated: the log says
+  `applying database migrations`;
+- a `WARDEN_DB_PATH` that is a symbolic link, a directory or anything else that is not a file;
+- a directory that others can write to or that belongs to someone else, and a missing directory if it
+  is also that of the audience file, as `/data` is by default. warden checks this before each try.
+
 ### If the server says the database was damaged
 
 Before it serves anyone, the server checks that what every live grant and every pending request

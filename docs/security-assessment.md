@@ -1,5 +1,13 @@
 # Security assessment
 
+**2026-12-23, notice of a database that cannot be opened.** A server that cannot open its database,
+as with a full disk or a damaged file, now stays up, tries again every 15 s and notifies the owner
+after 5 minutes and daily while it lasts. Before, it exited and only its log said so. It serves
+nothing meanwhile. Each try repeats the checks of a start on the directories, and only the first can
+create a database, so that waiting cannot end in a server without the owner's agents, passkeys and
+grants. A restart still can, as before. What waiting does not help, such as a database of a later
+version, still ends the server without a notice. No rating changes.
+
 **2026-12-22, outcome of a publish.** The broker's publish step sets the
 approved tag itself. When GitHub does not confirm the publish, the broker reads
 the release again, so that a release that went out is recorded and compared with

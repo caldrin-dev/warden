@@ -12,7 +12,7 @@
 #
 # Groups:
 #   lint     fmt fuzz-lock reqwest demo plugin-version docs-blocks sign-release
-#            inner-allow clippy clippy-shipped doc
+#            inner-allow clippy clippy-shipped doc doc-private
 #   test     nextest doctest
 # Other checks:
 #   deny scripts crate-age dco zizmor
@@ -90,6 +90,9 @@ run() {
     # what is there only without that feature, nor sees that only test helpers use an item.
     clippy-shipped) CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --locked -- -D warnings ;;
     doc) RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked ;;
+    # Links in the docs of private items, which `doc` does not read. `doc` stays, as only it
+    # refuses a public item's link to a private one.
+    doc-private) RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked --document-private-items ;;
     # nextest runs the test binaries in parallel and lists every failure
     # (.config/nextest.toml: no fail-fast, no retries); it does not run doctests.
     nextest) cargo nextest run --workspace --all-features --locked ;;
@@ -117,11 +120,11 @@ checks=()
 for name in "$@"; do
   case "$name" in
     lint) checks+=(fmt fuzz-lock reqwest demo plugin-version docs-blocks sign-release inner-allow
-      clippy clippy-shipped doc) ;;
+      clippy clippy-shipped doc doc-private) ;;
     test) checks+=(nextest doctest) ;;
     fmt | fuzz-lock | reqwest | demo | plugin-version | docs-blocks | sign-release | \
-      inner-allow | clippy | clippy-shipped | doc | nextest | doctest | deny | advisories | \
-      scripts | crate-age | dco | zizmor) checks+=("$name") ;;
+      inner-allow | clippy | clippy-shipped | doc | doc-private | nextest | doctest | deny | \
+      advisories | scripts | crate-age | dco | zizmor) checks+=("$name") ;;
     *)
       echo "error: no such check: $name" >&2
       usage

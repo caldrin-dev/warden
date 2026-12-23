@@ -15,21 +15,38 @@ use warden_broker_proto::output::{self, Log, Stream, eprintln, println};
 
 use crate::audit::{AuditError, AuditLog, Standing};
 use crate::config::{Config, UrlTransport};
-use crate::private_files;
+use crate::private_files::{self, DirectoryState};
 use crate::requests::{
     self, AuditOutcome, Clock, NotStarted, StoredEntries, SystemClock, TRY_AGAIN, Teller, Trouble,
 };
+use crate::store;
 
 /// Longest a revocation command waits to open the audit log, which verifies
 /// all of it.
 const AUDIT_OPEN_WAIT: Duration = Duration::from_secs(30);
 
-/// What [`open_audit_or_tell`] waits for.
+/// How long the server cannot open its database before the owner is told.
+const DATABASE_PATIENCE: Duration = Duration::from_mins(5);
+
+/// How long after a notice about the database that a channel took the owner is told again.
+const DATABASE_TOLD_AGAIN: Duration = Duration::from_hours(24);
+
+/// How long after a notice about the database that no channel took it is tried again.
+const DATABASE_RETRY: Duration = Duration::from_hours(1);
+
+const DATABASE_UNAVAILABLE: &str = "\
+    warden has not started, because it cannot open its database. This began at least 5 \
+    minutes ago. Nothing works until it can, revoking included. SSH certificates and GitHub \
+    tokens already issued work until they end. The disk may be full, or the file may be \
+    missing, damaged, locked or unreadable. Look at the server's log, and follow \"If the database \
+    cannot be opened\" in docs/deployment.md.";
+
+/// What [`open_audit_or_tell`] and [`open_database_or_tell`] wait for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wait {
     /// The log to open. Cut short when it does, or fails to.
     ForOpening(Duration),
-    /// The time to open the log again.
+    /// The time to open the log or the database again.
     ToTryAgain(Duration),
 }
 
@@ -110,6 +127,103 @@ pub async fn open_audit(path: &Path, pool: &SqlitePool) -> Result<AuditLog> {
     AuditLog::open_with_database(path, pool)
         .await
         .with_context(|| format!("opening audit log {}", path.display()))
+}
+
+/// Make the data directory private if it is clearly warden's, and say what
+/// happened if not. Refuses to go on if someone else can replace the files in it,
+/// or in another directory that holds a file warden uses.
+async fn check_directories(config: &Config) -> Result<()> {
+    let directory = private_files::directory_of(&config.db_path);
+    let audit = config.audit_path.as_path();
+    let audience = config.audience_path.as_path();
+    let relay_key = config.relay.host_key_path.as_path();
+    let others = [audit, audience, relay_key];
+    let state = private_files::tighten_data_directory(&config.db_path, &others).await?;
+    match state {
+        DirectoryState::Tightened => {
+            tracing::info!(path = %directory.display(), "data directory set to mode 0700");
+        }
+        DirectoryState::Readable { reason } => tracing::warn!(
+            path = %directory.display(),
+            %reason,
+            "others can list the data directory, and warden did not change it: they can see \
+             its files' names and sizes, not their contents. warden-server doctor fails it"
+        ),
+        DirectoryState::Unchecked { reason } => tracing::warn!(
+            path = %directory.display(),
+            %reason,
+            "warden could not check the data directory's mode"
+        ),
+        DirectoryState::Private => {}
+    }
+    // The audit log's is checked when the log is opened, so that the owner is told.
+    private_files::check_directories(&[audience]).await?;
+    if config.relay.public_addr.is_some() {
+        private_files::check_directories(&[relay_key]).await?;
+    }
+    Ok(())
+}
+
+/// Open the database for the server. While it cannot be opened, the server stays up,
+/// tries again every few seconds and starts once it can. The owner is told through
+/// `teller` once that has lasted some minutes, and once a day after that.
+///
+/// It does not exit, because only this process knows when the owner was told: a
+/// supervisor would start another, which would tell them again.
+///
+/// Every try checks what a new start would. Only the first may create a database: a file
+/// that is missing later was moved away, or is on a volume that is not mounted, and a new
+/// one would have no agents, passkeys or grants.
+///
+/// Every wait goes through `pause`. `elapsed` says how long ago the start began, by a
+/// clock that nobody can set.
+///
+/// # Errors
+/// At once, without telling anyone, if someone else can replace the files in warden's
+/// directories, or if waiting does not help, as with the database of a later version or a
+/// path that is no file.
+pub async fn open_database_or_tell(
+    config: &Config,
+    teller: Teller<'_>,
+    pause: impl AsyncFn(Wait),
+    elapsed: impl Fn() -> Duration,
+) -> Result<SqlitePool> {
+    let mut tell_at = DATABASE_PATIENCE;
+    let mut first = true;
+    loop {
+        check_directories(config).await?;
+        let opened = if first {
+            store::open(&config.db_path).await
+        } else {
+            store::open_existing(&config.db_path).await
+        };
+        first = false;
+        let e = match opened {
+            Err(e) if store::may_open_later(&e) => e,
+            done => return done,
+        };
+        tracing::error!(
+            error = %format_args!("{e:#}"),
+            seconds = TRY_AGAIN.as_secs(),
+            "warden has not started: it cannot open its database. It stays up and tries again"
+        );
+        let waited = elapsed();
+        if waited >= tell_at {
+            let title = "warden: not started, database unavailable".to_owned();
+            let again = match teller.ring(title, DATABASE_UNAVAILABLE).await {
+                Ok(channel) => {
+                    tracing::warn!(channel, "told the owner of the database");
+                    DATABASE_TOLD_AGAIN
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "could not tell the owner of the database");
+                    DATABASE_RETRY
+                }
+            };
+            tell_at = waited + again;
+        }
+        pause(Wait::ToTryAgain(TRY_AGAIN)).await;
+    }
 }
 
 /// [`open_audit`] for the server, which does not start without its log, nor if someone

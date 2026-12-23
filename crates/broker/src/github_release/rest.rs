@@ -426,6 +426,10 @@ impl ReleaseClient<'_> {
     /// lists them. A name that is not a [`ReleaseTag`] is left out: only names
     /// that pass their pattern are returned.
     ///
+    /// GitHub lists the highest versions first. That is observed, not documented. In
+    /// another order, the previous release found here could be an older one, and the
+    /// comparison with it would show more changes, not fewer.
+    ///
     /// # Errors
     /// A [`GithubError`] when the list cannot be read.
     pub async fn release_tags(&self) -> Result<Vec<ReleaseTag>, GithubError> {
