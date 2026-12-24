@@ -50,8 +50,11 @@ async fn add_returns_wdn_key_and_stores_only_hash() {
     assert_eq!(stored, hex::encode(Sha256::digest(text.as_bytes())));
 
     // Inspect every persisted field, plus the private deployment marker.
-    let record:String = sqlx::query_scalar("SELECT row_to_json(a)::text FROM agents a WHERE name='bot'")
-        .fetch_one(&pool).await.unwrap();
+    let record: String =
+        sqlx::query_scalar("SELECT row_to_json(a)::text FROM agents a WHERE name='bot'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert!(!record.contains(&text));
     pool.close().await;
     for entry in std::fs::read_dir(dir.path()).unwrap() {

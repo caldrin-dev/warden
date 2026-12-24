@@ -139,6 +139,7 @@ fn serve(data: &Path, audience: &Path, relay_key: &Path, relay: bool) -> String 
     command
         .arg("serve")
         .env_clear()
+        .envs(warden_broker::testkit::postgres_env())
         .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
         .env("WARDEN_DB_PATH", data.join("warden.db"))
         .env("WARDEN_AUDIT_PATH", data.join("audit.jsonl"))

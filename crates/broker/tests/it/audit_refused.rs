@@ -698,6 +698,7 @@ impl Refused {
     fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_warden-server"));
         cmd.env_clear()
+            .envs(warden_broker::testkit::postgres_env())
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
             .env("WARDEN_DB_PATH", self.path("warden.db"))
             .env("WARDEN_AUDIT_PATH", self.path("audit.jsonl"))

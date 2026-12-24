@@ -14,13 +14,13 @@ use crate::common::automatic::{AGENT, enable, submit};
 /// foreign key.
 pub(super) async fn damage(broker: &TestBroker, sql: &'static str, id: &str) {
     let mut conn = broker.state().pool.acquire().await.unwrap();
-    sqlx::query("PRAGMA foreign_keys = OFF")
+    sqlx::query("SET session_replication_role = replica")
         .execute(&mut *conn)
         .await
         .unwrap();
     let changed = sqlx::query(sql).bind(id).execute(&mut *conn).await.unwrap();
     assert_eq!(changed.rows_affected(), 1, "{sql}");
-    sqlx::query("PRAGMA foreign_keys = ON")
+    sqlx::query("SET session_replication_role = origin")
         .execute(&mut *conn)
         .await
         .unwrap();

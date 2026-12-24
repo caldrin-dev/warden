@@ -406,6 +406,7 @@ async fn the_server_stays_up_until_it_is_stopped() {
     start.damage();
     let mut child = Command::new(env!("CARGO_BIN_EXE_warden-server"))
         .env_clear()
+        .envs(warden_broker::testkit::postgres_env())
         .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
         .envs(start.settings())
         .arg("serve")

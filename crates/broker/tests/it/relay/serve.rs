@@ -60,6 +60,7 @@ impl Server {
         // Only `cargo llvm-cov` sets this: without it, this process reports no coverage.
         cmd.arg("serve")
             .env_clear()
+            .envs(warden_broker::testkit::postgres_env())
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
             .env("WARDEN_DB_PATH", dir.join("warden.db"))
             .env("WARDEN_AUDIT_PATH", dir.join("audit.jsonl"))

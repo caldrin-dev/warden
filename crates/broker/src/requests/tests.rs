@@ -99,7 +99,7 @@ async fn ended_grants_are_the_listed_revoked_expired_or_missing_ones() {
     let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
     let mut conn = pool.acquire().await.unwrap();
     // Bare grant rows: their requests and agents do not matter here.
-    sqlx::query("PRAGMA foreign_keys = OFF")
+    sqlx::query("SET session_replication_role = replica")
         .execute(&mut *conn)
         .await
         .unwrap();

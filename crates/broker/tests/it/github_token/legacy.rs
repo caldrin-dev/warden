@@ -123,9 +123,9 @@ async fn startup_repeats_no_damaged_agent_name_and_passes_over_ended_grants() {
     let pool = &broker.state().pool;
     let mut conn = pool.acquire().await.unwrap();
     for damage in [
-        "PRAGMA foreign_keys = OFF",
+        "SET session_replication_role = replica",
         "UPDATE grants SET view = 'planted', agent = 'planted text'",
-        "PRAGMA foreign_keys = ON",
+        "SET session_replication_role = origin",
     ] {
         sqlx::query(damage).execute(&mut *conn).await.unwrap();
     }

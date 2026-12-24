@@ -333,7 +333,7 @@ async fn active_release_refuses_two_active_grants() {
     // The connection is detached, so that the pragma does not outlive the test's
     // write in the pool.
     let mut conn = h.broker.state().pool.acquire().await.unwrap().detach();
-    sqlx::query("PRAGMA foreign_keys = OFF")
+    sqlx::query("SET session_replication_role = replica")
         .execute(&mut conn)
         .await
         .unwrap();

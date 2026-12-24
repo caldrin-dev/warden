@@ -193,7 +193,7 @@ jobs:
           echo "WARDEN_TEST_BIND_MOUNT_SOURCE=$mounted/source.toml" >> "$GITHUB_ENV"
           echo "WARDEN_TEST_BIND_MOUNTED_FILE=$mounted/mounted.toml" >> "$GITHUB_ENV"
       - name: Run the tests with coverage
-        run: cargo llvm-cov nextest --workspace --all-features --locked --no-report
+        run: bash scripts/postgres-test.sh cargo llvm-cov nextest --workspace --all-features --locked --no-report
       # An explicit bash has pipefail on, so a broken report fails through the tee.
       - name: Report coverage
         shell: bash

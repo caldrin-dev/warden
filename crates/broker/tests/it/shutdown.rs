@@ -40,6 +40,7 @@ impl Server {
         let mut child = Command::new(env!("CARGO_BIN_EXE_warden-server"))
             .arg("serve")
             .env_clear()
+            .envs(warden_broker::testkit::postgres_env())
             // Only `cargo llvm-cov` sets this: without it, this process reports no coverage.
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
             .env("WARDEN_DB_PATH", dir.join("warden.db"))
