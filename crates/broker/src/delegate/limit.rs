@@ -49,10 +49,10 @@ struct Scope {
 
 impl Scope {
     fn valid(&self) -> bool {
-        let needs_id = matches!(
-            self.permission,
-            Permission::Github { .. } | Permission::Fetch {} | Permission::Push { .. }
-        );
+        let needs_id = match self.permission {
+            Permission::Github { .. } | Permission::Fetch {} | Permission::Push { .. } => true,
+            Permission::Api { .. } | Permission::Ssh { .. } | Permission::Commit {} => false,
+        };
         if self.repository_id.is_some() != needs_id || self.repository_id == Some(0) {
             return false;
         }
@@ -82,31 +82,8 @@ impl Scope {
             }
     }
 
-    fn covers(&self, request: &Intent, required: &str) -> bool {
-        self.project == request.project
-            && self.repository == request.repository
-            && match (&self.permission, &request.action) {
-                (Permission::Github { right }, Action::Github { .. }) => required == right,
-                (Permission::Fetch {}, Action::Fetch {})
-                | (Permission::Commit {}, Action::Commit {})
-                | (Permission::Push { .. }, Action::Push {}) => true,
-                (
-                    Permission::Api {
-                        secret,
-                        method,
-                        prefix,
-                    },
-                    Action::Api {
-                        secret: s,
-                        method: m,
-                        path,
-                    },
-                ) => secret == s && method == m && intent::under(path, prefix),
-                (Permission::Ssh { target, user }, Action::Ssh { target: t, user: u }) => {
-                    target == t && user == u
-                }
-                _ => false,
-            }
+    fn applies(&self, request: &Intent) -> bool {
+        self.project == request.project && self.repository == request.repository
     }
 }
 
@@ -232,14 +209,40 @@ pub(super) async fn authorized(
     let (revision,raw):(i64,String)=sqlx::query_as("SELECT revision,policy FROM delegate_limits l JOIN delegates d ON d.name=l.delegate WHERE l.delegate=? AND d.revoked IS NULL")
         .bind(name.as_str()).fetch_optional(&state.pool).await?.ok_or(Failure::Denied)?;
     let scopes = parse(raw.as_bytes()).ok_or(Failure::Unavailable)?;
-    let mut id = None;
-    for required in github_right(&request.action).unwrap_or("").split(',') {
-        let scope = scopes
-            .iter()
-            .find(|s| s.covers(request, required))
-            .ok_or(Failure::Denied)?;
-        id = scope.repository_id;
-    }
+    // parse ensures all scopes for a repository agree on its immutable ID.
+    let matching = scopes.iter().filter(|s| s.applies(request));
+    let require = |covers: &dyn Fn(&Permission) -> bool| {
+        matching
+            .clone()
+            .find(|s| covers(&s.permission))
+            .map(|s| s.repository_id)
+            .ok_or(Failure::Denied)
+    };
+    let id = match &request.action {
+        Action::Github { right, .. } => {
+            let mut id = None;
+            for required in right.split(',') {
+                id = require(&|p| matches!(p, Permission::Github { right } if right == required))?;
+            }
+            id
+        }
+        Action::Fetch {} => require(&|p| matches!(p, Permission::Fetch {}))?,
+        Action::Push {} => require(&|p| matches!(p, Permission::Push { .. }))?,
+        Action::Commit {} => require(&|p| matches!(p, Permission::Commit {}))?,
+        Action::Api {
+            secret,
+            method,
+            path,
+        } => require(&|p| {
+            matches!(p,
+            Permission::Api { secret: s, method: m, prefix }
+            if secret == s && method == m && intent::under(path, prefix))
+        })?,
+        Action::Ssh { target, user } => require(&|p| {
+            matches!(p,
+            Permission::Ssh { target: t, user: u } if target == t && user == u)
+        })?,
+    };
     Ok((revision, id))
 }
 
@@ -281,7 +284,7 @@ pub(super) fn github_right(action: &Action) -> Option<&str> {
         Action::Github { right, .. } => Some(right),
         Action::Fetch {} => Some("contents:read"),
         Action::Push {} => Some("contents:write"),
-        _ => None,
+        Action::Api { .. } | Action::Ssh { .. } | Action::Commit {} => None,
     }
 }
 
@@ -301,7 +304,8 @@ pub(super) async fn writable(
             .ok_or(Failure::Denied)?;
     let policy = parse(raw.as_bytes()).ok_or(Failure::Unavailable)?;
     if !policy.iter().any(|s| {
-        s.covers(i, "")
+        s.applies(i)
+            && matches!(i.action, Action::Push {})
             && matches!(&s.permission,Permission::Push{prefix} if branch.starts_with(prefix))
     }) {
         return Err(Failure::Denied);
@@ -340,7 +344,7 @@ pub(super) async fn destination(state: &AppState, intent: &Intent) -> Result<Str
             let key = backend.commit_signing_key_of_its_own().await?;
             Ok(key.policy()?.destination_digest())
         }
-        github => {
+        github @ (Action::Github { .. } | Action::Fetch {} | Action::Push {}) => {
             let owner = intent.repository.owner();
             let right = github_right(github).ok_or(Failure::Denied)?;
             let wanted = PermissionSet::parse(right).map_err(|_| Failure::Denied)?;

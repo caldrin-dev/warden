@@ -2,7 +2,7 @@
 //! The controller supplies "advertise" or "rpc\n" + the native packet bytes.
 //! It cannot choose headers, a URL or a different repository.
 use super::super::limit;
-use super::{Action, Entry, Failure, Use, github};
+use super::{Entry, Failure, Use, github};
 use crate::{
     AppState,
     github_app::InstallationToken,
@@ -264,12 +264,19 @@ async fn authorize(grant: &Use<'_>, data: &[u8], read: bool) -> Result<Installat
     Ok(token)
 }
 
-pub(super) async fn execute(grant: &Use<'_>, data: Bytes) -> Result<Stream, Failure> {
-    let read = matches!(grant.entry.intent.action, Action::Fetch {});
-    let service = if read {
-        "git-upload-pack"
-    } else {
-        "git-receive-pack"
+pub(super) enum Direction {
+    Fetch,
+    Push,
+}
+
+pub(super) async fn execute(
+    grant: &Use<'_>,
+    data: Bytes,
+    direction: Direction,
+) -> Result<super::Reply, Failure> {
+    let (read, service) = match direction {
+        Direction::Fetch => (true, "git-upload-pack"),
+        Direction::Push => (false, "git-receive-pack"),
     };
     let repo = &grant.entry.intent.repository;
     let advertise = data.as_ref() == b"advertise";
@@ -342,12 +349,12 @@ pub(super) async fn execute(grant: &Use<'_>, data: Bytes) -> Result<Stream, Fail
     {
         return Err(Failure::Denied);
     }
-    Ok(Stream {
+    Ok(super::Reply::Git(Box::new(Stream {
         response,
         token,
         encoded,
         media,
-    })
+    })))
 }
 
 enum Frame {

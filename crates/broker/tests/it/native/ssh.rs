@@ -96,6 +96,7 @@ async fn broker_logs_in_to_pinned_relay_and_certificate_hosts_without_exporting_
         );
         let out = use_once(&b, &key, &approved, command).await;
         assert_eq!(out.status, 200, "{mode:?} {}", out.body);
+        super::assert_outcome(&b, &approved, "ssh_exit_9");
         assert_eq!(
             out.json(),
             json!({"status":9,"stdout_b64":STANDARD.encode("input"),"stderr_b64":STANDARD.encode("diagnostic")})

@@ -164,6 +164,26 @@ Ordinary agent signature processing, controller decisions and long-running
 operations have separate body budgets. A controller shares the proxy and
 relay capacity limits and has its own usage counts under the broker limits.
 
+### Adding a service to the broker
+
+The envelope's `provider` identifies the launcher family. Add a service
+operation as a typed `Action` in `crates/broker/src/delegate/intent.rs`.
+Keep its authority in the operator's `Permission` and the backend's pinned
+destination in `limit.rs`. Validate the action, describe its resource for
+audit and check every required right against the same project and repository.
+A caller without a repository needs a new protocol design.
+
+Choose a body limit, capacity reservation, rolling budget and audit outcome
+in `profile.rs`. Git fetch, push and GitHub HTTP share the hourly `github`
+budget. The daily `api`, `ssh` and `commit` counters are separate. These
+names are persisted, so changing one would discard usage history.
+
+Dispatch the action to an adapter in `dispatch.rs`. Keep authentication,
+single-use consumption and revocation in the common path. The adapter must
+validate the exact payload against the approved action, recheck before
+sending, and return a bounded response without credentials. Test the
+operation through the controller routes, including refusal and revocation.
+
 ## Revocation and recovery
 
 Treat an invalid response, broken stream, unavailable broker or unknown
