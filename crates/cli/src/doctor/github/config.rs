@@ -25,7 +25,8 @@ pub(crate) enum Source {
 impl Source {
     fn parse(name: &str) -> Option<Self> {
         Some(match name {
-            "system" => Self::System,
+            // Apple's git reads a file of its own before the system's, and calls it "unknown".
+            "system" | "unknown" => Self::System,
             "global" => Self::Global,
             "local" => Self::Local,
             "worktree" => Self::Worktree,
@@ -333,4 +334,26 @@ pub(crate) fn includes(file: &str) -> Result<Vec<Include>, String> {
             overridden,
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_file_of_apples_git_counts_as_the_systems() {
+        let listed = "unknown\0file:/Library/git-core/gitconfig\0credential.helper\nosxkeychain\0\
+                      global\0file:/home/a/.gitconfig\0credential.helper\nstore\0";
+        let entries = parse(listed).unwrap();
+        let read: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.source, entry.value.as_str()))
+            .collect();
+        assert_eq!(
+            read,
+            [(Source::System, "osxkeychain"), (Source::Global, "store")]
+        );
+        assert!(entries[0].source < entries[1].source);
+        assert_eq!(parse(&listed.replace("unknown", "elsewhere")), None);
+    }
 }
