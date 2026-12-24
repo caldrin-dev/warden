@@ -6,14 +6,23 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-24
+
+This release has no migration, and 0.29.0 can open its data again. From a version before 0.29.0, first
+read [Upgrading](https://github.com/caldrin-dev/warden/blob/v0.30.0/docs/upgrading.md).
+
+**If you use the Claude Code plugin from GitHub,** run `warden setup claude` after upgrading the CLI: with a current
+Claude Code, earlier versions of that command failed, and the plugin stayed at an older version.
+
 ### Added
 
 - `warden-server doctor --check-github` asks GitHub, with reads only, whether it accepts the Apps,
   what their installations cover, and whether each release repository lists its key and protects its tags.
+  Without the flag, `doctor` says in one more line that it did not ask.
 - The CLI's archive holds the Claude Code plugin, and Homebrew installs it, in
   `$(brew --prefix warden)/share/warden/claude-plugin`. An account can load its hooks from there
   rather than from a checkout, and `brew upgrade` updates them. `docs/agent-usage.md` says how to
-  switch and how to go back.
+  switch, and how to go back, which has to happen before going back to 0.29.0.
 
 ### Changed
 
@@ -36,7 +45,8 @@ All notable changes to this project are recorded here. The format follows
 - `warden setup claude` no longer moves a plugin that follows a local folder, such as Homebrew's or a
   checkout, back to GitHub: it changes nothing, names the folder and exits with an error. The new
   `--github` flag replaces the folder. `--dry-run` now looks at where the plugin comes from and prints
-  the commands that would run.
+  the commands that would run. The command now needs a Claude Code whose `claude plugin list` and
+  `claude plugin marketplace list` know `--json`, and changes nothing with an older one.
 - `warden setup git` and `warden setup github` record the stable link in a Homebrew prefix below a private
   directory (mode 0700), not the versioned path behind it, which stops working at the next upgrade.
 - The local demo no longer sends a browser or an agent to another program that has the same port on `::1`.

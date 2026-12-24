@@ -8,6 +8,24 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading to 0.30.0
+
+This is what changes from 0.29.0. If you come from an older version, first read
+[Upgrading to 0.29.0](#upgrading-to-0290). The steps are in [Upgrade the server](#upgrade-the-server)
+and [Upgrade the CLI](#upgrade-the-cli).
+
+- **No migration.** 0.29.0 can open the data again, and the server and the CLI can be upgraded in either
+  order. Before going back on a machine whose Claude Code plugin loads from Homebrew's folder,
+  [switch the account back](agent-usage.md#the-plugin-from-homebrew): 0.29.0 has no such folder, and
+  the hooks would stop without a word.
+- **The Claude Code plugin needs `warden setup claude` once more**, after the CLI's upgrade, unless it
+  follows a local folder. With a current Claude Code, the command of earlier versions failed and left
+  the plugin at an older version. [What it does now](agent-usage.md#the-claude-code-plugin).
+- **Homebrew also installs the plugin.** An account can
+  [load it from there](agent-usage.md#the-plugin-from-homebrew), and `brew upgrade` then updates both.
+- `warden-server doctor --check-github` asks GitHub about your Apps and release protection. It is off
+  unless you give the flag. [What it checks](configuration.md#checking-a-setup).
+
 ## Upgrading to 0.29.0
 
 This is what changes from 0.28.0. If you come from an older version, first read

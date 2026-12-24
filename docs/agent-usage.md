@@ -87,7 +87,7 @@ Set `version` to the release you picked. `platform` is `linux-amd64`, `linux-arm
 need `publisher=pecheriere`.
 
 ```sh
-version=0.29.0
+version=0.30.0
 publisher=caldrin-dev
 platform=linux-amd64
 file="warden-$version-$platform.tar.gz"
@@ -114,7 +114,7 @@ repository, so install the next release's package yourself. The file is
 Releases up to 0.22.0 need `publisher=pecheriere`.
 
 ```sh
-version=0.29.0
+version=0.30.0
 publisher=caldrin-dev
 file="warden_${version}_amd64.deb"
 curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
@@ -130,7 +130,7 @@ The packages hold only the CLI. They are not signed with a package key, so
 On another platform, build the CLI from source with Rust 1.100 or later:
 
 ```sh
-cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.29.0 warden-broker-cli
+cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.30.0 warden-broker-cli
 ```
 
 For an older release without binaries, substitute that release's tag.
@@ -1584,8 +1584,9 @@ turned the plugin off for your user, it ends with `claude plugin disable warden@
 --scope user`. When there is nothing to replace, a plugin that is off is only
 updated, not installed again.
 
-It works at user scope only. A plugin installed just for a project is replaced by one for
-your user, so its hooks then run in every project. A marketplace that only a project's
+It works at user scope only. If the plugin was installed just for a project, it is
+installed for your user too, or instead when the marketplace is replaced, so its hooks then run
+in every project. A marketplace that only a project's
 settings declare, at another tag, makes the removal fail with `not declared in user
 settings`: nothing has changed then, and the tag has to be changed in that project.
 
