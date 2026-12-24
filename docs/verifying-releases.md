@@ -72,13 +72,14 @@ curl -fsSL https://raw.githubusercontent.com/caldrin-dev/homebrew-tap/main/relea
 today's, which no longer holds the key that signed it:
 
 ```sh
+version=0.12.0
 curl -fsSL "https://raw.githubusercontent.com/caldrin-dev/warden/v$version/docs/release-signers" -o release-signers
 ```
 
 Those releases use the identity `pecheriere@users.noreply.github.com` in the commands
 below. Releases made through warden's release steps, from 0.13.0 on, use `warden-release`,
 which is the form the commands show. Do not verify a release from 0.13.0 on with the older
-identity: files up to 0.28.0 list both keys.
+identity: the files at the tags from 0.13.0 to 0.28.0 list both keys.
 
 **There is no source for this key off GitHub yet.** The file, the account and this
 page are all on GitHub, so a compromise of GitHub could change them together, and
