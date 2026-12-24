@@ -44,6 +44,12 @@ impl Action {
                 budget: Budget::Github,
                 outcome: Outcome::GitStream,
             },
+            Self::Nomad { .. } => Profile {
+                body_limit: 2,
+                admission: Admission::Proxy,
+                budget: Budget::Api,
+                outcome: Outcome::Http,
+            },
             Self::Api { .. } => Profile {
                 body_limit: 2 * 1024 * 1024,
                 admission: Admission::Proxy,

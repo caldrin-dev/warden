@@ -19,6 +19,9 @@ use crate::requests::{StoredEntries, begin, revocation::commit_with_entries};
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Permission {
+    Nomad {
+        request: intent::NomadRequest,
+    },
     Github {
         right: String,
     },
@@ -51,7 +54,10 @@ impl Scope {
     fn valid(&self) -> bool {
         let needs_id = match self.permission {
             Permission::Github { .. } | Permission::Fetch {} | Permission::Push { .. } => true,
-            Permission::Api { .. } | Permission::Ssh { .. } | Permission::Commit {} => false,
+            Permission::Nomad { .. }
+            | Permission::Api { .. }
+            | Permission::Ssh { .. }
+            | Permission::Commit {} => false,
         };
         if self.repository_id.is_some() != needs_id || self.repository_id == Some(0) {
             return false;
@@ -68,7 +74,7 @@ impl Scope {
                     intent::method(method) && intent::path(prefix)
                 }
                 Permission::Ssh { user, .. } => user.as_str() != "root",
-                Permission::Commit {} | Permission::Fetch {} => true,
+                Permission::Nomad { .. } | Permission::Commit {} | Permission::Fetch {} => true,
                 Permission::Push { prefix } => {
                     prefix.ends_with('/')
                         && !prefix.starts_with('/')
@@ -219,6 +225,9 @@ pub(super) async fn authorized(
             .ok_or(Failure::Denied)
     };
     let id = match &request.action {
+        Action::Nomad { request } => {
+            require(&|p| matches!(p, Permission::Nomad { request: allowed } if allowed == request))?
+        }
         Action::Github { right, .. } => {
             let mut id = None;
             for required in right.split(',') {
@@ -284,7 +293,7 @@ pub(super) fn github_right(action: &Action) -> Option<&str> {
         Action::Github { right, .. } => Some(right),
         Action::Fetch {} => Some("contents:read"),
         Action::Push {} => Some("contents:write"),
-        Action::Api { .. } | Action::Ssh { .. } | Action::Commit {} => None,
+        Action::Nomad { .. } | Action::Api { .. } | Action::Ssh { .. } | Action::Commit {} => None,
     }
 }
 
@@ -318,6 +327,13 @@ pub(super) async fn writable(
 pub(super) async fn destination(state: &AppState, intent: &Intent) -> Result<String, Failure> {
     let backend = state.backend.as_ref();
     match &intent.action {
+        Action::Nomad { request } => {
+            let target = backend.nomad_target(&request.target).await?;
+            if request.namespace != target.namespace || request.job != target.job {
+                return Err(Failure::Denied);
+            }
+            Ok(target.destination)
+        }
         Action::Api {
             secret,
             method,

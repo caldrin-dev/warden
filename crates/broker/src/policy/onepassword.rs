@@ -41,6 +41,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 mod item_probe;
 mod items;
 mod listing;
+mod nomad;
 mod one_list;
 mod probe;
 mod release;
@@ -633,6 +634,10 @@ fn check_id(id: &str) -> Result<(), PolicyError> {
 
 #[async_trait]
 impl SecretBackend for OnePasswordConnect {
+    async fn nomad_target(&self, name: &TargetName) -> Result<super::NomadTarget, PolicyError> {
+        self.read_nomad(name).await
+    }
+
     async fn ssh_target(&self, name: &TargetName) -> Result<SshTarget, PolicyError> {
         self.target_item(name)
             .await

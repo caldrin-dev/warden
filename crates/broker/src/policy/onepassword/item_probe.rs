@@ -1,4 +1,4 @@
-//! Doctor's reading of every SSH target and API secret item, by the rules a request
+//! Doctor's reading of SSH, API and Nomad items, by the rules a request
 //! reads them by. Relay credentials and secret values are read to be validated, and
 //! dropped.
 
@@ -9,7 +9,7 @@ use warden_broker_proto::{SecretName, TargetName};
 use super::{API_TAG, ItemSummary, OnePasswordConnect, TARGET_TAG, invalid, with_tag};
 use crate::policy::{Listing, PolicyError};
 
-/// What doctor found in the SSH target and API secret items. No text holds a field's
+/// What doctor found in SSH, API and Nomad items. No text holds a field's
 /// value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItemsProbe {
@@ -17,6 +17,8 @@ pub struct ItemsProbe {
     pub targets: usize,
     /// Valid API secret items.
     pub api_secrets: usize,
+    /// Valid native Nomad items.
+    pub nomad: usize,
     /// What is wrong, each naming the item and the field.
     pub problems: Vec<String>,
     /// What Connect could not answer for, so that nothing is known of it.
@@ -31,6 +33,7 @@ const TAG_PREFIX: &str = "warden:";
 
 #[derive(Clone, Copy)]
 enum Kind {
+    Nomad,
     Target,
     ApiSecret,
 }
@@ -38,6 +41,7 @@ enum Kind {
 impl Kind {
     const fn tag(self) -> &'static str {
         match self {
+            Self::Nomad => super::nomad::TAG,
             Self::Target => TARGET_TAG,
             Self::ApiSecret => API_TAG,
         }
@@ -45,7 +49,7 @@ impl Kind {
 }
 
 impl OnePasswordConnect {
-    /// Read and validate every SSH target and API secret item.
+    /// Read and validate every SSH, API and Nomad item.
     pub async fn probe_items(&self) -> ItemsProbe {
         let mut probe = ItemsProbe::default();
         let items = match self.summaries().await {
@@ -60,6 +64,7 @@ impl OnePasswordConnect {
             .filter(|i| i.withdrawn() == Some(true))
             .filter(|i| i.tags.iter().any(|tag| tag.starts_with(TAG_PREFIX)))
             .count();
+        probe.nomad = self.probe_kind(Kind::Nomad, &items, &mut probe).await;
         probe.targets = self.probe_kind(Kind::Target, &items, &mut probe).await;
         probe.api_secrets = self.probe_kind(Kind::ApiSecret, &items, &mut probe).await;
         probe
@@ -119,6 +124,10 @@ impl OnePasswordConnect {
         let bad_title =
             |e: warden_broker_proto::ParseError| invalid(shown, "title", &e.to_string());
         let listing = match kind {
+            Kind::Nomad => {
+                let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;
+                return self.read_nomad_item(&name, id).await.map(drop);
+            }
             Kind::Target => {
                 let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;
                 self.read_target_item(&name, id).await?.0.listing

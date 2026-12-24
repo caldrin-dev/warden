@@ -1,4 +1,4 @@
-//! Doctor's check of the SSH target and API secret items in 1Password.
+//! Doctor's checks of SSH, API and Nomad items in 1Password.
 
 use warden_broker_proto::doctor::Check;
 
@@ -42,8 +42,8 @@ pub(super) fn check(probe: Option<ItemsProbe>) -> Check {
     Check::pass(
         NAME,
         format!(
-            "{} SSH target item(s) and {} API secret item(s), all valid{withdrawn}",
-            probe.targets, probe.api_secrets
+            "{} SSH target item(s) and {} API secret item(s), {} Nomad target(s), all valid{withdrawn}",
+            probe.targets, probe.api_secrets, probe.nomad
         ),
     )
 }
@@ -60,6 +60,7 @@ mod tests {
         ItemsProbe {
             targets: 1,
             api_secrets: 2,
+            nomad: 0,
             problems: owned(problems),
             unread: owned(unread),
             withdrawn: 0,

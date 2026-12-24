@@ -243,13 +243,38 @@ impl HttpsUpstream {
     /// # Panics
     /// If certificate generation, TLS setup or binding fails.
     pub async fn start() -> Self {
+        Self::serve(None).await
+    }
+
+    /// Require a client certificate signed by the given test CA.
+    ///
+    /// # Panics
+    /// If the CA cannot be loaded or the TLS listener cannot start.
+    pub async fn with_client_ca(ca: CertificateDer<'static>) -> Self {
+        let mut roots = tokio_rustls::rustls::RootCertStore::empty();
+        roots.add(ca).expect("client CA");
+        let verifier = tokio_rustls::rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(aws_lc_rs::default_provider()),
+        )
+        .build()
+        .expect("client verifier");
+        Self::serve(Some(verifier)).await
+    }
+
+    async fn serve(
+        verifier: Option<Arc<dyn tokio_rustls::rustls::server::danger::ClientCertVerifier>>,
+    ) -> Self {
         let (ca_pem, chain, key) = certificates();
         let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
             .with_safe_default_protocol_versions()
-            .expect("TLS versions")
-            .with_no_client_auth()
-            .with_single_cert(chain, key)
-            .expect("TLS server certificate");
+            .expect("TLS versions");
+        let config = match verifier {
+            None => config.with_no_client_auth(),
+            Some(v) => config.with_client_cert_verifier(v),
+        }
+        .with_single_cert(chain, key)
+        .expect("TLS server certificate");
         let acceptor = TlsAcceptor::from(Arc::new(config));
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await

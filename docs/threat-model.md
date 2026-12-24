@@ -86,6 +86,14 @@ never receive this credential. The controller cannot authorize another
 agent's request or retrieve upstream keys. The target user's effective SSH
 privileges include any elevation granted by the remote host.
 
+For [Nomad](native-controller.md#nomad), trust the operator controlling the
+cluster, server CA and job definitions. The broker restricts each action
+to an exact namespace and job. The underlying ACL can cover a whole
+namespace. A template administrator can change what an approved job name
+runs. Keep installation authority separate and use immutable job names.
+Revocation cannot undo a dispatch. The broker holds a dedicated ACL and
+client identity, so compromising its host can expose both.
+
 | Actor | Trust |
 |---|---|
 | Owner (phone, workstation) | Root of trust. Holds the passkey. Edits the 1Password vault. |

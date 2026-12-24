@@ -156,6 +156,28 @@ may name a narrower `--path` under the item's prefix. List a method in the
 item only if some task needs it; the owner still sees on the approval page
 whether each request can modify.
 
+## Nomad target
+
+For a [native controller](native-controller.md#nomad) only. Create one item
+per target with the sole Warden tag `warden:nomad`. The title, namespace
+and job each use a lowercase letter or digit followed by up to 31 lowercase
+letters, digits or hyphens. Use one field per label.
+
+| Label | Value |
+| --- | --- |
+| `origin` | Canonical HTTPS origin such as `https://scheduler.example.net:4646`, without a trailing slash. |
+| `namespace` | Exact namespace, for example `build`. |
+| `job` | Fixed job ID, for example `runner`. |
+| `ca_pem` | Dedicated PEM trust roots for the Nomad server. |
+| `identity_pem` | Concealed client certificate chain and private key in PEM format. |
+| `token` | Concealed Nomad client ACL secret ID in UUID form. Never use a management token. |
+
+Use separate credentials per trust domain and grant only the needed
+[namespace capabilities](https://developer.hashicorp.com/nomad/docs/secure/acl/policies).
+Do not reuse these credentials for API secrets. Doctor checks item structure
+and TLS configuration locally. It cannot verify the ACL rights or contact
+the cluster on your behalf.
+
 ## Commit signing key
 
 Tag: `warden:commit-signing`. Optional: with no such item, commit signing is off. More

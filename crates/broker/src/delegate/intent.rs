@@ -14,6 +14,9 @@ pub(super) enum Provider {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Action {
+    Nomad {
+        request: NomadRequest,
+    },
     Github {
         method: String,
         path: String,
@@ -105,6 +108,31 @@ pub(super) fn under(p: &str, prefix: &str) -> bool {
             .is_some_and(|suffix| prefix.ends_with('/') || suffix.starts_with('/'))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NomadRequest {
+    pub target: TargetName,
+    pub namespace: TargetName,
+    pub job: TargetName,
+    pub operation: NomadOperation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum NomadOperation {
+    Status,
+    Dispatch,
+}
+
+impl NomadOperation {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::Dispatch => "dispatch",
+        }
+    }
+}
+
 impl Action {
     pub(super) fn valid(&self, repo: &RepoName) -> bool {
         match self {
@@ -119,11 +147,22 @@ impl Action {
             Self::Api {
                 method: m, path: p, ..
             } => path(p) && method(m),
-            Self::Fetch {} | Self::Push {} | Self::Ssh { .. } | Self::Commit {} => true,
+            Self::Nomad { .. }
+            | Self::Fetch {}
+            | Self::Push {}
+            | Self::Ssh { .. }
+            | Self::Commit {} => true,
         }
     }
     pub(super) fn resource(&self) -> String {
         match self {
+            Self::Nomad { request } => format!(
+                "nomad {} {}/{} {}",
+                request.target,
+                request.namespace,
+                request.job,
+                request.operation.label()
+            ),
             Self::Github { right, .. } => format!("github {right}"),
             Self::Api { secret, method, .. } => format!("api {secret} {method}"),
             Self::Ssh { target, user } => format!("ssh {target} {user}"),
