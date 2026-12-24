@@ -654,6 +654,21 @@ request github` drops the cached tokens of those repositories, so the next token
 the grants as they are now; a plain token still holds the default set, and the extras reach a
 token only when named (see below).
 
+**The owner can approve only part of the request**, and leave out repositories or permissions. The
+command still exits 0, because you can use the grant for the rest:
+
+```text
+approved in part: grant <id> until <time>
+not granted: example-owner/repo-b; workflows:write
+The owner left these out. Do not ask for them again or work around it, and do not run git or gh there; say what you cannot do.
+```
+
+`warden status` shows `not granted: …` with the grant. `git` or `gh` in a repository that was
+left out asks the owner again, so do not run them there. If this command joined a request that was
+already waiting, it gets that request's answer, in part or not. What was left out stays out when
+the owner renews the grant. A `warden` older than this feature can lose permissions but not
+repositories, and it does not print what is missing.
+
 **A sensitive extra** (`administration`, `workflows`, `secrets`, `environments`,
 `dependabot_secrets`, `repository_hooks`, `actions_variables` or an `organization_*` permission) lets whoever holds the token change
 what runs with the repository's credentials or keep access after the grant ends.

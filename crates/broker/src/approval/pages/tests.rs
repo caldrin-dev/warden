@@ -8,6 +8,7 @@
 mod accessibility;
 mod approve_page;
 mod automatic_fixtures;
+mod choose_page;
 mod damaged_page;
 mod format;
 mod github_extras_page;
@@ -205,6 +206,7 @@ fn active(n: u8, request: CreateRequest, access: GrantAccess) -> ActiveGrant {
         not_before: NOW - 300,
         not_after: NOW + 1800,
         release: None,
+        withheld: None,
         auto_approved: false,
         automatic_rule: None,
     }
@@ -527,6 +529,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .into_iter()
         .chain(github_fixtures::github_token_pages())
         .chain(github_fixtures::github_extras_pages())
+        .chain(choose_page::choose_pages())
         .chain(release_fixtures::release_pages())
         .chain(longest_fingerprint_pages())
         .chain(automatic_pages())

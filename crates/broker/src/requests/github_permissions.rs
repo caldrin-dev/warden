@@ -13,6 +13,10 @@ use warden_broker_proto::{Access, GrantAccess, Id};
 use super::{RequestError, Requests};
 use crate::policy::GithubPermissionPolicy;
 
+/// Why a renewal is not made when it would ask for nothing.
+const NOTHING_TO_RENEW: &str = "you left out of this grant all that the default permissions now \
+                                hold, so there is nothing to renew; the agent can ask again";
+
 /// The permissions a GitHub token request was created with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredPermissions {
@@ -22,6 +26,11 @@ pub struct StoredPermissions {
     /// The extras the default did not cover then, in name order, never
     /// `metadata:read`.
     pub beyond_default: Vec<Permission>,
+    /// What a renewal does not ask for, in name order, because the owner left it out of
+    /// the grant it renews or of one before that: at the level asked then, and whether the
+    /// default has the name or not, as it may have it at a later renewal. None has the
+    /// name of one in `full`.
+    pub left_out_before: Vec<Permission>,
 }
 
 impl StoredPermissions {
@@ -32,6 +41,7 @@ impl StoredPermissions {
         Self {
             full: PermissionSet::legacy(),
             beyond_default: Vec::new(),
+            left_out_before: Vec::new(),
         }
     }
 }
@@ -83,14 +93,19 @@ pub(super) fn not_allowed_text(refused: &Permission, policy: &GithubPermissionPo
 /// Columns for binding a grant to the independent records of its approval.
 macro_rules! snapshot {
     () => {
-        "SELECT (SELECT permissions FROM github_permissions WHERE request_id = grants.request_id) AS approved_github, \
-         (SELECT json_extract(body, '$.access.extra_permissions') FROM requests WHERE id = grants.request_id) AS approved_extras, "
+        concat!(
+            "SELECT (SELECT permissions FROM github_permissions WHERE request_id = grants.request_id) AS approved_github, \
+             (SELECT json_extract(body, '$.access.extra_permissions') FROM requests WHERE id = grants.request_id) AS approved_extras, ",
+            $crate::requests::trimmed::approved_part!()
+        )
     };
 }
 pub(super) use snapshot;
 
-/// New syntax must never make a changed grant usable. Only grants predating
-/// configurable permissions have no snapshot, and those have no extras.
+/// New syntax must never make a changed grant usable. A grant approved in part is
+/// compared with the record of that, any other with what was asked. Only grants predating
+/// configurable permissions have no snapshot, and those have no extras. What was left out
+/// must be readable too: a renewal and the choice of a grant to mint with go by it.
 pub(super) fn validate_snapshot(row: &SqliteRow) -> Result<(), RequestError> {
     let view: String = row.try_get("view")?;
     let GrantAccess::GithubToken(grant) = super::stored_view(&view)?.access else {
@@ -102,14 +117,17 @@ pub(super) fn validate_snapshot(row: &SqliteRow) -> Result<(), RequestError> {
     let extras = super::github_extras_of(&grant)?;
     let approved = row.try_get::<Option<String>, _>("approved_github")?;
     let requested = row.try_get::<Option<String>, _>("approved_extras")?;
+    let in_part = super::trimmed::validate(row, &grant, approved.as_deref(), requested.as_deref())?;
+    super::trimmed::never_granted(row)?;
+    if in_part {
+        return Ok(());
+    }
     let matches = match approved {
         Some(text) => text == grant.permissions.as_str(),
         None => full == PermissionSet::legacy() && extras.is_none(),
     };
     if !matches || requested != extras.as_ref().map(ToString::to_string) {
-        return Err(RequestError::Corrupt(
-            "GitHub grant differs from its approval".into(),
-        ));
+        return Err(super::choice::differs());
     }
     Ok(())
 }
@@ -148,6 +166,7 @@ pub(super) fn full_set(
         return Ok(StoredPermissions {
             full: default.clone(),
             beyond_default: Vec::new(),
+            left_out_before: Vec::new(),
         });
     };
     let full = default.union(extras);
@@ -160,6 +179,46 @@ pub(super) fn full_set(
     Ok(StoredPermissions {
         full,
         beyond_default,
+        left_out_before: Vec::new(),
+    })
+}
+
+/// The permissions of `default`, at its level, whose name is one in `left_out`: what a
+/// renewal goes without, and what its page tells of the owner's earlier choices.
+pub(super) fn left_out_of_default(
+    default: &PermissionSet,
+    left_out: &[Permission],
+) -> Vec<Permission> {
+    default
+        .iter()
+        .filter(|p| left_out.iter().any(|left| left.name() == p.name()))
+        .collect()
+}
+
+/// What a renewal asks for: `default` and `extras`, those of the grant, without
+/// `left_out`, what the owner left out on the way to that grant. It is left out by name:
+/// neither a level the owner changed since nor an extra that has joined the default brings
+/// it back. All of it is kept with the request, also what `default` does not hold now, for
+/// the renewals after this one.
+///
+/// # Errors
+/// [`RequestError::Rejected`] when that leaves nothing of the default and there are no
+/// extras.
+fn renewal_set(
+    default: &PermissionSet,
+    extras: Option<&PermissionSet>,
+    left_out: &[Permission],
+) -> Result<StoredPermissions, RequestError> {
+    let without = left_out_of_default(default, left_out);
+    let kept: Vec<Permission> = default.iter().filter(|p| !without.contains(p)).collect();
+    let names = kept.iter().map(Permission::name).collect();
+    let set = full_set(&super::choice::only(default, &names)?, extras)?;
+    if set.full.is_only_metadata() && !default.is_only_metadata() {
+        return Err(RequestError::Rejected(NOTHING_TO_RENEW.to_owned()));
+    }
+    Ok(StoredPermissions {
+        left_out_before: left_out.to_vec(),
+        ..set
     })
 }
 
@@ -201,42 +260,55 @@ fn corrupt(id: &Id, what: &str) -> RequestError {
     RequestError::Corrupt(format!("the stored permissions of request {id}: {what}"))
 }
 
-/// Read `full` and `beyond_default` as [`store`] wrote them for request `id`. Each
-/// must be in its written form, and every extra must be in the full set.
-fn parse_stored(id: &Id, full: &str, beyond: &str) -> Result<StoredPermissions, RequestError> {
+/// Read a list as [`written`] writes it: in name order, each name once, and never
+/// `metadata`. `None` for any other text.
+pub(super) fn parse_list(text: &str) -> Option<Vec<Permission>> {
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    let list = text
+        .split(',')
+        .map(|entry| entry.parse::<Permission>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    let ordered = list.windows(2).all(|pair| pair[0].name() < pair[1].name());
+    (ordered && written(&list) == text && list.iter().all(|p| p.name() != "metadata"))
+        .then_some(list)
+}
+
+/// Read what is left out of a renewal that asks for `asked`, as [`store`] wrote it. `None`
+/// for any other text, or when one has the name of one asked for.
+pub(super) fn parse_left_out(text: &str, asked: &PermissionSet) -> Option<Vec<Permission>> {
+    parse_list(text).filter(|list| {
+        !asked
+            .iter()
+            .any(|p| list.iter().any(|left| left.name() == p.name()))
+    })
+}
+
+/// Read `full`, `beyond_default` and `left_out` as [`store`] wrote them for request `id`.
+/// Each must be in its written form, every extra must be in the full set, and nothing left
+/// out may be.
+fn parse_stored(
+    id: &Id,
+    full: &str,
+    beyond: &str,
+    left_out: &str,
+) -> Result<StoredPermissions, RequestError> {
     let set = PermissionSet::parse(full).map_err(|e| corrupt(id, &e.to_string()))?;
     if set.to_string() != full {
         return Err(corrupt(id, "the set is not in its written form"));
     }
-    let beyond_default = if beyond.is_empty() {
-        Vec::new()
-    } else {
-        beyond
-            .split(',')
-            .map(|entry| {
-                entry
-                    .parse::<Permission>()
-                    .map_err(|e| corrupt(id, &e.to_string()))
-            })
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    let ordered = beyond_default
-        .windows(2)
-        .all(|pair| pair[0].name() < pair[1].name());
-    if !ordered
-        || set
-            .sensitive()
-            .any(|permission| !beyond_default.contains(&permission))
-        || written(&beyond_default) != beyond
-        || beyond_default
-            .iter()
-            .any(|p| p.name() == "metadata" || !set.covers(p))
-    {
-        return Err(corrupt(id, "the extras are not in the set's written form"));
-    }
+    let beyond_default = parse_list(beyond)
+        .filter(|list| {
+            list.iter().all(|p| set.covers(p)) && set.sensitive().all(|p| list.contains(&p))
+        })
+        .ok_or_else(|| corrupt(id, "the extras are not in the set's written form"))?;
+    let left_out_before = parse_left_out(left_out, &set)
+        .ok_or_else(|| corrupt(id, "what is left out is not in its written form"))?;
     Ok(StoredPermissions {
         full: set,
         beyond_default,
+        left_out_before,
     })
 }
 
@@ -247,12 +319,13 @@ pub(super) async fn store(
     permissions: &StoredPermissions,
 ) -> Result<(), RequestError> {
     sqlx::query(
-        "INSERT INTO github_permissions (request_id, permissions, beyond_default) \
-         VALUES (?, ?, ?)",
+        "INSERT INTO github_permissions (request_id, permissions, beyond_default, left_out) \
+         VALUES (?, ?, ?, ?)",
     )
     .bind(id.as_str())
     .bind(permissions.full.to_string())
     .bind(written(&permissions.beyond_default))
+    .bind(written(&permissions.left_out_before))
     .execute(conn)
     .await?;
     Ok(())
@@ -267,7 +340,8 @@ impl Requests {
     /// failures.
     pub async fn stored_permissions(&self, id: &Id) -> Result<StoredPermissions, RequestError> {
         let Some(row) = sqlx::query(
-            "SELECT permissions, beyond_default FROM github_permissions WHERE request_id = ?",
+            "SELECT permissions, beyond_default, left_out FROM github_permissions \
+             WHERE request_id = ?",
         )
         .bind(id.as_str())
         .fetch_optional(&self.pool)
@@ -277,7 +351,8 @@ impl Requests {
         };
         let full: String = row.try_get("permissions")?;
         let beyond: String = row.try_get("beyond_default")?;
-        parse_stored(id, &full, &beyond)
+        let left_out: String = row.try_get("left_out")?;
+        parse_stored(id, &full, &beyond, &left_out)
     }
 
     /// The permissions a new GitHub token request gets, read through the backend
@@ -305,16 +380,19 @@ impl Requests {
 
     /// The permissions a renewal of a grant to `access` gets: the owner's current
     /// default and the extras `access` names, so that renewals follow the default
-    /// and a narrowed default never strands a grant stored before permission sets. The
+    /// and a narrowed default never strands a grant stored before permission sets, but
+    /// none that the owner left out before, which are in `left_out` in name order. The
     /// extras are not checked against the allowlist, so that the approval page can
     /// say which one is no longer allowed. `None` for access that holds no GitHub
     /// token permissions.
     ///
     /// # Errors
-    /// What the backend says, as [`RequestError`].
+    /// What the backend says, as [`RequestError`]; [`RequestError::Rejected`] when there
+    /// is nothing left to ask for.
     pub(super) async fn renewal_permissions(
         &self,
         access: &Access,
+        left_out: &[Permission],
     ) -> Result<Option<StoredPermissions>, RequestError> {
         match access {
             Access::GithubToken(github) => {
@@ -324,9 +402,10 @@ impl Requests {
                     .backend
                     .github_permissions(Some(super::github_scope::owner(&github.repositories)?))
                     .await?;
-                Ok(Some(full_set(
+                Ok(Some(renewal_set(
                     &policy.default,
                     github.extra_permissions.as_ref(),
+                    left_out,
                 )?))
             }
             _ => Ok(None),
@@ -382,6 +461,7 @@ mod tests {
             &id(),
             "checks:read,contents:write,metadata:read",
             "checks:read",
+            "actions:read,issues:write",
         )
         .unwrap();
         assert_eq!(
@@ -389,8 +469,92 @@ mod tests {
             "checks:read,contents:write,metadata:read"
         );
         assert_eq!(written(&stored.beyond_default), "checks:read");
-        let none = parse_stored(&id(), "contents:write,metadata:read", "").unwrap();
+        assert_eq!(
+            written(&stored.left_out_before),
+            "actions:read,issues:write"
+        );
+        let none = parse_stored(&id(), "contents:write,metadata:read", "", "").unwrap();
         assert_eq!(none.beyond_default, Vec::<Permission>::new());
+        assert_eq!(none.left_out_before, Vec::<Permission>::new());
+    }
+
+    #[test]
+    fn a_left_out_list_not_in_written_form_is_corrupt() {
+        for left_out in [
+            "issues",
+            "issues:write,",
+            " issues:write",
+            "issues:write,checks:read",
+            "issues:read,issues:write",
+            "metadata:read",
+            "contents:read",
+            "contents:write",
+        ] {
+            let read = parse_stored(&id(), "contents:write,metadata:read", "", left_out);
+            assert!(matches!(read, Err(RequestError::Corrupt(_))), "{left_out}");
+        }
+    }
+
+    fn list(text: &str) -> Vec<Permission> {
+        parse_list(text).unwrap()
+    }
+
+    #[test]
+    fn a_renewal_asks_for_the_default_without_what_was_left_out() {
+        let left_out = list("actions:write,checks:write,issues:write");
+        for (default, asked, full, beyond, of_default) in [
+            (
+                "contents:write,issues:write",
+                None,
+                "contents:write,metadata:read",
+                "",
+                "issues:write",
+            ),
+            // By name, whatever the level is now.
+            (
+                "contents:write,issues:read",
+                None,
+                "contents:write,metadata:read",
+                "",
+                "issues:read",
+            ),
+            (
+                "contents:write",
+                Some("statuses:read"),
+                "contents:write,metadata:read,statuses:read",
+                "statuses:read",
+                "",
+            ),
+            (
+                "checks:read,contents:write",
+                None,
+                "contents:write,metadata:read",
+                "",
+                "checks:read",
+            ),
+            // Only the extras are left.
+            (
+                "issues:write",
+                Some("statuses:read"),
+                "metadata:read,statuses:read",
+                "statuses:read",
+                "issues:write",
+            ),
+        ] {
+            let asked = asked.map(extras);
+            let default = extras(default);
+            let set = renewal_set(&default, asked.as_ref(), &left_out).unwrap();
+            assert_eq!(set.full.to_string(), full, "{default}");
+            assert_eq!(written(&set.beyond_default), beyond, "{default}");
+            // Kept whole, whatever the default holds of it.
+            assert_eq!(set.left_out_before, left_out, "{default}");
+            let told = left_out_of_default(&default, &left_out);
+            assert_eq!(written(&told), of_default, "{default}");
+        }
+        assert!(matches!(
+            renewal_set(&extras("checks:read,issues:write"), None, &left_out),
+            Err(RequestError::Rejected(why)) if why == NOTHING_TO_RENEW
+        ));
     }
 
     #[test]
@@ -411,7 +575,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    parse_stored(&id(), full, beyond),
+                    parse_stored(&id(), full, beyond, ""),
                     Err(RequestError::Corrupt(_))
                 ),
                 "{full:?} / {beyond:?}"

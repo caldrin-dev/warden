@@ -255,6 +255,8 @@ fn grant_card(
                     span.chip { "Operator-approved GET" }
                 } @else if grant.automatic_rule.is_some() {
                     span.chip { @if grant.auto_approved { "Auto-approved" } @else { "Rule linked" } }
+                } @else if grant.withheld.is_some() {
+                    span.chip { "Approved in part" }
                 }
                 (end(grant.not_after, now))
             }
@@ -266,6 +268,9 @@ fn grant_card(
                     }
                 }
                 (grant_access(grant))
+                @if let Some(withheld) = &grant.withheld {
+                    (super::choose::not_granted(withheld))
+                }
                 span.detail { bdi.said { (grant.request.goal) } }
             }
             (live_area(grant, live))

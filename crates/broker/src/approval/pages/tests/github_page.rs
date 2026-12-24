@@ -143,6 +143,50 @@ fn one_replaced_grant_is_singular() {
     );
 }
 
+/// What the owner had left out of a grant is told once: with that grant, unless the page
+/// says already that the request goes without it.
+#[test]
+fn a_replaced_grant_says_what_was_left_out_of_it() {
+    let mut view = replaces_view_with(2);
+    assert!(!page(&view).contains("You had left out"));
+    let github = view.github.as_mut().unwrap();
+    let permissions = ["issues:write", "workflows:write"];
+    github.replaces[0].left_out = permissions.map(|p| p.parse().unwrap()).to_vec();
+    let html = page(&view);
+    let (issues, workflows) = (
+        r#"<code class="perm">issues: write</code>"#,
+        r#"<code class="perm sensitive">workflows: write</code>"#,
+    );
+    let line = format!("<p>You had left out of it: {issues}, {workflows}</p>");
+    assert_eq!(count(&html, &line), 1, "{html}");
+
+    let github = view.github.as_mut().unwrap();
+    github.replaces[0].left_out_repositories = vec![LONG.parse().unwrap()];
+    github.permissions.left_out_before = vec!["issues:read".parse().unwrap()];
+    let html = page(&view);
+    let line =
+        format!("<p>You had left out of it: <code><bdi>{LONG}</bdi></code>; {workflows}</p>");
+    assert_eq!(count(&html, &line), 1, "{html}");
+    assert!(html.contains("as you chose before"), "{html}");
+
+    let github = view.github.as_mut().unwrap();
+    github.replaces[0].left_out_repositories.clear();
+    github.replaces[0].left_out.truncate(1);
+    assert!(!page(&view).contains("You had left out"));
+}
+
+/// No rule matches a request that goes without a part of the default.
+#[test]
+fn a_renewal_that_leaves_something_out_offers_no_rule() {
+    let mut view = replaces_view_with(1);
+    assert!(page(&view).contains(r#"id="set-up-rule""#));
+    let github = view.github.as_mut().unwrap();
+    github.permissions.left_out_before = vec!["issues:write".parse().unwrap()];
+    let html = page(&view);
+    assert!(!html.contains(r#"id="set-up-rule""#), "{html}");
+    assert!(html.contains(r#"id="approve""#), "{html}");
+}
+
 #[test]
 fn no_replaced_grants_no_block() {
     let html = page(&multi_view());
@@ -400,8 +444,11 @@ fn legacy_request_never_says_unreadable() {
             replaces: Vec::new(),
             also_live: Vec::new(),
             permissions: StoredPermissions::legacy(),
+            extras: None,
+            left_out: crate::requests::LeftOut::default(),
             not_allowed: Vec::new(),
             installation: InstallationCheck::Unreadable,
+            accepts_partial: true,
         }),
     );
     let html = page(&view);

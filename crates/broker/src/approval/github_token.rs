@@ -44,7 +44,7 @@ pub(super) fn check(view: &PendingView) -> Result<(), String> {
 
 /// The grant for approving `view` for `window` at `now`: valid from `now`, for the
 /// repositories and ids GitHub resolved and the permissions the request was created
-/// with, which the owner's passkey was bound to.
+/// with, less what the owner left out: what the owner's passkey was bound to.
 pub(super) fn grant(
     view: &PendingView,
     policy: &GithubTokenPolicy,
@@ -60,10 +60,6 @@ pub(super) fn grant(
         "the request has no resolved repositories".to_owned(),
     ))?;
     let (not_before, not_after) = validity(window, now)?;
-    let extras = match &view.request.access {
-        Access::GithubToken(access) => access.extra_permissions.clone(),
-        _ => None,
-    };
     Ok(GrantView {
         grant_id: Id::random(),
         not_before,
@@ -72,7 +68,7 @@ pub(super) fn grant(
         access: GrantAccess::GithubToken(policy.grant(
             scope,
             github.permissions.full.clone(),
-            extras,
+            github.extras.clone(),
         )),
     })
 }

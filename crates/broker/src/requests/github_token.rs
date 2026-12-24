@@ -14,6 +14,7 @@ use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, GithubTokenGrant, GrantAccess, Id};
 
 use super::github_pick::{Candidate, Pick, pick};
+use super::trimmed::never_granted;
 use super::{LimitRefusal, RequestError, Requests, parse};
 use crate::audit::{AuditEvent, bounded_text};
 use crate::per_agent::AgentPeriods;
@@ -81,6 +82,8 @@ pub(super) struct StoredGithubGrant {
     not_after: i64,
     /// Whether an installation rule made it, for the permissions that one call named.
     is_narrow: bool,
+    /// Whether the owner left a permission out of it or of a grant it renews.
+    trimmed: bool,
     is_counted_unused: bool,
 }
 
@@ -125,6 +128,7 @@ impl StoredGithubGrant {
             window_secs,
             not_after,
             is_narrow,
+            trimmed: !never_granted(row)?.is_empty(),
             is_counted_unused: row.try_get("counted_unused")?,
         })
     }
@@ -273,6 +277,7 @@ impl Requests {
                 held.not_after,
             )?;
             candidate.narrow = held.is_narrow;
+            candidate.trimmed = held.trimmed;
             candidate.is_counted_unused = held.is_counted_unused;
             candidates.push(candidate);
         }

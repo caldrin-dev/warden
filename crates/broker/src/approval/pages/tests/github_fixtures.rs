@@ -64,8 +64,11 @@ pub(super) fn resolved(list: Vec<ScopedRepository>) -> GithubPending {
         replaces: Vec::new(),
         also_live: Vec::new(),
         permissions: StoredPermissions::legacy(),
+        extras: None,
+        left_out: crate::requests::LeftOut::default(),
         not_allowed: Vec::new(),
         installation: InstallationCheck::Holds,
+        accepts_partial: true,
     }
 }
 
@@ -84,6 +87,7 @@ pub(super) fn permissions_view(
     github.permissions = StoredPermissions {
         full: permissions,
         beyond_default: Vec::new(),
+        left_out_before: Vec::new(),
     };
     github.installation = installation;
     github_view(access(&[REPO], None), Some(github))
@@ -93,7 +97,10 @@ pub(super) fn replaced(grant: u8, list: &[(u64, &str)]) -> ReplacedGrant {
     ReplacedGrant {
         permissions: PermissionSet::legacy(),
         extras: Vec::new(),
+        left_out_repositories: Vec::new(),
+        left_out: Vec::new(),
         not_after: NOW + 3_600,
+        scheduled: false,
         grant_id: id(grant),
         scope: GrantScope::repositories(
             list.iter()
@@ -146,8 +153,11 @@ pub(super) fn unreachable_view() -> crate::requests::PendingView {
             replaces: Vec::new(),
             also_live: Vec::new(),
             permissions: StoredPermissions::legacy(),
+            extras: None,
+            left_out: crate::requests::LeftOut::default(),
             not_allowed: Vec::new(),
             installation: InstallationCheck::Holds,
+            accepts_partial: true,
         }),
     )
 }
@@ -176,19 +186,19 @@ pub(super) fn replaces_view_with(n: usize) -> crate::requests::PendingView {
                     ..replaced(12, &[(1002, TAP), (1005, LONG)])
                 },
                 ReplacedGrant {
-                    grant_id: id(13),
                     scope: GrantScope::Legacy,
-                    permissions: PermissionSet::legacy(),
-                    extras: Vec::new(),
-                    not_after: NOW + 3_600,
+                    ..replaced(13, &[(1001, REPO)])
                 },
             ]
             .into_iter()
             .take(n)
             .collect(),
             permissions: StoredPermissions::legacy(),
+            extras: None,
+            left_out: crate::requests::LeftOut::default(),
             not_allowed: Vec::new(),
             installation: InstallationCheck::Holds,
+            accepts_partial: true,
         }),
     )
 }
@@ -240,6 +250,7 @@ pub(super) fn extras_view(extras: &str) -> crate::requests::PendingView {
     github.permissions = StoredPermissions {
         full,
         beyond_default,
+        left_out_before: Vec::new(),
     };
     let access = GithubTokenAccess::new(vec![name(REPO)], None, Some(extras)).unwrap();
     let sensitive = access.has_sensitive_extra();

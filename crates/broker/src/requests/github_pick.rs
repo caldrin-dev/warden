@@ -6,9 +6,10 @@
 //! sensitive permission first, then the fewest permissions, then the one ending
 //! soonest, then the smallest id. The token is then narrowed to what was named, so
 //! the pick decides only which grant the audit log names and which revoke stops it.
-//! A mint that names nothing takes the least privileged grant the same way and gets
-//! the owner's current default set, limited to what that grant holds: an extra
-//! permission reaches a token only when the request names it.
+//! A mint that names nothing takes the least privileged grant the same way, but one from
+//! which the owner left out any permission only when there is no other, and gets the
+//! owner's current default set, limited to what that grant holds: an extra permission
+//! reaches a token only when the request names it.
 
 use warden_broker_proto::Id;
 use warden_broker_proto::github_permissions::PermissionSet;
@@ -20,6 +21,9 @@ use super::{ActiveGithubToken, RequestError, Requests, github_extras_of, github_
 #[derive(Debug, Clone)]
 pub(super) struct Candidate {
     pub(super) narrow: bool,
+    /// Whether the owner left a permission out of this grant or of one it renews, be it of
+    /// the default or an extra.
+    pub(super) trimmed: bool,
     /// Whether its unused time is being counted.
     pub(super) is_counted_unused: bool,
     pub(super) grant_id: Id,
@@ -54,6 +58,7 @@ impl Candidate {
         let extras = github_extras_of(&grant)?.unwrap_or_else(PermissionSet::metadata_only);
         Ok(Self {
             narrow: false,
+            trimmed: false,
             is_counted_unused: false,
             grant_id,
             grant,
@@ -80,7 +85,11 @@ pub(super) enum Pick<'a> {
 
 /// The grant among `candidates` to mint with for `wanted`, the permissions the request
 /// names: the least privileged one holding them all. If none holds them all, the pick
-/// is among every candidate, and the caller refuses naming what it lacks.
+/// is among every candidate, and the caller refuses naming what it lacks. When the request
+/// names none, a grant from which the owner left a permission out comes after all the
+/// others: it may lack a part of the default, and with fewer permissions it would stand in
+/// for them at every plain `git push`. An extra left out counts too, as it may have raised
+/// a permission of the default or have joined it since.
 pub(super) fn pick<'a>(candidates: &'a [Candidate], wanted: Option<&PermissionSet>) -> Pick<'a> {
     for (at, candidate) in candidates.iter().enumerate() {
         if let Some(first) = candidates[..at].iter().find(|earlier| {
@@ -95,9 +104,10 @@ pub(super) fn pick<'a>(candidates: &'a [Candidate], wanted: Option<&PermissionSe
     } else {
         candidates.iter().collect()
     };
+    let last = |candidate: &Candidate| wanted.is_none() && candidate.trimmed;
     holders
         .into_iter()
-        .min_by(|a, b| privilege(a).cmp(&privilege(b)))
+        .min_by(|a, b| (last(a), privilege(a)).cmp(&(last(b), privilege(b))))
         .map_or(Pick::None, Pick::One)
 }
 

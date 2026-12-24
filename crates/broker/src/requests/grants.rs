@@ -9,6 +9,7 @@ use warden_broker_proto::{
 
 use super::revocation::{StoredEntries, commit_with_entries};
 use super::transition::detached;
+use super::trimmed::grant_told;
 use super::{
     ActiveGrant, AuditOutcome, GrantEnd, LISTED_BY_WRONG_CLOCK, RelayGrantRecord, ReleaseProgress,
     RequestError, Requests, begin, is_unusable, over_by, parse,
@@ -123,6 +124,7 @@ fn read_active(row: &SqliteRow) -> Result<ActiveGrant, RequestError> {
             .then(|| ReleaseProgress::of(row))
             .transpose()?,
         access: view.access,
+        withheld: super::trimmed::withheld(row)?,
         not_before: row.try_get("not_before")?,
         not_after: row.try_get("not_after")?,
         auto_approved: row.try_get("auto_approved")?,
@@ -276,8 +278,9 @@ impl Requests {
         let mut rows = sqlx::query(
             "SELECT g.id, g.agent, g.not_before, g.not_after, g.view, r.body, r.fingerprint, d.rule_id, \
              (r.device_read OR r.approval_token_hash LIKE 'automatic:%') AS auto_approved, \
-             s.tag_claimed_at, s.manifest_claimed_at, s.publish_claimed_at \
+             s.tag_claimed_at, s.manifest_claimed_at, s.publish_claimed_at, t.withheld \
              FROM grants g LEFT JOIN requests r ON r.id = g.request_id \
+             LEFT JOIN trimmed_approvals t ON t.request_id = g.request_id \
              LEFT JOIN release_steps s ON s.grant_id = g.id \
              LEFT JOIN automatic_decisions d ON d.grant_id = g.id AND d.reused = 0 \
              WHERE g.rowid IN (SELECT rowid FROM grants WHERE revoked_at IS NULL AND not_after > ? \
@@ -311,7 +314,9 @@ impl Requests {
     /// Storage failures, or stored grants of which none can be read.
     pub async fn grants_for(&self, agent: &AgentName) -> Result<Vec<ListedGrant>, RequestError> {
         let rows = sqlx::query(
-            "SELECT g.id, g.view, r.body FROM grants g LEFT JOIN requests r ON r.id = g.request_id \
+            "SELECT g.id, g.view, r.body, t.withheld \
+             FROM grants g LEFT JOIN requests r ON r.id = g.request_id \
+             LEFT JOIN trimmed_approvals t ON t.request_id = g.request_id \
              WHERE g.agent = ? AND g.revoked_at IS NULL AND g.not_after > ? \
              ORDER BY g.not_after, g.id",
         )
@@ -321,7 +326,7 @@ impl Requests {
         .await?;
         readable(&rows, "grant", |row| {
             let view: String = row.try_get("view")?;
-            let grant: GrantView = serde_json::from_str(&view)?;
+            let grant = grant_told(row, &view)?;
             let request = row
                 .try_get::<String, _>("body")
                 .ok()

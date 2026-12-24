@@ -2,6 +2,7 @@ mod catalogue;
 mod file;
 mod mint_limit;
 mod stale;
+mod trimmed;
 
 use super::active_for;
 use axum::http::StatusCode;
@@ -390,6 +391,28 @@ async fn scheduled_issue_reads_coexist_with_a_development_grant() {
             .as_str(),
         development
     );
+
+    // Only scheduled reads use their grant, so an ordinary request does not have what it holds.
+    let request = super::extras::with_extras_for(Window::H1, &[REPO], "checks:read");
+    let sent = broker
+        .api_signed(
+            &key,
+            AGENT,
+            "POST",
+            "/v1/requests?partial=1",
+            &serde_json::to_vec(&request).unwrap(),
+        )
+        .await;
+    assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
+    let token = warden_broker::testkit::CapturingNotifier::token(&broker.capture.next().await);
+    resolved(&broker, &upstream, 1001);
+    let page = broker
+        .get(&format!("/approve/{token}?trim=1&r=1001&p=checks:read"))
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("You are leaving out"), "{}", page.body);
+    assert!(!page.body.contains("already has a grant"), "{}", page.body);
+
     super::extras::allow(&broker, super::extras::LEGACY, "actions:read");
     assert_eq!(read().await.status, StatusCode::FORBIDDEN);
 }

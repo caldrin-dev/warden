@@ -85,7 +85,7 @@ pub(super) fn not_approvable(view: &PendingView) -> Option<Html> {
 /// A permission as the page writes it: `name: level`. One in `extras` is marked
 /// as an extra, a write one more strongly than a read one; a sensitive one, which
 /// is always an extra, is in the danger colour instead of either.
-fn permission(permission: &Permission, extras: &[Permission]) -> Html {
+pub(super) fn permission(permission: &Permission, extras: &[Permission]) -> Html {
     let class = if permission.is_sensitive() {
         "perm sensitive"
     } else if !extras.contains(permission) {
@@ -154,10 +154,27 @@ fn was(set: &PermissionSet, replaces: &[ReplacedGrant]) -> Html {
     }
 }
 
+/// What a renewal does not ask for because the owner left it out of the grant it renews,
+/// or of one before that.
+fn left_out_before(permissions: &[Permission]) -> Html {
+    html! {
+        @if !permissions.is_empty() {
+            span.detail {
+                "Leaves out " (listed(permissions.iter().cloned(), &[])) ", as you chose before"
+            }
+        }
+    }
+}
+
 /// The permissions of `set`, comma separated.
 pub(super) fn permission_list(set: &PermissionSet, extras: &[Permission]) -> Html {
+    listed(set.iter(), extras)
+}
+
+/// `permissions`, comma separated, those in `extras` marked.
+fn listed(permissions: impl Iterator<Item = Permission>, extras: &[Permission]) -> Html {
     html! {
-        @for (i, item) in set.iter().enumerate() {
+        @for (i, item) in permissions.enumerate() {
             @if i > 0 { ", " }
             (permission(&item, extras))
         }
@@ -259,9 +276,31 @@ fn reach_of(repos: &[Named], set: &PermissionSet) -> Html {
     }
 }
 
+/// What the owner had left out of `grant`, which approving ends: the new request may ask
+/// for it again. Without the permissions in `told`, which the page says stay out.
+fn left_out_of_replaced(grant: &ReplacedGrant, told: &[Permission]) -> Html {
+    let is_told = |p: &&Permission| told.iter().any(|t| t.name() == p.name());
+    let permissions: Vec<&Permission> = grant.left_out.iter().filter(|p| !is_told(p)).collect();
+    let repositories = &grant.left_out_repositories;
+    html! {
+        @if !repositories.is_empty() || !permissions.is_empty() {
+            p {
+                "You had left out of it: "
+                @for (i, repository) in repositories.iter().enumerate() {
+                    @if i > 0 { ", " }
+                    code { bdi { (repository) } }
+                }
+                @if !repositories.is_empty() && !permissions.is_empty() { "; " }
+                (listed(permissions.into_iter().cloned(), &[]))
+            }
+        }
+    }
+}
+
 /// The grants that approving would end, as a warning block of its own: the owner
 /// decides on these as much as on the repositories, so they are not fine print.
-fn replaced(agent: &AgentName, replaces: &[ReplacedGrant]) -> Html {
+/// `left_out_before` is what the page says stays out.
+fn replaced(agent: &AgentName, replaces: &[ReplacedGrant], left_out_before: &[Permission]) -> Html {
     html! {
         @if !replaces.is_empty() {
             div.replaces {
@@ -288,6 +327,7 @@ fn replaced(agent: &AgentName, replaces: &[ReplacedGrant]) -> Html {
                         }
                         ". Its permissions: " (permission_list(&grant.permissions, &[]))
                     }
+                    (left_out_of_replaced(grant, left_out_before))
                 }
             }
         }
@@ -329,8 +369,17 @@ pub(super) fn access(
             ..
         })
     );
+    let left_out = pending.map_or(0, |pending| pending.left_out.repositories.len());
+    let fewer = pending.is_some_and(|pending| !pending.left_out.permissions.is_empty());
     html! {
-        @if repos.len() > 1 {
+        @if left_out > 0 {
+            p.notice-count {
+                (repos.len()) " of the " (repos.len() + left_out) " repositories asked for"
+                @if fewer { ", with fewer permissions" }
+            }
+        } @else if fewer {
+            p.notice-count { "Fewer permissions than asked for" }
+        } @else if repos.len() > 1 {
             p.notice-count { "This request covers " (repos.len()) " repositories" }
         }
         @if repos.is_empty() {
@@ -346,13 +395,14 @@ pub(super) fn access(
             }
         }
         @if let (true, Some(pending)) = (reachable, pending) {
-            (replaced(agent, &pending.replaces))
+            (replaced(agent, &pending.replaces, &pending.permissions.left_out_before))
             (also_live(agent, &pending.also_live))
         }
         // The pending list has no stored set to show, only the approval page does.
         @if let Some(pending) = pending {
             (permissions(&pending.permissions.full, &pending.permissions.beyond_default, "beyond the default"))
             (was(&pending.permissions.full, &pending.replaces))
+            (left_out_before(&pending.permissions.left_out_before))
         }
         (automatic(request))
         span.detail { (REVOKING) }

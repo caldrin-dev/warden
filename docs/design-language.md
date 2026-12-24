@@ -79,6 +79,19 @@ WCAG AA contrast in both modes.
   are: repositories, permissions (extras and sensitive ones marked as below) and the end's
   date and time, all in `--soft-ink`. It informs and is never a warning, and nothing in it
   acts on those grants.
+- **Left out** (`.left-out`): on the approval page of a part of a request, a panel that looks like
+  Also live, with the heading "You are leaving out" and the repositories and permissions as text.
+  The links **Change** and **Back to everything asked** follow it. The chip above the
+  repositories says what there is less of, as the first screen of a phone shows no more:
+  "3 of the 10 repositories asked for", "Fewer permissions than asked for", or "3 of the 10
+  repositories asked for, with fewer permissions". A name moves to the next line whole, and
+  breaks only when it is longer than a line. A decision takes away what is said of denying,
+  and a denial the panel too. The chip stays with the list it describes.
+- **Choice rows** (`.choice`): on the page "Choose what to allow", one row for each repository and
+  permission, at least 44 px high with a `--line` divider above. The whole row is the label of its 24 px
+  checkbox. Permissions keep their marks, and a line under the name says what a sensitive one
+  can do. Ticks that cannot change are disabled, with one sentence above that says why. **Back** and
+  **Review** are pinned at the bottom. Ticks and Approve once never share a page.
 - **Extra GitHub permissions** (`code.perm`): the permissions a token request or
   grant holds beyond the owner's default are marked in the permission list, never
   by colour alone. A read extra (`.extra-read`) has a dotted underline, a write
@@ -121,11 +134,13 @@ WCAG AA contrast in both modes.
   grant, links to Access and has Deny alone.
 - **Access**. Active now lists grants, their expiry, reason and live use.
   Show Auto-approved for an automatic decision and Rule linked for the
-  original grant approved alongside a rule. Always approved lists saved
+  original grant approved alongside a rule. Show Approved in part, with a "Not granted" line, for a
+  grant from which the owner left something out. Always approved lists saved
   rules even when no grant is active. Revoke grant affects one grant.
   Remove rule opens a confirmation naming the scope and explaining that
   removal also revokes the rule’s grants.
-- **History**. Keep the agent, time, access, goal and outcome on each card.
+- **History**. Keep the agent, time, access, goal and outcome on each card. The access is what was
+  asked: Approved in part comes with the "Not granted" line.
   Use disclosures for the request and grant metadata.
 - **Stated session and link**: what the agent says about itself. Always worded as
   stated by the agent, never as checked. A link is `--primary` text at least 44 px

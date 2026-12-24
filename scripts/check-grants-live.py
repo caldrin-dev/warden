@@ -19,7 +19,8 @@ Usage: scripts/playwright-run.sh scripts/check-grants-live.py <out-dir>
     keeps what it says about its certificate;
   - a poll that changes only the idle time updates that text in place.
 
-  Also check Duo layouts and the receipt after a simulated approval or denial.
+  Also check Duo layouts and the receipt after a simulated approval or denial, and that
+  approving part of a GitHub token request sends what the page keeps.
 
   And the "pending" and "pending-empty" fixtures, with a mocked GET /pending/live
   and GET /pending:
@@ -46,6 +47,7 @@ installed Chrome.
 """
 
 import itertools
+import json
 import os
 import re
 import shutil
@@ -495,6 +497,32 @@ def check_decisions(browser, origin, check):
               and page.locator('#approval a[href="/pending"]').count() == 1
               and ("Jan 1, 2030" in receipt) == (action == "approve")
               and ("No rule added" in receipt) == (action == "approve"), receipt)
+
+    for name, in_part in [("approve-github-token-part", True), ("approve-github-token-many", False)]:
+        page.goto(f"{origin}/{name}.html")
+        shown = page.locator("#approval")
+        keep, target = shown.get_attribute("data-keep"), shown.get_attribute("data-target")
+        with page.expect_request("**/begin") as begun:
+            page.locator("#approve").click()
+        page.locator(".receipt-status").wait_for()
+        body = begun.value.post_data_json
+        kept = body.get("keep")
+        check(f"approving {name} sends what the page keeps",
+              body["target"] == target
+              and (kept == json.loads(keep) and len(kept["repositories"]) == 3
+                   and "contents:write" in kept["permissions"] if in_part
+                   else keep is None and "keep" not in body)
+              and not page.locator(".choice-links").count(), str(body))
+
+    for action, left_out in [("approve", 1), ("deny", 0)]:
+        page.goto(origin + "/approve-github-token-fewer-permissions.html")
+        shown = page.locator(".already-held, .left-out").count()
+        page.locator("#" + action).click()
+        page.locator(".receipt-status").wait_for()
+        check(f"the receipt after {action} says no more of denying, or of what was not denied",
+              shown == 2 and not page.locator(".already-held").count()
+              and page.locator(".left-out").count() == left_out,
+              page.locator("#approval").inner_text())
 
     page.goto(origin + "/unreadable-grant.html")
     posted = []

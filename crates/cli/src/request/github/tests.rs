@@ -300,6 +300,12 @@ fn a_partial_approval_says_what_was_left_out() {
         );
         assert_eq!(second, format!("not granted: {said}"));
         assert!(third.contains("Do not ask for them again"), "{third}");
+        // Those commands ask the owner for the repository again.
+        assert_eq!(
+            third.contains("work around it, and do not run git or gh there; say"),
+            said.contains("example-owner/repo-b"),
+            "{third}"
+        );
 
         let listed = ListedGrant {
             grant: grant.clone(),

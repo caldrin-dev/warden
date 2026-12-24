@@ -22,6 +22,7 @@ mod permissions;
 mod pick;
 mod renewal;
 mod scope;
+mod trimmed;
 mod unused;
 mod windows;
 

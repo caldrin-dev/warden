@@ -173,6 +173,7 @@ async fn approval_ceremonies_as_a_whole_are_bounded_without_touching_enrollment(
         window: Window::M15,
         fingerprint: Fingerprint::try_from("abcd-ef01-2345".to_owned()).unwrap(),
         destination_digest: "not a real digest".to_owned(),
+        choice: None,
         request_expires_at: broker.clock.now() + 600,
     };
     let passkeys = &broker.state().passkeys;
@@ -205,6 +206,7 @@ async fn no_ceremony_begins_on_an_unusable_clock() {
         window: Window::M15,
         fingerprint: Fingerprint::try_from("abcd-ef01-2345".to_owned()).unwrap(),
         destination_digest: "not a real digest".to_owned(),
+        choice: None,
         request_expires_at: broker.clock.now() + 600,
     };
     let passkeys = &broker.state().passkeys;

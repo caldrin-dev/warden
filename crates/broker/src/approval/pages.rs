@@ -14,6 +14,7 @@ use crate::policy::{ApiScope, SshMode};
 use crate::requests::{ActiveGrant, Destination, GithubPending};
 
 mod approve;
+pub(super) mod choose;
 mod commit_signing;
 mod end_states;
 mod enroll;
@@ -32,7 +33,8 @@ mod stated_tests;
 mod tests;
 mod unreadable;
 
-pub use self::approve::approve;
+#[cfg(test)]
+use self::approve::approve;
 pub(super) use self::approve::for_identity;
 use self::end_states::{Chip, empty_icon, end_state_parts};
 pub use self::end_states::{

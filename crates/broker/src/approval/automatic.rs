@@ -17,7 +17,7 @@ use super::{
 };
 use crate::AppState;
 use crate::requests::automatic::{REVIEWED_RULE_CHANGED, RuleInput, RuleList, RulePlan};
-use crate::requests::{AuditOutcome, PendingView, RequestError, is_unusable, sha256_hex};
+use crate::requests::{AuditOutcome, Extent, PendingView, RequestError, is_unusable, sha256_hex};
 
 #[derive(Deserialize, Default)]
 pub(super) struct Settings {
@@ -470,13 +470,13 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
         });
         let approved = state
             .requests
-            .mark_approved_with_rules(
+            .mark_approved_to(
                 &approval.token,
                 approval.window,
                 grant,
                 &passkey,
                 &replaces,
-                Some(reviewed.plan),
+                Extent::WholeWithRules(Box::new(reviewed.plan)),
             )
             .await;
         if let Err(e) = approved {

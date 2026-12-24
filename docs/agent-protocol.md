@@ -1130,9 +1130,11 @@ Which grant a token comes from, when several cover the repository (one per set o
   only which grant `grant_id` and the audit log name, and which revoke stops it. When no grant
   holds them all, the same order picks among every covering grant. The
   broker reports the missing level or withholds an unapproved name.
-- Without `permissions`, the least privileged covering grant in the same order, and the token
-  gets the owner's current `default_permissions`, limited to what that grant holds (per name,
-  the lower level). A default narrowed since the approval narrows the token; a widened one
+- Without `permissions`, the least privileged covering grant in the same order, but one from
+  which the owner left a permission out, of the default or an extra, when approving it or a
+  grant it renews, only when every covering grant is such a one. The token gets the owner's
+  current `default_permissions`, limited to what that grant holds (per name, the lower
+  level). A default narrowed since the approval narrows the token; a widened one
   never widens it past the grant. If the default cannot be read, the mint fails like any
   storage failure.
 - Two covering grants with the same extras are the `409` ambiguous answer below: approving
@@ -1253,6 +1255,14 @@ sees the truth. A client that reads it should:
   not named in `withheld` as an error, and revoke the grant, as the CLI does. The CLI also
   refuses a grant with an extra permission it did not ask for, and one with `withheld` that
   covers or names a repository it did not ask for or that still holds what `withheld` names.
+
+Only a GitHub token request can be approved in part for now, so `methods` is not sent yet. Every
+client that waits on the same pending request gets the same answer, `withheld` included.
+Whether a repository can be left out was settled by the client that created the request: joining it with or without
+`partial=1` changes nothing. So a client that joined can get fewer repositories than it accepts. It
+should then report an error and leave the grant alone, as it did not create the request.
+Leaving something out is not a ban: the broker takes a new request for it like any other.
+A renewal does not ask for it again.
 
 Keep a record of each grant (id, kind, `not_after`) so you can use and
 revoke it. Drop it when it expires; `GET /v1/grants` is the broker's view.

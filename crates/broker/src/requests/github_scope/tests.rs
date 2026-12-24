@@ -1,68 +1,118 @@
 use warden_broker_proto::Id;
-use warden_broker_proto::github_permissions::PermissionSet;
+use warden_broker_proto::github_permissions::{Permission, PermissionSet};
+use warden_broker_proto::github_token::GrantRepository;
 use warden_broker_proto::release::RepoName;
 
 use super::{GithubPending, ReplacedGrant, Resolution, ScopedRepository};
+use crate::requests::LeftOut;
 use crate::requests::github_permissions::{InstallationCheck, StoredPermissions};
+
+const APP: &str = "ab";
+
+fn repo(name: &str) -> RepoName {
+    RepoName::try_from(name.to_owned()).unwrap()
+}
 
 fn pending(permissions: StoredPermissions, replaces: Vec<ReplacedGrant>) -> GithubPending {
     GithubPending {
         resolution: Resolution::Resolved(vec![ScopedRepository {
             id: 1001,
-            name: RepoName::try_from("Example-Owner/Example-Repo".to_owned()).unwrap(),
+            name: repo("Example-Owner/Example-Repo"),
             renamed_from: None,
         }]),
         replaces,
         also_live: Vec::new(),
         permissions,
+        extras: None,
+        left_out: LeftOut::default(),
         not_allowed: Vec::new(),
         installation: InstallationCheck::Holds,
+        accepts_partial: true,
     }
 }
 
-/// The approval binds the version, the repositories, then the set: a page digest
-/// from before sets were bound (v1) can never match.
+fn live(grant_id: Id) -> ReplacedGrant {
+    ReplacedGrant {
+        grant_id,
+        scope: warden_broker_proto::github_token::GrantScope::Legacy,
+        permissions: PermissionSet::legacy(),
+        extras: Vec::new(),
+        left_out_repositories: Vec::new(),
+        left_out: Vec::new(),
+        not_after: 0,
+        scheduled: false,
+    }
+}
+
+/// The approval binds the version, then each part behind its length: a page digest from
+/// before what was left out was bound (v2) can never match.
 #[test]
-fn digest_input_is_v2_and_binds_the_set_after_the_repositories() {
-    let replaced = Id::random();
-    let input = pending(
-        StoredPermissions::legacy(),
-        vec![ReplacedGrant {
-            grant_id: replaced.clone(),
-            scope: warden_broker_proto::github_token::GrantScope::Legacy,
-            permissions: PermissionSet::legacy(),
-            extras: Vec::new(),
-            not_after: 0,
+fn digest_input_is_v3_and_binds_every_part_behind_its_length() {
+    let replaced: Id = "0123456789abcdef0123456789abcdef".parse().unwrap();
+    let mut view = pending(StoredPermissions::legacy(), vec![live(replaced)]);
+    view.left_out = LeftOut {
+        repositories: vec![GrantRepository {
+            name: repo("example-owner/other"),
+            id: 1002,
         }],
-    )
-    .digest_input();
+        permissions: vec!["checks:read".parse().unwrap()],
+    };
     assert_eq!(
-        input,
-        format!(
-            "warden github-token scope v2\0\
-             1001\0example-owner/example-repo\0\
-             contents:write,issues:write,metadata:read,pull_requests:write\0\
-             {}\0",
-            replaced.as_str()
-        )
+        view.digest_input(APP),
+        "warden github-token scope v3\0\
+         2:ab\
+         35:4:100126:example-owner/example-repo\
+         61:contents:write,issues:write,metadata:read,pull_requests:write\
+         4:none\
+         6:4:1002\
+         14:11:checks:read\
+         35:32:0123456789abcdef0123456789abcdef"
     );
 }
 
+/// Each part alone changes the digest, and so does the App.
 #[test]
-fn digest_input_changes_with_the_set() {
-    let wider = StoredPermissions {
-        full: PermissionSet::parse("checks:read,contents:write").unwrap(),
-        beyond_default: Vec::new(),
+fn digest_changes_with_each_part() {
+    let base = pending(StoredPermissions::legacy(), Vec::new());
+    let change = |edit: &dyn Fn(&mut GithubPending)| {
+        let mut changed = base.clone();
+        edit(&mut changed);
+        changed.digest(APP)
     };
-    let legacy = pending(StoredPermissions::legacy(), Vec::new());
-    let wider = pending(wider, Vec::new());
-    assert_ne!(legacy.digest_input(), wider.digest_input());
-    assert_ne!(legacy.digest("ab"), wider.digest("ab"));
-    assert!(
-        wider
-            .digest_input()
-            .ends_with("checks:read,contents:write,metadata:read\0")
-    );
+    let left_out_repository = |id: u64| GrantRepository {
+        name: repo("example-owner/other"),
+        id,
+    };
+    let checks: Permission = "checks:read".parse().unwrap();
+    let digests = [
+        base.digest(APP),
+        base.digest("cd"),
+        change(&|view| {
+            view.resolution = Resolution::Resolved(vec![ScopedRepository {
+                id: 1002,
+                name: repo("Example-Owner/Example-Repo"),
+                renamed_from: None,
+            }]);
+        }),
+        change(&|view| {
+            view.resolution = Resolution::Resolved(vec![ScopedRepository {
+                id: 1001,
+                name: repo("Example-Owner/Renamed"),
+                renamed_from: None,
+            }]);
+        }),
+        change(&|view| view.resolution = Resolution::NotAccessible),
+        change(&|view| {
+            view.permissions.full = PermissionSet::parse("checks:read,contents:write").unwrap();
+        }),
+        change(&|view| view.extras = Some(PermissionSet::parse("issues:write").unwrap())),
+        change(&|view| view.left_out.repositories = vec![left_out_repository(1002)]),
+        change(&|view| view.left_out.repositories = vec![left_out_repository(1003)]),
+        change(&|view| view.left_out.permissions = vec![checks.clone()]),
+        change(&|view| view.replaces = vec![live(Id::random())]),
+    ];
+    let different: std::collections::BTreeSet<&String> = digests.iter().collect();
+    assert_eq!(different.len(), digests.len(), "{digests:?}");
 }
 
 /// The other live grants are shown, never bound: an approval goes through when one
@@ -72,12 +122,9 @@ fn digest_input_leaves_out_the_grants_that_stay() {
     let bare = pending(StoredPermissions::legacy(), Vec::new());
     let mut shown = bare.clone();
     shown.also_live = vec![ReplacedGrant {
-        grant_id: Id::random(),
-        scope: warden_broker_proto::github_token::GrantScope::Legacy,
         permissions: PermissionSet::parse("contents:write,workflows:write").unwrap(),
-        extras: Vec::new(),
-        not_after: 0,
+        ..live(Id::random())
     }];
-    assert_eq!(bare.digest_input(), shown.digest_input());
-    assert_eq!(bare.digest("ab"), shown.digest("ab"));
+    assert_eq!(bare.digest_input(APP), shown.digest_input(APP));
+    assert_eq!(bare.digest(APP), shown.digest(APP));
 }

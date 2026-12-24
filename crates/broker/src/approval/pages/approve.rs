@@ -3,7 +3,9 @@
 use maud::{Html, html};
 use warden_broker_proto::{Access, Window};
 
-use super::{destination_access, github_token, icon, layout, release, stated_fields, window_words};
+use super::{
+    choose, destination_access, github_token, icon, layout, release, stated_fields, window_words,
+};
 use crate::requests::{Destination, LinkHosts, PendingView};
 
 fn question(view: &PendingView) -> Html {
@@ -24,24 +26,35 @@ fn question(view: &PendingView) -> Html {
     }
 }
 
-/// The request and reason scroll independently of the decision on phones.
-#[must_use]
-pub fn approve(view: &PendingView, hosts: &LinkHosts, now: i64) -> Html {
-    for_identity(view, hosts, now, true)
+/// The approval token of the page fixtures.
+#[cfg(test)]
+pub(super) const TOKEN: &str = "example-approval-token";
+
+/// [`for_identity`] of an agent that rules can be made for, for page fixtures.
+#[cfg(test)]
+pub(super) fn approve(view: &PendingView, hosts: &LinkHosts, now: i64) -> Html {
+    for_identity(view, TOKEN, hosts, now, true)
 }
 
+/// The page of `view`, which `token` leads to: a whole request or what the owner kept of
+/// it. The request and reason scroll independently of the decision on phones.
 pub(in crate::approval) fn for_identity(
     view: &PendingView,
+    token: &str,
     hosts: &LinkHosts,
     now: i64,
     can_remember: bool,
 ) -> Html {
     let remaining = (view.expires_at - now).max(0);
     let not_approvable = github_token::not_approvable(view);
+    // A rule matches a whole request with all of the default, so none can be made from a
+    // part of one, nor from a renewal that goes without some of the default.
+    let can_remember = can_remember && !choose::is_part(view) && !choose::lacks_default(view);
     // The script sends data-target back when approval begins, binding
-    // the decision to the destination shown here.
+    // the decision to the destination shown here, and data-keep with it when
+    // the page shows a part of the request.
     let content = html! {
-        main.split #approval data-target=(view.destination_digest()) {
+        main.split #approval data-target=(view.destination_digest()) data-keep=[choose::keep(view)] {
             div.col {
                 span.expiry {
                     "Request "
@@ -53,6 +66,7 @@ pub(in crate::approval) fn for_identity(
                 div.field.tight {
                     (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
                 }
+                (choose::on_approval(view, token))
                 div.field.reason {
                     span { "Reason from " bdi { (view.agent) } }
                     bdi.said { (view.request.goal) }

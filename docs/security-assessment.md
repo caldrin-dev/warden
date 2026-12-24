@@ -1,5 +1,13 @@
 # Security assessment
 
+**2026-12-23, approving part of a GitHub token request.** The owner can now leave out repositories and
+permissions before approving, where the only answer to a request that asked for too much was to deny it
+or approve all of it. This helps against approving something one should not (risk 1), but
+only when the owner uses it, so the rating stays. It adds a choice that comes from the browser. The
+broker accepts only items that were asked for, binds the choice to the page and the passkey ceremony,
+and checks the grant against the request again before storing it and at each use. Leaving something
+out is not a ban, and the agent can ask again: see [the threat model](threat-model.md#github-tokens).
+
 **2026-12-23, the earlier release key is retired.** `docs/release-signers` and the Homebrew tap's
 copy trust only the key that warden's broker holds. A signature that verifies against them needs a
 phone approval, so whoever holds the maintainer's earlier key can no longer sign a release (risk 12).

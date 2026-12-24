@@ -23,19 +23,19 @@ use super::{approve, configured, configured_on_fake, entries, resolved};
 const OTHER_REPO: &str = "example-owner/homebrew-tap";
 const DAY_SECS: i64 = 86_400;
 
-fn days(count: u64) -> Duration {
+pub(super) fn days(count: u64) -> Duration {
     Duration::from_secs(count * 86_400)
 }
 
 /// Make the check that `elapsed` more run time brings, and return how many grants ended.
-async fn check(broker: &TestBroker, elapsed: Duration) -> usize {
+pub(super) async fn check(broker: &TestBroker, elapsed: Duration) -> usize {
     let requests = broker.state().requests.clone();
     let requests = requests.with_github_unused_days(14);
     requests.end_unused_after(elapsed).await.unwrap()
 }
 
 /// Make the first check, which starts the count of every grant there is.
-async fn start_counting(broker: &TestBroker) {
+pub(super) async fn start_counting(broker: &TestBroker) {
     assert_eq!(check(broker, Duration::from_secs(300)).await, 0);
 }
 
@@ -286,7 +286,10 @@ async fn a_grant_from_before_the_count_existed_gets_the_whole_limit() {
     let (broker, _, grant) = counted().await;
     // The database as the version before left it.
     sqlx::raw_sql(
-        "ALTER TABLE grants DROP COLUMN unused_from; \
+        "DROP TABLE trimmed_approvals; \
+         ALTER TABLE requests DROP COLUMN accepts_partial; \
+         ALTER TABLE github_permissions DROP COLUMN left_out; \
+         ALTER TABLE grants DROP COLUMN unused_from; \
          ALTER TABLE grants DROP COLUMN unused_secs; \
          DROP TABLE broker_run_time; \
          DELETE FROM _sqlx_migrations WHERE version >= 21",

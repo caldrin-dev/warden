@@ -9,7 +9,7 @@ use warden_broker_proto::{
 };
 
 use super::TestBroker;
-use crate::requests::Clock as _;
+use crate::requests::{Clock as _, Resolution, ScopedRepository};
 
 impl TestBroker {
     /// An active GitHub token grant for `agent` as 0.12.0 stored it: it names no
@@ -67,6 +67,9 @@ impl TestBroker {
         let request_id = self
             .insert_github_request_row(agent, access, "approved")
             .await;
+        if !scope.list().is_empty() {
+            self.insert_github_resolution(&request_id, &scope).await;
+        }
         let view = GrantView {
             grant_id: grant_id.clone(),
             not_before: now,
@@ -97,6 +100,27 @@ impl TestBroker {
         .await
         .expect("inserting a grant");
         grant_id
+    }
+
+    /// What request `id` resolved to, which a grant over `scope` is compared with.
+    async fn insert_github_resolution(&self, id: &Id, scope: &GrantScope) {
+        let resolution = Resolution::Resolved(
+            scope
+                .list()
+                .iter()
+                .map(|r| ScopedRepository {
+                    id: r.id,
+                    name: r.name.clone(),
+                    renamed_from: None,
+                })
+                .collect(),
+        );
+        sqlx::query("INSERT INTO github_repositories (request_id, resolution) VALUES (?, ?)")
+            .bind(id.as_str())
+            .bind(serde_json::to_string(&resolution).expect("a resolution serialises"))
+            .execute(&self.state.pool)
+            .await
+            .expect("inserting a resolution");
     }
 
     /// A pending GitHub token request from `agent` as 0.12.0 stored it: it names no

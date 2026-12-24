@@ -62,6 +62,22 @@ fn no_wanted_picks_the_least_privileged() {
 }
 
 #[test]
+fn a_trimmed_grant_is_last_when_nothing_is_wanted() {
+    let mut part = candidate(1, "contents:write", None, 100);
+    part.trimmed = true;
+    // Even after a sensitive one, whose extra no plain token gets.
+    let full = candidate(2, SENSITIVE, Some("workflows:write"), 200);
+    let both = [part.clone(), full];
+    assert_eq!(picked(&pick(&both, None)), id(2));
+    assert_eq!(picked(&pick(&both, Some(&set("contents:write")))), id(1));
+    // Alone it serves, and among several such the order is the usual one.
+    assert_eq!(picked(&pick(&both[..1], None)), id(1));
+    let mut wider = candidate(3, EVERYDAY, Some("pull_requests:write"), 50);
+    wider.trimmed = true;
+    assert_eq!(picked(&pick(&[wider, part], None)), id(1));
+}
+
+#[test]
 fn sensitive_grant_only_when_wanted_needs_it() {
     // The sensitive grant ends sooner and comes first: neither changes the pick.
     let candidates = [

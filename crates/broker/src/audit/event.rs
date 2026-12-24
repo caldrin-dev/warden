@@ -58,6 +58,17 @@ pub enum AuditEvent {
         /// for every other grant.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         permissions: Option<String>,
+        /// The ids of the repositories a GitHub token grant holds. This and the next two
+        /// are written for every GitHub approval, so that equal lists show that nothing
+        /// was left out; absent for every other grant and from older entries.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository_ids: Option<Vec<u64>>,
+        /// The permissions the request asked for, in their written form.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked_permissions: Option<String>,
+        /// The ids of the repositories the request asked for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked_repository_ids: Option<Vec<u64>>,
     },
     /// The owner authorized a version of an automatic approval rule.
     AutomaticRuleEnabled {

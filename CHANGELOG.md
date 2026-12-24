@@ -8,6 +8,13 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Before approving a GitHub token request, the owner can leave out repositories or permissions, with
+  **Choose what to allow** on the approval page. At least one repository and one permission besides
+  `metadata:read` stay, and a level cannot be lowered. The CLI tells the agent what was not granted
+  and uses the grant for the rest, Access and History show "Approved in part", and the audit log holds what was
+  asked and granted. What is left out stays out of renewals, but it is not a ban: the
+  agent can ask again. With an older CLI, only permissions can be left out. Migration 0022 is
+  one-way: [upgrade notes](docs/upgrading.md#upgrading-from-0280).
 - A GitHub token grant that its agent leaves unused ends by itself, after 14 days, or 3 days
   with a sensitive permission. `WARDEN_GITHUB_UNUSED_DAYS` sets another number, and `0` turns it
   off. Only time in which the server runs counts, and existing grants get a full new count at the
@@ -20,8 +27,6 @@ All notable changes to this project are recorded here. The format follows
 - After an approved GitHub token request, `warden request github` checks the extra permissions
   of the grant too. It refuses one that lacks an extra it asked for, unless the broker says that the
   owner left it out, or that has an extra it did not ask for.
-- The CLI understands a GitHub token grant that the owner approved only in part, for a broker
-  that offers this: it says what was not granted, and uses the grant for the rest.
 
 ### Fixed
 

@@ -254,6 +254,8 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
                     "refused" => "Refused by policy",
                     "denied" => "Denied by owner",
                     "error" => "Failed",
+                    // Only a request that was approved has something withheld.
+                    _ if details.withheld.is_some() => "Approved in part",
                     "revoked" if details.grant.is_some() => "Approved",
                     "approved" => "Approved",
                     "pending" => "Pending",
@@ -262,6 +264,9 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
                     other => (other),
                 }
             }
+        }
+        @if let Some(withheld) = &details.withheld {
+            (super::choose::not_granted(withheld))
         }
         @if let Some(reason) = &details.refused {
             span.detail { (reason) }

@@ -11,6 +11,7 @@ use sqlx::Row as _;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Sqlite, SqliteConnection, Transaction};
 use url::Url;
+use warden_broker_proto::github_permissions::Permission;
 use warden_broker_proto::github_token::GrantScope;
 use warden_broker_proto::{
     Access, AgentName, CreateRequest, GithubTokenAccess, Goal, GrantAccess, Id, Window,
@@ -22,6 +23,7 @@ use super::github_scope::{Resolution, resolution_of};
 use super::grants::access_field;
 use super::insert::Attached;
 use super::transition::detached;
+use super::trimmed::never_granted;
 use super::{RequestError, Requests, Scope, approval_token, begin, parse, stored_view};
 use crate::audit::{AuditEvent, bounded_text};
 use crate::github_app;
@@ -197,20 +199,33 @@ pub(super) async fn refuse_unreadable(
         !row.try_get::<String, _>("view")
             .is_ok_and(|view| stored_view(&view).is_ok())
     });
-    let Some(row) = unreadable else {
-        return Ok(());
-    };
-    Err(RequestError::UnreadableGrant(
-        match parse::<Id>(row, "id") {
-            Ok(id) => format!(
-                "Active grant {id} of {agent} cannot be read. Nothing was done. Revoke it on Access first."
-            ),
-            Err(_) => format!(
-                "An active grant of {agent} cannot be read, nor its id. Nothing was done. \
+    unreadable.map_or(Ok(()), |row| Err(unreadable_grant(row, agent)))
+}
+
+/// The refusal for the active grant of `agent` in `row`, which has its `id`.
+fn unreadable_grant(row: &SqliteRow, agent: &AgentName) -> RequestError {
+    RequestError::UnreadableGrant(match parse::<Id>(row, "id") {
+        Ok(id) => format!(
+            "Active grant {id} of {agent} cannot be read. Nothing was done. Revoke it on Access first."
+        ),
+        Err(_) => format!(
+            "An active grant of {agent} cannot be read, nor its id. Nothing was done. \
              Access says how to end it."
-            ),
-        },
-    ))
+        ),
+    })
+}
+
+/// Refuse the active GitHub token grant of `agent` in `row`, which has the columns of
+/// `snapshot!` and its `id`, unless it is what its approval says. A grant whose approval
+/// cannot be read is refused as one that cannot be read itself.
+///
+/// # Errors
+/// [`RequestError::UnreadableGrant`]; what is wrong with it is logged only.
+pub(super) fn refuse_unapproved(row: &SqliteRow, agent: &AgentName) -> Result<(), RequestError> {
+    validate_snapshot(row).map_err(|e| {
+        tracing::error!(error = %e, "a GitHub grant is not what its approval says");
+        unreadable_grant(row, agent)
+    })
 }
 
 /// End the other active grants of `kind` of `agent` at `now`, in `tx`, which also
@@ -253,7 +268,8 @@ impl Requests {
     ///
     /// # Errors
     /// Storage failures; [`RequestError::UnreadableGrant`] while any active grant of `agent`
-    /// cannot be read (see [`refuse_unreadable`]).
+    /// cannot be read (see [`refuse_unreadable`]), or one of these is not what its approval
+    /// says (see [`refuse_unapproved`]).
     pub(super) async fn active_rows(
         &self,
         agent: &AgentName,
@@ -275,7 +291,7 @@ impl Requests {
         .await?;
         if kind == "github_token" {
             for row in &rows {
-                validate_snapshot(row)?;
+                refuse_unapproved(row, agent)?;
             }
         }
         Ok(rows)
@@ -357,6 +373,7 @@ impl Requests {
             }
             None => Access::CommitSigning {},
         };
+        let left_out = never_granted(&row)?;
         let req = CreateRequest {
             goal: renewal_goal(kind, renewing.as_ref())?,
             access,
@@ -366,7 +383,8 @@ impl Requests {
         };
         let this = self.clone();
         detached(&self.background, async move {
-            this.create_renewal(&agent, kind, req, renewing).await
+            this.create_renewal(&agent, kind, req, renewing, &left_out)
+                .await
         })
         .await
     }
@@ -377,6 +395,7 @@ impl Requests {
         kind: OneAtATime,
         req: CreateRequest,
         renewing: Option<GrantScope>,
+        left_out: &[Permission],
     ) -> Result<(Id, Url), RequestError> {
         let dedupe_key = match &req.access {
             Access::GithubToken(github) => format!(
@@ -409,7 +428,7 @@ impl Requests {
             Some(scope) => Some(self.current_names(scope).await?),
             None => None,
         };
-        let permissions = self.renewal_permissions(&req.access).await?;
+        let permissions = self.renewal_permissions(&req.access, left_out).await?;
         let token = approval_token()?;
         let link = self.approval_link(&token)?;
         let change = self.recorded_change.lock().await;
@@ -426,6 +445,8 @@ impl Requests {
                     permissions: permissions.as_ref(),
                     place: None,
                     by_owner: true,
+                    // No client waits for it that could refuse the grant.
+                    accepts_partial: true,
                 },
             )
             .await;
