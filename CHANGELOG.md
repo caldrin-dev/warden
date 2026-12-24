@@ -11,6 +11,8 @@ All notable changes to this project are recorded here. The format follows
 - Rehearse a [PostgreSQL import](docs/postgres.md) of broker records and
   1Password policy without changing the running broker or editing vault items.
 
+- Doctor validates AWS source credentials, role targets and session policy
+  structure in Connect without making an AWS request.
 - Native controllers can request status or dispatch for one configured Nomad
   job over mutual TLS. The broker keeps the ACL token and accepts no job
   specification or dispatch parameters. Disabled until configured.

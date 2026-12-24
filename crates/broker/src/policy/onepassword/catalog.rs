@@ -24,6 +24,8 @@ struct Field {
 
 #[derive(Deserialize)]
 struct Item {
+    #[serde(rename = "updatedAt")]
+    updated: Option<String>,
     id: String,
     vault: Vault,
     state: Option<String>,
@@ -77,6 +79,16 @@ fn public_fields(tag: &str) -> Result<&'static [&'static str]> {
             "list",
         ],
         nomad::TAG => &["origin", "namespace", "job", "ca_pem"],
+        super::aws::KEY => &["region"],
+        super::aws::TARGET => &[
+            "role_arn",
+            "max_window",
+            "policy",
+            "custom",
+            "sensitive",
+            "list",
+            "description",
+        ],
         GITHUB_APP_TAG => &[
             "owner",
             "app_id",
@@ -103,6 +115,8 @@ fn is_slot(tag: &str, label: &str) -> bool {
         TARGET_TAG => matches!(label, "private_key" | "password"),
         API_TAG => label == "credential",
         nomad::TAG => matches!(label, "identity_pem" | "token"),
+        super::aws::KEY => matches!(label, "access_key_id" | "secret_access_key"),
+        super::aws::TARGET => false,
         _ => label == "private_key",
     }
 }
@@ -185,7 +199,8 @@ impl Entry {
         }
         let expected = match kind {
             TARGET_TAG if policy.get("mode").is_some_and(|v| v.trim() == "cert") => 0,
-            nomad::TAG => 2,
+            nomad::TAG | super::aws::KEY => 2,
+            super::aws::TARGET => 0,
             _ => 1,
         };
         ensure!(slots.len() == expected, "wrong credential count");
@@ -208,6 +223,8 @@ struct ViewField<'a> {
 
 #[derive(Serialize)]
 struct View<'a> {
+    #[serde(rename = "updatedAt")]
+    updated: Option<&'a str>,
     id: &'a str,
     title: &'a str,
     tags: [&'a str; 1],
@@ -296,6 +313,7 @@ impl Catalog {
         };
         let entry = self.0.get(*id).ok_or_else(refused)?;
         let mut view = View {
+            updated: None,
             id,
             title: &entry.name,
             tags: [&entry.kind],
@@ -322,6 +340,7 @@ impl Catalog {
                 .await?
                 .ok_or_else(refused)?;
             item = Item::decode(&bytes, &entry.vault, id)?;
+            view.updated = item.updated.as_deref();
             for (label, (field_id, kind)) in &entry.slots {
                 let mut matches = item.fields.iter().filter(|f| f.id == *field_id);
                 let field = matches.next().ok_or_else(refused)?;

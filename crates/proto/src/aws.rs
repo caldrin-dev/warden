@@ -1,0 +1,63 @@
+//! Commercial AWS IAM role identifiers and operator-selected grant limits.
+use crate::{ParseError, Window};
+use std::str::FromStr;
+
+/// An IAM role in the commercial AWS partition.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RoleArn(String);
+
+impl FromStr for RoleArn {
+    type Err = ParseError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let invalid =
+            || ParseError::new("AWS role", "expected an IAM role ARN in the aws partition");
+        let (account, path) = value
+            .strip_prefix("arn:aws:iam::")
+            .and_then(|s| s.split_once(":role/"))
+            .ok_or_else(invalid)?;
+        let name = path.rsplit('/').next().ok_or_else(invalid)?;
+        if account.len() != 12
+            || !account.bytes().all(|b| b.is_ascii_digit())
+            || path.len() - name.len() > 511
+            || path.split('/').any(str::is_empty)
+            || !path.bytes().all(|b| b.is_ascii_graphic())
+            || name.len() > 64
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_+=,.@-".contains(&b))
+        {
+            return Err(invalid());
+        }
+        Ok(Self(value.to_owned()))
+    }
+}
+
+impl RoleArn {
+    /// Exact configured IAM role, including the path.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Window {
+    /// Parse the operator's maximum AWS grant duration.
+    ///
+    /// # Errors
+    /// Rejects unsupported windows, including a one-shot use.
+    pub fn aws_max(value: &str) -> Result<Self, ParseError> {
+        match value {
+            "15m" => Ok(Self::M15),
+            "30m" => Ok(Self::M30),
+            "1h" => Ok(Self::H1),
+            "4h" => Ok(Self::H4),
+            "1d" => Ok(Self::D1),
+            "7d" => Ok(Self::D7),
+            "30d" => Ok(Self::D30),
+            _ => Err(ParseError::new(
+                "AWS window",
+                "expected 15m, 30m, 1h, 4h, 1d, 7d or 30d",
+            )),
+        }
+    }
+}
