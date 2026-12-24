@@ -134,6 +134,16 @@ async fn a_mint_without_a_usable_answer_is_said_and_is_not_a_pass() {
         assert_eq!(status(&found, REPOSITORIES), Status::CouldNotCheck);
         assert!(found.effects.contains(unusable), "{}", found.effects);
     }
+    // A server error may come after the token was made, a refusal does not.
+    for (code, may_exist) in [(502, true), (403, false)] {
+        let (upstream, api) = github().await;
+        script_good_agents(&upstream);
+        script(&upstream, MINT, code, &json!({}));
+        let found = access(agents_keys(), &api).await;
+        printed(&found);
+        assert_eq!(status(&found, REPOSITORIES), Status::CouldNotCheck);
+        assert_eq!(found.effects.contains(unusable), may_exist, "{code}");
+    }
     for limit in [CALL_LIMIT, RUN_LIMIT] {
         let (upstream, api) = github().await;
         script_good_agents(&upstream);

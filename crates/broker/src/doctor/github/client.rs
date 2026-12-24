@@ -219,10 +219,13 @@ impl<'a> Github<'a> {
         let answer = match answer {
             Ok(answer) => answer,
             Err(e) => {
-                if !matches!(
-                    e,
-                    AskError::Call(GithubError::Refused(_) | GithubError::NotFound)
-                ) {
+                // After a server error GitHub may have made a token all the same.
+                let none_made = match &e {
+                    AskError::Call(GithubError::Refused(status)) => !status.is_server_error(),
+                    AskError::Call(GithubError::NotFound) => true,
+                    _ => false,
+                };
+                if !none_made {
                     self.unknown += 1;
                 }
                 return Err(e);

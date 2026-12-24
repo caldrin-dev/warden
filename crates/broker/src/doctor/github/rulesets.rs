@@ -214,8 +214,8 @@ fn judge(rulesets: &[Ruleset], repo: &RepoName, app: u64, by_hand: &str) -> Chec
         return Check::fail(
             RULESET,
             format!(
-                "{repo}: the release App is not the only one that may always bypass the tag \
-                 ruleset {}.",
+                "{repo}: the bypass list is not the release App alone, as \"Always allow\", in the \
+                 tag ruleset {}.",
                 wrong.join(", ")
             ),
             by_hand,

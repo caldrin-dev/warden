@@ -87,10 +87,23 @@ fn scope_of(line: &str, key: &PublicKey) -> Option<Scope> {
         PublicKey::from_openssh(&format!("{kind} {blob}"))
             .is_ok_and(|listed| listed.key_data() == key.key_data())
     };
-    let options = match fields.as_slice() {
-        [_, kind, blob, ..] if is_key(kind, blob) => return Some(Scope::Any),
-        [_, options, kind, blob, ..] if is_key(kind, blob) => *options,
+    let (principals, options) = match fields.as_slice() {
+        [principals, kind, blob, ..] if is_key(kind, blob) => (*principals, None),
+        [principals, options, kind, blob, ..] if is_key(kind, blob) => {
+            (*principals, Some(*options))
+        }
         _ => return None,
+    };
+    // `ssh-keygen` reads what follows a closing quote as options, and refuses the line.
+    let quoted_whole = principals
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .is_some_and(|names| !names.contains('"'));
+    if principals.contains('"') && !quoted_whole {
+        return Some(Scope::Unknown);
+    }
+    let Some(options) = options else {
+        return Some(Scope::Any);
     };
     let mut scope = Scope::Any;
     for option in split_unquoted(options, &[',']) {
@@ -209,6 +222,10 @@ mod tests {
                 Listing::Limited,
                 "{options}"
             );
+        }
+        for options in ["", "namespaces=\"git\""] {
+            let text = line(options, &ours).replacen("release-bot", "\"release-bot\",other", 1);
+            assert_eq!(listing(&text, &ours, &["git"]), Listing::Limited, "{text}");
         }
         let odd_space = line("", &ours).replacen("  ", "\u{a0}", 1);
         assert_eq!(listing(&odd_space, &ours, &["git"]), Listing::Absent);
