@@ -1836,10 +1836,10 @@ This section covers the request, the approval and the tag, manifest and publish 
   and can read the owner's `gh` token, which has administrator rights on the repositories. With
   it an agent can edit the tag ruleset, or create a tag through the administrator role,
   without a phone approval. What holds against that: the release key lives only in the broker,
-  so once the key that signed releases before warden did is retired from `docs/release-signers`
-  and from the tap's copy, no signature that verifiers trust can be made without an approval, and
-  a tag or release made through the administrator role fails verification. Until that key is
-  retired, its holder can still sign. The risk is recorded in the
+  and the key that signed releases before warden did is off `docs/release-signers` and the tap's
+  copy since 2026-12-23. No signature that today's lists trust can be made without an approval, and
+  a tag or release made through the administrator role fails verification against them. The risk is
+  recorded in the
   [security assessment](security-assessment.md#ranked-risks).
 - **Reruns.** For releases after 0.27.0, warden's own release workflow never moves a version's
   image tag once it is set, so a rerun cannot leave a signed manifest on the draft that names

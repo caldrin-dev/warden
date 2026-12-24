@@ -28,6 +28,18 @@ All notable changes to this project are recorded here. The format follows
   of the grant too. It refuses one that lacks an extra it asked for, unless the broker says that the
   owner left it out, or that has an extra it did not ask for.
 
+### Fixed
+
+- `warden doctor` and `warden setup github` can check the GitHub setup with the git that comes with
+  Apple's Xcode. 0.28.0 said that git listed its configuration in a form not known, though the
+  setup itself was right.
+
+### Security
+
+- The maintainer's own key, which signed the releases before 0.13.0, is no longer in
+  `docs/release-signers`. Only the key that warden's broker holds is trusted. Verify a release before
+  0.13.0 [against the file at its tag](docs/verifying-releases.md#1-get-the-release-key) (#244).
+
 ## [0.28.0] - 2026-12-23
 
 Back up warden's whole data directory, with warden stopped, before upgrading: migrations 0018 to
