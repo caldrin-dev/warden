@@ -49,6 +49,7 @@ fn asked(repositories: u64, default: &str, extras: Option<&str>) -> Asked {
 
 fn choice(repositories: &[u64], permissions: &[&str]) -> Choice {
     Choice {
+        methods: Vec::new(),
         repositories: repositories.to_vec(),
         permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
     }
@@ -299,6 +300,7 @@ proptest! {
         let full: Vec<String> = asked.permissions.full.iter().map(|p| p.to_string()).collect();
         let choice = if from_asked {
             Choice {
+        methods: Vec::new(),
                 repositories: (1..=repositories)
                     .zip(&keep)
                     .filter(|(_, keep)| **keep)
@@ -313,6 +315,7 @@ proptest! {
             }
         } else {
             Choice {
+        methods: Vec::new(),
                 repositories: ids,
                 permissions: picks
                     .iter()

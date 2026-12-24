@@ -1,0 +1,50 @@
+//! What the owner decides on: a pending request, or what a choice leaves of it, with the
+//! digest that binds their passkey to it.
+
+use warden_broker_proto::{AgentName, CreateRequest, Fingerprint, Id};
+
+use super::{ApiPart, Destination, GithubPending, ReleaseFacts};
+
+/// What the approval page shows for a pending request.
+#[derive(Debug, Clone)]
+pub struct PendingView {
+    /// Request id.
+    pub id: Id,
+    /// Requesting agent.
+    pub agent: AgentName,
+    /// Fingerprint the agent also sees.
+    pub fingerprint: Fingerprint,
+    /// The request as made.
+    pub request: CreateRequest,
+    /// The current policy of what it asks for.
+    pub destination: Destination,
+    /// When the request expires, Unix seconds.
+    pub expires_at: i64,
+    /// What GitHub said when a release was requested; `None` for other kinds.
+    pub release: Option<ReleaseFacts>,
+    /// What the repositories of a GitHub token request resolved to; `None` for
+    /// other kinds.
+    pub github: Option<GithubPending>,
+    /// What the owner keeps of an API request, when that is not all of it; `None` for all
+    /// of it and for other kinds.
+    pub api: Option<ApiPart>,
+}
+
+impl PendingView {
+    /// Lowercase hex digest of what approving binds the owner's passkey to:
+    /// [`Destination::digest`], for a GitHub token also the repositories it
+    /// resolved to and the grants approving would end, and for a part of an API request
+    /// the methods granted and left out.
+    #[must_use]
+    pub fn destination_digest(&self) -> String {
+        match (&self.destination, &self.github, &self.api) {
+            (Destination::GithubToken(policy), Some(github), _) => {
+                github.digest(&policy.destination_digest())
+            }
+            (Destination::Api(policy), _, Some(part)) => {
+                policy.part_digest(&part.kept, &part.left_out)
+            }
+            _ => self.destination.digest(),
+        }
+    }
+}

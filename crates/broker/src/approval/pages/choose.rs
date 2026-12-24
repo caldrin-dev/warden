@@ -1,18 +1,20 @@
-//! Choosing what to allow of a GitHub token request: the page with a tick for each item,
-//! and what the other pages say of an approval that leaves some out. Nothing is approved
-//! here: the ticks lead to the approval page of what is left, which the server writes.
+//! Choosing what to allow of a GitHub token request or an API request: the page with a tick
+//! for each item, and what the other pages say of an approval that leaves some out. Nothing
+//! is approved here: the ticks lead to the approval page of what is left, which the server
+//! writes.
 
 use maud::{Html, html};
 use url::form_urlencoded::Serializer;
 use warden_broker_proto::github_permissions::{Permission, sensitive_meaning};
-use warden_broker_proto::{AgentName, Withheld};
+use warden_broker_proto::{AgentName, READ_ONLY_METHODS, Withheld};
 
 use super::end_states::{Chip, end_state_parts};
 use super::format::utc_parts;
 use super::github_token::permission;
 use super::{layout, warning_icon};
+use crate::policy::ApiScope;
 use crate::requests::{
-    Choice, GithubPending, InstallationCheck, PendingView, ReplacedGrant, Resolution,
+    Choice, Destination, GithubPending, InstallationCheck, PendingView, ReplacedGrant, Resolution,
     ScopedRepository,
 };
 
@@ -38,6 +40,9 @@ pub(in crate::approval) fn link(token: &str, choice: Option<&Choice>) -> String 
     for permission in &choice.permissions {
         query.append_pair("p", permission);
     }
+    for method in &choice.methods {
+        query.append_pair("m", method);
+    }
     query.finish()
 }
 
@@ -54,18 +59,36 @@ fn permissions(github: &GithubPending) -> impl Iterator<Item = Permission> + '_ 
     all.filter(|p| p.name() != "metadata")
 }
 
-/// The choice that leaves what `github` holds.
-fn kept(github: &GithubPending) -> Choice {
-    Choice {
+/// The choice that leaves what the page of a part shows; `None` on any other page.
+fn kept(view: &PendingView) -> Option<Choice> {
+    if let Some(part) = &view.api {
+        return Some(Choice {
+            methods: part.kept.method_names(),
+            ..Choice::default()
+        });
+    }
+    let github = view.github.as_ref().filter(|g| !g.left_out.is_empty())?;
+    Some(Choice {
         repositories: repositories(github).iter().map(|r| r.id).collect(),
         permissions: permissions(github).map(|p| p.to_string()).collect(),
+        ..Choice::default()
+    })
+}
+
+/// What the page of `view` leaves out; `None` when that is nothing.
+fn left_out(view: &PendingView) -> Option<Withheld> {
+    if let Some(part) = &view.api {
+        return Some(Withheld {
+            methods: part.left_out.clone(),
+            ..Withheld::default()
+        });
     }
+    view.github.as_ref()?.left_out.told()
 }
 
 /// Whether the page of `view` is of a part of the request.
 pub(super) fn is_part(view: &PendingView) -> bool {
-    let github = view.github.as_ref();
-    github.is_some_and(|github| !github.left_out.is_empty())
+    left_out(view).is_some()
 }
 
 /// Whether the request of `view` renews a grant without a part of the default that the
@@ -78,12 +101,15 @@ pub(super) fn lacks_default(view: &PendingView) -> bool {
 /// What the script sends back as `keep`: exactly what the page shows, when that is not
 /// all that was asked.
 pub(super) fn keep(view: &PendingView) -> Option<String> {
-    let github = view.github.as_ref().filter(|_| is_part(view))?;
     let Choice {
         repositories,
         permissions,
-    } = kept(github);
-    let keep = serde_json::json!({"repositories": repositories, "permissions": permissions});
+        methods,
+    } = kept(view)?;
+    let mut keep = serde_json::json!({"repositories": repositories, "permissions": permissions});
+    if !methods.is_empty() {
+        keep["methods"] = methods.into();
+    }
     Some(keep.to_string())
 }
 
@@ -107,11 +133,8 @@ fn already_held(github: &GithubPending) -> Option<&ReplacedGrant> {
 /// What the approval page says of the choice: the way to make one or, on the page of a
 /// part of the request, what is left out and the ways to change that.
 pub(super) fn on_approval(view: &PendingView, token: &str) -> Html {
-    let Some(github) = &view.github else {
-        return html! {};
-    };
     html! {
-        @if let Some(withheld) = github.left_out.told() {
+        @if let Some(withheld) = left_out(view) {
             div.left-out {
                 strong { "You are leaving out" }
                 ul {
@@ -121,14 +144,17 @@ pub(super) fn on_approval(view: &PendingView, token: &str) -> Html {
                     @if withheld.permissions.is_some() {
                         li { "Permissions: " (permission_names(&withheld)) }
                     }
+                    @if !withheld.methods.is_empty() {
+                        li { "Methods: " (method_names(&withheld)) }
+                    }
                 }
             }
-            (nothing_new(&view.agent, github))
+            @if let Some(github) = &view.github { (nothing_new(&view.agent, github)) }
             div.choice-links {
-                a.text-link href=(link(token, Some(&kept(github)))) { "Change" }
+                a.text-link href=(link(token, kept(view).as_ref())) { "Change" }
                 a.text-link href=(whole(token)) { "Back to everything asked" }
             }
-        } @else if github.offers_choice() {
+        } @else if view.offers_choice() {
             div.choice-links {
                 a.text-link href=(link(token, None)) { "Choose what to allow" }
             }
@@ -183,6 +209,14 @@ fn permission_names(withheld: &Withheld) -> Html {
     in_boxes(&names, "")
 }
 
+fn method_names(withheld: &Withheld) -> Html {
+    let names = withheld.methods.iter();
+    let names: Vec<Html> = names
+        .map(|name| html! { code { bdi { (name) } } })
+        .collect();
+    in_boxes(&names, "")
+}
+
 /// What the owner left out of a request, on the card of its grant and in History.
 pub(super) fn not_granted(withheld: &Withheld) -> Html {
     let both = !withheld.repositories.is_empty() && withheld.permissions.is_some();
@@ -191,19 +225,14 @@ pub(super) fn not_granted(withheld: &Withheld) -> Html {
             "Not granted: " (repository_names(withheld, if both { ";" } else { "" }))
             @if both { " " }
             (permission_names(withheld))
+            (method_names(withheld))
         }
     }
 }
 
-/// The page with a tick for each repository and permission of the request behind `token`,
-/// which `github` holds whole. `ticks` are those of an earlier choice; without one,
-/// everything is ticked.
-pub(in crate::approval) fn page(
-    view: &PendingView,
-    github: &GithubPending,
-    token: &str,
-    ticks: Option<&Choice>,
-) -> Html {
+/// The page with a tick for each item of the request behind `token`, which `view` holds
+/// whole. `ticks` are those of an earlier choice; without one, everything is ticked.
+pub(in crate::approval) fn page(view: &PendingView, token: &str, ticks: Option<&Choice>) -> Html {
     let content = html! {
         main.review.choose {
             h1 { "Choose what to allow" }
@@ -218,8 +247,12 @@ pub(in crate::approval) fn page(
             // The browser must not put back ticks that the address does not have.
             form action=(whole(token)) method="get" autocomplete="off" {
                 input type="hidden" name="trim" value="1";
-                (repository_ticks(github, ticks))
-                (permission_ticks(github, ticks))
+                @if let Some(github) = &view.github {
+                    (repository_ticks(github, ticks))
+                    (permission_ticks(github, ticks))
+                } @else if let Some(scope) = view.asked_scope() {
+                    (method_ticks(&view.destination, &scope, ticks))
+                }
                 div.actions {
                     div.btns {
                         a.btn.ghost href=(whole(token)) { "Back" }
@@ -289,6 +322,42 @@ fn permission_ticks(github: &GithubPending, ticks: Option<&Choice>) -> Html {
                 }
             }
             p.detail { code.perm { "metadata: read" } " always comes with these: GitHub requires it." }
+        }
+    }
+}
+
+/// What a method can do, as the badge of the approval page counts it.
+fn method_meaning(method: &str) -> &'static str {
+    match method {
+        "HEAD" => "Can read, headers only.",
+        _ if READ_ONLY_METHODS.contains(&method) => "Can read.",
+        _ => "Can modify.",
+    }
+}
+
+fn method_ticks(destination: &Destination, scope: &ApiScope, ticks: Option<&Choice>) -> Html {
+    let methods = scope.method_names();
+    html! {
+        fieldset.choices {
+            legend.label { "Methods" }
+            @if let Destination::Api(policy) = destination {
+                p.detail {
+                    "On " code { bdi { (policy.origin.ascii_serialization()) (scope.path_prefix()) } }
+                }
+            }
+            @for method in &methods {
+                label.choice {
+                    input type="checkbox" name="m" value=(method)
+                        checked[ticks.is_none_or(|t| t.methods.contains(method))];
+                    span {
+                        code { bdi { (method) } }
+                        span.detail { (method_meaning(method)) }
+                    }
+                }
+            }
+            @if READ_ONLY_METHODS.iter().all(|m| methods.iter().any(|held| held == m)) {
+                p.detail { "Each method is allowed on its own: GET does not bring HEAD." }
+            }
         }
     }
 }

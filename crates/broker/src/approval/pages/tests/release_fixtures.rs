@@ -63,6 +63,7 @@ pub(super) fn release_view(facts: ReleaseFacts) -> PendingView {
         expires_at: NOW + 240,
         release: Some(facts),
         github: None,
+        api: None,
     }
 }
 

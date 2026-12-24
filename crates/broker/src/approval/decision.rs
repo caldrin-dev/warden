@@ -147,6 +147,13 @@ pub(super) async fn approve_finish(
         Err(RequestError::NotFound) => {
             return undecidable(&state, &token, binding.request_expires_at).await;
         }
+        // The choice was good when the ceremony began.
+        Err(RequestError::Rejected(message)) if choice.is_some() => {
+            return json_error(
+                StatusCode::CONFLICT,
+                format!("policy changed since this page loaded: {message}"),
+            );
+        }
         Err(e) => return request_error(&e),
     };
     if view.fingerprint != binding.fingerprint {
@@ -192,7 +199,7 @@ pub(super) async fn approve_finish(
         .map_or_default(|github| github.replaces.iter().map(|r| r.grant_id.clone()).collect());
     // The certificate stays in `grant` until this commits, with its
     // `cert_issued` entry already written; if that fails, it is dropped here.
-    let extent = Extent::from(binding.choice);
+    let extent = Extent::of(&view, binding.choice);
     if let Err(e) = state
         .requests
         .mark_approved_to(

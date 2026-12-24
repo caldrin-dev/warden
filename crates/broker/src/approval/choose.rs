@@ -10,7 +10,8 @@ use url::form_urlencoded;
 use super::{clock_wrong_page, no_page, pages};
 use crate::AppState;
 use crate::requests::{
-    ALL_REPOSITORIES, Choice, LEAVE_ONE, NOT_ASKED, NOT_RESOLVED, ONLY_GITHUB, RequestError,
+    ALL_REPOSITORIES, Choice, LEAVE_A_METHOD, LEAVE_ONE, NOT_ASKED, NOT_IN_PART, NOT_RESOLVED,
+    RequestError,
 };
 
 /// Why an address that does not hold a choice in the form the choose page sends is refused.
@@ -19,18 +20,15 @@ const MALFORMED: &str = "the address of this page does not hold a choice warden 
 /// Why there is no page to choose on.
 const NOTHING_TO_CHOOSE: &str = "there is nothing to choose from in this request";
 
-/// The choice in `query`: `trim=1`, an `r` for each repository id to keep and a `p` for
-/// each permission. `None` for a page of the whole request, which has none of these.
-/// `trim=1` alone keeps nothing, and is never read as everything.
+/// The choice in `query`: `trim=1`, an `r` for each repository id to keep, a `p` for each
+/// permission and an `m` for each method. `None` for a page of the whole request, which
+/// has none of these. `trim=1` alone keeps nothing, and is never read as everything.
 ///
 /// # Errors
 /// [`MALFORMED`] for anything that is not clearly one of the two.
 pub(super) fn choice_in(query: Option<&str>) -> Result<Option<Choice>, &'static str> {
     let mut trim = false;
-    let mut choice = Choice {
-        repositories: Vec::new(),
-        permissions: Vec::new(),
-    };
+    let mut choice = Choice::default();
     for (key, value) in form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
         match key.as_ref() {
             "trim" if !trim && value == "1" => trim = true,
@@ -44,12 +42,13 @@ pub(super) fn choice_in(query: Option<&str>) -> Result<Option<Choice>, &'static 
                 choice.repositories.push(id);
             }
             "p" => choice.permissions.push(value.into_owned()),
+            "m" => choice.methods.push(value.into_owned()),
             _ => {}
         }
     }
     if trim {
         Ok(Some(choice))
-    } else if choice.repositories.is_empty() && choice.permissions.is_empty() {
+    } else if choice == Choice::default() {
         Ok(None)
     } else {
         Err(MALFORMED)
@@ -61,7 +60,7 @@ pub(super) fn choice_in(query: Option<&str>) -> Result<Option<Choice>, &'static 
 pub(super) fn is_about_choice(why: &str) -> bool {
     matches!(
         why,
-        LEAVE_ONE | NOT_ASKED | ALL_REPOSITORIES | NOT_RESOLVED | ONLY_GITHUB
+        LEAVE_ONE | LEAVE_A_METHOD | NOT_ASKED | ALL_REPOSITORIES | NOT_RESOLVED | NOT_IN_PART
     )
 }
 
@@ -70,7 +69,7 @@ pub(super) fn is_about_choice(why: &str) -> bool {
 pub(super) fn refused(token: &str, choice: Option<&Choice>, why: &str) -> Response {
     let again = match why {
         // The ticks are good, there are only too few of them.
-        LEAVE_ONE => Some(pages::choose::link(token, choice)),
+        LEAVE_ONE | LEAVE_A_METHOD => Some(pages::choose::link(token, choice)),
         NOT_ASKED | ALL_REPOSITORIES | MALFORMED => Some(pages::choose::link(token, None)),
         _ => None,
     };
@@ -94,15 +93,15 @@ pub(super) async fn page(
         Ok(view) => view,
         Err(e) => return no_page(&state, &token, e).await,
     };
-    let Some(github) = view.github.as_ref().filter(|g| g.offers_choice()) else {
+    if !view.offers_choice() {
         return refused(&token, None, NOTHING_TO_CHOOSE);
-    };
+    }
     let ticks = match choice_in(query.as_deref()) {
         Ok(ticks) => ticks,
         Err(why) => return refused(&token, None, why),
     };
-    match ticks.as_ref().map_or(Ok(()), |t| github.check_ticks(t)) {
-        Ok(()) => pages::choose::page(&view, github, &token, ticks.as_ref()).into_response(),
+    match ticks.as_ref().map_or(Ok(()), |t| view.check_ticks(t)) {
+        Ok(()) => pages::choose::page(&view, &token, ticks.as_ref()).into_response(),
         Err(RequestError::Rejected(why)) => refused(&token, None, &why),
         Err(e) => no_page(&state, &token, e).await,
     }
@@ -113,9 +112,13 @@ mod tests {
     use super::{MALFORMED, choice_in};
     use crate::requests::Choice;
 
+    fn strings(list: &[&str]) -> Vec<String> {
+        list.iter().map(|item| (*item).to_owned()).collect()
+    }
+
     #[test]
     fn an_address_without_a_choice_is_the_whole_request() {
-        for query in [None, Some(""), Some("from=chat"), Some("R=1&P=x")] {
+        for query in [None, Some(""), Some("from=chat"), Some("R=1&P=x&M=GET")] {
             assert_eq!(choice_in(query), Ok(None), "{query:?}");
         }
     }
@@ -134,7 +137,18 @@ mod tests {
         ] {
             let choice = Choice {
                 repositories: repositories.to_vec(),
-                permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
+                permissions: strings(permissions),
+                ..Choice::default()
+            };
+            assert_eq!(choice_in(Some(query)), Ok(Some(choice)), "{query}");
+        }
+        for (query, methods) in [
+            ("trim=1&m=GET&m=POST", &["GET", "POST"][..]),
+            ("m=get&m=get&trim=1&m=", &["get", "get", ""]),
+        ] {
+            let choice = Choice {
+                methods: strings(methods),
+                ..Choice::default()
             };
             assert_eq!(choice_in(Some(query)), Ok(Some(choice)), "{query}");
         }
@@ -145,6 +159,7 @@ mod tests {
         for query in [
             "r=1",
             "p=contents:write",
+            "m=GET",
             "trim",
             "trim=",
             "trim=0",

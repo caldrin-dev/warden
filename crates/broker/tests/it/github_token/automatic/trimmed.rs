@@ -34,6 +34,7 @@ async fn approve_part(
     let token = warden_broker::testkit::CapturingNotifier::token(&broker.capture.next().await);
     upstream.script_github_token(super::super::resolved(broker, resolves));
     let choice = Choice {
+        methods: Vec::new(),
         repositories: vec![resolves[0].0],
         permissions: set(permissions).iter().map(|p| p.to_string()).collect(),
     };

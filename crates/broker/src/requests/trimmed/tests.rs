@@ -67,6 +67,7 @@ fn grant(broker: &TestBroker, ids: &[u64], permissions: &str) -> GrantView {
 
 fn part(repositories: &[u64], permissions: &[&str]) -> Extent {
     Extent::Part(Choice {
+        methods: Vec::new(),
         repositories: repositories.to_vec(),
         permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
     })

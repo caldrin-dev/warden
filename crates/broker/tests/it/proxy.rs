@@ -19,6 +19,8 @@ mod forwarding;
 mod grants;
 mod limits;
 mod policy;
+pub(crate) mod trimmed;
+mod upgraded;
 mod upstream;
 
 /// Has `/`, `+`, `=`, `&` and `~`, which every encoding spells differently.

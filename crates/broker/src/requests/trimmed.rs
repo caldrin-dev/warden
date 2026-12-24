@@ -12,9 +12,10 @@ use warden_broker_proto::{
 };
 
 use super::automatic::RulePlan;
-use super::choice::{ALL_REPOSITORIES, Asked, Choice, LeftOut, ONLY_GITHUB, differs};
+use super::choice::{ALL_REPOSITORIES, Asked, Choice, LeftOut, NOT_IN_PART, differs};
 use super::github_permissions::{parse_left_out, parse_list};
-use super::{RequestError, Requests, Resolution, StoredPermissions};
+use super::methods::{self, ApiPart, CheckedMethods};
+use super::{Destination, PendingView, RequestError, Requests, Resolution, StoredPermissions};
 
 /// How much of its request an approval gives, and what it sets up besides.
 pub(crate) enum Extent {
@@ -23,23 +24,53 @@ pub(crate) enum Extent {
     /// All of it, with automatic approval rules. A rule matches a whole request, so none
     /// comes with a part of one.
     WholeWithRules(Box<RulePlan>),
-    /// What the owner chose to keep.
+    /// What the owner chose to keep of a GitHub token request.
     Part(Choice),
+    /// An API request without some of its methods.
+    Methods(ApiPart),
 }
 
 impl Extent {
+    /// The extent of approving `view`, which was made with `choice`.
+    pub(crate) fn of(view: &PendingView, choice: Option<Choice>) -> Self {
+        match (&view.destination, &view.api) {
+            (Destination::Api(_), None) => Self::Whole,
+            (_, Some(part)) => Self::Methods(part.clone()),
+            (_, None) => choice.map_or(Self::Whole, Self::Part),
+        }
+    }
+
     /// The rules approved along with the request.
     pub(super) fn rules(&self) -> Option<&RulePlan> {
         match self {
             Self::WholeWithRules(plan) => Some(plan),
-            Self::Whole | Self::Part(_) => None,
+            Self::Whole | Self::Part(_) | Self::Methods(_) => None,
         }
     }
 }
 
-impl From<Option<Choice>> for Extent {
-    fn from(choice: Option<Choice>) -> Self {
-        choice.map_or(Self::Whole, Self::Part)
+/// A grant about to be stored, found to be what was asked and chosen, of a kind that can
+/// be approved in part.
+pub(super) enum Checked {
+    Github(CheckedGithub),
+    Api(CheckedMethods),
+}
+
+impl Checked {
+    /// The record of what was left out; `None` when that is nothing.
+    fn row(&self) -> Option<Row> {
+        match self {
+            Self::Github(github) => github.trimmed.clone(),
+            Self::Api(api) => (!api.left_out.is_empty()).then(|| Row {
+                permissions: None,
+                extras: None,
+                repository_ids: None,
+                withheld: Withheld {
+                    methods: api.left_out.clone(),
+                    ..Withheld::default()
+                },
+            }),
+        }
     }
 }
 
@@ -55,12 +86,13 @@ pub(super) struct CheckedGithub {
     trimmed: Option<Row>,
 }
 
-/// A row of `trimmed_approvals` for a GitHub token request.
-#[derive(Debug, PartialEq, Eq)]
+/// A row of `trimmed_approvals`. For an API request, only `withheld` is set: the grant
+/// and that together are what was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Row {
-    permissions: String,
+    permissions: Option<String>,
     extras: Option<String>,
-    repository_ids: Vec<u64>,
+    repository_ids: Option<Vec<u64>>,
     withheld: Withheld,
 }
 
@@ -68,9 +100,9 @@ impl Row {
     /// The row for `grant`, which leaves `left_out` out; `None` when that is nothing.
     fn of(grant: &GithubTokenGrant, left_out: &LeftOut) -> Option<Self> {
         left_out.told().map(|withheld| Self {
-            permissions: grant.permissions.to_string(),
+            permissions: Some(grant.permissions.to_string()),
             extras: grant.extra_permissions.as_ref().map(ToString::to_string),
-            repository_ids: grant.repositories.list().iter().map(|r| r.id).collect(),
+            repository_ids: Some(grant.repositories.list().iter().map(|r| r.id).collect()),
             withheld,
         })
     }
@@ -104,10 +136,19 @@ impl Requests {
         })
     }
 
+    /// What request `id` asked for, as stored.
+    async fn access_of(&self, id: &Id) -> Result<Access, RequestError> {
+        let body: String = sqlx::query_scalar("SELECT body FROM requests WHERE id = ?")
+            .bind(id.as_str())
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(serde_json::from_str::<CreateRequest>(&body)?.access)
+    }
+
     /// Check `grant`, about to be stored for request `id`, against what the request asked
     /// for and the owner chose, whatever built it: a mistake on the way from the page to
-    /// here cannot give more than was approved. `None` for a grant of another kind, which
-    /// is approved whole or not at all.
+    /// here cannot give more than was approved. `None` for a grant of a kind that is
+    /// approved whole or not at all.
     ///
     /// # Errors
     /// [`RequestError::Corrupt`] when the grant is not exactly that;
@@ -118,23 +159,36 @@ impl Requests {
         id: &Id,
         grant: &GrantView,
         extent: &Extent,
-    ) -> Result<Option<CheckedGithub>, RequestError> {
+    ) -> Result<Option<Checked>, RequestError> {
         if grant.withheld.is_some() {
             return Err(RequestError::Internal(
                 "a grant is stored without what was left out",
             ));
         }
-        let GrantAccess::GithubToken(token) = &grant.access else {
-            return match extent {
-                Extent::Part(_) => Err(RequestError::Rejected(ONLY_GITHUB.to_owned())),
-                Extent::Whole | Extent::WholeWithRules(_) => Ok(None),
-            };
+        let token = match &grant.access {
+            GrantAccess::GithubToken(token) => token,
+            GrantAccess::Api(api) => {
+                let checked = methods::check(&self.access_of(id).await?, api, extent)?;
+                return Ok(Some(Checked::Api(checked)));
+            }
+            GrantAccess::Ssh(_)
+            | GrantAccess::Relay(_)
+            | GrantAccess::CommitSigning(_)
+            | GrantAccess::Release(_) => {
+                return match extent {
+                    Extent::Part(_) | Extent::Methods(_) => {
+                        Err(RequestError::Rejected(NOT_IN_PART.to_owned()))
+                    }
+                    Extent::Whole | Extent::WholeWithRules(_) => Ok(None),
+                };
+            }
         };
         let asked = self.asked(id).await?;
         let left_out = asked.left_out_of(token)?;
         let as_approved = match extent {
             Extent::Part(choice) => choice.is_what(token)?,
             Extent::Whole | Extent::WholeWithRules(_) => left_out.is_empty(),
+            Extent::Methods(_) => false,
         };
         if !as_approved {
             return Err(differs());
@@ -142,12 +196,12 @@ impl Requests {
         if !left_out.repositories.is_empty() && !asked.accepts_partial {
             return Err(RequestError::Rejected(ALL_REPOSITORIES.to_owned()));
         }
-        Ok(Some(CheckedGithub {
+        Ok(Some(Checked::Github(CheckedGithub {
             granted_ids: token.repositories.list().iter().map(|r| r.id).collect(),
             asked_permissions: asked.permissions.full.to_string(),
             asked_ids: ids(&asked.resolution),
             trimmed: Row::of(token, &left_out),
-        }))
+        })))
     }
 }
 
@@ -156,11 +210,12 @@ impl Requests {
 pub(super) async fn store(
     conn: &mut SqliteConnection,
     id: &Id,
-    checked: Option<&CheckedGithub>,
+    checked: Option<&Checked>,
 ) -> Result<(), RequestError> {
-    let Some(row) = checked.and_then(|checked| checked.trimmed.as_ref()) else {
+    let Some(row) = checked.and_then(Checked::row) else {
         return Ok(());
     };
+    let repository_ids = row.repository_ids.as_ref();
     sqlx::query(
         "INSERT INTO trimmed_approvals \
          (request_id, permissions, extras, repository_ids, withheld) VALUES (?, ?, ?, ?, ?)",
@@ -168,7 +223,7 @@ pub(super) async fn store(
     .bind(id.as_str())
     .bind(&row.permissions)
     .bind(&row.extras)
-    .bind(serde_json::to_string(&row.repository_ids)?)
+    .bind(repository_ids.map(serde_json::to_string).transpose()?)
     .bind(serde_json::to_string(&row.withheld)?)
     .execute(conn)
     .await?;
@@ -236,15 +291,14 @@ pub(super) fn validate(
         // Decided when it was approved.
         accepts_partial: true,
     };
+    // A null column is not what is written for a GitHub token grant, so it differs.
     let stored = Row {
-        permissions: row
-            .try_get::<Option<String>, _>("trimmed_permissions")?
-            .ok_or_else(differs)?,
+        permissions: row.try_get("trimmed_permissions")?,
         extras: row.try_get("trimmed_extras")?,
-        repository_ids: serde_json::from_str(
-            &row.try_get::<Option<String>, _>("trimmed_ids")?
-                .ok_or_else(differs)?,
-        )?,
+        repository_ids: row
+            .try_get::<Option<String>, _>("trimmed_ids")?
+            .map(|text| serde_json::from_str(&text))
+            .transpose()?,
         withheld: serde_json::from_str(&withheld)?,
     };
     if Row::of(grant, &asked.left_out_of(grant)?) == Some(stored) {
@@ -295,12 +349,20 @@ pub(super) fn repositories_left_out(row: &SqliteRow) -> Result<Vec<RepoName>, Re
 
 /// The grant stored as `view`, with what the owner left out of its request, which `row`
 /// holds in its `withheld` column. It is never part of the stored grant: a rule can give
-/// the same grant to a later request, which lost nothing.
+/// the same grant to a later request, which lost nothing. An API grant is compared with
+/// that and with the request in the `body` column, if that can be read.
 pub(super) fn grant_told(row: &SqliteRow, view: &str) -> Result<GrantView, RequestError> {
-    Ok(GrantView {
+    let grant = GrantView {
         withheld: withheld(row)?.map(Box::new),
         ..serde_json::from_str(view)?
-    })
+    };
+    if let GrantAccess::Api(api) = &grant.access {
+        let body: Option<String> = row.try_get("body")?;
+        let request = body.and_then(|body| serde_json::from_str::<CreateRequest>(&body).ok());
+        let access = request.as_ref().map(|request| &request.access);
+        methods::check_told(access, api, grant.withheld.as_deref())?;
+    }
+    Ok(grant)
 }
 
 /// What the owner left out of a request, from the `withheld` column of `row`; `None` when

@@ -182,6 +182,7 @@ fn pending(agent: AgentName, request: CreateRequest, destination: Destination) -
         expires_at: NOW + 240,
         release: None,
         github: None,
+        api: None,
     }
 }
 

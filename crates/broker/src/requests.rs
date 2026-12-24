@@ -65,7 +65,9 @@ mod github_scope;
 mod github_token;
 mod limits;
 mod link_hosts;
+mod methods;
 mod pending;
+mod pending_view;
 mod release;
 mod release_approval;
 mod release_outcome;
@@ -79,7 +81,7 @@ pub use self::audit_notices::Teller;
 pub(crate) use self::audit_notices::{NotStarted, TRY_AGAIN, Trouble, trouble_read_only};
 pub use self::bus::StatusBus;
 pub use self::choice::{ALL_REPOSITORIES, Choice, LEAVE_ONE, LeftOut, NOT_ASKED};
-pub(crate) use self::choice::{NOT_RESOLVED, ONLY_GITHUB};
+pub(crate) use self::choice::{LEAVE_A_METHOD, NOT_IN_PART, NOT_RESOLVED};
 pub(crate) use self::clock::{CLOCK_WRONG, LISTED_BY_WRONG_CLOCK, is_unusable, over_by};
 pub use self::clock::{Clock, FAR_FUTURE, SystemClock};
 pub use self::commit_signing::{ActiveCommitSigning, SIGNATURES_PER_DAY};
@@ -92,7 +94,9 @@ pub use self::github_token::{ActiveGithubToken, GithubLookup, MINTS_PER_HOUR};
 use self::limits::Refusals;
 pub use self::limits::{LimitRefusal, RequestLimits};
 pub use self::link_hosts::LinkHosts;
+pub use self::methods::ApiPart;
 pub use self::pending::{PendingEntry, PendingList, UnreadableRequest};
+pub use self::pending_view::PendingView;
 pub use self::release::{ReleaseFacts, ReleasePolicy};
 pub use self::release_approval::ReleaseProgress;
 pub(crate) use self::release_outcome::PublishChange;
@@ -313,43 +317,6 @@ impl Destination {
             Self::CommitSigning(policy) => policy.destination_digest(),
             Self::GithubToken(policy) => policy.destination_digest(),
             Self::Release(policy) => policy.digest(),
-        }
-    }
-}
-
-/// What the approval page shows for a pending request.
-#[derive(Debug, Clone)]
-pub struct PendingView {
-    /// Request id.
-    pub id: Id,
-    /// Requesting agent.
-    pub agent: AgentName,
-    /// Fingerprint the agent also sees.
-    pub fingerprint: Fingerprint,
-    /// The request as made.
-    pub request: CreateRequest,
-    /// The current policy of what it asks for.
-    pub destination: Destination,
-    /// When the request expires, Unix seconds.
-    pub expires_at: i64,
-    /// What GitHub said when a release was requested; `None` for other kinds.
-    pub release: Option<ReleaseFacts>,
-    /// What the repositories of a GitHub token request resolved to; `None` for
-    /// other kinds.
-    pub github: Option<GithubPending>,
-}
-
-impl PendingView {
-    /// Lowercase hex digest of what approving binds the owner's passkey to:
-    /// [`Destination::digest`], and for a GitHub token also the repositories it
-    /// resolved to and the grants approving would end.
-    #[must_use]
-    pub fn destination_digest(&self) -> String {
-        match (&self.destination, &self.github) {
-            (Destination::GithubToken(policy), Some(github)) => {
-                github.digest(&policy.destination_digest())
-            }
-            _ => self.destination.digest(),
         }
     }
 }

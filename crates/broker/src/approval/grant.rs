@@ -4,9 +4,7 @@
 use axum::http::StatusCode;
 use axum::response::Response;
 use ssh_key::PublicKey;
-use warden_broker_proto::{
-    Access, CreateRequest, GrantAccess, GrantView, Id, RelayGrant, SshGrant, Window,
-};
+use warden_broker_proto::{Access, GrantAccess, GrantView, Id, RelayGrant, SshGrant, Window};
 
 use super::{
     AppState, RELAY_NOT_CONFIGURED, api_scope, backend_unavailable, github_token, internal,
@@ -67,7 +65,7 @@ pub(crate) fn checked_grant(
             let ca = ca.ok_or(("SSH CA", "missing certificate authority".to_owned()))?;
             ssh_grant(view, target, ca, window, now)
         }
-        Destination::Api(policy) => api_grant(&view.request, policy, window, now),
+        Destination::Api(policy) => api_grant(view, policy, window, now),
         Destination::CommitSigning(policy) => {
             let (not_before, not_after) = validity(window, now)?;
             Ok(GrantView {
@@ -186,17 +184,20 @@ fn relay_grant(
     })
 }
 
-/// The grant for approving `request` for API secret `policy` with `window`
+/// The grant for approving `view` for API secret `policy` with `window`
 /// at `now`: valid from `now` for exactly the window, limited to the scope
-/// the request asked for. It names where the broker will send the secret;
-/// the secret itself is never part of it.
+/// the request asked for, or to what the owner kept of it. It names where the broker
+/// will send the secret; the secret itself is never part of it.
 fn api_grant(
-    request: &CreateRequest,
+    view: &PendingView,
     policy: &ApiSecretPolicy,
     window: Window,
     now: i64,
 ) -> Result<GrantView, GrantFailure> {
-    let scope = api_scope(request, policy).map_err(|e| ("API scope", e))?;
+    let scope = match &view.api {
+        Some(part) => part.kept.clone(),
+        None => api_scope(&view.request, policy).map_err(|e| ("API scope", e))?,
+    };
     let (not_before, not_after) = validity(window, now)?;
     Ok(GrantView {
         grant_id: Id::random(),

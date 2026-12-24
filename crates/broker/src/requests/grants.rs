@@ -115,16 +115,21 @@ fn read_active(row: &SqliteRow) -> Result<ActiveGrant, RequestError> {
     let body: String = row.try_get("body")?;
     let view: String = row.try_get("view")?;
     let view = super::stored_view(&view)?;
+    let request: CreateRequest = serde_json::from_str(&body)?;
+    let withheld = super::trimmed::withheld(row)?;
+    if let GrantAccess::Api(api) = &view.access {
+        super::methods::check_told(Some(&request.access), api, withheld.as_ref())?;
+    }
     Ok(ActiveGrant {
         grant_id: parse(row, "id")?,
         agent: parse(row, "agent")?,
         fingerprint: parse(row, "fingerprint")?,
-        request: serde_json::from_str(&body)?,
+        request,
         release: matches!(view.access, GrantAccess::Release(_))
             .then(|| ReleaseProgress::of(row))
             .transpose()?,
         access: view.access,
-        withheld: super::trimmed::withheld(row)?,
+        withheld,
         not_before: row.try_get("not_before")?,
         not_after: row.try_get("not_after")?,
         auto_approved: row.try_get("auto_approved")?,
