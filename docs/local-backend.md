@@ -251,7 +251,7 @@ check and the read.
 
 | What | Rule |
 |---|---|
-| Every directory on either path, from `/` | Owned by root or warden's user. Not writable by group or others, unless sticky (as `/tmp` is). Not a symbolic link, so give real paths. Readable by warden's user. |
+| Every directory on either path, from `/` | Owned by root or warden's user. Not writable by group or others, unless sticky (as `/tmp` is). Not a symbolic link, so give real paths. Readable by warden's user; on macOS, search permission (`x`) is enough. |
 | The policy file | A regular file, not a link, with exactly one name, and not a mount of that file alone. Owned by root or warden's user. Not writable by group or others. At most 1 MiB. It ends with `[end_of_policy]` and a digest that matches. |
 | The secrets directory | Owned by warden's user, with no access for group or others (`0700` or `0500`). |
 | Each secret file | A regular file, not a link, with one name (no hard links), and not a mount of that file alone. Owned by warden's user, with no access for group or others (`0600` or `0400`). Not blank, valid UTF-8, at most 32 KiB. |
