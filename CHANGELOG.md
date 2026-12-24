@@ -6,6 +6,21 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+
+
+## [0.29.0] - 2026-12-23
+
+Back up warden's whole data directory, with warden stopped, before upgrading: migrations 0021 and
+0022 are one-way. Follow the steps in
+[Upgrading to 0.29.0](https://github.com/caldrin-dev/warden/blob/v0.29.0/docs/upgrading.md#upgrading-to-0290).
+
+**What changes for a working setup:** a GitHub token grant that nobody uses for 14 days, or 3 days
+with a sensitive permission, now ends by itself. `WARDEN_GITHUB_UNUSED_DAYS=0` turns that off. Upgrade the
+CLI on your agents' machines too: from an older one you cannot leave a repository out of a request.
+
+**Security:** you can now grant just part of a GitHub token or API request, and forgotten GitHub access ends.
+Releases verify against the broker's key only.
+
 ### Added
 
 - Before approving a GitHub token request, the owner can leave out repositories or permissions, with
@@ -13,19 +28,18 @@ All notable changes to this project are recorded here. The format follows
   `metadata:read` stay, and a level cannot be lowered. The CLI tells the agent what was not granted
   and uses the grant for the rest, Access and History show "Approved in part", and the audit log holds what was
   asked and granted. What is left out stays out of renewals, but it is not a ban: the
-  agent can ask again. With an older CLI, only permissions can be left out. The owner can likewise
-  leave HTTP methods out of an API request, not change its path: at least one method stays, `GET`
-  does not bring `HEAD`, and an older CLI can use the grant. An automatic rule that covers the API
-  can still give a method that was left out. SSH, commit signing and release requests are still
-  approved whole. Migration 0022 is
-  one-way: [upgrade notes](docs/upgrading.md#upgrading-from-0280).
+  agent can ask again. With an older CLI, only permissions can be left out. Migration 0022 is
+  one-way.
+- The owner can likewise leave HTTP methods out of an API request, but not change its path. At least
+  one method stays, `GET` does not bring `HEAD`, and an older CLI can use the grant. An automatic
+  rule that covers the API can still give a method that was left out. SSH, commit signing and
+  release requests are still approved whole.
 - A GitHub token grant that its agent leaves unused ends by itself, after 14 days, or 3 days
   with a sensitive permission. `WARDEN_GITHUB_UNUSED_DAYS` sets another number, and `0` turns it
   off. Only time in which the server runs counts, and existing grants get a full new count at the
   upgrade. History and the audit log say that the grant was unused, without a notification, and
   the agent is told to ask for a new one. From one day unused, Access and the ending-soon notice
-  say for how long and when the grant ends for that. Migration 0021 is one-way:
-  [upgrade notes](docs/upgrading.md#upgrading-from-0280).
+  say how long the grant has been unused, and when it will end for that. Migration 0021 is one-way.
 
 ### Changed
 
@@ -43,7 +57,7 @@ All notable changes to this project are recorded here. The format follows
 
 - The maintainer's own key, which signed the releases before 0.13.0, is no longer in
   `docs/release-signers`. Only the key that warden's broker holds is trusted. Verify a release before
-  0.13.0 [against the file at its tag](docs/verifying-releases.md#1-get-the-release-key) (#244).
+  0.13.0 [against the file at its tag](https://github.com/caldrin-dev/warden/blob/v0.29.0/docs/verifying-releases.md#1-get-the-release-key) (#244).
 
 ## [0.28.0] - 2026-12-23
 

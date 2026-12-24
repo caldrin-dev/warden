@@ -1,5 +1,9 @@
 # Security assessment
 
+**2026-12-23, release 0.29.0.** This release holds the changes that the entries after that of
+0.28.0 describe: part of a request can be approved, GitHub grants that nobody uses end, and only the
+broker's key is trusted for releases. The ratings are those of the table below.
+
 **2026-12-23, approving part of a GitHub token request.** The owner can now leave out repositories and
 permissions before approving, where the only answer to a request that asked for too much was to deny it
 or approve all of it. This helps against approving something one should not (risk 1), but
