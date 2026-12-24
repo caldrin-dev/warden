@@ -451,6 +451,19 @@ The approval page shows the one origin, path prefix and methods the grant
 allows, the header and value format the secret is sent in, and whether a CA
 is pinned.
 
+**The owner can approve only some of the methods** you asked for. The path cannot be changed, at
+least one method stays, and each method is on its own: `GET` does not bring `HEAD`. `warden request`
+still exits 0, so read its output:
+
+```text
+approved in part: grant <id> until <time>
+not granted: DELETE
+The owner left these out. Do not ask for them again or work around it; say what you cannot do.
+```
+
+`warden status` shows `not granted: …` with the grant. Use the grant for the methods it holds. An
+older `warden` can use such a grant too, but does not print what is missing.
+
 ### The fingerprint
 
 `warden request` prints this to stderr:

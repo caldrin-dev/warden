@@ -160,6 +160,21 @@ fn a_grant_that_is_not_what_was_approved_is_refused() {
     assert!(matches!(other, Err(RequestError::Corrupt(_))));
     let default = check(&access(None), &grant(&["GET", "POST"]), &Extent::Whole);
     assert!(matches!(default, Err(RequestError::Corrupt(_))));
+
+    // The right methods under another path.
+    let wider = ApiGrant {
+        path_prefix: "/".to_owned(),
+        ..grant(&["GET"])
+    };
+    let part = check(&asked, &wider, &kept(&["GET"]));
+    assert!(matches!(part, Err(RequestError::Corrupt(_))));
+    let named = Access::Api {
+        secret: "home-api".parse().unwrap(),
+        methods: Some(strings(&["GET"])),
+        path_prefix: Some("/v1/items".to_owned()),
+    };
+    let whole = check(&named, &wider, &Extent::Whole);
+    assert!(matches!(whole, Err(RequestError::Corrupt(_))));
 }
 
 #[test]

@@ -164,7 +164,7 @@ warden http home-api DELETE https://home.example.com/api/states/climate.living_r
 ```
 
 ```
-warden: no active grant for home-api allows DELETE /api/states/climate.living_room. If the task needs it, ask the owner with: warden request api home-api --methods DELETE --for <window> --goal <goal> (window: the shortest duration that covers the work, from 1m to 365d; goal: what you will do and why)
+warden: no active grant for home-api allows DELETE /api/states/climate.living_room. If the owner left DELETE out of a grant, do not ask for it again. Otherwise, if the task needs it, ask the owner with: warden request api home-api --methods DELETE --for <window> --goal <goal> (window: the shortest duration that covers the work, from 1m to 365d; goal: what you will do and why)
 ```
 
 Here the task does not need it, so the agent stops there. The broker would

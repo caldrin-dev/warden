@@ -13,7 +13,11 @@ All notable changes to this project are recorded here. The format follows
   `metadata:read` stay, and a level cannot be lowered. The CLI tells the agent what was not granted
   and uses the grant for the rest, Access and History show "Approved in part", and the audit log holds what was
   asked and granted. What is left out stays out of renewals, but it is not a ban: the
-  agent can ask again. With an older CLI, only permissions can be left out. Migration 0022 is
+  agent can ask again. With an older CLI, only permissions can be left out. The owner can likewise
+  leave HTTP methods out of an API request, not change its path: at least one method stays, `GET`
+  does not bring `HEAD`, and an older CLI can use the grant. An automatic rule that covers the API
+  can still give a method that was left out. SSH, commit signing and release requests are still
+  approved whole. Migration 0022 is
   one-way: [upgrade notes](docs/upgrading.md#upgrading-from-0280).
 - A GitHub token grant that its agent leaves unused ends by itself, after 14 days, or 3 days
   with a sensitive permission. `WARDEN_GITHUB_UNUSED_DAYS` sets another number, and `0` turns it

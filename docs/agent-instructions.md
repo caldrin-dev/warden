@@ -219,6 +219,7 @@ waits beside the first one as a separate request, and each needs its own approva
 If the answer starts with `approved in part`, the person left out what the `not granted:` line
 names. Use the grant for the rest, do not ask for those again or work around it, and say what you cannot
 do. Do not run `git` or `gh` in a repository that was left out: that asks the person again.
+The same answer can come for an API request, where `not granted:` names HTTP methods.
 When a task needs less than the grant, such as a read-only check, mint a narrower token with
 `warden github token --repo <owner/name> --permissions checks:read`, and add `--fresh` when a
 token must be minted again (for example after the owner changed the App's permissions, or a

@@ -7,6 +7,9 @@ only when the owner uses it, so the rating stays. It adds a choice that comes fr
 broker accepts only items that were asked for, binds the choice to the page and the passkey ceremony,
 and checks the grant against the request again before storing it and at each use. Leaving something
 out is not a ban, and the agent can ask again: see [the threat model](threat-model.md#github-tokens).
+The same now holds for the HTTP methods of an API request, not its path: each proxied call checks the
+grant against the record, and an automatic rule that covers the API can still give a method that was
+left out. SSH, commit signing and release requests are still approved whole.
 
 **2026-12-23, the earlier release key is retired.** `docs/release-signers` and the Homebrew tap's
 copy trust only the key that warden's broker holds. A signature that verifies against them needs a

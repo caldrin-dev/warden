@@ -148,19 +148,23 @@ fn together(held: &[String], left_out: &[String]) -> Vec<String> {
     sorted(held.iter().chain(left_out).cloned())
 }
 
-/// Whether `methods`, sorted, can be all that `access` asked for. Without a policy, a
-/// request that named no methods only says that they are reading ones.
-fn can_be_asked(access: &Access, methods: &[String]) -> bool {
-    match access {
-        Access::Api {
-            methods: Some(asked),
-            ..
-        } => sorted(asked.iter().cloned()) == methods,
-        Access::Api { methods: None, .. } => {
-            is_read_only(methods) && methods.windows(2).all(|pair| pair[0] != pair[1])
-        }
-        _ => false,
-    }
+/// Whether `methods`, sorted, under `prefix` can be all that `access` asked for. Without a
+/// policy, a request that named no methods only says that they are reading ones, and one
+/// that named no prefix says nothing of it.
+fn can_be_asked(access: &Access, methods: &[String], prefix: &str) -> bool {
+    let Access::Api {
+        methods: asked,
+        path_prefix,
+        ..
+    } = access
+    else {
+        return false;
+    };
+    let same_methods = match asked {
+        Some(asked) => sorted(asked.iter().cloned()) == methods,
+        None => is_read_only(methods) && methods.windows(2).all(|pair| pair[0] != pair[1]),
+    };
+    same_methods && path_prefix.as_deref().is_none_or(|asked| asked == prefix)
 }
 
 /// Check `grant`, about to be stored for the request for `access`, against that and the
@@ -175,11 +179,16 @@ pub(super) fn check(
 ) -> Result<CheckedMethods, RequestError> {
     let left_out = match extent {
         Extent::Whole | Extent::WholeWithRules(_) => Vec::new(),
-        Extent::Methods(part) if part.kept.method_names() == grant.methods => part.left_out.clone(),
+        Extent::Methods(part)
+            if part.kept.method_names() == grant.methods
+                && part.kept.path_prefix() == grant.path_prefix =>
+        {
+            part.left_out.clone()
+        }
         Extent::Methods(_) | Extent::Part(_) => return Err(differs()),
     };
     let asked = together(&grant.methods, &left_out);
-    if grant.methods.is_empty() || !can_be_asked(access, &asked) {
+    if grant.methods.is_empty() || !can_be_asked(access, &asked, &grant.path_prefix) {
         return Err(differs());
     }
     Ok(CheckedMethods {
@@ -218,7 +227,7 @@ pub(super) fn check_told(
 ) -> Result<(), RequestError> {
     let all = together(&grant.methods, left_out(withheld)?);
     let distinct = all.windows(2).all(|pair| pair[0] != pair[1]);
-    if distinct && access.is_none_or(|access| can_be_asked(access, &all)) {
+    if distinct && access.is_none_or(|access| can_be_asked(access, &all, &grant.path_prefix)) {
         Ok(())
     } else {
         Err(differs())

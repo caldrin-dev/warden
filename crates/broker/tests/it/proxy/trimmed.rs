@@ -41,6 +41,11 @@ fn query(methods: &[&str]) -> String {
 
 impl Asked {
     async fn new(methods: Option<&[&str]>) -> Self {
+        Self::under(None, methods).await
+    }
+
+    /// As [`Self::new`], for paths under `prefix` only.
+    async fn under(prefix: Option<&str>, methods: Option<&[&str]>) -> Self {
         let broker = TestBroker::new().await;
         let upstream = HttpsUpstream::start().await;
         let mut policy = upstream.policy("svc");
@@ -50,8 +55,14 @@ impl Asked {
         broker.backend.set_api_secret(policy, SECRET);
         let key = broker.add_agent("bot").await;
         let mut request = TestBroker::api_request("svc", "tidy up", Window::M30);
-        if let Access::Api { methods: asked, .. } = &mut request.access {
+        if let Access::Api {
+            methods: asked,
+            path_prefix,
+            ..
+        } = &mut request.access
+        {
             *asked = methods.map(|list| list.iter().map(|m| (*m).to_owned()).collect());
+            *path_prefix = prefix.map(str::to_owned);
         }
         let (created, token) = broker.create_request("bot", request.clone()).await;
         let passkey = broker.enroll_soft_passkey().await;
@@ -121,8 +132,12 @@ impl Asked {
     }
 
     async fn call(&self, status: &Value, method: &str) -> TestResponse {
+        self.call_at(status, method, "/v1/items").await
+    }
+
+    async fn call_at(&self, status: &Value, method: &str, path: &str) -> TestResponse {
         let grant = status["grant_id"].as_str().unwrap().parse().unwrap();
-        let url = self.upstream.url("/v1/items");
+        let url = self.upstream.url(path);
         call_as(&self.broker, &self.key, &grant, method, &url, None).await
     }
 
@@ -194,6 +209,31 @@ async fn a_method_left_out_is_refused_by_the_proxy() {
         json!(["DELETE", "GET", "POST"]),
         "{entry}"
     );
+}
+
+/// Leaving out a method leaves the path that was asked for as it is.
+#[tokio::test]
+async fn a_part_keeps_the_path_prefix_that_was_asked() {
+    let mut asked = Asked::under(Some("/v1/items"), Some(ALL)).await;
+    let status = asked.approve(&["GET"]).await;
+    assert_eq!(status["access"]["path_prefix"], "/v1/items", "{status}");
+    let outside = asked.call_at(&status, "GET", "/v1/other").await;
+    assert_eq!(outside.status, StatusCode::BAD_REQUEST, "{}", outside.body);
+    assert_eq!(asked.upstream.received().len(), 0);
+    let inside = asked.call(&status, "GET").await;
+    assert_eq!(inside.status, StatusCode::OK, "{}", inside.body);
+
+    // Widened in the database, it allows no call at all.
+    asked
+        .run("UPDATE grants SET view = json_set(view, '$.access.path_prefix', '/')")
+        .await;
+    for path in ["/v1/other", "/v1/items"] {
+        let refused = asked.call_at(&status, "GET", path).await;
+        assert!(refused.status.is_server_error(), "{path}: {}", refused.body);
+    }
+    assert_eq!(asked.upstream.received().len(), 1);
+    let access = asked.broker.get("/grants").await.body;
+    assert!(access.contains("Unreadable"), "{access}");
 }
 
 /// The badge is of what is left, on the page the owner approves and on Access.
