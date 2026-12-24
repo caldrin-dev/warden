@@ -1,5 +1,5 @@
 //! A local HTTPS server standing in for an API behind a secret: a throwaway
-//! CA, a `localhost` certificate it signed, and handlers that echo, redirect,
+//! CA, a `127.0.0.1` certificate it signed, and handlers that echo, redirect,
 //! stream too much or too slowly, hang until the caller gives up, or claim a
 //! compressed body.
 
@@ -147,8 +147,11 @@ impl Default for Gate {
     }
 }
 
-/// A running HTTPS server on `https://localhost:<port>`, trusted only
+/// A running HTTPS server on `https://127.0.0.1:<port>`, trusted only
 /// through [`HttpsUpstream::ca_pem`]. Stopped on drop.
+///
+/// Its origin is the address it listens on, not `localhost`: that name is also `::1`,
+/// which clients try first on macOS, and where the same port can be another process's.
 ///
 /// Routes (any method):
 /// - `/echo`: every request header and the body, raw and in several
@@ -251,7 +254,7 @@ impl HttpsUpstream {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .expect("bind upstream listener");
-        let port = listener.local_addr().expect("upstream address").port();
+        let address = listener.local_addr().expect("upstream address");
         let received: Log = Arc::default();
         let responses = ScriptedRoutes::default();
         let abandoned = Arc::new(watch::Sender::new(0));
@@ -275,7 +278,7 @@ impl HttpsUpstream {
         let server = tokio::spawn(serve(listener, acceptor, router)).abort_handle();
         Self {
             routes: responses,
-            origin: Url::parse(&format!("https://localhost:{port}")).expect("upstream origin"),
+            origin: Url::parse(&format!("https://{address}")).expect("upstream origin"),
             ca_pem,
             received,
             abandoned,
@@ -289,7 +292,7 @@ impl HttpsUpstream {
         }
     }
 
-    /// `https://localhost:<port>`.
+    /// `https://127.0.0.1:<port>`.
     #[must_use]
     pub fn origin(&self) -> String {
         self.origin.origin().ascii_serialization()
@@ -458,7 +461,8 @@ fn certificates() -> (String, Vec<CertificateDer<'static>>, PrivateKeyDer<'stati
     let ca = ca_params.self_signed(&ca_key).expect("CA certificate");
     let issuer = Issuer::new(ca_params, ca_key);
 
-    let leaf_params = CertificateParams::new(vec!["localhost".to_owned()]).expect("server params");
+    let leaf_params = CertificateParams::new(vec![std::net::Ipv4Addr::LOCALHOST.to_string()])
+        .expect("server params");
     let leaf_key = KeyPair::generate().expect("server key");
     let leaf = leaf_params
         .signed_by(&leaf_key, &issuer)
@@ -858,3 +862,6 @@ fn slow() -> Body {
     });
     Body::new(body)
 }
+
+#[cfg(test)]
+mod tests;
