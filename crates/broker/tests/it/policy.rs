@@ -11,6 +11,7 @@ use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 mod api;
+mod aws;
 mod ca;
 mod commit_signing;
 mod connect;

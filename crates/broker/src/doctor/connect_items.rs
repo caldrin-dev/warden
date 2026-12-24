@@ -39,10 +39,15 @@ pub(super) fn check(probe: Option<ItemsProbe>) -> Check {
             "Check Connect's logs, then run doctor again.",
         );
     }
+    let aws = if probe.aws_issuer {
+        format!(", one AWS issuer and {} AWS target(s)", probe.aws_targets)
+    } else {
+        String::new()
+    };
     Check::pass(
         NAME,
         format!(
-            "{} SSH target item(s) and {} API secret item(s), {} Nomad target(s), all valid{withdrawn}",
+            "{} SSH target item(s) and {} API secret item(s), {} Nomad target(s){aws}, all valid{withdrawn}",
             probe.targets, probe.api_secrets, probe.nomad
         ),
     )
@@ -61,6 +66,8 @@ mod tests {
             targets: 1,
             api_secrets: 2,
             nomad: 0,
+            aws_targets: 0,
+            aws_issuer: false,
             problems: owned(problems),
             unread: owned(unread),
             withdrawn: 0,

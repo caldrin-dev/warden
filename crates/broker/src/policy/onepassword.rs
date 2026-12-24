@@ -38,16 +38,19 @@ const MIN_CREDENTIAL_CHARS: usize = 12;
 const CA_FIELD_ID: &str = "private_key";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+mod aws;
 mod item_probe;
 mod items;
 mod listing;
 mod nomad;
 mod one_list;
 mod probe;
+mod provider;
 mod release;
 mod vault;
 
 use super::github_app::{parse_item as parse_github_app, parse_permission_fields};
+pub use aws::{AwsKey, AwsTarget};
 pub use item_probe::ItemsProbe;
 use items::invalid;
 pub(crate) use items::parse_host_port;
@@ -634,6 +637,12 @@ fn check_id(id: &str) -> Result<(), PolicyError> {
 
 #[async_trait]
 impl SecretBackend for OnePasswordConnect {
+    async fn aws_key(&self) -> Result<Option<AwsKey>, PolicyError> {
+        self.read_aws_key(&self.summaries().await?).await
+    }
+    async fn aws_target(&self, name: &TargetName) -> Result<AwsTarget, PolicyError> {
+        self.read_aws_target(name).await
+    }
     async fn nomad_target(&self, name: &TargetName) -> Result<super::NomadTarget, PolicyError> {
         self.read_nomad(name).await
     }

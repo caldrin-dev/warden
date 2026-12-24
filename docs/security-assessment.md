@@ -1,5 +1,10 @@
 # Security assessment
 
+**2026-12-24, AWS configuration.** Doctor can now inspect a dedicated
+source key in Connect. Secrets remain in wiped buffers. The broker reads
+policy structure locally and does not test or grant AWS access during
+this check. Restrict the source principal to the intended roles.
+
 **2026-12-24, Nomad.** A native controller can dispatch an existing job
 when explicitly delegated. The trusted template installer can change its
 behavior. Limit the broker ACL to an isolated namespace, restrict egress
