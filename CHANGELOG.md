@@ -23,6 +23,12 @@ All notable changes to this project are recorded here. The format follows
 - The CLI understands a GitHub token grant that the owner approved only in part, for a broker
   that offers this: it says what was not granted, and uses the grant for the rest.
 
+### Fixed
+
+- `warden doctor` and `warden setup github` can check the GitHub setup with the git that comes with
+  Apple's Xcode. 0.28.0 said that git listed its configuration in a form not known, though the
+  setup itself was right.
+
 ## [0.28.0] - 2026-12-23
 
 Back up warden's whole data directory, with warden stopped, before upgrading: migrations 0018 to
