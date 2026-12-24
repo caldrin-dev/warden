@@ -24,6 +24,8 @@ All notable changes to this project are recorded here. The format follows
 ### Fixed
 
 - The local demo no longer sends a browser or an agent to another program that has the same port on `::1`.
+- `warden setup git` and `warden setup github` record the stable link in a Homebrew prefix below a private
+  directory (mode 0700), not the versioned path behind it, which stops working at the next upgrade.
 
 ## [0.29.0] - 2026-12-23
 
