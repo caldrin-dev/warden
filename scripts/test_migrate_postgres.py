@@ -1,0 +1,94 @@
+"""Run with PGHOST set to an isolated PostgreSQL Unix socket directory."""
+
+import hashlib
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+import migrate_postgres as migration
+import psycopg
+
+
+class Migration(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "source.db"
+        self.path.touch(mode=0o600)
+        db = sqlite3.connect(self.path)
+        self.addCleanup(db.close)
+        self.source = db
+        db.execute(
+            "CREATE TABLE _sqlx_migrations(version INTEGER, checksum BLOB, success INTEGER)"
+        )
+        for step in sorted((migration.BROKER / "migrations").glob("*.sql")):
+            db.executescript(step.read_text())
+            db.execute(
+                "INSERT INTO _sqlx_migrations VALUES(?,?,1)",
+                (int(step.name[:4]), hashlib.sha384(step.read_bytes()).digest()),
+            )
+        db.executescript("""
+            INSERT INTO passkeys VALUES ('key','label','{}',1,4294967295);
+            INSERT INTO unwritten_audit(id,event,took_effect_at) VALUES (42,'{}',1);
+            DELETE FROM unwritten_audit;
+            INSERT INTO agents(name,key_hash,created_at) VALUES('reader','device:reader',1);
+            INSERT INTO agents(name,auth_kind,public_key,key_fingerprint,created_at)
+            VALUES ('builder','ssh-key','public','original',1);
+            INSERT INTO requests(rowid,id,agent,fingerprint,dedupe_key,body,approval_token_hash,status,created_at,expires_at)
+            VALUES (17,'r','builder','f','d','{"access":{"kind":"release","repository":"Org/Repo"}}','h','approved',1,2);
+            INSERT INTO automatic_rules(id,agent,repository,extras,revision,state,generation)
+            VALUES('a','builder','Org/Repo','[]',1,'enabled',1);
+        """)
+        self.pg = psycopg.connect(sslmode="verify-full")
+        self.addCleanup(self.pg.close)
+
+    def test_dry_run_and_restored_behaviour(self):
+        self.assertEqual(migration.run(self.path, False)["requests"], 1)
+        self.assertIsNone(
+            self.pg.execute("SELECT to_regnamespace('warden')").fetchone()[0]
+        )
+        migration.stage(self.source, self.pg)
+        query = self.pg.execute
+        self.assertEqual(
+            query("SELECT counter FROM passkeys").fetchone(), (4294967295,)
+        )
+        self.assertEqual(query("SELECT rowid FROM requests").fetchone(), (17,))
+        self.assertEqual(
+            query("SELECT repository FROM history_repositories").fetchall(),
+            [("Org/Repo",)],
+        )
+        query("UPDATE agents SET key_fingerprint='replaced' WHERE name='builder'")
+        self.assertEqual(
+            query("SELECT state FROM automatic_rules").fetchone(), ("needs_review",)
+        )
+        self.assertEqual(query("SELECT id FROM unwritten_audit").fetchone(), (43,))
+        with self.assertRaises(psycopg.errors.UniqueViolation), self.pg.transaction():
+            query("""INSERT INTO automatic_rules(id,agent,repository,extras,revision,state,generation)
+                     VALUES('b','builder','org/repo','[]',1,'enabled',1)""")
+        with self.assertRaises(psycopg.errors.RaiseException), self.pg.transaction():
+            query("UPDATE agents SET key_hash='other' WHERE name='reader'")
+        with self.assertRaises(psycopg.errors.DuplicateSchema), self.pg.transaction():
+            migration.stage(self.source, self.pg)
+
+    def test_refuses_unknown_schema_and_damaged_history(self):
+        for statement in ("CREATE TABLE unexpected(x)", "DELETE FROM _sqlx_migrations"):
+            with self.subTest(statement=statement):
+                self.source.execute("SAVEPOINT change")
+                self.source.execute(statement)
+                with self.assertRaises(migration.Refusal):
+                    migration.stage(self.source, self.pg)
+                self.source.execute("ROLLBACK TO change")
+
+    def test_failed_copy_leaves_no_schema(self):
+        self.source.execute("INSERT INTO passkeys VALUES('bad','x',?,1,0)", ("a\0b",))
+        self.source.commit()
+        with self.assertRaises((psycopg.Error, ValueError)):
+            migration.run(self.path, True)
+        self.assertIsNone(
+            self.pg.execute("SELECT to_regnamespace('warden')").fetchone()[0]
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
