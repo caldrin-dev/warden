@@ -37,7 +37,7 @@ published, not who approved it.
 
 ## 1. Get the release key
 
-The public keys are in [`docs/release-signers`](release-signers), in the format
+The public key is in [`docs/release-signers`](release-signers), in the format
 `ssh-keygen` reads:
 
 ```sh
@@ -48,10 +48,11 @@ grep -v '^#' release-signers | awk '{ print $3, $4 }' | ssh-keygen -lf -
 The key that warden's broker holds signs the releases made through warden's release
 steps, from 0.13.0 on. Its fingerprint is
 `SHA256:q7ezyVes9zAFsYyAtOqarJZJckRAVSikw9le8ufdSdc`. The maintainer's own key signed
-every release before that. Its fingerprint is
-`SHA256:aF+0knqtnI3TWceyXtxVRGbcfH64yoZfRGJ3HnDbPT4`.
+every release before that. It was removed from the file after 0.28.0, so today's file
+does not trust it: a release from 0.13.0 on that carries its signature is not genuine.
+Its fingerprint is `SHA256:aF+0knqtnI3TWceyXtxVRGbcfH64yoZfRGJ3HnDbPT4`.
 
-Both are signing keys on the maintainer's GitHub account, which you can compare
+The key is a signing key on the maintainer's GitHub account, which you can compare
 against:
 
 ```sh
@@ -67,18 +68,18 @@ curl -fsSL https://raw.githubusercontent.com/caldrin-dev/homebrew-tap/main/relea
   | grep -v '^#' | awk '{ print $3, $4 }' | ssh-keygen -lf -
 ```
 
-**Verify an older release against the file as it was at that release's tag**, not
-today's: a key is removed from `release-signers` once it is retired, and an old
-release still verifies against the list it shipped with.
+**Verify a release before 0.13.0 against the file as it was at that release's tag**, not
+today's, which no longer holds the key that signed it. Set `version` to that release first, as
+in step 2:
 
 ```sh
 curl -fsSL "https://raw.githubusercontent.com/caldrin-dev/warden/v$version/docs/release-signers" -o release-signers
 ```
 
-The identity differs by release. Releases signed by the maintainer's own key use
-the identity `pecheriere@users.noreply.github.com` in the commands below. Releases
-made through warden's release steps use `warden-release`. The line of the file that
-matches says which; the commands below show the `warden-release` form.
+Those releases use the identity `pecheriere@users.noreply.github.com` in the commands
+below. Releases made through warden's release steps, from 0.13.0 on, use `warden-release`,
+which is the form the commands show. Do not verify a release from 0.13.0 on with the older
+identity: the files at the tags from 0.13.0 to 0.28.0 list both keys.
 
 **There is no source for this key off GitHub yet.** The file, the account and this
 page are all on GitHub, so a compromise of GitHub could change them together, and
@@ -113,7 +114,7 @@ need `publisher=pecheriere`. `file` can be any
 file in the table above.
 
 The `ssh-keygen` step must print a Good "warden-release" signature: the release key
-signed this list of hashes (for a release signed by the maintainer's own key, use
+signed this list of hashes (for a release before 0.13.0, use
 `-I pecheriere@users.noreply.github.com`). The `shasum` step must print
 `<file>: OK`: the archive is the one on the list. The `gh` step checks that
 warden's release workflow built it from that tag.
