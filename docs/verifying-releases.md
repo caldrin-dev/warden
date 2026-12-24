@@ -69,10 +69,10 @@ curl -fsSL https://raw.githubusercontent.com/caldrin-dev/homebrew-tap/main/relea
 ```
 
 **Verify a release before 0.13.0 against the file as it was at that release's tag**, not
-today's, which no longer holds the key that signed it:
+today's, which no longer holds the key that signed it. Set `version` to that release first, as
+in step 2:
 
 ```sh
-version=0.12.0
 curl -fsSL "https://raw.githubusercontent.com/caldrin-dev/warden/v$version/docs/release-signers" -o release-signers
 ```
 
