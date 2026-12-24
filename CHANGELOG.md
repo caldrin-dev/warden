@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- A server that finds a database used by a later version of warden says so, and what to do. Before,
+  it only gave the number of a migration that was missing.
+
 ## [0.29.0] - 2026-12-23
 
 Back up warden's whole data directory, with warden stopped, before upgrading: migrations 0021 and

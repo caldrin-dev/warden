@@ -14,6 +14,11 @@ mod together;
 /// Every migration, in order.
 pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 
+/// What to do about a database with a migration that this version does not have.
+const LATER_VERSION: &str = "a later version of warden has used this database: run that version, \
+                             or restore the whole data directory from the backup made before the \
+                             upgrade";
+
 /// Open (creating if missing) the database at `path` in WAL mode with foreign
 /// keys enforced, and apply all pending migrations. The database and the files
 /// `SQLite` keeps next to it are private to this process's user.
@@ -86,9 +91,11 @@ async fn open_prepared(
     let pool = together::connect(|| SqlitePool::connect_with(options.clone()))
         .await
         .with_context(|| format!("opening database {}", path.display()))?;
-    together::migrate(&MIGRATIONS, &pool)
-        .await
-        .context("applying database migrations")?;
+    together::migrate(&MIGRATIONS, &pool).await.map_err(|e| {
+        let later = matches!(e, MigrateError::VersionMissing(_));
+        let e = anyhow::Error::new(e).context("applying database migrations");
+        if later { e.context(LATER_VERSION) } else { e }
+    })?;
     Ok(pool)
 }
 

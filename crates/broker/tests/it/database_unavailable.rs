@@ -403,7 +403,13 @@ async fn the_database_of_a_later_version_stops_the_server_at_once() {
     .unwrap();
     database.close().await.unwrap();
     let error = start.run_at_once().await.unwrap_err();
-    assert!(error.contains("applying database migrations"), "{error}");
+    for said in [
+        "a later version of warden has used this database",
+        "restore the whole data directory",
+        "applying database migrations",
+    ] {
+        assert!(error.contains(said), "{error}");
+    }
     assert_eq!(start.told(), 0);
 }
 
