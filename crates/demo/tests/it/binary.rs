@@ -75,7 +75,7 @@ fn says_it_is_a_demo_and_stays_on_loopback_whatever_the_environment_says() {
         "{banner}"
     );
     assert!(
-        word_after(&banner, "GET ").starts_with("https://localhost:"),
+        word_after(&banner, "GET ").starts_with("https://127.0.0.1:"),
         "{banner}"
     );
     assert!(!banner.contains("0.0.0.0"), "{banner}");

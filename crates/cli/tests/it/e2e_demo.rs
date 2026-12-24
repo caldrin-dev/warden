@@ -3,6 +3,7 @@
 //! documentation describes. Only the person is replaced, by a software
 //! passkey with the demo's `http://localhost` origin.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
@@ -262,24 +263,48 @@ async fn the_documented_flow_works_with_real_checks() {
 async fn only_its_own_address_gets_the_owner_identity() {
     let demo = Demo::start().await.unwrap();
     let port = demo.approval_url().port().unwrap();
-    let client = reqwest::Client::new();
 
-    let own = client
-        .get(demo.approval_url().join("/history").unwrap())
-        .send()
-        .await
-        .unwrap();
-    assert!(own.status().is_success(), "{}", own.status());
-
-    // As a page after DNS rebinding, or a plain IP that WebAuthn cannot use.
-    for host in ["evil.example".to_owned(), format!("127.0.0.1:{port}")] {
-        let other = client
-            .get(format!("http://127.0.0.1:{port}/history"))
-            .header("Host", &host)
+    // Every address `localhost` can mean here: a machine without `::1`, such as
+    // some containers, has only the first.
+    let mut addresses = vec![IpAddr::from(Ipv4Addr::LOCALHOST)];
+    if TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+        addresses.push(Ipv6Addr::LOCALHOST.into());
+    }
+    for address in addresses {
+        let address = SocketAddr::from((address, port));
+        // A browser for which `localhost` is this address.
+        let own = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("localhost", address)
+            .build()
+            .unwrap()
+            .get(demo.approval_url().join("/history").unwrap())
             .send()
             .await
             .unwrap();
-        assert_eq!(other.status(), reqwest::StatusCode::FORBIDDEN, "{host}");
+        assert!(own.status().is_success(), "{address}: {}", own.status());
+        assert_eq!(own.remote_addr(), Some(address));
+
+        // As a page after DNS rebinding, or a plain IP that WebAuthn cannot use.
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for host in [
+            "evil.example".to_owned(),
+            format!("evil.example:{port}"),
+            format!("127.0.0.1:{port}"),
+            format!("[::1]:{port}"),
+        ] {
+            let other = client
+                .get(format!("http://{address}/history"))
+                .header("Host", &host)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                other.status(),
+                reqwest::StatusCode::FORBIDDEN,
+                "{host} on {address}"
+            );
+        }
     }
     demo.finish().await.unwrap();
 }

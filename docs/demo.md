@@ -89,13 +89,13 @@ Copy each command from the demo's output, which has the real ports and paths.
 
     ```text
     approved: grant <id> until <time>
-    scope: read-only; methods GET; https://localhost:<port>/
+    scope: read-only; methods GET; https://127.0.0.1:<port>/
     ```
 
     Call the API there:
 
     ```sh
-    '<the printed path>/warden' http demo-api GET https://localhost:<port>/v1/hello
+    '<the printed path>/warden' http demo-api GET https://127.0.0.1:<port>/v1/hello
     ```
 
     The answer shows `"authorization_received":"[REDACTED]"`: the demo API
@@ -132,6 +132,12 @@ on something other than loopback inside it, which the demo refuses.
 configuration on this machine is neither used nor changed, and the Keychain is not
 touched. Those settings stay in that terminal's environment. The demo's
 `/history` and `/grants` pages show the same request as the audit log.
+
+A browser may take `localhost` to mean `127.0.0.1` or `::1`. The demo holds the
+approval page's port on both, and picks another port if a program already has it on
+`::1`, so your enrollment code and approval cannot reach that program. On a machine
+without an IPv6 loopback address it uses `127.0.0.1` alone. The agent API and the
+demo API are only ever addressed as `127.0.0.1`.
 
 ## What is real and what is not
 

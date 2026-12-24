@@ -18,7 +18,7 @@
 //! `scripts/check-demo-not-shipped.sh` fails the build if the image or the
 //! server starts to include it.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,7 +27,6 @@ use anyhow::{Context as _, Result, bail};
 use axum::Router;
 use sqlx::SqlitePool;
 use tempfile::TempDir;
-use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use url::Url;
@@ -42,9 +41,11 @@ use warden_broker::{AppState, agents, audience, build_routers, store};
 use warden_broker_proto::AgentName;
 use zeroize::Zeroizing;
 
+mod listen;
 pub mod parts;
 mod upstream;
 
+use listen::Listeners;
 use parts::{DemoBackend, LoopbackOwner, TerminalNotifier};
 
 /// Name of the one API secret the demo's vault holds.
@@ -59,29 +60,6 @@ const OWNER_LOGIN: &str = "owner@demo.invalid";
 
 /// How often pending requests past their deadline are expired.
 const SWEEP_EVERY: Duration = Duration::from_secs(15);
-
-/// Refuse anything but a loopback address. The demo identifies every caller
-/// as the owner, so it must never be reachable from another machine.
-///
-/// # Errors
-/// If `addr` is not a loopback address.
-pub fn check_loopback(addr: SocketAddr) -> Result<()> {
-    let ip: IpAddr = addr.ip();
-    if ip.is_loopback() {
-        Ok(())
-    } else {
-        bail!("the demo listens on loopback only, and refuses {addr}")
-    }
-}
-
-/// A listener on a free port of `127.0.0.1`, the only address the demo uses.
-async fn bind_loopback() -> Result<TcpListener> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .context("binding a loopback port")?;
-    check_loopback(listener.local_addr()?)?;
-    Ok(listener)
-}
 
 /// The broker's configuration, with nothing taken from the process
 /// environment: a `WARDEN_*` variable meant for a real server cannot change
@@ -190,19 +168,12 @@ async fn write_agent_env(dir: &Path, api_url: &Url, agent_key: &str) -> Result<P
     Ok(env_path)
 }
 
-/// The demo's listening sockets, every one on loopback.
-struct Listeners {
-    api: TcpListener,
-    approval: TcpListener,
-    target: TcpListener,
-}
-
-/// Start the broker's two listeners, the demo API and the sweeper of expired
-/// requests. Dropping the set stops them.
+/// Start the agent API, the approval UI on each address it holds, the demo API
+/// and the sweeper of expired requests. Dropping the set stops them.
 fn serve_all(
     listeners: Listeners,
     api: Router,
-    approval: Router,
+    approval: &Router,
     target: upstream::Target,
     requests: Requests,
 ) -> (JoinSet<Result<()>>, watch::Sender<bool>) {
@@ -213,11 +184,14 @@ fn serve_all(
             .await
             .context("serving the agent API")
     });
-    servers.spawn(async move {
-        axum::serve(listeners.approval, approval)
-            .await
-            .context("serving the approval UI")
-    });
+    for listener in std::iter::once(listeners.approval.ipv4).chain(listeners.approval.ipv6) {
+        let approval = approval.clone();
+        servers.spawn(async move {
+            axum::serve(listener, approval)
+                .await
+                .context("serving the approval UI")
+        });
+    }
     servers.spawn(target.serve(listeners.target));
     servers.spawn(async move {
         requests::sweep_loop(requests, SWEEP_EVERY, stop_rx).await;
@@ -258,22 +232,15 @@ impl Prepared {
         .await?
         .context("creating the temporary directory")?;
 
-        let listeners = Listeners {
-            api: bind_loopback().await?,
-            approval: bind_loopback().await?,
-            target: bind_loopback().await?,
-        };
+        let listeners = Listeners::bind().await?;
         let (api_addr, approval_addr) = (
             listeners.api.local_addr()?,
-            listeners.approval.local_addr()?,
+            listeners.approval.ipv4.local_addr()?,
         );
         // `localhost`, not 127.0.0.1: WebAuthn needs a domain as relying party.
         let approval_url = Url::parse(&format!("http://localhost:{}/", approval_addr.port()))?;
         let api_url = Url::parse(&format!("http://{api_addr}/"))?;
-        let target_origin = Url::parse(&format!(
-            "https://localhost:{}",
-            listeners.target.local_addr()?.port()
-        ))?;
+        let target_origin = Url::parse(&format!("https://{}", listeners.target.local_addr()?))?;
         let target_url = target_origin.join("v1/hello")?;
         let config = Arc::new(demo_config(
             dir.path(),
@@ -413,6 +380,8 @@ impl Prepared {
             config: config.clone(),
             identity: Arc::new(LoopbackOwner::new(
                 OWNER_LOGIN,
+                // A browser sends `localhost:<port>` whichever address it
+                // connects to, so `[::1]:<port>` needs no entry.
                 [
                     format!("localhost:{}", approval_addr.port()),
                     format!("127.0.0.1:{}", api_addr.port()),
@@ -429,7 +398,7 @@ impl Prepared {
         };
         let (api, approval) = build_routers(state);
 
-        let (servers, stop) = serve_all(listeners, api, approval, target, requests);
+        let (servers, stop) = serve_all(listeners, api, &approval, target, requests);
 
         Ok(Demo {
             dir,
@@ -446,7 +415,7 @@ impl Prepared {
     }
 }
 
-/// A running demo: the broker's two listeners and the demo API, all on
+/// A running demo: the agent API, the approval UI and the demo API, all on
 /// loopback, with its data in a temporary directory removed by
 /// [`Demo::finish`] (or on drop).
 pub struct Demo {
@@ -556,26 +525,10 @@ mod tests {
     use url::Url;
     use warden_broker::config::{Config, parse_public_url};
 
-    use super::{check_loopback, demo_config, shell_quote, warden_command};
+    use super::{demo_config, shell_quote, warden_command};
 
     fn addr(text: &str) -> SocketAddr {
         text.parse().unwrap()
-    }
-
-    #[test]
-    fn loopback_is_the_only_address_accepted() {
-        check_loopback(addr("127.0.0.1:8080")).unwrap();
-        check_loopback(addr("[::1]:8080")).unwrap();
-        for other in [
-            "0.0.0.0:8080",
-            "[::]:8080",
-            "192.0.2.10:8080",
-            "198.51.100.1:8080",
-            "[2001:db8::1]:8080",
-        ] {
-            let error = check_loopback(addr(other)).unwrap_err().to_string();
-            assert!(error.contains("loopback"), "{error}");
-        }
     }
 
     /// The demo must get its `http://localhost` past the configuration, not

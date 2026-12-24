@@ -21,6 +21,10 @@ All notable changes to this project are recorded here. The format follows
   and the secrets, not to read them, so it works in a sandbox that refuses to list them. Who may own
   or write those directories is checked as before.
 
+### Fixed
+
+- The local demo no longer sends a browser or an agent to another program that has the same port on `::1`.
+
 ## [0.29.0] - 2026-12-23
 
 Back up warden's whole data directory, with warden stopped, before upgrading: migrations 0021 and
