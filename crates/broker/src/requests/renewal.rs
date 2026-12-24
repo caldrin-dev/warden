@@ -113,8 +113,8 @@ impl OneAtATime {
 
     /// The doorbell telling the owner that `agent`'s grant ends in `left`. It names
     /// the agent and, for a GitHub token, the repositories the owner approved; no other
-    /// text the agent wrote. `unused` says for how long nobody used it, early in the
-    /// message, so that a long list of repositories cannot push it out of sight.
+    /// text the agent wrote. `unused` says for how long nobody used it, and whether it
+    /// ends for that before `left` is over.
     fn notice(
         self,
         agent: &AgentName,
@@ -123,7 +123,7 @@ impl OneAtATime {
         unused: Option<Unused>,
         url: Url,
     ) -> Doorbell {
-        let unused = unused.map_or_else(String::new, |u| format!(" {}", u.since()));
+        let unused = unused.map_or_else(String::new, |u| format!(" {}", u.said()));
         let without = match self {
             Self::CommitSigning => "this agent's commits fail once it ends",
             Self::GithubToken => {
@@ -551,7 +551,10 @@ impl Requests {
             .pop_if_empty()
             .push("grants");
         let scope = renewing_scope(row, kind)?;
-        let unused = self.unused_grants().await.get(&grant_id).copied();
+        let unused = match kind {
+            OneAtATime::CommitSigning => None,
+            OneAtATime::GithubToken => self.unused_grants().await.get(&grant_id).copied(),
+        };
         let left = time_left(not_after - now);
         let bell = kind.notice(&agent, scope.as_ref(), &left, unused, url);
         match self.notifier.ring(&bell).await {

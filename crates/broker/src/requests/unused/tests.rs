@@ -352,3 +352,37 @@ async fn what_cannot_be_read_tells_the_owner_nothing() {
         assert_eq!(requests.unused_grants().await.len(), 0, "{damage}");
     }
 }
+
+/// The check starts such an agent's counts again, so an end told now would not come.
+#[tokio::test]
+async fn a_damaged_grant_hides_the_figures_of_its_agent_only() {
+    for damage in [
+        "UPDATE grants SET view = 'planted' WHERE id = ?",
+        "UPDATE grants SET not_before = 'planted' WHERE id = ?",
+        "UPDATE grants SET not_after = 'planted' WHERE id = ?",
+        "UPDATE grants SET id = 'planted' WHERE id = ?",
+    ] {
+        let (broker, requests, grant) = counted().await;
+        broker.add_agent("other").await;
+        let others = broker.insert_scoped_github_grant("other", &[REPO]).await;
+        let damaged = broker
+            .insert_scoped_github_grant("bot", &[("example-owner/homebrew-tap", 1002)])
+            .await;
+        assert_eq!(requests.end_unused_after(CHECK_EVERY).await.unwrap(), 0);
+        assert_eq!(requests.end_unused_after(days(9)).await.unwrap(), 0);
+        assert_eq!(requests.unused_grants().await.len(), 3);
+        sqlx::query(damage)
+            .bind(damaged.as_str())
+            .execute(&requests.pool)
+            .await
+            .unwrap();
+        assert_eq!(shown(&requests, &grant).await, None, "{damage}");
+        let told = requests.unused_grants().await;
+        assert_eq!(told.len(), 1, "{damage}");
+        assert_eq!(
+            told.get(&others).map(|unused| unused.days),
+            Some(9),
+            "{damage}"
+        );
+    }
+}

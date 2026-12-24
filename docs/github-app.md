@@ -522,8 +522,8 @@ with [`WARDEN_GITHUB_UNUSED_DAYS`](configuration.md), or `0` to turn this off.
   or expires.
 - **What you see:** from one day unused, the Access page says "Not used for 9 days. Ends in 5 days
   if it stays unused.", without the second sentence when the grant's own end comes first or a
-  waiting request puts the end off. The notice that the grant ends soon says for how long it went
-  unused. After the end, History shows "Ended … · unused for 14 days", and the audit log a
+  waiting request puts the end off. The notice that the grant ends soon says the
+  same. After the end, History shows "Ended … · unused for 14 days", and the audit log a
   `github_grant_unused_ended` entry. The end itself rings no notification.
 - **What the agent sees:** its next `git` or `gh` call says that the earlier grant went unused and
   asks you for a new one.

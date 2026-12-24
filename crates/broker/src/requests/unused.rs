@@ -164,15 +164,10 @@ fn days_said(n: i64) -> String {
 }
 
 impl Unused {
-    /// For how long nobody used it: the Access page and the ending-soon notice both say
-    /// this.
-    pub(crate) fn since(self) -> String {
-        format!("Not used for {}.", days_said(self.days))
-    }
-
-    /// [`Self::since`], and when it ends if that goes on, if it will.
+    /// For how long nobody used it, and when it ends if that goes on, if it will: the
+    /// Access page and the ending-soon notice both say this.
     pub(crate) fn said(self) -> String {
-        let since = self.since();
+        let since = format!("Not used for {}.", days_said(self.days));
         let Some(left) = self.ends_in else {
             return since;
         };
