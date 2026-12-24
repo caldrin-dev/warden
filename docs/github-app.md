@@ -396,7 +396,10 @@ The remaining required fields are `app_id`, `installation_id` and `private_key` 
 footer lines included, into `private_key`, and delete the downloaded file.
 
 `warden-server doctor` has a `github-app` check that loads all items and lists the configured
-accounts or reports a configuration error. It cannot tell whether GitHub still accepts the App: only a token tells you that.
+accounts or reports a configuration error. That does not show that GitHub accepts the App. To ask
+GitHub, run `warden-server doctor --check-github`: it also says whether the installation is
+active, holds the permissions the item offers, and is limited to selected repositories. See
+[Checking a setup](configuration.md#checking-a-setup).
 GitHub tokens are off while there is no such item.
 
 Changing the App id or the installation ends every grant made for the old one, and the agents
@@ -493,7 +496,10 @@ keys of one App.
   that ruleset's only bypass actor, in place of a repository administrator. Then the broker
   creates a release's tags, and so can an administrator only by changing the ruleset. GitHub
   lets an App be a bypass actor on a repository owned by a user as well as on one owned by an
-  organization (confirmed on a user-owned repository). warden does not check your ruleset.
+  organization (confirmed on a user-owned repository). The server does not check your ruleset.
+  `warden-server doctor --check-github` fails when no active ruleset restricts those tags. GitHub
+  shows the bypass list only to those who can change the ruleset, which this App must not be able
+  to, so doctor asks you to check that list yourself.
 - **Egress.** The broker needs outbound HTTPS to `api.github.com` and to
   `uploads.github.com`, where it attaches the manifest to the draft release. If you limit its
   egress as [the deployment guide](deployment.md#lock-wardens-egress) does, allow both.

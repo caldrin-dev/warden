@@ -412,7 +412,8 @@ impl OnePasswordConnect {
         self
     }
 
-    async fn github_apps(&self) -> Result<Vec<GithubAppKey>, PolicyError> {
+    /// Every agents' App, all of them checked.
+    pub(crate) async fn github_apps(&self) -> Result<Vec<GithubAppKey>, PolicyError> {
         apps_among(self.github_items().await?)
     }
 

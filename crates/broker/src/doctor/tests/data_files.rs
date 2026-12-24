@@ -17,7 +17,7 @@ async fn every_data_file_readable_by_others_fails() {
         ..Fake::healthy()
     };
     let on = config(&[("WARDEN_RELAY_PUBLIC_ADDR", "relay.example:2222")]);
-    let report = examine(&on, &fake, false).await;
+    let report = examine(&on, &fake, crate::doctor::Asked::default()).await;
     for name in [
         "data.directory",
         "data.database",
@@ -63,6 +63,6 @@ async fn a_database_path_without_a_directory_still_checks_the_directory() {
     fake.paths
         .insert(".".into(), io::ErrorKind::PermissionDenied);
     let config = config(&[("WARDEN_DB_PATH", "warden.db")]);
-    let report = examine(&config, &fake, false).await;
+    let report = examine(&config, &fake, crate::doctor::Asked::default()).await;
     assert_eq!(status(&report, "data.directory"), Status::CouldNotCheck);
 }

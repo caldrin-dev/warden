@@ -57,6 +57,10 @@ enum Command {
         /// owner's phone.
         #[arg(long)]
         send_test_notification: bool,
+        /// Ask GitHub whether it accepts the Apps, what their installations
+        /// cover, and whether the release repositories are set up. Reads only.
+        #[arg(long)]
+        check_github: bool,
         /// Exit 7 when nothing failed but some check could not run.
         #[arg(long)]
         strict: bool,
@@ -210,9 +214,14 @@ async fn run(command: Command) -> Result<u8> {
         }
         Command::Doctor {
             send_test_notification,
+            check_github,
             strict,
         } => {
-            let report = doctor::live::report(send_test_notification).await;
+            let report = doctor::live::report(doctor::Asked {
+                send_test_notification,
+                check_github,
+            })
+            .await;
             print!("{}", report.render(strict));
             return Ok(report.exit_code(strict));
         }

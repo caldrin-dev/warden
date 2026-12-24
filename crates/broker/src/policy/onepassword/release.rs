@@ -207,7 +207,7 @@ impl OnePasswordConnect {
     /// Check every mapping before selecting one. No order-dependent fallback. An App
     /// that is also an agents' App fails them all: agents' tokens would come from the
     /// App that may bypass a tag ruleset.
-    pub(super) async fn release_apps(
+    pub(crate) async fn release_apps(
         &self,
     ) -> Result<Vec<(Option<String>, ReleaseAppKey)>, PolicyError> {
         let items = self.summaries().await?;

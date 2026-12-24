@@ -280,7 +280,9 @@ pub struct Minted {
 
 /// Mint an installation token for `key`'s installation with `permissions`,
 /// limited to `repository_id` under the approved `owner`. `now` is Unix seconds.
-/// There is no way to mint a token without naming a repository.
+/// Every token an agent can get comes from here, so each names a repository. Only
+/// doctor mints one for a whole installation, to list its repositories: it reads
+/// metadata and is never handed out.
 ///
 /// The client trusts the system roots (or the pinned CA), refuses redirects and
 /// never retries.

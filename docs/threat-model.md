@@ -1826,7 +1826,9 @@ This section covers the request, the approval and the tag, manifest and publish 
   `contents` write and `metadata` read only. The agent names only the repository and the tag;
   the broker finds the agent's active grant for them, and a call that matches none is refused.
   The tag ruleset should list this App as its only bypass actor (see
-  [the release App](github-app.md#the-release-app)); warden does not check the ruleset.
+  [the release App](github-app.md#the-release-app)). The server does not check the ruleset.
+  `warden-server doctor --check-github` does, when the operator runs it, except for the bypass
+  list, which GitHub does not show to the App.
   A release App with the App id or the private key of an agents' App is refused, and so are
   releases while the id or key of an agents' App item cannot be read to compare. This stops
   releases only: agents' tokens are still issued from the agents' App, so where it is on the
@@ -1896,8 +1898,10 @@ What it exposes, and why that is accepted:
   whether commit signing is available, and whether a release signing key names it with a
   release App configured for its owner. When a signing key matches, the broker reads
   and validates all release App keys, and reads every agents' App key to compare with them,
-  without minting a release token. Nothing asks GitHub for the installation's list of repositories,
-  and no route lists the repositories warden covers. The answer is the same for every agent.
+  without minting a release token. The server never asks GitHub for the installation's list of
+  repositories, and no route lists the repositories warden covers. Only the operator's
+  `warden-server doctor --check-github` asks for that list, and prints up to ten names on the
+  broker's host. The answer is the same for every agent.
 - **Neither route is audited.** They decide no access, create no request and notify no one,
   and the audit log records decisions and grants. The server log records each call with the
   agent's name, and the repository for the second. An agent that calls them often leaves only
@@ -2219,7 +2223,10 @@ warden's guarantees depend on its environment being set up as follows.
   `warden-server doctor` reads the vault with the Connect token, loads the keys and
   every SSH target and API secret item, relay credentials and secret values
   included, drops them, and prints no secret; with `--send-test-notification` it sends a
-  fixed text that holds no request data and no approval link. `warden-server agent
+  fixed text that holds no request data and no approval link. With `--check-github` it signs
+  in to GitHub as each App and mints installation tokens that only read, which it never prints
+  and revokes after use. If the run is killed or GitHub does not answer, such a token can stay
+  valid for up to an hour, in no one's hands. `warden-server agent
   add` prints a bearer key once, alone on stdout, and sends the instructions for
   the agent's machine to stderr, so that a pipe takes the key and a log of the
   instructions does not. Shell history, terminal scrollback and logs on that host

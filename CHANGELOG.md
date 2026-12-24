@@ -12,6 +12,8 @@ All notable changes to this project are recorded here. The format follows
   `$(brew --prefix warden)/share/warden/claude-plugin`. An account can load its hooks from there
   rather than from a checkout, and `brew upgrade` updates them. `docs/agent-usage.md` says how to
   switch and how to go back.
+- `warden-server doctor --check-github` asks GitHub, with reads only, whether it accepts the Apps,
+  what their installations cover, and whether each release repository lists its key and protects its tags.
 
 ### Changed
 

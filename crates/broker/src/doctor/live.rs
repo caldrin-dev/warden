@@ -12,16 +12,17 @@ use tokio::net::TcpStream;
 use warden_broker_proto::doctor::Report;
 
 use super::{
-    AuditLogProbe, Environment, ListenerProbe, PasskeyProbe, PathFacts, audit_log, examine,
-    invalid_config_report, unusable_client_report,
+    Asked, AuditLogProbe, Environment, GithubAccess, ListenerProbe, PasskeyProbe, PathFacts,
+    audit_log, examine, github, invalid_config_report, unusable_client_report,
 };
 use crate::approval::passkeys;
 use crate::config::{BackendSettings, Config};
+use crate::github_app::GithubApi;
 use crate::health::probe_target;
 use crate::notify::{ChannelSettings, Doorbell, NotifyError};
 use crate::policy::{
     CaProbe, CommitSigningProbe, GithubAppProbe, ItemsProbe, LocalBackend, LocalProbe,
-    OnePasswordConnect, ReleaseAppProbe, ReleaseSigningProbe, VaultProbe,
+    OnePasswordConnect, PolicyError, ReleaseAppProbe, ReleaseSigningProbe, VaultProbe,
 };
 use crate::requests::revocation::count_waiting_read_only;
 
@@ -33,13 +34,13 @@ const LISTENER_TIMEOUT: Duration = Duration::from_secs(3);
 const RING_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Doctor's report for this process's environment.
-pub async fn report(send_test_notification: bool) -> Report {
+pub async fn report(asked: Asked) -> Report {
     // This reads secret files. The binary runs on the multi-thread runtime,
     // which `block_in_place` needs.
     match tokio::task::block_in_place(Config::from_env) {
         Err(e) => invalid_config_report(&e),
         Ok(config) => match Live::new(&config) {
-            Ok(env) => examine(&config, &env, send_test_notification).await,
+            Ok(env) => examine(&config, &env, asked).await,
             Err(e) => unusable_client_report(&e.into()),
         },
     }
@@ -138,6 +139,22 @@ impl Environment for Live {
             Self::OnePassword(connect) => connect.probe_release_app().await,
             Self::Local(_) => ReleaseAppProbe::Unknown(NOT_CONFIGURED.to_owned()),
         }
+    }
+
+    async fn github_access(&self) -> GithubAccess {
+        let keys = match self {
+            Self::OnePassword(connect) => github::Keys {
+                agents: connect.github_apps().await,
+                release_apps: connect.release_apps().await,
+                signing: connect.release_signing_keys().await,
+            },
+            Self::Local(_) => github::Keys {
+                agents: Err(PolicyError::NoGithubApp),
+                release_apps: Err(PolicyError::NoReleaseApp),
+                signing: Ok(Vec::new()),
+            },
+        };
+        github::access(keys, &GithubApi::public()).await
     }
 
     async fn local(&self) -> LocalProbe {

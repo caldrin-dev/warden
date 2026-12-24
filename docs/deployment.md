@@ -871,10 +871,13 @@ and says what to fix and what it could not check, such as Funnel:
 ```sh
 docker compose exec warden /warden-server doctor
 docker compose exec warden /warden-server doctor --send-test-notification
+docker compose exec warden /warden-server doctor --check-github
 ```
 
 With `--send-test-notification`, it also sends a test message through every
-channel, to the owner's phone.
+channel, to the owner's phone. With `--check-github`, it also asks GitHub whether
+it accepts the Apps and whether the release repositories are set up. It only reads
+there.
 
 It exits 1 when a check failed, and otherwise 0. Exit 0 does not mean
 everything was checked: do the items its summary lists by hand. With `--strict`
