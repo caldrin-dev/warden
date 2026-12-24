@@ -207,6 +207,7 @@ fn active(n: u8, request: CreateRequest, access: GrantAccess) -> ActiveGrant {
         not_after: NOW + 1800,
         release: None,
         withheld: None,
+        unused: None,
         auto_approved: false,
         automatic_rule: None,
     }

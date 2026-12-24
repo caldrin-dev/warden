@@ -13,7 +13,7 @@ use super::{NOW, active, agent, approve, fingerprint, goal, grants, history, id,
 use crate::policy::GithubTokenPolicy;
 use crate::requests::{
     Destination, GithubPending, HistoryEntry, InstallationCheck, LinkHosts, PendingEntry,
-    ReplacedGrant, Resolution, ScopedRepository, StoredPermissions,
+    ReplacedGrant, Resolution, ScopedRepository, StoredPermissions, Unused,
 };
 
 pub(super) const REPO: &str = "example-owner/example-repo";
@@ -376,6 +376,16 @@ fn unused_entry() -> HistoryEntry {
 /// The pages of a GitHub token grant.
 pub(super) fn github_token_pages() -> Vec<(&'static str, Html)> {
     let legacy = vec![github_grant(10, GrantScope::Legacy)];
+    let unused: Vec<_> = [(13, 9, 5 * 86_400), (14, 13, 3600)]
+        .map(|(n, days, left)| {
+            let mut grant = github_grant(n, scope_of(&[(1001, REPO)]));
+            grant.unused = Some(Unused {
+                days,
+                ends_in: Some(left),
+            });
+            grant
+        })
+        .into();
     let multi = vec![github_grant(
         11,
         scope_of(&[(1001, REPO), (1002, TAP), (1004, LONG)]),
@@ -453,6 +463,10 @@ pub(super) fn github_token_pages() -> Vec<(&'static str, Html)> {
         (
             "grants-github-token-legacy",
             grants(&legacy, &idle(&legacy), &lnk, NOW, 0),
+        ),
+        (
+            "grants-github-token-unused",
+            grants(&unused, &idle(&unused), &lnk, NOW, 0),
         ),
         (
             "history-github-token",

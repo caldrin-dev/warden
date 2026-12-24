@@ -89,6 +89,9 @@ fn live_area(grant: &ActiveGrant, live: Option<&LiveGrant<'_>>) -> Html {
             } @else if kind == LiveKind::CommitSigning {
                 (commit_signing::live_note())
             } @else if kind == LiveKind::GithubToken {
+                @if let Some(unused) = grant.unused {
+                    p.detail { (unused.said()) }
+                }
                 (github_token::live_note())
             } @else if kind == LiveKind::Release {
                 (release::live_note())

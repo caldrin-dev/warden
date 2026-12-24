@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use warden_broker_proto::{Id, Window};
 
-use super::{CHECK_EVERY, DAY_SECS, RunTime, begin, end_due, limit_secs, stored_run_time};
+use super::{CHECK_EVERY, DAY_SECS, RunTime, Unused, begin, end_due, limit_secs, stored_run_time};
 use crate::requests::{Clock as _, FAR_FUTURE, GithubLookup, Requests};
 use crate::testkit::{TestBroker, github_app_key};
 
@@ -275,4 +275,80 @@ async fn a_pending_request_or_a_change_under_way_puts_the_end_off() {
     let denied = broker.deny(&token).await;
     assert!(denied.status.is_success(), "{}", denied.body);
     assert_eq!(requests.end_unused_after(CHECK_EVERY).await.unwrap(), 1);
+}
+
+async fn shown(requests: &Requests, grant: &Id) -> Option<Unused> {
+    requests.unused_grants().await.get(grant).copied()
+}
+
+#[expect(clippy::unnecessary_wraps, reason = "compared with what is shown")]
+fn unused(days: i64, ends_in: Option<i64>) -> Option<Unused> {
+    Some(Unused { days, ends_in })
+}
+
+#[tokio::test]
+async fn the_owner_is_told_what_the_check_counts_from_one_day_on() {
+    let (_broker, requests, grant) = counted().await;
+    let almost = Duration::from_secs(86_399);
+    assert_eq!(requests.end_unused_after(almost).await.unwrap(), 0);
+    assert_eq!(shown(&requests, &grant).await, None);
+    let last = Duration::from_secs(1);
+    assert_eq!(requests.end_unused_after(last).await.unwrap(), 0);
+    let told = shown(&requests, &grant).await;
+    assert_eq!(told, unused(1, Some(13 * DAY_SECS)));
+
+    let off = requests.clone().with_github_unused_days(0);
+    assert_eq!(shown(&off, &grant).await, None);
+    let shorter = requests.clone().with_github_unused_days(1);
+    assert_eq!(shown(&shorter, &grant).await, unused(1, Some(0)));
+}
+
+#[tokio::test]
+async fn the_figures_do_not_follow_a_wrong_clock() {
+    let (broker, requests, grant) = counted().await;
+    assert_eq!(requests.end_unused_after(days(9)).await.unwrap(), 0);
+    let now = broker.clock.now();
+    for wrong in [now - 60 * DAY_SECS, now + 2 * DAY_SECS] {
+        broker.clock.set(wrong);
+        let told = shown(&requests, &grant).await;
+        assert_eq!(told, unused(9, Some(5 * DAY_SECS)));
+    }
+    broker.clock.set(FAR_FUTURE);
+    assert_eq!(shown(&requests, &grant).await, None);
+}
+
+#[tokio::test]
+async fn no_end_is_claimed_that_will_not_come() {
+    let (broker, requests, grant) = counted().await;
+    assert_eq!(requests.end_unused_after(days(9)).await.unwrap(), 0);
+    let now = broker.clock.now();
+
+    // The grant's own end comes first.
+    broker.clock.set(now + 26 * DAY_SECS);
+    assert_eq!(shown(&requests, &grant).await, unused(9, None));
+    broker.clock.set(now);
+
+    // A pending request holds it back.
+    broker
+        .create_request("bot", TestBroker::pi_request("restart", Window::M15))
+        .await;
+    assert_eq!(shown(&requests, &grant).await, unused(9, None));
+}
+
+#[tokio::test]
+async fn what_cannot_be_read_tells_the_owner_nothing() {
+    for damage in [
+        "UPDATE grants SET unused_from = 'planted'",
+        "UPDATE grants SET unused_from = 9000000000",
+        "UPDATE grants SET view = 'planted'",
+        "UPDATE grants SET id = 'planted'",
+        "UPDATE broker_run_time SET secs = 'planted'",
+        "DELETE FROM broker_run_time",
+    ] {
+        let (_broker, requests, grant) = counted().await;
+        assert_eq!(requests.end_unused_after(days(9)).await.unwrap(), 0);
+        assert!(shown(&requests, &grant).await.is_some());
+        sqlx::query(damage).execute(&requests.pool).await.unwrap();
+        assert_eq!(requests.unused_grants().await.len(), 0, "{damage}");
+    }
 }

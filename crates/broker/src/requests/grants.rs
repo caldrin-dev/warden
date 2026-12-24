@@ -132,10 +132,19 @@ fn read_active(row: &SqliteRow) -> Result<ActiveGrant, RequestError> {
             .try_get::<Option<String>, _>("rule_id")?
             .map(|_| parse(row, "rule_id"))
             .transpose()?,
+        unused: None,
     })
 }
 
 impl Requests {
+    /// Say of each of `grants` that nobody uses for how long, for the Access page.
+    pub(crate) async fn add_unused(&self, grants: &mut ActiveGrants) {
+        let unused = self.unused_grants().await;
+        for grant in &mut grants.readable {
+            grant.unused = unused.get(&grant.grant_id).copied();
+        }
+    }
+
     /// Which of `grant_ids` are revoked or past their window now.
     ///
     /// # Errors
