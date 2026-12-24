@@ -1610,8 +1610,8 @@ To go back, point the marketplace at its earlier place, then restart open sessio
 - A new session starts without the plugin. It gets no brief and no command is checked,
   and Claude Code may say nothing about it. `claude plugin list` shows an error.
 - In a session that is already open, the hooks fail. Claude Code 2.1.358 warns that a
-  hook gave no usable answer and runs the command unchecked. Another version may
-  refuse the command instead. Put the folder back or restart the session.
+  hook gave no usable answer and runs the command unchecked, because warden's hooks
+  do not set `onFailure: "block"`. Put the folder back or restart the session.
 
 #### The key the hooks use
 
