@@ -10,6 +10,10 @@ All notable changes to this project are recorded here. The format follows
 
 - Doctor validates AWS source credentials, role targets and session policy
   structure in Connect without making an AWS request.
+- Native permission entries can be restricted to a specific session or
+  launch within a project and repository. Controllers can preview combined
+  GitHub permissions, AWS actions and Nomad policy or role names against
+  their operator policy without issuing a grant.
 - Native controllers can request status or dispatch for one configured Nomad
   job over mutual TLS. The broker keeps the ACL token and accepts no job
   specification or dispatch parameters. Disabled until configured.
