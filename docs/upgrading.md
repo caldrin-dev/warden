@@ -15,7 +15,9 @@ This is what changes from 0.29.0. If you come from an older version, first read
 and [Upgrade the CLI](#upgrade-the-cli).
 
 - **No migration.** 0.29.0 can open the data again, and the server and the CLI can be upgraded in either
-  order.
+  order. Before going back on a machine whose Claude Code plugin loads from Homebrew's folder,
+  [switch the account back](agent-usage.md#the-plugin-from-homebrew): 0.29.0 has no such folder, and
+  the hooks would stop without a word.
 - **The Claude Code plugin needs `warden setup claude` once more**, after the CLI's upgrade, unless it
   follows a local folder. With a current Claude Code, the command of earlier versions failed and left
   the plugin at an older version. [What it does now](agent-usage.md#the-claude-code-plugin).
