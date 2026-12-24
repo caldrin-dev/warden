@@ -26,6 +26,8 @@ on:
       - packaging/nfpm.yaml
       - .github/scripts/collect_archives.py
       - crates/demo/NOT-FOR-REAL-USE.txt
+      - .claude-plugin/**
+      - plugins/**
       - Dockerfile
       - .dockerignore
       - .cargo/config.toml

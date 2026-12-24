@@ -7,7 +7,9 @@
 #   e.g. scripts/package-binary.sh cli x86_64-unknown-linux-musl linux-amd64 dist
 #
 # Products and what they write in <out-dir>:
-#   cli   warden-<version>-<platform>.tar.gz, the `warden` command
+#   cli   warden-<version>-<platform>.tar.gz, the `warden` command, and in
+#         claude-plugin/ the Claude Code plugin's marketplace, which the Homebrew
+#         formula installs
 #   demo  warden-demo-<version>-<platform>.tar.gz, the local demo, which is not
 #         secure for real use and says so in its name, its files and its output
 #   server  warden-server-<version>-<platform>.tar.gz, Linux only
@@ -35,11 +37,21 @@ out_dir=$4
 # The demo's archive name and notice file label it for someone who only sees
 # the download.
 extra_file=
+plugin_files=()
 case "$product" in
   cli)
     build_args=(-p warden-broker-cli)
     bin=warden
     prefix=warden
+    # Named one by one, so that nothing else in a checkout can ship. A file added to
+    # the plugin is added here and in .github/scripts/collect_archives.py, whose tests
+    # refuse a tracked file that is missing.
+    plugin_files=(
+      .claude-plugin/marketplace.json
+      plugins/warden/.claude-plugin/plugin.json
+      plugins/warden/README.md
+      plugins/warden/hooks/hooks.json
+    )
     ;;
   demo)
     build_args=(-p warden-demo)
@@ -85,6 +97,7 @@ if [[ $target == *-linux-musl && $# == 4 ]]; then
   # repeatability check. Only the output directory is mounted from the host.
   # Only tracked inputs. macOS tar otherwise adds ._ files beside SQL migrations.
   git ls-files -z -- Cargo.toml Cargo.lock rust-toolchain.toml crates docs/agent-instructions.md \
+    .claude-plugin plugins \
     scripts/package-binary.sh scripts/retry.sh scripts/rustup-retry.sh LICENSE-APACHE LICENSE-MIT NOTICE |
     COPYFILE_DISABLE=1 tar -cf - --null -T - |
     docker run --rm -i --workdir "/build$PWD" --env "SOURCE_DATE_EPOCH=$epoch" --env GITHUB_ACTIONS \
@@ -168,14 +181,15 @@ mkdir -p "$out_dir"
 # In Python rather than with tar, whose flags for a fixed order, owner and time
 # differ between GNU tar on Linux and bsdtar on macOS. The gzip header holds no
 # time or file name.
-python3 -I - "$out_dir/$name.tar.gz" "$name" "$epoch" "$binary" "$extra_file" <<'PACK'
+python3 -I - "$out_dir/$name.tar.gz" "$name" "$epoch" "$binary" "$extra_file" \
+  ${plugin_files[@]+"${plugin_files[@]}"} <<'PACK'
 import gzip
 import io
 import os
 import sys
 import tarfile
 
-archive, name, epoch, binary, extra_file = sys.argv[1:]
+archive, name, epoch, binary, extra_file, *plugin_files = sys.argv[1:]
 epoch = int(epoch)
 
 
@@ -201,6 +215,8 @@ with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as tar:
     add(tar, f"{name}/{os.path.basename(binary)}", 0o755, binary)
     if extra_file:
         add(tar, f"{name}/{os.path.basename(extra_file)}", 0o644, extra_file)
+    for file in plugin_files:
+        add(tar, f"{name}/claude-plugin/{file}", 0o644, file)
 with open(archive, "wb") as out:
     with gzip.GzipFile(filename="", mode="wb", fileobj=out, mtime=0) as packed:
         packed.write(buffer.getvalue())

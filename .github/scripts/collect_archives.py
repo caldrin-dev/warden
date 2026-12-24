@@ -34,6 +34,16 @@ from pathlib import Path
 LINUX = ("linux-amd64", "linux-arm64")
 PLATFORMS = (*LINUX, "macos-arm64")
 LICENSES = ("LICENSE-APACHE", "LICENSE-MIT", "NOTICE")
+# The Claude Code plugin's marketplace, at the same paths as in the repository. The
+# Homebrew formula installs this directory whole, so a file missing here would be a
+# plugin that does not load, or a guard that does not run.
+PLUGIN_DIR = "claude-plugin"
+PLUGIN_FILES = (
+    ".claude-plugin/marketplace.json",
+    "plugins/warden/.claude-plugin/plugin.json",
+    "plugins/warden/README.md",
+    "plugins/warden/hooks/hooks.json",
+)
 
 
 @dataclass(frozen=True)
@@ -47,7 +57,11 @@ class Product:
 
 
 PRODUCTS = {
-    "cli": Product(prefix="warden", binary="warden"),
+    "cli": Product(
+        prefix="warden",
+        binary="warden",
+        extra_files=tuple(f"{PLUGIN_DIR}/{file}" for file in PLUGIN_FILES),
+    ),
     "demo": Product(
         prefix="warden-demo",
         binary="warden-demo",

@@ -194,6 +194,11 @@ the `/plugin` commands to type in a session, which repoint the marketplace but d
 an installed plugin: run `claude plugin update warden@warden --scope user` once `claude` is
 available.
 
+An account that loads [the plugin from Homebrew](agent-usage.md#the-plugin-from-homebrew)
+needs neither command: `brew upgrade` updates the plugin with the CLI. Do not run
+`warden setup claude` there, because it points the marketplace at GitHub again. Before going
+back to 0.29.0 or older, which has no plugin folder, switch the account back first.
+
 ## Stricter proxy checks
 
 From 0.28.0, the proxy refuses some calls and items it accepted before:

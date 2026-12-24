@@ -103,6 +103,9 @@ advisory with no fixed release yet fails no check.
    against the manifest and install it on each platform; it merges when they pass,
    and Homebrew users get the release. If they fail, read why before anything else:
    a formula that does not match the signed manifest is a possible compromise.
+   What the formula installs from the archive, the binary and `claude-plugin/`, is in
+   `TEMPLATE` in the tap's `scripts/formula.py`. A release that moves or adds a path there
+   needs the tap changed before this step.
 
 An agent needs the maintainer's yes for that specific version and commit before it
 creates a tag or a release: [`AGENTS.md`](../AGENTS.md#releases) has the rule.

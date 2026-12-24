@@ -18,7 +18,7 @@ What each case does is set in the `[hook]` table of warden's configuration.
 The hook catches honest mistakes. The agent runs as the same user, can edit the
 configuration and can obfuscate a command. The hook sees only the Bash tool, not
 the other tools. See "Agent hooks" in
-[docs/agent-usage.md](../../docs/agent-usage.md#agent-hooks).
+[docs/agent-usage.md](https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#agent-hooks).
 
 ## Install
 
@@ -40,7 +40,13 @@ too), and a pinned marketplace stays on that tag until you add another. Claude
 Code documents this under "Add a marketplace" in its plugin commands reference
 and in "Host and distribute marketplaces". Adding the `warden` marketplace again
 points it at the new tag, and the update moves an installed plugin there, so
-after upgrading `warden`, run `warden setup claude` again.
+after upgrading `warden`, run `warden setup claude` again. Do not run it for an
+account that loads the plugin from Homebrew: it would point the marketplace back
+at GitHub.
+
+Releases after 0.29.0 also come with this plugin in the Homebrew package:
+[The plugin from Homebrew](https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#the-plugin-from-homebrew)
+says how to load it from there.
 
 ## Requirements
 

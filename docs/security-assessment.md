@@ -1,5 +1,10 @@
 # Security assessment
 
+**2026-12-24, the Claude Code plugin in the CLI's archive.** Homebrew now installs the plugin's
+marketplace with the CLI, under the same checksum and signed manifest, so an account need not load its
+hooks from a checkout that an agent may write. The hooks still catch honest mistakes only, and fail
+open when the folder is missing. No rating changes.
+
 **2026-12-23, release 0.29.0.** This release holds the changes that the entries after that of
 0.28.0 describe: part of a request can be approved, GitHub grants that nobody uses end, and only the
 broker's key is trusted for releases. The ratings are those of the table below.

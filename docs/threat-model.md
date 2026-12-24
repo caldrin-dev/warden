@@ -1982,6 +1982,13 @@ for a release made after it, as it could change the CLI itself
 ([risk 12](security-assessment.md#ranked-risks)). The plugin's hooks run only `warden`
 commands.
 
+**It can also come from Homebrew's package**
+([how](agent-usage.md#the-plugin-from-homebrew)). Then it is in the CLI's archive, under the
+same checksum, attestation and signed manifest. If that folder goes missing, new sessions
+have no hooks, and open ones may run commands unchecked: the hooks fail open, as they do when
+`warden` is missing. A plugin loaded from a checkout is as trustworthy as whoever can write
+there: an agent confined to that checkout could change the hooks that run outside it.
+
 ## The local secret backend
 
 `WARDEN_SECRET_BACKEND=local` reads targets, API secrets and the SSH CA key from
