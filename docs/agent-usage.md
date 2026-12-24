@@ -1581,8 +1581,13 @@ Claude Code refuses to add a marketplace over one of the same name from another 
 the old one has to go first. That also uninstalls the plugin, and the install turns it
 on. So `warden setup claude` first reads `claude plugin list --json`, and if you had
 turned the plugin off for your user, it ends with `claude plugin disable warden@warden
---scope user`. When the marketplace already has the right tag, a plugin that is off
-is only updated, not installed again.
+--scope user`. When there is nothing to replace, a plugin that is off is only
+updated, not installed again.
+
+It works at user scope only. A plugin installed just for a project is replaced by one for
+your user, so its hooks then run in every project. A marketplace that only a project's
+settings declare, at another tag, makes the removal fail with `not declared in user
+settings`: nothing has changed then, and the tag has to be changed in that project.
 
 If one of the two lists fails or cannot be read, it changes nothing, also with
 `--github`. It runs `claude` without a shell and in `/`, so that no project's settings
@@ -1595,7 +1600,8 @@ setup claude` again: the error says so, and says if the plugin had been off.
 the releases after 0.15.0. Run it again after upgrading warden: that upgrades the
 plugin. `--dry-run` reads the same lists and prints the commands that would run, or
 gives the same error, and changes nothing. If `claude` is not on the `PATH`, it prints the
-`/plugin` commands to type in a Claude Code session instead, and exits 0. It changes
+`/plugin` commands to type in a Claude Code session instead, and exits 0. It cannot look
+then, and those commands replace a local folder too and turn the plugin on. It changes
 no file itself and needs no grant; Claude Code records the marketplace and the plugin in
 its own user settings. [The plugin's README](../plugins/warden/README.md) says what it
 holds and what happens when `warden` is missing or too old (a `warden` older than 0.9.0

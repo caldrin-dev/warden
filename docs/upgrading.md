@@ -191,7 +191,7 @@ On a machine with the Claude Code plugin, run `warden setup claude` again after 
 upgrade. It replaces the marketplace with the one at the new version's tag and installs the
 plugin from there, so the plugin stays at the CLI's version; a plugin that you turned off
 stays off. If `claude` is not on the `PATH`, the command only prints the `/plugin` commands to
-type in a session.
+type in a session. Those also replace a local folder, and turn on a plugin that was off.
 
 With a current Claude Code, the `warden setup claude` of CLIs up to 0.29.0 fails when the
 plugin is already there from another version: `Cannot add marketplace "warden": its source

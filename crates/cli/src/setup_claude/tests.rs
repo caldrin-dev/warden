@@ -124,6 +124,7 @@ fn runs_the_commands_that_the_present_source_needs() {
     for (marketplaces, plugins, github, expected) in [
         ("[]", "[]", false, plain),
         ("[]", "[]", true, plain),
+        ("[]", DISABLED, false, &[ADD, UPDATE]),
         (WANTED, ENABLED, false, plain),
         (WANTED, "[]", false, plain),
         (WANTED, DISABLED, false, &[ADD, UPDATE]),
@@ -202,6 +203,7 @@ fn stops_if_the_marketplaces_cannot_be_read_also_with_github() {
 #[test]
 fn changes_nothing_if_it_cannot_tell_whether_the_plugin_is_enabled() {
     for (marketplaces, github) in [
+        ("[]", false),
         (WANTED, false),
         (OLDER, false),
         (OLDER, true),
@@ -232,7 +234,7 @@ fn a_failure_with_nothing_removed_says_only_what_failed() {
         ("[]", 2, UPDATE),
         (OLDER, 0, REMOVE),
     ] {
-        let outcome = Fake::new(marketplaces, DISABLED)
+        let outcome = Fake::new(marketplaces, ENABLED)
             .ending(index, Ok(exited(3)))
             .run(false, false);
         assert_eq!(outcome.ran.len(), index + 1);

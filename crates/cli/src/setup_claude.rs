@@ -174,8 +174,8 @@ fn plan(github: bool, version: &str, look: &mut Look<'_>) -> Result<Plan, Exit> 
         |listed| look::source(listed, &tag),
     )?;
     let replace = match source {
-        Source::Absent => return Ok(Plan::Install { disabled: false }),
-        Source::Wanted => false,
+        // Without its marketplace, the plugin may still be there, and turned off.
+        Source::Absent | Source::Wanted => false,
         Source::Local(path) if !github => {
             return Err(Exit::new(
                 EXIT_ERROR,
@@ -229,7 +229,9 @@ fn run_with(
         writeln!(
             out,
             "{CLAUDE} is not on the PATH. If Claude Code already has a marketplace named \
-             {MARKETPLACE}, first run this in a session, which also uninstalls the plugin:\n\
+             {MARKETPLACE}, this replaces it, also one that follows a local folder such as \
+             Homebrew's, and turns the plugin on. First run this in a session, which also \
+             uninstalls the plugin:\n\
              /plugin marketplace remove {MARKETPLACE}\n\
              Then, or if it has none, run:\n\
              /plugin marketplace add {}\n\
