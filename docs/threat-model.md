@@ -1610,9 +1610,18 @@ What holds:
   shared Homebrew prefix that includes the prefix's owner and the group that manages it, with
   or without the link, but not a group that a directory above the binary keeps out. In a
   sticky directory a group can write, such as a Nix store, the link counts as its owner's.
+  The permission bits of a directory do not count, even if everyone can write it, when it is
+  below a private one on the same mount: owned by the user or root, with no permission for
+  group or others and no access control list that lets anyone in. Nobody else can open a path
+  through it. The private directory and those above it are still checked, and so is
+  whatever a link leads to outside it.
   A path through a macOS volume mounted without ownership is refused, as the owners shown
-  there mean nothing. The lists read are macOS's and Linux's POSIX ones: an NFSv4 list on Linux, and what a file
-  server enforces on its own, are not seen, and nothing is watched after setup.
+  there mean nothing. The lists read are macOS's and Linux's POSIX ones: an NFSv4 list on Linux
+  (a directory with one is not taken for private), what a file server enforces on its own, and
+  a second place where root or the user shows a directory (a bind mount, a container's volume, an
+  export) are not seen. Nor is a process of someone else that has had a directory open since before
+  the one above it was made private: where it could write there, it still can. Nothing is
+  watched after setup: opening up a private directory later exposes the links below it.
 - **Setup does not call itself done when git would still use something else.** After writing,
   `warden setup github` asks git which credential helpers it will use, and whether it sends
   the repository for every `https://github.com` URL. A helper read after warden's could get

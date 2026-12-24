@@ -4,7 +4,8 @@
 //! On macOS the bits say nothing of a list, and only `ls` or C code can read one, so the
 //! system's own `/bin/ls` is run, by that path and with an empty environment. On Linux a
 //! POSIX list is an extended attribute, and the group bits then hold its mask. An `NFSv4`
-//! list, which Linux has only on some network and ZFS file systems, is not read.
+//! list, which Linux has only on some network and ZFS file systems, is not read, only
+//! noticed, as one may let in someone whom the bits keep out.
 
 use std::path::Path;
 
@@ -13,6 +14,8 @@ use std::path::Path;
 pub(super) struct Acl {
     /// It lets someone it names change the entry.
     pub grants_change: bool,
+    /// It may let someone do something, whatever that is, whom the permission bits do not.
+    pub admits: bool,
     /// It may keep out someone whom the permission bits let in.
     pub restricts: bool,
 }
@@ -61,6 +64,7 @@ fn from_ls(output: &str) -> Option<Acl> {
         let rights = words.next()?;
         match words.next()? {
             "allow" => {
+                acl.admits = true;
                 acl.grants_change |= rights.split(',').any(|right| !HARMLESS.contains(&right));
             }
             "deny" => acl.restricts = true,
@@ -74,18 +78,29 @@ fn from_ls(output: &str) -> Option<Acl> {
 #[cfg(target_os = "linux")]
 const ATTRIBUTE: &str = "system.posix_acl_access";
 
+/// Where NFS, ZFS and SMB file systems on Linux show lists that are not read here.
+#[cfg(target_os = "linux")]
+const UNREAD: [&str; 3] = ["system.nfs4_acl", "system.nfs4_acl_xdr", "system.cifs_acl"];
+
 /// The access control list of the entry at `path`, `None` when it cannot be read.
 #[cfg(target_os = "linux")]
 pub(super) fn read(path: &Path) -> Option<Acl> {
     use rustix::io::Errno;
     // The most Linux stores in one attribute.
     let mut value = vec![0_u8; 64 * 1024];
-    match rustix::fs::lgetxattr(path, ATTRIBUTE, &mut value[..]) {
-        Ok(length) => from_attribute(value.get(..length)?),
+    let mut acl = match rustix::fs::lgetxattr(path, ATTRIBUTE, &mut value[..]) {
+        Ok(length) => from_attribute(value.get(..length)?)?,
         // No list, or a file system or a symlink that cannot have one.
-        Err(Errno::NODATA | Errno::NOTSUP) => Some(Acl::default()),
-        Err(_) => None,
-    }
+        Err(Errno::NODATA | Errno::NOTSUP) => Acl::default(),
+        Err(_) => return None,
+    };
+    acl.admits |= UNREAD.iter().any(|name| {
+        !matches!(
+            rustix::fs::lgetxattr(path, *name, &mut value[..]),
+            Err(Errno::NODATA | Errno::NOTSUP)
+        )
+    });
+    Some(acl)
 }
 
 /// What a POSIX list says (acl(5)), as Linux stores it: a version, then for each rule a
@@ -108,10 +123,13 @@ fn from_attribute(value: &[u8]) -> Option<Acl> {
         .iter()
         .find(|(tag, _)| *tag == MASK)
         .map_or(u16::MAX, |(_, rights)| *rights);
+    let named = rules
+        .iter()
+        .filter(|(tag, _)| matches!(*tag, NAMED_USER | NAMED_GROUP))
+        .fold(0, |all, (_, rights)| all | (rights & mask));
     Some(Acl {
-        grants_change: rules.iter().any(|(tag, rights)| {
-            matches!(*tag, NAMED_USER | NAMED_GROUP) && rights & mask & WRITE != 0
-        }),
+        grants_change: named & WRITE != 0,
+        admits: named != 0,
         // The group bits are the mask, so what the group itself may do is not in them.
         restricts: true,
     })
@@ -124,10 +142,12 @@ mod tests {
     #[cfg(target_os = "macos")]
     const GRANTS: Acl = Acl {
         grants_change: true,
+        admits: true,
         restricts: false,
     };
     const RESTRICTS: Acl = Acl {
         grants_change: false,
+        admits: false,
         restricts: true,
     };
 
@@ -138,10 +158,16 @@ mod tests {
             |rules: &str| from_ls(&format!("drwxr-xr-x+ 2 501 20 64 Dec 1 10:00 /a\n{rules}"));
         assert_eq!(read(""), Some(Acl::default()));
         assert_eq!(read(" 0: AB-CD deny delete\n"), Some(RESTRICTS));
-        assert_eq!(
-            read(" 0: AB-CD allow list,search,directory_inherit\n"),
-            Some(Acl::default())
-        );
+        for harmless in ["search", "list,search,directory_inherit"] {
+            assert_eq!(
+                read(&format!(" 0: AB-CD allow {harmless}\n")),
+                Some(Acl {
+                    admits: true,
+                    ..Acl::default()
+                }),
+                "{harmless}"
+            );
+        }
         for right in [
             "add_file",
             "delete_child",
@@ -208,9 +234,14 @@ mod tests {
     fn a_posix_list_that_lets_a_named_user_or_group_write_is_understood() {
         for tag in [0x02, 0x08] {
             assert!(from_attribute(&naming(tag, 7, 7)).unwrap().grants_change);
-            assert_eq!(from_attribute(&naming(tag, 5, 7)), Some(RESTRICTS));
+            let enters = Acl {
+                admits: true,
+                ..RESTRICTS
+            };
+            assert_eq!(from_attribute(&naming(tag, 5, 7)), Some(enters));
             // The mask takes the right away.
-            assert_eq!(from_attribute(&naming(tag, 7, 5)), Some(RESTRICTS));
+            assert_eq!(from_attribute(&naming(tag, 7, 5)), Some(enters));
+            assert_eq!(from_attribute(&naming(tag, 7, 0)), Some(RESTRICTS));
         }
         let whole = naming(0x02, 7, 7);
         for odd in [&whole[..whole.len() - 1], &[][..], &[3, 0, 0, 0][..]] {

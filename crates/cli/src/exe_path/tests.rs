@@ -1,5 +1,7 @@
 use super::*;
 
+mod sheltered;
+
 const ME: u32 = 501;
 const STAFF: u32 = 20;
 const ADMIN: u32 = 80;
@@ -26,6 +28,7 @@ fn entry(uid: u32, mode: u32) -> Entry {
         mode,
         target: None,
         acl: Acl::default(),
+        mount: Some(1),
     }
 }
 
@@ -220,10 +223,10 @@ fn below(above: Entry) -> impl Fn(&Path) -> Option<Entry> {
 
 #[test]
 fn a_group_kept_from_the_binary_by_a_directory_above_cannot_replace_it() {
+    // One that keeps everyone out is a case of its own: see the `sheltered` module.
     for closed in [
-        shared(STAFF, 0o040_700),
         shared(STAFF, 0o040_750),
-        shared(ADMIN, 0o040_700),
+        shared(STAFF, 0o040_710),
         // The bits of the directory's own group count for its members, not the others'.
         shared(ADMIN, 0o040_701),
         shared(STAFF, 0o040_701),
@@ -265,10 +268,12 @@ fn a_user_kept_from_the_binary_by_a_directory_above_cannot_replace_it() {
 
 const GRANTS: Acl = Acl {
     grants_change: true,
+    admits: true,
     restricts: false,
 };
 const RESTRICTS: Acl = Acl {
     grants_change: false,
+    admits: false,
     restricts: true,
 };
 

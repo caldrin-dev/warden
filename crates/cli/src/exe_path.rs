@@ -13,6 +13,15 @@
 //!   the running binary itself: the owners of the binary and of the directories it is
 //!   in, and the groups that can write there, if every directory above lets them reach it.
 //!
+//! The permission bits of a directory below a private one do not matter: only a private
+//! directory's owner, the current user or root, can go through it, so nobody else gets to
+//! what is below, whatever that lets them do. This holds only as far as the way stays
+//! below it. A symlink or a `..` that leaves it, or a volume mounted below it, which may be
+//! mounted elsewhere too, leads to entries judged on their own again, as the private
+//! directory itself and those above it are. So is a file, which may have a hard link
+//! elsewhere. Someone else's entry, or a list that lets anyone change one, is refused
+//! below a private directory too.
+//!
 //! So recording a link never lets in anyone whom recording the resolved path, the only
 //! other choice, would keep out. Homebrew needs the last part: its `bin` and its `Cellar`
 //! are both writable by the group that manages packages. A group may also write a sticky
@@ -22,8 +31,11 @@
 //! Permission bits and owners are read, and access control lists (see [`acl`]): macOS's,
 //! and Linux's POSIX ones. A path is refused when a list on the way lets anyone change
 //! something, whoever that is, and when it goes through a macOS volume mounted without
-//! ownership, where the owners read mean nothing. `NFSv4` lists on Linux are not read, nor
-//! what a file server enforces on its own. All of this says nothing about later either:
+//! ownership, where the owners read mean nothing. `NFSv4` lists on Linux are not read (a
+//! directory that has one is not taken for private), nor is what a file server enforces on
+//! its own, nor whether root or the user shows a directory in a second place (a bind mount, a
+//! container's volume, an export), nor whether a process has had a directory open since
+//! before the one above it was made private. All of this says nothing about later either:
 //! warden does not watch those directories.
 //!
 //! [`problem`] is what `warden doctor` says of a path recorded earlier.
@@ -44,6 +56,9 @@ use acl::Acl;
 /// The most symlinks followed on the way to a file, as Linux limits them.
 const MAX_LINKS: usize = 40;
 
+/// Every permission bit that is not the owner's.
+const GROUP_AND_OTHERS: u32 = 0o077;
+
 /// The ownership and permissions of one file system entry, symlinks not followed.
 #[derive(Clone, Debug)]
 struct Entry {
@@ -54,6 +69,8 @@ struct Entry {
     target: Option<PathBuf>,
     /// What its access control list adds to `mode`.
     acl: Acl,
+    /// Which mount it is on, `None` when the system does not say.
+    mount: Option<u64>,
 }
 
 /// Looks an entry up, without following a symlink.
@@ -159,6 +176,15 @@ fn enforces_owners(path: &Path) -> bool {
     rustix::fs::statfs(path).is_ok_and(|volume| volume.f_flags & IGNORE_OWNERSHIP == 0)
 }
 
+/// The mount that the entry at `path` is on. Its device does not tell, as a bind mount shows
+/// a directory of the same device. `None` before Linux 5.8.
+#[cfg(target_os = "linux")]
+fn mount_of(path: &Path) -> Option<u64> {
+    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+    let stat = statx(CWD, path, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::MNT_ID).ok()?;
+    (stat.stx_mask & StatxFlags::MNT_ID.bits() != 0).then_some(stat.stx_mnt_id)
+}
+
 /// The entry at `path`, `None` when any of it cannot be read, or its owner means nothing.
 fn read_entry(path: &Path) -> Option<Entry> {
     let meta = std::fs::symlink_metadata(path).ok()?;
@@ -185,6 +211,12 @@ fn read_entry(path: &Path) -> Option<Entry> {
         mode: meta.mode(),
         target,
         acl: acl::read(path)?,
+        #[cfg(target_os = "linux")]
+        mount: mount_of(path),
+        // macOS has no bind mounts, so the device tells. Only its system and data volumes
+        // share one, and they are one tree.
+        #[cfg(target_os = "macos")]
+        mount: Some(meta.dev()),
     })
 }
 
@@ -246,10 +278,23 @@ fn choose(
 }
 
 impl Entry {
+    fn is_directory(&self) -> bool {
+        self.mode & 0o170_000 == 0o040_000
+    }
+
     /// Whether this is a directory where only an entry's owner, the directory's or root
     /// can replace the entry, whoever else can write there.
     fn is_sticky_directory(&self) -> bool {
-        self.mode & 0o170_000 == 0o040_000 && self.mode & 0o1000 != 0
+        self.is_directory() && self.mode & 0o1000 != 0
+    }
+
+    /// Whether this is a directory that surely nobody but `uid` and root can go through.
+    fn is_private_directory(&self, uid: u32) -> bool {
+        self.is_directory()
+            && (self.uid == uid || self.uid == 0)
+            && self.mode & GROUP_AND_OTHERS == 0
+            && !self.acl.admits
+            && !self.acl.grants_change
     }
 
     /// Whether every member of the group `gid` can go through this directory. One who is
@@ -304,19 +349,22 @@ impl Replacers {
 
 /// Whether everything on the way from `path` to `real`, each symlink followed, can be
 /// changed only by `uid`, by root or by those who can replace `real` anyway. What
-/// everyone can write is refused in any case, a sticky bit or not, and so is what an
-/// access control list lets anyone change. A group may write a sticky directory, as the
-/// entry used there is on the way too, so its owner is checked. A symlink's own permission
-/// bits mean nothing to the system, so only its owner and its list are read.
+/// everyone can write is refused, a sticky bit or not, unless it is a directory that a
+/// private one shelters, and what an access control list lets anyone change is refused in
+/// any case. A group may write a sticky directory, as the entry used there is on the way
+/// too, so its owner is checked. A symlink's own permission bits mean nothing to the
+/// system, so only its owner and its list are read.
 fn trusted(path: &Path, real: &Path, uid: u32, lookup: Lookup<'_>) -> Result<(), Reason> {
     let replacers = Replacers::of(real, lookup).ok_or(Reason::Unverified)?;
-    for entry in visited(path, lookup).ok_or(Reason::Unverified)? {
+    for Visit { entry, sheltered } in visited(path, uid, lookup).ok_or(Reason::Unverified)? {
         let owner = entry.uid == uid || entry.uid == 0 || replacers.uids.contains(&entry.uid);
         let group = entry.mode & 0o020 == 0
             || entry.is_sticky_directory()
             || replacers.gids.contains(&entry.gid);
-        let writers = !entry.acl.grants_change
-            && (entry.target.is_some() || (entry.mode & 0o002 == 0 && group));
+        let bits = entry.target.is_some()
+            || (sheltered && entry.is_directory())
+            || (entry.mode & 0o002 == 0 && group);
+        let writers = !entry.acl.grants_change && bits;
         if !(owner && writers) {
             return Err(Reason::OthersCanWrite);
         }
@@ -324,34 +372,62 @@ fn trusted(path: &Path, real: &Path, uid: u32, lookup: Lookup<'_>) -> Result<(),
     Ok(())
 }
 
+/// An entry on the way to a file.
+struct Visit {
+    entry: Entry,
+    /// Whether a directory private to the user or root is above it, on the same mount, so
+    /// that nobody else can get to it.
+    sheltered: bool,
+}
+
 /// Every entry the system reads to get from `/` to the file `path` names: directories,
 /// symlinks, and the directories and symlinks those lead through. `None` when one cannot
 /// be read or there are more than [`MAX_LINKS`] symlinks.
-fn visited(path: &Path, lookup: Lookup<'_>) -> Option<Vec<Entry>> {
+fn visited(path: &Path, uid: u32, lookup: Lookup<'_>) -> Option<Vec<Visit>> {
     let mut entries = Vec::new();
     let mut links = 0;
     let mut at = PathBuf::new();
+    // For each directory of `at`, the mount on which what is below it is sheltered.
+    let mut shelters: Vec<Option<u64>> = Vec::new();
     // The parts still to walk, the next one last.
     let mut rest = reversed(path);
     while let Some(part) = rest.pop() {
         if part == Path::new("..") {
-            at.pop();
+            // `/..` is `/`.
+            if at.pop() {
+                shelters.pop();
+            }
             continue;
         }
         // The root part of an absolute symlink target starts over from `/`.
+        if part.is_absolute() {
+            shelters.clear();
+        }
         let next = at.join(&part);
         let entry = lookup(&next)?;
-        match &entry.target {
-            Some(target) => {
-                links += 1;
-                if links > MAX_LINKS {
-                    return None;
-                }
-                rest.extend(reversed(target));
+        let shelter = shelters
+            .last()
+            .copied()
+            .flatten()
+            .filter(|mount| entry.mount == Some(*mount));
+        if let Some(target) = &entry.target {
+            links += 1;
+            if links > MAX_LINKS {
+                return None;
             }
-            None => at = next,
+            rest.extend(reversed(target));
+        } else {
+            at = next;
+            shelters.push(if entry.is_private_directory(uid) {
+                entry.mount
+            } else {
+                shelter
+            });
         }
-        entries.push(entry);
+        entries.push(Visit {
+            entry,
+            sheltered: shelter.is_some(),
+        });
     }
     Some(entries)
 }

@@ -21,11 +21,13 @@ struct Prefix {
     link: PathBuf,
 }
 
-/// The built CLI installed as Homebrew would.
+/// The built CLI installed as Homebrew would, in a private directory. So it makes no
+/// difference whether the directories above, which are the machine's own, let the group in.
 fn installed() -> Prefix {
     let base = fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let dir = tempfile::Builder::new()
         .prefix("prefix")
+        .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(base)
         .unwrap();
     let cellar = dir.path().join("Cellar");
@@ -64,9 +66,8 @@ fn value(program: &Path) -> String {
     format!("!'{}' git-credential", program.display())
 }
 
-/// Whoever can repoint the link can replace the versioned binary too, so recording the
-/// link gives nobody more than recording what is behind it would. Started by the
-/// versioned path, setup finds the link on `PATH`.
+/// Nobody else can get to the link through the private directory, so its group cannot
+/// repoint it. Started by the versioned path, setup finds the link on `PATH`.
 #[test]
 fn the_link_is_recorded_however_warden_was_started() {
     let prefix = installed();

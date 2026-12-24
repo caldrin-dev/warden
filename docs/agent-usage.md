@@ -1129,8 +1129,10 @@ versioned path itself, a `warden` on `PATH` that leads to it. At setup that path
 same binary. Nothing on the way to it, every symlink followed, may be writable by everyone (a
 sticky bit does not make that safe), and nobody may be able to repoint it but you, root and
 those who could replace the binary itself: a Homebrew prefix whose `bin` and `Cellar` belong
-to the same group passes, unless a directory above the `Cellar`, such as a private home, keeps
-that group out. A sticky directory that a group can write, such as a shared Nix store, passes
+to the same group passes, unless a directory above the `Cellar` may keep that group out. Below a
+directory that surely keeps everyone else out (yours or root's, mode 0700, with no access control
+list that lets anyone in), the permission bits of the directories do not matter, on the same
+mount. A sticky directory that a group can write, such as a shared Nix store, passes
 when the entry used there is yours or root's. An access control list on the way that lets
 anyone change something is refused (NFSv4 lists on Linux are not read), and so is a path through
 a macOS volume mounted without ownership, as external disks and disk images are by default:
