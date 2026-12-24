@@ -13,8 +13,8 @@ use zeroize::Zeroizing;
 
 use super::template::Section;
 use super::{
-    BROKER_ERROR, NOT_SET_UP, OFFERS_TIMEOUT, REFUSED, Setup, TIMED_OUT, UNREACHABLE, UNUSABLE,
-    brief_offers, kept, output, setup_from,
+    BROKER_ERROR, KEY_LATE, NOT_SET_UP, OFFERS_TIMEOUT, REFUSED, Setup, TIMED_OUT, UNREACHABLE,
+    UNUSABLE, brief_offers, kept, output, setup_from,
 };
 use crate::client::{Auth, Client};
 
@@ -139,7 +139,7 @@ fn github_checkout() -> tempfile::TempDir {
 }
 
 async fn prime(setup: Setup, dir: Option<&Path>, brief: bool) -> String {
-    output(setup, dir, brief, OFFERS_TIMEOUT).await.0
+    output(|| setup, dir, brief, OFFERS_TIMEOUT).await.0
 }
 
 #[tokio::test]
@@ -292,12 +292,29 @@ async fn broker_hangs_returns_within_timeout() {
         }
     });
     // A short limit keeps the test quick; the command finishing at all is the check.
-    let text = output(ready(&url), None, false, Duration::from_millis(100))
+    let setup = ready(&url);
+    let text = output(|| setup, None, false, Duration::from_millis(100))
         .await
         .0;
     assert_all_rules(&text);
     assert!(text.contains(&format!("\n{TIMED_OUT}\n")), "{text}");
     assert!(TIMED_OUT.contains("within 3 s") && TIMED_OUT.contains("warden doctor"));
+}
+
+/// As when the Keychain asks someone at the Mac first: the limit includes the key.
+#[tokio::test]
+async fn a_key_that_does_not_come_returns_within_the_limit() {
+    let (never, blocked) = std::sync::mpsc::channel::<()>();
+    let setup = move || {
+        let _ = blocked.recv();
+        Setup::Unusable
+    };
+    let (text, offers) = output(setup, None, true, Duration::ZERO).await;
+    assert!(text.contains(BRIEF), "{text}");
+    assert!(text.contains(&format!("\n{KEY_LATE}\n")), "{text}");
+    assert!(KEY_LATE.contains("within 3 s") && KEY_LATE.contains("warden doctor"));
+    assert!(offers.is_none());
+    drop(never);
 }
 
 /// A broker that answers every call with `status` and `body`.

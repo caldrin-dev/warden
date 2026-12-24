@@ -17,6 +17,8 @@ mod hook;
 mod http;
 mod install;
 mod interruption;
+#[cfg(any(target_os = "macos", test))]
+mod keychain;
 mod list;
 mod login;
 mod prime;
@@ -258,7 +260,7 @@ async fn run(cmd: Cmd) -> Result<()> {
         Cmd::Ssh { target, command } => run_ssh(&target, &command),
         Cmd::SshConfig(request) => ssh_config::run(&request),
         Cmd::Doctor { strict } => {
-            let report = doctor::examine(&doctor::Live).await;
+            let report = doctor::examine(&doctor::Live::default()).await;
             print!("{}", report.render(strict));
             let code = report.exit_code(strict);
             ensure!(

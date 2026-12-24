@@ -20,7 +20,8 @@ use crate::client::{CallError, Client, OffersError, read_offer};
 use crate::{config, list};
 use template::{DOC, Section, Template};
 
-/// How long the offers calls get in all, connecting and answer included.
+/// How long reading the agent's key and the offers calls get in all, connecting and
+/// answer included.
 pub(crate) const OFFERS_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// All `prime` prints when `warden login` was never run.
@@ -36,6 +37,9 @@ const REFUSED: &str = "warden: the broker refused this agent's call or gave an a
                        cannot read: run `warden doctor`, and do not go around it.";
 const UNUSABLE: &str = "warden: the configuration here cannot be used: run `warden doctor`, and \
                         do not go around it.";
+const KEY_LATE: &str = "warden: this agent's key could not be read within 3 s. On a Mac, someone \
+                        may have to choose \"Always Allow\" in a Keychain dialog: run `warden \
+                        doctor`, and do not go around it.";
 
 /// What this machine's configuration allows.
 enum Setup {
@@ -70,7 +74,7 @@ pub(crate) async fn run(brief: bool) {
     let text = if brief {
         brief_and_offers(OFFERS_TIMEOUT).await.0
     } else {
-        let setup = setup_from(config::config_path());
+        let setup = || setup_from(config::config_path());
         output(setup, dir.as_deref(), false, OFFERS_TIMEOUT).await.0
     };
     // Not with `output::print`: prime exits 0 even when its output is lost.
@@ -79,31 +83,35 @@ pub(crate) async fn run(brief: bool) {
 
 /// The text `prime --brief` prints, and the offers body when the broker
 /// answered, from one call: `run` prints this very text, so the two cannot
-/// differ. The broker gets `limit` in all.
+/// differ. The agent's key and the broker get `limit` in all.
 pub(crate) async fn brief_and_offers(limit: Duration) -> (String, Option<Value>) {
-    output(setup_from(config::config_path()), None, true, limit).await
+    output(|| setup_from(config::config_path()), None, true, limit).await
 }
 
-/// The text for `setup`, run in `dir`: the brief section with `brief`,
+/// The text for what `setup` gives, run in `dir`: the brief section with `brief`,
 /// otherwise the full text with the answer about `dir`'s GitHub repository.
-/// The broker gets `limit` in all. With the text comes the offers body, when
-/// the broker answered.
+/// `setup`, which may block on the Keychain, and the broker get `limit` in all. With
+/// the text comes the offers body, when the broker answered.
 async fn output(
-    setup: Setup,
+    setup: impl FnOnce() -> Setup + Send + 'static,
     dir: Option<&Path>,
     brief: bool,
     limit: Duration,
 ) -> (String, Option<Value>) {
+    let deadline = Instant::now() + limit;
+    // Past the deadline it goes on, and `main` does not wait for it.
+    let setup = timeout_at(deadline, tokio::task::spawn_blocking(setup)).await;
     let answer = match setup {
-        Setup::NotSetUp => return (format!("{NOT_SET_UP}\n"), None),
-        Setup::Unusable => Answer::Missing(UNUSABLE.to_owned()),
-        Setup::Ready(client) => {
+        Err(_) => Answer::Missing(KEY_LATE.to_owned()),
+        Ok(Ok(Setup::NotSetUp)) => return (format!("{NOT_SET_UP}\n"), None),
+        Ok(Ok(Setup::Unusable) | Err(_)) => Answer::Missing(UNUSABLE.to_owned()),
+        Ok(Ok(Setup::Ready(client))) => {
             let repo = if brief {
                 None
             } else {
                 dir.and_then(list::checkout_repository)
             };
-            ask(&client, repo.as_ref(), limit).await
+            ask(&client, repo.as_ref(), deadline).await
         }
     };
     let template = match Template::parse(DOC) {
@@ -133,11 +141,10 @@ async fn output(
     }
 }
 
-/// Asks the broker what it offers, and what it offers for `repo`, all within
-/// `limit`. Past it, the broker gets a line of its own; a repository answer that
+/// Asks the broker what it offers, and what it offers for `repo`, all before
+/// `deadline`. Past it, the broker gets a line of its own; a repository answer that
 /// does not come in time, or fails, is left out.
-async fn ask(client: &Client, repo: Option<&RepoName>, limit: Duration) -> Answer {
-    let deadline = Instant::now() + limit;
+async fn ask(client: &Client, repo: Option<&RepoName>, deadline: Instant) -> Answer {
     let body = match timeout_at(deadline, client.offers()).await {
         Ok(Ok(Some(body))) => body,
         Ok(Ok(None)) => return Answer::Missing(format!("warden: {}.", list::too_old_message())),

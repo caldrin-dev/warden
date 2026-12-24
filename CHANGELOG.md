@@ -20,6 +20,10 @@ All notable changes to this project are recorded here. The format follows
 - On macOS, the local secret backend needs only to pass through the directories above the policy file
   and the secrets, not to read them, so it works in a sandbox that refuses to list them. Who may own
   or write those directories is checked as before.
+- On macOS, a command that waits for the Keychain to give a bearer key, as after an upgrade, says so
+  on stderr after 2 seconds and gives up after 2 minutes. Before, it hung without a word. A refused
+  read is no longer reported as a missing key, `warden prime` and the session-start hook count the
+  read in their 3 seconds, and `warden doctor` reads the key once.
 
 ### Fixed
 
