@@ -32,6 +32,7 @@ const ALL: &[&str] = &[
 
 fn choice(repositories: &[u64], permissions: &[&str]) -> Choice {
     Choice {
+        methods: Vec::new(),
         repositories: repositories.to_vec(),
         permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
     }

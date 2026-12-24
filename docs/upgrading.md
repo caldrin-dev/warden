@@ -22,11 +22,14 @@ This is about the release after 0.28.0. If you come from an older version, also 
   Nothing changes for a request that you approve whole. Upgrade the CLI on your agents' machines too:
   from an older one you can leave out permissions, but not repositories.
   [How it works](github-app.md#approve-only-part-of-a-request).
+- **You can also leave HTTP methods out of an API request.** An older CLI can use such a grant.
+  [How it works](agent-usage.md#an-http-api).
 - **Migrations 0021 and 0022 are one-way.** 0021 adds the count of unused time, and 0022 the record of what
   you left out. 0.28.0 cannot open the database after them. It also
   refuses an audit log that holds the new entry type `github_grant_unused_ended`, or the new fields
   `repository_ids`, `asked_permissions` and `asked_repository_ids` that each approval of a
-  GitHub token request with your passkey writes. Back up warden's
+  GitHub token request with your passkey writes, or the new fields `methods` and `asked_methods`
+  that each such approval of an API request writes. Back up warden's
   whole data directory, with warden stopped, before the upgrade. To go back, restore all of it, as
   [Audit entries](#audit-entries) says.
 - The server and the CLI can be upgraded in either order. An older CLI also asks for a new grant,

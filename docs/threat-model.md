@@ -1032,6 +1032,14 @@ These were recorded during implementation and are accepted for this release.
   checks it on every call; the agent never supplies it again, so a call
   outside the grant is refused even if the item allows it. Editing the item
   after approval invalidates the grant through the destination digest.
+- **The owner can leave methods out of an API request, never add or change one.** The path stays as
+  asked, at least one method stays, and `GET` does not bring `HEAD`. The choice names what to keep;
+  an item that was not asked for, or is named twice, refuses it. The page of what is left, its
+  digest and the passkey ceremony bind that choice, the broker compares the grant with the request
+  and the choice before storing it, and each proxied call checks the grant against the request and
+  the record of what was left out. **Leaving a method out is not a ban**: an enabled automatic rule
+  that covers the API can still give it, and the agent can ask again. The page does not say when
+  the agent already holds a grant for what is left.
 - **The owner decides, and can misjudge.** The approval page shows
   **Read-only** or **Can modify:** with the methods; the notification says
   `(read-only)` or `(CAN MODIFY: …)` with them. A pending read-only request

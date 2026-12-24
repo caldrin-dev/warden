@@ -1256,7 +1256,11 @@ sees the truth. A client that reads it should:
   refuses a grant with an extra permission it did not ask for, and one with `withheld` that
   covers or names a repository it did not ask for or that still holds what `withheld` names.
 
-Only a GitHub token request can be approved in part for now, so `methods` is not sent yet. Every
+GitHub token and HTTPS API requests can be approved in part; SSH, commit signing and release
+requests are approved whole. For an API grant the owner can leave out methods only, never change
+`path_prefix`, and at least one method stays. Each method is on its own: `GET` does not bring
+`HEAD`. A client needs no `partial=1` for this: a grant with fewer methods than asked for is
+inside what was asked. Every
 client that waits on the same pending request gets the same answer, `withheld` included.
 Whether a repository can be left out was settled by the client that created the request: joining it with or without
 `partial=1` changes nothing. So a client that joined can get fewer repositories than it accepts. It

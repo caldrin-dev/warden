@@ -17,8 +17,8 @@ use super::github_fixtures::{
 use super::{NOW, active, approve, grants, history, history_entries, idle};
 use crate::requests::history::Details;
 use crate::requests::{
-    Choice, GithubPending, HistoryEntry, InstallationCheck, LEAVE_ONE, LeftOut, LinkHosts,
-    PendingView, Resolution, StoredPermissions,
+    ApiPart, Choice, Destination, GithubPending, HistoryEntry, InstallationCheck, LEAVE_ONE,
+    LeftOut, LinkHosts, PendingView, Resolution, StoredPermissions,
 };
 
 const REPOSITORIES: [(u64, &str); 10] = [
@@ -116,11 +116,94 @@ fn choice() -> Choice {
     Choice {
         repositories: vec![1001, 1002, 1003],
         permissions: permissions.map(str::to_owned).to_vec(),
+        ..Choice::default()
     }
 }
 
 fn choose(view: &PendingView, ticks: Option<&Choice>) -> Html {
-    page(view, github(view), TOKEN, ticks)
+    page(view, TOKEN, ticks)
+}
+
+const METHODS: &[&str] = &["GET", "HEAD", "POST", "DELETE"];
+
+/// A request for every method of an API item.
+fn api() -> PendingView {
+    super::pending(
+        super::agent("build-agent"),
+        super::api_request(super::goal("Remove the old devices"), METHODS),
+        super::api_destination(),
+    )
+}
+
+/// What is left of [`api`] with `methods`.
+fn part_of_api(methods: &[&str]) -> PendingView {
+    let mut view = api();
+    let Destination::Api(policy) = &view.destination else {
+        panic!("an API destination");
+    };
+    let kept: Vec<String> = methods.iter().map(|m| (*m).to_owned()).collect();
+    let mut left_out: Vec<String> = METHODS
+        .iter()
+        .filter(|m| !methods.contains(m))
+        .map(|m| (*m).to_owned())
+        .collect();
+    left_out.sort_unstable();
+    let part = ApiPart {
+        kept: policy.scope(Some(&kept), Some("/v1/devices/")).unwrap(),
+        left_out,
+    };
+    view.api = Some(part);
+    view
+}
+
+/// The pages of a choice for an API request.
+fn api_pages() -> Vec<(&'static str, Html)> {
+    let hosts = LinkHosts::default();
+    vec![
+        ("approve-api-methods", approve(&api(), &hosts, NOW)),
+        ("choose-api-methods", choose(&api(), None)),
+        (
+            "approve-api-methods-part",
+            approve(&part_of_api(&["GET", "HEAD"]), &hosts, NOW),
+        ),
+    ]
+}
+
+#[test]
+fn every_method_has_a_tick_that_says_what_it_can_do() {
+    let html = choose(&api(), None).into_string();
+    assert_eq!(ticks(&html), (4, 4), "{html}");
+    assert_eq!(html.matches(r#"<label class="choice">"#).count(), 4);
+    assert_eq!(html.matches("Can modify.").count(), 2, "{html}");
+    assert!(html.contains("GET does not bring HEAD"), "{html}");
+    assert!(
+        html.contains("https://api.example.com/v1/devices/"),
+        "{html}"
+    );
+    for never in ["<script", "Approve once", r#"id="approve""#] {
+        assert!(!html.contains(never), "{never}: {html}");
+    }
+}
+
+#[test]
+fn the_page_of_fewer_methods_says_so_and_sends_what_it_keeps() {
+    let view = part_of_api(&["GET", "HEAD"]);
+    let html = approval(&view);
+    assert!(html.contains("You are leaving out"), "{html}");
+    assert!(html.contains("<code><bdi>DELETE</bdi></code>"), "{html}");
+    assert!(html.contains(" Read-only"), "{html}");
+    assert!(!html.contains("Can modify"), "{html}");
+    let keep = html.split(r#"data-keep=""#).nth(1).unwrap();
+    let keep = keep.split('"').next().unwrap().replace("&quot;", "\"");
+    let sent: Choice = serde_json::from_str(&keep).unwrap();
+    assert_eq!(sent.methods, ["GET", "HEAD"]);
+    let change = html.split("/choose?").nth(1).unwrap();
+    let change = change.split('"').next().unwrap().replace("&amp;", "&");
+    assert_eq!(choice_in(Some(&change)), Ok(Some(sent)));
+    assert!(!html.contains(r#"id="set-up-rule""#), "{html}");
+    assert!(html.contains(&format!(r#"data-target="{}""#, view.destination_digest())));
+    let modifies = approval(&part_of_api(&["GET", "POST"]));
+    assert!(modifies.contains("Can modify: POST"), "{modifies}");
 }
 
 /// A client that needs every repository, and two extras that hold the approval up.
@@ -193,6 +276,9 @@ pub(super) fn choose_pages() -> Vec<(&'static str, Html)> {
             history(&past_in_part(), &hosts),
         ),
     ]
+    .into_iter()
+    .chain(api_pages())
+    .collect()
 }
 
 fn approval(view: &PendingView) -> String {

@@ -77,6 +77,7 @@ fn pages(link: &str, hosts: &LinkHosts) -> Vec<(&'static str, String)> {
         expires_at: NOW + 240,
         release: None,
         github: None,
+        api: None,
     };
     let entry = PendingEntry {
         id: id(),
@@ -250,6 +251,7 @@ fn a_request_without_them_shows_neither() {
         expires_at: NOW + 240,
         release: None,
         github: None,
+        api: None,
     };
     let html = approve(&view, &hosts, NOW).into_string();
     assert!(!html.contains("stated"), "{html}");

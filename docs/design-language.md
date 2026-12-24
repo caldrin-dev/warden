@@ -80,7 +80,8 @@ WCAG AA contrast in both modes.
   date and time, all in `--soft-ink`. It informs and is never a warning, and nothing in it
   acts on those grants.
 - **Left out** (`.left-out`): on the approval page of a part of a request, a panel that looks like
-  Also live, with the heading "You are leaving out" and the repositories and permissions as text.
+  Also live, with the heading "You are leaving out" and the repositories and permissions, or the
+  HTTP methods of an API request, as text.
   The links **Change** and **Back to everything asked** follow it. The chip above the
   repositories says what there is less of, as the first screen of a phone shows no more:
   "3 of the 10 repositories asked for", "Fewer permissions than asked for", or "3 of the 10
@@ -88,7 +89,7 @@ WCAG AA contrast in both modes.
   breaks only when it is longer than a line. A decision takes away what is said of denying,
   and a denial the panel too. The chip stays with the list it describes.
 - **Choice rows** (`.choice`): on the page "Choose what to allow", one row for each repository and
-  permission, at least 44 px high with a `--line` divider above. The whole row is the label of its 24 px
+  permission, or each method of an API request with a line saying whether it reads or modifies, at least 44 px high with a `--line` divider above. The whole row is the label of its 24 px
   checkbox. Permissions keep their marks, and a line under the name says what a sensitive one
   can do. Ticks that cannot change are disabled, with one sentence above that says why. **Back** and
   **Review** are pinned at the bottom. Ticks and Approve once never share a page.

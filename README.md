@@ -145,7 +145,7 @@ What warden can grant:
 |--------|-----------------------|---------------------------|
 | **SSH, certificate mode** | A certificate signed by warden's SSH CA, for a key that exists only in memory. It is valid for new logins during the window. A session already open keeps running after it, and warden cannot end it. | A reusable key for the target. |
 | **SSH, relay mode** (appliances, password-only hosts) | A session through warden's SSH relay; warden logs in to the target. warden closes the session when the window ends or the grant is revoked. | The target's key or password. |
-| **HTTP API calls** | warden makes each call, adds the secret, and returns the answer with the secret redacted. Calls are refused once the window ends or the grant is revoked. | The API secret. |
+| **HTTP API calls** | warden makes each call, adds the secret, and returns the answer with the secret redacted. Calls are refused once the window ends or the grant is revoked. Before approving, you can leave out some of the HTTP methods asked for. | The API secret. |
 | **GitHub** | A token from a [GitHub App](docs/github-app.md) you create for your agents, minted by warden for each hour of use under an approved grant, for `git` and `gh`. | The App's private key. **The token itself is the exception:** the agent holds it for an hour, it covers one repository of its grant (and can still open issues, and to be assumed comment, on public repositories, installed or not), and neither revoking a grant nor its expiry recalls one already minted, which can work for up to an hour past the grant's end. |
 
 ## Recommended setup

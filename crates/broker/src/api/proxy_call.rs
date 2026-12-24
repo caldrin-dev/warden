@@ -313,6 +313,12 @@ async fn call(
     if policy.destination_digest() != grant.digest {
         return Err(policy_changed(exact));
     }
+    // With the policy it was approved for, so that a method the owner left out stays out
+    // when the grant or the record of that is damaged.
+    state
+        .requests
+        .check_methods(grant_id, grant, &policy)
+        .await?;
     // The grant's scope comes from the broker's own record; every rule of
     // the item then applies to the narrowed policy.
     let scope = ApiScope::try_from(grant).map_err(|e| {

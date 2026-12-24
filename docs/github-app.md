@@ -259,7 +259,9 @@ When a GitHub token request names several repositories, or several permissions b
 should not get, press **Review**, and check the page of what is left: it lists what you are leaving
 out, and the passkey approves exactly what it shows. Nothing is approved while you choose.
 
-- This is for GitHub token requests only. You approve any other request whole, or deny it.
+- This section is about GitHub token requests. The same page lets you leave
+  [HTTP methods out of an API request](agent-usage.md#an-http-api). SSH, commit signing and release
+  requests you approve whole, or deny.
 - You can leave an item out, not lower it: `contents:write` cannot become `contents:read`.
 - At least one repository and one permission besides `metadata:read` must stay. To allow nothing,
   deny the request.

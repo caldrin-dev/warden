@@ -191,8 +191,8 @@ pub(crate) fn covering<'a>(
 pub(crate) fn no_covering_message(name: &SecretName, method: &str, path: &str) -> String {
     let method = method.to_ascii_uppercase();
     format!(
-        "no active grant for {name} allows {method} {path}. If the task needs it, ask the \
-         owner with: warden request api {name} --methods {method} --for <window> --goal <goal> \
+        "no active grant for {name} allows {method} {path}. If the owner left {method} out of \
+         a grant, do not ask for it again. Otherwise, if the task needs it, ask the owner with: warden request api {name} --methods {method} --for <window> --goal <goal> \
          ({})",
         crate::guidance::REQUEST_PLACEHOLDERS
     )
@@ -462,9 +462,10 @@ mod tests {
         let name = SecretName::try_from("svc".to_owned()).unwrap();
         assert_eq!(
             super::no_covering_message(&name, "POST", "/x"),
-            "no active grant for svc allows POST /x. If the task needs it, ask the owner with: \
-             warden request api svc --methods POST --for <window> --goal <goal> (window: the \
-             shortest duration that covers the work, from 1m to 365d; goal: what you will do and why)"
+            "no active grant for svc allows POST /x. If the owner left POST out of a grant, do not \
+             ask for it again. Otherwise, if the task needs it, ask the owner with: warden request \
+             api svc --methods POST --for <window> --goal <goal> (window: the shortest duration \
+             that covers the work, from 1m to 365d; goal: what you will do and why)"
         );
     }
 

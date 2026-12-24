@@ -64,7 +64,11 @@ pub(in crate::approval) fn for_identity(
                 }
                 (question(view))
                 div.field.tight {
-                    (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
+                    @if let (Destination::Api(policy), Some(part)) = (&view.destination, &view.api) {
+                        (super::scope_access(policy, &part.kept))
+                    } @else {
+                        (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
+                    }
                 }
                 (choose::on_approval(view, token))
                 div.field.reason {

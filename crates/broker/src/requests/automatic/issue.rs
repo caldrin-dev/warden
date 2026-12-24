@@ -189,6 +189,7 @@ impl Requests {
                     destination,
                     release: checked.release.clone(),
                     github: None,
+                    api: None,
                     expires_at: now.saturating_add(crate::requests::PENDING_TTL_SECS),
                 };
                 if view.release.is_some() {

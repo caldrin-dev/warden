@@ -10,7 +10,7 @@
 use maud::{DOCTYPE, Html, html};
 use warden_broker_proto::{Access, AgentName, ApiGrant, CreateRequest, Fingerprint, GrantAccess};
 
-use crate::policy::{ApiScope, SshMode};
+use crate::policy::{ApiScope, ApiSecretPolicy, SshMode};
 use crate::requests::{ActiveGrant, Destination, GithubPending};
 
 mod approve;
@@ -195,6 +195,14 @@ fn modify_line(scope: &ApiScope) -> Html {
     }
 }
 
+/// What a grant of `scope` under `policy` gives, and whether that can change anything.
+fn scope_access(policy: &ApiSecretPolicy, scope: &ApiScope) -> Html {
+    html! {
+        span { (api_access(&policy.grant_for(scope))) }
+        (modify_line(scope))
+    }
+}
+
 /// The badge for access that cannot change anything upstream.
 fn read_only_badge() -> Html {
     let lock = html! {
@@ -271,10 +279,7 @@ fn destination_access(
         },
         Destination::Api(policy) => html! {
             @match super::api_scope(request, policy) {
-                Ok(scope) => {
-                    span { (api_access(&policy.grant_for(&scope))) }
-                    (modify_line(&scope))
-                }
+                Ok(scope) => (scope_access(policy, &scope)),
                 Err(message) => span { bdi { (message) } },
             }
         },

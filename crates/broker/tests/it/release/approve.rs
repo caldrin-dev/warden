@@ -53,6 +53,14 @@ async fn grant_view(h: &Harness) -> GrantView {
 }
 
 #[tokio::test]
+async fn a_release_is_not_approved_in_part() {
+    let h = harness(Shape::Everything).await;
+    let (_, token) = h.broker.create_request("build-agent", release()).await;
+    crate::proxy::trimmed::assert_not_in_part(&h.broker, &token).await;
+    assert_eq!(count(&h, "grants").await, 0);
+}
+
+#[tokio::test]
 async fn approve_creates_grant_and_steps_row() {
     let h = harness(Shape::Everything).await;
     let (_, token) = h.broker.create_request("build-agent", release()).await;

@@ -1,6 +1,7 @@
-//! Approving a GitHub token request in part. The owner names what to keep, never what to
-//! remove, so that an item missing from the choice is not granted. A choice only holds
-//! what the request asked for, exactly: anything else refuses all of it.
+//! Approving a request in part. The owner names what to keep, never what to remove, so
+//! that an item missing from the choice is not granted. A choice only holds what the
+//! request asked for, exactly: anything else refuses all of it. This applies one to a
+//! GitHub token request; [`super::methods`] does it for an API request.
 
 use std::collections::BTreeSet;
 
@@ -29,14 +30,22 @@ pub const ALL_REPOSITORIES: &str = "this agent's warden cannot use a grant with 
 pub(crate) const NOT_RESOLVED: &str = "nothing can be left out of this request: the App cannot \
                                        reach every repository it names";
 
-/// Why a request of another kind is not approved in part.
-pub(crate) const ONLY_GITHUB: &str = "only a GitHub token request can be approved in part";
+/// Why a choice that keeps no method of an API request is refused.
+pub(crate) const LEAVE_A_METHOD: &str = "leave at least one method, or deny the request";
 
-/// What the owner keeps of a GitHub token request. Read as sent, and checked against the
-/// request each time it is applied.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// Why a request of another kind is not approved in part.
+pub(crate) const NOT_IN_PART: &str =
+    "only a GitHub token request or an API request can be approved in part";
+
+/// What the owner keeps of a request: repositories and permissions of a GitHub token
+/// request, or methods of an API request. Read as sent, and checked against the request
+/// each time it is applied; items of the other kind refuse it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Choice {
+    /// The HTTP methods to keep, uppercase.
+    #[serde(default)]
+    pub methods: Vec<String>,
     /// GitHub's ids of the repositories to keep.
     pub repositories: Vec<u64>,
     /// The permissions to keep, each as `name:level`, at exactly the level asked.
@@ -140,6 +149,9 @@ pub(super) fn named_once(
     permissions: &PermissionSet,
     choice: &Choice,
 ) -> Result<(BTreeSet<u64>, Vec<Permission>), RequestError> {
+    if !choice.methods.is_empty() {
+        return Err(refused(NOT_ASKED));
+    }
     let mut ids = BTreeSet::new();
     for id in &choice.repositories {
         if !repositories.iter().any(|r| r.id == *id) || !ids.insert(*id) {

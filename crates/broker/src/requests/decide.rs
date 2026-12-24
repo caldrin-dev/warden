@@ -11,10 +11,10 @@ use warden_broker_proto::{
 
 use super::automatic::PreparedRules;
 use super::bus::next_change;
-use super::choice::{Choice, ONLY_GITHUB};
+use super::choice::{Choice, NOT_IN_PART};
 use super::revocation::commit_with_entries;
 use super::transition::detached;
-use super::trimmed::{self, CheckedGithub, Extent};
+use super::trimmed::{self, Checked, Extent};
 use super::{
     AuditOutcome, PendingView, RequestError, Requests, Scope, begin, github_extras_of,
     github_overlap, note_if_not_applied, over_by, parse, record, release_approval, renewal,
@@ -69,7 +69,8 @@ impl Requests {
         sqlx::query(
             "SELECT CASE WHEN d.reused AND g.revoked_at IS NOT NULL THEN 'revoked' \
                           WHEN d.reused AND g.not_after <= ?1 THEN 'expired' \
-                          ELSE r.status END AS status, r.error, r.expires_at, g.view, t.withheld \
+                          ELSE r.status END AS status, r.error, r.expires_at, r.body, g.view, \
+                    t.withheld \
              FROM requests r LEFT JOIN automatic_decisions d ON d.request_id = r.id \
              LEFT JOIN grants g ON g.agent = r.agent AND \
                  (g.id = d.grant_id OR (d.grant_id IS NULL AND g.request_id = r.id)) \
@@ -140,13 +141,22 @@ impl Requests {
                     .await?;
                 (super::Destination::GithubToken(app.policy()), Some(pending))
             }
-            _ if choice.is_some() => {
-                return Err(RequestError::Rejected(ONLY_GITHUB.to_owned()));
+            Access::Ssh { .. } | Access::CommitSigning {} | Access::Release { .. }
+                if choice.is_some() =>
+            {
+                return Err(RequestError::Rejected(NOT_IN_PART.to_owned()));
             }
             _ => (self.destination(&request).await?, None),
         };
+        let api = match (&destination, choice) {
+            (super::Destination::Api(_), Some(choice)) => {
+                super::methods::keep(&request.access, &destination, choice)?
+            }
+            _ => None,
+        };
         Ok(PendingView {
             id,
+            api,
             agent,
             fingerprint: parse(&row, "fingerprint")?,
             destination,
@@ -561,16 +571,23 @@ pub(crate) enum NotPending {
     Decided,
 }
 
-/// The `approved` entry for giving `grant` to request `id`. For a GitHub token it holds
-/// what was asked too, whether or not all of it is granted.
+/// The `approved` entry for giving `grant` to request `id`. For a GitHub token and an API
+/// grant it holds what was asked too, whether or not all of it is granted.
 fn approved_event(
     id: &Id,
     grant: &GrantView,
     passkey_id: &str,
     window_secs: u32,
-    github: Option<&CheckedGithub>,
+    checked: Option<&Checked>,
 ) -> AuditEvent {
+    let (github, api) = match checked {
+        Some(Checked::Github(github)) => (Some(github), None),
+        Some(Checked::Api(api)) => (None, Some(api)),
+        None => (None, None),
+    };
     AuditEvent::Approved {
+        methods: api.map(|checked| checked.granted.clone()),
+        asked_methods: api.map(|checked| checked.asked.clone()),
         id: id.clone(),
         grant_id: grant.grant_id.clone(),
         window_secs,

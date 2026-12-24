@@ -1,6 +1,7 @@
 //! API secret policy: where and how a secret may be sent, the scope a request
 //! resolves to inside it, and the method, path and header validators they use.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use http::{HeaderName, Method};
@@ -265,6 +266,28 @@ impl ApiSecretPolicy {
         )
     }
 
+    /// Lowercase hex SHA-256 over [`Self::destination_digest`] and what the owner keeps
+    /// and leaves out of a request, for the approval of that part of it. Every part is
+    /// length-prefixed, and each list has its length before it.
+    #[must_use]
+    pub fn part_digest(&self, kept: &ApiScope, left_out: &[String]) -> String {
+        let destination = self.destination_digest();
+        let granted = kept.method_names();
+        let counts = [granted.len().to_string(), left_out.len().to_string()];
+        digest_parts(
+            [
+                "api part",
+                destination.as_str(),
+                kept.path_prefix.as_str(),
+                counts[0].as_str(),
+            ]
+            .into_iter()
+            .chain(granted.iter().map(String::as_str))
+            .chain([counts[1].as_str()])
+            .chain(left_out.iter().map(String::as_str)),
+        )
+    }
+
     /// The scope an API request asks for, resolved against this policy.
     ///
     /// Without `methods` it is the policy's read-only methods; with them,
@@ -412,8 +435,26 @@ impl ApiScope {
         &self.path_prefix
     }
 
-    fn method_names(&self) -> Vec<String> {
+    /// The names of [`Self::methods`], in the same order.
+    #[must_use]
+    pub fn method_names(&self) -> Vec<String> {
         self.methods.iter().map(|m| m.as_str().to_owned()).collect()
+    }
+
+    /// This scope with those of its methods that are in `names`; `None` when none is. A
+    /// name it does not hold adds nothing.
+    #[must_use]
+    pub fn only(&self, names: &BTreeSet<&str>) -> Option<Self> {
+        let methods: Vec<Method> = self
+            .methods
+            .iter()
+            .filter(|m| names.contains(m.as_str()))
+            .cloned()
+            .collect();
+        (!methods.is_empty()).then(|| Self {
+            methods,
+            path_prefix: self.path_prefix.clone(),
+        })
     }
 
     /// Whether the scope is non-empty and holds only `GET` and `HEAD`. An
