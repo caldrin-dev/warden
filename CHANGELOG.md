@@ -23,6 +23,12 @@ All notable changes to this project are recorded here. The format follows
 - The CLI understands a GitHub token grant that the owner approved only in part, for a broker
   that offers this: it says what was not granted, and uses the grant for the rest.
 
+### Security
+
+- The maintainer's own key, which signed the releases before 0.13.0, is no longer in
+  `docs/release-signers`. Only the key that warden's broker holds is trusted. Verify a release before
+  0.13.0 [against the file at its tag](docs/verifying-releases.md#1-get-the-release-key) (#244).
+
 ## [0.28.0] - 2026-12-23
 
 Back up warden's whole data directory, with warden stopped, before upgrading: migrations 0018 to

@@ -2,9 +2,7 @@
 # ssh-keygen -Y verify -f (see "ALLOWED SIGNERS" in ssh-keygen(1)).
 # docs/verifying-releases.md says how to use this file. A retired key is removed;
 # an older release verifies against this file as it was at that release's tag.
-# A key added for releases made through the broker uses the identity
-# warden-release, which is what scripts/sign-release.sh and
-# docs/verifying-releases.md check against. The older line below keeps its own
-# identity and verifies the releases signed before that.
-pecheriere@users.noreply.github.com namespaces="git,warden-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN5zA+J2lBK+qWdhVBz+3WiucLhgDfWn3Yw0JHZyIhBJ
+# The key below is the broker's, under the identity warden-release, which is what
+# scripts/sign-release.sh and docs/verifying-releases.md check against. The
+# maintainer's own key, which signed the releases before 0.13.0, was removed after 0.28.0.
 warden-release namespaces="git,warden-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPU8lP0ukIXv5Oi6ozNGvBHVvAzZBNvxxN8NpnCh/t0R
