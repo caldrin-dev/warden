@@ -10,6 +10,9 @@ All notable changes to this project are recorded here. The format follows
 
 - A server that finds a database used by a later version of warden says so, and what to do. Before,
   it only gave the number of a migration that was missing.
+- On macOS, the local secret backend needs only to pass through the directories above the policy file
+  and the secrets, not to read them, so it works in a sandbox that refuses to list them. Who may own
+  or write those directories is checked as before.
 
 ## [0.29.0] - 2026-12-23
 

@@ -72,8 +72,20 @@ impl From<Errno> for Refusal {
     }
 }
 
+/// How a directory is opened. Its entries are never listed: it is only checked with
+/// `fstat`, used to reach a name in it, and synced. macOS allows all of that on a
+/// directory opened for search, which needs no permission to read it: a sandbox may
+/// refuse that for a directory above the project. This is `O_EXEC` from
+/// `sys/fcntl.h`, which rustix does not name; with `O_DIRECTORY` it is `O_SEARCH`.
+#[cfg(target_os = "macos")]
+const DIRECTORY_ACCESS: OFlags = OFlags::from_bits_retain(0x4000_0000);
+
+/// Linux has no `O_SEARCH`, and a directory opened with `O_PATH` cannot be synced.
+#[cfg(not(target_os = "macos"))]
+const DIRECTORY_ACCESS: OFlags = OFlags::RDONLY;
+
 fn directory_flags() -> OFlags {
-    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+    DIRECTORY_ACCESS | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
 }
 
 /// Who may own a directory on the way, or the policy file: this process's user
@@ -553,6 +565,38 @@ mod tests {
         );
         chmod(&dir, 0o1777);
         assert!(read_policy(&path, euid(), MAX_POLICY_BYTES).is_ok());
+    }
+
+    /// A sandbox may let a process through a directory without letting it read the
+    /// directory. The other checks still hold there (warden-brxv).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_directory_on_the_path_need_not_be_readable() {
+        let (_guard, base) = private_dir();
+        let passable = base.join("passable");
+        let secrets = passable.join("secrets");
+        fs::create_dir_all(&secrets).unwrap();
+        chmod(&secrets, 0o700);
+        write(&secrets, "token", SECRET, 0o600);
+        let policy = write(&passable, "policy.toml", b"", 0o600);
+        let read = |mode| {
+            chmod(&passable, mode);
+            let results = (
+                read_policy(&policy, euid(), MAX_POLICY_BYTES),
+                read_secret(&secrets, "token", euid()),
+            );
+            chmod(&passable, 0o700);
+            results
+        };
+
+        let (policy_text, secret) = read(0o311);
+        assert_eq!(policy_text.unwrap().as_bytes(), b"");
+        assert_eq!(secret.unwrap().as_bytes(), SECRET);
+
+        let (policy_text, secret) = read(0o333);
+        let writable = "a directory on the path can be written by group or others";
+        assert_eq!(rule(policy_text), writable);
+        assert_eq!(rule(secret), writable);
     }
 
     /// What a bind mount of the single file shows after a rename over its
