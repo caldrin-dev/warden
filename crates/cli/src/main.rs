@@ -312,7 +312,7 @@ async fn run_setup(what: SetupWhat) -> Result<()> {
             (true, false) => setup_github::local::run(),
             (false, false) => setup_github::run(),
         },
-        SetupWhat::Claude { dry_run } => setup_claude::run(dry_run),
+        SetupWhat::Claude { dry_run, github } => setup_claude::run(dry_run, github),
     }
 }
 

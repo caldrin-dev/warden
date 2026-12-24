@@ -214,7 +214,20 @@ fn setup_claude_runs_its_commands_when_stdout_is_closed() {
     let cli = Cli::new(&server, "e2e", "unused".to_owned());
     let ran = cli.root.path().join("ran");
     let claude = cli.root.path().join("claude");
-    let script = format!("#!/bin/sh\necho \"$2\" >> '{}'\n", ran.display());
+    // It has an earlier release's plugin, turned off, and records every command that
+    // changes something, with the directory it runs in.
+    let script = format!(
+        r#"#!/bin/sh
+case "$*" in
+"plugin marketplace list --json")
+    echo '[{{"name":"warden","source":"github","repo":"caldrin-dev/warden","ref":"v0.1.0"}}]' ;;
+"plugin list --json")
+    echo '[{{"id":"warden@warden","scope":"user","enabled":false}}]' ;;
+*) echo "$PWD $*" >> '{}' ;;
+esac
+"#,
+        ran.display()
+    );
     fs::write(&claude, script).unwrap();
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
     let out = cli
@@ -226,7 +239,19 @@ fn setup_claude_runs_its_commands_when_stdout_is_closed() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(text(&out.stderr), "");
-    assert_eq!(fs::read_to_string(ran).unwrap().lines().count(), 3);
+    let add = format!(
+        "/ plugin marketplace add caldrin-dev/warden#v{} --scope user",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(
+        fs::read_to_string(ran).unwrap().lines().collect::<Vec<_>>(),
+        [
+            "/ plugin marketplace remove warden --scope user",
+            &add,
+            "/ plugin install warden@warden --scope user",
+            "/ plugin disable warden@warden --scope user",
+        ]
+    );
 }
 
 #[cfg(target_os = "linux")]

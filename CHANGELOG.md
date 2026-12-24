@@ -27,6 +27,14 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `warden setup claude` upgrades the plugin again. Current versions of Claude Code refuse to move a
+  marketplace to another tag, so the command failed for everyone who already had the plugin. It now
+  removes the old marketplace first, and a plugin that was turned off stays off. With a CLI up to
+  0.29.0, run `claude plugin marketplace remove warden --scope user` before it.
+- `warden setup claude` no longer moves a plugin that follows a local folder, such as Homebrew's or a
+  checkout, back to GitHub: it changes nothing, names the folder and exits with an error. The new
+  `--github` flag replaces the folder. `--dry-run` now looks at where the plugin comes from and prints
+  the commands that would run.
 - `warden setup git` and `warden setup github` record the stable link in a Homebrew prefix below a private
   directory (mode 0700), not the versioned path behind it, which stops working at the next upgrade.
 - The local demo no longer sends a browser or an agent to another program that has the same port on `::1`.

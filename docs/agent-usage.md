@@ -1551,8 +1551,17 @@ instructions or patterns of its own, so it says and checks what the installed
 warden setup claude
 ```
 
-This runs `claude plugin` three times, without a shell, and stops at the first
-command that fails, with its exit status:
+It first runs `claude plugin marketplace list --json`, to see where the plugin comes
+from now, then the `claude plugin` commands that this calls for:
+
+| The `warden` marketplace now | What it does |
+|---|---|
+| None, or the release tag of this CLI | Adds the marketplace, then installs and updates the plugin |
+| Another tag, or another git repository | Removes the marketplace first, then adds it and installs the plugin |
+| A local folder, such as [Homebrew's](#the-plugin-from-homebrew) or a checkout | Changes nothing, and exits with an error that names the folder. `claude plugin update warden@warden` updates the plugin from there. With `--github`, replaces it as in the row above |
+| A kind of source it does not know | The same: an error, or with `--github` a replacement |
+
+For a first install, the commands are:
 
 ```sh
 claude plugin marketplace add caldrin-dev/warden#v<version> --scope user
@@ -1560,20 +1569,48 @@ claude plugin install warden@warden --scope user
 claude plugin update warden@warden --scope user
 ```
 
+To replace another source, for example after an upgrade of warden, they are:
+
+```sh
+claude plugin marketplace remove warden --scope user
+claude plugin marketplace add caldrin-dev/warden#v<version> --scope user
+claude plugin install warden@warden --scope user
+```
+
+Claude Code refuses to add a marketplace over one of the same name from another tag, so
+the old one has to go first. That also uninstalls the plugin, and the install turns it
+on. So `warden setup claude` first reads `claude plugin list --json`, and if you had
+turned the plugin off for your user, it ends with `claude plugin disable warden@warden
+--scope user`. When the marketplace already has the right tag, a plugin that is off
+is only updated, not installed again.
+
+If one of the two lists fails or cannot be read, it changes nothing, also with
+`--github`. It runs `claude` without a shell and in `/`, so that no project's settings
+count or change, and stops at the first command that fails, with its exit status. If that
+is after the removal, the plugin is not installed and no hook runs until you run `warden
+setup claude` again: the error says so, and says if the plugin had been off.
+
 `<version>` is the CLI's own, so the plugin never gets ahead of the installed
 `warden`. Run it from a released CLI: the tag must exist, and the plugin is in
-the releases after 0.15.0. Adding a marketplace named `warden` again points it at
-the new tag, and the update moves an installed plugin there, so running `warden
-setup claude` again after upgrading warden upgrades the plugin. `--dry-run`
-prints the commands without running them. If `claude` is not on the `PATH`, it
-prints the `/plugin marketplace add` and `/plugin install` commands to type in a
-Claude Code session instead, and exits 0; those commands repoint the marketplace but do
-not update a plugin already installed, which then needs `claude plugin update warden@warden
---scope user` once `claude` is available. It changes no file itself and needs no
-grant; Claude Code records the marketplace and the plugin in its own user
-settings. [The plugin's README](../plugins/warden/README.md) says what it holds
-and what happens when `warden` is missing or too old (a `warden` older than 0.9.0 blocks
-every Bash call, so upgrade it).
+the releases after 0.15.0. Run it again after upgrading warden: that upgrades the
+plugin. `--dry-run` reads the same lists and prints the commands that would run, or
+gives the same error, and changes nothing. If `claude` is not on the `PATH`, it prints the
+`/plugin` commands to type in a Claude Code session instead, and exits 0. It changes
+no file itself and needs no grant; Claude Code records the marketplace and the plugin in
+its own user settings. [The plugin's README](../plugins/warden/README.md) says what it
+holds and what happens when `warden` is missing or too old (a `warden` older than 0.9.0
+blocks every Bash call, so upgrade it).
+
+**CLIs up to 0.29.0** do not look and do not remove anything. With a current Claude Code,
+their `warden setup claude` fails at its first command when the marketplace has another
+tag or is a folder. Remove the marketplace by hand first, then run it:
+
+```sh
+claude plugin marketplace remove warden --scope user
+warden setup claude
+```
+
+This turns the plugin on, also if it was off.
 
 #### The plugin from Homebrew
 
@@ -1607,12 +1644,16 @@ account with its own configuration folder, put `CLAUDE_CONFIG_DIR=<folder>` befo
 `claude`. Accounts that share a `plugins` folder and a `settings.json` count as one.
 Restart the sessions that are already open.
 
-After that, do not run `warden setup claude` for this account, also not after an
-upgrade: it points the marketplace at GitHub again.
+After that, `warden setup claude` leaves this account as it is: it names the folder
+and exits with an error. After an upgrade there is nothing to run. Do not run the
+`warden setup claude` of a CLI up to 0.29.0 there: it does not look, and depending on
+the version of Claude Code it fails or points the marketplace at GitHub again.
 
 To go back, point the marketplace at its earlier place, then restart open sessions:
 
-- the release tag on GitHub: `warden setup claude`
+- the release tag on GitHub: `warden setup claude --github` (with a CLI up to
+  0.29.0, `claude plugin marketplace remove warden --scope user`, then `warden setup
+  claude`)
 - a checkout: `claude plugin marketplace add <checkout> --scope user`
 
 **Go back before you uninstall `warden` or install a release without the folder**
