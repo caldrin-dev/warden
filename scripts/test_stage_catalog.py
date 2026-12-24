@@ -43,6 +43,20 @@ class Connect(BaseHTTPRequestHandler):
                 {"id": "field2", "type": "STRING", "label": "methods", "value": "POST"},
             ],
         }
+        if self.server.mode == "bad_type":
+            item["fields"][0]["type"] = "STRING"
+        if self.server.mode in ("clean", "replaced"):
+            item = {
+                "id": "item1",
+                "vault": {"id": "vault1"},
+                "fields": [
+                    {
+                        "id": "field1" if self.server.mode == "clean" else "field3",
+                        "type": "CONCEALED",
+                        "value": "rotated-synthetic-value",
+                    }
+                ],
+            }
         data = {
             "/v1/vaults": [{"id": "vault1", "name": "Warden"}],
             "/v1/vaults/vault1/items": [summary],
@@ -60,12 +74,13 @@ class Catalog(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
             try:
-                self.exercise(server.server_port)
+                self.exercise(server)
             finally:
                 server.shutdown()
                 thread.join()
 
-    def exercise(self, port):
+    def exercise(self, server):
+        port = server.server_port
         database = "warden_test_" + uuid.uuid4().hex
         self.assertTrue(os.path.isabs(os.environ["PGHOST"]))
         admin = psycopg.connect(autocommit=True)
@@ -92,7 +107,8 @@ class Catalog(unittest.TestCase):
             self.assertIsNone(
                 pg.execute("SELECT to_regnamespace('warden_catalog')").fetchone()[0]
             )
-            for args in [[], ["--commit"]]:
+
+            def invoke(*args):
                 result = subprocess.run(
                     [os.environ["WARDEN_TEST_SERVER"], "stage-catalog", *args],
                     env=env,
@@ -103,6 +119,13 @@ class Catalog(unittest.TestCase):
                 )
                 for marker in (VALUE, NOTE):
                     self.assertNotIn(marker, result.stdout + result.stderr)
+                return result
+
+            server.mode = "bad_type"
+            self.assertNotEqual(invoke().returncode, 0)
+            server.mode = "original"
+            for args in [[], ["--commit"]]:
+                result = invoke(*args)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 if not args:
                     self.assertIsNone(
@@ -126,6 +149,16 @@ class Catalog(unittest.TestCase):
                 pg.execute("SELECT * FROM warden_catalog.bindings").fetchall(),
                 [("item1", "credential", "field1", "CONCEALED")],
             )
+            revision = result.stdout.split()[-1]
+            server.mode = "clean"
+            self.assertEqual(invoke("--verify", revision).returncode, 0)
+            server.mode = "replaced"
+            self.assertNotEqual(invoke("--verify", revision).returncode, 0)
+            server.mode = "clean"
+            pg.execute(
+                """UPDATE warden_catalog.entries SET policy = policy || '{"methods":"GET"}'::jsonb"""
+            )
+            self.assertNotEqual(invoke("--verify", revision).returncode, 0)
 
 
 if __name__ == "__main__":

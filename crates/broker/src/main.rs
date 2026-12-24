@@ -40,6 +40,9 @@ struct Cli {
 enum Command {
     /// Validate shared Connect items and stage a PostgreSQL policy catalog.
     StageCatalog {
+        /// Verify a staged revision using only its bound credential IDs.
+        #[arg(long, conflicts_with = "commit")]
+        verify: Option<String>,
         /// Commit the verified catalog. The default rolls the import back.
         #[arg(long)]
         commit: bool,
@@ -208,20 +211,26 @@ fn main() -> Result<ExitCode> {
 /// Runs `command` and gives the code to exit with.
 async fn run(command: Command) -> Result<u8> {
     match command {
-        Command::StageCatalog { commit } => {
+        Command::StageCatalog { commit, verify } => {
             use warden_broker::config::{BackendSettings, Config};
             use warden_broker::policy::OnePasswordConnect;
             let BackendSettings::OnePassword(settings) = Config::from_env()?.backend else {
                 bail!("catalog import requires Connect");
             };
             let client = OnePasswordConnect::new(settings.url, settings.token, settings.vault)?;
-            let count = client.stage_catalog(commit).await?;
+            if let Some(revision) = verify {
+                client.with_catalog(&revision).await?;
+                println!("verified catalog and credential bindings");
+                return Ok(0);
+            }
+            let (count, digest) = client.stage_catalog(commit).await?;
             let action = if commit {
                 "staged"
             } else {
                 "verified and rolled back"
             };
             println!("{action} {count} catalog entries");
+            println!("revision {digest}");
         }
         Command::Agent(command) => agent(command).await?,
         Command::Delegate(command) => {

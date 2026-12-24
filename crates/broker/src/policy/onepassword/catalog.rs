@@ -45,7 +45,7 @@ struct Legacy {
     urls: Vec<ItemUrl>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Serialize)]
 struct Entry {
     vault: String,
     name: String,
@@ -216,6 +216,66 @@ struct View<'a> {
 }
 
 impl Catalog {
+    fn digest(&self) -> Result<String> {
+        use sha2::{Digest as _, Sha256};
+        Ok(hex::encode(Sha256::digest(serde_json::to_vec(&self.0)?)))
+    }
+
+    async fn load(db: &mut PgConnection) -> Result<Self> {
+        use sqlx::types::Json;
+        let mut entries = BTreeMap::new();
+        let records = sqlx::query_as::<
+            _,
+            (
+                String,
+                String,
+                String,
+                String,
+                Json<BTreeMap<String, String>>,
+            ),
+        >(
+            "SELECT item_id, vault_id, kind, name, policy FROM warden_catalog.entries"
+        )
+        .fetch_all(&mut *db)
+        .await?;
+        for (id, vault, kind, name, Json(policy)) in records {
+            check_id(&id)?;
+            check_id(&vault)?;
+            let labels = public_fields(&kind)?;
+            ensure!(
+                policy
+                    .keys()
+                    .all(|k| labels.contains(&k.as_str()) || (kind == API_TAG && k == "origin")),
+                "unexpected catalog field"
+            );
+            let entry = Entry {
+                vault,
+                kind,
+                name,
+                policy,
+                slots: BTreeMap::new(),
+            };
+            ensure!(
+                entries.insert(id, entry).is_none(),
+                "duplicate catalog item"
+            );
+        }
+        ensure!(!entries.is_empty(), "empty catalog");
+        let slots = sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT item_id, slot, field_id, field_type FROM warden_catalog.bindings",
+        )
+        .fetch_all(db)
+        .await?;
+        for (id, label, field, kind) in slots {
+            let entry = entries.get_mut(&id).ok_or_else(refused)?;
+            ensure!(
+                is_slot(&entry.kind, &label) && entry.slots.insert(label, (field, kind)).is_none(),
+                "invalid catalog slot"
+            );
+        }
+        Ok(Self(entries))
+    }
+
     pub(super) async fn read(
         &self,
         client: &OnePasswordConnect,
@@ -386,7 +446,7 @@ impl OnePasswordConnect {
     ///
     /// # Errors
     /// Refuses changed inventories, invalid bindings or an existing catalog.
-    pub async fn stage_catalog(mut self, commit: bool) -> Result<usize> {
+    pub async fn stage_catalog(mut self, commit: bool) -> Result<(usize, String)> {
         self.validate_catalog()
             .await
             .map_err(|_| anyhow!("source policy validation failed"))?;
@@ -408,6 +468,50 @@ impl OnePasswordConnect {
             again == *catalog && versions == current,
             "Connect inventory changed"
         );
+        let pool = Self::catalog_pool().await?;
+        let err =
+            |_| anyhow!("catalog database operation failed, check destination before retrying");
+        let mut tx = pool.begin().await.map_err(err)?;
+        catalog.insert(&mut tx).await.map_err(err)?;
+        let loaded = Catalog::load(&mut tx)
+            .await
+            .map_err(|_| anyhow!("catalog readback failed"))?;
+        ensure!(loaded == *catalog, "catalog readback mismatch");
+        let digest = loaded.digest()?;
+        if commit {
+            tx.commit().await.map_err(err)?;
+        } else {
+            tx.rollback().await.map_err(err)?;
+        }
+        Ok((count, digest))
+    }
+
+    /// Resolve a pinned PostgreSQL catalog using only exact Connect item and field IDs.
+    ///
+    /// # Errors
+    /// Refuses an unrecognized policy revision or an unusable credential.
+    pub async fn with_catalog(mut self, expected: &str) -> Result<Self> {
+        let pool = Self::catalog_pool().await?;
+        let read = async {
+            let mut tx = pool.begin().await?;
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                .execute(&mut *tx)
+                .await?;
+            let catalog = Catalog::load(&mut tx).await?;
+            tx.commit().await?;
+            Ok::<_, anyhow::Error>(catalog)
+        }
+        .await;
+        let catalog = read.map_err(|_| anyhow!("cannot read policy catalog"))?;
+        ensure!(catalog.digest()? == expected, "unapproved policy revision");
+        self.catalog = Some(Box::new(catalog));
+        self.validate_catalog()
+            .await
+            .map_err(|_| anyhow!("catalog credentials unavailable"))?;
+        Ok(self)
+    }
+
+    async fn catalog_pool() -> Result<sqlx::PgPool> {
         let socket = std::env::var_os("PGHOST")
             .map(std::path::PathBuf::from)
             .ok_or_else(|| anyhow!("missing PGHOST"))?;
@@ -425,13 +529,6 @@ impl OnePasswordConnect {
             .connect_with(options)
             .await
             .map_err(err)?;
-        let mut tx = pool.begin().await.map_err(err)?;
-        catalog.insert(&mut tx).await.map_err(err)?;
-        if commit {
-            tx.commit().await.map_err(err)?;
-        } else {
-            tx.rollback().await.map_err(err)?;
-        }
-        Ok(count)
+        Ok(pool)
     }
 }

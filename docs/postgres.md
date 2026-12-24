@@ -36,6 +36,13 @@ checks the reconstructed policies against fresh credentials and repeats
 discovery to detect changes. The default rolls back. With `--commit`
 it creates the separate `warden_catalog` schema.
 
+Both modes read back and compare every catalog row and print a revision
+digest. Keep the approved digest independently of PostgreSQL. Use
+`warden-server stage-catalog --verify DIGEST` to check the stored policy
+and read the bound fields directly. This works without legacy metadata.
+Replacing a credential value in place preserves its binding. A new item,
+field ID or type requires a new binding.
+
 The entries table stores names, types and policy. Bindings identify slots
 by item and field ID. Certificate targets need no login credential. Nomad
 targets need both a token and a client identity. Notes and unrelated fields
