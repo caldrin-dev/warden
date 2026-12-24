@@ -19,6 +19,13 @@ pub(super) enum Action {
     },
     Nomad {
         request: NomadRequest,
+        rights: Vec<String>,
+    },
+    NomadApi {
+        target: TargetName,
+        rights: Vec<String>,
+        method: String,
+        path: String,
     },
     Github {
         method: String,
@@ -163,11 +170,19 @@ impl Action {
             Self::Api {
                 method: m, path: p, ..
             } => path(p) && method(m),
-            Self::Nomad { .. }
-            | Self::Fetch {}
-            | Self::Push {}
-            | Self::Ssh { .. }
-            | Self::Commit {} => true,
+            Self::Nomad { request, rights } => super::limit::valid_nomad(&request.target, rights),
+            Self::NomadApi {
+                target,
+                rights,
+                method: m,
+                path: p,
+            } => {
+                super::limit::valid_nomad(target, rights)
+                    && method(m)
+                    && path(p)
+                    && p.starts_with("/v1/")
+            }
+            Self::Fetch {} | Self::Push {} | Self::Ssh { .. } | Self::Commit {} => true,
         }
     }
     pub(super) fn resource(&self) -> String {
@@ -175,12 +190,19 @@ impl Action {
             Self::Aws { request } => {
                 format!("aws {} {}", request.target, request.actions.join(","))
             }
-            Self::Nomad { request } => format!(
-                "nomad {} {}/{} {}",
+            Self::NomadApi {
+                target,
+                rights,
+                method,
+                ..
+            } => format!("nomad_api {target} {method} {}", rights.join(",")),
+            Self::Nomad { request, rights } => format!(
+                "nomad {} {}/{} {} {}",
                 request.target,
                 request.namespace,
                 request.job,
-                request.operation.label()
+                request.operation.label(),
+                rights.join(",")
             ),
             Self::Github { right, .. } => format!("github {right}"),
             Self::Api { secret, method, .. } => format!("api {secret} {method}"),

@@ -50,7 +50,7 @@ impl Action {
                 budget: Budget::Api,
                 outcome: Outcome::Http,
             },
-            Self::Aws { .. } | Self::Api { .. } => Profile {
+            Self::Aws { .. } | Self::NomadApi { .. } | Self::Api { .. } => Profile {
                 body_limit: 2 * 1024 * 1024,
                 admission: Admission::Proxy,
                 budget: Budget::Api,

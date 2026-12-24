@@ -1,7 +1,9 @@
-use super::{CREATE, approve, configure, intent, use_once};
+use super::{CREATE, Clock, DelegateName, PROJECT, REPO, approve, delegate, intent, use_once};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use warden_broker::testkit::github_app::{RSA2048_PKCS8, RSA2048_PUBLIC_DER};
 use warden_broker::testkit::{HttpsUpstream, TestBroker, upstream::Scripted};
 
 const TOKEN: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
@@ -22,7 +24,10 @@ async fn fixture() -> (HttpsUpstream, Value) {
         {"label":"origin","value":upstream.origin()},
         {"label":"ca_pem","value":upstream.ca_pem()},
         {"label":"identity_pem","value":format!("{}{}",cert.pem(),key.serialize_pem())},
-        {"label":"token","value":TOKEN},
+        {"label":"auth_method","value":"native"},
+        {"label":"mode","value":"job"},
+        {"label":"audience","value":"scheduler"},
+        {"label":"jwt_key","value":std::str::from_utf8(RSA2048_PKCS8).unwrap()},
         {"label":"namespace","value":"build"},
         {"label":"job","value":"runner"}
     ]});
@@ -30,7 +35,174 @@ async fn fixture() -> (HttpsUpstream, Value) {
 }
 
 fn action(op: &str) -> Value {
-    json!({"kind":"nomad","request":{"target":"scheduler","namespace":"build","job":"runner","operation":op}})
+    json!({"kind":"nomad","rights":["policy:read","role:run"],"request":{"target":"scheduler","namespace":"build","job":"runner","operation":op}})
+}
+
+async fn configure(b: &TestBroker, actions: &[Value]) -> anyhow::Result<()> {
+    let mut permissions = vec![
+        json!({"kind":"nomad_acl","target":"scheduler","right":"policy:read"}),
+        json!({"kind":"nomad_acl","target":"scheduler","right":"role:run"}),
+    ];
+    for action in actions {
+        permissions.push(json!({"kind":"nomad","request":action["request"]}));
+    }
+    let scopes:Vec<_>=permissions.iter().map(|p|json!({"project":PROJECT,"repository":REPO,"session":"11111111-1111-4111-8111-111111111111","generation":"22222222-2222-4222-8222-222222222222","permission":p})).collect();
+    delegate::configure(
+        &b.state().pool,
+        &b.state().audit,
+        &DelegateName::try_from("controller".to_owned())?,
+        &serde_json::to_vec(&scopes)?,
+        b.clock.now(),
+    )
+    .await
+}
+
+fn issued(b: &TestBroker) -> Value {
+    json!({"Type":"client","Global":false,"Policies":["read"],"Roles":[{"Name":"run"}],"SecretID":TOKEN,"ExpirationTime":jiff::Timestamp::from_second(b.clock.now()+180).unwrap().to_string()})
+}
+
+fn login(upstream: &HttpsUpstream, b: &TestBroker) {
+    upstream.script_route(
+        "/v1/acl/login",
+        Scripted::with_body(200, issued(b).to_string()),
+    );
+}
+
+#[tokio::test]
+async fn api_login_rejects_any_change_to_the_requested_acl_and_never_forwards_the_jwt() {
+    use base64::engine::general_purpose::STANDARD;
+    let (upstream, mut item) = fixture().await;
+    item["fields"][4]["value"] = json!("api");
+    item["fields"].as_array_mut().unwrap().truncate(7);
+    item["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"label":"return_body","value":"yes"}));
+    let (_server, backend) = crate::policy::single_item(&item).await;
+    let b = TestBroker::with_secret_backend(Arc::new(backend)).await;
+    let key = b.add_delegate("controller").await;
+    configure(&b, &[]).await.unwrap();
+    let a = json!({"kind":"nomad_api","target":"scheduler","method":"GET","path":"/v1/jobs","rights":["policy:read","role:run"]});
+    let body = br#"{"query":[["namespace","build"]],"body_b64":""}"#;
+    let mut extra = a.clone();
+    extra["rights"] = json!(["policy:admin", "policy:read", "role:run"]);
+    assert_eq!(
+        b.api_post_json(&key, CREATE, &intent(&b, 1, extra, body))
+            .await
+            .status,
+        403
+    );
+    for (n, field, value) in [
+        (2, "Type", json!("management")),
+        (3, "Policies", json!(["read", "other"])),
+        (4, "Roles", json!([])),
+        (5, "Global", json!(true)),
+        (
+            6,
+            "ExpirationTime",
+            json!(
+                jiff::Timestamp::from_second(b.clock.now() + 3600)
+                    .unwrap()
+                    .to_string()
+            ),
+        ),
+        (7, "ExpirationTime", Value::Null),
+        (8, "SecretID", json!("not-a-client-token")),
+    ] {
+        let approved = approve(&b, &key, &intent(&b, n, a.clone(), body)).await;
+        let mut wrong = issued(&b);
+        wrong[field] = value;
+        upstream.script_route("/v1/acl/login", Scripted::with_body(200, wrong.to_string()));
+        let response = use_once(&b, &key, &approved, body).await;
+        assert_eq!(response.status, 503);
+        assert!(!response.body.contains(TOKEN));
+    }
+    assert!(
+        upstream.received().iter().all(
+            |c| c.path_and_query == "/v1/acl/login" && !c.headers.contains_key("x-nomad-token")
+        )
+    );
+    for (n, result) in [(9, TOKEN), (10, "[]")] {
+        login(&upstream, &b);
+        upstream.script_route("/v1/jobs?namespace=build", Scripted::with_body(200, result));
+        let approved = approve(&b, &key, &intent(&b, n, a.clone(), body)).await;
+        let response = use_once(&b, &key, &approved, body).await;
+        assert!(!response.body.contains(TOKEN));
+        if n == 9 {
+            assert_eq!(response.status, 503);
+        } else {
+            assert_eq!(
+                response.json(),
+                json!({"status":200,"body_b64":STANDARD.encode("[]")})
+            );
+        }
+    }
+}
+
+fn verify_login(body: &[u8], fingerprint: &Value, now: i64) {
+    use aws_lc_rs::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
+    let request: Value = serde_json::from_slice(body).unwrap();
+    assert_eq!(request["AuthMethodName"], "native");
+    let (message, sig) = request["LoginToken"]
+        .as_str()
+        .unwrap()
+        .rsplit_once('.')
+        .unwrap();
+    UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, RSA2048_PUBLIC_DER)
+        .verify(message.as_bytes(), &URL_SAFE_NO_PAD.decode(sig).unwrap())
+        .unwrap();
+    let claims: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(message.split_once('.').unwrap().1)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(claims["rights"], json!(["policy:read", "role:run"]));
+    assert_eq!(&claims["jti"], fingerprint);
+    assert_eq!(claims["aud"], "scheduler");
+    assert_eq!(claims["exp"], now + 60);
+}
+
+#[tokio::test]
+async fn api_returns_only_a_receipt_by_default_and_job_targets_require_both_permissions() {
+    for api in [true, false] {
+        let (upstream, mut item) = fixture().await;
+        if api {
+            item["fields"][4]["value"] = json!("api");
+            item["fields"].as_array_mut().unwrap().truncate(7);
+        }
+        let (_server, backend) = crate::policy::single_item(&item).await;
+        let b = TestBroker::with_secret_backend(Arc::new(backend)).await;
+        let key = b.add_delegate("controller").await;
+        configure(&b, &[action("status")]).await.unwrap();
+        let a = json!({"kind":"nomad_api","target":"scheduler","method":"GET","path":"/v1/jobs","rights":["policy:read","role:run"]});
+        let body = br#"{"query":[],"body_b64":""}"#;
+        let wrong_mode = if api {
+            intent(&b, 1, action("status"), b"{}")
+        } else {
+            intent(&b, 1, a.clone(), body)
+        };
+        assert_eq!(b.api_post_json(&key, CREATE, &wrong_mode).await.status, 403);
+        if api {
+            login(&upstream, &b);
+            upstream.script_route("/v1/jobs", Scripted::with_body(200, "private"));
+            let grant = approve(&b, &key, &intent(&b, 2, a, body)).await;
+            assert_eq!(
+                use_once(&b, &key, &grant, body).await.json(),
+                json!({"status":200})
+            );
+        } else {
+            let mut denied = action("status");
+            denied["rights"] = json!(["policy:admin"]);
+            assert_eq!(
+                b.api_post_json(&key, CREATE, &intent(&b, 2, denied, b"{}"))
+                    .await
+                    .status,
+                403
+            );
+            assert!(upstream.received().is_empty());
+        }
+    }
 }
 
 #[tokio::test]
@@ -57,6 +229,7 @@ async fn only_the_approved_nomad_job_and_operation_reach_the_mutual_tls_server()
         );
     }
     let read = approve(&b, &key, &intent(&b, 5, action("status"), b"{}")).await;
+    login(&upstream, &b);
     let path = "/v1/job/runner?namespace=build";
     upstream.script_route(
         path,
@@ -75,6 +248,7 @@ async fn only_the_approved_nomad_job_and_operation_reach_the_mutual_tls_server()
     configure(&b, &[action("dispatch")]).await.unwrap();
     let bad = approve(&b, &key, &intent(&b, 6, action("dispatch"), b"[]")).await;
     assert_eq!(use_once(&b, &key, &bad, b"[]").await.status, 400);
+    login(&upstream, &b);
     let dispatch = approve(&b, &key, &intent(&b, 7, action("dispatch"), b"{}")).await;
     let route = format!(
         "/v1/job/runner/dispatch?namespace=build&idempotency_token={}",
@@ -94,6 +268,7 @@ async fn only_the_approved_nomad_job_and_operation_reach_the_mutual_tls_server()
         "runner/dispatch-1730920906-81821d1f"
     );
     assert_eq!(use_once(&b, &key, &dispatch, b"{}").await.status, 409);
+    login(&upstream, &b);
     let uncertain = approve(&b, &key, &intent(&b, 8, action("dispatch"), b"{}")).await;
     let route = format!(
         "/v1/job/runner/dispatch?namespace=build&idempotency_token={}",
@@ -111,7 +286,13 @@ async fn only_the_approved_nomad_job_and_operation_reach_the_mutual_tls_server()
     assert_eq!(failure.status, 503);
     assert!(!failure.body.contains(TOKEN));
     assert_eq!(use_once(&b, &key, &uncertain, b"{}").await.status, 409);
-    let calls = upstream.received();
+    let all = upstream.received();
+    assert_eq!(all.len(), 6);
+    verify_login(&all[0].body, &read["fingerprint"], b.clock.now());
+    let calls: Vec<_> = all
+        .iter()
+        .filter(|c| c.path_and_query != "/v1/acl/login")
+        .collect();
     assert_eq!(calls.len(), 3);
     assert_eq!(calls[2].path_and_query, route);
     assert_eq!(calls[0].method, "GET");
@@ -140,6 +321,7 @@ async fn nomad_target_refuses_ambiguous_secrets_and_wrong_job_responses() {
         (2, 302, TOKEN),
         (3, 200, TOKEN),
     ] {
+        login(&upstream, &b);
         let read = approve(&b, &key, &intent(&b, n, action("status"), b"{}")).await;
         upstream.script_route(
             "/v1/job/runner?namespace=build",
@@ -150,17 +332,17 @@ async fn nomad_target_refuses_ambiguous_secrets_and_wrong_job_responses() {
         assert!(!answer.body.contains(TOKEN));
     }
     let before_rotation = approve(&b, &key, &intent(&b, 4, action("status"), b"{}")).await;
-    item["fields"][3]["value"] = json!("bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+    item["fields"][3]["value"] = json!("rotated");
     crate::policy::replace_single_item(&server, &item).await;
     assert_eq!(
         use_once(&b, &key, &before_rotation, b"{}").await.status,
         403
     );
-    assert_eq!(upstream.received().len(), 3);
+    assert_eq!(upstream.received().len(), 6);
     item["fields"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"label":"token","value":TOKEN}));
+        .push(json!({"label":"auth_method","value":TOKEN}));
     let (_server, backend) = crate::policy::single_item(&item).await;
     let result = backend.probe_items().await;
     assert_eq!(result.nomad, 0);
