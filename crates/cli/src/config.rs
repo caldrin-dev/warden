@@ -28,6 +28,8 @@ use warden_broker_proto::AgentName;
 use warden_broker_proto::signing::Audience;
 use zeroize::Zeroizing;
 
+#[cfg(target_os = "macos")]
+use crate::keychain;
 use crate::sign::{self, Signer};
 
 /// Environment variable that overrides the Keychain as the agent key source.
@@ -318,10 +320,11 @@ pub(crate) fn keychain_cleanup_command(old: &Config) -> Option<String> {
     ))
 }
 
-/// The agent key: `WARDEN_AGENT_KEY` if set, otherwise the Keychain entry.
+/// The agent key: `WARDEN_AGENT_KEY` if set, otherwise the Keychain entry. The
+/// Keychain can block this for up to 2 minutes: see `keychain.rs`.
 ///
 /// # Errors
-/// If no key is available or it is malformed.
+/// If no key is available, the Keychain does not give it, or it is malformed.
 pub(crate) fn agent_key(config: &Config) -> Result<Zeroizing<String>> {
     let key = match std::env::var(AGENT_KEY_ENV) {
         Ok(key) => Zeroizing::new(key),
@@ -344,15 +347,23 @@ fn keychain_entry(config: &Config) -> Result<keyring_core::Entry> {
 
 #[cfg(target_os = "macos")]
 fn keychain_get(config: &Config) -> Result<Zeroizing<String>> {
-    keychain_entry(config)?
-        .get_password()
-        .map(Zeroizing::new)
-        .with_context(|| {
-            format!(
-                "no agent key in the Keychain for {}; run `warden login` or set {AGENT_KEY_ENV}",
-                keychain_account(config)
-            )
-        })
+    let entry = keychain_entry(config)?;
+    keychain::read(&keychain_account(config), move || {
+        Ok(Zeroizing::new(entry.get_password()?))
+    })
+}
+
+/// Whether the Keychain took long to give the key in this process, as when it asks
+/// someone at the Mac first.
+#[cfg(target_os = "macos")]
+pub(crate) fn key_was_slow() -> bool {
+    keychain::was_slow()
+}
+
+/// Whether the Keychain took long to give the key: there is none on this platform.
+#[cfg(not(target_os = "macos"))]
+pub(crate) const fn key_was_slow() -> bool {
+    false
 }
 
 #[cfg(not(target_os = "macos"))]
