@@ -19,6 +19,10 @@ pub struct ItemsProbe {
     pub api_secrets: usize,
     /// Valid native Nomad items.
     pub nomad: usize,
+    /// Valid AWS role items.
+    pub aws_targets: usize,
+    /// A unique, structurally valid AWS issuer was configured.
+    pub aws_issuer: bool,
     /// What is wrong, each naming the item and the field.
     pub problems: Vec<String>,
     /// What Connect could not answer for, so that nothing is known of it.
@@ -33,6 +37,7 @@ const TAG_PREFIX: &str = "warden:";
 
 #[derive(Clone, Copy)]
 enum Kind {
+    Aws,
     Nomad,
     Target,
     ApiSecret,
@@ -41,6 +46,7 @@ enum Kind {
 impl Kind {
     const fn tag(self) -> &'static str {
         match self {
+            Self::Aws => super::aws::TARGET,
             Self::Nomad => super::nomad::TAG,
             Self::Target => TARGET_TAG,
             Self::ApiSecret => API_TAG,
@@ -64,6 +70,16 @@ impl OnePasswordConnect {
             .filter(|i| i.withdrawn() == Some(true))
             .filter(|i| i.tags.iter().any(|tag| tag.starts_with(TAG_PREFIX)))
             .count();
+        probe.aws_targets = self.probe_kind(Kind::Aws, &items, &mut probe).await;
+        match self.read_aws_key(&items).await {
+            Ok(Some(_)) => probe.aws_issuer = true,
+            Ok(None) if probe.aws_targets > 0 => {
+                probe.problems.push("AWS targets require an issuer".into());
+            }
+            Ok(None) => (),
+            Err(PolicyError::Unavailable(reason)) => probe.unread.push(reason),
+            Err(e) => probe.problems.push(e.to_string()),
+        }
         probe.nomad = self.probe_kind(Kind::Nomad, &items, &mut probe).await;
         probe.targets = self.probe_kind(Kind::Target, &items, &mut probe).await;
         probe.api_secrets = self.probe_kind(Kind::ApiSecret, &items, &mut probe).await;
@@ -124,6 +140,10 @@ impl OnePasswordConnect {
         let bad_title =
             |e: warden_broker_proto::ParseError| invalid(shown, "title", &e.to_string());
         let listing = match kind {
+            Kind::Aws => {
+                let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;
+                return self.read_aws_item(&name, id).await.map(drop);
+            }
             Kind::Nomad => {
                 let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;
                 return self.read_nomad_item(&name, id).await.map(drop);
