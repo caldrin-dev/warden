@@ -76,6 +76,13 @@ from, not that it is safe for real use.
 
 ## Actors and trust
 
+[Named CLI profiles](agent-usage.md#parallel-programs-on-one-host) select
+an enrolled principal and separate local state. The SSH signature proves
+the identity. An environment variable, goal or session label cannot.
+Protect each signing socket, local grant socket and cache from other
+programs. A peer with the same OS privileges can change profiles and read
+local files. Use isolated launchers for mutually untrusted programs.
+
 An optional [native controller](native-controller.md) is a trusted approver
 for its explicit operator ceiling. It attests to the process, generation,
 logical session, working tree and owner decision. The broker independently

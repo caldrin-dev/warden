@@ -412,6 +412,13 @@ refused with `401`.
 
 ## CLI commands
 
+For [parallel programs](agent-usage.md#parallel-programs-on-one-host),
+`WARDEN_PROFILE` selects a key-signed agent by its exact enrolled name.
+Insert `profiles/<name>/` immediately after `warden/` in the configuration
+and state directories below. This includes hook settings, the adjacent
+agent rules, grant records and caches. Temporary and runtime socket
+locations remain subject to the platform rules below.
+
 `warden` is the agent's client. It needs the OpenSSH client tools (`ssh`,
 `ssh-agent`, `ssh-add`). Install it with `brew install caldrin-dev/tap/warden` on
 macOS (Apple silicon) or Linux. Releases after v0.8.1 also attach attested binaries,

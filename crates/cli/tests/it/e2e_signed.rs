@@ -21,6 +21,8 @@ use warden_broker::testkit::wait::HANG;
 use warden_broker::testkit::{CapturingNotifier, HttpsUpstream, TestBroker};
 use warden_broker_proto::{TargetName, UnixUser, Window};
 
+mod profiles;
+
 const SECRET_NAME: &str = "svc";
 const SECRET: &str = "s3cr3t-api-token-0123456789";
 const TARGET: &str = "nas";
@@ -135,6 +137,7 @@ impl SignedCli {
             .current_dir(self.root.path())
             .env_remove("WARDEN_AGENT_KEY")
             .env_remove("WARDEN_SESSION")
+            .env_remove("WARDEN_PROFILE")
             .stdin(Stdio::null());
         cmd
     }

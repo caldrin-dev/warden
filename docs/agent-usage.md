@@ -339,6 +339,31 @@ the broker's `https://` address.
 The CLI never sets the `Tailscale-User-Login` header: Tailscale Serve adds it
 after authenticating the machine.
 
+### Parallel programs on one host
+
+Use a separate **enrolled agent and signing key** per program that needs
+independent access. Give each launcher only its own signing socket in
+`SSH_AUTH_SOCK` and set `WARDEN_PROFILE` to its enrolled agent name for
+login and every subsequent process, including Git. For example, with
+`WARDEN_PROFILE=builder`, use the key login above with `--agent builder`
+and `--ssh-key`. Do not set a fixed agent socket in the configuration.
+A missing profile, mismatched name, device login or bearer login fails.
+Leaving the variable unset selects the machine login.
+
+The broker authenticates each program separately. Two programs can have
+active grants for the same capability, including commit signing. Revoking
+one program's grant leaves the other's available. Reusing an agent across
+programs shares its grants even if their session labels differ.
+
+A profile selects files. It cannot protect one program from another with
+the same filesystem and socket access. For untrusted peers, isolate the
+accounts or sandbox the launchers, including their state directories,
+signing and grant sockets, and environment. A cached GitHub token or a
+local SSH grant socket can work without another signed broker call.
+For per-launch authorization
+without giving an agent a reusable grant, use a
+[native controller](native-controller.md).
+
 ## What warden offers here
 
 A [managed native session](native-controller.md) may instead receive one
