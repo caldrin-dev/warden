@@ -11,6 +11,8 @@ All notable changes to this project are recorded here. The format follows
 - Rehearse a [PostgreSQL import](docs/postgres.md) of broker records and
   1Password policy without changing the running broker or editing vault items.
 
+- Operators can authorize a GitHub repository REST method and path for
+  one controller launch. Callers select ordinary App rights individually.
 - Doctor validates AWS source credentials, role targets and session policy
   structure in Connect without making an AWS request.
 - Controllers can use one approved regional AWS request with a scoped STS

@@ -32,7 +32,7 @@ pub(super) struct Profile {
 impl Action {
     pub(super) fn profile(&self) -> Profile {
         match self {
-            Self::Github { .. } => Profile {
+            Self::GithubRest { .. } | Self::Github { .. } => Profile {
                 body_limit: 2 * 1024 * 1024,
                 admission: Admission::NoExtraSlot,
                 budget: Budget::Github,

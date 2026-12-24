@@ -33,6 +33,11 @@ enum Permission {
     Nomad {
         request: intent::NomadRequest,
     },
+    GithubRest {
+        right: String,
+        method: String,
+        path: String,
+    },
     Github {
         right: String,
     },
@@ -81,7 +86,10 @@ fn present_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, 
 impl Scope {
     fn valid(&self) -> bool {
         let needs_id = match self.permission {
-            Permission::Github { .. } | Permission::Fetch {} | Permission::Push { .. } => true,
+            Permission::GithubRest { .. }
+            | Permission::Github { .. }
+            | Permission::Fetch {}
+            | Permission::Push { .. } => true,
             Permission::Nomad { .. }
             | Permission::Aws { .. }
             | Permission::NomadAcl { .. }
@@ -108,6 +116,15 @@ impl Scope {
                 .bytes()
                 .any(|b| b.is_ascii_uppercase())
             && match &self.permission {
+                Permission::GithubRest {
+                    method,
+                    path,
+                    right,
+                } => {
+                    self.generation.is_some()
+                        && intent::github_route(&self.repository, method, path)
+                        && intent::level(right).is_some()
+                }
                 Permission::Github { .. }
                 | Permission::Aws { .. }
                 | Permission::NomadAcl { .. } => self
@@ -318,6 +335,22 @@ pub(super) async fn authorized(
             }
             id
         }
+        Action::GithubRest {
+            method,
+            path,
+            right,
+        } => {
+            let mut id = None;
+            for selected in right.split(',') {
+                let permission = Permission::GithubRest {
+                    method: method.clone(),
+                    path: path.clone(),
+                    right: selected.to_owned(),
+                };
+                id = require(&|p| *p == permission)?;
+            }
+            id
+        }
         Action::Fetch {} => require(&|p| matches!(p, Permission::Fetch {}))?,
         Action::Push {} => require(&|p| matches!(p, Permission::Push { .. }))?,
         Action::Commit {} => require(&|p| matches!(p, Permission::Commit {}))?,
@@ -377,7 +410,7 @@ pub(super) async fn github_scope(
 
 pub(super) fn github_right(action: &Action) -> Option<&str> {
     match action {
-        Action::Github { right, .. } => Some(right),
+        Action::GithubRest { right, .. } | Action::Github { right, .. } => Some(right),
         Action::Fetch {} => Some("contents:read"),
         Action::Push {} => Some("contents:write"),
         Action::Aws { .. }
@@ -463,7 +496,10 @@ pub(super) async fn destination(state: &AppState, intent: &Intent) -> Result<Str
             let key = backend.commit_signing_key_of_its_own().await?;
             Ok(key.policy()?.destination_digest())
         }
-        github @ (Action::Github { .. } | Action::Fetch {} | Action::Push {}) => {
+        github @ (Action::GithubRest { .. }
+        | Action::Github { .. }
+        | Action::Fetch {}
+        | Action::Push {}) => {
             let owner = intent.repository.owner();
             let right = github_right(github).ok_or(Failure::Denied)?;
             let wanted = PermissionSet::parse(right).map_err(|_| Failure::Denied)?;
