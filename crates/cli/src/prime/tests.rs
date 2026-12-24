@@ -280,7 +280,9 @@ async fn broker_unreachable_prints_rules_and_exits_0() {
     assert!(brief.contains(&format!("\n{UNREACHABLE}\n")), "{brief}");
 }
 
-#[tokio::test]
+/// The paused clock moves on only once the setup is done and nothing but the broker is
+/// waited for, so the limit always ends the wait for the broker.
+#[tokio::test(start_paused = true)]
 async fn broker_hangs_returns_within_timeout() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
@@ -291,14 +293,14 @@ async fn broker_hangs_returns_within_timeout() {
             held.push(conn);
         }
     });
-    // A short limit keeps the test quick; the command finishing at all is the check.
+    // Shorter than the client's own limits; the command finishing at all is the check.
     let setup = ready(&url);
     let text = output(|| setup, None, false, Duration::from_millis(100))
         .await
         .0;
     assert_all_rules(&text);
     assert!(text.contains(&format!("\n{TIMED_OUT}\n")), "{text}");
-    assert!(TIMED_OUT.contains("within 3 s") && TIMED_OUT.contains("warden doctor"));
+    assert!(TIMED_OUT.contains("more than 3 s") && TIMED_OUT.contains("warden doctor"));
 }
 
 /// As when the Keychain asks someone at the Mac first: the limit includes the key.

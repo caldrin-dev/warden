@@ -29,8 +29,8 @@ const NOT_SET_UP: &str =
     "warden is installed here but not set up: `warden login` has not been run.";
 const UNREACHABLE: &str =
     "warden: the broker cannot be reached: run `warden doctor`, and do not go around it.";
-const TIMED_OUT: &str =
-    "warden: the broker did not answer within 3 s: run `warden doctor`, and do not go around it.";
+const TIMED_OUT: &str = "warden: reading this agent's key and asking the broker took more than 3 s: run `warden \
+     doctor`, and do not go around it.";
 const BROKER_ERROR: &str = "warden: the broker cannot read its policy now: run `warden doctor`, \
                             and do not go around it.";
 const REFUSED: &str = "warden: the broker refused this agent's call or gave an answer this CLI \
