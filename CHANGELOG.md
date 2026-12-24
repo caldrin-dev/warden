@@ -13,6 +13,8 @@ All notable changes to this project are recorded here. The format follows
 - Native controllers can request status or dispatch for one configured Nomad
   job over mutual TLS. The broker keeps the ACL token and accepts no job
   specification or dispatch parameters. Disabled until configured.
+- Use `WARDEN_PROFILE` to run separately enrolled signing agents in parallel
+  on one host. Each has its own login, grant records and token cache.
 
 ## [0.30.0] - 2026-12-24
 
