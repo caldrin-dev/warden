@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The CLI's archive holds the Claude Code plugin, and Homebrew installs it, in
+  `$(brew --prefix warden)/share/warden/claude-plugin`. An account can load its hooks from there
+  rather than from a checkout, and `brew upgrade` updates them. `docs/agent-usage.md` says how to
+  switch and how to go back.
+
 ### Changed
 
 - A server that finds a database used by a later version of warden says so, and what to do. Before,

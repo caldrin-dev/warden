@@ -1564,6 +1564,57 @@ settings. [The plugin's README](../plugins/warden/README.md) says what it holds
 and what happens when `warden` is missing or too old (a `warden` older than 0.9.0 blocks
 every Bash call, so upgrade it).
 
+#### The plugin from Homebrew
+
+Releases after 0.29.0 also hold the plugin in the CLI's archive, and Homebrew
+installs it as a marketplace of its own, in
+`$(brew --prefix warden)/share/warden/claude-plugin`. On Apple silicon that is
+`/opt/homebrew/opt/warden/share/warden/claude-plugin`. The path is the same from one
+release to the next. An account that loads the plugin from there runs the hooks of
+the installed release, and `brew upgrade` updates them with `warden`.
+
+Use it instead of a checkout of this repository. A plugin loaded from a checkout
+changes with the checkout, so an agent that may write there could change the hooks
+that run in other sessions.
+
+First check that the folder is there. Then point the account at it:
+
+```sh
+plugin="$(brew --prefix warden)/share/warden/claude-plugin"
+ls "$plugin/.claude-plugin/marketplace.json"
+claude plugin marketplace add "$plugin" --scope user
+claude plugin list --json |
+  jq '.[] | select(.id == "warden@warden") | {readFromFolder, enabled, errors}'
+```
+
+If the last command prints nothing, the plugin is not installed yet: run
+`claude plugin install warden@warden --scope user`, then check again. `readFromFolder`
+must be in the Homebrew folder, with no `errors`. The new marketplace
+replaces the old one, because both are named `warden`, and an installed plugin stays
+turned on or off as it was: `claude plugin enable warden@warden` turns it on. For an
+account with its own configuration folder, put `CLAUDE_CONFIG_DIR=<folder>` before each
+`claude`. Accounts that share a `plugins` folder and a `settings.json` count as one.
+Restart the sessions that are already open.
+
+After that, do not run `warden setup claude` for this account, also not after an
+upgrade: it points the marketplace at GitHub again.
+
+To go back, point the marketplace at its earlier place, then restart open sessions:
+
+- the release tag on GitHub: `warden setup claude`
+- a checkout: `claude plugin marketplace add <checkout> --scope user`
+
+**Go back before you uninstall `warden` or install a release without the folder**
+(0.29.0 and older). When the folder is missing, warden's guard is off:
+
+- A new session starts without the plugin. It gets no brief and no command is checked,
+  and Claude Code may say nothing about it. `claude plugin list` shows an error.
+- In a session that is already open, the hooks fail. Claude Code 2.1.358 warns that a
+  hook gave no usable answer and runs the command unchecked. Another version may
+  refuse the command instead. Put the folder back or restart the session.
+
+#### The key the hooks use
+
 The session-start hook calls the broker, as `warden prime --brief` does: use a
 key that signs without a prompt, or a key that prompts would prompt at every
 session start.

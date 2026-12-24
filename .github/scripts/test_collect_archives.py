@@ -2,7 +2,9 @@
 
 import contextlib
 import io
+import json
 import re
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -121,6 +123,16 @@ class CheckArchive(unittest.TestCase):
         write_archive(path, "warden-demo-1.2.3-linux-amd64", names)
         self.refuses(path, "should hold")
 
+    def test_refuses_a_cli_archive_without_a_plugin_file(self) -> None:
+        """Homebrew would install a plugin that does not load, or that has no hooks."""
+        path = self.dir / "warden-1.2.3-linux-amd64.tar.gz"
+        for missing in collect_archives.PLUGIN_FILES:
+            with self.subTest(missing=missing):
+                names = [name for name in files_of("cli") if name != f"claude-plugin/{missing}"]
+                write_archive(path, "warden-1.2.3-linux-amd64", names)
+                with self.assertRaisesRegex(ArchiveError, "should hold"):
+                    check_archive(path, "cli", VERSION, "linux-amd64")
+
     def test_refuses_an_extra_file(self) -> None:
         """Publishing an archive would ship anything else in it."""
         path = self.dir / "warden-demo-1.2.3-linux-amd64.tar.gz"
@@ -159,6 +171,47 @@ class CheckArchive(unittest.TestCase):
         path = self.dir / "warden-demo-1.2.3-linux-amd64.tar.gz"
         path.write_text("not an archive")
         self.refuses(path, "cannot be read")
+
+
+class Plugin(unittest.TestCase):
+    """The packaged marketplace has no checkout beside it, so it must be complete."""
+
+    def test_packages_every_file_of_the_marketplace(self) -> None:
+        """A file added to the plugin must reach the archive, and nothing else may."""
+        tracked = subprocess.run(
+            ["git", "ls-files", "-z", "--", ".claude-plugin", "plugins"],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertEqual(
+            sorted(collect_archives.PLUGIN_FILES), sorted(tracked.rstrip("\0").split("\0"))
+        )
+
+    def test_the_packaging_script_names_the_same_files(self) -> None:
+        """The archive check would otherwise refuse the build, on a slower job."""
+        script = (ROOT / "scripts/package-binary.sh").read_text()
+        found = re.search(r"plugin_files=\(\n(.*?)\n *\)", script, re.DOTALL)
+        self.assertIsNotNone(found)
+        self.assertEqual(sorted(found[1].split()), sorted(collect_archives.PLUGIN_FILES))
+
+    def test_the_marketplace_finds_its_plugin_inside_the_package(self) -> None:
+        """Its source is a path below the marketplace, with a manifest and hooks there."""
+        marketplace = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text())
+        for plugin in marketplace["plugins"]:
+            source = plugin["source"].removeprefix("./")
+            for file in (".claude-plugin/plugin.json", "hooks/hooks.json"):
+                self.assertIn(f"{source}/{file}", collect_archives.PLUGIN_FILES)
+
+    def test_the_hooks_run_only_the_installed_warden(self) -> None:
+        """A path in a hook could name a file that the package does not hold."""
+        events = json.loads((ROOT / "plugins/warden/hooks/hooks.json").read_text())["hooks"]
+        groups = [group for event in events.values() for group in event]
+        commands = [hook["command"] for group in groups for hook in group["hooks"]]
+        self.assertTrue(commands)
+        for command in commands:
+            self.assertRegex(command, r"\Awarden hook [a-z-]+\Z")
 
 
 class Collect(unittest.TestCase):
