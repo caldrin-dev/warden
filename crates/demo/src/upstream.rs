@@ -4,6 +4,7 @@
 //! that does not change for a demo. Its throwaway CA is pinned in the secret's
 //! policy, exactly as a real item can pin one.
 
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
@@ -34,7 +35,8 @@ pub(crate) struct Target {
 
 impl Target {
     /// A fresh CA, certificate and token, for `origin`, which must be on
-    /// `localhost`, the name the certificate holds.
+    /// `127.0.0.1`, the address the certificate holds. Not `localhost`: that
+    /// can also mean `::1`, where another program may have the same port.
     pub(crate) fn generate(origin: Url) -> Result<Self> {
         let (ca_pem, chain, key) = certificates()?;
         let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
@@ -135,7 +137,7 @@ fn certificates() -> Result<(String, Vec<CertificateDer<'static>>, PrivateKeyDer
     let ca = ca_params.self_signed(&ca_key)?;
     let issuer = Issuer::new(ca_params, ca_key);
 
-    let leaf_params = CertificateParams::new(vec!["localhost".to_owned()])?;
+    let leaf_params = CertificateParams::new(vec![Ipv4Addr::LOCALHOST.to_string()])?;
     let leaf_key = KeyPair::generate()?;
     let leaf = leaf_params.signed_by(&leaf_key, &issuer)?;
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));

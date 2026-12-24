@@ -31,6 +31,7 @@ http.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 rcgen.workspace = true
+rustix = { workspace = true, features = ["net"] }
 serde_json.workspace = true
 sqlx.workspace = true
 ssh-key.workspace = true
@@ -42,6 +43,3 @@ url.workspace = true
 warden-broker.workspace = true
 warden-broker-proto.workspace = true
 zeroize.workspace = true
-
-[dev-dependencies]
-rustix.workspace = true
