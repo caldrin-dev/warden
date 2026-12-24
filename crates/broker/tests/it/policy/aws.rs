@@ -11,6 +11,37 @@ fn issuer() -> Value {
     ]})
 }
 
+pub(crate) async fn regional(
+    upstream: &warden_broker::testkit::HttpsUpstream,
+    body: bool,
+) -> (
+    wiremock::MockServer,
+    warden_broker::policy::OnePasswordConnect,
+) {
+    let server = connect_mock().await;
+    let mut role = target();
+    if body {
+        role["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"label":"return_body","value":"yes"}));
+    }
+    role["fields"][2] = json!({"label":"custom","value":"allow"});
+    role["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"label":"service","value":"ec2"}));
+    role["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"label":"sensitive","value":"yes"}));
+    mount_items(&server,&json!([{"id":"source","title":"issuer","tags":["warden:aws"]},{"id":"target","title":"build","tags":["warden:aws-target"]}])).await;
+    mount_item(&server, "source", &issuer()).await;
+    mount_item(&server, "target", &role).await;
+    let connect = backend(&server).with_aws_fixture(upstream);
+    (server, connect)
+}
+
 fn target() -> Value {
     json!({"id":"target","title":"build","tags":["warden:aws-target"],"fields":[
         {"label":"role_arn","value":"arn:aws:iam::111122223333:role/ops/build"},

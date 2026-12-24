@@ -75,6 +75,15 @@ enum Selection {
     },
 }
 
+pub(super) fn aws_rights(r: &intent::AwsRequest) -> Result<Vec<Permission>, Failure> {
+    Selection::Aws {
+        target: r.target.clone(),
+        actions: r.actions.clone(),
+        resource: r.resource.clone(),
+    }
+    .expand()
+}
+
 impl Selection {
     fn expand(self) -> Result<Vec<Permission>, Failure> {
         let ordered = |rights: &[String]| {

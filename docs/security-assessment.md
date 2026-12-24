@@ -1,5 +1,10 @@
 # Security assessment
 
+**2026-12-24, AWS calls.** A configured controller can use STS to perform
+one role-limited operation. The issuer and session stay in the broker.
+Treat the role's upstream privileges as the maximum impact of a compromised
+controller. Revocation does not roll back effects at the service.
+
 **2026-12-24, AWS configuration.** Doctor can now inspect a dedicated
 source key in Connect. Secrets remain in wiped buffers. The broker reads
 policy structure locally and does not test or grant AWS access during
