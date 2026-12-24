@@ -33,8 +33,10 @@
 //! something, whoever that is, and when it goes through a macOS volume mounted without
 //! ownership, where the owners read mean nothing. `NFSv4` lists on Linux are not read (a
 //! directory that has one is not taken for private), nor is what a file server enforces on
-//! its own, nor whether root shows a directory in a second place with a bind mount. All of
-//! this says nothing about later either: warden does not watch those directories.
+//! its own, nor whether root or the user shows a directory in a second place (a bind mount, a
+//! container's volume, an export), nor whether a process has had a directory open since
+//! before the one above it was made private. All of this says nothing about later either:
+//! warden does not watch those directories.
 //!
 //! [`problem`] is what `warden doctor` says of a path recorded earlier.
 
@@ -211,7 +213,8 @@ fn read_entry(path: &Path) -> Option<Entry> {
         acl: acl::read(path)?,
         #[cfg(target_os = "linux")]
         mount: mount_of(path),
-        // macOS has no bind mounts, so the device tells.
+        // macOS has no bind mounts, so the device tells. Only its system and data volumes
+        // share one, and they are one tree.
         #[cfg(target_os = "macos")]
         mount: Some(meta.dev()),
     })
