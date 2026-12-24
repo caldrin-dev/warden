@@ -1,5 +1,9 @@
 # Security assessment
 
+**2026-12-24, release 0.30.0.** This release holds the changes that the entries after that of 0.29.0
+describe: doctor can ask GitHub whether the Apps and the release protection are set up right, and
+Homebrew installs the Claude Code plugin with the CLI. The ratings are those of the table below.
+
 **2026-12-24, doctor asks GitHub on request.** `warden-server doctor --check-github` finds a GitHub App,
 the agents' or the release one, that covers every repository, a missing signers entry and an
 unprotected release tag, which nothing checked before. It mints read-only tokens, uses none that GitHub

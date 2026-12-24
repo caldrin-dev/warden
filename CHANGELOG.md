@@ -6,6 +6,14 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-24
+
+This release has no migration, and 0.29.0 can open its data again. From a version before 0.29.0, first
+read [Upgrading](https://github.com/caldrin-dev/warden/blob/v0.30.0/docs/upgrading.md).
+
+**If you use the Claude Code plugin from GitHub,** run `warden setup claude` after upgrading the CLI: with a current
+Claude Code, earlier versions of that command failed, and the plugin stayed at an older version.
+
 ### Added
 
 - `warden-server doctor --check-github` asks GitHub, with reads only, whether it accepts the Apps,
