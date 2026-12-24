@@ -60,7 +60,7 @@ pub(in crate::policy) struct SecretField {
     pub(in crate::policy) value: Option<Zeroizing<String>>,
 }
 
-fn secret_string<'de, D: serde::Deserializer<'de>>(
+pub(super) fn secret_string<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<Zeroizing<String>>, D::Error> {
     Ok(Option::<String>::deserialize(d)?.map(Zeroizing::new))

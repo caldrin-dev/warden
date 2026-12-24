@@ -38,6 +38,7 @@ const MIN_CREDENTIAL_CHARS: usize = 12;
 const CA_FIELD_ID: &str = "private_key";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+mod catalog;
 mod item_probe;
 mod items;
 mod listing;
@@ -232,12 +233,13 @@ fn titled_among(
 /// up), and it is resolved again sooner when Connect stops knowing it (the vault was
 /// recreated).
 pub struct OnePasswordConnect {
+    catalog: Option<Box<catalog::Catalog>>,
     request_all: Option<Box<crate::github_app::GithubApi>>,
     client: reqwest::Client,
     base: Url,
     token: SecretString,
     vault: String,
-    vault_id: VaultId,
+    vault_id: Box<VaultId>,
 }
 
 impl OnePasswordConnect {
@@ -256,12 +258,13 @@ impl OnePasswordConnect {
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
         Ok(Self {
+            catalog: None,
             request_all: None,
             client,
             base: url,
             token,
             vault,
-            vault_id: VaultId::default(),
+            vault_id: Box::default(),
         })
     }
 
@@ -328,6 +331,9 @@ impl OnePasswordConnect {
     /// Otherwise (same id, or a second 404) the 404 is reported as it is, so
     /// a vault that is truly gone fails closed without a retry loop.
     async fn vault_bytes(&self, tail: &[&str]) -> Result<Zeroizing<Vec<u8>>, PolicyError> {
+        if let Some(catalog) = &self.catalog {
+            return catalog.read(self, tail).await;
+        }
         let mut vault_id = self.vault_id().await?;
         for retry in [true, false] {
             let mut segments = vec!["v1", "vaults", vault_id.as_str()];
