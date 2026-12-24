@@ -9,7 +9,9 @@ use url::form_urlencoded;
 
 use super::{clock_wrong_page, no_page, pages};
 use crate::AppState;
-use crate::requests::{ALL_REPOSITORIES, Choice, LEAVE_ONE, NOT_ASKED, ONLY_GITHUB, RequestError};
+use crate::requests::{
+    ALL_REPOSITORIES, Choice, LEAVE_ONE, NOT_ASKED, NOT_RESOLVED, ONLY_GITHUB, RequestError,
+};
 
 /// Why an address that does not hold a choice in the form the choose page sends is refused.
 const MALFORMED: &str = "the address of this page does not hold a choice warden can read";
@@ -57,7 +59,10 @@ pub(super) fn choice_in(query: Option<&str>) -> Result<Option<Choice>, &'static 
 /// Whether a request refused for `why` was refused because of the choice, and not for
 /// something that holds without one.
 pub(super) fn is_about_choice(why: &str) -> bool {
-    matches!(why, LEAVE_ONE | NOT_ASKED | ALL_REPOSITORIES | ONLY_GITHUB)
+    matches!(
+        why,
+        LEAVE_ONE | NOT_ASKED | ALL_REPOSITORIES | NOT_RESOLVED | ONLY_GITHUB
+    )
 }
 
 /// The page that says `why` the choice in the address, `choice` if it could be read, was

@@ -14,8 +14,9 @@ ALTER TABLE github_permissions ADD COLUMN left_out TEXT NOT NULL DEFAULT '';
 --
 -- `permissions` and `extras` are in their written form and `repository_ids` is a JSON
 -- array: a grant that differs from them is refused. `withheld` is what the agent is
--- told it did not get, in JSON. The first three are null for an API request, and
--- `extras` also for a GitHub token grant left with none.
+-- told it did not get, in JSON. Only GitHub token requests have a row: `extras` is null
+-- when none was left. The other two may be null so that another kind of request can use
+-- this table, and a null one refuses a GitHub token grant.
 CREATE TABLE trimmed_approvals (
     request_id     TEXT PRIMARY KEY REFERENCES requests(id),
     permissions    TEXT,

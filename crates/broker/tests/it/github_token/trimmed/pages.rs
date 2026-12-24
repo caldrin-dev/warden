@@ -4,7 +4,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
 use url::form_urlencoded::Serializer;
-use warden_broker::requests::{ALL_REPOSITORIES, LEAVE_ONE, NOT_ASKED};
+use warden_broker::requests::{ALL_REPOSITORIES, LEAVE_ONE, NOT_ASKED, Resolution};
 use warden_broker::testkit::TestBroker;
 use warden_broker_proto::Window;
 
@@ -190,6 +190,26 @@ async fn what_is_not_about_the_choice_is_said_the_same_with_one_in_the_address()
         assert_eq!(with.status, without.status, "{query}: {}", with.body);
         assert_eq!(with.body, without.body, "{query}");
     }
+}
+
+#[tokio::test]
+async fn a_choice_from_a_request_with_a_repository_out_of_reach_leads_back_to_it() {
+    let asked = Asked::new().await;
+    sqlx::query("UPDATE github_repositories SET resolution = ?")
+        .bind(serde_json::to_string(&Resolution::NotAccessible).unwrap())
+        .execute(&asked.broker.state().pool)
+        .await
+        .unwrap();
+    let path = format!("/approve/{}?trim=1&r=1&p=contents:write", asked.token);
+    let page = asked.broker.get(&path).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    assert!(
+        page.body.contains("nothing can be left out"),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("Back to the request"), "{}", page.body);
+    assert!(!page.body.contains("Choose again"), "{}", page.body);
 }
 
 #[tokio::test]

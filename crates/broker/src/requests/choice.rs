@@ -26,8 +26,8 @@ pub const NOT_ASKED: &str = "the choice names something this request did not ask
 pub const ALL_REPOSITORIES: &str = "this agent's warden cannot use a grant with fewer repositories";
 
 /// Why a choice is refused while the repositories are not all known.
-const NOT_RESOLVED: &str = "nothing can be left out of this request: the App cannot reach every \
-                            repository it names";
+pub(crate) const NOT_RESOLVED: &str = "nothing can be left out of this request: the App cannot \
+                                       reach every repository it names";
 
 /// Why a request of another kind is not approved in part.
 pub(crate) const ONLY_GITHUB: &str = "only a GitHub token request can be approved in part";

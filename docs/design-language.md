@@ -86,7 +86,7 @@ WCAG AA contrast in both modes.
   "3 of the 10 repositories asked for", "Fewer permissions than asked for", or "3 of the 10
   repositories asked for, with fewer permissions". A name moves to the next line whole, and
   breaks only when it is longer than a line. A decision takes away what is said of denying,
-  and a denial the panel too.
+  and a denial the panel too. The chip stays with the list it describes.
 - **Choice rows** (`.choice`): on the page "Choose what to allow", one row for each repository and
   permission, at least 44 px high with a `--line` divider above. The whole row is the label of its 24 px
   checkbox. Permissions keep their marks, and a line under the name says what a sensitive one

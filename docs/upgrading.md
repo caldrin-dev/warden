@@ -25,8 +25,8 @@ This is about the release after 0.28.0. If you come from an older version, also 
 - **Migrations 0021 and 0022 are one-way.** 0021 adds the count of unused time, and 0022 the record of what
   you left out. 0.28.0 cannot open the database after them. It also
   refuses an audit log that holds the new entry type `github_grant_unused_ended`, or the new fields
-  `repository_ids`, `asked_permissions` and `asked_repository_ids` that each GitHub token
-  approval writes. Back up warden's
+  `repository_ids`, `asked_permissions` and `asked_repository_ids` that each approval of a
+  GitHub token request with your passkey writes. Back up warden's
   whole data directory, with warden stopped, before the upgrade. To go back, restore all of it, as
   [Audit entries](#audit-entries) says.
 - The server and the CLI can be upgraded in either order. An older CLI also asks for a new grant,
