@@ -307,18 +307,18 @@ async fn untrusted_cert_refused_without_ca_pem() {
     // The right CA, but a name the certificate does not cover: the host
     // name is always verified.
     let s = setup_with(ProxyLimits::default(), |p| {
-        let ip = p
+        let named = p
             .origin
             .ascii_serialization()
-            .replace("localhost", "127.0.0.1");
-        p.origin = url::Url::parse(&ip).unwrap().origin();
+            .replace("127.0.0.1", "localhost");
+        p.origin = url::Url::parse(&named).unwrap().origin();
     })
     .await;
-    let ip_url = s
+    let named_url = s
         .upstream
         .url("/v1/hello")
-        .replace("localhost", "127.0.0.1");
-    let resp = call_as(&s.broker, &s.key, &s.grant, "GET", &ip_url, None).await;
+        .replace("127.0.0.1", "localhost");
+    let resp = call_as(&s.broker, &s.key, &s.grant, "GET", &named_url, None).await;
     assert_eq!(resp.status, StatusCode::BAD_GATEWAY, "{}", resp.body);
     assert_eq!(resp.body, r#"{"error":"upstream unreachable"}"#);
     assert!(s.upstream.received().is_empty());
