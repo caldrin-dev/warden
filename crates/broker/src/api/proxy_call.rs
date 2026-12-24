@@ -286,7 +286,7 @@ async fn call(
     record: &mut CallRecord,
 ) -> Result<ProxyResponse, Failure> {
     let exact: bool = sqlx::query_scalar(
-        "SELECT r.device_read FROM requests r JOIN grants g ON g.request_id=r.id
+        "SELECT r.device_read = 1 FROM requests r JOIN grants g ON g.request_id=r.id
                  WHERE g.id=$1 AND g.agent=$2",
     )
     .bind(grant_id.as_str())

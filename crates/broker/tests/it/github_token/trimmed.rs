@@ -453,7 +453,7 @@ async fn no_grant_is_stored_without_its_record() {
     let begun = asked.begin(&choice(&[1], &["contents:write"])).await;
     sqlx::query(
         "CREATE TRIGGER refuse_trim BEFORE INSERT ON trimmed_approvals \
-         BEGIN SELECT RAISE(ABORT, 'refused by the test'); END",
+         FOR EACH ROW EXECUTE FUNCTION test_refuse()",
     )
     .execute(&asked.broker.state().pool)
     .await

@@ -171,7 +171,7 @@ async fn a_running_server_does_not_ask_the_database_whether_the_owner_was_told()
     // The first check is the server's start, which reads the database.
     assert_eq!(rung_after_check(&broker).await, 0);
     let now = broker.state().clock.now();
-    sqlx::query("INSERT OR REPLACE INTO audit_notices VALUES ('refused', $1, $1, 1)")
+    sqlx::query("INSERT INTO audit_notices VALUES ('refused', $1, $1, 1) ON CONFLICT (trouble) DO UPDATE SET began_at=$1, tried_at=$1, delivered=1")
         .bind(now)
         .execute(&broker.state().pool)
         .await
@@ -262,11 +262,12 @@ async fn a_whole_log_ends_what_the_database_holds() {
         .await
         .unwrap();
     assert_eq!(rung_after_check(&broker).await, 0);
-    let left: Vec<(Option<i64>, Option<i64>, bool)> =
-        sqlx::query_as("SELECT began_at, tried_at, delivered FROM audit_notices ORDER BY trouble")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
+    let left: Vec<(Option<i64>, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT began_at, tried_at, delivered = 1 FROM audit_notices ORDER BY trouble",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     assert_eq!(left, [(None, Some(6), false), (None, Some(8), false)]);
 }
 
@@ -276,13 +277,17 @@ async fn a_notice_that_cannot_be_read_is_not_overwritten() {
     let (broker, whole) = broker().await;
     let pool = &broker.state().pool;
     // Text in place of a time fails the read, not a write.
+    sqlx::query("ALTER TABLE audit_notices ALTER COLUMN began_at TYPE text")
+        .execute(pool)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO audit_notices VALUES ('refused', 'unreadable', $1, 1)")
         .bind(broker.state().clock.now())
         .execute(pool)
         .await
         .unwrap();
     assert_eq!(rung_after_check(&broker).await, 0);
-    sqlx::query("UPDATE audit_notices SET began_at = NULL")
+    sqlx::query("ALTER TABLE audit_notices ALTER COLUMN began_at TYPE bigint USING NULL::bigint")
         .execute(pool)
         .await
         .unwrap();
@@ -346,7 +351,9 @@ impl Notifier for Owner {
 
 /// Without this table, no notice can be stored.
 const DROP_TABLE: &str = "DROP TABLE audit_notices";
-const CREATE_TABLE: &str = include_str!("../../migrations/0019_audit_notices.sql");
+const CREATE_TABLE: &str = "CREATE TABLE audit_notices (
+    trouble text PRIMARY KEY CHECK (trouble IN ('refused','unavailable')),
+    began_at bigint, tried_at bigint, delivered bigint NOT NULL CHECK (delivered IN (0,1)))";
 
 /// A clock that moves by some seconds before each reading, as time passes between two.
 struct Passing<'a>(&'a ManualClock, i64);
@@ -547,7 +554,11 @@ async fn the_owner_is_told_however_long_the_database_takes() {
 async fn a_store_that_came_too_late_does_not_replace_a_newer_one() {
     let start = Start::new().await;
     start.make_refused();
-    let writing = start.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let mut writing = start.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE audit_notices IN SHARE MODE")
+        .execute(&mut *writing)
+        .await
+        .unwrap();
     *start.owner.writing.lock().unwrap() = Some(writing);
     assert_eq!(start.run(async |_| ()).await, (false, 0));
     assert_eq!(start.told(), 1);
@@ -556,7 +567,7 @@ async fn a_store_that_came_too_late_does_not_replace_a_newer_one() {
     for _ in 0..start.pool.options().get_max_connections() {
         all.push(start.pool.acquire().await.unwrap());
     }
-    let delivered: bool = sqlx::query_scalar("SELECT delivered FROM audit_notices")
+    let delivered: bool = sqlx::query_scalar("SELECT delivered = 1 FROM audit_notices")
         .fetch_one(&mut *all[0])
         .await
         .unwrap();

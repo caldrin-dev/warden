@@ -112,6 +112,10 @@ impl UnreadableGrant {
 }
 
 fn read_active(row: &PgRow) -> Result<ActiveGrant, RequestError> {
+    let not_after = row.try_get("not_after")?;
+    if is_unusable(not_after) {
+        return Err(RequestError::Corrupt("invalid grant expiry".to_owned()));
+    }
     let body: String = row.try_get("body")?;
     let view: String = row.try_get("view")?;
     let view = super::stored_view(&view)?;
@@ -131,7 +135,7 @@ fn read_active(row: &PgRow) -> Result<ActiveGrant, RequestError> {
         access: view.access,
         withheld,
         not_before: row.try_get("not_before")?,
-        not_after: row.try_get("not_after")?,
+        not_after,
         auto_approved: row.try_get("auto_approved")?,
         automatic_rule: row
             .try_get::<Option<String>, _>("rule_id")?
@@ -283,15 +287,11 @@ impl Requests {
     pub async fn active_grants(&self) -> Result<ActiveGrants, RequestError> {
         let now = self.clock.now();
         let wrong = is_unusable(now);
-        // SQLite takes a negative limit as none.
-        let limit = if wrong {
-            i64::from(LISTED_BY_WRONG_CLOCK)
-        } else {
-            -1
-        };
+        // PostgreSQL treats a NULL limit as unbounded.
+        let limit = wrong.then_some(i64::from(LISTED_BY_WRONG_CLOCK));
         let mut rows = sqlx::query(
             "SELECT g.id, g.agent, g.not_before, g.not_after, g.view, r.body, r.fingerprint, d.rule_id, \
-                         (r.device_read OR r.approval_token_hash LIKE 'automatic:%') AS auto_approved, \
+                         (r.device_read = 1 OR r.approval_token_hash LIKE 'automatic:%') AS auto_approved, \
                          s.tag_claimed_at, s.manifest_claimed_at, s.publish_claimed_at, t.withheld \
                          FROM grants g LEFT JOIN requests r ON r.id = g.request_id \
                          LEFT JOIN trimmed_approvals t ON t.request_id = g.request_id \

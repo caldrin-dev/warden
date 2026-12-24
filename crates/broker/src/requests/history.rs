@@ -278,12 +278,17 @@ where
 }
 
 fn read_limited(row: &PgRow, id: i64) -> Result<Limited, RequestError> {
+    let rate: i64 = row.try_get("rate")?;
+    let pending: i64 = row.try_get("pending")?;
+    if rate < 0 || pending < 0 {
+        return Err(RequestError::Internal("negative request count"));
+    }
     Ok(Limited {
         id,
         agent: parse(row, "agent")?,
         created_at: row.try_get("created_at")?,
-        pending: row.try_get("pending")?,
-        rate: row.try_get("rate")?,
+        pending,
+        rate,
     })
 }
 

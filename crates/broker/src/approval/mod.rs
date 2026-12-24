@@ -533,8 +533,7 @@ async fn grants_page(State(state): State<AppState>) -> Response {
                 }
                 Err(e) => return internal_page("saved rules", &e),
             };
-            // A value that is not text, in a damaged database, is NULL here. It matches no
-            // request.
+            // Reapply enrollment validation before displaying stored device destinations.
             let reads = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
                 "SELECT a.name, d.secret, d.url
                  FROM device_reads d JOIN agent_identities a ON a.name = d.agent
@@ -547,7 +546,14 @@ async fn grants_page(State(state): State<AppState>) -> Response {
                 Ok(reads) => {
                     let reads: Vec<_> = reads
                         .into_iter()
-                        .map(|(agent, secret, url)| (agent, secret.zip(url)))
+                        .map(|(agent, secret, url)| {
+                            let read = secret.zip(url).filter(|(name, url)| {
+                                format!("{name}={url}")
+                                    .parse::<crate::agents::DeviceRead>()
+                                    .is_ok()
+                            });
+                            (agent, read)
+                        })
                         .collect();
                     pages::automatic::with_device_reads(&rules, &reads)
                 }

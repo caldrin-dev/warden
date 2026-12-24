@@ -88,7 +88,7 @@ async fn an_agent_gets_its_other_pending_requests_when_one_is_damaged() {
     for sql in [
         "UPDATE requests SET body = 'planted' WHERE id = $1",
         "UPDATE requests SET fingerprint = 'planted' WHERE id = $1",
-        "UPDATE requests SET expires_at = 'planted' WHERE id = $1",
+        "UPDATE requests SET expires_at = 9223372036854775807 WHERE id = $1",
     ] {
         let (broker, key, [(damaged, _), (good, _)]) = two_of_one_agent().await;
         damage(&broker, sql, damaged.as_str()).await;

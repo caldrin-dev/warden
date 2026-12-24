@@ -585,7 +585,7 @@ async fn creating_a_request_holds_no_write_lock_while_the_log_waits() {
     let request = TestBroker::pi_request("restart the job", Window::M15);
     // Awaited entries: RequestCreated; the notice's Notified is left to a detached task.
     assert_no_write_lock_while_log_waits(&broker, 1, async move {
-        drop(requests.create(&bot, request).await);
+        drop(Box::pin(requests.create(&bot, request)).await);
     })
     .await;
 }
@@ -679,7 +679,7 @@ async fn a_refused_request_holds_no_write_lock_while_the_log_waits() {
     let refused = TestBroker::api_request("github", "list issues", Window::M15);
     // Awaited entries: RequestLimited and LimitNotified.
     assert_no_write_lock_while_log_waits(&broker, 2, async move {
-        let got = requests.create(&bot, refused).await;
+        let got = Box::pin(requests.create(&bot, refused)).await;
         assert!(
             matches!(got, Err(RequestError::Limited(_))),
             "{:?}",

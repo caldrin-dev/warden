@@ -59,7 +59,7 @@ impl Deployment {
             ),
             (
                 format!("/v1/vaults/{VAULT_ID}/items/ca1"),
-                json!({"fields": [{"id": "private_key", "value": pem}]}),
+                json!({"id":"ca1","vault":{"id":VAULT_ID},"fields": [{"type":"CONCEALED","id": "private_key", "value": pem}]}),
             ),
         ];
         for (at, body) in routes {
@@ -93,6 +93,10 @@ impl Deployment {
             .env("WARDEN_OWNER_LOGIN", "owner@example.com")
             .env("WARDEN_OP_CONNECT_URL", self.connect.uri())
             .env("WARDEN_OP_CONNECT_TOKEN", TOKEN)
+            .env(
+                "WARDEN_CATALOG_REVISION",
+                "e682e5223ea2742426dea11f6e19522476d2140e19cdcce14c8caaf30dc559da",
+            )
             .env("WARDEN_NOTIFY", "ntfy")
             .env(
                 "WARDEN_NOTIFY_NTFY_URL",
@@ -173,7 +177,7 @@ async fn a_working_setup_exits_0_and_lists_what_only_the_owner_can_check() {
 
 /// No usable App, so that the real binary, which knows only the real GitHub, calls nobody.
 #[tokio::test(flavor = "multi_thread")]
-async fn check_github_reads_the_apps_from_connect_and_calls_nobody_without_one() {
+async fn check_github_ignores_unbound_apps_and_reports_a_missing_bound_key() {
     let deployment = Deployment::new().await;
     deployment.enroll_a_passkey().await;
     let doctor = || {
@@ -209,11 +213,8 @@ async fn check_github_reads_the_apps_from_connect_and_calls_nobody_without_one()
     }
     let (code, text) = doctor();
     assert_eq!(code, Some(1), "{text}");
-    assert!(line_of(&text, "github-app").starts_with("FAIL"), "{text}");
-    assert!(
-        line_of(&text, "github").starts_with("COULD NOT CHECK"),
-        "{text}"
-    );
+    assert!(line_of(&text, "ssh-ca").starts_with("FAIL"), "{text}");
+    assert!(line_of(&text, "github").starts_with("pass"), "{text}");
     assert!(text.contains("Did not call GitHub."), "{text}");
 }
 

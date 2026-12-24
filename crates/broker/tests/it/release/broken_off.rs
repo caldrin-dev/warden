@@ -135,8 +135,8 @@ async fn a_break_while_the_publish_waits_for_the_log_does_not_contradict_it() {
     execute(
         &h,
         "CREATE TRIGGER refuse BEFORE INSERT ON unwritten_audit \
-         WHEN NEW.event LIKE '%\"release_published_changed\"%' \
-         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+         FOR EACH ROW WHEN (NEW.event LIKE '%\"release_published_changed\"%') \
+         EXECUTE FUNCTION test_refuse()",
     )
     .await;
     let stall = h.broker.state().audit.stall_appends(|event| {

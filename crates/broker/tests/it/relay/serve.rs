@@ -11,6 +11,7 @@ use warden_broker::testkit::wait::HANG;
 
 /// A running `warden-server serve`, with the lines it has printed so far.
 struct Server {
+    _files: crate::local_backend_support::Files,
     child: tokio::process::Child,
     lines: mpsc::UnboundedReceiver<String>,
     output: Vec<String>,
@@ -56,6 +57,11 @@ impl Server {
     /// public address only if `relay_public` is set). Every listener binds
     /// port 0, so the server takes ports nothing else holds, and logs them.
     fn spawn(dir: &Path, relay_public: bool) -> Self {
+        let files = crate::local_backend_support::Files::new();
+        files.policy("");
+        if !dir.join("warden.db").exists() {
+            warden_broker::testkit::create_database(&dir.join("warden.db"));
+        }
         let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_warden-server"));
         // Only `cargo llvm-cov` sets this: without it, this process reports no coverage.
         cmd.arg("serve")
@@ -66,8 +72,9 @@ impl Server {
             .env("WARDEN_AUDIT_PATH", dir.join("audit.jsonl"))
             .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
             .env("WARDEN_OWNER_LOGIN", "alice@example.com")
-            .env("WARDEN_OP_CONNECT_URL", "http://127.0.0.1:9")
-            .env("WARDEN_OP_CONNECT_TOKEN", "unused")
+            .env("WARDEN_SECRET_BACKEND", "local")
+            .env("WARDEN_LOCAL_POLICY_FILE", &files.settings.policy_file)
+            .env("WARDEN_LOCAL_SECRETS_DIR", &files.settings.secrets_dir)
             .env("WARDEN_NOTIFY", "ntfy")
             .env("WARDEN_NOTIFY_NTFY_URL", "https://ntfy.invalid/warden")
             .env("WARDEN_API_LISTEN", "127.0.0.1:0")
@@ -87,6 +94,7 @@ impl Server {
         forward_lines(child.stdout.take().unwrap(), tx.clone());
         forward_lines(child.stderr.take().unwrap(), tx);
         Self {
+            _files: files,
             child,
             lines,
             output: Vec::new(),

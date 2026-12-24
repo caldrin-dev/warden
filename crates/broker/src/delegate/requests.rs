@@ -196,7 +196,7 @@ async fn bind_launch(tx: &mut Tx, name: &DelegateName, i: &Intent) -> Result<(),
     };
     let result=sqlx::query("INSERT INTO native_launches(delegate,generation,session,project,provider) VALUES($1,$2,$3,$4,$5)
             ON CONFLICT(delegate,generation) DO UPDATE SET generation=excluded.generation
-            WHERE session=excluded.session AND project=excluded.project AND provider=excluded.provider")
+            WHERE native_launches.session=excluded.session AND native_launches.project=excluded.project AND native_launches.provider=excluded.provider")
         .bind(name.as_str()).bind(&i.generation).bind(&i.session).bind(&i.project).bind(provider).execute(&mut **tx).await?;
     if result.rows_affected() != 1 {
         return Err(Failure::Conflict);

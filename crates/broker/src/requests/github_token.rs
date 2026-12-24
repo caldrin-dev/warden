@@ -105,6 +105,11 @@ impl StoredGithubGrant {
         let window: i64 = row.try_get("window_secs")?;
         let not_before: i64 = row.try_get("not_before")?;
         let not_after: i64 = row.try_get("not_after")?;
+        if not_before >= not_after || super::is_unusable(not_after) || window < 0 {
+            return Err(RequestError::Corrupt(
+                "invalid GitHub grant bounds".to_owned(),
+            ));
+        }
         let window_secs = [
             window,
             not_after.saturating_sub(not_before),
@@ -154,9 +159,9 @@ impl Requests {
         let taken = sqlx::query(
             "INSERT INTO github_token_mints (agent, mint_hour, mint_count) VALUES ($1, $2, 1) \
                          ON CONFLICT(agent) DO UPDATE SET \
-                         mint_count = CASE WHEN mint_hour = excluded.mint_hour THEN mint_count + 1 ELSE 1 END, \
+                         mint_count = CASE WHEN github_token_mints.mint_hour = excluded.mint_hour THEN github_token_mints.mint_count + 1 ELSE 1 END, \
                          mint_hour = excluded.mint_hour \
-                         WHERE mint_hour IS DISTINCT FROM excluded.mint_hour OR mint_count < $3",
+                         WHERE github_token_mints.mint_hour IS DISTINCT FROM excluded.mint_hour OR github_token_mints.mint_count < $3",
         )
         .bind(agent.as_str())
         .bind(self.clock.now().div_euclid(3600))

@@ -103,7 +103,7 @@ async fn access_lists_a_damaged_grant_and_can_end_it() {
             true,
         ),
         (
-            "UPDATE grants SET not_after = 'planted' WHERE id = $1",
+            "UPDATE grants SET not_after = 9223372036854775807 WHERE id = $1",
             true,
         ),
         (
@@ -144,7 +144,7 @@ async fn access_lists_a_damaged_grant_and_can_end_it() {
 async fn a_grant_with_a_damaged_id_ends_with_its_agent() {
     for sql in [
         "UPDATE grants SET id = 'planted' WHERE id = $1",
-        "UPDATE grants SET id = NULL WHERE id = $1",
+        "UPDATE grants SET id = '' WHERE id = $1",
     ] {
         let (broker, [damaged, good]) = two_grants().await;
         damage(&broker, sql, &damaged).await;
@@ -176,8 +176,8 @@ async fn a_grant_with_a_damaged_id_ends_with_its_agent() {
 #[tokio::test]
 async fn access_lists_a_damaged_device_read() {
     for sql in [
-        "UPDATE device_reads SET url = CAST(url AS BLOB) WHERE url = $1",
-        "UPDATE device_reads SET secret = CAST(secret AS BLOB) WHERE url = $1",
+        "UPDATE device_reads SET url = 'planted <b>' WHERE url = $1",
+        "UPDATE device_reads SET secret = 'planted <b>' WHERE url = $1",
     ] {
         let (broker, [grant, _]) = two_grants().await;
         let state = broker.state();
@@ -206,7 +206,7 @@ async fn pending_lists_a_damaged_request_and_can_deny_it() {
     for sql in [
         "UPDATE requests SET body = 'planted' WHERE id = $1",
         "UPDATE requests SET fingerprint = 'planted' WHERE id = $1",
-        "UPDATE requests SET expires_at = 'planted' WHERE id = $1",
+        "UPDATE requests SET agent = 'planted <b>' WHERE id = $1",
     ] {
         let (broker, [(damaged, _), (good, _)]) = two_pending().await;
         damage(&broker, sql, damaged.as_str()).await;
@@ -284,9 +284,8 @@ async fn store_limited(broker: &TestBroker, times: &[i64]) {
 #[tokio::test]
 async fn history_shows_the_other_limited_requests_when_one_is_damaged() {
     for sql in [
-        "UPDATE request_limit_history SET agent = 'planted <b>' WHERE id = $1",
-        "UPDATE request_limit_history SET created_at = 'planted' WHERE id = $1",
-        "UPDATE request_limit_history SET rate = 'planted' WHERE id = $1",
+        "UPDATE request_limit_history SET agent = 'planted <b>' WHERE id = $1::text::bigint",
+        "UPDATE request_limit_history SET rate = -1 WHERE id = $1::text::bigint",
     ] {
         let (broker, _, _) = pending().await;
         store_limited(&broker, &[100, 200, 300]).await;
@@ -303,15 +302,16 @@ async fn history_shows_the_other_limited_requests_when_one_is_damaged() {
 /// A page ends on a request whose time is damaged: the next one goes on from there, with
 /// each of the others on one of the two.
 #[tokio::test]
-async fn history_goes_on_from_a_request_with_a_damaged_time() {
+async fn history_goes_on_from_a_damaged_request_at_the_latest_time() {
     let (broker, [(damaged, _), (other, _)]) = two_pending().await;
-    let sql = "UPDATE requests SET created_at = 'planted' WHERE id = $1";
+    let sql =
+        "UPDATE requests SET created_at = 9223372036854775807, body = 'planted' WHERE id = $1";
     damage(&broker, sql, damaged.as_str()).await;
 
     let first = page(&broker, "/history").await;
     assert!(first.contains(damaged.as_str()), "{first}");
     assert!(first.contains("Unreadable"), "{first}");
-    // Text sorts after every number, so the damaged one comes first and the other after it.
+    // The largest timestamp comes first and the other after it.
     let next = page(&broker, &format!("/history?before={damaged}")).await;
     assert!(!next.contains("Unreadable"), "{next}");
     assert!(next.contains("list issues"), "{next}");
@@ -337,8 +337,8 @@ async fn only_grant(broker: &TestBroker) -> String {
 async fn removing_a_damaged_rule_ends_its_grant() {
     for (sql, revision) in [
         (
-            "UPDATE automatic_rules SET revision = 'planted' WHERE id = $1",
-            0,
+            "UPDATE automatic_rules SET revision = 9223372036854775807 WHERE id = $1",
+            i64::MAX,
         ),
         (
             "UPDATE automatic_rule_versions SET scope = 'planted' WHERE rule_id = $1",
@@ -379,7 +379,7 @@ async fn removing_a_rule_ends_its_grant_with_a_damaged_id() {
     for sql in [
         "UPDATE grants SET id = 'planted' WHERE id =
                  (SELECT grant_id FROM automatic_decisions WHERE rule_id = $1)",
-        "UPDATE grants SET id = NULL WHERE id =
+        "UPDATE grants SET id = '' WHERE id =
                  (SELECT grant_id FROM automatic_decisions WHERE rule_id = $1)",
     ] {
         let broker = TestBroker::new().await;
@@ -410,7 +410,7 @@ async fn a_damaged_agent_does_not_keep_the_rules_from_being_removed() {
     let request = TestBroker::pi_request("Check backups", Window::M15);
     let (_, rule) = enable(&broker, &key, &request).await;
     broker.add_agent("helper").await;
-    let sql = "UPDATE agents SET created_at = 'planted' WHERE name = $1";
+    let sql = "UPDATE agents SET name = 'planted <b>' WHERE name = $1";
     damage(&broker, sql, "helper").await;
 
     let shown = page(&broker, "/automatic").await;

@@ -338,7 +338,13 @@ impl Catalog {
             let bytes = client
                 .get_found(&["v1", "vaults", &entry.vault, "items", id], &[])
                 .await?
-                .ok_or_else(refused)?;
+                .ok_or_else(|| {
+                    if entry.kind == CA_TAG {
+                        PolicyError::Ca("bound CA item missing".into())
+                    } else {
+                        refused()
+                    }
+                })?;
             item = Item::decode(&bytes, &entry.vault, id)?;
             view.updated = item.updated.as_deref();
             for (label, (field_id, kind)) in &entry.slots {
@@ -383,6 +389,16 @@ impl OnePasswordConnect {
     /// # Errors
     /// The revision must identify a complete and usable catalog.
     pub async fn configured(settings: &crate::config::ConnectSettings) -> Result<Self> {
+        let client = Self::for_diagnostics(settings).await?;
+        client
+            .validate_catalog()
+            .await
+            .map_err(|_| anyhow!("catalog credentials unavailable"))?;
+        Ok(client)
+    }
+
+    /// Doctor probes credentials individually after verifying the same pinned policy as serve.
+    pub(crate) async fn for_diagnostics(settings: &crate::config::ConnectSettings) -> Result<Self> {
         let client = Self::new(
             settings.url.clone(),
             settings.token.clone(),
@@ -392,7 +408,7 @@ impl OnePasswordConnect {
             .revision
             .as_ref()
             .ok_or_else(|| anyhow!("missing WARDEN_CATALOG_REVISION"))?;
-        client.with_catalog(expected).await
+        client.load_pinned(expected).await
     }
 
     async fn inventory(&self) -> Result<(Catalog, BTreeMap<String, i64>)> {
@@ -523,7 +539,16 @@ impl OnePasswordConnect {
     ///
     /// # Errors
     /// Refuses an unrecognized policy revision or an unusable credential.
-    pub async fn with_catalog(mut self, expected: &str) -> Result<Self> {
+    pub async fn with_catalog(self, expected: &str) -> Result<Self> {
+        let client = self.load_pinned(expected).await?;
+        client
+            .validate_catalog()
+            .await
+            .map_err(|_| anyhow!("catalog credentials unavailable"))?;
+        Ok(client)
+    }
+
+    async fn load_pinned(mut self, expected: &str) -> Result<Self> {
         let pool = Self::catalog_pool().await?;
         let read = async {
             let mut tx = pool.begin().await?;
@@ -538,9 +563,6 @@ impl OnePasswordConnect {
         let catalog = read.map_err(|_| anyhow!("cannot read policy catalog"))?;
         ensure!(catalog.digest()? == expected, "unapproved policy revision");
         self.catalog = Some(Box::new(catalog));
-        self.validate_catalog()
-            .await
-            .map_err(|_| anyhow!("catalog credentials unavailable"))?;
         Ok(self)
     }
 

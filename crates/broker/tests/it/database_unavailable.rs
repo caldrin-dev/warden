@@ -310,8 +310,21 @@ async fn a_directory_warning_is_logged_again_only_when_it_changes() {
 }
 
 #[tokio::test]
-async fn the_first_try_creates_the_database() {
+async fn an_explicit_initialization_is_required_before_first_start() {
     let start = Start::new().await;
+    let opened = start
+        .run(async |now| {
+            assert_eq!(now, 0);
+            assert!(!start.database().exists());
+            store::initialize(&start.database())
+                .await
+                .unwrap()
+                .close()
+                .await;
+        })
+        .await
+        .unwrap();
+    assert_migrated(&opened).await;
     assert_migrated(&start.run_at_once().await.unwrap()).await;
 }
 
@@ -421,6 +434,6 @@ async fn the_server_stays_up_until_it_is_stopped() {
     rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
     let status = child.wait().unwrap();
     let said = said.expect("the server exited").unwrap();
-    assert!(said.contains("file is not a database"), "{said}");
+    assert!(said.contains("invalid data"), "{said}");
     assert!(status.success(), "{status}");
 }

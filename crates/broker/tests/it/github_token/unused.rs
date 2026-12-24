@@ -284,15 +284,11 @@ async fn history_says_that_the_grant_was_unused() {
 #[tokio::test]
 async fn a_grant_from_before_the_count_existed_gets_the_whole_limit() {
     let (broker, _, grant) = counted().await;
-    // The database as the version before left it.
+    // SQLite migration 21 leaves pre-existing grants without an idle clock.
+    // The offline import preserves those NULLs and starts broker time at zero.
     sqlx::raw_sql(
-        "DROP TABLE trimmed_approvals; \
-         ALTER TABLE requests DROP COLUMN accepts_partial; \
-         ALTER TABLE github_permissions DROP COLUMN left_out; \
-         ALTER TABLE grants DROP COLUMN unused_from; \
-         ALTER TABLE grants DROP COLUMN unused_secs; \
-         DROP TABLE broker_run_time; \
-         DELETE FROM _sqlx_migrations WHERE version >= 21",
+        "UPDATE grants SET unused_from = NULL, unused_secs = NULL; \
+         UPDATE broker_run_time SET secs = 0",
     )
     .execute(&broker.state().pool)
     .await

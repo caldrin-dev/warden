@@ -219,29 +219,47 @@ async fn a_database_that_cannot_be_read_refuses_the_request() {
 async fn limit_lookups_read_through_the_agent_index() {
     let dir = tempfile::tempdir().unwrap();
     let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
+    crate::requests::tests::seed_history(&pool).await;
+    // A busy agent with enough recent activity for the limit to matter.
+    sqlx::raw_sql(
+        "INSERT INTO agents(name,key_hash,created_at) VALUES('bot','bot-hash',-10000);
+        UPDATE requests SET agent='bot', status='pending', expires_at=300 WHERE rowid BETWEEN 2000 AND 2250;
+        UPDATE automatic_checks SET agent='bot' WHERE rowid BETWEEN 2000 AND 2250;
+        ANALYZE requests; ANALYZE automatic_checks;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     for (sql, index) in [
-        (PENDING_AT_LIMIT, "INDEX requests_agent_created_at"),
-        (NEW_AT_LIMIT, "INDEX requests_agent_created_at"),
-        (NEW_AT_LIMIT, "INDEX automatic_checks_recent"),
-        (MINTS_AT_LIMIT, "INDEX automatic_checks_recent"),
+        (PENDING_AT_LIMIT, "requests_pending_agent_created_at"),
+        (NEW_AT_LIMIT, "requests_agent_created_at"),
+        (NEW_AT_LIMIT, "automatic_checks_recent"),
+        (MINTS_AT_LIMIT, "automatic_checks_recent"),
     ] {
         // Test-only: `sql` is one of this module's constant queries.
-        let steps: Vec<String> =
-            sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
-                .bind("bot")
-                .bind(0_i64)
-                .bind(0_i64)
-                .bind(0_i64)
-                .fetch_all(&pool)
-                .await
-                .unwrap()
-                .iter()
-                .map(|row| row.get::<String, _>("detail"))
-                .collect();
+        let query = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN {sql}")))
+            .bind("bot")
+            .bind(-9_000_i64)
+            .bind(0_i64)
+            .bind(0_i64);
+        let query = if sql == NEW_AT_LIMIT {
+            query.bind(true).bind(None::<i64>)
+        } else {
+            query
+        };
+        let steps: Vec<String> = query
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get::<String, _>("QUERY PLAN"))
+            .collect();
         assert!(steps.iter().any(|s| s.contains(index)), "{steps:?}");
         // The index gives the order, so nothing is sorted or scanned.
         assert!(
-            !steps.iter().any(|s| s.contains("TEMP B-TREE")),
+            !steps
+                .iter()
+                .any(|s| s.contains("Sort ") || s.contains("Seq Scan")),
             "{steps:?}"
         );
     }

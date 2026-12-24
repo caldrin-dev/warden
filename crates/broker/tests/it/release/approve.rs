@@ -269,7 +269,7 @@ async fn the_grant_is_not_kept_when_its_steps_cannot_be_stored() {
     // The database refuses the steps row, as a full disk or a lost file might.
     sqlx::query(
         "CREATE TRIGGER refuse_steps BEFORE INSERT ON release_steps \
-         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+         FOR EACH ROW EXECUTE FUNCTION test_refuse()",
     )
     .execute(&h.broker.state().pool)
     .await

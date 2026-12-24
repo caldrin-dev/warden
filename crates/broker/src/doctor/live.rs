@@ -58,17 +58,14 @@ impl Live {
     async fn new(config: &Config) -> anyhow::Result<Self> {
         Ok(match &config.backend {
             BackendSettings::OnePassword(connect) => {
-                Self::OnePassword(OnePasswordConnect::configured(connect).await?)
+                Self::OnePassword(OnePasswordConnect::for_diagnostics(connect).await?)
             }
             BackendSettings::Local(settings) => Self::Local(LocalBackend::unaudited(settings)),
         })
     }
 }
 
-/// Open the database read-only, never creating or migrating it, and count its
-/// passkeys. With no journal mode set, the connection leaves the file's as it
-/// is. On a database in WAL mode, `SQLite` itself may create the `-shm` file
-/// that readers share.
+/// Count passkeys in a read-only PostgreSQL session without creating any state.
 async fn count_passkeys(db: &Path) -> Result<usize, String> {
     let pool = crate::store::open_read_only(db)
         .await

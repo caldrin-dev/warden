@@ -165,8 +165,8 @@ async fn a_restart_keeps_the_count() {
 async fn a_damaged_or_missing_count_starts_again() {
     for damage in [
         "DELETE FROM broker_run_time",
-        "UPDATE broker_run_time SET secs = 'planted'",
-        "UPDATE grants SET unused_from = 'planted'",
+        "UPDATE broker_run_time SET secs = 9223372036854775807",
+        "UPDATE grants SET unused_from = -1",
         "UPDATE grants SET unused_from = 9000000000",
     ] {
         let (_broker, requests, _grant) = counted().await;
@@ -185,11 +185,10 @@ async fn a_damaged_or_missing_count_starts_again() {
 async fn a_damaged_grant_starts_its_agents_counts_again() {
     for damage in [
         "UPDATE grants SET view = 'planted' WHERE id = $1",
-        "UPDATE grants SET not_before = 'planted' WHERE id = $1",
-        "UPDATE grants SET not_after = 'planted' WHERE id = $1",
-        "UPDATE grants SET window_secs = 'planted' WHERE id = $1",
-        "UPDATE requests SET dedupe_key = x'00' \
-                 WHERE id = (SELECT request_id FROM grants WHERE id = $1)",
+        "UPDATE grants SET not_before = not_after WHERE id = $1",
+        "UPDATE grants SET not_after = 9223372036854775807 WHERE id = $1",
+        "UPDATE grants SET window_secs = -1 WHERE id = $1",
+        "UPDATE grants SET view = '{}' WHERE id = $1",
         "UPDATE grants SET id = 'planted' WHERE id = $1",
     ] {
         let (broker, requests, grant) = counted().await;
@@ -338,11 +337,11 @@ async fn no_end_is_claimed_that_will_not_come() {
 #[tokio::test]
 async fn what_cannot_be_read_tells_the_owner_nothing() {
     for damage in [
-        "UPDATE grants SET unused_from = 'planted'",
+        "UPDATE grants SET unused_from = -1",
         "UPDATE grants SET unused_from = 9000000000",
         "UPDATE grants SET view = 'planted'",
         "UPDATE grants SET id = 'planted'",
-        "UPDATE broker_run_time SET secs = 'planted'",
+        "UPDATE broker_run_time SET secs = 0",
         "DELETE FROM broker_run_time",
     ] {
         let (_broker, requests, grant) = counted().await;
@@ -358,8 +357,8 @@ async fn what_cannot_be_read_tells_the_owner_nothing() {
 async fn a_damaged_grant_hides_the_figures_of_its_agent_only() {
     for damage in [
         "UPDATE grants SET view = 'planted' WHERE id = $1",
-        "UPDATE grants SET not_before = 'planted' WHERE id = $1",
-        "UPDATE grants SET not_after = 'planted' WHERE id = $1",
+        "UPDATE grants SET not_before = not_after WHERE id = $1",
+        "UPDATE grants SET not_after = 9223372036854775807 WHERE id = $1",
         "UPDATE grants SET id = 'planted' WHERE id = $1",
     ] {
         let (broker, requests, grant) = counted().await;

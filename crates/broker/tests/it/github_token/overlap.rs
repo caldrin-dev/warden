@@ -21,8 +21,8 @@ const B: (u64, &str) = (1002, "example-owner/homebrew-tap");
 /// How many active grants of any agent cover repository `id`.
 async fn active_covering(broker: &TestBroker, id: u64) -> i64 {
     sqlx::query_scalar(
-        "SELECT count(*) FROM grants g, json_each(g.view, '$.access.repositories') j \
-                 WHERE g.revoked_at IS NULL AND json_extract(j.value, '$.id') = $1",
+        "SELECT count(*) FROM grants g, jsonb_array_elements(g.view::jsonb #> '{access,repositories}') j \
+                 WHERE g.revoked_at IS NULL AND (j.value->>'id')::bigint = $1",
     )
     .bind(i64::try_from(id).unwrap())
     .fetch_one(&broker.state().pool)

@@ -77,7 +77,7 @@ async fn enroll_with_code_then_code_is_spent() {
     assert_eq!(listed[0].created_at, TEST_START);
     // The counter column mirrors the one inside the credential from the start.
     let mirrored: i64 = sqlx::query(
-        "SELECT COUNT(*) FROM passkeys WHERE counter = json_extract(credential, '$.cred.counter')",
+        "SELECT COUNT(*) FROM passkeys WHERE counter = json_extract(credential, '$.cred.counter')::bigint",
     )
     .fetch_one(&broker.state().pool)
     .await
@@ -142,7 +142,11 @@ async fn enroll_code_expiring_behind_another_writer_is_refused() {
     let code = broker.enrollment_code().await;
     broker.clock.advance(599);
     let pool = &broker.state().pool;
-    let writer = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), 0))")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
     let body = json!({"code": code, "label": "phone"});
     let (refused, ()) = tokio::join!(broker.post_json("/enroll/begin", &body), async {
         // The writer holds one connection; the enrollment has started once it holds

@@ -17,4 +17,8 @@ trap cleanup EXIT
     -E UTF8 --no-locale >/dev/null
 "$bindir/pg_ctl" -D "$root/data" -l "$root/log" \
     -o "-k $root -h '' -c max_connections=200" -w start >/dev/null
+# The doctor fixture pins this metadata and serves a disposable key through wiremock.
+"$bindir/psql" -Xq -v ON_ERROR_STOP=1 -f crates/broker/postgres/0002_catalog.sql \
+    -c "INSERT INTO warden_catalog.entries VALUES ('ca1','vault0000000000000000000a1','warden:ssh-ca','warden-ssh-ca','{}');
+        INSERT INTO warden_catalog.bindings VALUES ('ca1','private_key','private_key','CONCEALED');"
 "$@"

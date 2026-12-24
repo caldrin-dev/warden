@@ -13,7 +13,7 @@ mod legacy;
 
 const BASELINE: &str = include_str!("../postgres/0001_state.sql");
 
-async fn connect(schema: &str, read_only: bool) -> Result<PgPool> {
+async fn connect(schema: &str, read_only: bool, expected: Option<String>) -> Result<PgPool> {
     let socket = std::env::var_os("PGHOST")
         .map(std::path::PathBuf::from)
         .context("PGHOST must name a private PostgreSQL socket directory")?;
@@ -25,9 +25,18 @@ async fn connect(schema: &str, read_only: bool) -> Result<PgPool> {
     let pool = PgPoolOptions::new().max_connections(8)
         .after_connect(move |conn,_|{
             let path = search_path.clone();
+            let deployment = expected.clone();
             Box::pin(async move {
-                sqlx::query("SELECT set_config('search_path',$1,false), set_config('default_transaction_read_only',$2,false)")
-                    .bind(path).bind(if read_only {"on"} else {"off"}).execute(conn).await?;
+                sqlx::query("SELECT pg_catalog.set_config('search_path',$1,false), pg_catalog.set_config('default_transaction_read_only',$2,false)")
+                    .bind(path).bind(if read_only {"on"} else {"off"}).execute(&mut *conn).await?;
+                if let Some(id) = deployment {
+                    // An unrecognized connection must never resolve a broker table, even
+                    // when the pool reconnects after startup. Refuse through lookup errors
+                    // rather than retrying a mismatched deployment as a transient outage.
+                    sqlx::query("SELECT pg_catalog.set_config('search_path','pg_catalog,pg_temp',false)
+                        WHERE NOT EXISTS (SELECT 1 FROM broker_identity WHERE version=1 AND deployment=$1)")
+                        .bind(id).execute(&mut *conn).await?;
+                }
                 Ok(())
             })
         }).connect_with(options).await?;
@@ -41,10 +50,10 @@ async fn existing(path: &Path, read_only: bool) -> Result<PgPool> {
             private_files::prepare_existing_database(&file)?;
         }
         let info = std::fs::symlink_metadata(&file)?;
-        ensure!(
-            info.is_file() && info.len() <= 80,
-            "invalid database marker"
-        );
+        ensure!(info.is_file(), "invalid database marker");
+        if info.len() > 80 {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidData).into());
+        }
         Ok(std::fs::read_to_string(&file)?)
     })
     .await??;
@@ -57,7 +66,7 @@ async fn existing(path: &Path, read_only: bool) -> Result<PgPool> {
         schema == "warden" || schema == format!("warden_{id}"),
         "invalid database schema"
     );
-    let pool = connect(schema, read_only).await?;
+    let pool = connect(schema, read_only, Some(id.to_string())).await?;
     let identity: String =
         sqlx::query_scalar("SELECT deployment FROM broker_identity WHERE version = 1")
             .fetch_one(&pool)
@@ -75,7 +84,7 @@ pub async fn initialize(path: &Path) -> Result<PgPool> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let id = Id::random();
     let schema = format!("warden_{id}");
-    let pool = connect(&schema, false).await?;
+    let pool = connect(&schema, false, None).await?;
     let mut tx = pool.begin().await?;
     // The identifier consists only of a fixed prefix and 32 random lowercase hex digits.
     sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
@@ -142,6 +151,14 @@ pub(crate) async fn has_table(pool: &PgPool, name: &str) -> Result<bool, sqlx::E
 
 pub(crate) fn may_open_later(e: &anyhow::Error) -> bool {
     matches!(
+        e.downcast_ref::<private_files::PrivateFileError>(),
+        Some(private_files::PrivateFileError::NoDatabase { .. })
+    ) || e.downcast_ref::<std::io::Error>().is_some_and(|error| {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::InvalidData | std::io::ErrorKind::NotFound
+        )
+    }) || matches!(
         e.downcast_ref::<sqlx::Error>(),
         Some(sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
     )

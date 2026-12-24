@@ -142,7 +142,7 @@ async fn two_rules() -> (TestBroker, HttpsUpstream, tempfile::TempDir, PathBuf) 
 async fn refuse_the_rule_of(broker: &TestBroker, agent: &str) {
     let refuse = format!(
         "CREATE TRIGGER refuse_the_rule BEFORE UPDATE ON automatic_rules
-         WHEN NEW.agent = '{agent}' BEGIN SELECT RAISE(ABORT, 'refused'); END"
+         FOR EACH ROW WHEN (NEW.agent = '{agent}') EXECUTE FUNCTION test_refuse()"
     );
     sqlx::query(sqlx::AssertSqlSafe(refuse))
         .execute(&broker.state().pool)
@@ -387,8 +387,7 @@ async fn a_rule_stopped_while_the_file_is_reconciled_needs_no_reduction() {
         let (broker, _upstream, _dir, path) = two_rules().await;
         let stop = format!(
             "CREATE TRIGGER stop_the_other BEFORE UPDATE OF file_limit ON automatic_rules
-             BEGIN UPDATE automatic_rules SET state = '{state}', generation = generation + 1
-             WHERE id != NEW.id; END"
+             FOR EACH ROW EXECUTE FUNCTION test_stop_other('{state}')"
         );
         sqlx::query(sqlx::AssertSqlSafe(stop))
             .execute(&broker.state().pool)

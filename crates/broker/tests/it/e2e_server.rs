@@ -345,7 +345,7 @@ async fn errors_map_to_statuses_without_leaking_internals() {
     let resp = broker.api_get(&key, "/v1/requests/not-an-id").await;
     assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{}", resp.body);
 
-    sqlx::query("DROP TABLE requests")
+    sqlx::query("DROP TABLE requests CASCADE")
         .execute(&broker.state().pool)
         .await
         .unwrap();

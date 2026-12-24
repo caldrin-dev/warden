@@ -159,6 +159,10 @@ impl Requests {
         .fetch_all(&self.pool)
         .await?;
         super::grants::readable(&rows, "request", |row| {
+            let expires_at = row.try_get("expires_at")?;
+            if super::is_unusable(expires_at) {
+                return Err(RequestError::Corrupt("invalid request expiry".to_owned()));
+            }
             let body: String = row.try_get("body")?;
             let CreateRequest {
                 goal,
@@ -176,7 +180,7 @@ impl Requests {
                 session,
                 link,
                 created_at: row.try_get("created_at")?,
-                expires_at: row.try_get("expires_at")?,
+                expires_at,
             })
         })
     }

@@ -131,6 +131,7 @@ async fn stopped(mut rx: watch::Receiver<bool>) {
 
 /// The broker's parts, ready to serve.
 struct App {
+    lease: BrokerLease,
     api: axum::Router,
     approval: axum::Router,
     requests: Requests,
@@ -176,6 +177,75 @@ async fn secret_backend(
     }
 }
 
+/// A detached session owns the PostgreSQL advisory lock until process shutdown.
+/// A broken session cannot be replaced while in-flight calls still exist.
+struct BrokerLease(tokio::task::JoinHandle<()>);
+
+impl Drop for BrokerLease {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl BrokerLease {
+    async fn claim(pool: &sqlx::PgPool) -> Result<Self> {
+        use sqlx::Connection as _;
+        let mut conn = pool.acquire().await?.detach();
+        let held: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_lock(hashtextextended(current_schema(), 1))",
+        )
+        .fetch_one(&mut conn)
+        .await?;
+        anyhow::ensure!(held, "another broker owns this deployment");
+        Ok(Self(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if !matches!(
+                    tokio::time::timeout(Duration::from_secs(3), conn.ping()).await,
+                    Ok(Ok(()))
+                ) {
+                    tracing::error!(target: TARGET, "lost the database session that owns this deployment");
+                    std::process::exit(1);
+                }
+            }
+        })))
+    }
+}
+
+async fn check_binding(
+    config: &Config,
+    pool: &sqlx::PgPool,
+) -> Result<warden_broker_proto::signing::Audience> {
+    let catalog = match &config.backend {
+        BackendSettings::Local(_) => "local",
+        BackendSettings::OnePassword(settings) => settings
+            .revision
+            .as_deref()
+            .context("missing WARDEN_CATALOG_REVISION")?,
+    };
+    let initialized: bool = sqlx::query_scalar(
+        "SELECT audience IS NOT NULL OR current_schema()='warden' FROM broker_identity WHERE version=1"
+    ).fetch_one(pool).await?;
+    let audience = if initialized {
+        audience::read_existing(config.audience_path.clone()).await?
+    } else {
+        audience::load_or_create(config.audience_path.clone()).await?
+    };
+    let bound: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM broker_identity WHERE version=1 AND audience=$1 AND catalog=$2)"
+    ).bind(audience.to_string()).bind(catalog).fetch_one(pool).await?;
+    if !bound {
+        let updated = sqlx::query(
+            "UPDATE broker_identity SET audience=$1, catalog=$2 WHERE version=1 AND audience IS NULL AND current_schema() <> 'warden'"
+        ).bind(audience.to_string()).bind(catalog).execute(pool).await?;
+        anyhow::ensure!(
+            updated.rows_affected() == 1,
+            "unapproved audience or catalog revision"
+        );
+    }
+    Ok(audience)
+}
+
 async fn build_app(config: &Arc<Config>) -> Result<App> {
     let began = Instant::now();
     let notifier = build_notifier(config)?;
@@ -186,12 +256,11 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     };
     let pause = |wait: server_cli::Wait| tokio::time::sleep(wait.duration());
     let pool = server_cli::open_database_or_tell(config, teller, pause, || began.elapsed()).await?;
+    let lease = BrokerLease::claim(&pool).await?;
+    let audience = check_binding(config, &pool).await?;
     let audit =
         Arc::new(server_cli::open_audit_or_tell(&config.audit_path, &pool, teller, pause).await?);
     let (backend, backend_throttle) = secret_backend(config, &audit).await?;
-    let audience = audience::load_or_create(config.audience_path.clone())
-        .await
-        .with_context(|| format!("loading the audience {}", config.audience_path.display()))?;
     tracing::info!(target: TARGET, %audience, "audience loaded");
     let (relay, relay_key) = relay_endpoint(config).await?.unzip();
     let clock = Arc::new(SystemClock);
@@ -252,6 +321,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     };
     let (api, approval) = build_routers(state);
     Ok(App {
+        lease,
         api,
         approval,
         requests,
@@ -320,6 +390,7 @@ pub(super) async fn serve() -> Result<()> {
     let config = Arc::new(config);
     let mut termination = Termination::install()?;
     let App {
+        lease: _lease,
         api,
         approval,
         requests,

@@ -26,6 +26,7 @@ use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
 
 /// `warden-server serve` on the files in `dir`, telling the owner at `ntfy`.
 struct Server {
+    _files: crate::local_backend_support::Files,
     child: Child,
     lines: Lines<BufReader<ChildStdout>>,
 }
@@ -37,6 +38,8 @@ impl Server {
 
     /// [`Server::spawn`], with the variables `more` too.
     fn spawn_with(dir: &Path, ntfy: &str, more: &[(&str, &str)]) -> Self {
+        let files = crate::local_backend_support::Files::new();
+        files.policy("");
         let mut child = Command::new(env!("CARGO_BIN_EXE_warden-server"))
             .arg("serve")
             .env_clear()
@@ -48,8 +51,9 @@ impl Server {
             .env("WARDEN_AUDIENCE_PATH", dir.join("audience"))
             .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
             .env("WARDEN_OWNER_LOGIN", "alice@example.com")
-            .env("WARDEN_OP_CONNECT_URL", "http://127.0.0.1:9")
-            .env("WARDEN_OP_CONNECT_TOKEN", "unused")
+            .env("WARDEN_SECRET_BACKEND", "local")
+            .env("WARDEN_LOCAL_POLICY_FILE", &files.settings.policy_file)
+            .env("WARDEN_LOCAL_SECRETS_DIR", &files.settings.secrets_dir)
             .env("WARDEN_NOTIFY", "ntfy")
             .env("WARDEN_NOTIFY_NTFY_URL", ntfy)
             .env("WARDEN_API_LISTEN", "127.0.0.1:0")
@@ -61,7 +65,11 @@ impl Server {
             .spawn()
             .unwrap();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        Self { child, lines }
+        Self {
+            child,
+            lines,
+            _files: files,
+        }
     }
 
     /// Read the server's log up to a line that contains `needle`, or to its end, and
@@ -257,10 +265,9 @@ async fn a_server_that_cannot_start_does_not_report_a_cut_publish() {
     tells_of_the_cut_publish(&broker, &grant, &ntfy, start("127.0.0.1:0")).await;
 }
 
-/// Whoever copies only `warden.db` from a stopped server then has everything: `SQLite`
-/// moves what is in the file next to it over when the last connection closes.
+/// The deployment marker must still identify the same database after a clean stop.
 #[tokio::test]
-async fn a_stopped_server_leaves_all_its_data_in_one_file() {
+async fn a_stopped_server_leaves_the_deployment_reopenable() {
     // On a machine whose disk stalls for longer than a stop may take, the server gives up
     // and says so: then nothing was shown.
     within_hang("a stop within the server's own limits", async {
@@ -269,14 +276,15 @@ async fn a_stopped_server_leaves_all_its_data_in_one_file() {
     .await;
 }
 
-/// Stop a server, and check that `warden.db` is all that is left of its database. False,
+/// Stop a server and reopen its database. False,
 /// with nothing checked, if the server ran out of time to close it.
 async fn stopped_with_its_database_closed() -> bool {
     let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("warden.db");
+    warden_broker::testkit::create_database(&path);
+    let marker = std::fs::read(&path).unwrap();
     let mut server = Server::spawn(dir.path(), "http://127.0.0.1:9/warden");
     server.log_to("warden-server listening").await;
-    let wal = dir.path().join("warden.db-wal");
-    assert!(wal.exists());
     server.terminate();
     let log = server.log_to("nothing: read to the end").await;
     let status = within_hang("the server's exit", server.child.wait()).await;
@@ -284,7 +292,12 @@ async fn stopped_with_its_database_closed() -> bool {
     if log.contains("the database was not closed in time") {
         return false;
     }
-    assert!(!wal.exists(), "{log}");
+    assert_eq!(std::fs::read(&path).unwrap(), marker);
+    warden_broker::store::open_existing(&path)
+        .await
+        .unwrap()
+        .close()
+        .await;
     true
 }
 

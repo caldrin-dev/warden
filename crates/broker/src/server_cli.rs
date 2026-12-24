@@ -197,16 +197,10 @@ pub async fn open_database_or_tell(
     elapsed: impl Fn() -> Duration,
 ) -> Result<PgPool> {
     let mut tell_at = DATABASE_PATIENCE;
-    let mut first = true;
     let mut directory = None;
     loop {
         directory = Some(check_directories(config, directory.as_ref()).await?);
-        let opened = if first {
-            store::open(&config.db_path).await
-        } else {
-            store::open_existing(&config.db_path).await
-        };
-        first = false;
+        let opened = store::open_existing(&config.db_path).await;
         let e = match opened {
             Err(e) if store::may_open_later(&e) => e,
             done => return done,
