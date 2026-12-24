@@ -166,29 +166,23 @@ async fn execute(
             return Err(Failure::Denied);
         }
     }
-    let (data, permit) = body(&b, request, dispatch::body_limit(&e.intent.action)).await?;
-    let response = match tokio::time::timeout_at(e.deadline, dispatch::run(&s, &name, &e, data))
-        .await
-        .unwrap_or(Err(Failure::Expired))
-    {
-        Ok(response) => response,
-        Err(error) => {
-            s.requests
-                .native_refusal(&name, e.intent.event(&name, "use_refused_or_failed"))
-                .await;
-            return Err(error);
-        }
-    };
-    let outcome = match &response {
-        dispatch::Reply::Git(_) => "stream_started".to_owned(),
-        dispatch::Reply::Data(data) => match data["status"].as_u64() {
-            Some(status) if matches!(e.intent.action, super::intent::Action::Ssh { .. }) => {
-                format!("ssh_exit_{status}")
+    let (data, permit) = body(&b, request, e.intent.action.profile().body_limit).await?;
+    let (response, outcome) =
+        match tokio::time::timeout_at(e.deadline, dispatch::run(&s, &name, &e, data))
+            .await
+            .unwrap_or(Err(Failure::Expired))
+            .and_then(|response| {
+                let outcome = e.intent.action.profile().outcome.label(&response)?;
+                Ok((response, outcome))
+            }) {
+            Ok(result) => result,
+            Err(error) => {
+                s.requests
+                    .native_refusal(&name, e.intent.event(&name, "use_refused_or_failed"))
+                    .await;
+                return Err(error);
             }
-            Some(status) => format!("http_{status}"),
-            None => "completed".to_owned(),
-        },
-    };
+        };
     s.audit.append(e.intent.event(&name, &outcome)).await?;
     if !matches!(
         tokio::time::timeout_at(e.deadline, requests::live(&s, &name, &e)).await,

@@ -14,6 +14,7 @@ mod dispatch;
 mod failure;
 mod intent;
 mod limit;
+mod profile;
 mod requests;
 use failure::Failure;
 pub use intent::valid_envelope;

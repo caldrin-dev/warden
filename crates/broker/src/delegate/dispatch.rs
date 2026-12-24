@@ -18,14 +18,6 @@ use warden_broker_proto::{DelegateName, ProxyRequest};
 #[cfg(feature = "fuzzing")]
 pub(super) use {git::packet_directions, github::graph_right};
 
-pub(super) fn body_limit(action: &Action) -> usize {
-    match action {
-        Action::Push {} | Action::Fetch {} => 16 * 1024 * 1024,
-        Action::Api { .. } | Action::Github { .. } | Action::Ssh { .. } => 2 * 1024 * 1024,
-        Action::Commit {} => 256 * 1024,
-    }
-}
-
 pub(super) struct Use<'a> {
     state: &'a AppState,
     delegate: &'a DelegateName,
@@ -86,28 +78,32 @@ pub(super) async fn run(
     if requests::digest(&bytes) != entry.intent.digest {
         return Err(Failure::Denied);
     }
-    let _api = if matches!(entry.intent.action, Action::Api { .. }) {
-        Some(
-            state
-                .requests
-                .proxy_calls()
-                .try_controller(delegate)
-                .map_err(|_| Failure::Busy)?,
-        )
-    } else {
-        None
-    };
-    let _ssh = if matches!(entry.intent.action, Action::Ssh { .. }) {
-        let config = crate::relay::RelayLimits::default();
-        let slots = state.requests.relay_slots(
-            state.config.relay.max_sessions,
-            config.max_sessions_per_grant,
-        );
-        let launch = warden_broker_proto::Id::try_from(entry.intent.generation.replace('-', ""))
-            .map_err(|_| Failure::Invalid)?;
-        Some(slots.try_acquire(&launch).map_err(|_| Failure::Busy)?)
-    } else {
-        None
+    let (_api, _ssh) = match entry.intent.action.profile().admission {
+        super::profile::Admission::Proxy => (
+            Some(
+                state
+                    .requests
+                    .proxy_calls()
+                    .try_controller(delegate)
+                    .map_err(|_| Failure::Busy)?,
+            ),
+            None,
+        ),
+        super::profile::Admission::Relay => {
+            let config = crate::relay::RelayLimits::default();
+            let slots = state.requests.relay_slots(
+                state.config.relay.max_sessions,
+                config.max_sessions_per_grant,
+            );
+            let launch =
+                warden_broker_proto::Id::try_from(entry.intent.generation.replace('-', ""))
+                    .map_err(|_| Failure::Invalid)?;
+            (
+                None,
+                Some(slots.try_acquire(&launch).map_err(|_| Failure::Busy)?),
+            )
+        }
+        super::profile::Admission::NoExtraSlot => (None, None),
     };
     requests::consume(state, delegate, entry).await?;
     let grant = Use {
@@ -125,12 +121,8 @@ pub(super) async fn run(
                 path,
             } => api(&grant, secret, method, path, &bytes).await,
             Action::Github { .. } => github::execute(&grant, &bytes).await,
-            Action::Fetch {} | Action::Push {} => {
-                return git::execute(&grant, bytes)
-                    .await
-                    .map(Box::new)
-                    .map(Reply::Git);
-            }
+            Action::Fetch {} => return git::execute(&grant, bytes, git::Direction::Fetch).await,
+            Action::Push {} => return git::execute(&grant, bytes, git::Direction::Push).await,
         }?;
         Ok::<_, Failure>(Reply::Data(data))
     };

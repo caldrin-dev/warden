@@ -74,6 +74,48 @@ impl Setup {
     }
 }
 
+#[tokio::test]
+async fn prior_github_usage_limits_http_fetch_and_push_until_the_hour_boundary() {
+    let s = Setup::new(&[
+        right("metadata:read"),
+        json!({"kind":"fetch"}),
+        json!({"kind":"push","prefix":"topic/"}),
+    ])
+    .await;
+    let wire = json!({"repository":REPO,"method":"GET","path":"/repos/example/service"});
+    let http = s.approved(1, &wire).await;
+    // Model a full rolling window written by the v1 broker before upgrade.
+    sqlx::query("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?)
+        INSERT INTO native_requests(delegate,nonce,generation,revision,envelope,fingerprint,destination,budget,used,created,expires,state,changed)
+        SELECT delegate,'prior-'||i,generation,revision,envelope,fingerprint,destination,'github',?,created,expires,'consumed',changed
+        FROM native_requests CROSS JOIN n WHERE state='approved'")
+        .bind(warden_broker::requests::MINTS_PER_HOUR)
+        .bind(s.b.clock.now()-3599)
+        .execute(&s.b.state().pool).await.unwrap();
+    for (n, kind) in [(2, "fetch"), (3, "push")] {
+        let e = approve(
+            &s.b,
+            &s.key,
+            &intent(&s.b, n, json!({"kind":kind}), b"invalid"),
+        )
+        .await;
+        assert_eq!(use_once(&s.b, &s.key, &e, b"invalid").await.status, 429);
+    }
+    let bytes = wire.to_string();
+    assert_eq!(
+        use_once(&s.b, &s.key, &http, bytes.as_bytes()).await.status,
+        429
+    );
+    s.b.clock.advance(1);
+    s.answer(&[("metadata", "read")]);
+    s.upstream
+        .script_route("/repos/example/service", Scripted::with_body(200, "ok"));
+    assert_eq!(
+        use_once(&s.b, &s.key, &http, bytes.as_bytes()).await.status,
+        200
+    );
+}
+
 fn graph(query: &str, variables: Value) -> Value {
     let mut doc = json!({"query":query});
     doc["variables"] = variables;
@@ -117,6 +159,38 @@ async fn classifies_only_repository_bound_cli_operations_without_network_access(
         checks.to_string().as_bytes(),
     );
     assert_eq!(s.b.api_post_json(&s.key, CREATE, &i).await.status, 403);
+    let full = Setup::new(&[
+        right("checks:read"),
+        right("pull_requests:read"),
+        right("statuses:read"),
+    ])
+    .await;
+    // The legacy App lacks checks and statuses. Isolate both policy layers.
+    assert_eq!(
+        full.b.api_post_json(&full.key, CREATE, &i).await.status,
+        403
+    );
+    for setup in [&s, &full] {
+        let mut policy = warden_broker::policy::GithubPermissionPolicy::legacy();
+        policy.allowed_extras = warden_broker_proto::github_permissions::PermissionSet::parse(
+            "checks:read,statuses:read",
+        )
+        .unwrap();
+        setup.b.backend.set_github_app(Some(
+            warden_broker::testkit::github_app::app_with_permissions(policy),
+        ));
+    }
+    let partial = intent(
+        &s.b,
+        2,
+        c.json()["action"].clone(),
+        checks.to_string().as_bytes(),
+    );
+    assert_eq!(
+        s.b.api_post_json(&s.key, CREATE, &partial).await.status,
+        403
+    );
+    full.approved(2, &checks).await;
     let mutation = "mutation Update($input:MergePullRequestInput!){mergePullRequest(input:$input){clientMutationId}}";
     for wire in [
         rest("/repos/example/service-old"),

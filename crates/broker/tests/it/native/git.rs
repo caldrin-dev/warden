@@ -243,8 +243,12 @@ async fn fetch_forwards_only_upload_pack_v2_and_streams_a_large_result() {
                 &format!("application/x-git-upload-pack-{media}"),
             ),
         );
+        if n == 3 {
+            super::check_body_limit(&s.b, &s.key, &e, 16 * 1024 * 1024).await;
+        }
         let resp = use_once(&s.b, &s.key, &e, wire.as_bytes()).await;
         assert_eq!(resp.status, 200, "{}", resp.body);
+        super::assert_outcome(&s.b, &e, "stream_started");
         assert_eq!(resp.body, answer);
         let seen = s.upstream.received();
         let request = seen.last().unwrap();

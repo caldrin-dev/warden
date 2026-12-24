@@ -89,6 +89,23 @@ async fn use_once(b: &TestBroker, key: &str, e: &Value, payload: &[u8]) -> TestR
     b.api_send(use_request(key, e, payload)).await
 }
 
+fn assert_outcome(b: &TestBroker, entry: &Value, outcome: &str) {
+    let events = b.audit_events("native_operation");
+    assert!(
+        events
+            .iter()
+            .any(|v| v["nonce"] == entry["intent"]["nonce"] && v["outcome"] == outcome),
+        "{outcome}"
+    );
+}
+
+async fn check_body_limit(b: &TestBroker, key: &str, entry: &Value, limit: usize) {
+    // At the cap the bytes reach digest validation. Over it the reader refuses first.
+    let data = vec![0; limit + 1];
+    assert_eq!(use_once(b, key, entry, &data[..limit]).await.status, 403);
+    assert_eq!(use_once(b, key, entry, &data).await.status, 400);
+}
+
 fn use_request(key: &str, e: &Value, payload: &[u8]) -> Request<Body> {
     let i = &e["intent"];
     Request::post(format!("{}/use", route(i)))
@@ -150,6 +167,7 @@ async fn one_shot_commit_never_appears_as_a_machine_grant() {
         assert_eq!(use_once(&b, &key, &copied, COMMIT).await.status, 403);
     }
     assert_eq!(use_once(&b, &key, &e, b"changed").await.status, 403);
+    check_body_limit(&b, &key, &e, 256 * 1024).await;
     let (first, second) = tokio::join!(
         use_once(&b, &key, &e, COMMIT),
         use_once(&b, &key, &e, COMMIT)
@@ -160,6 +178,7 @@ async fn one_shot_commit_never_appears_as_a_machine_grant() {
         (second, first)
     };
     assert_eq!(ok.status, 200);
+    assert_outcome(&b, &e, "completed");
     assert_eq!(refused.status, 409);
     let sig = ssh_key::SshSig::from_pem(ok.json()["signature"].as_str().unwrap()).unwrap();
     b.backend
@@ -242,6 +261,7 @@ async fn a_rotated_key_or_hash_matched_tag_cannot_obtain_a_commit_signature() {
     let tag=b"object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ntype tree\ntag v1\ntagger Builder <builder@example.com> 1800000000 +0000\n\nRelease\n";
     let attempt = approve(&b, &key, &intent(&b, 1, json!({"kind":"commit"}), tag)).await;
     assert_eq!(use_once(&b, &key, &attempt, tag).await.status, 400);
+    assert_eq!(use_once(&b, &key, &attempt, tag).await.status, 409);
     let e = approve(&b, &key, &commit(&b, 2)).await;
     b.backend.set_commit_signing_key(Some(
         PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap(),
@@ -439,7 +459,9 @@ async fn api_grant_is_pinned_redacted_and_stops_while_waiting() {
         403
     );
     let echo = approve(&b, &key, &call(2, "/echo")).await;
+    check_body_limit(&b, &key, &echo, 2 * 1024 * 1024).await;
     let result = use_once(&b, &key, &echo, data).await;
+    assert_outcome(&b, &echo, "http_200");
     assert_eq!(result.status, 200, "{}", result.body);
     assert_eq!(result.json()["status"], 200);
     assert!(result.json()["redactions"].as_u64().unwrap() > 0);
