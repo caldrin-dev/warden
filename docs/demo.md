@@ -1,5 +1,10 @@
 # Local demo
 
+The demo now needs an isolated PostgreSQL 16+ instance. From a source
+checkout, use `bash scripts/postgres-test.sh cargo run -p warden-demo`
+to create and remove a private cluster for a run. Never point the demo
+at a broker database.
+
 `warden-demo` is a throwaway warden on one machine: an agent asks for access,
 you approve with a passkey, and the audit log shows it.
 

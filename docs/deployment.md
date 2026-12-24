@@ -335,10 +335,10 @@ publishes it as a Serve TCP forward, if you have relay targets.
 [Local files](local-backend.md) can replace this section and the next, at a real
 cost: a compromised host gets every secret. 1Password stays the recommendation.
 
-warden reads its policy (targets, API secrets, the SSH CA key) from a
-1Password vault through a [1Password Connect][connect] server. An edit in
-1Password takes effect on the next request; `warden list` can take up to a
-minute to show it.
+Warden reads policy from [PostgreSQL](postgres.md) and credentials through
+[1Password Connect][connect]. The legacy item examples below are for import.
+Configure a private PostgreSQL socket mount, database role and pinned
+catalog revision in every broker job before starting the service.
 
 [connect]: https://developer.1password.com/docs/connect/
 
@@ -609,7 +609,11 @@ services:
     # 10 s, then needs up to 4 s more to write its audit log and exit.
     stop_grace_period: 15s
     environment:
-      WARDEN_DB_PATH: /data/warden.db
+      PGHOST: /run/postgresql
+      PGDATABASE: warden
+      PGUSER: warden_runtime
+      WARDEN_CATALOG_REVISION: "<approved digest>"
+      WARDEN_DB_PATH: /data/warden.marker
       WARDEN_AUDIT_PATH: /data/audit.jsonl
       WARDEN_AUDIENCE_PATH: /data/audience
       WARDEN_API_LISTEN: 172.31.250.10:8080
@@ -623,6 +627,7 @@ services:
     env_file: ./warden.env
     volumes:
       - ./data:/data
+      - /run/warden-postgresql:/run/postgresql:ro
     networks:
       front:
         ipv4_address: 172.31.250.10
@@ -934,15 +939,17 @@ Everything warden keeps is in `/data` (`./data` on the host):
 
 | File | Holds | If lost |
 |------|-------|---------|
-| `warden.db` (and `warden.db-wal`, `warden.db-shm`) | Requests, grants, agents, enrolled passkeys | Re-enroll every passkey and every agent. |
+| PostgreSQL and deployment marker | Broker state and credential catalog | Restore with the matching volume and approved revision. |
 | `audit.jsonl` | The hash-chained audit log | The history is gone. |
 | `audience` | The broker's audience id | Key-signed agents must log in again with the new one. |
 | `relay_host_ed25519` | The relay's SSH host key | Agents see a new relay host key (they get it with each grant). |
 
-The database runs in WAL mode, so copy it only while warden is stopped:
+Stop the broker and administrative writers. Copy the volume and make a
+consistent PostgreSQL backup in private storage before restarting.
 
 ```sh
 docker compose stop warden
+pg_dump --format=custom --file=/backup/warden.pg
 rsync -a --delete ./data/ /backup/warden-data/
 docker compose start warden
 ```
@@ -1346,7 +1353,11 @@ services:
     security_opt: ["no-new-privileges:true"]
     stop_grace_period: 15s
     environment:
-      WARDEN_DB_PATH: /data/warden.db
+      PGHOST: /run/postgresql
+      PGDATABASE: warden
+      PGUSER: warden_runtime
+      WARDEN_CATALOG_REVISION: "<approved digest>"
+      WARDEN_DB_PATH: /data/warden.marker
       WARDEN_AUDIT_PATH: /data/audit.jsonl
       WARDEN_AUDIENCE_PATH: /data/audience
       WARDEN_PUBLIC_URL: https://warden.example.ts.net
@@ -1359,6 +1370,7 @@ services:
     env_file: ./warden.env
     volumes:
       - ./data:/data
+      - /run/warden-postgresql:/run/postgresql:ro
     healthcheck:
       test: ["CMD", "/warden-server", "healthcheck"]
       interval: 30s

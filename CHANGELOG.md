@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking storage change.** The broker now requires PostgreSQL 16 or later.
+  [Migrate state and credential policy](docs/postgres.md) before startup.
+  Connect reads exact credential IDs. Vault metadata no longer controls access.
+
 ### Added
 
 - Rehearse a [PostgreSQL import](docs/postgres.md) of broker records and

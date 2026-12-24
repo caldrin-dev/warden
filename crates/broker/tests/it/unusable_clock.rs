@@ -471,7 +471,7 @@ async fn the_grants_that_end_last_are_listed_first_and_the_list_is_bounded() {
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 120)
          INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
                                status, created_at, expires_at)
-         SELECT printf('%032x', i), agent, fingerprint, 'old' || i, body, 'old' || i,
+         SELECT lpad(to_hex(i), 32, '0'), agent, fingerprint, 'old' || i, body, 'old' || i,
                 'approved', created_at, expires_at FROM requests, n",
         "INSERT INTO grants (id, request_id, agent, not_before, not_after, window_secs, view)
          SELECT r.id, r.id, g.agent, g.not_before - 100000, g.not_after - 100000 - r.rowid,

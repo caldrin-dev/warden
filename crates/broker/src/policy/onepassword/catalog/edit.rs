@@ -16,11 +16,47 @@ use super::{
 
 const MAX_DOCUMENT: u64 = 16 * 1024 * 1024;
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Document<T> {
+#[derive(Serialize)]
+struct Document<'a> {
     version: u8,
-    entries: T,
+    entries: &'a BTreeMap<String, Entry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    version: u8,
+    #[serde(deserialize_with = "unique")]
+    entries: BTreeMap<String, Entry>,
+}
+
+pub(super) fn unique<'de, D, V>(input: D) -> Result<BTreeMap<String, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    struct Unique<V>(std::marker::PhantomData<V>);
+    impl<'de, V: Deserialize<'de>> serde::de::Visitor<'de> for Unique<V> {
+        type Value = BTreeMap<String, V>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a catalog object with distinct keys")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut map: M,
+        ) -> Result<Self::Value, M::Error> {
+            let mut values = BTreeMap::new();
+            while let Some((k, v)) = map.next_entry()? {
+                if values.insert(k, v).is_some() {
+                    return Err(serde::de::Error::custom("duplicate catalog key"));
+                }
+            }
+            Ok(values)
+        }
+    }
+    input.deserialize_map(Unique(std::marker::PhantomData))
 }
 
 fn read(file: PathBuf) -> Result<Catalog> {
@@ -34,7 +70,7 @@ fn read(file: PathBuf) -> Result<Catalog> {
         .take(MAX_DOCUMENT + 1)
         .read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= MAX_DOCUMENT, "catalog too large");
-    let doc: Document<BTreeMap<String, Entry>> =
+    let doc: Input =
         serde_json::from_slice(&bytes).map_err(|_| anyhow!("invalid catalog document"))?;
     ensure!(
         doc.version == 1 && !doc.entries.is_empty(),

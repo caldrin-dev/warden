@@ -55,7 +55,9 @@ struct Entry {
     vault: String,
     name: String,
     kind: String,
+    #[serde(deserialize_with = "edit::unique")]
     policy: BTreeMap<String, String>,
+    #[serde(deserialize_with = "edit::unique")]
     slots: BTreeMap<String, (String, String)>,
 }
 

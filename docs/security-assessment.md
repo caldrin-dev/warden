@@ -1,5 +1,14 @@
 # Security assessment
 
+**2026-12-24, PostgreSQL storage.** Credential values remain with Connect.
+The new catalog stores destinations and bindings. Startup compares the
+approved digest with the catalog and binds it to the broker audience.
+Database access now exposes authorization records and authentication
+verifiers. Isolate the socket, restrict the runtime role and disable query
+parameter logging. The broker requires one writable audit volume and one
+active serving process. Stop writers for policy replacement and recovery.
+The [migration procedure](postgres.md) covers validation and rollback.
+
 **2026-12-24, AWS configuration.** Doctor can now inspect a dedicated
 source key in Connect. Secrets remain in wiped buffers. The broker reads
 policy structure locally and does not test or grant AWS access during

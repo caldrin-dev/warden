@@ -11,6 +11,7 @@ The default performs the complete copy and verification and rolls it back.
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -132,6 +133,34 @@ def stage(source, target):
     return counts
 
 
+def catalog_digest(target):
+    target.execute(
+        "LOCK TABLE warden_catalog.entries, warden_catalog.bindings IN SHARE MODE"
+    )
+    rows = target.execute(
+        "SELECT item_id,vault_id,name,kind,policy FROM warden_catalog.entries ORDER BY item_id"
+    )
+    # Rust hashes the fields in declaration order and each BTreeMap in key order.
+    entries = {
+        key: {
+            "vault": vault,
+            "name": name,
+            "kind": kind,
+            "policy": dict(sorted(policy.items())),
+            "slots": {},
+        }
+        for key, vault, name, kind, policy in rows
+    }
+    if not entries:
+        raise Refusal("missing catalog")
+    for key, slot, field, kind in target.execute(
+        "SELECT item_id,slot,field_id,field_type FROM warden_catalog.bindings ORDER BY item_id,slot"
+    ):
+        entries[key]["slots"][slot] = [field, kind]
+    encoded = json.dumps(entries, ensure_ascii=False, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def bind_deployment(target, audience_path, revision):
     if (
         audience_path is None
@@ -146,10 +175,8 @@ def bind_deployment(target, audience_path, revision):
     if revision != "local":
         if not re.fullmatch(r"[a-f0-9]{64}", revision or ""):
             raise Refusal("approved catalog revision required")
-        if not target.execute(
-            "SELECT EXISTS (SELECT FROM warden_catalog.entries)"
-        ).fetchone()[0]:
-            raise Refusal("missing catalog")
+        if catalog_digest(target) != revision:
+            raise Refusal("unapproved catalog revision")
     # Do not silently carry a grant over to a different credential or destination.
     # Historical rows remain unchanged, including audit and revocation evidence.
     if target.execute("""

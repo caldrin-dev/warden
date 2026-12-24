@@ -219,6 +219,54 @@ fn main() -> Result<ExitCode> {
     Ok(ExitCode::from(output::exit_code(ended?)))
 }
 
+async fn catalog_command(
+    commit: bool,
+    verify: Option<String>,
+    export: Option<PathBuf>,
+    from: Option<PathBuf>,
+    replace: Option<String>,
+) -> Result<u8> {
+    use warden_broker::config::{BackendSettings, Config};
+    use warden_broker::policy::OnePasswordConnect;
+    let BackendSettings::OnePassword(settings) = Config::from_env()?.backend else {
+        bail!("catalog import requires Connect");
+    };
+    let client = OnePasswordConnect::new(settings.url, settings.token, settings.vault)?;
+    if let Some(revision) = verify {
+        let checked = client.with_catalog(&revision).await?;
+        if let Some(path) = export {
+            checked.export_catalog(path).await?;
+        }
+        println!("verified catalog and credential bindings");
+        return Ok(0);
+    }
+    let (count, digest) = if let Some(file) = from {
+        let marker;
+        let previous = if let Some(pin) = replace {
+            let path = db_path()?;
+            let pool = store::open_existing(&path).await?;
+            marker = std::fs::File::open(path)?;
+            marker
+                .try_lock()
+                .context("another broker owns this deployment")?;
+            Some((pool, pin))
+        } else {
+            None
+        };
+        client.import_catalog(file, previous, commit).await?
+    } else {
+        client.stage_catalog(commit).await?
+    };
+    let action = if commit {
+        "staged"
+    } else {
+        "verified and rolled back"
+    };
+    println!("{action} {count} catalog entries");
+    println!("revision {digest}");
+    Ok(0)
+}
+
 /// Runs `command` and gives the code to exit with.
 async fn run(command: Command) -> Result<u8> {
     match command {
@@ -230,37 +278,7 @@ async fn run(command: Command) -> Result<u8> {
             from,
             replace,
         } => {
-            use warden_broker::config::{BackendSettings, Config};
-            use warden_broker::policy::OnePasswordConnect;
-            let BackendSettings::OnePassword(settings) = Config::from_env()?.backend else {
-                bail!("catalog import requires Connect");
-            };
-            let client = OnePasswordConnect::new(settings.url, settings.token, settings.vault)?;
-            if let Some(revision) = verify {
-                let checked = client.with_catalog(&revision).await?;
-                if let Some(path) = export {
-                    checked.export_catalog(path).await?;
-                }
-                println!("verified catalog and credential bindings");
-                return Ok(0);
-            }
-            let (count, digest) = if let Some(file) = from {
-                let previous = if let Some(pin) = replace {
-                    Some((store::open_existing(&db_path()?).await?, pin))
-                } else {
-                    None
-                };
-                client.import_catalog(file, previous, commit).await?
-            } else {
-                client.stage_catalog(commit).await?
-            };
-            let action = if commit {
-                "staged"
-            } else {
-                "verified and rolled back"
-            };
-            println!("{action} {count} catalog entries");
-            println!("revision {digest}");
+            return catalog_command(commit, verify, export, from, replace).await;
         }
         Command::Agent(command) => agent(command).await?,
         Command::Delegate(command) => {

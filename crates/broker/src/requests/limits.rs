@@ -67,15 +67,17 @@ const PENDING_AT_LIMIT: &str = "\
 /// approvals. A mint's is told apart by its time, stored as a negative number: a broker
 /// before this one takes that for a check long past, and deletes it.
 const NEW_AT_LIMIT: &str = "\
-    SELECT created_at AS at FROM requests \
+    (SELECT created_at AS at FROM requests \
     WHERE agent = $1 AND created_at > $2 AND created_at <= $4 \
     AND substr(dedupe_key, length($1) + 1, 14) IS DISTINCT FROM '|installation|' \
     AND substr(dedupe_key, length($1) + 1, 11) IS DISTINCT FROM '|scheduled|' \
     AND ($5 OR NOT EXISTS \
         (SELECT 1 FROM github_request_refusals f WHERE f.request_id = requests.id)) \
+    ORDER BY created_at DESC LIMIT ($3 + 1)) \
     UNION ALL \
-    SELECT started_at AS at FROM automatic_checks \
+    (SELECT started_at AS at FROM automatic_checks \
     WHERE $5 AND agent = $1 AND started_at > $2 AND started_at <= $4 AND rowid IS DISTINCT FROM $6 \
+    ORDER BY started_at DESC LIMIT ($3 + 1)) \
     ORDER BY at DESC LIMIT 1 OFFSET $3";
 
 /// As [`NEW_AT_LIMIT`], for the mints of agent `?1`.

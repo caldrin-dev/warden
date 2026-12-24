@@ -27,7 +27,7 @@ async fn connect(schema: &str, read_only: bool, expected: Option<String>) -> Res
             let path = search_path.clone();
             let deployment = expected.clone();
             Box::pin(async move {
-                sqlx::query("SELECT pg_catalog.set_config('search_path',$1,false), pg_catalog.set_config('default_transaction_read_only',$2,false)")
+                sqlx::query("SELECT pg_catalog.set_config('search_path',$1,false), pg_catalog.set_config('default_transaction_read_only',$2,false), pg_catalog.set_config('default_transaction_isolation','read committed',false)")
                     .bind(path).bind(if read_only {"on"} else {"off"}).execute(&mut *conn).await?;
                 if let Some(id) = deployment {
                     // An unrecognized connection must never resolve a broker table, even

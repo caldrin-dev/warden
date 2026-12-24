@@ -117,7 +117,7 @@ the loop, and the agent holds no lasting credential for your servers or APIs.
 ```
  agent machine                  warden (your server)              your phone
  ─────────────                  ────────────────────              ──────────
- warden request ssh web-01 ──▶  checks the policy in 1Password
+ warden request ssh web-01 ──▶  checks policy in PostgreSQL
    --goal "restart the …"       notifies you ───────────────────▶ notification
                                                                   approval page
                                 approval ◀─────────────────────── passkey ✓
@@ -131,7 +131,7 @@ the loop, and the agent holds no lasting credential for your servers or APIs.
 
 1. **Request.** The agent runs `warden request` with a target, a goal and a
    window (1 minute to 365 days). warden checks the requested access against
-   policy, in a 1Password vault in the recommended setup.
+   the approved policy in Warden's PostgreSQL catalog.
 2. **Approve.** You get a notification (Home Assistant or ntfy). The link
    opens the approval page, reachable only from your phone over Tailscale,
    where you can change the duration before approving with a passkey, or deny. Missed it? The request waits on the
@@ -162,10 +162,11 @@ dedicated to it. Tailscale is required today; Docker and 1Password have
   capabilities, a read-only root filesystem and no published ports. Connect
   sits on its own network, so it cannot reach warden's listeners and forge
   your identity.
-- **1Password** holds targets, API secrets and the SSH CA key in a dedicated
-  vault, not in warden's database or configuration. warden's token is
-  read-only and limited to that vault, so a compromised warden can read what
-  the vault holds, but cannot change the policy or reach your other vaults.
+- **PostgreSQL 16 or later** stores Warden's state and credential policies.
+  [Initialize or migrate the database](docs/postgres.md) before starting the broker.
+- **1Password** holds credentials in a dedicated vault. Warden reads them by
+  vault, item and field ID through a read-only Connect token. Keep the approved
+  catalog digest outside the database.
 
 ### Supported setups
 
@@ -406,7 +407,7 @@ a fixed template](docs/native-controller.md#nomad) without receiving an ACL toke
 | [Deployment](docs/deployment.md) | Running warden safely: Tailscale, 1Password Connect, networks, notifications, backups, upgrades. |
 | [Configuration](docs/configuration.md) | Every environment variable and command of the server and the CLI. |
 | [SSH targets](docs/ssh-targets.md) | Setting up hosts: one user per agent, certificate-only logins, relay targets. |
-| [1Password items](docs/1password-items.md) | The exact tags and fields of targets, API secrets, the CA, the signing key and the GitHub App. |
+| [Credential catalog](docs/postgres.md) | PostgreSQL setup, credential bindings, policy edits and migration from [legacy items](docs/1password-items.md) |
 | [GitHub tokens](docs/github-app.md) | Creating the GitHub App for agents, its limits, and what to set up on GitHub; and the separate release App. |
 | [Local files](docs/local-backend.md) | The weaker backend without 1Password: its policy file, secret files and what it gives up. |
 | [Notifications](docs/notifications.md) | Home Assistant and ntfy. |

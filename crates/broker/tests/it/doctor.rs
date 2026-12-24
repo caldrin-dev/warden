@@ -154,6 +154,33 @@ fn content(dir: &Path, name: &str) -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unapproved_first_start_does_not_bind_the_deployment() {
+    let deployment = Deployment::new().await;
+    let failed = deployment
+        .serve()
+        .env("WARDEN_CATALOG_REVISION", "0".repeat(64))
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    let pool = store::open_existing(&deployment.dir.path().join("warden.db"))
+        .await
+        .unwrap();
+    let empty: bool =
+        sqlx::query_scalar("SELECT audience IS NULL AND catalog IS NULL FROM broker_identity")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(empty);
+    sqlx::query("UPDATE broker_identity SET audience=repeat('a',32),catalog=$1")
+        .bind(REVISION)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let output = deployment.command().arg("doctor").output().unwrap();
+    assert!(line_of(&stdout(&output), "deployment").starts_with("FAIL"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_working_setup_exits_0_and_lists_what_only_the_owner_can_check() {
     let deployment = Deployment::new().await;
     deployment.enroll_a_passkey().await;

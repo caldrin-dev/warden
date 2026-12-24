@@ -1,7 +1,6 @@
 use std::future::{Future as _, poll_fn};
 use std::task::Poll;
 
-use sqlx::Row as _;
 use url::Url;
 use warden_broker_proto::{AgentName, Window};
 
@@ -242,7 +241,7 @@ async fn limit_lookups_read_through_the_agent_index() {
         (MINTS_AT_LIMIT, "automatic_checks_recent"),
     ] {
         // Test-only: `sql` is one of this module's constant queries.
-        let query = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN {sql}")))
+        let query = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN (FORMAT JSON) {sql}")))
             .bind("bot")
             .bind(-9_000_i64)
             .bind(0_i64)
@@ -252,21 +251,24 @@ async fn limit_lookups_read_through_the_agent_index() {
         } else {
             query
         };
-        let steps: Vec<String> = query
-            .fetch_all(&pool)
-            .await
-            .unwrap()
-            .iter()
-            .map(|row| row.get::<String, _>("QUERY PLAN"))
-            .collect();
-        assert!(steps.iter().any(|s| s.contains(index)), "{steps:?}");
-        // The index gives the order, so nothing is sorted or scanned.
-        assert!(
-            !steps
-                .iter()
-                .any(|s| s.contains("Sort ") || s.contains("Seq Scan")),
-            "{steps:?}"
-        );
+        let plan: sqlx::types::Json<serde_json::Value> = query.fetch_one(&pool).await.unwrap();
+        let mut pending = vec![&plan[0]["Plan"]];
+        let mut indexed = false;
+        while let Some(step) = pending.pop() {
+            indexed |= step["Index Name"] == index;
+            // Merge Append lists a Sort Key even when both inputs are ordered.
+            assert!(
+                !matches!(
+                    step["Node Type"].as_str().unwrap(),
+                    "Sort" | "Incremental Sort" | "Seq Scan"
+                ),
+                "{plan:?}"
+            );
+            if let Some(children) = step["Plans"].as_array() {
+                pending.extend(children);
+            }
+        }
+        assert!(indexed, "{plan:?}");
     }
 }
 

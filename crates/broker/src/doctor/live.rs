@@ -39,10 +39,41 @@ pub async fn report(asked: Asked) -> Report {
     match tokio::task::block_in_place(Config::from_env) {
         Err(e) => invalid_config_report(&e),
         Ok(config) => match Live::new(&config).await {
-            Ok(env) => examine(&config, &env, asked).await,
+            Ok(env) => {
+                let mut result = examine(&config, &env, asked).await;
+                if check_deployment(&config).await.is_err() {
+                    result.checks.push(warden_broker_proto::doctor::Check::fail(
+                        "deployment", "The database, audience or catalog binding cannot be verified.",
+                        "Check the deployment marker, database role, audience file and approved revision together."
+                    ));
+                }
+                result
+            }
             Err(e) => unusable_client_report(&e),
         },
     }
+}
+
+async fn check_deployment(config: &Config) -> anyhow::Result<()> {
+    let pool = crate::store::open_read_only(&config.db_path).await?;
+    let (audience, catalog, migrated): (Option<String>, Option<String>, bool) = sqlx::query_as(
+        "SELECT audience, catalog, current_schema()='warden' FROM broker_identity WHERE version=1",
+    )
+    .fetch_one(&pool)
+    .await?;
+    if !migrated && audience.is_none() && catalog.is_none() {
+        return Ok(());
+    }
+    let actual = crate::audience::read_existing(config.audience_path.clone()).await?;
+    let pin = match &config.backend {
+        BackendSettings::Local(_) => Some("local"),
+        BackendSettings::OnePassword(settings) => settings.revision.as_deref(),
+    };
+    anyhow::ensure!(
+        audience == Some(actual.to_string()) && pin.is_some() && catalog.as_deref() == pin,
+        "deployment mismatch"
+    );
+    Ok(())
 }
 
 /// What [`examine`] would be told about a backend that is not the configured

@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import migrate_postgres
 import psycopg
 from psycopg import sql
 
@@ -166,6 +167,8 @@ class Catalog(unittest.TestCase):
                 [("item1", "credential", "field1", "CONCEALED")],
             )
             revision = result.stdout.split()[-1]
+            with pg.transaction():
+                self.assertEqual(migrate_postgres.catalog_digest(pg), revision)
             server.mode = "clean"
             folder = tempfile.TemporaryDirectory()
             self.addCleanup(folder.cleanup)
@@ -202,6 +205,11 @@ class Catalog(unittest.TestCase):
                 ("b" * 32, "a" * 32, revision),
             )
             args = ("--from", file, "--replace", revision)
+            file.write_text(
+                file.read_text().replace('"methods":', '"methods":"POST","methods":')
+            )
+            self.assertNotEqual(invoke(*args).returncode, 0)
+            file.write_text(json.dumps(proposal))
             pg.execute("SELECT pg_advisory_lock(hashtextextended(current_schema(),1))")
             self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
             pg.execute("SELECT pg_advisory_unlock_all()")

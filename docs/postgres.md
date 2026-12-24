@@ -1,55 +1,152 @@
-# PostgreSQL migration rehearsal
+# Warden storage and PostgreSQL migration
 
-The two importers stage data. Neither command starts the broker or changes
-its storage configuration. Never remove fields from the vault while an
-existing broker still needs them. Do not use a staging database for traffic.
+The broker needs a dedicated PostgreSQL 16 or later database. Broker state
+includes authentication verifiers, nonces, grants, requests, approvals, limits,
+audit checkpoints and queued events. The credential catalog is a separate
+schema. Keep the append-only audit log, audience, deployment marker and relay
+host key on a private volume outside PostgreSQL.
 
-## Isolation
+Connect holds secret values. Warden looks them up by vault, item and field
+ID. It never writes to the vault. Policy, including host pins, destinations,
+permissions, visibility and provider-specific restrictions, lives in the
+catalog. A file-backed installation keeps its sealed policy and secret files
+and uses PostgreSQL for broker state.
 
-Use a fresh, private UTF-8 database with byte ordering. Restrict connections
-to the migration operator and use a private Unix socket. Set PGHOST to its
-absolute directory and PGDATABASE and PGUSER explicitly. Keep PostgreSQL
-logs private. Disable statement, error parameter and failing statement logging
-during import. Rows include authentication verifiers and private request data.
-The operator owns both new schemas. Never run the service as that role.
+## Isolation and provisioning
 
-## State
+Use a fresh UTF-8 database with C collation. Mount a private Unix socket at
+an absolute `PGHOST` path and set `PGUSER`, `PGDATABASE` and optionally
+`PGPORT` consistently on all commands. Use peer authentication with explicit
+user mappings. Restrict the socket directory, disable public database access
+and schema creation, and keep PostgreSQL off the agent network. Never expose
+database credentials in job files, shell arguments or support logs. Disable
+statement logging, parameter capture and error statement logging for this
+database. Protect backups like the broker volume.
 
-Stop all writers, including administrative commands and scheduler restarts.
-Retain the complete data directory, including the audit file and WAL.
-Use a consistent SQLite backup at migration 22, with mode 0600. Check the
-matching audit file with the old broker's audit verify command.
+Use separate schema owner and service roles. The offline operator owns both
+schemas. Never run the broker as a superuser or schema owner. In Nomad, use
+one allocation with an exclusive persistent volume for PostgreSQL and a
+separate exclusive volume for the broker. The tasks can share the private
+socket directory in the allocation. Disable automatic replacement of either
+volume. An example service task excerpt follows.
 
-Run `uv run scripts/migrate_postgres.py SNAPSHOT` in this checkout. It
-compares the migration history and schema to the bundled migrations, checks
-integrity and foreign keys, copies all application tables, verifies every
-row and restores identity counters. It rolls back by default. With
-`--commit` it creates the `warden` schema. A second import refuses an
-existing schema. After a lost connection inspect the destination before
-doing anything else. Never assume the transaction failed.
+```hcl
+env {
+  PGHOST                  = "/alloc/pg"
+  PGDATABASE              = "warden"
+  PGUSER                  = "warden_runtime"
+  WARDEN_DB_PATH          = "/data/warden.marker"
+  WARDEN_AUDIENCE_PATH    = "/data/audience"
+  WARDEN_AUDIT_PATH       = "/data/audit.jsonl"
+  WARDEN_CATALOG_REVISION = "<approved digest>"
+}
+```
 
-## Credential catalog
+Run the operator commands in a separate, stopped maintenance window. For
+a new installation create the catalog below, then run
+`warden-server init-database` with a new marker path in a private directory.
+Initialization creates a unique `warden_<deployment>` schema. A migration
+creates `warden` instead. Use the schema name before the colon in the
+marker in place of `warden` below. Give the service access to the marker
+and volume. Example grants for an imported installation follow.
 
-Keep vault edits paused. With the broker's existing read-only Connect
-configuration, `warden-server stage-catalog` discovers tagged items,
-checks the reconstructed policies against fresh credentials and repeats
-discovery to detect changes. The default rolls back. With `--commit`
-it creates the separate `warden_catalog` schema.
+```sql
+GRANT USAGE ON SCHEMA warden TO warden_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA warden TO warden_runtime;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA warden TO warden_runtime;
+REVOKE INSERT, UPDATE, DELETE ON warden.broker_identity FROM warden_runtime;
+GRANT USAGE ON SCHEMA warden_catalog TO warden_runtime;
+GRANT SELECT ON warden_catalog.entries, warden_catalog.bindings TO warden_runtime;
+```
 
-Both modes read back and compare every catalog row and print a revision
-digest. Keep the approved digest independently of PostgreSQL. Use
-`warden-server stage-catalog --verify DIGEST` to check the stored policy
-and read the bound fields directly. This works without legacy metadata.
-Replacing a credential value in place preserves its binding. A new item,
-field ID or type requires a new binding.
+For a fresh installation only, allow UPDATE of the audience and catalog
+columns on broker_identity for the first controlled startup, then revoke
+that permission. A migrated database already has both values. A local-file
+deployment omits the two catalog grants and the catalog revision setting.
 
-The entries table stores names, types and policy. Bindings identify slots
-by item and field ID. Certificate targets need no login credential. Nomad
-targets need both a token and a client identity. AWS source items bind
-both concealed key components. AWS roles carry policy only. Notes and unrelated fields
-are excluded. Only structured Warden policy is supported. Resolve duplicate
-or missing bindings before staging. Credentials remain in 1Password.
+## Catalog
 
-The two transactions are independent. A successful import of one schema
-does not imply that the other succeeded. This rehearsal does not authorize
-a cutover, activate grants or clean up the original items.
+For a legacy vault, freeze edits and use the existing read-only Connect
+configuration. `warden-server stage-catalog` checks tagged items, validates
+policy using fresh credentials, repeats discovery and reads the staged rows
+back. It prints a revision digest and rolls back. Add `--commit` after
+reviewing the proposed inventory. Duplicate or incomplete bindings refuse
+the import. Withdrawn items are excluded. Review any untagged or unrelated
+items separately. Free-form notes are never interpreted or copied.
+
+For new installations pass `--from FILE` to that command. The file is a
+complete versioned JSON document. Each entry key is an item ID. Slots map
+a credential role to its exact field ID and type. A certificate-only SSH
+target or AWS role has no slots and uses a stable alphanumeric record ID.
+Nomad requires both a token and client identity. AWS source keys require
+both key components. See [legacy fields](1password-items.md) for the policy
+names and constraints. The API website becomes `origin`. Only nonsecret
+policy belongs in the file. For example,
+
+```json
+{
+  "version": 1,
+  "entries": {
+    "item1": {
+      "vault": "vault1",
+      "name": "inventory",
+      "kind": "warden:api-secret",
+      "policy": {"origin": "https://api.example.com", "methods": "GET"},
+      "slots": {"credential": ["field1", "CONCEALED"]}
+    }
+  }
+}
+```
+
+Keep the approved digest independently of PostgreSQL. With the operator
+environment, run `warden-server stage-catalog --verify DIGEST --export FILE`.
+The destination must be new. Review the private export against the intended
+destinations and bindings. The broker requires that digest in
+`WARDEN_CATALOG_REVISION`. Rotation in place preserves the binding.
+A replacement field or item requires explicit rebinding.
+
+To edit policy, compare the export with a complete proposed document.
+Stop writers, retire outstanding authority as for migration and use
+`warden-server stage-catalog --from FILE --replace OLD_DIGEST`.
+Review the resulting digest and repeat with `--commit`. The command checks
+the existing pin, refuses a running broker, records the operator, changed IDs
+and digests, and updates the catalog and deployment binding in one transaction.
+Verify, update the external pin and restart. Do not edit tables directly.
+On a lost connection, inspect the recorded revision before retrying.
+
+## Migrating a running installation
+
+1. Rehearse against a separate private database with a consistent SQLite
+   backup at migration 22. Preserve the old volume, including WAL files.
+   Verify the matching audit log with the old binary. With a mode 0600
+   snapshot, run `uv run scripts/migrate_postgres.py SNAPSHOT`. The tool
+   checks integrity, foreign keys, migration checksums and schema, copies
+   every application table, verifies all rows and restores identity counters.
+   By default the whole transaction rolls back.
+2. Freeze catalog edits. Retire outstanding grants, pending requests,
+   automatic rules, device reads and pending or approved controller work
+   through the existing broker. Preserve the resulting audit evidence.
+   Stop the broker, all CLI writers and scheduler restarts. Take a final
+   consistent snapshot and verify the audit file again.
+3. Import and verify the credential catalog first. Then run
+   `uv run scripts/migrate_postgres.py SNAPSHOT --commit --marker NEW_PATH --audience EXISTING_FILE --revision DIGEST`.
+   File-backed installations use `--revision local`. Import refuses an occupied
+   schema, a reused marker, missing audience or outstanding authority.
+   The two imports are separate transactions. Never start after a partial
+   import. If interrupted, reconcile the database, marker and catalog before
+   retrying against a clean destination.
+4. Apply restricted grants. Check the independent pin, audience and marker.
+   Run `warden-server audit verify`, `warden-server stage-catalog --verify DIGEST`
+   for Connect, and `warden-server doctor` before traffic. Review every
+   incomplete check and resolve failures. Only then start one broker.
+   Verify agent status, refusal, approval and revocation with test access.
+5. Roll back to the untouched SQLite copy only before the first normal
+   start. After writes, restore PostgreSQL and its matching volume together
+   and reconcile outstanding effects. Never revive stale grants. Once the
+   rollback window closes, remove only obsolete Warden fields and tags from
+   the vault with a separately authorized writer. Preserve unrelated notes,
+   credential fields and their IDs. Verify bindings again after cleanup.
+
+Back up a stopped broker using a private PostgreSQL dump and a copy of the
+entire volume, with the same external revision. Rehearse restoration and
+audit verification before relying on a backup.
