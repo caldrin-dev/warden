@@ -39,6 +39,39 @@ pub(crate) const AGENT_KEY_ENV: &str = "WARDEN_AGENT_KEY";
 #[cfg(any(target_os = "macos", test))]
 const KEYCHAIN_SERVICE: &str = "warden-broker";
 
+/// Named profiles are key-signed agents. A label cannot authenticate a
+/// caller and must never fall back to the machine's default account.
+fn profile() -> Result<Option<AgentName>> {
+    std::env::var_os("WARDEN_PROFILE")
+        .map(|name| {
+            let value = name
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("invalid WARDEN_PROFILE"))?;
+            value.parse().context("invalid WARDEN_PROFILE")
+        })
+        .transpose()
+}
+
+pub(crate) fn profile_dir(base: &Path) -> Result<PathBuf> {
+    let root = base.join("warden");
+    Ok(match profile()? {
+        Some(name) => root.join("profiles").join(name.as_str()),
+        None => root,
+    })
+}
+
+pub(crate) fn check_profile(agent: &AgentName, inherited_signer: bool) -> Result<()> {
+    if let Some(name) = profile()? {
+        if &name != agent {
+            bail!("WARDEN_PROFILE must match the enrolled agent");
+        }
+        if !inherited_signer {
+            bail!("WARDEN_PROFILE requires --ssh-key with the launcher's SSH_AUTH_SOCK");
+        }
+    }
+    Ok(())
+}
+
 /// Where the broker is and which agent this machine acts as.
 // Not `Eq`: the raw `hook` value can hold floats.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108,7 +141,7 @@ pub(crate) fn config_path() -> Result<PathBuf> {
             .context("cannot determine the home directory")?
             .join(".config"),
     };
-    Ok(base.join("warden").join("config.toml"))
+    Ok(profile_dir(&base)?.join("config.toml"))
 }
 
 /// The broker URL must be HTTPS (Tailscale Serve), or plain HTTP to a
@@ -193,7 +226,15 @@ pub(crate) fn load() -> Result<Config> {
 }
 
 fn load_from(path: &Path) -> Result<Config> {
-    parse(&fs::read_to_string(path)?)
+    let config = parse(&fs::read_to_string(path)?)?;
+    check_profile(
+        &config.agent,
+        config
+            .ssh_key
+            .as_ref()
+            .is_some_and(|k| k.agent_socket.is_none()),
+    )?;
+    Ok(config)
 }
 
 /// The configuration in `raw`, checked as [`load`] checks a file.

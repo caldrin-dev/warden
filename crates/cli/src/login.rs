@@ -16,6 +16,7 @@ use crate::config::{self, Config, SshKeyConfig};
 use crate::sign::{self, Signer};
 
 pub(crate) async fn device(server: Url, agent: AgentName) -> Result<()> {
+    config::check_profile(&agent, false)?;
     let hook = config::load_existing()?.and_then(|old| old.hook);
     let config = Config {
         server,
@@ -34,6 +35,7 @@ pub(crate) async fn device(server: Url, agent: AgentName) -> Result<()> {
 }
 
 pub(crate) fn login(server: Url, agent: AgentName) -> Result<()> {
+    config::check_profile(&agent, false)?;
     config::check_server_url(&server)?;
     // An unreadable old configuration is replaced as before; only its
     // `[hook]` table is carried over.
@@ -92,6 +94,7 @@ pub(crate) async fn login_with_key(login: KeyLogin) -> Result<()> {
         agent_socket,
         audience,
     } = login;
+    config::check_profile(&agent, agent_socket.is_none())?;
     config::check_server_url(&server)?;
     config::check_root_url(&server)?;
     if let Some(socket) = &agent_socket {

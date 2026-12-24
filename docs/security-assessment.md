@@ -5,6 +5,10 @@ when explicitly delegated. The trusted template installer can change its
 behavior. Limit the broker ACL to an isolated namespace, restrict egress
 and version template names. No access is enabled on upgrade.
 
+**2026-12-24, parallel CLI profiles.** Profiles separate state and require
+independently enrolled key-signed identities. They reduce accidental grant
+reuse. Same-user access to files and sockets still needs OS isolation.
+
 **2026-12-24, release 0.30.0.** This release holds the changes that the entries after that of 0.29.0
 describe: doctor can ask GitHub whether the Apps and the release protection are set up right, and
 Homebrew installs the Claude Code plugin with the CLI. The ratings are those of the table below.

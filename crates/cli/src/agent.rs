@@ -212,7 +212,7 @@ pub(crate) fn state_dir_path() -> Result<PathBuf> {
             .or_else(dirs::data_dir)
             .context("cannot determine a state directory")?,
     };
-    Ok(base.join("warden"))
+    crate::config::profile_dir(&base)
 }
 
 /// `<state>/grants`, created 0700.
