@@ -1,5 +1,6 @@
 """Exercise the built server with synthetic Connect data and an isolated PostgreSQL socket."""
 
+import fcntl
 import json
 import os
 import subprocess
@@ -213,6 +214,9 @@ class Catalog(unittest.TestCase):
             pg.execute("SELECT pg_advisory_lock(hashtextextended(current_schema(),1))")
             self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
             pg.execute("SELECT pg_advisory_unlock_all()")
+            with marker.open("rb") as locked:
+                fcntl.flock(locked, fcntl.LOCK_EX)
+                self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
             pg.execute(
                 "INSERT INTO agents(name,key_hash,created_at) VALUES('agent','h',1)"
             )

@@ -43,10 +43,7 @@ pub struct Stopped {
 }
 
 impl Stopped {
-    /// Close the database, which nothing needs any more. `SQLite` then moves what is still
-    /// in `warden.db-wal` to `warden.db`, so that a copy of that file alone has everything.
-    /// Without this, the process can end first. Nothing is lost if this is cut: the next
-    /// start reads both files.
+    /// Close PostgreSQL sessions after the last in-flight request and audit write.
     ///
     /// # Errors
     /// That of the servers, once the database is closed.

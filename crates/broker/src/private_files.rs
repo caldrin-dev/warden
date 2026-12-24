@@ -1,6 +1,6 @@
 //! Keeping warden's files private to its user, whatever the directory's mode.
 //!
-//! The database, its `SQLite` companions, the audit log and the audience are
+//! The deployment marker, the audit log and the audience are
 //! created 0600, and an existing one with group or other bits is corrected
 //! when it is opened. A symbolic link in place of one is refused, so a mode is
 //! never changed on a file somewhere else. The relay's host key is stricter:
@@ -311,8 +311,7 @@ pub(crate) fn prepare_database(db_path: &Path) -> Result<(), PrivateFileError> {
     make_database_private(&file, db_path)
 }
 
-/// [`prepare_database`] for a database that must exist: a missing or empty file is
-/// refused.
+/// Tighten permissions on an existing deployment marker. Refuse missing and empty files.
 pub(crate) fn prepare_existing_database(db_path: &Path) -> Result<(), PrivateFileError> {
     let missing = || PrivateFileError::NoDatabase {
         path: db_path.to_owned(),

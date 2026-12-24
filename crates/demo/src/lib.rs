@@ -505,6 +505,24 @@ impl Demo {
     /// If the audit log does not verify or the directory cannot be deleted.
     pub async fn finish(mut self) -> Result<u64> {
         self.servers.shutdown().await;
+        // Only the randomly named schema initialized in this private run is disposable.
+        let deployment: String = sqlx::query_scalar(
+            "SELECT deployment FROM broker_identity WHERE version=1 AND audience IS NULL
+                AND current_schema() = 'warden_' || deployment",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let deployment = warden_broker_proto::Id::try_from(deployment)?;
+        let marker = tokio::fs::read_to_string(self.dir.path().join("warden.db")).await?;
+        anyhow::ensure!(
+            marker.trim() == format!("warden_{deployment}:{deployment}"),
+            "temporary database identity changed"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP SCHEMA warden_{deployment} CASCADE"
+        )))
+        .execute(&self.pool)
+        .await?;
         self.pool.close().await;
         let audit_path = self.audit_path();
         let entries = tokio::task::spawn_blocking(move || audit::verify(&audit_path))
