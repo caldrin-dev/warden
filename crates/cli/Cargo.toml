@@ -53,3 +53,4 @@ webauthn-rs.workspace = true
 webauthn-authenticator-rs.workspace = true
 tempfile.workspace = true
 rustix = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["test-util"] }

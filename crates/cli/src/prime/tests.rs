@@ -13,8 +13,8 @@ use zeroize::Zeroizing;
 
 use super::template::Section;
 use super::{
-    BROKER_ERROR, NOT_SET_UP, OFFERS_TIMEOUT, REFUSED, Setup, TIMED_OUT, UNREACHABLE, UNUSABLE,
-    brief_offers, kept, output, setup_from,
+    BROKER_ERROR, KEY_LATE, NOT_SET_UP, OFFERS_TIMEOUT, REFUSED, Setup, TIMED_OUT, UNREACHABLE,
+    UNUSABLE, brief_offers, kept, output, setup_from,
 };
 use crate::client::{Auth, Client};
 
@@ -139,7 +139,7 @@ fn github_checkout() -> tempfile::TempDir {
 }
 
 async fn prime(setup: Setup, dir: Option<&Path>, brief: bool) -> String {
-    output(setup, dir, brief, OFFERS_TIMEOUT).await.0
+    output(|| setup, dir, brief, OFFERS_TIMEOUT).await.0
 }
 
 #[tokio::test]
@@ -280,7 +280,9 @@ async fn broker_unreachable_prints_rules_and_exits_0() {
     assert!(brief.contains(&format!("\n{UNREACHABLE}\n")), "{brief}");
 }
 
-#[tokio::test]
+/// The paused clock moves on only once the setup is done and nothing but the broker is
+/// waited for, so the limit always ends the wait for the broker.
+#[tokio::test(start_paused = true)]
 async fn broker_hangs_returns_within_timeout() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
@@ -291,13 +293,30 @@ async fn broker_hangs_returns_within_timeout() {
             held.push(conn);
         }
     });
-    // A short limit keeps the test quick; the command finishing at all is the check.
-    let text = output(ready(&url), None, false, Duration::from_millis(100))
+    // Shorter than the client's own limits; the command finishing at all is the check.
+    let setup = ready(&url);
+    let text = output(|| setup, None, false, Duration::from_millis(100))
         .await
         .0;
     assert_all_rules(&text);
     assert!(text.contains(&format!("\n{TIMED_OUT}\n")), "{text}");
-    assert!(TIMED_OUT.contains("within 3 s") && TIMED_OUT.contains("warden doctor"));
+    assert!(TIMED_OUT.contains("more than 3 s") && TIMED_OUT.contains("warden doctor"));
+}
+
+/// As when the Keychain asks someone at the Mac first: the limit includes the key.
+#[tokio::test]
+async fn a_key_that_does_not_come_returns_within_the_limit() {
+    let (never, blocked) = std::sync::mpsc::channel::<()>();
+    let setup = move || {
+        let _ = blocked.recv();
+        Setup::Unusable
+    };
+    let (text, offers) = output(setup, None, true, Duration::ZERO).await;
+    assert!(text.contains(BRIEF), "{text}");
+    assert!(text.contains(&format!("\n{KEY_LATE}\n")), "{text}");
+    assert!(KEY_LATE.contains("within 3 s") && KEY_LATE.contains("warden doctor"));
+    assert!(offers.is_none());
+    drop(never);
 }
 
 /// A broker that answers every call with `status` and `body`.

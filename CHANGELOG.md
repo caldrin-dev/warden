@@ -8,12 +8,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `warden-server doctor --check-github` asks GitHub, with reads only, whether it accepts the Apps,
+  what their installations cover, and whether each release repository lists its key and protects its tags.
 - The CLI's archive holds the Claude Code plugin, and Homebrew installs it, in
   `$(brew --prefix warden)/share/warden/claude-plugin`. An account can load its hooks from there
   rather than from a checkout, and `brew upgrade` updates them. `docs/agent-usage.md` says how to
   switch and how to go back.
-- `warden-server doctor --check-github` asks GitHub, with reads only, whether it accepts the Apps,
-  what their installations cover, and whether each release repository lists its key and protects its tags.
 
 ### Changed
 
@@ -22,6 +22,10 @@ All notable changes to this project are recorded here. The format follows
 - On macOS, the local secret backend needs only to pass through the directories above the policy file
   and the secrets, not to read them, so it works in a sandbox that refuses to list them. Who may own
   or write those directories is checked as before.
+- On macOS, a command that waits for the Keychain to give a bearer key, as after an upgrade, says so
+  on stderr after 2 seconds and gives up after 2 minutes. Before, it hung without a word. A refused
+  read is no longer reported as a missing key, `warden prime` and the session-start hook count the
+  read in their 3 seconds, and `warden doctor` reads the key once.
 
 ### Fixed
 
