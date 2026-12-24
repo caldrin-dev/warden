@@ -109,6 +109,7 @@ impl Requests {
                     grant_id: parse(&row, "id")?,
                     scope: held.scope,
                     permissions: held.permissions,
+                    scheduled: held.scheduled,
                     extras: held.extras.map_or_else(Vec::new, |extras| {
                         extras
                             .extras_beyond(&PermissionSet::metadata_only())

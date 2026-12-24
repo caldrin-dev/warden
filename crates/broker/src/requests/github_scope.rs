@@ -102,6 +102,8 @@ pub struct ReplacedGrant {
     pub left_out: Vec<Permission>,
     /// When it ends, in Unix seconds.
     pub not_after: i64,
+    /// Whether it is for scheduled reads, which no other request uses.
+    pub scheduled: bool,
 }
 
 /// What the approval page of a GitHub token request shows and binds.

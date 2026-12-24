@@ -199,6 +199,13 @@ enabled ones in priority order in `WARDEN_NOTIFY`.
    ceremony ([Approval binding](threat-model.md#approval-binding)). The server
    verifies the assertion, the binding, the token's single use and that the
    requester identity (see §9) is the owner. Deny needs no passkey.
+   For a GitHub token the owner can first leave out repositories or permissions,
+   on a page of its own (`/approve/{token}/choose`). The choice says what to keep,
+   never what to remove, so a missing item is not granted. The server applies
+   it to the stored request, works out again what the approval ends, and writes the
+   approval page of what is left. The request itself never changes: `trimmed_approvals`
+   holds what was granted and left out, and each use compares the grant with it
+   ([details](threat-model.md#github-tokens)).
    The requesting agent can instead **cancel** its own pending request
    (`POST /v1/requests/{id}/cancel`, `warden request cancel <id>`, or Ctrl-C
    in the waiting CLI): the request becomes `cancelled`, audited as

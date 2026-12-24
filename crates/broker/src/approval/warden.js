@@ -136,8 +136,10 @@
       const prompts = approval.querySelectorAll('.prompt');
       prompts[0].textContent = 'Request for ';
       prompts[1].remove();
-      // There is nothing left to choose.
+      // There is nothing left to choose, or to say of denying. A denial leaves nothing out.
       approval.querySelector('.choice-links')?.remove();
+      approval.querySelector('.already-held')?.remove();
+      if (!approved) approval.querySelector('.left-out')?.remove();
 
       const panel = approval.lastElementChild;
       const details = panel.querySelector('.disclosure');

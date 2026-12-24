@@ -55,7 +55,7 @@ specified. Interfaces with a reference of their own are linked, not repeated.
 
 | Output | Format | Reference |
 |---|---|---|
-| Audit log | One JSON object per line, in a hash chain: `{"seq","ts","prev","event","hash"}`. `event` has a `type`. The types are in [`audit/event.rs`](../crates/broker/src/audit/event.rs). | [Audit log](design.md#11-audit-log), `warden-server audit verify` |
+| Audit log | One JSON object per line, in a hash chain: `{"seq","ts","prev","event","hash"}`. `event` has a `type`. The types are in [`audit/event.rs`](../crates/broker/src/audit/event.rs). For a GitHub token, `approved` holds `permissions` and `repository_ids` (granted), and `asked_permissions` and `asked_repository_ids`: they differ when the owner left something out. | [Audit log](design.md#11-audit-log), `warden-server audit verify` |
 | `~/.local/bin/gh` and `github-token.json` | `warden setup github` writes a `gh` wrapper. Key and bearer logins cache tokens by repository and permission set in the state directory (0600). Devices use broker memory. | [GitHub tokens](agent-usage.md#github-tokens) |
 | Standard output | Logs (`RUST_LOG`), and each audit entry again under the target `audit` | [Server data](configuration.md#server-data) |
 | SQLite database | Internal; it may change between releases, with one-way migrations | [Backups and upgrades](deployment.md#9-backups-and-upgrades) |
@@ -77,8 +77,9 @@ stable API for other clients. The code is in
 
 | Route | Body | What it does |
 |---|---|---|
-| `GET /approve/{token}` | | The approval page for a pending request. For a GitHub token request, 409 while a live grant of its agent cannot be read: the page then names the grant and can only deny. |
-| `POST /approve/{token}/begin` | `{"window","target","keep"}`: the chosen window, and the destination digest the page showed. `keep` is optional and only for a GitHub token request: `{"repositories","permissions"}`, the ids and the `name:level` entries to grant, when that is less than was asked | Starts a passkey ceremony bound to the request and the duration the owner chose. An invalid duration outside `1m` through `365d` returns 400. A changed destination returns 409, and so does a `keep` other than the page's. One that names anything the request did not ask for is refused. |
+| `GET /approve/{token}` | | The approval page for a pending request. With `?trim=1&r=<repository id>&p=<name:level>`, `r` and `p` once for each item to keep, the page of that part of a GitHub token request. 400 if those are malformed, name anything that was not asked for, or keep no repository or no permission besides `metadata:read`. For a GitHub token request, 409 while a live grant of its agent cannot be read: the page then names the grant and can only deny. |
+| `GET /approve/{token}/choose` | | The page to choose what to keep of a GitHub token request, a plain form that leads to the page above. Approves nothing. 400 if the request has nothing to choose from. |
+| `POST /approve/{token}/begin` | `{"window","target","keep"}`: the chosen window, and the destination digest the page showed. `keep` is optional and only for a GitHub token request: `{"repositories","permissions"}`, the ids and the `name:level` entries to grant, when that is less than was asked | Starts a passkey ceremony bound to the request and the duration the owner chose. An invalid duration outside `1m` through `365d` returns 400. A changed destination returns 409, and so does a `keep` other than the page's. One that names anything the request did not ask for, or keeps too little, returns 400. |
 | `POST /approve/{token}/finish` | `{"ceremony","credential"}` | Verifies the assertion and makes the grant. Returns the confirmation message and the grant expiry as `not_after` (Unix seconds). |
 | `POST /approve/{token}/deny` | `{}` | Denies the request. Takes no passkey. |
 | `GET /pending` | | The pending requests, each with Approve… and Deny buttons. |

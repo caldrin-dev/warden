@@ -1256,6 +1256,14 @@ sees the truth. A client that reads it should:
   refuses a grant with an extra permission it did not ask for, and one with `withheld` that
   covers or names a repository it did not ask for or that still holds what `withheld` names.
 
+Only a GitHub token request can be approved in part for now, so `methods` is not sent yet. Every
+client that waits on the same pending request gets the same answer, `withheld` included.
+Whether a repository can be left out was settled by the client that created the request: joining it with or without
+`partial=1` changes nothing. So a client that joined can get fewer repositories than it accepts. It
+should then report an error and leave the grant alone, as it did not create the request.
+Leaving something out is not a ban: the broker takes a new request for it like any other.
+A renewal does not ask for it again.
+
 Keep a record of each grant (id, kind, `not_after`) so you can use and
 revoke it. Drop it when it expires; `GET /v1/grants` is the broker's view.
 

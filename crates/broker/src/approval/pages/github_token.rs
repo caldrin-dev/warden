@@ -370,9 +370,15 @@ pub(super) fn access(
         })
     );
     let left_out = pending.map_or(0, |pending| pending.left_out.repositories.len());
+    let fewer = pending.is_some_and(|pending| !pending.left_out.permissions.is_empty());
     html! {
         @if left_out > 0 {
-            p.notice-count { (repos.len()) " of the " (repos.len() + left_out) " repositories asked for" }
+            p.notice-count {
+                (repos.len()) " of the " (repos.len() + left_out) " repositories asked for"
+                @if fewer { ", with fewer permissions" }
+            }
+        } @else if fewer {
+            p.notice-count { "Fewer permissions than asked for" }
         } @else if repos.len() > 1 {
             p.notice-count { "This request covers " (repos.len()) " repositories" }
         }

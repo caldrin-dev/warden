@@ -88,10 +88,12 @@ pub(super) fn keep(view: &PendingView) -> Option<String> {
 }
 
 /// The live grant of the agent that already gives all that `github` does, the one that
-/// ends last if there are several.
+/// ends last if there are several. A grant for scheduled reads is not one: no other
+/// request gets a token from it.
 fn already_held(github: &GithubPending) -> Option<&ReplacedGrant> {
     let grants = github.replaces.iter().chain(&github.also_live);
     grants
+        .filter(|grant| !grant.scheduled)
         .filter(|grant| {
             grant.permissions.covers_all(&github.permissions.full)
                 && repositories(github).iter().all(|r| {
@@ -114,7 +116,7 @@ pub(super) fn on_approval(view: &PendingView, token: &str) -> Html {
                 strong { "You are leaving out" }
                 ul {
                     @if !withheld.repositories.is_empty() {
-                        li { "Repositories: " (repository_names(&withheld)) }
+                        li { "Repositories: " (repository_names(&withheld, "")) }
                     }
                     @if withheld.permissions.is_some() {
                         li { "Permissions: " (permission_names(&withheld)) }
@@ -147,34 +149,47 @@ fn nothing_new(agent: &AgentName, github: &GithubPending) -> Html {
     }
 }
 
-fn repository_names(withheld: &Withheld) -> Html {
+/// `names`, comma separated, and `end` after the last. Each is in one box with what
+/// follows it, so that no line starts with a comma.
+fn in_boxes(names: &[Html], end: &str) -> Html {
     html! {
-        @for (i, repository) in withheld.repositories.iter().enumerate() {
-            @if i > 0 { ", " }
-            code { bdi { (repository) } }
+        @for (i, name) in names.iter().enumerate() {
+            @if i > 0 { " " }
+            span.name { (name) @if i + 1 < names.len() { "," } @else { (end) } }
         }
     }
 }
 
+fn repository_names(withheld: &Withheld, end: &str) -> Html {
+    let names = withheld.repositories.iter();
+    let names: Vec<Html> = names
+        .map(|name| html! { code { bdi { (name) } } })
+        .collect();
+    in_boxes(&names, end)
+}
+
 fn permission_names(withheld: &Withheld) -> Html {
-    let named = withheld.permissions.as_deref().unwrap_or_default();
-    html! {
-        @for (i, item) in named.split(',').enumerate() {
-            @if i > 0 { ", " }
-            @match item.parse::<Permission>() {
-                Ok(item) => (permission(&item, &[])),
-                Err(_) => code { bdi { (item) } },
-            }
-        }
-    }
+    let list = withheld.permissions.as_deref().unwrap_or_default();
+    let names: Vec<Html> = list
+        .split(',')
+        .filter(|item| !item.is_empty())
+        .map(|item| {
+            item.parse::<Permission>().map_or_else(
+                |_| html! { code { bdi { (item) } } },
+                |item| permission(&item, &[]),
+            )
+        })
+        .collect();
+    in_boxes(&names, "")
 }
 
 /// What the owner left out of a request, on the card of its grant and in History.
 pub(super) fn not_granted(withheld: &Withheld) -> Html {
+    let both = !withheld.repositories.is_empty() && withheld.permissions.is_some();
     html! {
-        span.detail {
-            "Not granted: " (repository_names(withheld))
-            @if !withheld.repositories.is_empty() && withheld.permissions.is_some() { "; " }
+        span.detail.withheld {
+            "Not granted: " (repository_names(withheld, if both { ";" } else { "" }))
+            @if both { " " }
             (permission_names(withheld))
         }
     }

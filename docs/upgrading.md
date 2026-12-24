@@ -18,8 +18,15 @@ This is about the release after 0.28.0. If you come from an older version, also 
   the default none ends for this in the first 3 days. To keep grants until the end you approved, set
   `WARDEN_GITHUB_UNUSED_DAYS=0` before you start the new version.
   [How it works](github-app.md#grants-that-nobody-uses).
-- Migration 0021 adds the count. It is one-way: 0.28.0 cannot open the database after it. It also
-  refuses an audit log that holds the new entry type `github_grant_unused_ended`. Back up warden's
+- **You can approve part of a GitHub token request**, and leave out repositories or permissions.
+  Nothing changes for a request that you approve whole. Upgrade the CLI on your agents' machines too:
+  from an older one you can leave out permissions, but not repositories.
+  [How it works](github-app.md#approve-only-part-of-a-request).
+- **Migrations 0021 and 0022 are one-way.** 0021 adds the count of unused time, and 0022 the record of what
+  you left out. 0.28.0 cannot open the database after them. It also
+  refuses an audit log that holds the new entry type `github_grant_unused_ended`, or the new fields
+  `repository_ids`, `asked_permissions` and `asked_repository_ids` that each GitHub token
+  approval writes. Back up warden's
   whole data directory, with warden stopped, before the upgrade. To go back, restore all of it, as
   [Audit entries](#audit-entries) says.
 - The server and the CLI can be upgraded in either order. An older CLI also asks for a new grant,

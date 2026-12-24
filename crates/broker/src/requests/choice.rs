@@ -30,7 +30,7 @@ const NOT_RESOLVED: &str = "nothing can be left out of this request: the App can
                             repository it names";
 
 /// Why a request of another kind is not approved in part.
-pub(super) const ONLY_GITHUB: &str = "only a GitHub token request can be approved in part";
+pub(crate) const ONLY_GITHUB: &str = "only a GitHub token request can be approved in part";
 
 /// What the owner keeps of a GitHub token request. Read as sent, and checked against the
 /// request each time it is applied.

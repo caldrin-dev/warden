@@ -1,6 +1,7 @@
 //! The owner's way through the pages: untick, review what is left, approve that.
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
 use url::form_urlencoded::Serializer;
 use warden_broker::requests::{ALL_REPOSITORIES, LEAVE_ONE, NOT_ASKED};
@@ -175,6 +176,37 @@ async fn an_extra_that_holds_the_request_up_can_be_left_out() {
     assert!(form.contains("untick it to approve the rest"), "{form}");
     let page = asked.page(&submitted(&form, &["checks:read"])).await;
     assert!(page.contains(r#"id="approve""#), "{page}");
+}
+
+#[tokio::test]
+async fn what_is_not_about_the_choice_is_said_the_same_with_one_in_the_address() {
+    let asked = Asked::new().await;
+    asked.broker.backend.set_github_app(None);
+    let path = format!("/approve/{}", asked.token);
+    let without = asked.broker.get(&path).await;
+    assert_eq!(without.status, StatusCode::SERVICE_UNAVAILABLE);
+    for query in ["?trim=1&r=1&p=contents:write", "?trim=1", "/choose"] {
+        let with = asked.broker.get(&format!("{path}{query}")).await;
+        assert_eq!(with.status, without.status, "{query}: {}", with.body);
+        assert_eq!(with.body, without.body, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn another_person_gets_the_same_refusal_on_the_page_to_choose_on() {
+    let asked = Asked::new().await;
+    let get = async |path: String| {
+        let request = Request::get(path)
+            .header("Tailscale-User-Login", "mallory@example.com")
+            .body(Body::empty())
+            .unwrap();
+        asked.broker.send(request).await
+    };
+    let approve = get(format!("/approve/{}", asked.token)).await;
+    let choose = get(format!("/approve/{}/choose", asked.token)).await;
+    assert_eq!(approve.status, StatusCode::FORBIDDEN);
+    assert_eq!(choose.status, approve.status);
+    assert_eq!(choose.body, approve.body);
 }
 
 #[tokio::test]

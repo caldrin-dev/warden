@@ -40,6 +40,7 @@ fn live(grant_id: Id) -> ReplacedGrant {
         left_out_repositories: Vec::new(),
         left_out: Vec::new(),
         not_after: 0,
+        scheduled: false,
     }
 }
 

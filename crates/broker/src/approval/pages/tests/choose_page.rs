@@ -95,6 +95,17 @@ fn part() -> PendingView {
     part_of_many(3, "contents:write,issues:write,pull_requests:write")
 }
 
+/// All the repositories of [`many`] with the permissions of [`part`], which a live grant
+/// of the agent already gives.
+fn fewer_permissions() -> PendingView {
+    let mut view = part_of_many(10, "contents:write,issues:write,pull_requests:write");
+    let github = view.github.as_mut().unwrap();
+    let mut grant = replaced(21, &REPOSITORIES);
+    grant.permissions = github.permissions.full.clone();
+    github.also_live = vec![grant];
+    view
+}
+
 fn github(view: &PendingView) -> &GithubPending {
     view.github.as_ref().unwrap()
 }
@@ -169,6 +180,10 @@ pub(super) fn choose_pages() -> Vec<(&'static str, Html)> {
             refused(LEAVE_ONE, TOKEN, Some(&again)),
         ),
         ("approve-github-token-part", approve(&part(), &hosts, NOW)),
+        (
+            "approve-github-token-fewer-permissions",
+            approve(&fewer_permissions(), &hosts, NOW),
+        ),
         (
             "grants-github-token-part",
             grants(&live, &idle(&live), &hosts, NOW, 0),
@@ -282,6 +297,31 @@ fn the_page_of_a_part_says_what_is_left_out_and_sends_what_it_keeps() {
     // A rule matches a whole request.
     assert!(!html.contains(r#"id="set-up-rule""#), "{html}");
     assert!(html.contains(r#"id="approve""#), "{html}");
+}
+
+/// The top of the page, which is all a phone shows at first, says what kind of part it is.
+#[test]
+fn the_chip_of_a_part_says_what_there_is_less_of() {
+    let chip = |view: &PendingView| {
+        let html = approval(view);
+        let rest = html.split_once(r#"<p class="notice-count">"#).unwrap().1;
+        rest.split_once("</p>").unwrap().0.to_owned()
+    };
+    let permissions = "contents:write,issues:write,pull_requests:write";
+    let all = github(&many()).permissions.full.to_string();
+    assert_eq!(
+        chip(&part_of_many(3, &all)),
+        "3 of the 10 repositories asked for"
+    );
+    assert_eq!(
+        chip(&part_of_many(10, permissions)),
+        "Fewer permissions than asked for"
+    );
+    assert_eq!(
+        chip(&part()),
+        "3 of the 10 repositories asked for, with fewer permissions"
+    );
+    assert_eq!(chip(&many()), "This request covers 10 repositories");
 }
 
 #[test]

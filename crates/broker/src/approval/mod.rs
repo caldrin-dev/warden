@@ -449,7 +449,7 @@ async fn approve_page(
     let choice = read.as_ref().ok().and_then(Option::as_ref);
     let view = match state.requests.pending_with_choice(&token, choice).await {
         Ok(view) => view,
-        Err(RequestError::Rejected(why)) if choice.is_some() => {
+        Err(RequestError::Rejected(why)) if choice.is_some() && choose::is_about_choice(&why) => {
             return choose::refused(&token, choice, &why);
         }
         Err(e) => return no_page(&state, &token, e).await,

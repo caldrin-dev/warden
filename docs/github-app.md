@@ -252,6 +252,36 @@ A set is written as `name:level` pairs separated by commas, such as
 `checks:read,contents:write,metadata:read`. The approval page lists the set, so you see it
 before you approve.
 
+### Approve only part of a request
+
+When a GitHub token request names several repositories, or several permissions besides
+`metadata:read`, its approval page has the link **Choose what to allow**. Untick what the agent
+should not get, press **Review**, and check the page of what is left: it lists what you are leaving
+out, and the passkey approves exactly what it shows. Nothing is approved while you choose.
+
+- This is for GitHub token requests only. You approve any other request whole, or deny it.
+- You can leave an item out, not lower it: `contents:write` cannot become `contents:read`.
+- At least one repository and one permission besides `metadata:read` must stay. To allow nothing,
+  deny the request.
+- **An agent with an older `warden` can only lose permissions.** It revokes a grant that lacks a
+  repository it asked for, so the page shows its repositories as fixed. Upgrade the CLI there to
+  choose repositories too.
+- An extra that the App does not hold, or that your list no longer allows, blocks the whole
+  request. You can leave it out and approve the rest.
+- The page works out again which grants the approval ends. Without its extras, a request can end the
+  agent's everyday grant: read that part again after you choose.
+- **What you leave out stays out of renewals**, also a permission of your default. The renewal's page
+  names the permissions. To give one back, approve a new request of the agent.
+- **Always approve…** is not offered for part of a request, because a rule matches a whole one.
+
+The agent is told what it did not get. Access and History show **Approved in part** with the
+list, and the audit log holds what was asked and what was granted.
+
+**Leaving something out is not a ban.** Another grant of the agent or an automatic approval rule can
+still give it, and the agent can ask again. `git` or `gh` in a repository that you left out
+sends you a new request for that repository. To rule something out, limit the App's installation
+or permissions on GitHub, and your list of extras.
+
 ### Sensitive permissions
 
 Examples include `administration`, `workflows`, `secrets`, `environments`,

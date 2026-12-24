@@ -1394,6 +1394,28 @@ What an attacker gets, and what stops it:
   name (ignoring case) and hold exactly the same extra permissions, listed on the page, and the approval is refused if that set changed
   between the page and the passkey. If GitHub cannot be reached when the page is first
   opened, the page shows an error and nothing is stored; the first stored answer wins.
+- **The owner can approve part of a request, and only what the page shows.** The owner can leave out
+  repositories and permissions, not lower a level.
+  - *The browser or a crafted link cannot widen access.* The choice names what to keep, by
+    repository id and exact `name:level`. An item that was not asked for, or is named twice, refuses the
+    whole choice, and a missing one is not granted. Before the grant is stored, the broker compares
+    it again with the stored request and the choice.
+  - *What is approved is what was shown.* Ticks and Approve are on different pages. The digest
+    covers the repositories and permissions granted and left out and the grants the approval ends.
+    The choice is kept on the server with the ceremony, and `finish` takes none from the browser. Two tabs with
+    different choices each approve what they show, and only the first counts.
+  - *A change in the meantime refuses the approval.* The access, the allowed extras and the grants to end
+    are worked out again at the beginning and end. Leaving out an extra can make the approval end a longer
+    grant: the page lists the grants for what is left.
+  - *A lost or changed record refuses the grant.* Each use compares the grant with the record of the
+    part, or with the whole request if there is none.
+  - *The agent is told.* `access` holds what was granted and `withheld` the rest. A false
+    `partial=1` hurts only the client that sent it, or one that joins its request.
+  - **Leaving something out is not a ban.** Another live grant or an enabled rule can still give it.
+    The agent can ask again, within the request limits, and `git` or `gh` in a repository that was left out
+    does so by itself. The CLI tells the agent not to, which is no boundary: as after a denial, an
+    agent can wear the owner down. No rule is made from a part, and renewals keep out what
+    was left out.
 - **The CLI's choice of repository is not a boundary.** The CLI works out the repository from
   git's URL or `gh`'s arguments, but an agent that holds a key can call
   `POST /v1/github-token` itself with any repository. What bounds it is the grant: the broker

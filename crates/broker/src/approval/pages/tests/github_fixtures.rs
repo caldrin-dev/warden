@@ -100,6 +100,7 @@ pub(super) fn replaced(grant: u8, list: &[(u64, &str)]) -> ReplacedGrant {
         left_out_repositories: Vec::new(),
         left_out: Vec::new(),
         not_after: NOW + 3_600,
+        scheduled: false,
         grant_id: id(grant),
         scope: GrantScope::repositories(
             list.iter()

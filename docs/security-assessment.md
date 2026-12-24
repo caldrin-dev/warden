@@ -1,5 +1,13 @@
 # Security assessment
 
+**2026-12-23, approving part of a GitHub token request.** The owner can now leave out repositories and
+permissions before approving, where the only answer to a request that asked for too much was to deny it
+or approve all of it. This helps against approving something one should not (risk 1), but
+only when the owner uses it, so the rating stays. It adds a choice that comes from the browser. The
+broker accepts only items that were asked for, binds the choice to the page and the passkey ceremony,
+and checks the grant against the request again before storing it and at each use. Leaving something
+out is not a ban, and the agent can ask again: see [the threat model](threat-model.md#github-tokens).
+
 **2026-12-23, GitHub grants that nobody uses.** A GitHub token grant now ends by itself once its
 agent has left it unused for 14 days, or 3 with a sensitive permission. This shortens how long a
 forgotten grant is there for a compromised agent machine (risk 2) or a copied key (risk 9). It does

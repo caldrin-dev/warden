@@ -362,7 +362,9 @@ and the rules you set there. Use **Choose GitHub permissions** in
 the App requests, what its installation has and which levels your policy
 allows. The picker refreshes while open. Agents can ask for approved
 extras with `--extra-permissions`. Check sensitive extras such as
-`workflows` carefully. See [GitHub tokens for agents](docs/github-app.md)
+`workflows` carefully. Before you approve, **Choose what to allow** lets you leave out
+repositories or permissions: [Approve only part](docs/github-app.md#approve-only-part-of-a-request).
+See [GitHub tokens for agents](docs/github-app.md)
 and the [threat model](docs/threat-model.md#github-tokens).
 
 ## Releases
