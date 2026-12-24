@@ -452,7 +452,7 @@ async fn sweep_loop_expires_pending_requests_and_stops_on_shutdown() {
     ));
     within_hang("the sweeper expiring the request", async {
         loop {
-            let row: (String,) = sqlx::query_as("SELECT status FROM requests WHERE id = ?")
+            let row: (String,) = sqlx::query_as("SELECT status FROM requests WHERE id = $1")
                 .bind(created.id.as_str())
                 .fetch_one(&broker.state().pool)
                 .await

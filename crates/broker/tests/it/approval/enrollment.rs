@@ -182,7 +182,7 @@ async fn enroll_code_survives_a_failure_to_start() {
         failed.body
     );
 
-    sqlx::query("UPDATE passkeys SET credential = ?")
+    sqlx::query("UPDATE passkeys SET credential = $1")
         .bind(good)
         .execute(pool)
         .await

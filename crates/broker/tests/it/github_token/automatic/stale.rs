@@ -50,8 +50,8 @@ async fn automatic_rule_refuses_to_follow_a_recreated_repository() {
 #[tokio::test]
 async fn a_rule_gives_nothing_beside_a_damaged_live_grant() {
     for sql in [
-        "UPDATE grants SET view = 'planted' WHERE id = ?",
-        "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = ?",
+        "UPDATE grants SET view = 'planted' WHERE id = $1",
+        "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = $1",
     ] {
         let (broker, upstream, key) = start().await;
         enable(&broker, &upstream).await;

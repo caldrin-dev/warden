@@ -23,7 +23,7 @@ async fn a_waiting_audit_entry_that_cannot_be_read_is_not_quoted() {
     let dir = tempfile::tempdir().unwrap();
     let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
     for stored in [r#"{"type":"planted"}"#, "planted"] {
-        sqlx::query("INSERT INTO unwritten_audit (event, took_effect_at) VALUES (?, 0)")
+        sqlx::query("INSERT INTO unwritten_audit (event, took_effect_at) VALUES ($1, 0)")
             .bind(stored)
             .execute(&pool)
             .await
@@ -40,7 +40,7 @@ async fn a_waiting_audit_entry_that_cannot_be_read_is_not_quoted() {
 }
 
 /// The query plan of `sql`, one step per line.
-async fn plan(pool: &sqlx::SqlitePool, sql: &str) -> Vec<String> {
+async fn plan(pool: &sqlx::PgPool, sql: &str) -> Vec<String> {
     // Test-only: `sql` is one of this module's constant queries.
     sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
         .bind(0_i64)
@@ -113,7 +113,7 @@ async fn ended_grants_are_the_listed_revoked_expired_or_missing_ones() {
         let not_after = if id == "expired" { 999 } else { not_after };
         sqlx::query(
             "INSERT INTO grants (id, request_id, agent, window_secs, not_before, not_after, revoked_at, view) \
-             VALUES (?, ?, 'a', 900, 0, ?, ?, '{}')",
+                         VALUES ($1, $2, 'a', 900, 0, $3, $4, '{}')",
         )
         .bind(id)
         .bind(format!("r-{id}"))

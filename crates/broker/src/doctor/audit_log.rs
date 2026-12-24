@@ -187,7 +187,7 @@ pub(super) fn check(probe: AuditLogProbe) -> Check {
 mod tests {
     use std::path::PathBuf;
 
-    use sqlx::SqlitePool;
+    use sqlx::PgPool;
     use warden_broker_proto::Id;
     use warden_broker_proto::doctor::Status;
 
@@ -199,7 +199,7 @@ mod tests {
         _dir: tempfile::TempDir,
         db: PathBuf,
         log: PathBuf,
-        pool: SqlitePool,
+        pool: PgPool,
     }
 
     /// A database and a log of three entries that it knows.
@@ -290,7 +290,7 @@ mod tests {
             ("refused", AuditLogProbe::RefusedByServer),
         ] {
             sqlx::query(
-                "INSERT INTO audit_notices (trouble, began_at, delivered) VALUES (?, 5, 0)",
+                "INSERT INTO audit_notices (trouble, began_at, delivered) VALUES ($1, 5, 0)",
             )
             .bind(trouble)
             .execute(&files.pool)
@@ -316,7 +316,7 @@ mod tests {
             let (db, log) = (dir.path().join("warden.db"), dir.path().join("audit.jsonl"));
             let pool = store::open(&db).await.unwrap();
             sqlx::query(
-                "INSERT INTO audit_notices (trouble, began_at, delivered) VALUES (?, 5, 0)",
+                "INSERT INTO audit_notices (trouble, began_at, delivered) VALUES ($1, 5, 0)",
             )
             .bind(trouble)
             .execute(&pool)

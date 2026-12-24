@@ -195,7 +195,7 @@ async fn what_is_not_about_the_choice_is_said_the_same_with_one_in_the_address()
 #[tokio::test]
 async fn a_choice_from_a_request_with_a_repository_out_of_reach_leads_back_to_it() {
     let asked = Asked::new().await;
-    sqlx::query("UPDATE github_repositories SET resolution = ?")
+    sqlx::query("UPDATE github_repositories SET resolution = $1")
         .bind(serde_json::to_string(&Resolution::NotAccessible).unwrap())
         .execute(&asked.broker.state().pool)
         .await

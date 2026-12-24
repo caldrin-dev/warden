@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use sha2::{Digest as _, Sha256};
-use sqlx::{Row as _, SqlitePool};
+use sqlx::{PgPool, Row as _};
 use warden_broker::agents::{self, AgentError, AgentPublicKey, AuthKind, PublicKeyError};
 use warden_broker::audit::{self, AuditLog};
 use warden_broker::config::{BackendSettings, Config, ConfigError};
@@ -10,7 +10,7 @@ use warden_broker_proto::AgentName;
 
 mod notify;
 
-async fn pool(dir: &tempfile::TempDir) -> SqlitePool {
+async fn pool(dir: &tempfile::TempDir) -> PgPool {
     store::open(&dir.path().join("warden.db")).await.unwrap()
 }
 
@@ -49,11 +49,10 @@ async fn add_returns_wdn_key_and_stores_only_hash() {
         .get("key_hash");
     assert_eq!(stored, hex::encode(Sha256::digest(text.as_bytes())));
 
-    // Flush the WAL into the main file, then scan every database file.
-    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-        .execute(&pool)
-        .await
-        .unwrap();
+    // Inspect every persisted field, plus the private deployment marker.
+    let record:String = sqlx::query_scalar("SELECT row_to_json(a)::text FROM agents a WHERE name='bot'")
+        .fetch_one(&pool).await.unwrap();
+    assert!(!record.contains(&text));
     pool.close().await;
     for entry in std::fs::read_dir(dir.path()).unwrap() {
         let bytes = std::fs::read(entry.unwrap().path()).unwrap();

@@ -62,7 +62,7 @@ async fn grant(requests: &Requests, id: &str) -> Id {
         .unwrap();
     sqlx::query(
         "INSERT INTO grants (id, request_id, agent, window_secs, not_before, not_after, view) \
-         VALUES (?, ?, 'a', 900, 0, 9999999999, '{}')",
+                 VALUES ($1, $2, 'a', 900, 0, 9999999999, '{}')",
     )
     .bind(id)
     .bind(format!("r{}", &id[1..]))

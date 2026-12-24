@@ -189,7 +189,7 @@ async fn a_stored_grant_with_an_out_of_range_duration_does_not_mint() {
     let resp = mint_with(&broker, &key, sensitive_mint()).await;
     assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
     // A row beyond the shared range cannot be used.
-    sqlx::query("UPDATE grants SET window_secs = ?")
+    sqlx::query("UPDATE grants SET window_secs = $1")
         .bind(366 * 24 * 3600_i64)
         .execute(&broker.state().pool)
         .await
@@ -234,7 +234,7 @@ async fn a_stored_grant_whose_not_after_column_alone_was_pushed_out_does_not_min
     assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
     let refusals = entries(&broker, "github_token_refused").len();
     // Only the column that decides whether the grant is active, by more than a year.
-    sqlx::query("UPDATE grants SET not_after = not_after + ?")
+    sqlx::query("UPDATE grants SET not_after = not_after + $1")
         .bind(366 * 24 * 3600_i64)
         .execute(&broker.state().pool)
         .await

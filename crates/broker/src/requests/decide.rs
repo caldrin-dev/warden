@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row as _, Sqlite, Transaction};
+use sqlx::postgres::PgRow;
+use sqlx::{Postgres, Row as _, Transaction};
 use warden_broker_proto::{
     Access, AgentName, CreateRequest, GrantAccess, GrantView, Id, RequestStatus, Window,
 };
@@ -65,17 +65,17 @@ impl Requests {
         to_status(&row)
     }
 
-    async fn status_row(&self, agent: &AgentName, id: &Id) -> Result<SqliteRow, RequestError> {
+    async fn status_row(&self, agent: &AgentName, id: &Id) -> Result<PgRow, RequestError> {
         sqlx::query(
-            "SELECT CASE WHEN d.reused AND g.revoked_at IS NOT NULL THEN 'revoked' \
-                          WHEN d.reused AND g.not_after <= ?1 THEN 'expired' \
-                          ELSE r.status END AS status, r.error, r.expires_at, r.body, g.view, \
-                    t.withheld \
-             FROM requests r LEFT JOIN automatic_decisions d ON d.request_id = r.id \
-             LEFT JOIN grants g ON g.agent = r.agent AND \
-                 (g.id = d.grant_id OR (d.grant_id IS NULL AND g.request_id = r.id)) \
-             LEFT JOIN trimmed_approvals t ON t.request_id = r.id AND g.request_id = r.id \
-             WHERE r.id = ?2 AND r.agent = ?3",
+            "SELECT CASE WHEN d.reused = 1 AND g.revoked_at IS NOT NULL THEN 'revoked' \
+                                      WHEN d.reused = 1 AND g.not_after <= $1 THEN 'expired' \
+                                      ELSE r.status END AS status, r.error, r.expires_at, r.body, g.view, \
+                                t.withheld \
+                         FROM requests r LEFT JOIN automatic_decisions d ON d.request_id = r.id \
+                         LEFT JOIN grants g ON g.agent = r.agent AND \
+                             (g.id = d.grant_id OR (d.grant_id IS NULL AND g.request_id = r.id)) \
+                         LEFT JOIN trimmed_approvals t ON t.request_id = r.id AND g.request_id = r.id \
+                         WHERE r.id = $2 AND r.agent = $3",
         )
         .bind(self.clock.now())
         .bind(id.as_str())
@@ -109,8 +109,8 @@ impl Requests {
     ) -> Result<PendingView, RequestError> {
         let row = sqlx::query(
             "SELECT id, agent, fingerprint, body, expires_at, accepts_partial = 1 AS partial \
-             FROM requests \
-             WHERE approval_token_hash = ? AND status = 'pending' AND expires_at > ?",
+                         FROM requests \
+                         WHERE approval_token_hash = $1 AND status = 'pending' AND expires_at > $2",
         )
         .bind(sha256_hex(token))
         .bind(self.clock.now())
@@ -184,9 +184,9 @@ impl Requests {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let Some(row) = sqlx::query(
-            "UPDATE requests SET status = 'denied', decided_at = ?1 \
-             WHERE approval_token_hash = ?2 AND status = 'pending' AND expires_at > ?3 \
-             RETURNING id",
+            "UPDATE requests SET status = 'denied', decided_at = $1 \
+                         WHERE approval_token_hash = $2 AND status = 'pending' AND expires_at > $3 \
+                         RETURNING id",
         )
         .bind(now)
         .bind(&hash)
@@ -205,7 +205,7 @@ impl Requests {
     /// whoever waits on the request.
     pub(super) async fn finish_denial(
         &self,
-        tx: Transaction<'static, Sqlite>,
+        tx: Transaction<'static, Postgres>,
         id: &Id,
         now: i64,
     ) -> Result<AuditOutcome, RequestError> {
@@ -237,8 +237,8 @@ impl Requests {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let cancelled = sqlx::query(
-            "UPDATE requests SET status = 'cancelled', decided_at = ?1 \
-             WHERE id = ?2 AND agent = ?3 AND status = 'pending' AND expires_at > ?4",
+            "UPDATE requests SET status = 'cancelled', decided_at = $1 \
+                         WHERE id = $2 AND agent = $3 AND status = 'pending' AND expires_at > $4",
         )
         .bind(now)
         .bind(id.as_str())
@@ -272,7 +272,7 @@ impl Requests {
     /// Storage failures.
     pub async fn is_cancelled(&self, token: &str) -> Result<bool, RequestError> {
         Ok(sqlx::query(
-            "SELECT 1 FROM requests WHERE approval_token_hash = ? AND status = 'cancelled'",
+            "SELECT 1 FROM requests WHERE approval_token_hash = $1 AND status = 'cancelled'",
         )
         .bind(sha256_hex(token))
         .fetch_optional(&self.pool)
@@ -355,9 +355,9 @@ impl Requests {
         // update below checks again.
         let Some(row) = sqlx::query(
             "SELECT id, agent FROM requests \
-             WHERE approval_token_hash = ?1 AND status = 'pending' AND expires_at > ?2 \
-             AND EXISTS (SELECT 1 FROM agents \
-                         WHERE agents.name = requests.agent AND agents.revoked_at IS NULL)",
+                         WHERE approval_token_hash = $1 AND status = 'pending' AND expires_at > $2 \
+                         AND EXISTS (SELECT 1 FROM agents \
+                                     WHERE agents.name = requests.agent AND agents.revoked_at IS NULL)",
         )
         .bind(&hash)
         .bind(now)
@@ -396,11 +396,11 @@ impl Requests {
             // The time again: writing the log may have taken long. The token again
             // too: a link that was replaced approves nothing.
             let approved = sqlx::query(
-                "UPDATE requests SET status = 'approved', decided_at = ?1 \
-                 WHERE id = ?2 AND approval_token_hash = ?3 \
-                 AND status = 'pending' AND expires_at > ?1 \
-                 AND EXISTS (SELECT 1 FROM agents \
-                             WHERE agents.name = requests.agent AND agents.revoked_at IS NULL)",
+                "UPDATE requests SET status = 'approved', decided_at = $1 \
+                                 WHERE id = $2 AND approval_token_hash = $3 \
+                                 AND status = 'pending' AND expires_at > $1 \
+                                 AND EXISTS (SELECT 1 FROM agents \
+                                             WHERE agents.name = requests.agent AND agents.revoked_at IS NULL)",
             )
             .bind(self.clock.now())
             .bind(id.as_str())
@@ -412,13 +412,13 @@ impl Requests {
             }
             sqlx::query(
                 "INSERT INTO grants \
-                 (id, request_id, agent, window_secs, not_before, not_after, view) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                 (id, request_id, agent, window_secs, not_before, not_after, view) \
+                                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
             )
             .bind(grant.grant_id.as_str())
             .bind(id.as_str())
             .bind(agent.as_str())
-            .bind(window_secs)
+            .bind(i64::from(window_secs))
             .bind(grant.not_before)
             .bind(grant.not_after)
             .bind(&view)
@@ -453,7 +453,7 @@ impl Requests {
     /// entries for. Returns their requests.
     async fn end_replaced(
         &self,
-        tx: &mut Transaction<'static, Sqlite>,
+        tx: &mut Transaction<'static, Postgres>,
         agent: &AgentName,
         grant: &GrantView,
         renews: Option<&'static str>,
@@ -531,12 +531,12 @@ impl Requests {
         // revoked request that had one was approved first.
         let Some(row) = sqlx::query(
             "SELECT status, \
-                    (EXISTS (SELECT 1 FROM grants WHERE request_id = requests.id) \
-                     OR EXISTS (SELECT 1 FROM automatic_decisions \
-                                WHERE request_id = requests.id)) AS granted, \
-                    EXISTS (SELECT 1 FROM agents WHERE name = requests.agent \
-                            AND revoked_at IS NULL) AS agent_active \
-             FROM requests WHERE approval_token_hash = ?",
+                                (EXISTS (SELECT 1 FROM grants WHERE request_id = requests.id) \
+                                 OR EXISTS (SELECT 1 FROM automatic_decisions \
+                                            WHERE request_id = requests.id)) AS granted, \
+                                EXISTS (SELECT 1 FROM agents WHERE name = requests.agent \
+                                        AND revoked_at IS NULL) AS agent_active \
+                         FROM requests WHERE approval_token_hash = $1",
         )
         .bind(hash)
         .fetch_optional(&self.pool)
@@ -625,7 +625,7 @@ pub(super) struct Ending {
 
 impl Ending {
     /// Read from a row of a grant's `id` and `request_id`.
-    pub(super) fn of(row: &SqliteRow) -> Result<Self, RequestError> {
+    pub(super) fn of(row: &PgRow) -> Result<Self, RequestError> {
         Ok(Self {
             grant: parse(row, "id")?,
             request: parse(row, "request_id")?,
@@ -656,7 +656,7 @@ pub(super) fn is_exactly(found: &[Ending], expected: &[Id]) -> bool {
 /// End `grants` at `now` in `tx`, stored as ended by `by`, and mark their requests
 /// revoked, as revoking one on the owner's screen does. Returns those requests.
 pub(super) async fn end_grants(
-    tx: &mut Transaction<'static, Sqlite>,
+    tx: &mut Transaction<'static, Postgres>,
     grants: Vec<Ending>,
     by: &'static str,
     now: i64,
@@ -664,15 +664,15 @@ pub(super) async fn end_grants(
     let mut requests = Vec::new();
     for Ending { grant, request } in grants {
         sqlx::query(
-            "UPDATE grants SET revoked_at = ?1, revoked_by = ?2 \
-             WHERE id = ?3 AND revoked_at IS NULL",
+            "UPDATE grants SET revoked_at = $1, revoked_by = $2 \
+                         WHERE id = $3 AND revoked_at IS NULL",
         )
         .bind(now)
         .bind(by)
         .bind(grant.as_str())
         .execute(&mut **tx)
         .await?;
-        sqlx::query("UPDATE requests SET status = 'revoked' WHERE id = ? AND status = 'approved'")
+        sqlx::query("UPDATE requests SET status = 'revoked' WHERE id = $1 AND status = 'approved'")
             .bind(request.as_str())
             .execute(&mut **tx)
             .await?;
@@ -681,7 +681,7 @@ pub(super) async fn end_grants(
     Ok(requests)
 }
 
-fn to_status(row: &SqliteRow) -> Result<RequestStatus, RequestError> {
+fn to_status(row: &PgRow) -> Result<RequestStatus, RequestError> {
     let status: String = row.try_get("status")?;
     Ok(match status.as_str() {
         "pending" => RequestStatus::Pending,

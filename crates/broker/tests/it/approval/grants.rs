@@ -253,8 +253,8 @@ async fn live_requires_owner() {
 #[tokio::test]
 async fn history_shows_the_other_entries_when_some_are_damaged() {
     for damage in [
-        "UPDATE grants SET view = 'planted' WHERE request_id = ?",
-        "UPDATE requests SET body = 'planted' WHERE id = ?",
+        "UPDATE grants SET view = 'planted' WHERE request_id = $1",
+        "UPDATE requests SET body = 'planted' WHERE id = $1",
     ] {
         let (broker, _denied, token) = pending().await;
         assert_eq!(broker.deny(&token).await.status, StatusCode::OK);

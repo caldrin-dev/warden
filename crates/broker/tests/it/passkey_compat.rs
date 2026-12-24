@@ -215,7 +215,7 @@ async fn broker_holding(rows: &[StoredPasskey]) -> TestBroker {
     for row in rows {
         sqlx::query(
             "INSERT INTO passkeys (id, label, credential, created_at, counter) \
-             VALUES (?, ?, ?, ?, ?)",
+                         VALUES ($1, $2, $3, $4, $5)",
         )
         .bind(&row.id)
         .bind(&row.label)
@@ -251,7 +251,7 @@ async fn status(broker: &TestBroker, id: &Id) -> RequestStatus {
 
 /// `(credential, counter)` of passkey `id` as stored now.
 async fn row(broker: &TestBroker, id: &str) -> (String, i64) {
-    let row = sqlx::query("SELECT credential, counter FROM passkeys WHERE id = ?")
+    let row = sqlx::query("SELECT credential, counter FROM passkeys WHERE id = $1")
         .bind(id)
         .fetch_one(&broker.state().pool)
         .await

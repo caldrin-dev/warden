@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use sqlx::pool::PoolConnection;
-use sqlx::{Sqlite, SqlitePool};
+use sqlx::{PgPool, Postgres};
 use url::Url;
 use warden_broker::audit::{AuditEvent, AuditLog, verify};
 use warden_broker::notify::{Doorbell, Notifier, NotifyError};
@@ -171,7 +171,7 @@ async fn a_running_server_does_not_ask_the_database_whether_the_owner_was_told()
     // The first check is the server's start, which reads the database.
     assert_eq!(rung_after_check(&broker).await, 0);
     let now = broker.state().clock.now();
-    sqlx::query("INSERT OR REPLACE INTO audit_notices VALUES ('refused', ?1, ?1, 1)")
+    sqlx::query("INSERT OR REPLACE INTO audit_notices VALUES ('refused', $1, $1, 1)")
         .bind(now)
         .execute(&broker.state().pool)
         .await
@@ -276,7 +276,7 @@ async fn a_notice_that_cannot_be_read_is_not_overwritten() {
     let (broker, whole) = broker().await;
     let pool = &broker.state().pool;
     // Text in place of a time fails the read, not a write.
-    sqlx::query("INSERT INTO audit_notices VALUES ('refused', 'unreadable', ?, 1)")
+    sqlx::query("INSERT INTO audit_notices VALUES ('refused', 'unreadable', $1, 1)")
         .bind(broker.state().clock.now())
         .execute(pool)
         .await
@@ -302,7 +302,7 @@ async fn trouble_that_is_over_is_cleared_after_a_failed_store() {
     let held = lock(&broker).await;
     assert_eq!(rung_after_check(&broker).await, 0);
     sqlx::raw_sql(CREATE_TABLE).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO audit_notices VALUES ('unavailable', ?, NULL, 0)")
+    sqlx::query("INSERT INTO audit_notices VALUES ('unavailable', $1, NULL, 0)")
         .bind(broker.state().clock.now())
         .execute(pool)
         .await
@@ -319,10 +319,10 @@ async fn trouble_that_is_over_is_cleared_after_a_failed_store() {
 /// Takes each notice, and changes the database when the first arrives.
 struct Owner {
     capture: CapturingNotifier,
-    pool: SqlitePool,
+    pool: PgPool,
     change: Mutex<Option<&'static str>>,
     /// Keeps anything else from being written until the first notice arrives.
-    writing: Mutex<Option<sqlx::Transaction<'static, Sqlite>>>,
+    writing: Mutex<Option<sqlx::Transaction<'static, Postgres>>>,
 }
 
 #[async_trait]
@@ -361,7 +361,7 @@ impl Clock for Passing<'_> {
 /// The start of a server, with a clock that the waits move.
 struct Start {
     dir: tempfile::TempDir,
-    pool: SqlitePool,
+    pool: PgPool,
     clock: ManualClock,
     owner: Owner,
     /// Whether opening the log, or failing to, takes no time on that clock.
@@ -371,7 +371,7 @@ struct Start {
 }
 
 /// All the connections of a database.
-struct Hung(Mutex<Vec<PoolConnection<Sqlite>>>);
+struct Hung(Mutex<Vec<PoolConnection<Postgres>>>);
 
 impl Hung {
     /// Let the database answer again, in real time.

@@ -123,7 +123,7 @@ async fn sweep_loop_forgets_expired_nonces() {
     // Several sweeps run while the nonce is still within its retention: each
     // removes a nonce left already expired, and leaves this one.
     for sweep in 0..3 {
-        sqlx::query("INSERT INTO agent_nonces (agent, nonce, expires_at) VALUES ('bot', ?, ?)")
+        sqlx::query("INSERT INTO agent_nonces (agent, nonce, expires_at) VALUES ('bot', $1, $2)")
             .bind(format!("expired-{sweep}"))
             .bind(broker.clock.now())
             .execute(&broker.state().pool)

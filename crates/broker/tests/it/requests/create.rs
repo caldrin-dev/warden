@@ -47,7 +47,7 @@ async fn api_request_is_stored_and_rings_without_the_secret() {
     };
     assert_eq!(policy.name.as_str(), "github");
     assert_eq!(view.destination.digest(), policy.destination_digest());
-    let key: String = sqlx::query("SELECT dedupe_key FROM requests WHERE id = ?")
+    let key: String = sqlx::query("SELECT dedupe_key FROM requests WHERE id = $1")
         .bind(created.id.as_str())
         .fetch_one(&h.pool)
         .await
@@ -129,7 +129,7 @@ async fn create_notifies_with_link_and_no_secret() {
         assert!(!text.contains(&public_key), "public key in notification");
     }
 
-    let stored: String = sqlx::query("SELECT approval_token_hash FROM requests WHERE id = ?")
+    let stored: String = sqlx::query("SELECT approval_token_hash FROM requests WHERE id = $1")
         .bind(created.id.as_str())
         .fetch_one(&h.pool)
         .await
@@ -314,7 +314,7 @@ async fn a_damaged_request_refuses_no_other_key() {
         let (first, _) = create_notified(&h, "bot", first).await;
         let second = ssh_request("nas", "backup", Window::M30, &bound);
         create_notified(&h, "bot", second).await;
-        sqlx::query("UPDATE requests SET body = ? WHERE id = ?")
+        sqlx::query("UPDATE requests SET body = $1 WHERE id = $2")
             .bind(damaged)
             .bind(first.id.as_str())
             .execute(&h.pool)

@@ -88,7 +88,7 @@ async fn revoking_agent_cancels_pending_and_wakes_waiters() {
             .unwrap(),
         RequestStatus::Revoked
     );
-    let revoked_at: Option<i64> = sqlx::query("SELECT revoked_at FROM grants WHERE id = ?")
+    let revoked_at: Option<i64> = sqlx::query("SELECT revoked_at FROM grants WHERE id = $1")
         .bind(grant.grant_id.as_str())
         .fetch_one(&h.pool)
         .await
@@ -202,7 +202,7 @@ async fn dropped_create_still_rings() {
     let bell = h.capture.next().await;
     let token = CapturingNotifier::token(&bell);
     let pending: i64 = sqlx::query(
-        "SELECT COUNT(*) AS n FROM requests WHERE status = 'pending' AND approval_token_hash = ?",
+        "SELECT COUNT(*) AS n FROM requests WHERE status = 'pending' AND approval_token_hash = $1",
     )
     .bind(hex::encode(Sha256::digest(token.as_bytes())))
     .fetch_one(&h.pool)

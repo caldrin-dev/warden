@@ -84,7 +84,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use sqlx::SqlitePool;
+    use sqlx::PgPool;
     use warden_broker_proto::Id;
 
     use super::{AuditError, AuditLog};
@@ -96,7 +96,7 @@ mod tests {
     }
 
     /// A log of three entries that the database knows.
-    async fn three_entries(dir: &Path) -> (AuditLog, SqlitePool, PathBuf) {
+    async fn three_entries(dir: &Path) -> (AuditLog, PgPool, PathBuf) {
         let pool = store::open(&dir.join("warden.db")).await.unwrap();
         let path = dir.join("audit.jsonl");
         let log = AuditLog::open_with_database(&path, &pool).await.unwrap();
@@ -112,8 +112,8 @@ mod tests {
         entry["hash"].as_str().unwrap().to_owned()
     }
 
-    async fn make_known(pool: &SqlitePool, seq: i64, hash: &str) {
-        sqlx::query("UPDATE audit_head SET seq = ?, hash = ?")
+    async fn make_known(pool: &PgPool, seq: i64, hash: &str) {
+        sqlx::query("UPDATE audit_head SET seq = $1, hash = $2")
             .bind(seq)
             .bind(hash)
             .execute(pool)

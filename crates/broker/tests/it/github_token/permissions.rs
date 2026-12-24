@@ -75,7 +75,7 @@ async fn request_without_row_means_legacy() {
     let (broker, _key, upstream) = configured_on_fake().await;
     let (created, token) = broker.create_request("bot", request()).await;
     // What 0.14 stored: the request, and no permissions for it.
-    sqlx::query("DELETE FROM github_permissions WHERE request_id = ?")
+    sqlx::query("DELETE FROM github_permissions WHERE request_id = $1")
         .bind(created.id.as_str())
         .execute(&broker.state().pool)
         .await
@@ -92,7 +92,7 @@ async fn unreadable_stored_permissions_refuse_the_page() {
     let (broker, _key, upstream) = configured_on_fake().await;
     let (created, token) = broker.create_request("bot", request()).await;
     sqlx::query(
-        "UPDATE github_permissions SET permissions = 'contents:admin' WHERE request_id = ?",
+        "UPDATE github_permissions SET permissions = 'contents:admin' WHERE request_id = $1",
     )
     .bind(created.id.as_str())
     .execute(&broker.state().pool)
@@ -301,14 +301,14 @@ async fn a_stored_grant_with_an_unknown_permission_refuses() {
         .insert_scoped_github_grant("bot", &[(REPO, 1001)])
         .await;
     let pool = &broker.state().pool;
-    let view: String = sqlx::query_scalar("SELECT view FROM grants WHERE id = ?")
+    let view: String = sqlx::query_scalar("SELECT view FROM grants WHERE id = $1")
         .bind(grant.as_str())
         .fetch_one(pool)
         .await
         .unwrap();
     let newer = view.replace("contents:write", "contents:write,new_thing:write");
     assert_ne!(newer, view);
-    sqlx::query("UPDATE grants SET view = ? WHERE id = ?")
+    sqlx::query("UPDATE grants SET view = $1 WHERE id = $2")
         .bind(newer)
         .bind(grant.as_str())
         .execute(pool)

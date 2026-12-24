@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sqlx::{Row as _, Sqlite, SqlitePool, Transaction};
+use sqlx::{PgPool, Postgres, Row as _, Transaction};
 use tokio::sync::Mutex;
 use warden_broker_proto::Id;
 
@@ -75,13 +75,13 @@ impl StoredEntries {
     /// # Errors
     /// Storage failures.
     pub(super) async fn of_revoked_grant(
-        pool: &SqlitePool,
+        pool: &PgPool,
         grant_id: &Id,
     ) -> Result<Self, sqlx::Error> {
         let ids = sqlx::query_scalar(
             "SELECT id FROM unwritten_audit WHERE CASE WHEN json_valid(event) \
-             THEN event ->> '$.type' IN ('grant_revoked', 'github_grant_unused_ended') \
-             AND event ->> '$.grant_id' = ? ELSE 0 END",
+                         THEN event::jsonb ->> 'type' IN ('grant_revoked', 'github_grant_unused_ended') \
+                         AND event::jsonb ->> 'grant_id' = $1 ELSE false END",
         )
         .bind(grant_id.as_str())
         .fetch_all(pool)
@@ -92,14 +92,10 @@ impl StoredEntries {
     /// Whether any is still waiting. One that another writer has claimed is that
     /// writer's to report, unless `with_claimed`: after a write that failed or did
     /// not finish, the claim may be its own.
-    async fn are_waiting(
-        &self,
-        pool: &SqlitePool,
-        with_claimed: bool,
-    ) -> Result<bool, sqlx::Error> {
+    async fn are_waiting(&self, pool: &PgPool, with_claimed: bool) -> Result<bool, sqlx::Error> {
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM unwritten_audit \
-             WHERE id IN (SELECT value FROM json_each(?1)) AND (?2 OR claim IS NULL))",
+                         WHERE id IN (SELECT value::bigint FROM json_each($1)) AND ($2 OR claim IS NULL))",
         )
         .bind(serde_json::json!(self.0).to_string())
         .bind(with_claimed)
@@ -108,7 +104,7 @@ impl StoredEntries {
     }
 
     /// Whether these are on record, with `with_claimed` as in [`Self::are_waiting`].
-    async fn outcome(&self, pool: &SqlitePool, with_claimed: bool) -> AuditOutcome {
+    async fn outcome(&self, pool: &PgPool, with_claimed: bool) -> AuditOutcome {
         match self.are_waiting(pool, with_claimed).await {
             Ok(false) => AuditOutcome::Recorded,
             Ok(true) => AuditOutcome::Missing,
@@ -127,19 +123,20 @@ impl StoredEntries {
 /// # Errors
 /// Storage failures, which mean the change did not happen.
 pub(crate) async fn commit_with_entries(
-    mut tx: Transaction<'static, Sqlite>,
+    mut tx: Transaction<'static, Postgres>,
     events: Vec<AuditEvent>,
     now: i64,
 ) -> Result<StoredEntries, RequestError> {
     let mut ids = Vec::with_capacity(events.len());
     for event in events {
-        let stored =
-            sqlx::query("INSERT INTO unwritten_audit (event, took_effect_at) VALUES (?, ?)")
-                .bind(serde_json::to_string(&event)?)
-                .bind(now)
-                .execute(&mut *tx)
-                .await?;
-        ids.push(stored.last_insert_rowid());
+        let stored = sqlx::query_scalar(
+            "INSERT INTO unwritten_audit (event, took_effect_at) VALUES ($1, $2) RETURNING id",
+        )
+        .bind(serde_json::to_string(&event)?)
+        .bind(now)
+        .fetch_one(&mut *tx)
+        .await?;
+        ids.push(stored);
     }
     tx.commit().await?;
     Ok(StoredEntries(ids))
@@ -150,7 +147,7 @@ pub(crate) async fn commit_with_entries(
 ///
 /// # Errors
 /// Storage failures.
-pub async fn unwritten_entries(pool: &SqlitePool) -> Result<Vec<AuditEvent>, RequestError> {
+pub async fn unwritten_entries(pool: &PgPool) -> Result<Vec<AuditEvent>, RequestError> {
     let rows = sqlx::query("SELECT id, event FROM unwritten_audit ORDER BY id")
         .fetch_all(pool)
         .await?;
@@ -200,7 +197,7 @@ pub async fn count_waiting_read_only(db: &Path) -> Result<i64, String> {
 /// so that it stays reported, and those after it are written: this returns why the
 /// first such entry cannot be. Any other failure is the log's, and ends the pass.
 async fn write_waiting(
-    pool: &SqlitePool,
+    pool: &PgPool,
     audit: &AuditLog,
     clock: &dyn Clock,
 ) -> Result<Option<String>, RequestError> {
@@ -222,8 +219,8 @@ async fn write_waiting(
         // An unusable clock can date neither the entry nor a claim on it.
         let now = clock.usable_now().ok_or(AuditError::Clock)?;
         let claimed = sqlx::query(
-            "UPDATE unwritten_audit SET claim = ?1, claimed_at = ?2 \
-             WHERE id = ?3 AND (claim IS NULL OR claimed_at <= ?4 OR claimed_at > ?2)",
+            "UPDATE unwritten_audit SET claim = $1, claimed_at = $2 \
+                         WHERE id = $3 AND (claim IS NULL OR claimed_at <= $4 OR claimed_at > $2)",
         )
         .bind(claim.as_str())
         .bind(now)
@@ -235,7 +232,7 @@ async fn write_waiting(
             continue;
         }
         if let Err(e) = write_one(audit, event, took_effect_at, clock).await {
-            sqlx::query("UPDATE unwritten_audit SET claim = NULL WHERE id = ?")
+            sqlx::query("UPDATE unwritten_audit SET claim = NULL WHERE id = $1")
                 .bind(id)
                 .execute(pool)
                 .await?;
@@ -245,7 +242,7 @@ async fn write_waiting(
             }
             return Err(e.into());
         }
-        sqlx::query("DELETE FROM unwritten_audit WHERE id = ?")
+        sqlx::query("DELETE FROM unwritten_audit WHERE id = $1")
             .bind(id)
             .execute(pool)
             .await?;
@@ -307,7 +304,7 @@ struct Writers {
 /// ([`WRITE_WAIT`] outside tests), and say whether `own` are on record. A log that has
 /// stalled finishes on its own task whenever it can.
 async fn write_bounded(
-    pool: &SqlitePool,
+    pool: &PgPool,
     audit: &Arc<AuditLog>,
     writers: &Writers,
     own: &StoredEntries,
@@ -343,7 +340,7 @@ async fn write_bounded(
 /// [`Requests`], such as `warden-server agent revoke`. Returns within a few seconds
 /// even if the log has stalled; the caller reports what is left.
 pub async fn write_entries(
-    pool: &SqlitePool,
+    pool: &PgPool,
     audit: &Arc<AuditLog>,
     own: &StoredEntries,
     clock: &Arc<dyn Clock>,
@@ -356,7 +353,7 @@ pub async fn write_entries(
 /// way. Only the `testkit` feature builds it, so no configuration reaches it.
 #[cfg(feature = "testkit")]
 pub async fn write_entries_within(
-    pool: &SqlitePool,
+    pool: &PgPool,
     audit: &Arc<AuditLog>,
     own: &StoredEntries,
     clock: &Arc<dyn Clock>,
@@ -427,13 +424,14 @@ impl Requests {
     pub async fn record_stopped_call(&self, event: AuditEvent) {
         let stored = async {
             let row = serde_json::to_string(&event)?;
-            let query = "INSERT INTO unwritten_audit (event, took_effect_at) VALUES (?, ?)";
-            let stored = sqlx::query(query)
+            let query =
+                "INSERT INTO unwritten_audit (event, took_effect_at) VALUES ($1, $2) RETURNING id";
+            let stored = sqlx::query_scalar(query)
                 .bind(row)
                 .bind(self.clock.now())
-                .execute(&self.pool)
+                .fetch_one(&self.pool)
                 .await?;
-            Ok::<_, RequestError>(StoredEntries(vec![stored.last_insert_rowid()]))
+            Ok::<_, RequestError>(StoredEntries(vec![stored]))
         };
         match stored.await {
             Ok(own) => {

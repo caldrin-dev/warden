@@ -69,8 +69,8 @@ impl Requests {
     pub(crate) async fn scheduled_current(&self, grant: &Id) -> Result<bool, RequestError> {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM automatic_decisions d
-            JOIN automatic_rules r ON r.id=d.rule_id AND r.revision=d.revision
-            WHERE d.grant_id=? AND d.reused=0 AND r.state='enabled')",
+                        JOIN automatic_rules r ON r.id=d.rule_id AND r.revision=d.revision
+                        WHERE d.grant_id=$1 AND d.reused=0 AND r.state='enabled')",
         )
         .bind(grant.as_str())
         .fetch_one(&self.pool)

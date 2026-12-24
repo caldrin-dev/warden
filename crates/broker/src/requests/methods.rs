@@ -5,8 +5,8 @@
 
 use std::collections::BTreeSet;
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row as _, SqliteConnection};
+use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::{Access, ApiGrant, CreateRequest, Id, Withheld, is_read_only};
 
 use super::choice::{Choice, LEAVE_A_METHOD, NOT_ASKED, NOT_IN_PART};
@@ -235,7 +235,7 @@ pub(super) fn check_told(
 }
 
 /// The record in `row` of what was left out of an API grant, which has no more than that.
-fn record(row: &SqliteRow) -> Result<Option<Withheld>, RequestError> {
+fn record(row: &PgRow) -> Result<Option<Withheld>, RequestError> {
     let withheld = super::trimmed::withheld(row)?;
     let more: bool = row.try_get("more")?;
     if more { Err(differs()) } else { Ok(withheld) }
@@ -269,14 +269,14 @@ impl Requests {
 
 /// The request of grant `id`, and the record of what was left out of it.
 async fn approval_of(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     id: &Id,
 ) -> Result<(CreateRequest, Option<Withheld>), RequestError> {
     let row = sqlx::query(
         "SELECT r.body, t.withheld, (t.permissions IS NOT NULL OR t.extras IS NOT NULL \
-                                     OR t.repository_ids IS NOT NULL) AS more \
-         FROM grants g JOIN requests r ON r.id = g.request_id \
-         LEFT JOIN trimmed_approvals t ON t.request_id = g.request_id WHERE g.id = ?",
+                                             OR t.repository_ids IS NOT NULL) AS more \
+                 FROM grants g JOIN requests r ON r.id = g.request_id \
+                 LEFT JOIN trimmed_approvals t ON t.request_id = g.request_id WHERE g.id = $1",
     )
     .bind(id.as_str())
     .fetch_one(conn)

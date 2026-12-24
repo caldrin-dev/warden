@@ -14,7 +14,7 @@ use std::fs::Metadata;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
-use sqlx::{Row as _, SqlitePool};
+use sqlx::{PgPool, Row as _};
 
 use super::{AuditError, GENESIS, Head};
 use crate::store;
@@ -109,7 +109,7 @@ fn unreadable(e: impl std::fmt::Display) -> AuditError {
 ///
 /// # Errors
 /// [`AuditError::KnownEntryUnreadable`].
-pub(super) async fn load(pool: &SqlitePool) -> Result<Option<KnownEntry>, AuditError> {
+pub(super) async fn load(pool: &PgPool) -> Result<Option<KnownEntry>, AuditError> {
     let row = sqlx::query("SELECT seq, hash FROM audit_head WHERE id = 1")
         .fetch_optional(pool)
         .await
@@ -151,11 +151,11 @@ fn stored_seq(seq: u64) -> Result<i64, AuditError> {
 ///
 /// # Errors
 /// [`AuditError::KnownEntryNotStored`].
-pub(super) async fn advance(pool: &SqlitePool, entry: &KnownEntry) -> Result<(), AuditError> {
+pub(super) async fn advance(pool: &PgPool, entry: &KnownEntry) -> Result<(), AuditError> {
     sqlx::query(
-        "INSERT INTO audit_head (id, seq, hash) VALUES (1, ?, ?) \
-         ON CONFLICT (id) DO UPDATE SET seq = excluded.seq, hash = excluded.hash \
-         WHERE excluded.seq > audit_head.seq",
+        "INSERT INTO audit_head (id, seq, hash) VALUES (1, $1, $2) \
+                 ON CONFLICT (id) DO UPDATE SET seq = excluded.seq, hash = excluded.hash \
+                 WHERE excluded.seq > audit_head.seq",
     )
     .bind(stored_seq(entry.seq)?)
     .bind(&entry.hash)
@@ -171,12 +171,12 @@ pub(super) async fn advance(pool: &SqlitePool, entry: &KnownEntry) -> Result<(),
 /// # Errors
 /// [`AuditError::KnownEntryNotStored`], also when another entry was stored since.
 pub(super) async fn replace(
-    pool: &SqlitePool,
+    pool: &PgPool,
     old: &KnownEntry,
     new: &KnownEntry,
 ) -> Result<(), AuditError> {
     let replaced = sqlx::query(
-        "UPDATE audit_head SET seq = ?, hash = ? WHERE id = 1 AND seq = ? AND hash = ?",
+        "UPDATE audit_head SET seq = $1, hash = $2 WHERE id = 1 AND seq = $3 AND hash = $4",
     )
     .bind(stored_seq(new.seq)?)
     .bind(&new.hash)

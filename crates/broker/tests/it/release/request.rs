@@ -99,7 +99,7 @@ async fn creates_a_pending_release_request() {
     assert!(!policy.steps(true).tag);
     assert_eq!(view.destination.digest(), policy.digest());
 
-    let stored: String = sqlx::query("SELECT facts FROM release_facts WHERE request_id = ?")
+    let stored: String = sqlx::query("SELECT facts FROM release_facts WHERE request_id = $1")
         .bind(created.id.as_str())
         .fetch_one(&h.broker.state().pool)
         .await
@@ -121,7 +121,7 @@ async fn creates_a_pending_release_request() {
     );
 
     let (key, subject): (String, String) = {
-        let row = sqlx::query("SELECT dedupe_key, body FROM requests WHERE id = ?")
+        let row = sqlx::query("SELECT dedupe_key, body FROM requests WHERE id = $1")
             .bind(created.id.as_str())
             .fetch_one(&h.broker.state().pool)
             .await
@@ -265,7 +265,7 @@ async fn accepts_tag_in_place_and_drops_tag_step() {
         panic!("expected a release destination");
     };
     assert!(policy.steps(true).manifest.is_some());
-    let stored: String = sqlx::query("SELECT facts FROM release_facts WHERE request_id = ?")
+    let stored: String = sqlx::query("SELECT facts FROM release_facts WHERE request_id = $1")
         .bind(created.id.as_str())
         .fetch_one(&h.broker.state().pool)
         .await

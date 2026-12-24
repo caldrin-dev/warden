@@ -31,7 +31,7 @@ pub fn transport_for_fuzzing(data: &[u8]) -> (bool, Option<&str>, Option<String>
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use sqlx::{Row as _, SqlitePool};
+use sqlx::{PgPool, Row as _};
 use warden_broker_proto::DelegateName;
 
 use crate::agents::key_hash;
@@ -94,7 +94,7 @@ pub struct DelegateInfo {
 /// delegate; [`DelegateError::Unaudited`] if the audit append failed, an
 /// invalid digest or a storage failure.
 pub async fn add_audited(
-    pool: &SqlitePool,
+    pool: &PgPool,
     audit: &AuditLog,
     name: &DelegateName,
     digest: &str,
@@ -108,7 +108,7 @@ pub async fn add_audited(
         return Err(DelegateError::InvalidDigest);
     }
     let taken: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM delegates WHERE name=? OR digest=?)")
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM delegates WHERE name=$1 OR digest=$2)")
             .bind(name.as_str())
             .bind(digest)
             .fetch_one(pool)
@@ -123,7 +123,7 @@ pub async fn add_audited(
     record(audit, vec![added], &transition)
         .await
         .map_err(DelegateError::Unaudited)?;
-    let inserted = sqlx::query("INSERT INTO delegates (name, digest, created) VALUES (?, ?, ?)")
+    let inserted = sqlx::query("INSERT INTO delegates (name, digest, created) VALUES ($1, $2, $3)")
         .bind(name.as_str())
         .bind(digest)
         .bind(now)
@@ -145,10 +145,7 @@ pub async fn add_audited(
 /// # Errors
 /// [`DelegateError::Unknown`] if no delegate has this token,
 /// [`DelegateError::Revoked`] if its delegate is revoked, or a storage failure.
-pub async fn authenticate(
-    pool: &SqlitePool,
-    presented: &str,
-) -> Result<DelegateName, DelegateError> {
+pub async fn authenticate(pool: &PgPool, presented: &str) -> Result<DelegateName, DelegateError> {
     let encoded = presented
         .strip_prefix(TOKEN_PREFIX)
         .ok_or(DelegateError::Unknown)?;
@@ -156,7 +153,7 @@ pub async fn authenticate(
     if URL_SAFE_NO_PAD.decode_slice(encoded, decoded.as_mut_slice()) != Ok(32) {
         return Err(DelegateError::Unknown);
     }
-    let row = sqlx::query("SELECT name, revoked FROM delegates WHERE digest = ?")
+    let row = sqlx::query("SELECT name, revoked FROM delegates WHERE digest = $1")
         .bind(key_hash(presented))
         .fetch_optional(pool)
         .await?
@@ -171,7 +168,7 @@ pub async fn authenticate(
 ///
 /// # Errors
 /// Storage failures or a stored name that does not validate.
-pub async fn list(pool: &SqlitePool) -> Result<Vec<DelegateInfo>, DelegateError> {
+pub async fn list(pool: &PgPool) -> Result<Vec<DelegateInfo>, DelegateError> {
     sqlx::query("SELECT name, created, revoked FROM delegates ORDER BY created, name")
         .fetch_all(pool)
         .await?
@@ -196,13 +193,13 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<DelegateInfo>, DelegateError>
 /// [`DelegateError::Revoked`] if it was revoked already (nothing changes);
 /// storage failures, which mean it did not happen.
 pub async fn revoke(
-    pool: &SqlitePool,
+    pool: &PgPool,
     name: &DelegateName,
     now: i64,
 ) -> Result<StoredEntries, DelegateError> {
     let mut tx = begin(pool).await?;
     let revoked: Option<Option<i64>> =
-        sqlx::query_scalar("SELECT revoked FROM delegates WHERE name = ?")
+        sqlx::query_scalar("SELECT revoked FROM delegates WHERE name = $1")
             .bind(name.as_str())
             .fetch_optional(&mut *tx)
             .await?;
@@ -211,12 +208,12 @@ pub async fn revoke(
         Some(Some(_)) => return Err(DelegateError::Revoked),
         Some(None) => {}
     }
-    sqlx::query("UPDATE delegates SET revoked = ? WHERE name = ?")
+    sqlx::query("UPDATE delegates SET revoked = $1 WHERE name = $2")
         .bind(now)
         .bind(name.as_str())
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE native_requests SET state='revoked', changed=? WHERE delegate=? AND state IN ('pending','approved','consumed')")
+    sqlx::query("UPDATE native_requests SET state='revoked', changed=$1 WHERE delegate=$2 AND state IN ('pending','approved','consumed')")
         .bind(now).bind(name.as_str()).execute(&mut *tx).await?;
     let event = AuditEvent::DelegateRevoked {
         delegate: name.clone(),

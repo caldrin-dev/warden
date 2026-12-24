@@ -51,7 +51,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use p256::ecdsa::signature::Verifier as _;
 use sha2::{Digest as _, Sha256};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use ssh_encoding::{Decode as _, Decoder, Encode as _};
 use ssh_key::public::{EcdsaPublicKey, KeyData};
 use ssh_key::{HashAlg, Mpint, PublicKey, SshSig};
@@ -626,14 +626,14 @@ pub mod fuzzing {
 
 /// Record that `agent` used `nonce` at `now`; `false` if it already had.
 async fn record_nonce(
-    pool: &SqlitePool,
+    pool: &PgPool,
     agent: &AgentName,
     nonce: &Nonce,
     now: i64,
 ) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
-        "INSERT INTO agent_nonces (agent, nonce, expires_at) VALUES (?, ?, ?) \
-         ON CONFLICT (agent, nonce) DO NOTHING",
+        "INSERT INTO agent_nonces (agent, nonce, expires_at) VALUES ($1, $2, $3) \
+                 ON CONFLICT (agent, nonce) DO NOTHING",
     )
     .bind(agent.as_str())
     .bind(nonce.as_str())
@@ -648,8 +648,8 @@ async fn record_nonce(
 ///
 /// # Errors
 /// Database failure.
-pub async fn sweep_nonces(pool: &SqlitePool, now: i64) -> Result<u64, sqlx::Error> {
-    let result = sqlx::query("DELETE FROM agent_nonces WHERE expires_at <= ?")
+pub async fn sweep_nonces(pool: &PgPool, now: i64) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query("DELETE FROM agent_nonces WHERE expires_at <= $1")
         .bind(now)
         .execute(pool)
         .await?;

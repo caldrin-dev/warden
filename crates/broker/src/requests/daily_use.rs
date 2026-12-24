@@ -82,13 +82,13 @@ impl Requests {
         kind: &DailyUse,
     ) -> Result<bool, RequestError> {
         let taken = sqlx::query(
-            "UPDATE grants SET use_day = ?1, use_count = \
-             CASE WHEN use_day = ?1 THEN use_count + 1 ELSE 1 END \
-             WHERE id = ?2 AND (use_day IS NOT ?1 OR use_count < ?3)",
+            "UPDATE grants SET use_day = $1, use_count = \
+                         CASE WHEN use_day = $1 THEN use_count + 1 ELSE 1 END \
+                         WHERE id = $2 AND (use_day IS DISTINCT FROM $1 OR use_count < $3)",
         )
         .bind(self.clock.now().div_euclid(86_400))
         .bind(grant.as_str())
-        .bind(self.daily_limit(kind))
+        .bind(i64::from(self.daily_limit(kind)))
         .execute(&self.pool)
         .await?
         .rows_affected();
@@ -100,8 +100,8 @@ impl Requests {
     /// recorded, and the refusals keep being recorded either way.
     pub(crate) async fn daily_limit_reached(&self, agent: &AgentName, grant: &Id, kind: &DailyUse) {
         let claimed = sqlx::query(
-            "UPDATE grants SET use_limit_noticed_day = ?1 \
-             WHERE id = ?2 AND use_limit_noticed_day IS NOT ?1",
+            "UPDATE grants SET use_limit_noticed_day = $1 \
+                         WHERE id = $2 AND use_limit_noticed_day IS DISTINCT FROM $1",
         )
         .bind(self.clock.now().div_euclid(86_400))
         .bind(grant.as_str())

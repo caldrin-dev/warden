@@ -1,4 +1,18 @@
 -- Baseline after SQLite migration 22. Explicit ordering survives offline imports.
+CREATE TABLE broker_identity (
+    version BIGINT PRIMARY KEY CHECK (version = 1),
+    deployment TEXT NOT NULL CHECK (deployment ~ '^[a-f0-9]{32}$')
+);
+
+-- Stored request and grant bodies remain text so audit evidence stays byte-exact.
+CREATE FUNCTION json_valid(body text) RETURNS boolean LANGUAGE sql IMMUTABLE STRICT
+AS $$ SELECT pg_input_is_valid(body, 'jsonb') $$;
+CREATE FUNCTION json_extract(body text, path text) RETURNS text LANGUAGE sql IMMUTABLE STRICT
+AS $$ SELECT body::jsonb #>> string_to_array(substr(path, 3), '.') $$;
+CREATE FUNCTION json_each(body text) RETURNS TABLE(value text) LANGUAGE sql IMMUTABLE STRICT
+AS $$ SELECT jsonb_array_elements_text(body::jsonb) $$;
+CREATE FUNCTION json_array_length(body text, path text) RETURNS integer LANGUAGE sql IMMUTABLE STRICT
+AS $$ SELECT jsonb_array_length(json_extract(body, path)::jsonb) $$;
 CREATE TABLE passkeys (id TEXT PRIMARY KEY, label TEXT NOT NULL, credential TEXT NOT NULL, created_at BIGINT NOT NULL, counter BIGINT NOT NULL DEFAULT 0);
 
 CREATE TABLE enrollment_codes (code_hash TEXT PRIMARY KEY, expires_at BIGINT NOT NULL, used_at BIGINT);

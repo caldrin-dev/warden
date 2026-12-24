@@ -8,8 +8,8 @@
 //! page with one passkey approval.
 
 use sqlx::Row as _;
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Sqlite, SqliteConnection, Transaction};
+use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, Postgres, Transaction};
 use url::Url;
 use warden_broker_proto::github_permissions::Permission;
 use warden_broker_proto::github_token::GrantScope;
@@ -45,17 +45,17 @@ const NOTICE_RETRY_SECS: i64 = 3600;
 const ENDING_SOON: &str = concat!(
     "SELECT id, agent, not_after, view, ",
     access_field!("view", "kind"),
-    " AS kind FROM grants WHERE not_after > ?1 AND revoked_at IS NULL \
-     AND NOT EXISTS (SELECT 1 FROM automatic_decisions d WHERE d.grant_id = grants.id AND d.reused = 0) \
-     AND (",
+    " AS kind FROM grants WHERE not_after > $1 AND revoked_at IS NULL \
+         AND NOT EXISTS (SELECT 1 FROM automatic_decisions d WHERE d.grant_id = grants.id AND d.reused = 0) \
+         AND (",
     access_field!("view", "kind"),
     " = 'commit_signing' OR (",
     access_field!("view", "kind"),
     " = 'github_token' AND ",
     access_field!("view", "repositories[0]"),
-    " IS NOT NULL)) AND not_after - ?1 <= MIN(?3, window_secs / 4) \
-     AND renewal_noticed_at IS NULL \
-     AND (renewal_notice_tried_at IS NULL OR renewal_notice_tried_at <= ?2)"
+    " IS NOT NULL)) AND not_after - $1 <= LEAST($3, window_secs / 4) \
+         AND renewal_noticed_at IS NULL \
+         AND (renewal_notice_tried_at IS NULL OR renewal_notice_tried_at <= $2)"
 );
 
 /// A kind of grant an agent holds one of at a time, and that can be renewed.
@@ -188,12 +188,12 @@ pub(super) fn replaced_kind(access: &GrantAccess) -> Option<&'static str> {
 /// # Errors
 /// [`RequestError::UnreadableGrant`]; storage failures.
 pub(super) async fn refuse_unreadable(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     agent: &AgentName,
     now: i64,
 ) -> Result<(), RequestError> {
     let rows = sqlx::query(
-        "SELECT id, view FROM grants WHERE agent = ? AND revoked_at IS NULL AND not_after > ?",
+        "SELECT id, view FROM grants WHERE agent = $1 AND revoked_at IS NULL AND not_after > $2",
     )
     .bind(agent.as_str())
     .bind(now)
@@ -207,7 +207,7 @@ pub(super) async fn refuse_unreadable(
 }
 
 /// The refusal for the active grant of `agent` in `row`, which has its `id`.
-fn unreadable_grant(row: &SqliteRow, agent: &AgentName) -> RequestError {
+fn unreadable_grant(row: &PgRow, agent: &AgentName) -> RequestError {
     RequestError::UnreadableGrant(match parse::<Id>(row, "id") {
         Ok(id) => format!(
             "Active grant {id} of {agent} cannot be read. Nothing was done. Revoke it on Access first."
@@ -225,7 +225,7 @@ fn unreadable_grant(row: &SqliteRow, agent: &AgentName) -> RequestError {
 ///
 /// # Errors
 /// [`RequestError::UnreadableGrant`]; what is wrong with it is logged only.
-pub(super) fn refuse_unapproved(row: &SqliteRow, agent: &AgentName) -> Result<(), RequestError> {
+pub(super) fn refuse_unapproved(row: &PgRow, agent: &AgentName) -> Result<(), RequestError> {
     validate_snapshot(row).map_err(|e| {
         tracing::error!(error = %e, "a GitHub grant is not what its approval says");
         unreadable_grant(row, agent)
@@ -239,7 +239,7 @@ pub(super) fn refuse_unapproved(row: &SqliteRow, agent: &AgentName) -> Result<()
 /// # Errors
 /// [`RequestError::Rejected`] when they are not; storage failures.
 pub(super) async fn end_renewed(
-    tx: &mut Transaction<'static, Sqlite>,
+    tx: &mut Transaction<'static, Postgres>,
     agent: &AgentName,
     kept: &Id,
     kind: &str,
@@ -248,8 +248,8 @@ pub(super) async fn end_renewed(
 ) -> Result<Vec<Id>, RequestError> {
     let grants = sqlx::query(
         "SELECT id, request_id FROM grants \
-         WHERE agent = ?1 AND id != ?2 AND revoked_at IS NULL AND not_after > ?3 \
-         AND json_extract(view, '$.access.kind') = ?4",
+                 WHERE agent = $1 AND id != $2 AND revoked_at IS NULL AND not_after > $3 \
+                 AND json_extract(view, '$.access.kind') = $4",
     )
     .bind(agent.as_str())
     .bind(kept.as_str())
@@ -278,15 +278,15 @@ impl Requests {
         &self,
         agent: &AgentName,
         kind: &str,
-    ) -> Result<Vec<SqliteRow>, RequestError> {
+    ) -> Result<Vec<PgRow>, RequestError> {
         let now = self.clock.now();
         refuse_unreadable(&mut *self.pool.acquire().await?, agent, now).await?;
         let rows = sqlx::query(concat!(snapshot!(),
             "id, not_before, not_after, window_secs, view, unused_from IS NOT NULL AS counted_unused, \
-             (SELECT dedupe_key FROM requests WHERE requests.id = grants.request_id) AS request_slot FROM grants \
-             WHERE agent = ?1 AND revoked_at IS NULL AND not_after > ?2 \
-             AND json_extract(view, '$.access.kind') = ?3 \
-             ORDER BY not_after DESC, id"
+                         (SELECT dedupe_key FROM requests WHERE requests.id = grants.request_id) AS request_slot FROM grants \
+                         WHERE agent = $1 AND revoked_at IS NULL AND not_after > $2 \
+                         AND json_extract(view, '$.access.kind') = $3 \
+                         ORDER BY not_after DESC, id"
         ))
         .bind(agent.as_str())
         .bind(now)
@@ -338,9 +338,9 @@ impl Requests {
         let row = sqlx::query(concat!(
             snapshot!(),
             "agent, window_secs, view, json_extract(view, '$.access.kind') AS kind \
-             FROM grants WHERE id = ?1 AND revoked_at IS NULL AND not_after > ?2 \
-             AND (json_extract(view, '$.access.kind') != 'github_token' \
-                  OR json_array_length(view, '$.access.repositories') > 0)"
+                         FROM grants WHERE id = $1 AND revoked_at IS NULL AND not_after > $2 \
+                         AND (json_extract(view, '$.access.kind') != 'github_token' \
+                              OR json_array_length(view, '$.access.repositories') > 0)"
         ))
         .bind(grant_id.as_str())
         .bind(self.clock.now())
@@ -520,7 +520,7 @@ impl Requests {
         }
     }
 
-    async fn notify_ending(&self, row: &SqliteRow, now: i64) -> Result<(), RequestError> {
+    async fn notify_ending(&self, row: &PgRow, now: i64) -> Result<(), RequestError> {
         let grant_id: Id = parse(row, "id")?;
         let agent: AgentName = parse(row, "agent")?;
         let not_after: i64 = row.try_get("not_after")?;
@@ -531,9 +531,9 @@ impl Requests {
         // Claimed first, so that a sweep that overlaps this one does not ring too.
         let mut tx = begin(&self.pool).await?;
         let claimed = sqlx::query(
-            "UPDATE grants SET renewal_notice_tried_at = ?1 WHERE id = ?2 \
-             AND renewal_noticed_at IS NULL \
-             AND (renewal_notice_tried_at IS NULL OR renewal_notice_tried_at <= ?3)",
+            "UPDATE grants SET renewal_notice_tried_at = $1 WHERE id = $2 \
+                         AND renewal_noticed_at IS NULL \
+                         AND (renewal_notice_tried_at IS NULL OR renewal_notice_tried_at <= $3)",
         )
         .bind(now)
         .bind(grant_id.as_str())
@@ -559,7 +559,7 @@ impl Requests {
         let bell = kind.notice(&agent, scope.as_ref(), &left, unused, url);
         match self.notifier.ring(&bell).await {
             Ok(channel) => {
-                sqlx::query("UPDATE grants SET renewal_noticed_at = ? WHERE id = ?")
+                sqlx::query("UPDATE grants SET renewal_noticed_at = $1 WHERE id = $2")
                     .bind(now)
                     .bind(grant_id.as_str())
                     .execute(&self.pool)
@@ -584,7 +584,7 @@ impl Requests {
 
 /// The repositories of the GitHub token grant in `row` (with a `view`) being renewed;
 /// `None` for another kind.
-fn renewing_scope(row: &SqliteRow, kind: OneAtATime) -> Result<Option<GrantScope>, RequestError> {
+fn renewing_scope(row: &PgRow, kind: OneAtATime) -> Result<Option<GrantScope>, RequestError> {
     if kind != OneAtATime::GithubToken {
         return Ok(None);
     }

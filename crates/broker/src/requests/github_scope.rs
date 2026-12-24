@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use sqlx::{Row as _, SqliteConnection};
+use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::github_permissions::{Permission, PermissionSet};
 use warden_broker_proto::github_token::{
     GithubTokenAccess, GrantRepository, GrantScope, OLD_CLIENT,
@@ -268,12 +268,12 @@ pub(super) fn resolution_event(id: &Id, resolution: &Resolution) -> AuditEvent {
 /// # Errors
 /// [`RequestError::Corrupt`], which names the first one and what to do and quotes nothing
 /// that is stored; storage failures.
-async fn refuse_damaged(conn: &mut SqliteConnection, now: i64) -> Result<(), RequestError> {
+async fn refuse_damaged(conn: &mut PgConnection, now: i64) -> Result<(), RequestError> {
     let damaged = sqlx::query(
         "SELECT 'grant' AS what, id, agent FROM grants \
-         WHERE revoked_at IS NULL AND not_after > ? AND NOT json_valid(view) \
-         UNION ALL SELECT 'request', id, agent FROM requests \
-         WHERE status = 'pending' AND NOT json_valid(body) LIMIT 1",
+                 WHERE revoked_at IS NULL AND not_after > $1 AND NOT json_valid(view) \
+                 UNION ALL SELECT 'request', id, agent FROM requests \
+                 WHERE status = 'pending' AND NOT json_valid(body) LIMIT 1",
     )
     .bind(over_by(now))
     .fetch_optional(conn)
@@ -396,7 +396,7 @@ impl Requests {
         id: &Id,
     ) -> Result<Option<Resolution>, RequestError> {
         let Some(row) =
-            sqlx::query("SELECT resolution FROM github_repositories WHERE request_id = ?")
+            sqlx::query("SELECT resolution FROM github_repositories WHERE request_id = $1")
                 .bind(id.as_str())
                 .fetch_optional(&self.pool)
                 .await?
@@ -430,7 +430,7 @@ impl Requests {
         self.audit.append(resolution_event(id, &resolution)).await?;
         // The first render's answer wins when two race.
         sqlx::query(
-            "INSERT OR IGNORE INTO github_repositories (request_id, resolution) VALUES (?, ?)",
+            "INSERT INTO github_repositories (request_id, resolution) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         )
         .bind(id.as_str())
         .bind(serde_json::to_string(&resolution)?)
@@ -484,11 +484,11 @@ impl Requests {
         let mut tx = begin(&self.pool).await?;
         refuse_damaged(&mut tx, now).await?;
         let grants = sqlx::query(
-            "UPDATE grants SET revoked_at = ?1 \
-             WHERE revoked_at IS NULL AND not_after > ?2 \
-             AND json_extract(view, '$.access.kind') = 'github_token' \
-             AND COALESCE(json_array_length(view, '$.access.repositories'), 0) = 0 \
-             RETURNING id, request_id",
+            "UPDATE grants SET revoked_at = $1 \
+                         WHERE revoked_at IS NULL AND not_after > $2 \
+                         AND json_extract(view, '$.access.kind') = 'github_token' \
+                         AND COALESCE(json_array_length(view, '$.access.repositories'), 0) = 0 \
+                         RETURNING id, request_id",
         )
         .bind(now)
         .bind(over_by(now))
@@ -501,7 +501,7 @@ impl Requests {
         let mut changed = Vec::new();
         for (grant_id, request_id) in grants {
             sqlx::query(
-                "UPDATE requests SET status = 'revoked' WHERE id = ? AND status = 'approved'",
+                "UPDATE requests SET status = 'revoked' WHERE id = $1 AND status = 'approved'",
             )
             .bind(request_id.as_str())
             .execute(&mut *tx)
@@ -513,11 +513,11 @@ impl Requests {
             changed.push(request_id);
         }
         let pending = sqlx::query(
-            "UPDATE requests SET status = 'expired', decided_at = ?1 \
-             WHERE status = 'pending' \
-             AND json_extract(body, '$.access.kind') = 'github_token' \
-             AND COALESCE(json_array_length(body, '$.access.repositories'), 0) = 0 \
-             RETURNING id",
+            "UPDATE requests SET status = 'expired', decided_at = $1 \
+                         WHERE status = 'pending' \
+                         AND json_extract(body, '$.access.kind') = 'github_token' \
+                         AND COALESCE(json_array_length(body, '$.access.repositories'), 0) = 0 \
+                         RETURNING id",
         )
         .bind(now)
         .fetch_all(&mut *tx)

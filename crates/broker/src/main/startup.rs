@@ -139,7 +139,7 @@ struct App {
     /// The relay's host key, when the relay is configured.
     relay_key: Option<RelayHostKey>,
     /// To close the database at the end.
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
 }
 
 /// The configured secret backend. The local one is checked whole first, and
@@ -152,13 +152,12 @@ async fn secret_backend(
     match &config.backend {
         BackendSettings::OnePassword(connect) => Ok((
             Arc::new(
-                OnePasswordConnect::new(
-                    connect.url.clone(),
-                    connect.token.clone(),
-                    connect.vault.clone(),
-                )
-                .context("cannot build the client for 1Password Connect")?
-                .with_requestable_permissions(config.github_request_all.then(GithubApi::public)),
+                OnePasswordConnect::configured(connect)
+                    .await
+                    .context("cannot load approved PostgreSQL credential catalog")?
+                    .with_requestable_permissions(
+                        config.github_request_all.then(GithubApi::public),
+                    ),
             ),
             None,
         )),

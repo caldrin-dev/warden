@@ -7,8 +7,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{ConnectOptions as _, Row as _};
+
 use ssh_key::Certificate;
 use warden_broker::agents;
 use warden_broker::approval::passkeys::{self, PasskeyError};
@@ -541,20 +540,7 @@ async fn assert_no_write_lock_while_log_waits<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) {
     let audit = broker.state().audit.clone();
-    let file: String = sqlx::query("PRAGMA database_list")
-        .fetch_one(&broker.state().pool)
-        .await
-        .unwrap()
-        .get("file");
-    let mut other = SqliteConnectOptions::new()
-        .filename(file)
-        // A write lock held across a held append would never be let go, so this
-        // waits only for a short write, however slow the machine is. Under `HANG`,
-        // which bounds the whole check, so that a held lock is what is reported.
-        .busy_timeout(HANG / 2)
-        .connect()
-        .await
-        .unwrap();
+    let mut other = broker.state().pool.acquire().await.unwrap();
     let mut stall = audit.stall_appends(|_| true);
     let mut task = tokio::spawn(work);
     let held = within_hang("the work finishing", async {
@@ -567,11 +553,16 @@ async fn assert_no_write_lock_while_log_waits<T: Send + 'static>(
                     return held;
                 }
             }
-            sqlx::query("BEGIN IMMEDIATE")
-                .execute(&mut other)
-                .await
-                .expect("a writer holds the database while it waits for the audit log");
-            sqlx::query("ROLLBACK").execute(&mut other).await.unwrap();
+            let locked: bool = sqlx::query_scalar(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema(), 0))",
+            )
+            .fetch_one(&mut *other)
+            .await
+            .unwrap();
+            assert!(
+                locked,
+                "a writer holds the database while it waits for the audit log"
+            );
             held += 1;
             // Hold the next append before letting this one go.
             let next = audit.stall_appends(|_| true);

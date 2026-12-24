@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
 use clap::Subcommand;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use warden_broker_proto::DelegateName;
 use warden_broker_proto::output::{eprintln, println};
 
@@ -42,7 +42,7 @@ pub enum DelegateCommand {
 /// The command failed; nothing changed, except as its message says.
 pub async fn run(
     command: DelegateCommand,
-    pool: &SqlitePool,
+    pool: &PgPool,
     audit_path: Result<PathBuf>,
 ) -> Result<()> {
     let now = SystemClock.now();

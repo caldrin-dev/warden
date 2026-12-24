@@ -33,7 +33,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use sqlx::{Row as _, SqliteConnection};
+use sqlx::{PgConnection, Row as _};
 use url::Url;
 use warden_broker_proto::AgentName;
 
@@ -52,8 +52,8 @@ const NOTICE_EVERY_SECS: i64 = 3600;
 /// is at the limit, which is found through the index without counting.
 const PENDING_AT_LIMIT: &str = "\
     SELECT expires_at FROM requests \
-    WHERE agent = ?1 AND created_at > ?2 AND status = 'pending' AND expires_at > ?3 \
-    ORDER BY created_at DESC LIMIT 1 OFFSET ?4";
+    WHERE agent = $1 AND created_at > $2 AND status = 'pending' AND expires_at > $3 \
+    ORDER BY created_at DESC LIMIT 1 OFFSET $4";
 
 /// The requests of an agent (`?1`) made after `?2` and up to now (`?4`), newest first;
 /// `?3` skips to the one that is at the limit, which is found through the indexes
@@ -68,21 +68,21 @@ const PENDING_AT_LIMIT: &str = "\
 /// before this one takes that for a check long past, and deletes it.
 const NEW_AT_LIMIT: &str = "\
     SELECT created_at AS at FROM requests \
-    WHERE agent = ?1 AND created_at > ?2 AND created_at <= ?4 \
-    AND substr(dedupe_key, length(?1) + 1, 14) IS NOT '|installation|' \
-    AND substr(dedupe_key, length(?1) + 1, 11) IS NOT '|scheduled|' \
-    AND (?5 OR NOT EXISTS \
+    WHERE agent = $1 AND created_at > $2 AND created_at <= $4 \
+    AND substr(dedupe_key, length($1) + 1, 14) IS DISTINCT FROM '|installation|' \
+    AND substr(dedupe_key, length($1) + 1, 11) IS DISTINCT FROM '|scheduled|' \
+    AND ($5 OR NOT EXISTS \
         (SELECT 1 FROM github_request_refusals f WHERE f.request_id = requests.id)) \
     UNION ALL \
     SELECT started_at AS at FROM automatic_checks \
-    WHERE ?5 AND agent = ?1 AND started_at > ?2 AND started_at <= ?4 AND rowid IS NOT ?6 \
-    ORDER BY at DESC LIMIT 1 OFFSET ?3";
+    WHERE $5 AND agent = $1 AND started_at > $2 AND started_at <= $4 AND rowid IS DISTINCT FROM $6 \
+    ORDER BY at DESC LIMIT 1 OFFSET $3";
 
 /// As [`NEW_AT_LIMIT`], for the mints of agent `?1`.
 const MINTS_AT_LIMIT: &str = "\
     SELECT -started_at AS at FROM automatic_checks \
-    WHERE agent = ?1 AND started_at < -?2 AND started_at >= -?4 \
-    ORDER BY started_at LIMIT 1 OFFSET ?3";
+    WHERE agent = $1 AND started_at < -$2 AND started_at >= -$4 \
+    ORDER BY started_at LIMIT 1 OFFSET $3";
 
 /// A place in one of an agent's allowances.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,7 +224,7 @@ fn wait_until(at: i64, now: i64, longest: u32) -> u32 {
 /// # Errors
 /// [`RequestError::Limited`], or storage failures, which also refuse it.
 pub(super) async fn check(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     limits: &RequestLimits,
     agent: &AgentName,
     asker: Asker,
@@ -235,7 +235,7 @@ pub(super) async fn check(
         return Ok(());
     }
     let duplicate = sqlx::query(
-        "SELECT 1 FROM requests WHERE dedupe_key = ? AND status = 'pending' AND expires_at > ?",
+        "SELECT 1 FROM requests WHERE dedupe_key = $1 AND status = 'pending' AND expires_at > $2",
     )
     .bind(dedupe_key)
     .bind(now)
@@ -249,7 +249,7 @@ pub(super) async fn check(
 }
 
 async fn check_pending(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     limits: &RequestLimits,
     agent: &AgentName,
     now: i64,
@@ -275,7 +275,7 @@ async fn check_pending(
 }
 
 pub(super) async fn check_new(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     limits: &RequestLimits,
     agent: &AgentName,
     asker: Asker,
@@ -308,7 +308,7 @@ pub(super) async fn check_new(
 }
 
 async fn check_mints(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     limits: &RequestLimits,
     agent: &AgentName,
     now: i64,
@@ -335,14 +335,14 @@ async fn check_mints(
 /// Give a request's `place` of `agent` up for the row just stored in `requests`, in the
 /// transaction that stores it.
 pub(super) async fn give_up(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     agent: &AgentName,
     place: Option<Place>,
 ) -> Result<(), RequestError> {
     if let Some(Place::Request { row, taken_at }) = place {
         // The number of a row that is gone can be used again, so the rest must match.
         sqlx::query(
-            "DELETE FROM automatic_checks WHERE rowid = ? AND agent = ? AND started_at = ?",
+            "DELETE FROM automatic_checks WHERE rowid = $1 AND agent = $2 AND started_at = $3",
         )
         .bind(row)
         .bind(agent.as_str())
@@ -400,21 +400,22 @@ impl Requests {
         self.check_room(&mut tx, agent, allowance, now).await?;
         // Places dated ahead of the clock (it was set back) go too: nothing else
         // deletes them, as they do not count.
-        sqlx::query("DELETE FROM automatic_checks WHERE agent = ?1 AND (abs(started_at) <= ?2 OR abs(started_at) > ?3)")
+        sqlx::query("DELETE FROM automatic_checks WHERE agent = $1 AND (abs(started_at) <= $2 OR abs(started_at) > $3)")
             .bind(agent.as_str())
             .bind(now.saturating_sub(i64::from(self.limits.window_secs)))
             .bind(now)
             .execute(&mut *tx)
             .await?;
-        let row = sqlx::query("INSERT INTO automatic_checks (agent, started_at) VALUES (?, ?)")
-            .bind(agent.as_str())
-            .bind(match allowance {
-                Allowance::Requests => now,
-                Allowance::Mints => -now,
-            })
-            .execute(&mut *tx)
-            .await?
-            .last_insert_rowid();
+        let row = sqlx::query_scalar(
+            "INSERT INTO automatic_checks (agent, started_at) VALUES ($1, $2) RETURNING rowid",
+        )
+        .bind(agent.as_str())
+        .bind(match allowance {
+            Allowance::Requests => now,
+            Allowance::Mints => -now,
+        })
+        .fetch_one(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(match allowance {
             Allowance::Requests => Place::Request { row, taken_at: now },
@@ -425,7 +426,7 @@ impl Requests {
     /// Refuse `agent` one more of what `allowance` is for if it has no room left.
     async fn check_room(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut PgConnection,
         agent: &AgentName,
         allowance: Allowance,
         now: i64,
@@ -626,7 +627,7 @@ impl Requests {
         tally: Tally,
     ) -> Result<(), RequestError> {
         let now = self.clock.now();
-        sqlx::query("INSERT INTO request_limit_history (agent, created_at, pending, rate) VALUES (?, ?, ?, ?)")
+        sqlx::query("INSERT INTO request_limit_history (agent, created_at, pending, rate) VALUES ($1, $2, $3, $4)")
             .bind(agent.as_str()).bind(now)
             .bind(i64::try_from(tally.pending).unwrap_or(i64::MAX))
             .bind(i64::try_from(tally.rate).unwrap_or(i64::MAX))

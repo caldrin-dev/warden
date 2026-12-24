@@ -359,6 +359,23 @@ impl Catalog {
 }
 
 impl OnePasswordConnect {
+    /// Load the independently approved catalog at startup. Discovery is for migration only.
+    ///
+    /// # Errors
+    /// The revision must identify a complete and usable catalog.
+    pub async fn configured(settings: &crate::config::ConnectSettings) -> Result<Self> {
+        let client = Self::new(
+            settings.url.clone(),
+            settings.token.clone(),
+            settings.vault.clone(),
+        )?;
+        let expected = settings
+            .revision
+            .as_ref()
+            .ok_or_else(|| anyhow!("missing WARDEN_CATALOG_REVISION"))?;
+        client.with_catalog(expected).await
+    }
+
     async fn inventory(&self) -> Result<(Catalog, BTreeMap<String, i64>)> {
         let vault = self.vault_id().await?;
         check_id(&vault)?;

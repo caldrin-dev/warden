@@ -1,7 +1,7 @@
 //! Storing a new request: the pending row, its limit check and its SSH key binding.
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row as _, SqliteConnection};
+use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::{
     Access, AgentName, CreateRequest, CreatedResponse, Id, TargetName, fingerprint,
 };
@@ -49,7 +49,7 @@ impl Attached<'_> {
 impl Requests {
     /// Refuse a request of an agent that is unknown or revoked.
     async fn require_active(&self, agent: &AgentName) -> Result<(), RequestError> {
-        sqlx::query("SELECT 1 FROM agents WHERE name = ? AND revoked_at IS NULL")
+        sqlx::query("SELECT 1 FROM agents WHERE name = $1 AND revoked_at IS NULL")
             .bind(agent.as_str())
             .fetch_optional(&self.pool)
             .await?
@@ -118,9 +118,9 @@ impl Requests {
             limits::give_up(&mut tx, agent, place).await?;
             let inserted = sqlx::query(
                 "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
-                 approval_token_hash, status, created_at, expires_at, accepts_partial) \
-                 SELECT ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ? \
-                 WHERE EXISTS (SELECT 1 FROM agents WHERE name = ? AND revoked_at IS NULL)",
+                                 approval_token_hash, status, created_at, expires_at, accepts_partial) \
+                                 SELECT $1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9 \
+                                 WHERE EXISTS (SELECT 1 FROM agents WHERE name = $10 AND revoked_at IS NULL)",
             )
             .bind(id.as_str())
             .bind(agent.as_str())
@@ -130,7 +130,7 @@ impl Requests {
             .bind(sha256_hex(token))
             .bind(now)
             .bind(now + PENDING_TTL_SECS)
-            .bind(accepts_partial)
+            .bind(i64::from(accepts_partial))
             .bind(agent.as_str())
             .execute(&mut *tx)
             .await?;
@@ -140,7 +140,7 @@ impl Requests {
             if let Some(facts) = release {
                 // With the request, so a release request never exists without
                 // what the owner is shown.
-                sqlx::query("INSERT INTO release_facts (request_id, facts) VALUES (?, ?)")
+                sqlx::query("INSERT INTO release_facts (request_id, facts) VALUES ($1, $2)")
                     .bind(id.as_str())
                     .bind(serde_json::to_string(facts)?)
                     .execute(&mut *tx)
@@ -150,7 +150,7 @@ impl Requests {
                 // With the request, so a page opened in between never resolves it
                 // by name first.
                 sqlx::query(
-                    "INSERT INTO github_repositories (request_id, resolution) VALUES (?, ?)",
+                    "INSERT INTO github_repositories (request_id, resolution) VALUES ($1, $2)",
                 )
                 .bind(id.as_str())
                 .bind(serde_json::to_string(resolution)?)
@@ -180,7 +180,7 @@ impl Requests {
         dedupe_key: &str,
     ) -> Result<Option<CreatedResponse>, RequestError> {
         let row = sqlx::query(
-            "SELECT id, fingerprint FROM requests WHERE dedupe_key = ? AND status = 'pending'",
+            "SELECT id, fingerprint FROM requests WHERE dedupe_key = $1 AND status = 'pending'",
         )
         .bind(dedupe_key)
         .fetch_optional(&self.pool)
@@ -191,7 +191,7 @@ impl Requests {
 
 /// The answer to a request that repeats the pending one in `row` (`id` and
 /// `fingerprint`).
-pub(super) fn existing_request(row: &SqliteRow) -> Result<CreatedResponse, RequestError> {
+pub(super) fn existing_request(row: &PgRow) -> Result<CreatedResponse, RequestError> {
     Ok(CreatedResponse {
         id: parse(row, "id")?,
         fingerprint: parse(row, "fingerprint")?,
@@ -207,18 +207,18 @@ pub(super) fn existing_request(row: &SqliteRow) -> Result<CreatedResponse, Reque
 /// [`PENDING_TTL_SECS`] old; grants are found by `not_after`), so the check
 /// never scans the whole history.
 pub(super) const LIVE_SSH_KEYS: &str = concat!(
-    "SELECT r.id, r.agent, r.body, 1 AS pending FROM requests r \
-     WHERE r.created_at > ?2 AND r.status = 'pending' AND r.expires_at > ?1 AND ",
+    "SELECT r.id, r.agent, r.body, true AS pending FROM requests r \
+         WHERE r.created_at > $2 AND r.status = 'pending' AND r.expires_at > $1 AND ",
     super::grants::access_field!("r.body", "kind"),
     " = 'ssh' UNION ALL \
-     SELECT r.id, r.agent, r.body, 0 AS pending FROM grants g JOIN requests r ON r.id = g.request_id \
-     WHERE g.not_after > ?1 AND g.revoked_at IS NULL AND ",
+         SELECT r.id, r.agent, r.body, false AS pending FROM grants g JOIN requests r ON r.id = g.request_id \
+         WHERE g.not_after > $1 AND g.revoked_at IS NULL AND ",
     super::grants::access_field!("r.body", "kind"),
     " = 'ssh'"
 );
 
 /// The target and key of the SSH request in `row`, or `None` if it cannot be read.
-fn bound_key(row: &SqliteRow) -> Option<(TargetName, ssh_key::PublicKey)> {
+fn bound_key(row: &PgRow) -> Option<(TargetName, ssh_key::PublicKey)> {
     let request: CreateRequest = serde_json::from_str(row.try_get("body").ok()?).ok()?;
     let Access::Ssh {
         target, public_key, ..
@@ -243,7 +243,7 @@ fn bound_key(row: &SqliteRow) -> Option<(TargetName, ssh_key::PublicKey)> {
 /// [`RequestError::KeyInUse`]; storage failures; [`RequestError::Corrupt`]
 /// if whose the same key is cannot be read.
 pub(super) async fn check_key_unbound(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     agent: &AgentName,
     target: &TargetName,
     public_key: &str,

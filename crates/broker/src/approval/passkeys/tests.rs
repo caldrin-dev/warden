@@ -21,7 +21,7 @@ async fn service_with_passkey(
     let audit = Arc::new(AuditLog::open(&audit_path).await.unwrap());
     sqlx::query(
         "INSERT INTO passkeys (id, label, credential, created_at, counter) \
-         VALUES ('p1', 'l', 'c0', 1, ?)",
+                 VALUES ('p1', 'l', 'c0', 1, $1)",
     )
     .bind(counter)
     .execute(&pool)

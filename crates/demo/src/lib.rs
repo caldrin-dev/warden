@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use axum::Router;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tempfile::TempDir;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -205,7 +205,7 @@ fn serve_all(
 /// from this, so no key can reach the terminal.
 pub struct Prepared {
     dir: TempDir,
-    pool: SqlitePool,
+    pool: PgPool,
     config: Arc<Config>,
     audit: Arc<AuditLog>,
     passkeys: Arc<Passkeys>,
@@ -249,7 +249,7 @@ impl Prepared {
             approval_url.clone(),
         )?);
 
-        let pool = store::open(&config.db_path).await?;
+        let pool = store::initialize(&config.db_path).await?;
         let audit = Arc::new(AuditLog::open_with_database(&config.audit_path, &pool).await?);
         let clock = Arc::new(SystemClock);
         let passkeys = Arc::new(
@@ -420,7 +420,7 @@ impl Prepared {
 /// [`Demo::finish`] (or on drop).
 pub struct Demo {
     dir: TempDir,
-    pool: SqlitePool,
+    pool: PgPool,
     approval_url: Url,
     api_url: Url,
     target_url: Url,

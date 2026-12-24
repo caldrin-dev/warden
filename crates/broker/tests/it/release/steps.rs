@@ -18,7 +18,7 @@ fn tag() -> ReleaseTag {
 }
 
 async fn not_after(h: &Harness, grant: &Id) -> i64 {
-    sqlx::query("SELECT not_after FROM grants WHERE id = ?")
+    sqlx::query("SELECT not_after FROM grants WHERE id = $1")
         .bind(grant.as_str())
         .fetch_one(&h.broker.state().pool)
         .await
@@ -92,7 +92,7 @@ async fn claim_step_survives_restart() {
 async fn claim_step_refuses_an_unknown_grant() {
     let h = harness(Shape::Everything).await;
     let release = approved(&h).await;
-    sqlx::query("DELETE FROM release_steps WHERE grant_id = ?")
+    sqlx::query("DELETE FROM release_steps WHERE grant_id = $1")
         .bind(release.grant_id().as_str())
         .execute(&h.broker.state().pool)
         .await
@@ -108,7 +108,7 @@ async fn claim_step_refuses_an_unknown_grant() {
 }
 
 async fn revoke(h: &Harness, grant: &Id) {
-    sqlx::query("UPDATE grants SET revoked_at = ? WHERE id = ?")
+    sqlx::query("UPDATE grants SET revoked_at = $1 WHERE id = $2")
         .bind(NOW)
         .bind(grant.as_str())
         .execute(&h.broker.state().pool)
@@ -339,8 +339,8 @@ async fn active_release_refuses_two_active_grants() {
         .unwrap();
     sqlx::query(
         "INSERT INTO grants (id, request_id, agent, window_secs, not_before, not_after, view) \
-         SELECT 'duplicate', 'duplicate-request', agent, window_secs, not_before, not_after, view \
-         FROM grants WHERE id = ?",
+                 SELECT 'duplicate', 'duplicate-request', agent, window_secs, not_before, not_after, view \
+                 FROM grants WHERE id = $1",
     )
     .bind(grant.as_str())
     .execute(&mut conn)

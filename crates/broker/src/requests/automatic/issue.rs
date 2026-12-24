@@ -1,7 +1,7 @@
 //! Authorizing and storing automatic decisions. Upstream verification is
 //! outside the database transaction. The rule and grant are rechecked at commit.
 
-use sqlx::{Row as _, SqliteConnection};
+use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::github_token::GrantScope;
 use warden_broker_proto::{
     Access, AgentName, AutomaticApproval, CreateRequest, CreatedResponse, GithubTokenAccess,
@@ -443,7 +443,7 @@ fn grant_window(grant: &GrantView) -> Result<Window, RequestError> {
 }
 
 async fn store_decision(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     request: &CreateRequest,
     checked: &Checked,
     candidate: &Candidate,
@@ -455,8 +455,8 @@ async fn store_decision(
     let grant = &decision.grant;
     sqlx::query(
         "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
-            status, created_at, expires_at, decided_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?)",
+                    status, created_at, expires_at, decided_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, 'approved', $7, $8, $9)",
     )
     .bind(id.as_str())
     .bind(agent.as_str())
@@ -470,7 +470,7 @@ async fn store_decision(
     .execute(&mut *conn)
     .await?;
     if let Some(resolution) = &candidate.resolution {
-        sqlx::query("INSERT INTO github_repositories (request_id, resolution) VALUES (?, ?)")
+        sqlx::query("INSERT INTO github_repositories (request_id, resolution) VALUES ($1, $2)")
             .bind(id.as_str())
             .bind(serde_json::to_string(resolution)?)
             .execute(&mut *conn)
@@ -480,7 +480,7 @@ async fn store_decision(
         github_permissions::store(conn, id, permissions).await?;
     }
     if let Some(facts) = &checked.release {
-        sqlx::query("INSERT INTO release_facts (request_id, facts) VALUES (?, ?)")
+        sqlx::query("INSERT INTO release_facts (request_id, facts) VALUES ($1, $2)")
             .bind(id.as_str())
             .bind(serde_json::to_string(facts)?)
             .execute(&mut *conn)
@@ -491,7 +491,7 @@ async fn store_decision(
             .map_err(|_| RequestError::Internal("grant window out of range"))?;
         sqlx::query(
             "INSERT INTO grants (id, request_id, agent, window_secs, not_before, not_after, view)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(grant.grant_id.as_str())
         .bind(id.as_str())
@@ -505,13 +505,13 @@ async fn store_decision(
     }
     sqlx::query(
         "INSERT INTO automatic_decisions (request_id, rule_id, revision, grant_id, reused)
-         VALUES (?, ?, ?, ?, ?)",
+                 VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(id.as_str())
     .bind(candidate.rule.id.as_str())
     .bind(candidate.rule.revision)
     .bind(grant.grant_id.as_str())
-    .bind(decision.reused())
+    .bind(i64::from(decision.reused()))
     .execute(conn)
     .await?;
     Ok(())
@@ -547,15 +547,15 @@ fn same_repositories(scope: &GrantScope, snapshot: &GithubScope) -> bool {
 impl Candidate {
     async fn current(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut PgConnection,
         request: &CreateRequest,
         checked: &Checked,
         now: i64,
     ) -> Result<bool, RequestError> {
         let snapshot = &self.rule.scope;
         let still_enabled: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM automatic_rules WHERE id = ? AND generation = ? AND revision = ? AND state = 'enabled')
-             AND NOT EXISTS(SELECT 1 FROM requests WHERE dedupe_key = ? AND status = 'pending')",
+            "SELECT EXISTS(SELECT 1 FROM automatic_rules WHERE id = $1 AND generation = $2 AND revision = $3 AND state = 'enabled')
+                         AND NOT EXISTS(SELECT 1 FROM requests WHERE dedupe_key = $4 AND status = 'pending')",
         )
         .bind(self.rule.id.as_str())
         .bind(self.rule.generation)
@@ -581,7 +581,7 @@ impl Candidate {
         Ok(true)
     }
 
-    async fn live(&self, conn: &mut SqliteConnection, now: i64) -> Result<Live, RequestError> {
+    async fn live(&self, conn: &mut PgConnection, now: i64) -> Result<Live, RequestError> {
         // These grants may coexist. SSH must always bind a fresh ephemeral key.
         let kind = match &self.grant.access {
             GrantAccess::Api(_) | GrantAccess::Relay(_) | GrantAccess::Ssh(_) => {
@@ -593,8 +593,8 @@ impl Candidate {
         };
         refuse_unreadable(conn, &self.rule.scope.agent, now).await?;
         let rows = sqlx::query(concat!(github_permissions::snapshot!(),
-            "id, view, (SELECT dedupe_key FROM requests WHERE id = grants.request_id) AS request_slot FROM grants WHERE agent = ? AND revoked_at IS NULL AND not_after > ?
-             AND json_extract(view, '$.access.kind') = ?"
+            "id, view, (SELECT dedupe_key FROM requests WHERE id = grants.request_id) AS request_slot FROM grants WHERE agent = $1 AND revoked_at IS NULL AND not_after > $2
+                         AND json_extract(view, '$.access.kind') = $3"
         ))
         .bind(self.rule.scope.agent.as_str())
         .bind(now)

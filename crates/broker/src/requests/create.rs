@@ -298,7 +298,7 @@ impl Requests {
         let now = self.clock.now();
         let rows = sqlx::query(
             "SELECT id, fingerprint, body FROM requests \
-             WHERE agent = ? AND created_at > ? AND status = 'pending' AND expires_at > ?",
+                         WHERE agent = $1 AND created_at > $2 AND status = 'pending' AND expires_at > $3",
         )
         .bind(agent.as_str())
         .bind(now - PENDING_TTL_SECS)
@@ -547,8 +547,8 @@ impl Requests {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         sqlx::query(
-            "UPDATE requests SET status = 'error', error = ?, decided_at = ? \
-             WHERE id = ? AND status = 'pending'",
+            "UPDATE requests SET status = 'error', error = $1, decided_at = $2 \
+                         WHERE id = $3 AND status = 'pending'",
         )
         .bind(format!("could not notify the owner: {reason}"))
         .bind(now)

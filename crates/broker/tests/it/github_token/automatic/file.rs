@@ -156,7 +156,7 @@ async fn refuse_the_second_rule(broker: &TestBroker) {
 
 /// The id of the rule of `agent`.
 async fn rule_of(broker: &TestBroker, agent: &str) -> String {
-    sqlx::query_scalar("SELECT id FROM automatic_rules WHERE agent = ?")
+    sqlx::query_scalar("SELECT id FROM automatic_rules WHERE agent = $1")
         .bind(agent)
         .fetch_one(&broker.state().pool)
         .await
@@ -407,12 +407,12 @@ async fn a_rule_stopped_while_the_file_is_reconciled_needs_no_reduction() {
 async fn a_damaged_rule_keeps_neither_the_file_from_the_others_nor_the_page_from_removing_it() {
     let (broker, _upstream, _dir, path) = two_rules().await;
     let pool = &broker.state().pool;
-    let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules WHERE agent = ?")
+    let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules WHERE agent = $1")
         .bind(AGENT)
         .fetch_one(pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE automatic_rule_versions SET scope = 'planted' WHERE rule_id = ?")
+    sqlx::query("UPDATE automatic_rule_versions SET scope = 'planted' WHERE rule_id = $1")
         .bind(&rule)
         .execute(pool)
         .await

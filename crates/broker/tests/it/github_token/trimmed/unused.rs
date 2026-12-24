@@ -32,7 +32,7 @@ async fn a_grant_whose_left_out_cannot_be_read_is_not_counted() {
     asked.approve(&choice(&[1], &["contents:write"])).await;
     start_counting(&asked.broker).await;
     let store = async |left_out: &str| {
-        sqlx::query("UPDATE github_permissions SET left_out = ?")
+        sqlx::query("UPDATE github_permissions SET left_out = $1")
             .bind(left_out)
             .execute(&asked.broker.state().pool)
             .await

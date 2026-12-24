@@ -33,22 +33,22 @@ impl ReleaseStep {
     const fn claim_sql(self) -> &'static str {
         match self {
             Self::Tag => {
-                "UPDATE release_steps SET tag_claimed_at = ?1 \
-                 WHERE grant_id = ?2 AND tag_claimed_at IS NULL \
-                 AND EXISTS (SELECT 1 FROM grants g WHERE g.id = ?2 \
-                   AND g.revoked_at IS NULL AND g.not_after > ?3)"
+                "UPDATE release_steps SET tag_claimed_at = $1 \
+                                 WHERE grant_id = $2 AND tag_claimed_at IS NULL \
+                                 AND EXISTS (SELECT 1 FROM grants g WHERE g.id = $2 \
+                                   AND g.revoked_at IS NULL AND g.not_after > $3)"
             }
             Self::Manifest => {
-                "UPDATE release_steps SET manifest_claimed_at = ?1 \
-                 WHERE grant_id = ?2 AND manifest_claimed_at IS NULL \
-                 AND EXISTS (SELECT 1 FROM grants g WHERE g.id = ?2 \
-                   AND g.revoked_at IS NULL AND g.not_after > ?3)"
+                "UPDATE release_steps SET manifest_claimed_at = $1 \
+                                 WHERE grant_id = $2 AND manifest_claimed_at IS NULL \
+                                 AND EXISTS (SELECT 1 FROM grants g WHERE g.id = $2 \
+                                   AND g.revoked_at IS NULL AND g.not_after > $3)"
             }
             Self::Publish => {
-                "UPDATE release_steps SET publish_claimed_at = ?1 \
-                 WHERE grant_id = ?2 AND publish_claimed_at IS NULL \
-                 AND EXISTS (SELECT 1 FROM grants g WHERE g.id = ?2 \
-                   AND g.revoked_at IS NULL AND g.not_after > ?3)"
+                "UPDATE release_steps SET publish_claimed_at = $1 \
+                                 WHERE grant_id = $2 AND publish_claimed_at IS NULL \
+                                 AND EXISTS (SELECT 1 FROM grants g WHERE g.id = $2 \
+                                   AND g.revoked_at IS NULL AND g.not_after > $3)"
             }
         }
     }
@@ -158,7 +158,7 @@ impl Requests {
     ) -> Result<bool, RequestError> {
         let row = sqlx::query(
             "SELECT tag_claimed_at, manifest_claimed_at, publish_claimed_at \
-             FROM release_steps WHERE grant_id = ?",
+                         FROM release_steps WHERE grant_id = $1",
         )
         .bind(release.grant_id.as_str())
         .fetch_optional(&self.pool)
@@ -221,8 +221,8 @@ impl Requests {
         signature_sha256: &str,
     ) -> Result<(), RequestError> {
         let kept = sqlx::query(
-            "UPDATE release_steps SET manifest_sha256 = ?, signature_sha256 = ? \
-             WHERE grant_id = ? AND manifest_claimed_at IS NOT NULL AND manifest_sha256 IS NULL",
+            "UPDATE release_steps SET manifest_sha256 = $1, signature_sha256 = $2 \
+                         WHERE grant_id = $3 AND manifest_claimed_at IS NOT NULL AND manifest_sha256 IS NULL",
         )
         .bind(manifest_sha256)
         .bind(signature_sha256)
@@ -249,7 +249,7 @@ impl Requests {
         release: &ActiveRelease,
     ) -> Result<Option<RecordedManifest>, RequestError> {
         let row = sqlx::query(
-            "SELECT manifest_sha256, signature_sha256 FROM release_steps WHERE grant_id = ?",
+            "SELECT manifest_sha256, signature_sha256 FROM release_steps WHERE grant_id = $1",
         )
         .bind(release.grant_id.as_str())
         .fetch_optional(&self.pool)
@@ -277,7 +277,7 @@ impl Requests {
     /// # Errors
     /// Storage failures or an unreadable stored grant: the caller refuses.
     pub async fn end_if_done(&self, grant: &Id, now: i64) -> Result<(), RequestError> {
-        let row = sqlx::query("SELECT view FROM grants WHERE id = ?")
+        let row = sqlx::query("SELECT view FROM grants WHERE id = $1")
             .bind(grant.as_str())
             .fetch_optional(&self.pool)
             .await?
@@ -291,11 +291,11 @@ impl Requests {
         };
         let steps = release.steps;
         sqlx::query(
-            "UPDATE grants SET not_after = ?1 WHERE id = ?2 AND not_after > ?1 \
-             AND EXISTS (SELECT 1 FROM release_steps s WHERE s.grant_id = ?2 \
-               AND (?3 = 0 OR s.tag_claimed_at IS NOT NULL) \
-               AND (?4 = 0 OR s.manifest_claimed_at IS NOT NULL) \
-               AND (?5 = 0 OR s.publish_claimed_at IS NOT NULL))",
+            "UPDATE grants SET not_after = $1 WHERE id = $2 AND not_after > $1 \
+                         AND EXISTS (SELECT 1 FROM release_steps s WHERE s.grant_id = $2 \
+                           AND ($3 = 0 OR s.tag_claimed_at IS NOT NULL) \
+                           AND ($4 = 0 OR s.manifest_claimed_at IS NOT NULL) \
+                           AND ($5 = 0 OR s.publish_claimed_at IS NOT NULL))",
         )
         .bind(now)
         .bind(grant.as_str())

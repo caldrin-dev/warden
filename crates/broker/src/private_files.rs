@@ -304,6 +304,7 @@ pub(crate) fn open_private_log(path: &Path) -> Result<File, PrivateFileError> {
 /// `SQLite` keeps next to it private. Must run before `SQLite` opens it: `SQLite`
 /// would create the database with the umask's mode, and it gives a new WAL or
 /// SHM file the mode of the database, so a private database keeps them private.
+#[cfg(test)]
 pub(crate) fn prepare_database(db_path: &Path) -> Result<(), PrivateFileError> {
     let flags = OFlags::RDONLY | OFlags::CREATE;
     let file = open(db_path, flags, Mode::RUSR | Mode::WUSR)?;

@@ -11,6 +11,8 @@ The default performs the complete copy and verification and rolls it back.
 
 import argparse
 import hashlib
+import os
+import secrets
 import sqlite3
 import sys
 from contextlib import closing
@@ -129,7 +131,7 @@ def stage(source, target):
     return counts
 
 
-def run(path, commit):
+def run(path, commit, marker=None):
     if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
         raise Refusal("expected a private snapshot file")
     with closing(
@@ -143,6 +145,16 @@ def run(path, commit):
             target.transaction(force_rollback=not commit),
         ):
             counts = stage(source, target)
+            if commit:
+                if marker is None:
+                    raise Refusal("a new deployment marker path is required")
+                deployment = secrets.token_hex(16)
+                target.execute("INSERT INTO broker_identity (version,deployment) VALUES(1,%s)", (deployment,))
+                descriptor = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(descriptor, "w") as output:
+                    output.write(f"warden:{deployment}\n")
+                    output.flush()
+                    os.fsync(output.fileno())
     return counts
 
 
@@ -150,9 +162,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("--commit", action="store_true")
+    parser.add_argument("--marker", type=Path)
     args = parser.parse_args()
     try:
-        result = run(args.snapshot, args.commit)
+        result = run(args.snapshot, args.commit, args.marker)
     except Refusal as error:
         sys.exit(str(error))
     except (

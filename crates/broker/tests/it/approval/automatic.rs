@@ -182,7 +182,7 @@ async fn unreadable_rule_refuses_and_audits_instead_of_issuing() {
     let (broker, key) = start().await;
     let request = TestBroker::pi_request("Check backups", Window::M15);
     let (_, rule) = enable(&broker, &key, &request).await;
-    sqlx::query("UPDATE automatic_rule_versions SET scope = '{}' WHERE rule_id = ?")
+    sqlx::query("UPDATE automatic_rule_versions SET scope = '{}' WHERE rule_id = $1")
         .bind(rule.as_str())
         .execute(&broker.state().pool)
         .await

@@ -82,9 +82,9 @@ impl Requests {
             return Ok(0);
         };
         sqlx::query(
-            "DELETE FROM native_requests WHERE expires <= ? AND EXISTS
-            (SELECT 1 FROM native_closed c WHERE c.delegate=native_requests.delegate
-            AND c.generation=native_requests.generation)",
+            "DELETE FROM native_requests WHERE expires <= $1 AND EXISTS
+                        (SELECT 1 FROM native_closed c WHERE c.delegate=native_requests.delegate
+                        AND c.generation=native_requests.generation)",
         )
         .bind(now.saturating_sub(86_400))
         .execute(&self.pool)
@@ -108,19 +108,19 @@ impl Requests {
         let mut tx = begin(&self.pool).await?;
         let query = match scope {
             Scope::All => sqlx::query(
-                "UPDATE requests SET status = 'expired', decided_at = ?1 \
-                 WHERE status = 'pending' AND expires_at <= ?1 RETURNING id",
+                "UPDATE requests SET status = 'expired', decided_at = $1 \
+                                 WHERE status = 'pending' AND expires_at <= $1 RETURNING id",
             )
             .bind(now),
             Scope::Dedupe(key) => sqlx::query(
-                "UPDATE requests SET status = 'expired', decided_at = ?1 \
-                 WHERE status = 'pending' AND expires_at <= ?1 AND dedupe_key = ?2 RETURNING id",
+                "UPDATE requests SET status = 'expired', decided_at = $1 \
+                                 WHERE status = 'pending' AND expires_at <= $1 AND dedupe_key = $2 RETURNING id",
             )
             .bind(now)
             .bind(key),
             Scope::Request(id) => sqlx::query(
-                "UPDATE requests SET status = 'expired', decided_at = ?1 \
-                 WHERE status = 'pending' AND expires_at <= ?1 AND id = ?2 RETURNING id",
+                "UPDATE requests SET status = 'expired', decided_at = $1 \
+                                 WHERE status = 'pending' AND expires_at <= $1 AND id = $2 RETURNING id",
             )
             .bind(now)
             .bind(id.as_str()),

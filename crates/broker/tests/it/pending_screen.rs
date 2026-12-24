@@ -60,7 +60,7 @@ async fn grant_count(broker: &TestBroker) -> i64 {
 }
 
 async fn stored_hash(broker: &TestBroker, id: &Id) -> String {
-    sqlx::query("SELECT approval_token_hash FROM requests WHERE id = ?")
+    sqlx::query("SELECT approval_token_hash FROM requests WHERE id = $1")
         .bind(id.as_str())
         .fetch_one(&broker.state().pool)
         .await
@@ -319,7 +319,7 @@ async fn the_list_survives_a_policy_outage_and_denial_still_works() {
 #[tokio::test]
 async fn an_unreadable_stored_request_can_only_be_denied() {
     let (broker, created, _) = pending().await;
-    sqlx::query("UPDATE requests SET body = 'not json' WHERE id = ?")
+    sqlx::query("UPDATE requests SET body = 'not json' WHERE id = $1")
         .bind(created.id.as_str())
         .execute(&broker.state().pool)
         .await
@@ -579,7 +579,7 @@ async fn an_approval_past_its_check_does_not_apply_on_a_replaced_token() {
     let (stall, approving) = approval_past_its_check(&broker, &old).await;
     // Only the database's own check is left to catch this. The replacement route
     // cannot land here, as the next test shows, so write the hash directly.
-    sqlx::query("UPDATE requests SET approval_token_hash = ? WHERE id = ?")
+    sqlx::query("UPDATE requests SET approval_token_hash = $1 WHERE id = $2")
         .bind(sha256_hex("a newer token"))
         .bind(created.id.as_str())
         .execute(&broker.state().pool)

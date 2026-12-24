@@ -5,7 +5,7 @@
 //! keep an old grant alive past its renewal. A grant from before grants were scoped
 //! names no repository, so any approval ends it, whatever its permissions.
 
-use sqlx::{Row as _, Sqlite, Transaction};
+use sqlx::{Postgres, Row as _, Transaction};
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::github_token::GrantScope;
 use warden_broker_proto::{AgentName, GrantAccess, Id};
@@ -174,7 +174,7 @@ impl Requests {
 /// [`RequestError::UnreadableGrant`] when one of the agent's is not what its approval says;
 /// storage failures.
 pub(super) async fn end_overlapping(
-    tx: &mut Transaction<'static, Sqlite>,
+    tx: &mut Transaction<'static, Postgres>,
     agent: &AgentName,
     kept: &Id,
     new: &GrantScope,
@@ -184,8 +184,8 @@ pub(super) async fn end_overlapping(
 ) -> Result<Vec<Id>, RequestError> {
     let rows = sqlx::query(concat!(super::github_permissions::snapshot!(),
         "id, request_id, view, (SELECT dedupe_key FROM requests WHERE id = grants.request_id) AS request_slot FROM grants \
-         WHERE agent = ?1 AND id != ?2 AND revoked_at IS NULL AND not_after > ?3 \
-         AND json_extract(view, '$.access.kind') = 'github_token'"
+                 WHERE agent = $1 AND id != $2 AND revoked_at IS NULL AND not_after > $3 \
+                 AND json_extract(view, '$.access.kind') = 'github_token'"
     ))
     .bind(agent.as_str())
     .bind(kept.as_str())

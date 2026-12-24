@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use sha2::{Digest as _, Sha256};
-use sqlx::{Row as _, SqlitePool};
+use sqlx::{PgPool, Row as _};
 use url::Url;
 use warden_broker_proto::{Fingerprint, Id, Window};
 use webauthn_rs::prelude::{
@@ -228,7 +228,7 @@ impl Pending {
 /// Passkey enrollment and approval ceremonies.
 pub struct Passkeys {
     webauthn: Webauthn,
-    pool: SqlitePool,
+    pool: PgPool,
     audit: Arc<AuditLog>,
     clock: Arc<dyn Clock>,
     ceremonies: Mutex<HashMap<Id, Pending>>,
@@ -243,7 +243,7 @@ impl Passkeys {
     /// [`PasskeyError::Config`] if `public_url` has no domain or is otherwise
     /// unusable as a relying party.
     pub fn new(
-        pool: SqlitePool,
+        pool: PgPool,
         audit: Arc<AuditLog>,
         public_url: &Url,
         clock: Arc<dyn Clock>,
@@ -294,11 +294,11 @@ impl Passkeys {
         record(&self.audit, vec![created], transition).await?;
         let applied: Result<(), PasskeyError> = async {
             let mut tx = begin(&self.pool).await?;
-            sqlx::query("DELETE FROM enrollment_codes WHERE expires_at <= ?")
+            sqlx::query("DELETE FROM enrollment_codes WHERE expires_at <= $1")
                 .bind(now)
                 .execute(&mut *tx)
                 .await?;
-            sqlx::query("INSERT INTO enrollment_codes (code_hash, expires_at) VALUES (?, ?)")
+            sqlx::query("INSERT INTO enrollment_codes (code_hash, expires_at) VALUES ($1, $2)")
                 .bind(code_hash(&code))
                 .bind(expires_at)
                 .execute(&mut *tx)
@@ -340,8 +340,8 @@ impl Passkeys {
         // Read only now: another writer may have held the lock past the code's expiry.
         let now = self.usable_now()?;
         let spent = sqlx::query(
-            "UPDATE enrollment_codes SET used_at = ?1 \
-             WHERE code_hash = ?2 AND used_at IS NULL AND expires_at > ?1",
+            "UPDATE enrollment_codes SET used_at = $1 \
+                         WHERE code_hash = $2 AND used_at IS NULL AND expires_at > $1",
         )
         .bind(now)
         .bind(code_hash(&normalize_code(code)))
@@ -408,7 +408,7 @@ impl Passkeys {
             // start (normally 0 at registration).
             sqlx::query(
                 "INSERT INTO passkeys (id, label, credential, created_at, counter) \
-                 VALUES (?1, ?2, ?3, ?4, COALESCE(json_extract(?3, '$.cred.counter'), 0))",
+                                 VALUES ($1, $2, $3, $4, COALESCE(json_extract($3, '$.cred.counter')::bigint, 0))",
             )
             .bind(&id)
             .bind(&label)
@@ -582,8 +582,8 @@ impl Passkeys {
     ) -> Result<(), PasskeyError> {
         let counter = i64::from(counter);
         let stored = sqlx::query(
-            "UPDATE passkeys SET credential = ?1, counter = ?2 \
-             WHERE id = ?3 AND (counter < ?2 OR (counter = 0 AND ?2 = 0))",
+            "UPDATE passkeys SET credential = $1, counter = $2 \
+                         WHERE id = $3 AND (counter < $2 OR (counter = 0 AND $2 = 0))",
         )
         .bind(credential)
         .bind(counter)
@@ -593,7 +593,7 @@ impl Passkeys {
         if stored.rows_affected() == 1 {
             return Ok(());
         }
-        let exists = sqlx::query("SELECT 1 FROM passkeys WHERE id = ?")
+        let exists = sqlx::query("SELECT 1 FROM passkeys WHERE id = $1")
             .bind(passkey_id)
             .fetch_optional(&self.pool)
             .await?
@@ -709,7 +709,7 @@ fn make_room_for_approval(map: &mut HashMap<Id, Pending>, request: &Id) {
 ///
 /// # Errors
 /// Storage failures.
-pub async fn list(pool: &SqlitePool) -> Result<Vec<PasskeyInfo>, PasskeyError> {
+pub async fn list(pool: &PgPool) -> Result<Vec<PasskeyInfo>, PasskeyError> {
     sqlx::query("SELECT id, label, created_at FROM passkeys ORDER BY created_at, id")
         .fetch_all(pool)
         .await?
@@ -728,8 +728,8 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<PasskeyInfo>, PasskeyError> {
 ///
 /// # Errors
 /// [`PasskeyError::NotFound`], storage or audit failures.
-pub async fn remove(pool: &SqlitePool, audit: &AuditLog, id: &str) -> Result<(), PasskeyError> {
-    let exists = sqlx::query("SELECT 1 FROM passkeys WHERE id = ?")
+pub async fn remove(pool: &PgPool, audit: &AuditLog, id: &str) -> Result<(), PasskeyError> {
+    let exists = sqlx::query("SELECT 1 FROM passkeys WHERE id = $1")
         .bind(id)
         .fetch_optional(pool)
         .await?;
@@ -743,7 +743,7 @@ pub async fn remove(pool: &SqlitePool, audit: &AuditLog, id: &str) -> Result<(),
     record(audit, vec![removed], &transition).await?;
     let applied: Result<(), PasskeyError> = async {
         let mut tx = begin(pool).await?;
-        let deleted = sqlx::query("DELETE FROM passkeys WHERE id = ?")
+        let deleted = sqlx::query("DELETE FROM passkeys WHERE id = $1")
             .bind(id)
             .execute(&mut *tx)
             .await?;

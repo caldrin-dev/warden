@@ -190,7 +190,7 @@ async fn page_unavailable_when_github_down_and_stores_nothing() {
 async fn approve_builds_scoped_grant() {
     let (broker, _key, upstream) = configured_on_fake().await;
     let grant = approve(&broker, &upstream, "bot", Window::D7).await;
-    let view: String = sqlx::query_scalar("SELECT view FROM grants WHERE id = ?")
+    let view: String = sqlx::query_scalar("SELECT view FROM grants WHERE id = $1")
         .bind(&grant)
         .fetch_one(&broker.state().pool)
         .await
@@ -226,7 +226,7 @@ async fn approve_refuses_when_resolution_changed() {
         name: RepoName::try_from(REPO.to_owned()).unwrap(),
         renamed_from: None,
     }]);
-    sqlx::query("UPDATE github_repositories SET resolution = ? WHERE request_id = ?")
+    sqlx::query("UPDATE github_repositories SET resolution = $1 WHERE request_id = $2")
         .bind(serde_json::to_string(&swapped).unwrap())
         .bind(created.id.as_str())
         .execute(&broker.state().pool)
@@ -258,7 +258,7 @@ async fn page_of_a_legacy_request_offers_no_approve() {
     let (broker, _key, _upstream) = configured_on_fake().await;
     let id = broker.insert_legacy_github_request("bot").await;
     let token = "legacy-approval-token";
-    sqlx::query("UPDATE requests SET approval_token_hash = ? WHERE id = ?")
+    sqlx::query("UPDATE requests SET approval_token_hash = $1 WHERE id = $2")
         .bind(hex::encode(sha2::Sha256::digest(token.as_bytes())))
         .bind(id.as_str())
         .execute(&broker.state().pool)

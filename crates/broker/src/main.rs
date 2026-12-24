@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tokio::runtime::Runtime;
 use url::Url;
 use warden_broker::approval::passkeys::{self, Passkeys};
@@ -38,6 +38,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Initialize PostgreSQL and write a new private deployment marker.
+    InitDatabase,
     /// Validate shared Connect items and stage a PostgreSQL policy catalog.
     StageCatalog {
         /// Verify a staged revision using only its bound credential IDs.
@@ -186,7 +188,7 @@ fn public_url() -> Result<Url> {
     }
 }
 
-async fn open_audit(pool: &SqlitePool) -> Result<AuditLog> {
+async fn open_audit(pool: &PgPool) -> Result<AuditLog> {
     server_cli::open_audit(&audit_path()?, pool).await
 }
 
@@ -211,6 +213,7 @@ fn main() -> Result<ExitCode> {
 /// Runs `command` and gives the code to exit with.
 async fn run(command: Command) -> Result<u8> {
     match command {
+        Command::InitDatabase => store::initialize(&db_path()?).await?.close().await,
         Command::StageCatalog { commit, verify } => {
             use warden_broker::config::{BackendSettings, Config};
             use warden_broker::policy::OnePasswordConnect;

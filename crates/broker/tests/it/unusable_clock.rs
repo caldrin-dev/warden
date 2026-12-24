@@ -393,13 +393,13 @@ async fn an_unreadable_old_grant_hides_nothing_and_can_be_revoked() {
     let old = "e".repeat(32);
     for sql in [
         "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
-                               status, created_at, expires_at)
-         SELECT ?, agent, fingerprint, 'old', body, 'old', 'approved', created_at, expires_at
-         FROM requests",
+                                       status, created_at, expires_at)
+                 SELECT $1, agent, fingerprint, 'old', body, 'old', 'approved', created_at, expires_at
+                 FROM requests",
         "INSERT INTO grants (id, request_id, agent, not_before, not_after, window_secs, view)
-         SELECT ?1, ?1, agent, not_before - 100000, not_after - 100000, window_secs,
-                json_set(view, '$.access.kind', 'withdrawn')
-         FROM grants",
+                 SELECT $1, $1, agent, not_before - 100000, not_after - 100000, window_secs,
+                        json_set(view, '$.access.kind', 'withdrawn')
+                 FROM grants",
     ] {
         sqlx::query(sql)
             .bind(&old)

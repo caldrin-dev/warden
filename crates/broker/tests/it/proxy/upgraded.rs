@@ -43,8 +43,8 @@ async fn insert(broker: &TestBroker, access: &Value, granted: &Value, automatic:
     let pool = &broker.state().pool;
     sqlx::query(
         "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash, \
-         status, created_at, expires_at, decided_at) \
-         VALUES (?1, 'bot', '42d5-403c-c2f0', ?1, ?2, ?3, 'approved', ?4, ?4 + 600, ?4)",
+                 status, created_at, expires_at, decided_at) \
+                 VALUES ($1, 'bot', '42d5-403c-c2f0', $1, $2, $3, 'approved', $4, $4 + 600, $4)",
     )
     .bind(request.as_str())
     .bind(body.to_string())
@@ -55,7 +55,7 @@ async fn insert(broker: &TestBroker, access: &Value, granted: &Value, automatic:
     .unwrap();
     sqlx::query(
         "INSERT INTO grants (id, request_id, agent, window_secs, not_before, not_after, view) \
-         VALUES (?1, ?2, 'bot', 1800, ?3, ?3 + 1800, ?4)",
+                 VALUES ($1, $2, 'bot', 1800, $3, $3 + 1800, $4)",
     )
     .bind(grant.as_str())
     .bind(request.as_str())

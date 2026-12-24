@@ -25,7 +25,7 @@ fn open_directory() -> tempfile::TempDir {
 }
 
 /// Force a write, so `SQLite` has its WAL and SHM files in place.
-async fn write(pool: &sqlx::SqlitePool) {
+async fn write(pool: &sqlx::PgPool) {
     sqlx::query("INSERT INTO agents (name, key_hash, created_at) VALUES ('bot', 'h', 1)")
         .execute(pool)
         .await

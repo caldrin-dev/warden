@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use warden_broker_proto::signing::Audience;
 
@@ -69,7 +69,7 @@ pub mod testkit;
 #[derive(Clone)]
 pub struct AppState {
     /// `SQLite` pool.
-    pub pool: SqlitePool,
+    pub pool: PgPool,
     /// Server configuration.
     pub config: Arc<Config>,
     /// Source of caller identity.

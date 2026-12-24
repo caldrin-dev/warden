@@ -23,7 +23,7 @@ async fn plain_grant(asked: &mut Asked) -> String {
 }
 
 async fn is_revoked(broker: &TestBroker, grant: &str) -> bool {
-    sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM grants WHERE id = ?")
+    sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM grants WHERE id = $1")
         .bind(grant)
         .fetch_one(&broker.state().pool)
         .await

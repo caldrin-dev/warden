@@ -170,7 +170,7 @@ async fn device(
     }
     let identity: String = sqlx::query_scalar(
         "SELECT key_fingerprint FROM agent_identities
-         WHERE name = ? AND auth_kind = 'device' AND revoked_at IS NULL",
+                 WHERE name = $1 AND auth_kind = 'device' AND revoked_at IS NULL",
     )
     .bind(expected)
     .fetch_optional(&state.pool)

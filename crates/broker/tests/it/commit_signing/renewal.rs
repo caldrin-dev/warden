@@ -215,7 +215,7 @@ async fn a_damaged_grant_stops_only_its_own_agent() {
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
     let damaged: String = sqlx::query_scalar(
         "UPDATE grants SET view = 'planted', not_after = not_after + 2592000
-         WHERE request_id = ? RETURNING id",
+                 WHERE request_id = $1 RETURNING id",
     )
     .bind(ssh.id.as_str())
     .fetch_one(&broker.state().pool)
@@ -341,7 +341,7 @@ async fn an_approval_never_ends_a_grant_it_did_not_record() {
         .stall_appends(|event| matches!(event, AuditEvent::Approved { .. }));
     let (refused, ()) = tokio::join!(broker.approve(&token, Window::D30), async {
         stall.until_holding(1).await;
-        sqlx::query("UPDATE grants SET revoked_at = NULL, revoked_by = NULL WHERE id = ?")
+        sqlx::query("UPDATE grants SET revoked_at = NULL, revoked_by = NULL WHERE id = $1")
             .bind(&old)
             .execute(&broker.state().pool)
             .await

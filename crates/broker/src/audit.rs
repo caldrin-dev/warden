@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tokio::sync::Mutex;
 
 use self::known::{Missed, Search};
@@ -326,7 +326,7 @@ struct State {
     clock: Arc<dyn Clock>,
     /// The database that keeps the last entry known, for every process. `None` in
     /// [`AuditLog::open_any`].
-    database: Option<SqlitePool>,
+    database: Option<PgPool>,
     /// The last entry the database knew when last asked.
     known: Option<KnownEntry>,
     /// Whether the log was seen to hold `known`.
@@ -446,10 +446,7 @@ impl AuditLog {
     /// # Errors
     /// [`AuditError::KnownEntryMissing`]; as for a log that does not verify; or if
     /// the database cannot be read or written.
-    pub async fn open_with_database(
-        path: &Path,
-        database: &SqlitePool,
-    ) -> Result<Self, AuditError> {
+    pub async fn open_with_database(path: &Path, database: &PgPool) -> Result<Self, AuditError> {
         // Read before the log: an entry added in between is then in what is read.
         let known = known::load(database).await?;
         let opened = path.to_owned();

@@ -314,7 +314,7 @@ async fn await_events(broker: &TestBroker, kind: &str, count: usize) -> Vec<Valu
 /// none is left free however busy the pool was.
 async fn take_every_connection(
     broker: &TestBroker,
-) -> Vec<sqlx::pool::PoolConnection<sqlx::Sqlite>> {
+) -> Vec<sqlx::pool::PoolConnection<sqlx::Postgres>> {
     let pool = &broker.state().pool;
     let mut held = Vec::new();
     for _ in 0..pool.options().get_max_connections() {

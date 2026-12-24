@@ -173,7 +173,7 @@ async fn revoke_during_slow_grant_lookup_refuses() {
     // (sqlx's 30 s acquire timeout), as on a hung disk. The grant is
     // revoked meanwhile through one of them, as by another process.
     let mut held = take_every_connection(&s.broker).await;
-    let revoked = sqlx::query("UPDATE grants SET revoked_at = ? WHERE id = ?")
+    let revoked = sqlx::query("UPDATE grants SET revoked_at = $1 WHERE id = $2")
         .bind(s.broker.clock.now())
         .bind(agent.grant_id.as_str())
         .execute(&mut *held[0])

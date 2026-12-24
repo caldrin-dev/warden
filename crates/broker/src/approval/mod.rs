@@ -536,8 +536,7 @@ async fn grants_page(State(state): State<AppState>) -> Response {
             // A value that is not text, in a damaged database, is NULL here. It matches no
             // request.
             let reads = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
-                "SELECT a.name, iif(typeof(d.secret) = 'text', d.secret, NULL),
-                        iif(typeof(d.url) = 'text', d.url, NULL)
+                "SELECT a.name, d.secret, d.url
                  FROM device_reads d JOIN agent_identities a ON a.name = d.agent
                  WHERE a.auth_kind = 'device' AND a.revoked_at IS NULL
                  ORDER BY d.agent, d.secret, d.url",

@@ -168,13 +168,13 @@ async fn with_a_cut_publish() -> (TestBroker, Id) {
         "steps": {"tag": false, "publish": true}, "digest": "00",
     });
     let pool = &broker.state().pool;
-    sqlx::query("UPDATE grants SET view = json_set(view, '$.access', json(?)) WHERE id = ?")
+    sqlx::query("UPDATE grants SET view = json_set(view, '$.access', json($1)) WHERE id = $2")
         .bind(release.to_string())
         .bind(grant.as_str())
         .execute(pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO release_steps (grant_id, publish_claimed_at) VALUES (?, 1)")
+    sqlx::query("INSERT INTO release_steps (grant_id, publish_claimed_at) VALUES ($1, 1)")
         .bind(grant.as_str())
         .execute(pool)
         .await

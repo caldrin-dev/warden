@@ -11,9 +11,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
-use sqlx::{Connection as _, SqliteConnection, SqlitePool};
+use sqlx::PgPool;
 use warden_broker::config::Config;
 use warden_broker::requests::Teller;
 use warden_broker::server_cli::{Wait, open_database_or_tell};
@@ -26,8 +24,6 @@ const DAY: u64 = 24 * HOUR;
 const PATIENCE: u64 = 300;
 /// How long the server waits between two tries.
 const TRY_AGAIN: u64 = 15;
-
-static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 
 const SETTINGS: [(&str, &str); 8] = [
     ("WARDEN_PUBLIC_URL", "https://warden.example.ts.net"),
@@ -91,23 +87,6 @@ impl Start {
         fs::copy(self.path("backup.db"), self.database()).unwrap();
     }
 
-    /// Open the database as it is, without what `store::open` does to it.
-    async fn connect(&self) -> SqliteConnection {
-        let options = SqliteConnectOptions::new()
-            .filename(self.database())
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal);
-        SqliteConnection::connect_with(&options).await.unwrap()
-    }
-
-    /// Make a database that lacks the last migration.
-    async fn before_last_migration(&self) -> SqliteConnection {
-        let mut database = self.connect().await;
-        let before = MIGRATIONS.iter().nth_back(1).unwrap().version;
-        MIGRATIONS.run_to(before, &mut database).await.unwrap();
-        database
-    }
-
     fn settings(&self) -> Vec<(&'static str, String)> {
         let paths = [
             ("WARDEN_DB_PATH", "data/warden.db"),
@@ -121,7 +100,7 @@ impl Start {
 
     /// Start, calling `meanwhile` at each wait with the seconds since the start. Returns
     /// the error, if the server gave up.
-    async fn run(&self, meanwhile: impl AsyncFn(u64)) -> Result<SqlitePool, String> {
+    async fn run(&self, meanwhile: impl AsyncFn(u64)) -> Result<PgPool, String> {
         let settings = self.settings();
         let config = Config::from_lookup(|variable| {
             let (_, value) = settings.iter().find(|(name, _)| *name == variable)?;
@@ -145,7 +124,7 @@ impl Start {
     }
 
     /// Start, which must not wait.
-    async fn run_at_once(&self) -> Result<SqlitePool, String> {
+    async fn run_at_once(&self) -> Result<PgPool, String> {
         self.run(async |now| panic!("waited at {now}")).await
     }
 
@@ -154,16 +133,16 @@ impl Start {
     }
 }
 
-async fn assert_migrated(pool: &SqlitePool) {
-    let applied: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+async fn assert_migrated(pool: &PgPool) {
+    let applied: i64 = sqlx::query_scalar("SELECT version FROM broker_identity")
         .fetch_one(pool)
         .await
         .unwrap();
-    assert_eq!(applied, MIGRATIONS.iter().next_back().unwrap().version);
+    assert_eq!(applied, 1);
 }
 
 /// The database is the backup, not a new one.
-async fn assert_restored(pool: &SqlitePool) {
+async fn assert_restored(pool: &PgPool) {
     let agents: Vec<String> = sqlx::query_scalar("SELECT name FROM agents")
         .fetch_all(pool)
         .await
@@ -393,113 +372,31 @@ async fn a_path_that_is_no_file_stops_the_server_at_once() {
 async fn the_database_of_a_later_version_stops_the_server_at_once() {
     let start = Start::new().await;
     start.restore();
-    let mut database = start.connect().await;
-    sqlx::query(
-        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
-         VALUES (9999, 'later', TRUE, x'00', 0)",
-    )
-    .execute(&mut database)
-    .await
-    .unwrap();
-    database.close().await.unwrap();
-    let error = start.run_at_once().await.unwrap_err();
-    for said in [
-        "a later version of warden has used this database",
-        "restore the whole data directory",
-        "applying database migrations",
-    ] {
-        assert!(error.contains(said), "{error}");
-    }
+    let db = store::open_existing(&start.database()).await.unwrap();
+    sqlx::query("ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE broker_identity SET version=9999")
+        .execute(&db)
+        .await
+        .unwrap();
+    db.close().await;
+    assert!(start.run_at_once().await.is_err());
     assert_eq!(start.told(), 0);
 }
 
 #[tokio::test]
-async fn a_migration_waits_for_a_lock() {
-    let start = Start::new().await;
-    let mut other = start.before_last_migration().await;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut other)
-        .await
-        .unwrap();
-    // Closed at the first wait, which releases the lock.
-    let other = Cell::new(Some(other));
-    let opened = start
-        .run(async |_| other.take().unwrap().close().await.unwrap())
-        .await;
-    assert_migrated(&opened.unwrap()).await;
-}
-
-#[tokio::test]
-async fn a_migration_waits_for_a_file_that_can_be_written() {
-    let start = Start::new().await;
-    let database = start.before_last_migration().await;
-    database.close().await.unwrap();
-    // Of the files next to it too: SQLite made them read-only like the database.
-    let set_mode = |mode| {
-        for file in fs::read_dir(start.path("data")).unwrap() {
-            fs::set_permissions(file.unwrap().path(), Permissions::from_mode(mode)).unwrap();
-        }
-    };
-    set_mode(0o400);
-    let opened = start
-        .run(async |now| {
-            assert_eq!(now, 0, "the server did not open the file");
-            set_mode(0o600);
-        })
-        .await;
-    assert_migrated(&opened.unwrap()).await;
-}
-
-#[tokio::test]
-async fn a_damaged_list_of_migrations_is_waited_for() {
+async fn an_incomplete_import_cannot_start() {
     let start = Start::new().await;
     start.restore();
-    let mut database = start.connect().await;
-    let (page, size): (i64, i64) = sqlx::query_as(
-        "SELECT rootpage, page_size FROM sqlite_master, pragma_page_size \
-         WHERE name = '_sqlx_migrations'",
-    )
-    .fetch_one(&mut database)
-    .await
-    .unwrap();
-    database.close().await.unwrap();
-    let (page, size) = (
-        usize::try_from(page).unwrap(),
-        usize::try_from(size).unwrap(),
-    );
-    let mut bytes = fs::read(start.database()).unwrap();
-    bytes[(page - 1) * size..page * size].fill(0xff);
-    fs::write(start.database(), bytes).unwrap();
-    let opened = start.run(async |_| start.restore()).await;
-    assert_restored(&opened.unwrap()).await;
-}
-
-/// It ends the server and leaves nothing of itself, so that it can be applied once its
-/// cause is gone.
-#[tokio::test]
-async fn a_failed_migration_leaves_nothing_half_applied() {
-    let start = Start::new().await;
-    let mut database = start.before_last_migration().await;
-    // The last change of the last migration fails, after its first ones.
-    sqlx::query("CREATE TABLE trimmed_approvals (request_id TEXT)")
-        .execute(&mut database)
+    let db = store::open_existing(&start.database()).await.unwrap();
+    sqlx::query("DELETE FROM broker_identity")
+        .execute(&db)
         .await
         .unwrap();
-    let error = start.run_at_once().await.unwrap_err();
-    assert!(error.contains("already exists"), "{error}");
-    // Fails if one of the first changes stayed, as this adds the same columns.
-    sqlx::raw_sql(
-        "ALTER TABLE requests ADD COLUMN accepts_partial INTEGER; \
-         ALTER TABLE requests DROP COLUMN accepts_partial; \
-         ALTER TABLE github_permissions ADD COLUMN left_out TEXT; \
-         ALTER TABLE github_permissions DROP COLUMN left_out; \
-         DROP TABLE trimmed_approvals",
-    )
-    .execute(&mut database)
-    .await
-    .unwrap();
-    database.close().await.unwrap();
-    assert_migrated(&start.run_at_once().await.unwrap()).await;
+    db.close().await;
+    assert!(start.run_at_once().await.is_err());
 }
 
 /// The process itself stays up, says why, and stops as told.

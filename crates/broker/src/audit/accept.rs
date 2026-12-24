@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 use super::{AuditError, AuditEvent, AuditLog, KnownEntry, entry_time, known, verify_holding};
 use crate::requests::{Clock, SystemClock};
@@ -35,7 +35,7 @@ impl AuditLog {
     ///
     /// # Errors
     /// The database cannot be read, or the log does not verify on its own.
-    pub async fn standing(path: &Path, pool: &SqlitePool) -> Result<Standing, AuditError> {
+    pub async fn standing(path: &Path, pool: &PgPool) -> Result<Standing, AuditError> {
         let Some(known) = known::load(pool).await? else {
             return Ok(Standing::NothingKnown);
         };
@@ -70,7 +70,7 @@ impl AuditLog {
     /// entry the database knows.
     pub async fn accept(
         path: &Path,
-        pool: &SqlitePool,
+        pool: &PgPool,
         missing: &KnownEntry,
     ) -> Result<(), AuditError> {
         Self::accept_at(path, pool, missing, Arc::new(SystemClock)).await
@@ -79,7 +79,7 @@ impl AuditLog {
     /// [`AuditLog::accept`], the entry dated by `clock`.
     async fn accept_at(
         path: &Path,
-        pool: &SqlitePool,
+        pool: &PgPool,
         missing: &KnownEntry,
         clock: Arc<dyn Clock>,
     ) -> Result<(), AuditError> {

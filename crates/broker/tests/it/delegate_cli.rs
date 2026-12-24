@@ -100,7 +100,7 @@ async fn clearing_the_ceiling_survives_an_unavailable_audit_log() {
     assert!(configure(policy, "audit.log").status.success());
     assert!(!configure("[]", ".").status.success());
     assert!(!configure(policy, ".").status.success());
-    let db = sqlx::SqlitePool::connect(server.path("db.sqlite").to_str().unwrap())
+    let db = sqlx::PgPool::connect(server.path("db.sqlite").to_str().unwrap())
         .await
         .unwrap();
     let (current, revision): (String, i64) =
@@ -163,7 +163,7 @@ async fn add_enrolls_only_the_supplied_verifier_without_printing_a_credential() 
     let out = server.run_with_input(&args, &format!("{DIGEST}\n"));
     assert!(out.status.success());
     assert_eq!(out.stdout, b"");
-    let db = sqlx::SqlitePool::connect(server.path("db.sqlite").to_str().unwrap())
+    let db = sqlx::PgPool::connect(server.path("db.sqlite").to_str().unwrap())
         .await
         .unwrap();
     let delegate = warden_broker::delegate::authenticate(&db, TOKEN)
@@ -236,7 +236,7 @@ async fn an_enrolled_digest_cannot_turn_malformed_or_agent_credentials_into_a_co
     ] {
         let added = server.run_with_input(&["delegate", "add", name], digest);
         assert!(added.status.success());
-        let db = sqlx::SqlitePool::connect(server.path("db.sqlite").to_str().unwrap())
+        let db = sqlx::PgPool::connect(server.path("db.sqlite").to_str().unwrap())
             .await
             .unwrap();
         assert!(matches!(

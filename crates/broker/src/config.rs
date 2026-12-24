@@ -50,7 +50,8 @@ const CONNECT_TOKEN_VARIABLES: (&str, &str) =
 const CONNECT_URL: &str = "WARDEN_OP_CONNECT_URL";
 
 /// The variables only the 1Password backend reads.
-const ONE_PASSWORD_VARIABLES: [&str; 4] = [
+const ONE_PASSWORD_VARIABLES: [&str; 5] = [
+    "WARDEN_CATALOG_REVISION",
     CONNECT_TOKEN_VARIABLES.0,
     CONNECT_TOKEN_VARIABLES.1,
     CONNECT_URL,
@@ -238,6 +239,8 @@ pub struct RelayConfig {
 /// How to reach 1Password Connect.
 #[derive(Debug, Clone)]
 pub struct ConnectSettings {
+    /// Approved digest of the PostgreSQL credential catalog.
+    pub revision: Option<String>,
     /// `WARDEN_OP_CONNECT_URL`.
     pub url: Url,
     /// `WARDEN_OP_CONNECT_TOKEN`.
@@ -585,6 +588,7 @@ impl Config {
             })
         } else {
             BackendSettings::OnePassword(ConnectSettings {
+                revision: get("WARDEN_CATALOG_REVISION"),
                 url: parse_service_url(CONNECT_URL, &required(CONNECT_URL)?, &allowed_plain_http)?,
                 token: settings
                     .with_secret(CONNECT_TOKEN_VARIABLES.0, |token| SecretString::from(token))

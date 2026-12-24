@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -50,7 +50,7 @@ impl Stopped {
     ///
     /// # Errors
     /// That of the servers, once the database is closed.
-    pub async fn close(self, pool: &SqlitePool) -> Result<()> {
+    pub async fn close(self, pool: &PgPool) -> Result<()> {
         if timeout_at(self.close_by, pool.close()).await.is_err() {
             tracing::warn!("the database was not closed in time; exiting");
         }

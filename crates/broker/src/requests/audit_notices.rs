@@ -16,7 +16,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use sqlx::{Row as _, SqlitePool};
+use sqlx::{PgPool, Row as _};
 use url::Url;
 
 use super::limits::due;
@@ -152,19 +152,19 @@ impl Notice {
     /// `SQLite` goes on with a statement that is no longer waited for. In a transaction,
     /// that one is then rolled back, so it cannot replace what is stored after it. A
     /// commit that is no longer waited for has the write lock, so it comes first.
-    async fn store(&self, pool: &SqlitePool, trouble: Trouble) -> bool {
+    async fn store(&self, pool: &PgPool, trouble: Trouble) -> bool {
         let stored = async {
             let mut tx = begin(pool).await?;
             sqlx::query(
                 "INSERT INTO audit_notices (trouble, began_at, tried_at, delivered) \
-                 VALUES (?, ?, ?, ?) ON CONFLICT (trouble) DO UPDATE SET \
-                 began_at = excluded.began_at, tried_at = excluded.tried_at, \
-                 delivered = excluded.delivered",
+                                 VALUES ($1, $2, $3, $4) ON CONFLICT (trouble) DO UPDATE SET \
+                                 began_at = excluded.began_at, tried_at = excluded.tried_at, \
+                                 delivered = excluded.delivered",
             )
             .bind(trouble.name())
             .bind(self.began_at)
             .bind(self.tried_at)
-            .bind(self.delivered)
+            .bind(i64::from(self.delivered))
             .execute(&mut *tx)
             .await?;
             tx.commit().await
@@ -173,9 +173,9 @@ impl Notice {
     }
 
     /// What the database has of `trouble`: nothing yet reads as the default.
-    async fn load(pool: &SqlitePool, trouble: Trouble) -> Result<Self, sqlx::Error> {
+    async fn load(pool: &PgPool, trouble: Trouble) -> Result<Self, sqlx::Error> {
         let row = sqlx::query(
-            "SELECT began_at, tried_at, delivered FROM audit_notices WHERE trouble = ?",
+            "SELECT began_at, tried_at, delivered = 1 AS delivered FROM audit_notices WHERE trouble = $1",
         )
         .bind(trouble.name())
         .fetch_optional(pool)
@@ -225,7 +225,7 @@ impl Teller<'_> {
     /// being told.
     async fn tell(
         &self,
-        pool: &SqlitePool,
+        pool: &PgPool,
         trouble: Trouble,
         title: String,
         kept: &mut Kept,
@@ -278,7 +278,7 @@ impl Teller<'_> {
 /// has to outlast the process: the database, or if that takes nothing, as on a full
 /// disk, the process itself, which then stays and tries again.
 pub(crate) struct NotStarted<'a> {
-    pool: &'a SqlitePool,
+    pool: &'a PgPool,
     teller: Teller<'a>,
     refused: Kept,
     unavailable: Kept,
@@ -287,7 +287,7 @@ pub(crate) struct NotStarted<'a> {
 }
 
 impl<'a> NotStarted<'a> {
-    pub(crate) fn new(pool: &'a SqlitePool, teller: Teller<'a>) -> Self {
+    pub(crate) fn new(pool: &'a PgPool, teller: Teller<'a>) -> Self {
         Self {
             pool,
             teller,
@@ -378,7 +378,7 @@ pub(crate) async fn trouble_read_only(db: &Path) -> Result<Option<Trouble>, Stri
 }
 
 /// The worst trouble that `pool` says still lasts.
-async fn lasting(pool: &SqlitePool) -> Result<Option<Trouble>, sqlx::Error> {
+async fn lasting(pool: &PgPool) -> Result<Option<Trouble>, sqlx::Error> {
     if !store::has_table(pool, "audit_notices").await? {
         return Ok(None);
     }
@@ -405,7 +405,7 @@ impl Kept {
     /// Take from the database, unless that was done, when the owner was last told by an
     /// earlier process. That one's trouble is over, as this server started, so all this
     /// can hold back is a notice within the hour.
-    async fn load(&mut self, pool: &SqlitePool, trouble: Trouble) -> Result<(), sqlx::Error> {
+    async fn load(&mut self, pool: &PgPool, trouble: Trouble) -> Result<(), sqlx::Error> {
         if self.stored.is_some() {
             return Ok(());
         }
@@ -417,7 +417,7 @@ impl Kept {
 
     /// Go on from what the database has, unless that was done, for a server that does not
     /// start: the trouble of the start before is the same one.
-    async fn resume(&mut self, pool: &SqlitePool, trouble: Trouble) -> Result<(), sqlx::Error> {
+    async fn resume(&mut self, pool: &PgPool, trouble: Trouble) -> Result<(), sqlx::Error> {
         if self.stored.is_some() {
             return Ok(());
         }
@@ -433,7 +433,7 @@ impl Kept {
         Ok(())
     }
 
-    async fn store(&mut self, pool: &SqlitePool, trouble: Trouble) {
+    async fn store(&mut self, pool: &PgPool, trouble: Trouble) {
         self.is_unsure = !self.notice.store(pool, trouble).await;
         if !self.is_unsure {
             self.stored = Some(self.notice);
@@ -442,7 +442,7 @@ impl Kept {
 
     /// Store it unless the database says the same, or was not read yet: when the owner
     /// was last told would be lost.
-    async fn store_changes(&mut self, pool: &SqlitePool, trouble: Trouble) {
+    async fn store_changes(&mut self, pool: &PgPool, trouble: Trouble) {
         let is_changed = |stored| self.is_unsure || stored != self.notice;
         if self.stored.is_some_and(is_changed) {
             self.store(pool, trouble).await;
@@ -477,7 +477,7 @@ impl Default for LogWatch {
 }
 
 impl LogWatch {
-    async fn load(&mut self, pool: &SqlitePool) {
+    async fn load(&mut self, pool: &PgPool) {
         let loaded = async {
             self.refused.load(pool, Trouble::Refused).await?;
             self.unavailable.load(pool, Trouble::Unavailable).await

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::Value;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 use url::Url;
@@ -170,7 +170,7 @@ impl PolicySources {
 struct Files {
     /// Holds the files, and deletes them when dropped.
     dir: Option<TempDir>,
-    pool: SqlitePool,
+    pool: PgPool,
     db_path: PathBuf,
     audit_path: PathBuf,
 }

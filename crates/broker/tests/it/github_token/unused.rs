@@ -41,7 +41,7 @@ pub(super) async fn start_counting(broker: &TestBroker) {
 
 /// Who ended `grant`, if anyone.
 async fn ended_by(broker: &TestBroker, grant: &str) -> Option<String> {
-    sqlx::query_scalar("SELECT revoked_by FROM grants WHERE id = ?")
+    sqlx::query_scalar("SELECT revoked_by FROM grants WHERE id = $1")
         .bind(grant)
         .fetch_one(&broker.state().pool)
         .await

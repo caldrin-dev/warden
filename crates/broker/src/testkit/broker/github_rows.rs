@@ -87,7 +87,7 @@ impl TestBroker {
         };
         sqlx::query(
             "INSERT INTO grants (id, request_id, agent, window_secs, not_before, not_after, view) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(grant_id.as_str())
         .bind(request_id.as_str())
@@ -115,7 +115,7 @@ impl TestBroker {
                 })
                 .collect(),
         );
-        sqlx::query("INSERT INTO github_repositories (request_id, resolution) VALUES (?, ?)")
+        sqlx::query("INSERT INTO github_repositories (request_id, resolution) VALUES ($1, $2)")
             .bind(id.as_str())
             .bind(serde_json::to_string(&resolution).expect("a resolution serialises"))
             .execute(&self.state.pool)
@@ -156,8 +156,8 @@ impl TestBroker {
         let decided_at = (status != "pending").then_some(now);
         sqlx::query(
             "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
-             approval_token_hash, status, created_at, expires_at, decided_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                         approval_token_hash, status, created_at, expires_at, decided_at) \
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(id.as_str())
         .bind(agent)

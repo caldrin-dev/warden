@@ -346,7 +346,7 @@ async fn a_create_queued_for_the_write_lock_counts_what_it_waited_for() {
     let state = broker.state();
 
     let mut holder = state.pool.acquire().await.unwrap();
-    sqlx::query("BEGIN IMMEDIATE")
+    sqlx::raw_sql("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), 0))")
         .execute(&mut *holder)
         .await
         .unwrap();
@@ -368,8 +368,8 @@ async fn a_create_queued_for_the_write_lock_counts_what_it_waited_for() {
     broker.clock.advance(1);
     sqlx::query(
         "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
-         approval_token_hash, status, created_at, expires_at) \
-         VALUES ('earlier', 'bot', 'f', 'other-slot', '{}', 'h', 'pending', ?1, ?1 + 900)",
+                 approval_token_hash, status, created_at, expires_at) \
+                 VALUES ('earlier', 'bot', 'f', 'other-slot', '{}', 'h', 'pending', $1, $1 + 900)",
     )
     .bind(broker.clock.now())
     .execute(&mut *holder)

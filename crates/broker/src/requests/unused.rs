@@ -14,8 +14,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use futures_util::TryStreamExt as _;
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row as _, Sqlite, SqliteConnection, Transaction};
+use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, Postgres, Row as _, Transaction};
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, GrantAccess, Id};
@@ -78,19 +78,17 @@ fn limit_secs(days: u32, is_sensitive: bool) -> i64 {
 }
 
 /// The run time stored in the database, or `None` if it is missing or damaged.
-async fn stored_run_time(conn: &mut SqliteConnection) -> Result<Option<i64>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT secs FROM broker_run_time WHERE id = 1 AND typeof(secs) = 'integer' AND secs >= 0",
-    )
-    .fetch_optional(conn)
-    .await
+async fn stored_run_time(conn: &mut PgConnection) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar("SELECT secs FROM broker_run_time WHERE id = 1 AND secs >= 0")
+        .fetch_optional(conn)
+        .await
 }
 
 /// Add what `run` counted to the stored run time and return the sum. If the stored time is
 /// not what this process last saw, another broker on the same database counted the same
 /// hours, so nothing is added. If it is missing or damaged, every count starts again.
 async fn advance(
-    tx: &mut Transaction<'static, Sqlite>,
+    tx: &mut Transaction<'static, Postgres>,
     run: &RunTime,
 ) -> Result<i64, RequestError> {
     let unsaved = i64::try_from(run.unsaved.as_secs())
@@ -108,7 +106,7 @@ async fn advance(
             .execute(&mut **tx)
             .await?;
     }
-    sqlx::query("INSERT OR REPLACE INTO broker_run_time (id, secs) VALUES (1, ?)")
+    sqlx::query("INSERT INTO broker_run_time (id, secs) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET secs = EXCLUDED.secs")
         .bind(secs)
         .execute(&mut **tx)
         .await?;
@@ -119,26 +117,26 @@ async fn advance(
 /// grants that no agent could use at `now`: past their end by this clock, which may be
 /// wrong, or held by an agent that is not one of `readable` (a JSON array of names).
 async fn mark(
-    tx: &mut Transaction<'static, Sqlite>,
+    tx: &mut Transaction<'static, Postgres>,
     readable: &str,
     secs: i64,
     now: i64,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE grants SET unused_from = NULL \
-         WHERE unused_from IS NOT NULL AND revoked_at IS NULL \
-         AND (not_after <= ?1 OR agent NOT IN (SELECT value FROM json_each(?2)))",
+                 WHERE unused_from IS NOT NULL AND revoked_at IS NULL \
+                 AND (not_after <= $1 OR agent NOT IN (SELECT value FROM json_each($2)))",
     )
     .bind(now)
     .bind(readable)
     .execute(&mut **tx)
     .await?;
     sqlx::query(concat!(
-        "UPDATE grants SET unused_from = ?1 WHERE revoked_at IS NULL AND not_after > ?2 \
-         AND agent IN (SELECT value FROM json_each(?3)) AND ",
+        "UPDATE grants SET unused_from = $1 WHERE revoked_at IS NULL AND not_after > $2 \
+                 AND agent IN (SELECT value FROM json_each($3)) AND ",
         access_field!("view", "kind"),
-        " = 'github_token' AND (unused_from IS NULL OR typeof(unused_from) != 'integer' \
-          OR unused_from NOT BETWEEN 0 AND ?1)"
+        " = 'github_token' AND (unused_from IS NULL \
+                  OR unused_from NOT BETWEEN 0 AND $1)"
     ))
     .bind(secs)
     .bind(now)
@@ -211,7 +209,7 @@ impl Due {
     ///
     /// # Errors
     /// Any column that cannot be read.
-    fn read(row: &SqliteRow, days: u32) -> Result<Option<Self>, RequestError> {
+    fn read(row: &PgRow, days: u32) -> Result<Option<Self>, RequestError> {
         let view: String = row.try_get("view")?;
         let GrantAccess::GithubToken(grant) = stored_view(&view)?.access else {
             return Ok(None);
@@ -234,14 +232,14 @@ impl Due {
 /// # Errors
 /// Storage failures.
 async fn end_due(
-    tx: &mut Transaction<'static, Sqlite>,
+    tx: &mut Transaction<'static, Postgres>,
     days: u32,
     secs: i64,
     now: i64,
 ) -> Result<Ended, RequestError> {
     let rows = sqlx::query(concat!(
-        "SELECT id, request_id, agent, view, ?1 - unused_from AS unused FROM grants \
-         WHERE revoked_at IS NULL AND not_after > ?2 AND ?1 - unused_from >= ?3 AND NOT ",
+        "SELECT id, request_id, agent, view, $1 - unused_from AS unused FROM grants \
+                 WHERE revoked_at IS NULL AND not_after > $2 AND $1 - unused_from >= $3 AND NOT ",
         held_back!()
     ))
     .bind(secs)
@@ -271,7 +269,7 @@ async fn end_due(
             continue;
         }
         sqlx::query(
-            "UPDATE grants SET revoked_at = ?1, revoked_by = ?2, unused_secs = ?3 WHERE id = ?4",
+            "UPDATE grants SET revoked_at = $1, revoked_by = $2, unused_secs = $3 WHERE id = $4",
         )
         .bind(now)
         .bind(UNUSED)
@@ -321,9 +319,9 @@ impl Requests {
             "SELECT grants.id, agent, view, not_after, run.secs - unused_from AS unused, ",
             held_back!(),
             " AS held FROM grants JOIN broker_run_time AS run \
-             ON run.id = 1 AND typeof(run.secs) = 'integer' \
-             WHERE revoked_at IS NULL AND not_after > ?1 AND typeof(unused_from) = 'integer' \
-             AND unused_from BETWEEN 0 AND run.secs AND run.secs - unused_from >= ?2"
+                         ON run.id = 1 \
+                         WHERE revoked_at IS NULL AND not_after > $1 AND unused_from IS NOT NULL \
+                         AND unused_from BETWEEN 0 AND run.secs AND run.secs - unused_from >= $2"
         ))
         .bind(now)
         .bind(DAY_SECS)
@@ -418,7 +416,7 @@ impl Requests {
     async fn agents_able_to_mint(&self, now: i64) -> Result<String, RequestError> {
         let rows = sqlx::query(concat!(
             "SELECT DISTINCT agent FROM grants \
-             WHERE revoked_at IS NULL AND not_after > ? AND ",
+                         WHERE revoked_at IS NULL AND not_after > $1 AND ",
             access_field!("view", "kind"),
             " = 'github_token'"
         ))
@@ -448,11 +446,12 @@ impl Requests {
         if !active.is_counted_unused {
             return Ok(true);
         }
-        let marked =
-            sqlx::query("UPDATE grants SET unused_from = NULL WHERE id = ? AND revoked_at IS NULL")
-                .bind(active.grant_id.as_str())
-                .execute(&self.pool)
-                .await?;
+        let marked = sqlx::query(
+            "UPDATE grants SET unused_from = NULL WHERE id = $1 AND revoked_at IS NULL",
+        )
+        .bind(active.grant_id.as_str())
+        .execute(&self.pool)
+        .await?;
         Ok(marked.rows_affected() > 0)
     }
 
@@ -486,7 +485,7 @@ impl Requests {
         // change the answer.
         let first_unused: Option<i64> = sqlx::query_scalar(
             "SELECT MIN(revoked_at) FROM grants \
-             WHERE agent = ?1 AND revoked_by = ?2 AND revoked_at <= ?3 AND revoked_at > ?4",
+                         WHERE agent = $1 AND revoked_by = $2 AND revoked_at <= $3 AND revoked_at > $4",
         )
         .bind(agent.as_str())
         .bind(UNUSED)
@@ -499,7 +498,7 @@ impl Requests {
         };
         let mut rows = sqlx::query(concat!(
             "SELECT view, revoked_by, COALESCE(revoked_at, not_after) AS ended FROM grants \
-             WHERE agent = ?1 AND ended <= ?2 AND ended >= ?3 AND ",
+                 WHERE agent = $1 AND COALESCE(revoked_at,not_after) BETWEEN $3 AND $2 AND ",
             access_field!("view", "kind"),
             " = 'github_token' ORDER BY ended DESC, rowid DESC"
         ))

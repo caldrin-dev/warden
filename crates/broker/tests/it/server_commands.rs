@@ -77,7 +77,7 @@ impl Server {
     async fn add_passkey(&self, id: &str) {
         let pool = store::open(&self.path("db.sqlite")).await.unwrap();
         sqlx::query(
-            "INSERT INTO passkeys (id, label, credential, created_at) VALUES (?, 'phone', '{}', 1)",
+            "INSERT INTO passkeys (id, label, credential, created_at) VALUES ($1, 'phone', '{}', 1)",
         )
         .bind(id)
         .execute(&pool)

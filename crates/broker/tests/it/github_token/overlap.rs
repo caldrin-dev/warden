@@ -22,7 +22,7 @@ const B: (u64, &str) = (1002, "example-owner/homebrew-tap");
 async fn active_covering(broker: &TestBroker, id: u64) -> i64 {
     sqlx::query_scalar(
         "SELECT count(*) FROM grants g, json_each(g.view, '$.access.repositories') j \
-         WHERE g.revoked_at IS NULL AND json_extract(j.value, '$.id') = ?",
+                 WHERE g.revoked_at IS NULL AND json_extract(j.value, '$.id') = $1",
     )
     .bind(i64::try_from(id).unwrap())
     .fetch_one(&broker.state().pool)
@@ -31,7 +31,7 @@ async fn active_covering(broker: &TestBroker, id: u64) -> i64 {
 }
 
 async fn revoked(broker: &TestBroker, grant: &str) -> bool {
-    sqlx::query_scalar::<_, Option<i64>>("SELECT revoked_at FROM grants WHERE id = ?")
+    sqlx::query_scalar::<_, Option<i64>>("SELECT revoked_at FROM grants WHERE id = $1")
         .bind(grant)
         .fetch_one(&broker.state().pool)
         .await
@@ -70,7 +70,7 @@ async fn overlapping_grant_is_replaced() {
     assert_eq!(replaced[0]["repository_ids"], serde_json::json!([1002]));
     // The request behind the ended grant says so too.
     let status: String = sqlx::query_scalar(
-        "SELECT r.status FROM requests r JOIN grants g ON g.request_id = r.id WHERE g.id = ?",
+        "SELECT r.status FROM requests r JOIN grants g ON g.request_id = r.id WHERE g.id = $1",
     )
     .bind(&first)
     .fetch_one(&broker.state().pool)

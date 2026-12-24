@@ -2,8 +2,8 @@
 //! stored with it, and checked against what the App's installation holds each time
 //! the approval page is rendered or approved.
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row as _, SqliteConnection};
+use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::github_permissions::{Permission, PermissionSet};
 use warden_broker_proto::github_token::{
     EXTRA_NOT_ALLOWED, INSTALLATION_LACKS, INSTALLATION_UNREADABLE,
@@ -106,7 +106,7 @@ pub(super) use snapshot;
 /// compared with the record of that, any other with what was asked. Only grants predating
 /// configurable permissions have no snapshot, and those have no extras. What was left out
 /// must be readable too: a renewal and the choice of a grant to mint with go by it.
-pub(super) fn validate_snapshot(row: &SqliteRow) -> Result<(), RequestError> {
+pub(super) fn validate_snapshot(row: &PgRow) -> Result<(), RequestError> {
     let view: String = row.try_get("view")?;
     let GrantAccess::GithubToken(grant) = super::stored_view(&view)?.access else {
         return Err(RequestError::Corrupt(
@@ -138,7 +138,7 @@ pub(super) fn validate_snapshot(row: &SqliteRow) -> Result<(), RequestError> {
 /// # Errors
 /// [`RequestError::Corrupt`] for a view that does not parse, is not a GitHub token
 /// grant, or holds extras that do not parse as a permission set.
-pub(super) fn grant_extras(row: &SqliteRow) -> Result<Option<PermissionSet>, RequestError> {
+pub(super) fn grant_extras(row: &PgRow) -> Result<Option<PermissionSet>, RequestError> {
     validate_snapshot(row)?;
     let view: String = row.try_get("view")?;
     let GrantAccess::GithubToken(grant) = super::stored_view(&view)?.access else {
@@ -314,13 +314,13 @@ fn parse_stored(
 
 /// Store `permissions` for request `id`, in the caller's transaction.
 pub(super) async fn store(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     id: &Id,
     permissions: &StoredPermissions,
 ) -> Result<(), RequestError> {
     sqlx::query(
         "INSERT INTO github_permissions (request_id, permissions, beyond_default, left_out) \
-         VALUES (?, ?, ?, ?)",
+                 VALUES ($1, $2, $3, $4)",
     )
     .bind(id.as_str())
     .bind(permissions.full.to_string())
@@ -341,7 +341,7 @@ impl Requests {
     pub async fn stored_permissions(&self, id: &Id) -> Result<StoredPermissions, RequestError> {
         let Some(row) = sqlx::query(
             "SELECT permissions, beyond_default, left_out FROM github_permissions \
-             WHERE request_id = ?",
+                         WHERE request_id = $1",
         )
         .bind(id.as_str())
         .fetch_optional(&self.pool)

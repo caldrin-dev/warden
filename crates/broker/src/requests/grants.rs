@@ -1,8 +1,8 @@
 //! Grants and history: the owner's and the relay's views of them, and
 //! revoking a grant or an agent.
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row as _, SqliteConnection, SqlitePool};
+use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, PgPool, Row as _};
 use warden_broker_proto::{
     Access, AgentName, CreateRequest, GrantAccess, GrantView, Id, ListedGrant, TargetName,
 };
@@ -43,12 +43,12 @@ pub(super) use access_field;
 /// `not_after` through its index, so a login check never scans the history.
 pub(super) const ACTIVE_RELAY_GRANTS: &str = concat!(
     "SELECT g.id, g.agent, g.not_after, g.view, r.body \
-     FROM grants g JOIN requests r ON r.id = g.request_id \
-     WHERE g.not_after > ?1 AND g.revoked_at IS NULL AND ",
+         FROM grants g JOIN requests r ON r.id = g.request_id \
+         WHERE g.not_after > $1 AND g.revoked_at IS NULL AND ",
     access_field!("g.view", "kind"),
     " = 'relay' AND ",
     access_field!("g.view", "target"),
-    " = ?2 ORDER BY g.not_after DESC, g.id"
+    " = $2 ORDER BY g.not_after DESC, g.id"
 );
 
 /// Of the grants listed in `?2` (a JSON array of ids), those revoked or
@@ -58,8 +58,8 @@ pub(super) const ACTIVE_RELAY_GRANTS: &str = concat!(
 /// lookup per grant with a live session.
 pub(super) const ENDED_GRANTS: &str = "\
     SELECT held.value AS id, grants.id IS NULL OR grants.revoked_at IS NOT NULL AS revoked \
-    FROM json_each(?2) held LEFT JOIN grants ON grants.id = held.value \
-    WHERE grants.id IS NULL OR grants.revoked_at IS NOT NULL OR grants.not_after <= ?1";
+    FROM json_each($2) held LEFT JOIN grants ON grants.id = held.value \
+    WHERE grants.id IS NULL OR grants.revoked_at IS NOT NULL OR grants.not_after <= $1";
 
 /// The grants the owner can end.
 #[derive(Debug, Clone, Default)]
@@ -102,7 +102,7 @@ pub struct UnreadableGrant {
 }
 
 impl UnreadableGrant {
-    fn of(row: &SqliteRow) -> Self {
+    fn of(row: &PgRow) -> Self {
         Self {
             grant_id: parse(row, "id").ok(),
             agent: parse(row, "agent").ok(),
@@ -111,7 +111,7 @@ impl UnreadableGrant {
     }
 }
 
-fn read_active(row: &SqliteRow) -> Result<ActiveGrant, RequestError> {
+fn read_active(row: &PgRow) -> Result<ActiveGrant, RequestError> {
     let body: String = row.try_get("body")?;
     let view: String = row.try_get("view")?;
     let view = super::stored_view(&view)?;
@@ -204,8 +204,8 @@ impl Requests {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let Some(row) = sqlx::query(
-            "UPDATE grants SET revoked_at = ?, revoked_by = ? WHERE id = ? AND revoked_at IS NULL \
-             RETURNING request_id",
+            "UPDATE grants SET revoked_at = $1, revoked_by = $2 WHERE id = $3 AND revoked_at IS NULL \
+                         RETURNING request_id",
         )
         .bind(now)
         .bind(by)
@@ -213,7 +213,7 @@ impl Requests {
         .fetch_optional(&mut *tx)
         .await?
         else {
-            let exists = sqlx::query("SELECT 1 FROM grants WHERE id = ?")
+            let exists = sqlx::query("SELECT 1 FROM grants WHERE id = $1")
                 .bind(grant_id.as_str())
                 .fetch_optional(&mut *tx)
                 .await?;
@@ -291,15 +291,15 @@ impl Requests {
         };
         let mut rows = sqlx::query(
             "SELECT g.id, g.agent, g.not_before, g.not_after, g.view, r.body, r.fingerprint, d.rule_id, \
-             (r.device_read OR r.approval_token_hash LIKE 'automatic:%') AS auto_approved, \
-             s.tag_claimed_at, s.manifest_claimed_at, s.publish_claimed_at, t.withheld \
-             FROM grants g LEFT JOIN requests r ON r.id = g.request_id \
-             LEFT JOIN trimmed_approvals t ON t.request_id = g.request_id \
-             LEFT JOIN release_steps s ON s.grant_id = g.id \
-             LEFT JOIN automatic_decisions d ON d.grant_id = g.id AND d.reused = 0 \
-             WHERE g.rowid IN (SELECT rowid FROM grants WHERE revoked_at IS NULL AND not_after > ? \
-                               ORDER BY not_after DESC, id DESC LIMIT ?) \
-             ORDER BY g.not_after, g.id",
+                         (r.device_read OR r.approval_token_hash LIKE 'automatic:%') AS auto_approved, \
+                         s.tag_claimed_at, s.manifest_claimed_at, s.publish_claimed_at, t.withheld \
+                         FROM grants g LEFT JOIN requests r ON r.id = g.request_id \
+                         LEFT JOIN trimmed_approvals t ON t.request_id = g.request_id \
+                         LEFT JOIN release_steps s ON s.grant_id = g.id \
+                         LEFT JOIN automatic_decisions d ON d.grant_id = g.id AND d.reused = 0 \
+                         WHERE g.rowid IN (SELECT rowid FROM grants WHERE revoked_at IS NULL AND not_after > $1 \
+                                           ORDER BY not_after DESC, id DESC LIMIT $2) \
+                         ORDER BY g.not_after, g.id",
         )
         .bind(over_by(now))
         .bind(limit)
@@ -329,10 +329,10 @@ impl Requests {
     pub async fn grants_for(&self, agent: &AgentName) -> Result<Vec<ListedGrant>, RequestError> {
         let rows = sqlx::query(
             "SELECT g.id, g.view, r.body, t.withheld \
-             FROM grants g LEFT JOIN requests r ON r.id = g.request_id \
-             LEFT JOIN trimmed_approvals t ON t.request_id = g.request_id \
-             WHERE g.agent = ? AND g.revoked_at IS NULL AND g.not_after > ? \
-             ORDER BY g.not_after, g.id",
+                         FROM grants g LEFT JOIN requests r ON r.id = g.request_id \
+                         LEFT JOIN trimmed_approvals t ON t.request_id = g.request_id \
+                         WHERE g.agent = $1 AND g.revoked_at IS NULL AND g.not_after > $2 \
+                         ORDER BY g.not_after, g.id",
         )
         .bind(agent.as_str())
         .bind(self.clock.now())
@@ -373,7 +373,7 @@ impl Requests {
         agent: &AgentName,
         grant_id: &Id,
     ) -> Result<(GrantView, bool), RequestError> {
-        let row = sqlx::query("SELECT view, revoked_at FROM grants WHERE id = ? AND agent = ?")
+        let row = sqlx::query("SELECT view, revoked_at FROM grants WHERE id = $1 AND agent = $2")
             .bind(grant_id.as_str())
             .bind(agent.as_str())
             .fetch_optional(&self.pool)
@@ -428,7 +428,7 @@ impl Requests {
         agent: &AgentName,
         grant_id: &Id,
     ) -> Result<AuditOutcome, RequestError> {
-        sqlx::query("SELECT 1 FROM grants WHERE id = ? AND agent = ?")
+        sqlx::query("SELECT 1 FROM grants WHERE id = $1 AND agent = $2")
             .bind(grant_id.as_str())
             .bind(agent.as_str())
             .fetch_optional(&self.pool)
@@ -442,9 +442,9 @@ impl Requests {
 /// out, and the log names it. If none can be read, this is an error: an empty list would
 /// tell the agent that it has none.
 pub(super) fn readable<T>(
-    rows: &[SqliteRow],
+    rows: &[PgRow],
     what: &'static str,
-    read: impl Fn(&SqliteRow) -> Result<T, RequestError>,
+    read: impl Fn(&PgRow) -> Result<T, RequestError>,
 ) -> Result<Vec<T>, RequestError> {
     let mut entries = Vec::new();
     let mut failed = None;
@@ -469,7 +469,7 @@ pub(super) fn readable<T>(
 /// The relay grant in `row`, of [`ACTIVE_RELAY_GRANTS`] for `target`, if its request
 /// bound `public_key`.
 fn relay_grant_for(
-    row: &SqliteRow,
+    row: &PgRow,
     target: &TargetName,
     public_key: &ssh_key::PublicKey,
 ) -> Result<Option<RelayGrantRecord>, RequestError> {
@@ -510,7 +510,7 @@ fn relay_grant_for(
 
 /// The entry for the grant just revoked by `by`, `row`, which was one of `whose`. One
 /// whose id is damaged ended like the others, which must not depend on its name.
-pub(super) fn revoked_entry(row: &SqliteRow, by: &str, whose: &str) -> AuditEvent {
+pub(super) fn revoked_entry(row: &PgRow, by: &str, whose: &str) -> AuditEvent {
     parse(row, "id").map_or_else(
         |_| AuditEvent::Error {
             context: by.to_owned(),
@@ -526,14 +526,14 @@ pub(super) fn revoked_entry(row: &SqliteRow, by: &str, whose: &str) -> AuditEven
 /// Mark the request of the grant just revoked, `row`, as revoked, and return its id. A
 /// damaged one names no request, which must not keep the grant from ending.
 pub(super) async fn revoke_request_of(
-    conn: &mut SqliteConnection,
-    row: &SqliteRow,
+    conn: &mut PgConnection,
+    row: &PgRow,
 ) -> Result<Option<Id>, sqlx::Error> {
     let Ok(request_id) = parse::<Id>(row, "request_id") else {
         tracing::error!("the request of a revoked grant cannot be told: its id is damaged");
         return Ok(None);
     };
-    sqlx::query("UPDATE requests SET status = 'revoked' WHERE id = ? AND status = 'approved'")
+    sqlx::query("UPDATE requests SET status = 'revoked' WHERE id = $1 AND status = 'approved'")
         .bind(request_id.as_str())
         .execute(conn)
         .await?;
@@ -565,7 +565,7 @@ pub struct AgentRevoked {
 /// [`RequestError::UnknownAgent`] if no such agent exists; storage failures
 /// (nothing changes then).
 pub async fn revoke_agent(
-    pool: &SqlitePool,
+    pool: &PgPool,
     name: &AgentName,
     now: i64,
 ) -> Result<AgentRevoked, RequestError> {
@@ -578,8 +578,8 @@ pub async fn revoke_agent(
             other => RequestError::Agent(other),
         })?;
     let mut affected = sqlx::query(
-        "UPDATE requests SET status = 'revoked', decided_at = ?1 \
-         WHERE agent = ?2 AND status = 'pending' RETURNING id",
+        "UPDATE requests SET status = 'revoked', decided_at = $1 \
+                 WHERE agent = $2 AND status = 'pending' RETURNING id",
     )
     .bind(now)
     .bind(name.as_str())
@@ -590,9 +590,9 @@ pub async fn revoke_agent(
     .filter_map(|row| parse(row, "id").ok())
     .collect::<Vec<Id>>();
     let grants = sqlx::query(
-        "UPDATE grants SET revoked_at = ?1, revoked_by = 'agent revoked' \
-         WHERE agent = ?2 AND revoked_at IS NULL AND not_after > ?3 \
-         RETURNING id, request_id",
+        "UPDATE grants SET revoked_at = $1, revoked_by = 'agent revoked' \
+                 WHERE agent = $2 AND revoked_at IS NULL AND not_after > $3 \
+                 RETURNING id, request_id",
     )
     .bind(now)
     .bind(name.as_str())

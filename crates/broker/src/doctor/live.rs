@@ -7,7 +7,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use tokio::net::TcpStream;
 use warden_broker_proto::doctor::Report;
 
@@ -39,9 +38,9 @@ pub async fn report(asked: Asked) -> Report {
     // which `block_in_place` needs.
     match tokio::task::block_in_place(Config::from_env) {
         Err(e) => invalid_config_report(&e),
-        Ok(config) => match Live::new(&config) {
+        Ok(config) => match Live::new(&config).await {
             Ok(env) => examine(&config, &env, asked).await,
-            Err(e) => unusable_client_report(&e.into()),
+            Err(e) => unusable_client_report(&e),
         },
     }
 }
@@ -56,13 +55,11 @@ enum Live {
 }
 
 impl Live {
-    fn new(config: &Config) -> reqwest::Result<Self> {
+    async fn new(config: &Config) -> anyhow::Result<Self> {
         Ok(match &config.backend {
-            BackendSettings::OnePassword(connect) => Self::OnePassword(OnePasswordConnect::new(
-                connect.url.clone(),
-                connect.token.clone(),
-                connect.vault.clone(),
-            )?),
+            BackendSettings::OnePassword(connect) => {
+                Self::OnePassword(OnePasswordConnect::configured(connect).await?)
+            }
             BackendSettings::Local(settings) => Self::Local(LocalBackend::unaudited(settings)),
         })
     }
@@ -73,13 +70,7 @@ impl Live {
 /// is. On a database in WAL mode, `SQLite` itself may create the `-shm` file
 /// that readers share.
 async fn count_passkeys(db: &Path) -> Result<usize, String> {
-    let options = SqliteConnectOptions::new()
-        .filename(db)
-        .create_if_missing(false)
-        .read_only(true);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
+    let pool = crate::store::open_read_only(db)
         .await
         .map_err(|e| e.to_string())?;
     let listed = passkeys::list(&pool).await.map_err(|e| e.to_string());
@@ -296,11 +287,8 @@ mod tests {
     async fn a_database_without_the_table_is_unreadable() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("warden.db");
-        let options = sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(&db)
-            .create_if_missing(true);
-        let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
-        sqlx::query("CREATE TABLE other (x INTEGER)")
+        let pool = store::open(&db).await.unwrap();
+        sqlx::query("DROP TABLE passkeys")
             .execute(&pool)
             .await
             .unwrap();
