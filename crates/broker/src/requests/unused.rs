@@ -10,7 +10,7 @@
 //! than its limit and never earlier. That keeps no access open that anything else would
 //! refuse: each use is still checked by itself, and the grant's own end still holds.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use futures_util::TryStreamExt as _;
@@ -148,13 +148,56 @@ async fn mark(
     Ok(())
 }
 
+/// What the owner is told of a live GitHub grant that nobody has used for a day or more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unused {
+    /// Whole days of run time without a use, at least 1.
+    pub days: i64,
+    /// Seconds of run time left before it ends for that. `None` when no such end is to be
+    /// claimed: the grant's own end comes first, or a pending request holds it back.
+    pub ends_in: Option<i64>,
+}
+
+/// `n` days, as people say it.
+fn days_said(n: i64) -> String {
+    format!("{n} {}", if n == 1 { "day" } else { "days" })
+}
+
+impl Unused {
+    /// For how long nobody used it, and when it ends if that goes on, if it will: the
+    /// Access page and the ending-soon notice both say this.
+    pub(crate) fn said(self) -> String {
+        let since = format!("Not used for {}.", days_said(self.days));
+        let Some(left) = self.ends_in else {
+            return since;
+        };
+        // Rounded up, so that with the days unused it adds up to the limit.
+        let when = if left < DAY_SECS {
+            "within a day".to_owned()
+        } else {
+            format!("in {}", days_said((left + DAY_SECS - 1) / DAY_SECS))
+        };
+        format!("{since} Ends {when} if it stays unused.")
+    }
+}
+
+/// Whether the row of `grants` is left alone while its agent has a pending request: the
+/// approval page binds the grants it replaces, so ending one then would refuse the
+/// approval.
+macro_rules! held_back {
+    () => {
+        "EXISTS (SELECT 1 FROM requests \
+                 WHERE requests.agent = grants.agent AND requests.status = 'pending')"
+    };
+}
+
 /// What a check ended.
 struct Ended {
     events: Vec<AuditEvent>,
     requests: Vec<Id>,
 }
 
-/// A grant whose unused time has reached its limit.
+/// A GitHub grant's unused time and the most it may reach.
 struct Due {
     grant_id: Id,
     agent: AgentName,
@@ -163,8 +206,8 @@ struct Due {
 }
 
 impl Due {
-    /// Read `row`, one of those that [`end_due`] selects, when the setting is `days`.
-    /// `None` if the grant has time left or is of another kind.
+    /// Read `row`, with `id`, `agent`, `view` and `unused` seconds, when the setting is
+    /// `days`. `None` if the grant is of another kind.
     ///
     /// # Errors
     /// Any column that cannot be read.
@@ -174,20 +217,19 @@ impl Due {
             return Ok(None);
         };
         let is_sensitive = github_permissions_of(&grant)?.sensitive().next().is_some();
-        let due = Self {
+        Ok(Some(Self {
             grant_id: parse(row, "id")?,
             agent: parse(row, "agent")?,
             unused: row.try_get("unused")?,
             limit: limit_secs(days, is_sensitive),
-        };
-        Ok((due.unused >= due.limit).then_some(due))
+        }))
     }
 }
 
 /// End the counted grants whose unused time at `secs` has reached their limit. A grant of
-/// an agent with a pending request is left for a later check: the approval page binds the
-/// grants it replaces, so ending one now would refuse the approval. So is every grant of
-/// an agent with a row here that cannot be read; the other agents' grants end all the same.
+/// an agent with a pending request is left for a later check (see `held_back!`). So is
+/// every grant of an agent with a row here that cannot be read; the other agents' grants
+/// end all the same.
 ///
 /// # Errors
 /// Storage failures.
@@ -197,12 +239,11 @@ async fn end_due(
     secs: i64,
     now: i64,
 ) -> Result<Ended, RequestError> {
-    let rows = sqlx::query(
+    let rows = sqlx::query(concat!(
         "SELECT id, request_id, agent, view, ?1 - unused_from AS unused FROM grants \
-         WHERE revoked_at IS NULL AND not_after > ?2 AND ?1 - unused_from >= ?3 \
-         AND NOT EXISTS (SELECT 1 FROM requests \
-                         WHERE requests.agent = grants.agent AND requests.status = 'pending')",
-    )
+         WHERE revoked_at IS NULL AND not_after > ?2 AND ?1 - unused_from >= ?3 AND NOT ",
+        held_back!()
+    ))
     .bind(secs)
     .bind(now)
     .bind(limit_secs(days, true))
@@ -212,8 +253,8 @@ async fn end_due(
     let mut skipped = HashSet::new();
     for row in &rows {
         match Due::read(row, days) {
-            Ok(Some(due)) => all_due.push((due, row)),
-            Ok(None) => {}
+            Ok(Some(due)) if due.unused >= due.limit => all_due.push((due, row)),
+            Ok(_) => {}
             Err(e) => {
                 let agent = row.try_get::<String, _>("agent").unwrap_or_default();
                 tracing::error!(error = %e, %agent, "an unused grant cannot be read; none of its agent's ends");
@@ -257,6 +298,60 @@ impl Requests {
     pub const fn with_github_unused_days(mut self, days: u32) -> Self {
         self.github_unused_days = days;
         self
+    }
+
+    /// The live GitHub grants unused for a day or more, with when each ends for that, from
+    /// the stored count and the limits that the check ends them by. It only informs the
+    /// owner, so what cannot be read is left out. Nothing while the setting is off or the
+    /// clock is unusable, as nothing ends then.
+    pub(crate) async fn unused_grants(&self) -> HashMap<Id, Unused> {
+        self.read_unused().await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "could not tell which grants are unused");
+            HashMap::new()
+        })
+    }
+
+    async fn read_unused(&self) -> Result<HashMap<Id, Unused>, RequestError> {
+        let days = self.github_unused_days;
+        let mut told = HashMap::new();
+        let Some(now) = self.clock.usable_now().filter(|_| days > 0) else {
+            return Ok(told);
+        };
+        let rows = sqlx::query(concat!(
+            "SELECT grants.id, agent, view, not_after, run.secs - unused_from AS unused, ",
+            held_back!(),
+            " AS held FROM grants JOIN broker_run_time AS run \
+             ON run.id = 1 AND typeof(run.secs) = 'integer' \
+             WHERE revoked_at IS NULL AND not_after > ?1 AND typeof(unused_from) = 'integer' \
+             AND unused_from BETWEEN 0 AND run.secs AND run.secs - unused_from >= ?2"
+        ))
+        .bind(now)
+        .bind(DAY_SECS)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut able = HashMap::new();
+        for row in &rows {
+            let Ok(Some(due)) = Due::read(row, days) else {
+                continue;
+            };
+            // What the check would start again, as it cannot be used at all.
+            if !able.contains_key(&due.agent) {
+                let is_able = self.stored_github_grants(&due.agent).await.is_ok();
+                able.insert(due.agent.clone(), is_able);
+            }
+            if able.get(&due.agent) != Some(&true) {
+                continue;
+            }
+            let left = (due.limit - due.unused).max(0);
+            let not_after: i64 = row.try_get("not_after")?;
+            let is_held: bool = row.try_get("held")?;
+            let unused = Unused {
+                days: due.unused / DAY_SECS,
+                ends_in: (!is_held && not_after.saturating_sub(now) > left).then_some(left),
+            };
+            told.insert(due.grant_id, unused);
+        }
+        Ok(told)
     }
 
     /// Count `step` of run time in `run`, and end the unused grants when that is due. The

@@ -103,7 +103,7 @@ pub(crate) use self::release_outcome::PublishChange;
 pub use self::release_steps::{ActiveRelease, RecordedManifest, ReleaseStep, RunningRelease};
 pub(crate) use self::trimmed::Extent;
 pub(crate) use self::unused::UNUSED;
-pub use self::unused::UNUSED_DAYS;
+pub use self::unused::{UNUSED_DAYS, Unused};
 
 mod create;
 mod decide;
@@ -364,6 +364,9 @@ pub struct ActiveGrant {
     pub release: Option<ReleaseProgress>,
     /// What the owner left out of the request when approving it, if anything.
     pub withheld: Option<warden_broker_proto::Withheld>,
+    /// For how long nobody used it, if that is a day or more. Filled in for the Access
+    /// page only.
+    pub unused: Option<Unused>,
     pub(crate) auto_approved: bool,
     pub(crate) automatic_rule: Option<Id>,
 }

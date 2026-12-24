@@ -514,7 +514,8 @@ async fn grants_page(State(state): State<AppState>) -> Response {
     let grants = state.requests.active_grants().await;
     let unwritten = state.requests.unwritten_entry_count().await;
     match (grants, unwritten) {
-        (Ok(grants), Ok(unwritten)) => {
+        (Ok(mut grants), Ok(unwritten)) => {
+            state.requests.add_unused(&mut grants).await;
             for grant in &grants.unreadable {
                 // Without the parser's error, which can quote the record.
                 let grant = grant.grant_id.as_ref().map(Id::as_str);
