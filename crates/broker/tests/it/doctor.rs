@@ -18,10 +18,12 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const TOKEN: &str = "connect-token-do-not-leak-0123456789";
 const VAULT_ID: &str = "vault0000000000000000000a1";
+pub(super) const REVISION: &str =
+    "e682e5223ea2742426dea11f6e19522476d2140e19cdcce14c8caaf30dc559da";
 
 /// A deployment in a directory: the server's files, and sockets standing in
 /// for its listeners.
-struct Deployment {
+pub(super) struct Deployment {
     dir: tempfile::TempDir,
     api: TcpListener,
     approval: TcpListener,
@@ -29,7 +31,7 @@ struct Deployment {
 }
 
 impl Deployment {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         store::open(&dir.path().join("warden.db"))
@@ -80,6 +82,15 @@ impl Deployment {
         self.dir.path().join(file).display().to_string()
     }
 
+    pub(super) fn serve(&self) -> Command {
+        fs::remove_file(self.path("audience")).unwrap();
+        let mut cmd = self.command();
+        cmd.arg("serve")
+            .env("WARDEN_API_LISTEN", "127.0.0.1:0")
+            .env("WARDEN_APPROVAL_LISTEN", "127.0.0.1:0");
+        cmd
+    }
+
     fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_warden-server"));
         // Only `cargo llvm-cov` sets this: without it, this process reports no coverage.
@@ -93,10 +104,7 @@ impl Deployment {
             .env("WARDEN_OWNER_LOGIN", "owner@example.com")
             .env("WARDEN_OP_CONNECT_URL", self.connect.uri())
             .env("WARDEN_OP_CONNECT_TOKEN", TOKEN)
-            .env(
-                "WARDEN_CATALOG_REVISION",
-                "e682e5223ea2742426dea11f6e19522476d2140e19cdcce14c8caaf30dc559da",
-            )
+            .env("WARDEN_CATALOG_REVISION", REVISION)
             .env("WARDEN_NOTIFY", "ntfy")
             .env(
                 "WARDEN_NOTIFY_NTFY_URL",

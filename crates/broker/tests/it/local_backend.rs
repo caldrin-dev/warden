@@ -507,16 +507,8 @@ async fn the_startup_line_names_the_vault_or_the_local_backend() {
     assert!(line.contains("secret_backend"), "{line}");
     assert!(!line.contains("vault="), "{line}");
 
-    let mut connect = server.command(&["serve"]);
-    connect
-        .env_remove("WARDEN_SECRET_BACKEND")
-        .env_remove("WARDEN_LOCAL_POLICY_FILE")
-        .env_remove("WARDEN_LOCAL_SECRETS_DIR")
-        .env("WARDEN_OP_CONNECT_URL", "http://172.31.251.11:8080")
-        .env("WARDEN_OP_CONNECT_TOKEN", "connect-token-not-used")
-        .env("WARDEN_API_LISTEN", "127.0.0.1:0")
-        .env("WARDEN_APPROVAL_LISTEN", "127.0.0.1:0");
-    let line = listening_line(connect);
+    let connect = crate::doctor::Deployment::new().await;
+    let line = listening_line(connect.serve());
     assert!(line.contains("vault=Warden"), "{line}");
     assert!(!line.contains("secret_backend"), "{line}");
 }

@@ -1,0 +1,229 @@
+//! Offline operator edits. Serving never needs write access to these tables.
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read as _, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::PathBuf;
+
+use anyhow::{Result, anyhow, ensure};
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use zeroize::Zeroizing;
+
+use super::{
+    API_TAG, CA_TAG, COMMIT_SIGNING_TAG, Catalog, Entry, OnePasswordConnect, RELEASE_SIGNING_TAG,
+    TARGET_TAG, check_id, is_slot, nomad, public_fields,
+};
+
+const MAX_DOCUMENT: u64 = 16 * 1024 * 1024;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Document<T> {
+    version: u8,
+    entries: T,
+}
+
+fn read(file: PathBuf) -> Result<Catalog> {
+    let meta = std::fs::symlink_metadata(&file)?;
+    ensure!(
+        meta.is_file() && meta.len() <= MAX_DOCUMENT,
+        "invalid catalog file"
+    );
+    let mut bytes = Zeroizing::new(Vec::new());
+    std::fs::File::open(file)?
+        .take(MAX_DOCUMENT + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= MAX_DOCUMENT, "catalog too large");
+    let doc: Document<BTreeMap<String, Entry>> =
+        serde_json::from_slice(&bytes).map_err(|_| anyhow!("invalid catalog document"))?;
+    ensure!(
+        doc.version == 1 && !doc.entries.is_empty(),
+        "invalid catalog version or empty catalog"
+    );
+    for (id, entry) in &doc.entries {
+        check_id(id)?;
+        check_id(&entry.vault)?;
+        let labels = public_fields(&entry.kind)?;
+        ensure!(
+            !entry.name.is_empty() && !entry.name.chars().any(char::is_control),
+            "invalid name"
+        );
+        for (name, value) in &entry.policy {
+            ensure!(
+                (labels.contains(&name.as_str()) || (entry.kind == API_TAG && name == "origin"))
+                    && !value.contains("PRIVATE KEY"),
+                "invalid policy field"
+            );
+        }
+        let count = match entry.kind.as_str() {
+            TARGET_TAG if entry.policy.get("mode").is_some_and(|v| v.trim() == "cert") => 0,
+            nomad::TAG | super::super::aws::KEY => 2,
+            super::super::aws::TARGET => 0,
+            _ => 1,
+        };
+        ensure!(entry.slots.len() == count, "wrong credential count");
+        for (role, (field, kind)) in &entry.slots {
+            let native = field == "private_key"
+                && matches!(
+                    entry.kind.as_str(),
+                    CA_TAG | COMMIT_SIGNING_TAG | RELEASE_SIGNING_TAG
+                );
+            ensure!(
+                is_slot(&entry.kind, role)
+                    && (!matches!(entry.kind.as_str(), CA_TAG | COMMIT_SIGNING_TAG) || native)
+                    && (kind == "CONCEALED" || (native && kind == "SSHKEY")),
+                "invalid credential binding"
+            );
+        }
+    }
+    Ok(Catalog(doc.entries))
+}
+
+async fn replace(
+    db: &mut sqlx::PgConnection,
+    next: &Catalog,
+    pin: &str,
+    digest: &str,
+) -> Result<()> {
+    let stopped: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema(),1))",
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    ensure!(stopped, "stop the broker before editing policy");
+    sqlx::raw_sql(
+        "LOCK TABLE broker_identity, requests, grants, automatic_rules,
+        native_requests, device_reads, agents, warden_catalog.entries,
+        warden_catalog.bindings IN SHARE ROW EXCLUSIVE MODE",
+    )
+    .execute(&mut *db)
+    .await?;
+    let old = Catalog::load(db).await?;
+    ensure!(old.digest()? == pin, "stale policy");
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM grants WHERE revoked_at IS NULL AND not_after > extract(epoch FROM transaction_timestamp()))
+        OR EXISTS (SELECT FROM requests WHERE status='pending')
+        OR EXISTS (SELECT FROM automatic_rules WHERE state='enabled')
+        OR EXISTS (SELECT FROM native_requests WHERE state IN ('pending','approved'))
+        OR EXISTS (SELECT FROM device_reads d JOIN agents a ON a.name=d.agent WHERE a.revoked_at IS NULL)")
+        .fetch_one(&mut *db).await?;
+    ensure!(!active, "outstanding approvals");
+    let changed = old
+        .0
+        .keys()
+        .chain(next.0.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|id| old.0.get(*id) != next.0.get(*id))
+        .cloned()
+        .collect::<Vec<_>>();
+    ensure!(!changed.is_empty(), "no policy changes");
+    let updated =
+        sqlx::query("UPDATE broker_identity SET catalog=$1 WHERE version=1 AND catalog=$2")
+            .bind(digest)
+            .bind(pin)
+            .execute(&mut *db)
+            .await?;
+    ensure!(
+        updated.rows_affected() == 1,
+        "deployment is not bound to the approved revision"
+    );
+    sqlx::raw_sql("DELETE FROM warden_catalog.bindings; DELETE FROM warden_catalog.entries")
+        .execute(&mut *db)
+        .await?;
+    next.write_rows(db).await?;
+    sqlx::query("INSERT INTO warden_catalog.changes(previous,revision,changed) VALUES($1,$2,$3)")
+        .bind(pin)
+        .bind(digest)
+        .bind(changed)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+impl OnePasswordConnect {
+    /// Export pinned catalog metadata to a private, exclusively created document.
+    ///
+    /// # Errors
+    /// Fails for unpinned clients or an unavailable destination.
+    pub async fn export_catalog(&self, path: PathBuf) -> Result<()> {
+        let entries = &self
+            .catalog
+            .as_ref()
+            .ok_or_else(|| anyhow!("unbound catalog"))?
+            .0;
+        let data = serde_json::to_vec_pretty(&Document {
+            version: 1,
+            entries,
+        })?;
+        tokio::task::spawn_blocking(move || {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)?;
+            file.write_all(&data)?;
+            file.sync_all()
+        })
+        .await??;
+        Ok(())
+    }
+
+    /// Validate a complete policy file against live credential bindings before taking locks.
+    ///
+    /// # Errors
+    /// Rejects invalid documents, active writers, stale revisions and surviving approvals.
+    pub async fn import_catalog(
+        mut self,
+        file: PathBuf,
+        previous: Option<(PgPool, String)>,
+        commit: bool,
+    ) -> Result<(usize, String)> {
+        let catalog = tokio::task::spawn_blocking(move || read(file)).await??;
+        let digest = catalog.digest()?;
+        let count = catalog.0.len();
+        self.catalog = Some(Box::new(catalog));
+        self.validate_catalog()
+            .await
+            .map_err(|_| anyhow!("invalid policy or unavailable credential"))?;
+        let catalog = self
+            .catalog
+            .take()
+            .ok_or_else(|| anyhow!("missing catalog"))?;
+        let (pool, previous) = if let Some((pool, pin)) = previous {
+            (pool, Some(pin))
+        } else {
+            (Self::catalog_pool().await?, None)
+        };
+        let result: Result<()> = async {
+            let mut tx = pool.begin().await?;
+            if let Some(pin) = previous {
+                replace(&mut tx, &catalog, &pin, &digest).await?;
+            } else {
+                catalog.insert(&mut tx).await?;
+                sqlx::query("INSERT INTO warden_catalog.changes(revision,changed) VALUES($1,$2)")
+                    .bind(&digest)
+                    .bind(catalog.0.keys().cloned().collect::<Vec<_>>())
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            ensure!(
+                Catalog::load(&mut tx).await? == *catalog,
+                "catalog readback mismatch"
+            );
+            if commit {
+                tx.commit().await?;
+            } else {
+                tx.rollback().await?;
+            }
+            Ok(())
+        }
+        .await;
+        result.map_err(|_| {
+            anyhow!(
+                "catalog change refused or interrupted, verify the deployment and previous revision"
+            )
+        })?;
+        Ok((count, digest))
+    }
+}

@@ -150,7 +150,7 @@ async fn a_grant_issued_by_a_rule_works_without_a_record() {
         .unwrap();
     assert_eq!(grants.len(), 2);
     let records: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM trimmed_approvals) + (SELECT sum(accepts_partial) FROM requests)",
+        "SELECT (SELECT count(*) FROM trimmed_approvals) + (SELECT sum(accepts_partial)::bigint FROM requests)",
     )
     .fetch_one(&broker.state().pool)
     .await

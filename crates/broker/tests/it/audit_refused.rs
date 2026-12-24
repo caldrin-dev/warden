@@ -718,6 +718,7 @@ impl Refused {
             .env("WARDEN_OWNER_LOGIN", "owner@example.com")
             .env("WARDEN_OP_CONNECT_URL", self.notifier.uri())
             .env("WARDEN_OP_CONNECT_TOKEN", "unused-connect-token")
+            .env("WARDEN_CATALOG_REVISION", crate::doctor::REVISION)
             .env("WARDEN_NOTIFY", "ntfy")
             .env(
                 "WARDEN_NOTIFY_NTFY_URL",

@@ -7,6 +7,8 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{ConnectOptions as _, PgConnection};
 use zeroize::Zeroizing;
 
+mod edit;
+
 use super::{
     API_TAG, CA_TAG, COMMIT_SIGNING_TAG, GITHUB_APP_TAG, ItemSummary, ItemUrl, OnePasswordConnect,
     PolicyError, RELEASE_APP_TAG, RELEASE_SIGNING_TAG, TARGET_TAG, check_id, nomad,
@@ -47,7 +49,8 @@ struct Legacy {
     urls: Vec<ItemUrl>,
 }
 
-#[derive(PartialEq, Eq, Serialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Entry {
     vault: String,
     name: String,
@@ -370,6 +373,10 @@ impl Catalog {
         sqlx::raw_sql(include_str!("../../../postgres/0002_catalog.sql"))
             .execute(&mut *db)
             .await?;
+        self.write_rows(db).await
+    }
+
+    async fn write_rows(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
         for (id, e) in &self.0 {
             sqlx::query("INSERT INTO warden_catalog.entries(item_id,vault_id,kind,name,policy) VALUES($1,$2,$3,$4,$5::jsonb)")
                 .bind(id).bind(&e.vault).bind(&e.kind).bind(&e.name).bind(sqlx::types::Json(&e.policy))
@@ -527,6 +534,12 @@ impl OnePasswordConnect {
             .map_err(|_| anyhow!("catalog readback failed"))?;
         ensure!(loaded == *catalog, "catalog readback mismatch");
         let digest = loaded.digest()?;
+        sqlx::query("INSERT INTO warden_catalog.changes(revision,changed) VALUES($1,$2)")
+            .bind(&digest)
+            .bind(catalog.0.keys().cloned().collect::<Vec<_>>())
+            .execute(&mut *tx)
+            .await
+            .map_err(err)?;
         if commit {
             tx.commit().await.map_err(err)?;
         } else {

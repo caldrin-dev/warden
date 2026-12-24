@@ -121,7 +121,7 @@ pub async fn initialize(path: &Path) -> Result<PgPool> {
     Ok(pool)
 }
 
-/// Open an existing deployment. Test and demo fixtures may initialize a new schema.
+/// Open an existing deployment. Test fixtures may initialize a new schema.
 ///
 /// # Errors
 /// Missing, inconsistent or unavailable deployments are refused.

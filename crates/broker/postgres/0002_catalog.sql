@@ -1,5 +1,13 @@
 CREATE SCHEMA warden_catalog;
 REVOKE ALL ON SCHEMA warden_catalog FROM PUBLIC;
+CREATE TABLE warden_catalog.changes (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    actor text NOT NULL DEFAULT session_user,
+    previous text,
+    revision text NOT NULL CHECK (revision ~ '^[a-f0-9]{64}$'),
+    changed text[] NOT NULL
+);
 CREATE TABLE warden_catalog.entries (
     item_id TEXT PRIMARY KEY CHECK (item_id ~ '^[a-zA-Z0-9]+$'),
     vault_id TEXT NOT NULL CHECK (vault_id ~ '^[a-zA-Z0-9]+$'),

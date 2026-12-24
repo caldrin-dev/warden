@@ -446,12 +446,16 @@ impl Requests {
         if !active.is_counted_unused {
             return Ok(true);
         }
+        // Serialize with the sweep's decision and revocation, including the
+        // interval after it has selected a due grant but before it writes.
+        let mut tx = begin(&self.pool).await?;
         let marked = sqlx::query(
             "UPDATE grants SET unused_from = NULL WHERE id = $1 AND revoked_at IS NULL",
         )
         .bind(active.grant_id.as_str())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(marked.rows_affected() > 0)
     }
 

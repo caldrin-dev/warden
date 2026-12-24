@@ -230,6 +230,11 @@ async fn limit_lookups_read_through_the_agent_index() {
     .execute(&pool)
     .await
     .unwrap();
+    // The historic rows are settled, allowing PostgreSQL index-only scans.
+    sqlx::query("VACUUM (ANALYZE) requests, automatic_checks")
+        .execute(&pool)
+        .await
+        .unwrap();
     for (sql, index) in [
         (PENDING_AT_LIMIT, "requests_pending_agent_created_at"),
         (NEW_AT_LIMIT, "requests_agent_created_at"),

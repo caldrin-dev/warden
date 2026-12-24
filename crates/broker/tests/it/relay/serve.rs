@@ -187,6 +187,10 @@ impl Server {
 async fn serve_runs_the_relay_only_when_configured() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = Server::spawn(dir.path(), true);
+    server.line("warden-server listening").await;
+    let mut competitor = Server::spawn(dir.path(), false);
+    let refused = competitor.rest_of_output().await;
+    assert!(refused.contains("another broker owns"), "{refused}");
     let api = address(&server.line("warden-server listening").await, "api");
     // The relay listener is bound just after the HTTP ones.
     let relay = address(&server.line("SSH relay listening").await, "relay");

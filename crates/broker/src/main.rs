@@ -43,8 +43,17 @@ enum Command {
     /// Validate shared Connect items and stage a PostgreSQL policy catalog.
     StageCatalog {
         /// Verify a staged revision using only its bound credential IDs.
-        #[arg(long, conflicts_with = "commit")]
+        #[arg(long, conflicts_with_all = ["commit", "from"])]
         verify: Option<String>,
+        /// Export the verified metadata only to a new private JSON file.
+        #[arg(long, requires = "verify")]
+        export: Option<PathBuf>,
+        /// Read a complete versioned catalog instead of discovering legacy tags.
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// Replace an existing deployment's policy only at this approved digest.
+        #[arg(long, requires = "from")]
+        replace: Option<String>,
         /// Commit the verified catalog. The default rolls the import back.
         #[arg(long)]
         commit: bool,
@@ -214,7 +223,13 @@ fn main() -> Result<ExitCode> {
 async fn run(command: Command) -> Result<u8> {
     match command {
         Command::InitDatabase => store::initialize(&db_path()?).await?.close().await,
-        Command::StageCatalog { commit, verify } => {
+        Command::StageCatalog {
+            commit,
+            verify,
+            export,
+            from,
+            replace,
+        } => {
             use warden_broker::config::{BackendSettings, Config};
             use warden_broker::policy::OnePasswordConnect;
             let BackendSettings::OnePassword(settings) = Config::from_env()?.backend else {
@@ -222,11 +237,23 @@ async fn run(command: Command) -> Result<u8> {
             };
             let client = OnePasswordConnect::new(settings.url, settings.token, settings.vault)?;
             if let Some(revision) = verify {
-                client.with_catalog(&revision).await?;
+                let checked = client.with_catalog(&revision).await?;
+                if let Some(path) = export {
+                    checked.export_catalog(path).await?;
+                }
                 println!("verified catalog and credential bindings");
                 return Ok(0);
             }
-            let (count, digest) = client.stage_catalog(commit).await?;
+            let (count, digest) = if let Some(file) = from {
+                let previous = if let Some(pin) = replace {
+                    Some((store::open_existing(&db_path()?).await?, pin))
+                } else {
+                    None
+                };
+                client.import_catalog(file, previous, commit).await?
+            } else {
+                client.stage_catalog(commit).await?
+            };
             let action = if commit {
                 "staged"
             } else {
