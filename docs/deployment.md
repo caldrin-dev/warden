@@ -1015,7 +1015,8 @@ is missing. Instead:
 
 1. Save the server's log, which has every entry it wrote, and a copy of the file as it is
    now. If the file was moved, save that one too.
-2. Find what changed it: a rotation tool, a restored backup, a person. If nothing explains
+2. Find what changed it: a rotation tool, a restored backup, a later version of warden whose
+   database was replaced by an older one, a person. If nothing explains
    it, treat the host as compromised: whoever can write this file can also read warden's
    database.
 3. Stop warden and put the whole log back: the file that was moved, or the copy that was
@@ -1098,8 +1099,10 @@ room.
 
 These end the server at once, without a notification, because waiting does not help:
 
-- a database that a later version of warden has used, or that cannot be migrated: the log says
-  `applying database migrations`;
+- a database that a later version of warden has used: the log says so. Run that version, or
+  [restore the whole data directory](upgrading.md#audit-entries) from the backup made before the
+  upgrade;
+- a database that cannot be migrated: the log says `applying database migrations`;
 - a `WARDEN_DB_PATH` that is a symbolic link, a directory or anything else that is not a file;
 - a directory that others can write to or that belongs to someone else, and a missing directory if it
   is also that of the audience file, as `/data` is by default. warden checks this before each try.
