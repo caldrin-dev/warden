@@ -1989,7 +1989,10 @@ What it must not do, and how it is kept from it:
 
 **The plugin comes from this repository on GitHub.** `warden setup claude` pins the
 marketplace to the release tag of the installed CLI's version, so the hooks are those of
-that release, and release tags cannot be replaced. Claude Code does not check the tag's
+that release, and release tags cannot be replaced. It leaves a plugin that follows a local
+folder as it is, unless given `--github`. An upgrade removes the old plugin before it
+installs the new one: if it fails in between, new sessions have no hooks until it is run
+again, and its error says so. Claude Code does not check the tag's
 signature, so a compromised repository or GitHub account could change what the hooks run
 for a release made after it, as it could change the CLI itself
 ([risk 12](security-assessment.md#ranked-risks)). The plugin's hooks run only `warden`

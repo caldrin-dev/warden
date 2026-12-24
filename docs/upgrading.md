@@ -188,16 +188,30 @@ Install the new version as in [Agent usage](agent-usage.md#one-time-setup).
 Upgrade the server before the agents' CLIs when a release says so.
 
 On a machine with the Claude Code plugin, run `warden setup claude` again after the
-upgrade. It points the marketplace at the new version's tag and updates the plugin, so the
-plugin stays at the CLI's version. If `claude` is not on the `PATH`, the command only prints
-the `/plugin` commands to type in a session, which repoint the marketplace but do not update
-an installed plugin: run `claude plugin update warden@warden --scope user` once `claude` is
-available.
+upgrade. It replaces the marketplace with the one at the new version's tag and installs the
+plugin from there, so the plugin stays at the CLI's version; a plugin that you turned off
+stays off. If `claude` is not on the `PATH`, the command only prints the `/plugin` commands to
+type in a session. Those also replace a local folder, and turn on a plugin that was off.
+
+With a current Claude Code, the `warden setup claude` of CLIs up to 0.29.0 fails when the
+plugin is already there from another version: `Cannot add marketplace "warden": its source
+doesn't match its extraKnownMarketplaces entry`. Upgrade to a later CLI, or remove the
+marketplace first, which also uninstalls the plugin, and let the command install it again,
+turned on:
+
+```sh
+claude plugin marketplace remove warden --scope user
+warden setup claude
+```
 
 An account that loads [the plugin from Homebrew](agent-usage.md#the-plugin-from-homebrew)
-needs neither command: `brew upgrade` updates the plugin with the CLI. Do not run
-`warden setup claude` there, because it points the marketplace at GitHub again. Before going
-back to 0.29.0 or older, which has no plugin folder, switch the account back first.
+needs neither command: `brew upgrade` updates the plugin with the CLI. `warden setup
+claude` changes nothing for a plugin that follows a local folder: it names the folder and
+exits with an error, and `warden setup claude --github` moves the account to the release tag
+on GitHub. Do not run the `warden setup claude` of a CLI up to 0.29.0 there: it does not look,
+and depending on the version of Claude Code it fails or points the marketplace at GitHub
+again. Before going back to 0.29.0 or older, which has no plugin folder, switch the account
+back first.
 
 ## Stricter proxy checks
 

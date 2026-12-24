@@ -36,13 +36,26 @@ claude plugin update warden@warden --scope user
 ```
 
 `#<ref>` after `owner/repo` pins a branch or tag (`owner/repo@ref` is accepted
-too), and a pinned marketplace stays on that tag until you add another. Claude
-Code documents this under "Add a marketplace" in its plugin commands reference
-and in "Host and distribute marketplaces". Adding the `warden` marketplace again
-points it at the new tag, and the update moves an installed plugin there, so
-after upgrading `warden`, run `warden setup claude` again. Do not run it for an
-account that loads the plugin from Homebrew: it would point the marketplace back
-at GitHub.
+too), and a pinned marketplace stays on that tag. Claude Code documents this
+under "Add a marketplace" in its plugin commands reference and in "Host and
+distribute marketplaces".
+
+After upgrading `warden`, run `warden setup claude` again. Claude Code does not
+add a marketplace over one of the same name from another tag, so the command
+removes the old one first, which uninstalls the plugin, then installs the new
+version. A plugin that you turned off stays off. By hand, or before the `warden
+setup claude` of a CLI up to 0.29.0, which does not remove it and fails, run:
+
+```sh
+claude plugin marketplace remove warden --scope user
+```
+
+Then run the commands above. The plugin is then on, also if it was off.
+
+For an account that loads the plugin from a local folder, such as Homebrew's,
+`warden setup claude` changes nothing and says so; `warden setup claude
+--github` moves that account to the release tag on GitHub. Do not run the one of
+a CLI up to 0.29.0 there: it does not look at where the plugin comes from.
 
 Releases after 0.29.0 also come with this plugin in the Homebrew package:
 [The plugin from Homebrew](https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#the-plugin-from-homebrew)

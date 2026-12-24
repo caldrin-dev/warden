@@ -297,11 +297,17 @@ pub(crate) enum SetupWhat {
         undo: bool,
     },
     /// Install the warden plugin for Claude Code, pinned to this version's release
-    /// tag, by running `claude plugin`. Run it again after upgrading warden.
+    /// tag, by running `claude plugin`. Run it again after upgrading warden. A
+    /// plugin that follows a local folder, such as Homebrew's, is left as it is.
     Claude {
-        /// Print the commands without running them.
+        /// Look at where the plugin comes from now and print the commands that would
+        /// run, without running them.
         #[arg(long)]
         dry_run: bool,
+        /// Also replace a plugin that follows a local folder, or that comes from a
+        /// kind of source warden does not know, with the release tag on GitHub.
+        #[arg(long)]
+        github: bool,
     },
 }
 
