@@ -116,20 +116,20 @@ async fn app_jwt(app: &ReleaseAppKey, now: i64) -> Result<zeroize::Zeroizing<Str
 }
 
 /// One request to GitHub and what it must answer.
-struct Call {
-    method: Method,
-    url: Url,
-    accept: &'static str,
-    payload: Payload,
+pub(crate) struct Call {
+    pub(crate) method: Method,
+    pub(crate) url: Url,
+    pub(crate) accept: &'static str,
+    pub(crate) payload: Payload,
     /// The status of a good answer; its body is the result.
-    success: StatusCode,
+    pub(crate) success: StatusCode,
     /// The most bytes of that body accepted.
-    limit: usize,
+    pub(crate) limit: usize,
 }
 
 impl Call {
     /// A JSON call, with a 64 KiB limit on the answer.
-    fn json(method: Method, url: Url, payload: Payload, success: StatusCode) -> Self {
+    pub(crate) fn json(method: Method, url: Url, payload: Payload, success: StatusCode) -> Self {
         Self {
             method,
             url,
@@ -143,7 +143,7 @@ impl Call {
 
 /// `base` with `segments` appended to its path, each as one segment: a `/` in
 /// one is encoded, so no name can add a segment.
-fn endpoint(base: &Url, segments: &[&str]) -> Result<Url, GithubError> {
+pub(crate) fn endpoint(base: &Url, segments: &[&str]) -> Result<Url, GithubError> {
     let mut url = base.clone();
     url.path_segments_mut()
         .map_err(|()| GithubError::Unreachable)?
@@ -154,7 +154,7 @@ fn endpoint(base: &Url, segments: &[&str]) -> Result<Url, GithubError> {
 
 /// Send `call` with `credential` as the bearer token and return the body of a
 /// good answer.
-async fn call(
+pub(crate) async fn call(
     api: &GithubApi,
     credential: &str,
     call: Call,

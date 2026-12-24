@@ -117,8 +117,8 @@ pub(super) fn signing_check(probe: Option<ReleaseSigningProbe>, backend: Backend
         Some(ReleaseSigningProbe::Loaded { repositories }) => Check::pass(
             SIGNING,
             format!(
-                "{} release signing key(s) load, for: {}. Warden cannot tell whether GitHub \
-                 trusts them.",
+                "{} release signing key(s) load, for: {}. Loading them does not show that \
+                 releases verify against them.",
                 repositories.len(),
                 repositories.join(", ")
             ),
@@ -149,13 +149,15 @@ pub(super) fn app_check(probe: Option<ReleaseAppProbe>, backend: Backend) -> Che
                 .join(", ");
             Check::pass(
                 APP,
-                format!("Release Apps load for {names}. GitHub access was not tested."),
+                format!(
+                    "Release Apps load for {names}. Loading them does not show that GitHub accepts them."
+                ),
             )
         }
         Some(ReleaseAppProbe::Loaded { app_id }) => Check::pass(
             APP,
             format!(
-                "The release App loads: App {app_id}. Warden cannot tell whether GitHub still \
+                "The release App loads: App {app_id}. Loading it does not show that GitHub \
                  accepts it."
             ),
         ),

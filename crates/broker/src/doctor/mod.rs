@@ -5,10 +5,11 @@
 //! through [`Environment`], so the decisions here are tested without a Connect
 //! server, a phone or a file system; [`live`] is the real one.
 //!
-//! Doctor is read-only unless asked to send a test notification. It writes
-//! nothing to the audit log, even then: like `agent list`, `passkey list` and
-//! `audit verify`, it changes no state, and it must work (and change nothing)
-//! on a deployment whose audit log is the thing that is broken.
+//! Doctor is read-only unless asked to send a test notification, and calls GitHub
+//! only when asked to (`doctor/github.rs`). It writes nothing to the audit log, even then:
+//! like `agent list`, `passkey list` and `audit verify`, it changes no state of
+//! warden's, and it must work (and change nothing) on a deployment whose audit log
+//! is the thing that is broken.
 //!
 //! Secrets: no check quotes a response body, and every text of the report
 //! then has the configured secrets removed from it, in case an upstream echoed
@@ -35,6 +36,7 @@ mod commit_signing;
 mod connect_items;
 mod data_paths;
 mod directories;
+mod github;
 mod github_app;
 pub mod live;
 mod local;
@@ -42,6 +44,7 @@ mod release;
 
 pub use self::audit_log::AuditLogProbe;
 use self::data_paths::data_checks;
+pub use self::github::GithubAccess;
 
 /// Where the settings are documented, for the release this binary is from.
 const SETTINGS_DOC: &str = concat!(
@@ -122,6 +125,8 @@ pub trait Environment: Send + Sync {
     async fn release_signing(&self) -> ReleaseSigningProbe;
     /// Load the release GitHub App and drop it.
     async fn release_app(&self) -> ReleaseAppProbe;
+    /// Load the Apps and release keys, ask GitHub about them, and drop them.
+    async fn github_access(&self) -> GithubAccess;
     /// Read and validate everything the local backend would read.
     async fn local(&self) -> LocalProbe;
     /// Send `doorbell` through one channel, and only that one.
@@ -247,11 +252,14 @@ fn unusable_client_report(error: &anyhow::Error) -> Report {
 /// has, are not made.
 fn nothing_else_checked(failed: Check, first: &[&str], why: &str, action: &str) -> Report {
     let mut checks = vec![failed];
-    let names = first
-        .iter()
-        .copied()
-        .chain(KEY_CHECKS)
-        .chain(["notify", "passkey", "audit", "listener", "data"]);
+    let names = first.iter().copied().chain(KEY_CHECKS).chain([
+        github::NAME,
+        "notify",
+        "passkey",
+        "audit",
+        "listener",
+        "data",
+    ]);
     for name in names {
         checks.push(Check::could_not_check(name, why, action));
     }
@@ -280,13 +288,19 @@ fn settings_check(config: &Config) -> Check {
     )
 }
 
-/// Run every check against a valid configuration. Sends a notification only
-/// when `send_test_notification` is set.
-pub async fn examine(
-    config: &Config,
-    env: &dyn Environment,
-    send_test_notification: bool,
-) -> Report {
+/// What doctor does only when asked, because it reaches outside warden's own network.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// Send a test notification through every channel.
+    pub send_test_notification: bool,
+    /// Ask GitHub about the Apps and the release repositories.
+    pub check_github: bool,
+}
+
+/// Run every check against a valid configuration. Sends a notification and calls
+/// GitHub only when `asked` to.
+pub async fn examine(config: &Config, env: &dyn Environment, asked: Asked) -> Report {
+    let mut github_effects = None;
     let mut checks = vec![
         Check::pass("config", "The settings are present and valid."),
         settings_check(config),
@@ -313,27 +327,36 @@ pub async fn examine(
                 },
                 commit_signing::Backend::OnePassword,
             ));
-            checks.push(github_app::check(
-                if vault_found {
-                    Some(env.github_app().await)
-                } else {
-                    None
-                },
-                github_app::Backend::OnePassword,
-            ));
-            let (signing, app) = if vault_found {
+            let (agents, signing, app) = if vault_found {
                 (
+                    Some(env.github_app().await),
                     Some(env.release_signing().await),
                     Some(env.release_app().await),
                 )
             } else {
-                (None, None)
+                (None, None, None)
             };
+            let has_app = github::is_configured(agents.as_ref(), app.as_ref());
+            checks.push(github_app::check(agents, github_app::Backend::OnePassword));
             checks.extend(release::checks(signing, app, release::Backend::OnePassword));
+            if asked.check_github && vault_found {
+                let access = env.github_access().await;
+                checks.extend(access.checks);
+                github_effects = Some(access.effects);
+            } else if asked.check_github {
+                checks.push(github::no_vault());
+            } else if has_app {
+                checks.push(github::not_asked());
+            }
         }
-        BackendSettings::Local(_) => local::checks(env.local().await, &mut checks),
+        BackendSettings::Local(_) => {
+            local::checks(env.local().await, &mut checks);
+            if asked.check_github {
+                checks.push(github::nothing_to_ask());
+            }
+        }
     }
-    let effects = if send_test_notification {
+    let mut effects = if asked.send_test_notification {
         ring_every_channel(config, env, &mut checks).await
     } else {
         checks.push(Check::could_not_check(
@@ -344,6 +367,9 @@ pub async fn examine(
         "Read only: sent no notification and changed no data. Wrote nothing to the audit log."
             .to_owned()
     };
+    if let Some(did) = github_effects {
+        effects = format!("{effects} {did}");
+    }
     checks.push(passkey_check(env.passkeys(&config.db_path).await));
     checks.push(waiting_entries_check(
         env.waiting_entries(&config.db_path).await,

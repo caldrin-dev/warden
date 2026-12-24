@@ -52,7 +52,10 @@ pub(super) fn check(probe: Option<GithubAppProbe>, backend: Backend) -> Check {
                 .join(", ");
             Check::pass(
                 NAME,
-                format!("GitHub Apps load for {accounts}. GitHub access was not tested."),
+                format!(
+                    "GitHub Apps load for {accounts}. Loading them does not show that GitHub \
+                     accepts them."
+                ),
             )
         }
         Some(GithubAppProbe::Loaded {
@@ -61,8 +64,8 @@ pub(super) fn check(probe: Option<GithubAppProbe>, backend: Backend) -> Check {
         }) => Check::pass(
             NAME,
             format!(
-                "The GitHub App loads: App {app_id}, installation {installation_id}. Warden \
-                 cannot tell whether GitHub still accepts it."
+                "The GitHub App loads: App {app_id}, installation {installation_id}. Loading \
+                 it does not show that GitHub accepts it."
             ),
         ),
         Some(GithubAppProbe::NotConfigured) => Check::pass(

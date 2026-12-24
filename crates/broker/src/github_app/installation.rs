@@ -13,7 +13,7 @@ use crate::policy::GithubAppKey;
 
 #[derive(Deserialize)]
 struct Wire {
-    permissions: super::catalogue::Rights,
+    permissions: InstallationPermissions,
     id: Option<u64>,
     suspended_at: Option<String>,
 }
@@ -26,6 +26,24 @@ pub struct InstallationPermissions(HashMap<String, u8>);
 impl std::fmt::Debug for InstallationPermissions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "InstallationPermissions({} entries)", self.0.len())
+    }
+}
+
+impl From<super::catalogue::Rights> for InstallationPermissions {
+    fn from(rights: super::catalogue::Rights) -> Self {
+        Self(
+            rights
+                .0
+                .into_iter()
+                .map(|(name, level)| (name, rank(&level)))
+                .collect(),
+        )
+    }
+}
+
+impl<'de> Deserialize<'de> for InstallationPermissions {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        super::catalogue::Rights::deserialize(d).map(Self::from)
     }
 }
 
@@ -106,11 +124,5 @@ pub async fn installation_permissions(
     if wire.id.is_some_and(|id| id != key.installation_id()) || wire.suspended_at.is_some() {
         return Err(MintError::WrongScope);
     }
-    Ok(InstallationPermissions(
-        wire.permissions
-            .0
-            .into_iter()
-            .map(|(name, level)| (name, rank(&level)))
-            .collect(),
-    ))
+    Ok(wire.permissions)
 }

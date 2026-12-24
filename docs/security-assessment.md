@@ -1,5 +1,12 @@
 # Security assessment
 
+**2026-12-24, doctor asks GitHub on request.** `warden-server doctor --check-github` finds a GitHub App,
+the agents' or the release one, that covers every repository, a missing signers entry and an
+unprotected release tag, which nothing checked before. It mints read-only tokens, uses none that GitHub
+does not show to be as asked, and revokes them after use, also when its 2 minutes for GitHub are up. A
+run that is killed can leave one valid for up to an hour, in no log or report. Only someone who can already run commands as warden
+on its host can start it. No rating changes.
+
 **2026-12-24, the Claude Code plugin in the CLI's archive.** Homebrew now installs the plugin's
 marketplace with the CLI, under the same checksum and signed manifest, so an account need not load its
 hooks from a checkout that an agent may write. The hooks still catch honest mistakes only, and fail

@@ -209,7 +209,7 @@ need the database that the server creates when it first starts.
 | Command | What it does | Needs |
 |---------|--------------|-------|
 | `serve` | Runs the agent API, the approval UI and, when configured, the SSH relay. | All of the above. |
-| `doctor [--send-test-notification] [--strict]` | Checks the configuration and says what to fix. See [Checking a setup](#checking-a-setup). | The same environment as `serve`. |
+| `doctor [--send-test-notification] [--check-github] [--strict]` | Checks the configuration and says what to fix. With `--check-github`, also asks GitHub about the Apps and the release repositories. See [Checking a setup](#checking-a-setup). | The same environment as `serve`. |
 | `enroll` | Prints a one-time code (single use, valid 10 minutes) and the URL of the enrollment page, where the owner creates a passkey. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH`, `WARDEN_PUBLIC_URL` |
 | `passkey list` | Lists enrolled passkeys: id, label, creation time. | `WARDEN_DB_PATH` |
 | `passkey remove <id>` | Removes a passkey. Refused, with the reason, while the audit log cannot be written or the server's clock is wrong. | `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` |
@@ -268,8 +268,16 @@ deployment exits 7 with `--strict`.
 | `ssh-ca` | The CA key loads, or there is no CA item and no certificate target needs one. | Connect or the vault is not usable, or a target item cannot be read. |
 | `commit-signing` | The commit signing key loads, or none is configured, which leaves signing off. A key that cannot be used, or that is also the SSH CA key or a release signing key, is a failure, and so is a CA or release signing key that cannot be read to compare. | Connect or the vault is not usable, or the key cannot be read. |
 | `github-app` | The GitHub App loads, or none is configured, which leaves GitHub tokens off. An item that cannot be used is a failure: duplicate owners or installation IDs, missing owners with multiple `warden:github-app` items, a missing or empty field, an `installation_id` that is not a positive number, a `default_permissions` or `extra_permissions` that is repeated, empty, or malformed, or a `default_permissions` that holds a sensitive permission (named, never quoted), an encrypted, non-RSA or short key, or a body Connect sent that cannot be read. The live broker checks GitHub’s level support, App and installation separately. | Connect or the vault is not usable, or Connect could not answer for the item. |
-| `release-signing` | The release signing keys load and differ from one another, the commit signing key and the SSH CA key, or none is configured. It names each repository, never a key. An item that cannot be used is a failure, and so is a key shared with another item, with the commit signing key or with the CA, or, once there is at least one release item, a commit signing key or CA that exists but cannot be read. It cannot tell whether GitHub trusts a key. | Connect or the vault is not usable, or Connect could not answer for an item. |
-| `release-app` | The release GitHub App loads, or none is configured. An item that cannot be used is a failure: duplicate owners or missing owners among multiple `warden:github-release-app` items, a missing or empty field, or an encrypted, non-RSA or short key. So is an App that is also an agents' App (the same App id or private key), an agents' App whose id or key cannot be read to compare, and a repository with a release signing key whose owner no release App covers, which it names. It cannot tell whether GitHub still accepts the App, or that two items name one App by different ids and keys. | Connect or the vault is not usable, or Connect could not answer for the item. |
+| `release-signing` | The release signing keys load and differ from one another, the commit signing key and the SSH CA key, or none is configured. It names each repository, never a key. An item that cannot be used is a failure, and so is a key shared with another item, with the commit signing key or with the CA, or, once there is at least one release item, a commit signing key or CA that exists but cannot be read. It does not show that releases verify against a key: see `github.release-signers`. | Connect or the vault is not usable, or Connect could not answer for an item. |
+| `release-app` | The release GitHub App loads, or none is configured. An item that cannot be used is a failure: duplicate owners or missing owners among multiple `warden:github-release-app` items, a missing or empty field, or an encrypted, non-RSA or short key. So is an App that is also an agents' App (the same App id or private key), an agents' App whose id or key cannot be read to compare, and a repository with a release signing key whose owner no release App covers, which it names. It does not show that GitHub accepts the App: see `github.release-app`. It cannot tell that two items name one App by different ids and keys. | Connect or the vault is not usable, or Connect could not answer for the item. |
+| `github` | With `--check-github`: there is no GitHub App to ask about. Without it, this line shows only when an App loads. | Without the flag: GitHub was not asked. With it: Connect or the vault is not usable, or an App or signing item cannot be used. |
+| `github.agents-app` | With `--check-github`, as every `github.*` check. GitHub accepts the agents' App, and its installation exists, is on the item's `owner` and is not suspended. | GitHub gave no useful answer. |
+| `github.agents-app.permissions` | The installation holds every permission in the item's `default_permissions` and `extra_permissions`. A failure names those it lacks. | `github.agents-app` did not pass. |
+| `github.agents-app.repositories` | The installation is limited to selected repositories, and covers at least one. The detail names up to ten. | `github.agents-app` did not pass, or GitHub gave no useful answer. |
+| `github.release-app` | GitHub accepts the release App, and its installation is not suspended, may write contents and is limited to selected repositories. One that covers all repositories is a failure. | GitHub gave no useful answer, or the App has more installations than doctor reads: 100 or more, and the item names no `owner` or the owner's is not among those read. |
+| `github.release-repository` | For each repository with a release signing key: the release App is installed on it. | GitHub gave no useful answer or did not accept the release App, or `release-app` did not pass. |
+| `github.release-signers` | `docs/release-signers` on the repository's default branch lists the public half of its signing key, for tags and for the manifest's namespace. | There is no such file, as the repository may list its keys elsewhere, it cannot be read, or the key's line has options that doctor does not judge or that `ssh-keygen` may refuse, such as `namespaces` without quotes. |
+| `github.release-ruleset` | Active tag rulesets restrict creating, updating and deleting `v*` tags, and nothing but the release App may bypass them. Expect no pass from an App set up as documented: GitHub hides the bypass list from it, so the best result is "could not check". No such ruleset is a failure, and so is a bypass list that GitHub does show and that is wrong. A ruleset that nobody may bypass is fine, unless it restricts creating tags, which the App has to do. | GitHub does not show the bypass list, which is normal: it shows it only to those who can change the ruleset. Also when a ruleset leaves out some `v*` tags, such as pre-releases, or cannot be read, or there are more than doctor reads (100 or more, or more than 10 active ones for tags). Check it in the browser, as the output says. |
 | `local.policy`, `local.entries`, `local.host-boundary` | Instead of `connect.*`, with `WARDEN_SECRET_BACKEND=local`. See [Checking it](local-backend.md#checking-it). | |
 | `notify` | Never. | Without `--send-test-notification`: nothing was sent. |
 | `notify.<channel>` | With the flag: the channel accepts the message. | Never. |
@@ -296,7 +304,19 @@ What doctor does and does not do:
 - **`--send-test-notification` reaches the owner's phone.** It sends one message
   through every channel in `WARDEN_NOTIFY`, not only the first, so that a broken
   fallback shows up. The message says it is a test.
-- **It writes nothing to the audit log, even with the flag.** The commands that
+- **`--check-github` calls GitHub, and changes nothing there.** It signs in as each
+  App, and makes installation tokens that only read, to list the agents' App's
+  repositories and to read each release repository. It revokes each token after use
+  and says how many it made and revoked. A run that is killed can leave one valid
+  for up to an hour. GitHub has 15 seconds for each call and 2 minutes for all of
+  them: what is left then is reported as not checked. Revoking a token already made
+  has 15 seconds of its own after that.
+- **`--check-github` does not check everything.** It does not say when the release
+  App has more permissions than it needs, or is installed on a selected repository that
+  warden does not release. In the signers file, it does not judge
+  the names in front of the keys, and it does not judge validity periods or
+  patterns in `namespaces`: a key listed only with those is not a pass.
+- **It writes nothing to the audit log, even with a flag.** The commands that
   change an agent or a passkey (`agent add`, `agent set-key`, `agent revoke`,
   `passkey remove`) are audited, as are enrolling a passkey and `enroll`, which makes
   a code. Those that only read (`agent list`, `passkey list`,

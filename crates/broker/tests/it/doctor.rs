@@ -170,6 +170,52 @@ async fn a_working_setup_exits_0_and_lists_what_only_the_owner_can_check() {
     assert!(!text.contains(TOKEN), "{text}");
 }
 
+/// No usable App, so that the real binary, which knows only the real GitHub, calls nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn check_github_reads_the_apps_from_connect_and_calls_nobody_without_one() {
+    let deployment = Deployment::new().await;
+    deployment.enroll_a_passkey().await;
+    let doctor = || {
+        let output = deployment
+            .command()
+            .args(["doctor", "--check-github"])
+            .output()
+            .unwrap();
+        (output.status.code(), stdout(&output))
+    };
+    let (code, text) = doctor();
+    assert_eq!(code, Some(0), "{text}");
+    assert!(line_of(&text, "github").starts_with("pass"), "{text}");
+    assert!(text.contains("Did not call GitHub."), "{text}");
+
+    deployment.connect.reset().await;
+    let items = json!([{"id": "app1", "title": "an-app", "tags": ["warden:github-app"]}]);
+    for (at, body) in [
+        (
+            "/v1/vaults".to_owned(),
+            json!([{"id": VAULT_ID, "name": "Warden"}]),
+        ),
+        (format!("/v1/vaults/{VAULT_ID}/items"), items),
+        (
+            format!("/v1/vaults/{VAULT_ID}/items/app1"),
+            json!({"fields": []}),
+        ),
+    ] {
+        Mock::given(path(at))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&deployment.connect)
+            .await;
+    }
+    let (code, text) = doctor();
+    assert_eq!(code, Some(1), "{text}");
+    assert!(line_of(&text, "github-app").starts_with("FAIL"), "{text}");
+    assert!(
+        line_of(&text, "github").starts_with("COULD NOT CHECK"),
+        "{text}"
+    );
+    assert!(text.contains("Did not call GitHub."), "{text}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn strict_exits_7_when_nothing_failed_but_something_was_not_checked() {
     let deployment = Deployment::new().await;

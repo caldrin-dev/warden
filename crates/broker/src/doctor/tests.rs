@@ -13,8 +13,8 @@ use warden_broker_proto::doctor::{
 };
 
 use super::{
-    AuditLogProbe, Environment, ListenerProbe, PasskeyProbe, PathFacts, examine,
-    invalid_config_report,
+    Asked, AuditLogProbe, Environment, GithubAccess, ListenerProbe, PasskeyProbe, PathFacts,
+    examine, invalid_config_report,
 };
 use crate::config::{Config, ConfigError};
 use crate::notify::{ChannelSettings, Doorbell, NotifyError};
@@ -24,12 +24,22 @@ use crate::policy::{
 };
 
 mod data_files;
+mod github_flag;
 mod release;
 
 const TOKEN: &str = "connect-token-do-not-leak-0123456789";
 const WEBHOOK_ID: &str = "webhook-id-do-not-leak-0123456789";
 const NTFY_TOKEN: &str = "ntfy-token-do-not-leak-0123456789";
 const EUID: u32 = 1000;
+
+const SEND: Asked = Asked {
+    send_test_notification: true,
+    check_github: false,
+};
+const CHECK_GITHUB: Asked = Asked {
+    send_test_notification: false,
+    check_github: true,
+};
 
 /// A configuration through `extra`, on top of valid settings.
 fn config(extra: &[(&str, &str)]) -> Config {
@@ -71,6 +81,8 @@ struct Fake {
     facts: PathFacts,
     rung: Mutex<Vec<(String, Doorbell)>>,
     asked_for_ca: Mutex<bool>,
+    github_app: GithubAppProbe,
+    asked_github: Mutex<bool>,
 }
 
 impl Fake {
@@ -97,6 +109,8 @@ impl Fake {
             },
             rung: Mutex::new(Vec::new()),
             asked_for_ca: Mutex::new(false),
+            github_app: GithubAppProbe::NotConfigured,
+            asked_github: Mutex::new(false),
         }
     }
 }
@@ -116,7 +130,15 @@ impl Environment for Fake {
     }
 
     async fn github_app(&self) -> GithubAppProbe {
-        GithubAppProbe::NotConfigured
+        self.github_app.clone()
+    }
+
+    async fn github_access(&self) -> GithubAccess {
+        *self.asked_github.lock().unwrap() = true;
+        GithubAccess {
+            checks: vec![Check::pass("github.agents-app", "asked")],
+            effects: "Asked GitHub.".to_owned(),
+        }
     }
 
     async fn release_signing(&self) -> ReleaseSigningProbe {
@@ -178,7 +200,7 @@ impl Environment for Fake {
 }
 
 async fn run(fake: &Fake) -> Report {
-    examine(&config(&[]), fake, false).await
+    examine(&config(&[]), fake, Asked::default()).await
 }
 
 fn check<'a>(report: &'a Report, name: &str) -> &'a Check {
@@ -264,7 +286,7 @@ async fn the_release_checks_run_after_the_vault_is_found() {
 
 #[tokio::test]
 async fn plain_http_to_a_local_host_passes_and_is_named() {
-    let report = examine(&config(&[]), &Fake::healthy(), false).await;
+    let report = examine(&config(&[]), &Fake::healthy(), Asked::default()).await;
     let plain_http = check(&report, "plain-http");
     assert_eq!(plain_http.status, Status::Pass, "{plain_http:?}");
     assert!(
@@ -277,7 +299,7 @@ async fn plain_http_to_a_local_host_passes_and_is_named() {
 #[tokio::test]
 async fn only_https_passes_without_naming_a_variable() {
     let config = config(&[("WARDEN_OP_CONNECT_URL", "https://connect.example.com")]);
-    let report = examine(&config, &Fake::healthy(), false).await;
+    let report = examine(&config, &Fake::healthy(), Asked::default()).await;
     let plain_http = check(&report, "plain-http");
     assert_eq!(plain_http.status, Status::Pass, "{plain_http:?}");
     assert!(!plain_http.detail.contains("WARDEN_"), "{plain_http:?}");
@@ -294,7 +316,7 @@ async fn allowed_remote_plain_http_is_not_a_pass() {
             "http://ntfy.example.com/private-topic",
         ),
     ]);
-    let report = examine(&config, &Fake::healthy(), false).await;
+    let report = examine(&config, &Fake::healthy(), Asked::default()).await;
     let plain_http = check(&report, "plain-http");
     assert_eq!(plain_http.status, Status::CouldNotCheck, "{plain_http:?}");
     assert!(
@@ -351,8 +373,8 @@ async fn an_invalid_configuration_lists_every_check_that_did_not_run() {
         ("WARDEN_OP_CONNECT_TOKEN", " "),
     ]);
     for config in [onepassword, local] {
-        for send in [false, true] {
-            let report = examine(&config, &Fake::healthy(), send).await;
+        for asked in [Asked::default(), SEND, CHECK_GITHUB] {
+            let report = examine(&config, &Fake::healthy(), asked).await;
             let missing: Vec<&str> = report
                 .checks
                 .iter()
@@ -460,7 +482,7 @@ async fn ca_answers_map_to_pass_fail_and_could_not_check() {
 #[tokio::test]
 async fn without_the_flag_nothing_is_sent_and_the_output_says_so() {
     let fake = Fake::healthy();
-    let report = examine(&config(&[]), &fake, false).await;
+    let report = examine(&config(&[]), &fake, Asked::default()).await;
     assert!(fake.rung.lock().unwrap().is_empty());
     assert_eq!(status(&report, "notify"), Status::CouldNotCheck);
     assert!(
@@ -473,7 +495,7 @@ async fn without_the_flag_nothing_is_sent_and_the_output_says_so() {
 #[tokio::test]
 async fn the_flag_rings_every_channel_once_and_says_so() {
     let fake = Fake::healthy();
-    let report = examine(&config(&[]), &fake, true).await;
+    let report = examine(&config(&[]), &fake, SEND).await;
     let rung = fake.rung.lock().unwrap();
     let names: Vec<&str> = rung.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["homeassistant", "ntfy"]);
@@ -505,7 +527,7 @@ async fn a_broken_fallback_is_not_hidden_by_a_working_primary() {
         },
         ..Fake::healthy()
     };
-    let report = examine(&config(&[]), &fake, true).await;
+    let report = examine(&config(&[]), &fake, SEND).await;
     assert_eq!(status(&report, "notify.homeassistant"), Status::Pass);
     assert_eq!(status(&report, "notify.ntfy"), Status::Fail);
     assert!(check(&report, "notify.ntfy").detail.contains("403"));
@@ -557,7 +579,7 @@ async fn listener_answers_map_to_pass_fail_and_could_not_check() {
 #[tokio::test]
 async fn a_listener_on_every_interface_fails_even_if_it_answers() {
     let config = config(&[("WARDEN_API_LISTEN", "0.0.0.0:8080")]);
-    let report = examine(&config, &Fake::healthy(), false).await;
+    let report = examine(&config, &Fake::healthy(), Asked::default()).await;
     let api = check(&report, "listener.api");
     assert_eq!(api.status, Status::Fail);
     assert!(api.detail.contains("WARDEN_API_LISTEN"), "{api:?}");
@@ -569,7 +591,7 @@ async fn the_relay_is_checked_only_when_it_is_on() {
     let report = run(&Fake::healthy()).await;
     assert!(!report.checks.iter().any(|c| c.name.contains("relay")));
     let on = config(&[("WARDEN_RELAY_PUBLIC_ADDR", "relay.example:2222")]);
-    let report = examine(&on, &Fake::healthy(), false).await;
+    let report = examine(&on, &Fake::healthy(), Asked::default()).await;
     assert_eq!(status(&report, "listener.relay"), Status::Pass);
     assert_eq!(status(&report, "data.relay-host-key"), Status::Pass);
 }
@@ -657,7 +679,7 @@ async fn a_separate_directory_fails_only_if_someone_else_can_replace_its_files()
             },
             ..Fake::healthy()
         };
-        let report = examine(&apart, &fake, false).await;
+        let report = examine(&apart, &fake, Asked::default()).await;
         assert_eq!(status(&report, NAME), expected, "mode {mode:o}");
     }
     let together = run(&Fake::healthy()).await;
@@ -670,7 +692,7 @@ async fn the_item_and_directory_checks_are_each_reported_once() {
         ("WARDEN_AUDIT_PATH", "/var/log/warden/audit.jsonl"),
         ("WARDEN_AUDIENCE_PATH", "/var/lib/warden/audience"),
     ]);
-    let report = examine(&apart, &Fake::healthy(), false).await;
+    let report = examine(&apart, &Fake::healthy(), Asked::default()).await;
     for name in [
         "connect.items",
         "data.directory",
@@ -685,7 +707,7 @@ async fn the_item_and_directory_checks_are_each_reported_once() {
 #[tokio::test]
 async fn a_setting_without_effect_is_named_and_not_passed() {
     let blank = config(&[("WARDEN_PROXY_MAX_CALLS", "")]);
-    let report = examine(&blank, &Fake::healthy(), false).await;
+    let report = examine(&blank, &Fake::healthy(), Asked::default()).await;
     let settings = check(&report, "settings");
     assert_eq!(settings.status, Status::CouldNotCheck);
     assert!(
@@ -718,7 +740,9 @@ async fn no_configured_secret_survives_into_the_report() {
         listener: ListenerProbe::Inconclusive(echo.clone()),
         ..Fake::healthy()
     };
-    let text = examine(&config(&[]), &fake, false).await.render(false);
+    let text = examine(&config(&[]), &fake, Asked::default())
+        .await
+        .render(false);
     for secret in [TOKEN, WEBHOOK_ID, NTFY_TOKEN, "https://ntfy.example/topic"] {
         assert!(!text.contains(secret), "{text}");
     }

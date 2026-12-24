@@ -492,15 +492,15 @@ warden_doctor() {
 }
 ```
 
-Run `warden_doctor`, or `warden_doctor --send-test-notification`. What differs from the
-Docker setup:
+Run `warden_doctor`, and add `--send-test-notification` or `--check-github` if you want
+those checks. What differs from the Docker setup:
 
 - **The service must be running.** When it is stopped, so that the files are gone, `config`
   fails with `cannot read the file named by WARDEN_<...>_FILE: entity not found`, and
   everything else is not checked. This means a service that fails to start cannot be
   checked this way: read `journalctl -u warden.service`, which names the bad setting.
-- **Doctor runs outside the unit's sandbox.** Its `connect.*`, `ssh-ca` and `notify.*`
-  checks do not go through `IPAddressAllow`, so a pass does not show that the service can
+- **Doctor runs outside the unit's sandbox.** Its `connect.*`, `ssh-ca`, `notify.*`
+  and `github.*` checks do not go through `IPAddressAllow`, so a pass does not show that the service can
   reach the same address. A request that fails in the journal with `error sending request`
   points at the allow list ([section 5](#5-limit-wardens-egress)). A test request, as in
   [the first start](deployment.md#8-first-start), is what exercises the real path.

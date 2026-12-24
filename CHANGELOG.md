@@ -8,6 +8,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `warden-server doctor --check-github` asks GitHub, with reads only, whether it accepts the Apps,
+  what their installations cover, and whether each release repository lists its key and protects its tags.
 - The CLI's archive holds the Claude Code plugin, and Homebrew installs it, in
   `$(brew --prefix warden)/share/warden/claude-plugin`. An account can load its hooks from there
   rather than from a checkout, and `brew upgrade` updates them. `docs/agent-usage.md` says how to
