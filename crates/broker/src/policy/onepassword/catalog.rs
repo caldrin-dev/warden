@@ -432,11 +432,6 @@ impl OnePasswordConnect {
             "invalid targets"
         );
         let summaries: Vec<ItemSummary> = self.summaries().await?;
-        let has = |tag: &str| {
-            summaries
-                .iter()
-                .any(|item| item.tags.iter().any(|t| t == tag))
-        };
         ensure!(
             matches!(
                 self.probe_ca().await,
@@ -451,13 +446,15 @@ impl OnePasswordConnect {
             ),
             "invalid signing key"
         );
-        if has(GITHUB_APP_TAG) {
+        if !super::with_tag(&summaries, GITHUB_APP_TAG)?.is_empty() {
             self.github_apps().await?;
         }
-        if has(RELEASE_APP_TAG) {
+        if !super::with_tag(&summaries, RELEASE_APP_TAG)?.is_empty() {
             self.release_apps().await?;
         }
-        self.release_signing_keys().await?;
+        for key in self.release_signing_keys().await? {
+            super::SecretBackend::release_app(self, key.repository()).await?;
+        }
         Ok(())
     }
 

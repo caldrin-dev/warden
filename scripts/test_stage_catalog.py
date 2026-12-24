@@ -59,7 +59,21 @@ class Connect(BaseHTTPRequestHandler):
             }
         data = {
             "/v1/vaults": [{"id": "vault1", "name": "Warden"}],
-            "/v1/vaults/vault1/items": [summary],
+            "/v1/vaults/vault1/items": [
+                summary,
+                {
+                    "id": "old",
+                    "title": "old",
+                    "tags": ["warden:github-app"],
+                    "state": "ARCHIVED",
+                },
+                {
+                    "id": "gone",
+                    "title": "gone",
+                    "tags": ["warden:github-release-app"],
+                    "state": "DELETED",
+                },
+            ],
             "/v1/vaults/vault1/items/item1": item,
         }.get(urlsplit(self.path).path)
         self.send_response(200 if data else 404)
