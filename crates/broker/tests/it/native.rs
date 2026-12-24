@@ -19,6 +19,7 @@ const CREATE: &str = "/v1/delegate/native";
 mod catalogue;
 mod git;
 mod github;
+mod nomad;
 mod ssh;
 const PENDING: &str = "/v1/delegate/requests";
 const PROJECT: &str = "33333333-3333-4333-8333-333333333333";

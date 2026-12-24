@@ -16,6 +16,8 @@ mod commit_signing_key;
 mod github_app;
 mod listing;
 pub mod local;
+mod nomad;
+pub use nomad::NomadTarget;
 pub mod onepassword;
 mod release_app;
 mod release_signing;
@@ -287,6 +289,14 @@ impl fmt::Debug for CaKey {
 /// Source of targets, API secrets and the CA key. Always reads fresh data.
 #[async_trait]
 pub trait SecretBackend: Send + Sync + 'static {
+    /// Load a dedicated Nomad ACL and TLS identity. Unsupported backends refuse.
+    ///
+    /// # Errors
+    /// Returns a policy error if the target is missing, ambiguous or invalid.
+    async fn nomad_target(&self, name: &TargetName) -> Result<NomadTarget, PolicyError> {
+        Err(PolicyError::NotFound(name.to_string()))
+    }
+
     /// Look up an SSH target by name. The whole item is validated, a relay
     /// target's credential included, but the credential is not returned.
     ///

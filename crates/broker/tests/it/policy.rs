@@ -68,14 +68,18 @@ fn ed25519_openssh() -> String {
 
 async fn connect_mock() -> MockServer {
     let server = MockServer::start().await;
+    mount_vault(&server).await;
+    server
+}
+
+async fn mount_vault(server: &MockServer) {
     Mock::given(method("GET"))
         .and(path("/v1/vaults"))
         .and(query_param("filter", r#"name eq "Warden""#))
         .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
         .respond_with(ResponseTemplate::new(200).set_body_string(VAULTS))
-        .mount(&server)
+        .mount(server)
         .await;
-    server
 }
 
 async fn mount_items(server: &MockServer, list: &Value) {
@@ -107,6 +111,24 @@ fn backend(server: &MockServer) -> OnePasswordConnect {
 
 fn list() -> Value {
     serde_json::from_str(ITEMS).unwrap()
+}
+
+pub(super) async fn single_item(item: &Value) -> (MockServer, OnePasswordConnect) {
+    let server = MockServer::start().await;
+    replace_single_item(&server, item).await;
+    let connect = backend(&server);
+    (server, connect)
+}
+
+pub(super) async fn replace_single_item(server: &MockServer, item: &Value) {
+    server.reset().await;
+    mount_vault(server).await;
+    mount_items(
+        server,
+        &json!([{"id":item["id"],"title":item["title"],"tags":item["tags"]}]),
+    )
+    .await;
+    mount_item(server, item["id"].as_str().unwrap(), item).await;
 }
 
 async fn with_targets() -> MockServer {

@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Native controllers can request status or dispatch for one configured Nomad
+  job over mutual TLS. The broker keeps the ACL token and accepts no job
+  specification or dispatch parameters. Disabled until configured.
+
 ## [0.30.0] - 2026-12-24
 
 This release has no migration, and 0.29.0 can open its data again. From a version before 0.29.0, first

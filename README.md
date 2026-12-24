@@ -397,6 +397,8 @@ token. See [Agent usage](docs/agent-usage.md#releases),
 An operator can authorize a [native controller](docs/native-controller.md)
 to approve individual operations for verified local sessions. This is a
 separate trust decision. No controller or permissions exist on upgrade.
+With 1Password Connect the controller can [read Nomad job status or dispatch
+a fixed template](docs/native-controller.md#nomad) without receiving an ACL token.
 
 | Document | For |
 |----------|-----|

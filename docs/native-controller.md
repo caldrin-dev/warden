@@ -81,6 +81,34 @@ apply. No endpoint returns the installation token. The current controllers
 do not support arbitrary GraphQL, user or installation administration,
 release publishing or interactive SSH forwarding.
 
+## Nomad
+
+Use the same JSON object for the permission and the envelope's action.
+Use a separate entry for each operation and exact project and repository.
+
+```json
+{"kind":"nomad","request":{"target":"scheduler","namespace":"build","job":"runner","operation":"status"}}
+```
+
+Configure a [Nomad target](1password-items.md#nomad-target) in Connect.
+Allow network access only to the intended HTTPS endpoint. The local
+backend refuses this action. The exact two bytes `{}` are the use body
+for both operations. They count against the proxy capacity and daily
+API budget. The response includes a numeric `status` of 200 on success.
+
+- `status` requires `read-job`. The broker returns only `job_status`
+  (pending, running or dead), excluding job configuration and logs.
+- `dispatch` requires `dispatch-job`. The broker sends an empty object to
+  [Nomad's dispatch endpoint](https://developer.hashicorp.com/nomad/api-docs/jobs#dispatch-job)
+  and returns `dispatched_job_id`. Use only parameterized jobs that need
+  no inputs and use the default child ID format. No jobspec, metadata,
+  payload, stop or template registration is accepted.
+
+Keep template administration separate. Dispatch approves the job by name,
+so a trusted installer must prevent unreviewed replacement. Prefer a new
+job ID per revision. Revocation does not stop a dispatched job. After an
+uncertain result check the scheduler before issuing a new approval.
+
 ## Wire protocol
 
 Use the private agent listener under `/v1/delegate`. Send exactly one
@@ -158,7 +186,7 @@ operation separately.
 
 Each action has a `kind`. Use standard padded base64. Request limits are
 16 KiB for envelopes, 1 KiB for decisions, 256 KiB for commits, 16 MiB for
-Git and 2 MiB for other operations. A controller may create up to 128 new
+Git, two bytes for Nomad and 2 MiB for other operations. A controller may create up to 128 new
 requests per minute and have up to 128 pending or approved at a time.
 Ordinary agent signature processing, controller decisions and long-running
 operations have separate body budgets. A controller shares the proxy and

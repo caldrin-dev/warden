@@ -3,7 +3,8 @@
 The [native controller protocol](native-controller.md) adds authenticated
 classification, session operations, revocation and generation closure to
 the private agent listener. The broker may contact GitHub's API and Git
-HTTPS endpoints, a configured API origin or a pinned SSH target.
+HTTPS endpoints, a configured API origin, a pinned SSH target or the
+[configured Nomad endpoint](native-controller.md#nomad) over mutual TLS.
 
 The optional [GitHub rules file](github-app.md#file-managed-approvals) is
 operator input. The web interface shows the proposed permissions for review.

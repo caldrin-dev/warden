@@ -6,6 +6,10 @@ tables and routes keep authorizations out of the agent grant pool.
 two principal types. [Operation tests](../crates/broker/tests/it/native.rs)
 exercise concurrent consumption, expiry, revocation and recovery against
 the broker. The controller must separately demonstrate local caller identity.
+[Nomad tests](../crates/broker/tests/it/native/nomad.rs) exercise the Connect
+item, client TLS authentication, exact target and operation, one-use dispatch
+and the restricted response. The operator remains responsible for the
+template and the scope of its ACL.
 
 For a [file-managed installation](github-app.md#file-managed-approvals), a
 passkey approves the ceiling. Migration 0016 records reductions. The
