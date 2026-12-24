@@ -68,6 +68,13 @@ pub(super) fn is_part(view: &PendingView) -> bool {
     github.is_some_and(|github| !github.left_out.is_empty())
 }
 
+/// Whether the request of `view` renews a grant without a part of the default that the
+/// owner left out before.
+pub(super) fn lacks_default(view: &PendingView) -> bool {
+    let github = view.github.as_ref();
+    github.is_some_and(|github| !github.permissions.left_out_before.is_empty())
+}
+
 /// What the script sends back as `keep`: exactly what the page shows, when that is not
 /// all that was asked.
 pub(super) fn keep(view: &PendingView) -> Option<String> {
@@ -117,7 +124,7 @@ pub(super) fn on_approval(view: &PendingView, token: &str) -> Html {
             (nothing_new(&view.agent, github))
             div.choice-links {
                 a.text-link href=(link(token, Some(&kept(github)))) { "Change" }
-                a.text-link href=(whole(token)) { "Allow everything asked" }
+                a.text-link href=(whole(token)) { "Back to everything asked" }
             }
         } @else if github.offers_choice() {
             div.choice-links {

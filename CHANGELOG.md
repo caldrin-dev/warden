@@ -6,6 +6,25 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A GitHub token grant that its agent leaves unused ends by itself, after 14 days, or 3 days
+  with a sensitive permission. `WARDEN_GITHUB_UNUSED_DAYS` sets another number, and `0` turns it
+  off. Only time in which the server runs counts, and existing grants get a full new count at the
+  upgrade. History and the audit log say that the grant was unused, without a notification, and
+  the agent is told to ask for a new one. Migration 0021 is one-way:
+  [upgrade notes](docs/upgrading.md#upgrading-from-0280).
+
+### Changed
+
+- After an approved GitHub token request, `warden request github` checks the extra permissions
+  of the grant too. It refuses one that lacks an extra it asked for, unless the broker says that the
+  owner left it out, or that has an extra it did not ask for.
+- The CLI understands a GitHub token grant that the owner approved only in part, for a broker
+  that offers this: it says what was not granted, and uses the grant for the rest.
+
+## [0.28.0] - 2026-12-23
+
 Back up warden's whole data directory, with warden stopped, before upgrading: migrations 0018 to
 0020 are one-way.
 Follow the steps in [Upgrading to 0.28.0](https://github.com/caldrin-dev/warden/blob/v0.28.0/docs/upgrading.md#upgrading-to-0280).
@@ -13,7 +32,12 @@ Follow the steps in [Upgrading to 0.28.0](https://github.com/caldrin-dev/warden/
 **What can stop a working setup:** `WARDEN_GITHUB_REQUEST_ALL` set to anything but `1`, a directory
 of warden's files that others own or can write to, a tool that rotates the audit log, two vaults with
 the configured name, one GitHub App used for both agents and releases, one key used to sign both
-commits and releases, and API items that the stricter proxy checks refuse.
+commits and releases, API calls and items that the stricter proxy checks refuse, a relay password of
+only spaces, a target whose host key was only in the machine's `known_hosts`, and a reverse proxy
+that adds a second `Tailscale-User-Login` header. Scripts: `warden request` exits 3, not 1, when it
+stops waiting for a request that is still pending, `warden revoke` refuses another session's grant,
+and only starting the server creates the database. A server that cannot open its database or its
+audit log can stay up while it waits: monitor `warden-server healthcheck`.
 
 **Security:** warden refuses an audit log that was cut or replaced, and checks API calls and their
 answers more strictly. Agents and releases must use separate keys and Apps. One agent's requests can
@@ -261,8 +285,6 @@ has the fix for a known vulnerability.
 - An error about a stored request, grant, waiting audit entry or passkey that cannot be read back
   as JSON no longer quotes what is stored. It gives the kind of error and where, and for a passkey
   its id.
-- History shows a stored request that cannot be read as unreadable, with its id, and shows the
-  others. Before, one damaged entry could make the whole page fail.
 - The notice about a release that may be public, or that differs from what was checked, is kept
   until a channel takes it: it is sent again at the next start and hourly, and not while it is
   still being sent, even if the server's clock is set back. Before, it got one try,
@@ -404,9 +426,9 @@ has the fix for a known vulnerability.
   permissions of the grant, the refusal names them instead of saying that the
   repository may be unreachable (#284).
 - A release published while the audit log cannot be written is still compared
-  with what was checked, and the owner is still told when it differs. When it
-  does not, the answer says that the release is out and only its audit entry is
-  missing.
+  with what was checked, and the owner is still told when it differs. Only if
+  the database cannot keep the entry either does the answer say that the release
+  was published but could not be recorded.
 - The approval pages clip an agent's text at its own box, so it cannot draw
   over the lines around it. This includes the calls in flight that the Access
   page refreshes.

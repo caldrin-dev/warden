@@ -276,9 +276,31 @@ fn reach_of(repos: &[Named], set: &PermissionSet) -> Html {
     }
 }
 
+/// What the owner had left out of `grant`, which approving ends: the new request may ask
+/// for it again. Without the permissions in `told`, which the page says stay out.
+fn left_out_of_replaced(grant: &ReplacedGrant, told: &[Permission]) -> Html {
+    let is_told = |p: &&Permission| told.iter().any(|t| t.name() == p.name());
+    let permissions: Vec<&Permission> = grant.left_out.iter().filter(|p| !is_told(p)).collect();
+    let repositories = &grant.left_out_repositories;
+    html! {
+        @if !repositories.is_empty() || !permissions.is_empty() {
+            p {
+                "You had left out of it: "
+                @for (i, repository) in repositories.iter().enumerate() {
+                    @if i > 0 { ", " }
+                    code { bdi { (repository) } }
+                }
+                @if !repositories.is_empty() && !permissions.is_empty() { "; " }
+                (listed(permissions.into_iter().cloned(), &[]))
+            }
+        }
+    }
+}
+
 /// The grants that approving would end, as a warning block of its own: the owner
 /// decides on these as much as on the repositories, so they are not fine print.
-fn replaced(agent: &AgentName, replaces: &[ReplacedGrant]) -> Html {
+/// `left_out_before` is what the page says stays out.
+fn replaced(agent: &AgentName, replaces: &[ReplacedGrant], left_out_before: &[Permission]) -> Html {
     html! {
         @if !replaces.is_empty() {
             div.replaces {
@@ -305,6 +327,7 @@ fn replaced(agent: &AgentName, replaces: &[ReplacedGrant]) -> Html {
                         }
                         ". Its permissions: " (permission_list(&grant.permissions, &[]))
                     }
+                    (left_out_of_replaced(grant, left_out_before))
                 }
             }
         }
@@ -366,7 +389,7 @@ pub(super) fn access(
             }
         }
         @if let (true, Some(pending)) = (reachable, pending) {
-            (replaced(agent, &pending.replaces))
+            (replaced(agent, &pending.replaces, &pending.permissions.left_out_before))
             (also_live(agent, &pending.also_live))
         }
         // The pending list has no stored set to show, only the approval page does.

@@ -12,6 +12,7 @@ use warden_broker_proto::{AgentName, GrantAccess, Id};
 
 use super::decide::{Ending, end_grants, is_exactly};
 use super::renewal::refuse_unapproved;
+use super::trimmed::{never_granted, repositories_left_out};
 use super::{
     ReplacedGrant, RequestError, Requests, github_extras_of, github_permissions_of, parse,
     stored_view,
@@ -114,6 +115,8 @@ impl Requests {
                             .iter()
                             .collect()
                     }),
+                    left_out_repositories: repositories_left_out(&row)?,
+                    left_out: never_granted(&row)?,
                     not_after: row.try_get("not_after")?,
                 });
             }

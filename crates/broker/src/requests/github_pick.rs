@@ -24,6 +24,8 @@ pub(super) struct Candidate {
     /// Whether the owner left a permission out of this grant or of one it renews, be it of
     /// the default or an extra.
     pub(super) trimmed: bool,
+    /// Whether its unused time is being counted.
+    pub(super) is_counted_unused: bool,
     pub(super) grant_id: Id,
     pub(super) grant: GithubTokenGrant,
     /// The repository asked for, as the grant stores it.
@@ -57,6 +59,7 @@ impl Candidate {
         Ok(Self {
             narrow: false,
             trimmed: false,
+            is_counted_unused: false,
             grant_id,
             grant,
             repository,

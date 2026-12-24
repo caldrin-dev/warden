@@ -73,6 +73,8 @@ pub(crate) struct Details {
     pub grant_expires: Option<i64>,
     pub revoked_at: Option<i64>,
     pub revoked_by: Option<String>,
+    /// How long the grant was unused, in seconds, if it ended for that.
+    pub unused_secs: Option<i64>,
     pub grant_expired: bool,
     /// What the owner left out of this request when approving the rest of it.
     pub withheld: Option<warden_broker_proto::Withheld>,
@@ -100,7 +102,7 @@ const SELECT_HISTORY: &str = "
                 ELSE r.status END AS outcome,
            CASE WHEN r.approval_token_hash LIKE 'automatic:%' THEN d.rule_id END AS rule_id,
            d.revision, d.reused, f.reason, g.id AS grant_id, g.request_id AS grant_request, g.window_secs,
-           g.not_after, g.revoked_at, g.revoked_by,
+           g.not_after, g.revoked_at, g.revoked_by, g.unused_secs,
            CASE WHEN json_valid(g.view) THEN json_extract(g.view, '$.access.permissions') END
                AS permissions,
            NOT json_valid(g.view) AS view_damaged, t.withheld
@@ -328,6 +330,7 @@ fn read_entry(row: &SqliteRow, now: i64) -> Result<HistoryEntry, RequestError> {
             decided_at: row.try_get("decided_at")?,
             permissions: row.try_get("permissions")?,
             revoked_by: row.try_get("revoked_by")?,
+            unused_secs: row.try_get("unused_secs")?,
             grant_expired: revoked_at.is_none() && grant_expires.is_some_and(|end| end <= now),
             withheld: super::trimmed::withheld(row)?,
         },

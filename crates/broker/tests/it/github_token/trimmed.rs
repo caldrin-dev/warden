@@ -6,6 +6,7 @@ mod changed;
 mod left_out;
 mod pages;
 mod renewed;
+mod unused;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};

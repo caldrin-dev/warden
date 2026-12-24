@@ -280,6 +280,19 @@ pub(super) fn never_granted(row: &SqliteRow) -> Result<Vec<Permission>, RequestE
     Ok(never)
 }
 
+/// The repositories the owner left out when approving the request of the grant in `row`,
+/// which passed [`validate`], as that request named them. A renewal asks for those of the
+/// grant only, so what was left out before is not known here.
+///
+/// # Errors
+/// [`RequestError::Encoding`] when the record does not parse.
+pub(super) fn repositories_left_out(row: &SqliteRow) -> Result<Vec<RepoName>, RequestError> {
+    let Some(withheld) = row.try_get::<Option<String>, _>("trimmed_withheld")? else {
+        return Ok(Vec::new());
+    };
+    Ok(serde_json::from_str::<Withheld>(&withheld)?.repositories)
+}
+
 /// The grant stored as `view`, with what the owner left out of its request, which `row`
 /// holds in its `withheld` column. It is never part of the stored grant: a rule can give
 /// the same grant to a later request, which lost nothing.

@@ -47,8 +47,9 @@ pub(in crate::approval) fn for_identity(
 ) -> Html {
     let remaining = (view.expires_at - now).max(0);
     let not_approvable = github_token::not_approvable(view);
-    // A rule matches a whole request, so none can be made from a part of one.
-    let can_remember = can_remember && !choose::is_part(view);
+    // A rule matches a whole request with all of the default, so none can be made from a
+    // part of one, nor from a renewal that goes without some of the default.
+    let can_remember = can_remember && !choose::is_part(view) && !choose::lacks_default(view);
     // The script sends data-target back when approval begins, binding
     // the decision to the destination shown here, and data-keep with it when
     // the page shows a part of the request.

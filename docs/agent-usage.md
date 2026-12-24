@@ -87,7 +87,7 @@ Set `version` to the release you picked. `platform` is `linux-amd64`, `linux-arm
 need `publisher=pecheriere`.
 
 ```sh
-version=0.27.0
+version=0.28.0
 publisher=caldrin-dev
 platform=linux-amd64
 file="warden-$version-$platform.tar.gz"
@@ -114,7 +114,7 @@ repository, so install the next release's package yourself. The file is
 Releases up to 0.22.0 need `publisher=pecheriere`.
 
 ```sh
-version=0.27.0
+version=0.28.0
 publisher=caldrin-dev
 file="warden_${version}_amd64.deb"
 curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
@@ -130,7 +130,7 @@ The packages hold only the CLI. They are not signed with a package key, so
 On another platform, build the CLI from source with Rust 1.100 or later:
 
 ```sh
-cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.27.0 warden-broker-cli
+cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.28.0 warden-broker-cli
 ```
 
 For an older release without binaries, substitute that release's tag.
@@ -1301,6 +1301,7 @@ When no token can be had, `git` or `gh` fails, with the reason on stderr:
 | The request was denied, expired, cancelled or revoked, or the owner did not answer in time (exit 5, "do not retry … ask the owner"). | Stop. Do not retry in a loop and do not look for another way to reach GitHub: tell the owner what you need and why. |
 | The broker refused the call while the request was waiting, for example because the agent was revoked (exit 5 as well). | The same: tell the owner. |
 | "no active GitHub token grant for this agent and repository" although the owner approved one (exit 5). | The grant was revoked since, or it covers other repositories. Ask the owner why before asking again. |
+| "an earlier grant ended because it was unused, so ask for a new one", after that text or after "the grant does not hold this GitHub permission". | Nobody took the access away: the grant ended by itself because you did not use it. If you still need it, ask again without asking the owner why. Without an active grant, `git` and `gh` do that themselves. For an extra permission, run `warden request github <owner/name> --extra-permissions <set> --goal "…"`. |
 | "the GitHub App changed; request a new grant" (exit 5). | The owner changed the App or its installation. `warden request github <owner/name> --goal "…"`. |
 | "more than one GitHub grant covers this repository; ask the owner to revoke one" (exit 1). | Do not retry. Tell the owner: they revoke one of the two grants. |
 | "GitHub would not issue a token for this repository" (exit 1). | The App may no longer reach the repository, or it was deleted or replaced. The CLI does not retry it, and the attempt still counts against the hourly limit. Ask the owner. |

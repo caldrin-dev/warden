@@ -70,7 +70,7 @@ impl StoredEntries {
         Self(changes.into_iter().flat_map(|entries| entries.0).collect())
     }
 
-    /// Those still waiting that say `grant_id` was revoked.
+    /// Those still waiting that say `grant_id` was revoked, or ended because it was unused.
     ///
     /// # Errors
     /// Storage failures.
@@ -80,8 +80,8 @@ impl StoredEntries {
     ) -> Result<Self, sqlx::Error> {
         let ids = sqlx::query_scalar(
             "SELECT id FROM unwritten_audit WHERE CASE WHEN json_valid(event) \
-             THEN event ->> '$.type' = 'grant_revoked' AND event ->> '$.grant_id' = ? \
-             ELSE 0 END",
+             THEN event ->> '$.type' IN ('grant_revoked', 'github_grant_unused_ended') \
+             AND event ->> '$.grant_id' = ? ELSE 0 END",
         )
         .bind(grant_id.as_str())
         .fetch_all(pool)

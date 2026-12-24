@@ -353,6 +353,17 @@ pub enum AuditEvent {
         /// The grant that ended; `None` for a pending request.
         grant_id: Option<Id>,
     },
+    /// A GitHub token grant ended because its agent asked for no token under it.
+    GithubGrantUnusedEnded {
+        /// The grant that ended.
+        grant_id: Id,
+        /// The agent that held it.
+        agent: AgentName,
+        /// How long it was unused, in seconds that the broker was running.
+        unused_secs: u64,
+        /// How long it could be, in the same seconds.
+        limit_secs: u64,
+    },
     /// Approving a GitHub token grant ended another of the agent's, because the two
     /// cover a repository in common.
     GithubTokenGrantReplaced {

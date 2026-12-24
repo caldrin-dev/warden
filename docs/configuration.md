@@ -72,6 +72,7 @@ proxy is not supported for these connections.
 | `WARDEN_COMMIT_SIGNING_MAX_PER_DAY` | `5000` | Signatures per commit signing grant per UTC day, 1 to 1000000. At the limit commits fail until the next day, and warden tries once to notify the owner. See [the threat model](threat-model.md#commit-signing). |
 | `WARDEN_PROXY_MAX_CALLS_PER_DAY` | `10000` | Proxied calls per API grant per UTC day, 1 to 1000000. At the limit calls fail until the next day, and warden tries once to notify the owner. See [the threat model](threat-model.md#proxy-mode-residual-risks). |
 | `WARDEN_RELAY_MAX_SESSIONS_PER_DAY` | `1000` | Relay sessions per relay grant per UTC day, 1 to 1000000. At the limit new sessions are refused until the next day, and warden tries once to notify the owner. See [the threat model](threat-model.md#relay-mode-residual-risks). |
+| `WARDEN_GITHUB_UNUSED_DAYS` | `14` | Days after which a GitHub token grant that its agent leaves unused ends, 1 to 365, or `0` to turn this off. A grant with a sensitive permission has 3 days, or this number if it is less. Only time in which the server runs counts. See [Grants that nobody uses](github-app.md#grants-that-nobody-uses). |
 | `WARDEN_REQUEST_LINK_HOSTS` | unset (no links) | The hosts a request may link to, separated by commas. See [Links in requests](#links-in-requests). |
 | `WARDEN_RELAY_PUBLIC_ADDR` | unset | Where agents reach the SSH relay, `host:port`. Unset turns the relay off: requests for relay targets are refused. |
 | `WARDEN_RELAY_LISTEN` | `127.0.0.1:2222` | The SSH relay listener. Used only when `WARDEN_RELAY_PUBLIC_ADDR` is set. |
@@ -399,7 +400,7 @@ and those after v0.9.0 `.deb` and `.rpm` packages:
 verify one. On another platform, build the CLI from source with Rust 1.100 or later:
 
 ```sh
-cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.27.0 warden-broker-cli
+cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.28.0 warden-broker-cli
 ```
 
 For an older release without binaries, substitute that release's tag.

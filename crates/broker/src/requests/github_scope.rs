@@ -96,6 +96,10 @@ pub struct ReplacedGrant {
     /// The extras it was approved with, `metadata:read` aside, in name order: empty
     /// for none. The page marks them in its permission list.
     pub extras: Vec<Permission>,
+    /// The repositories the owner left out of it, as its request named them.
+    pub left_out_repositories: Vec<RepoName>,
+    /// The permissions the owner left out of it or of a grant it renews, in name order.
+    pub left_out: Vec<Permission>,
     /// When it ends, in Unix seconds.
     pub not_after: i64,
 }

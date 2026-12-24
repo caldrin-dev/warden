@@ -277,7 +277,7 @@ fn the_page_of_a_part_says_what_is_left_out_and_sends_what_it_keeps() {
     let change = change.split('"').next().unwrap().replace("&amp;", "&");
     assert_eq!(choice_in(Some(&change)), Ok(Some(choice())));
     assert!(html.contains(&format!(
-        r#"<a class="text-link" href="/approve/{TOKEN}">Allow everything asked</a>"#
+        r#"<a class="text-link" href="/approve/{TOKEN}">Back to everything asked</a>"#
     )));
     // A rule matches a whole request.
     assert!(!html.contains(r#"id="set-up-rule""#), "{html}");

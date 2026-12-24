@@ -79,6 +79,27 @@ async fn the_page_tells_what_the_default_holds_when_it_is_shown() {
     assert!(!page.body.contains("as you chose before"), "{}", page.body);
 }
 
+/// The agent asked for everything again before the owner renews: its request is opened, and
+/// approving that gives what was left out.
+#[tokio::test]
+async fn the_agents_own_request_opened_by_renew_tells_what_was_left_out() {
+    let mut asked = Asked::new().await;
+    let kept = choice(&[1], &["contents:write", "checks:read"]);
+    let grant = asked.approve(&kept).await;
+    let again = with_extras_for(Window::H1, &[REPO_A], "checks:read");
+    let (id, _) = ask(&asked.broker, &asked.key, "/v1/requests?partial=1", &again).await;
+
+    let page = start_renewing(&mut asked, &grant).await;
+    assert_eq!(asked.id, id);
+    assert!(!page.contains("as you chose before"), "{page}");
+    let line = format!(
+        "<p>You had left out of it: <code><bdi>{REPO_B}</bdi></code>; \
+         <code class=\"perm\">issues: write</code>, \
+         <code class=\"perm\">pull_requests: write</code></p>"
+    );
+    assert!(page.contains(&line), "{page}");
+}
+
 /// The extra that was left out had raised a permission of the default, so the grant lacks
 /// that one: it serves alone, but loses to a grant with nothing left out, also once it was
 /// renewed.

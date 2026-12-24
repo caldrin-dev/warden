@@ -334,16 +334,20 @@ fn approved(grant: &GrantView) -> String {
         grant.grant_id,
         local_time(grant.not_after)
     );
-    let left_out = grant.withheld.as_deref().and_then(Withheld::summary);
-    left_out.map_or_else(
-        || format!("approved: {what}"),
-        |left_out| {
-            format!(
-                "approved in part: {what}\nnot granted: {}\nThe owner left these out. Do not \
-                 ask for them again or work around it; say what you cannot do.",
-                sanitize(&left_out)
-            )
-        },
+    let withheld = grant.withheld.as_deref();
+    let Some(left_out) = withheld.and_then(Withheld::summary) else {
+        return format!("approved: {what}");
+    };
+    // A git or gh command in a repository without a grant asks the owner for one.
+    let no_commands = if withheld.is_some_and(|w| !w.repositories.is_empty()) {
+        ", and do not run git or gh there"
+    } else {
+        ""
+    };
+    format!(
+        "approved in part: {what}\nnot granted: {}\nThe owner left these out. Do not ask for \
+         them again or work around it{no_commands}; say what you cannot do.",
+        sanitize(&left_out)
     )
 }
 

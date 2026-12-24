@@ -1,5 +1,18 @@
 # Security assessment
 
+**2026-12-23, GitHub grants that nobody uses.** A GitHub token grant now ends by itself once its
+agent has left it unused for 14 days, or 3 with a sensitive permission. This shortens how long a
+forgotten grant is there for a compromised agent machine (risk 2) or a copied key (risk 9). It does
+not stop someone who uses the grant now and then, and the owner can turn it off, so both keep their
+rating. What it does not cover is in [the threat model](threat-model.md#github-tokens).
+
+**2026-12-23, release 0.28.0.** This release holds the changes that the entries after that of
+0.27.0 describe, and smaller hardening that the [changelog](../CHANGELOG.md) lists: separate keys for
+commits and releases, SSH host keys only from the grant, and integer overflow checks in release
+builds. The ratings are those of the table below. It is the first release in which the image digests
+pass between jobs as job outputs, and in which a version's image tag is set once by
+`scripts/tag-image.sh`: that script ran in tests only before it.
+
 **2026-12-23, notice of a database that cannot be opened.** A server that cannot open its database,
 as with a full disk or a damaged file, now stays up, tries again every 15 s and notifies the owner
 after 5 minutes and daily while it lasts. Before, it exited and only its log said so. It serves

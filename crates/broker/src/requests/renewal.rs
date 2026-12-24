@@ -263,7 +263,8 @@ pub(super) async fn end_renewed(
 impl Requests {
     /// `agent`'s active grants of `kind`, longest lasting first: not revoked and not
     /// past their end, as read by every use of a grant and every replacement of one.
-    /// Rows of `id`, `not_before`, `not_after`, `window_secs` and `view`.
+    /// Rows of `id`, `not_before`, `not_after`, `window_secs`, `view` and `counted_unused`,
+    /// whether its unused time is being counted.
     ///
     /// # Errors
     /// Storage failures; [`RequestError::UnreadableGrant`] while any active grant of `agent`
@@ -277,7 +278,7 @@ impl Requests {
         let now = self.clock.now();
         refuse_unreadable(&mut *self.pool.acquire().await?, agent, now).await?;
         let rows = sqlx::query(concat!(snapshot!(),
-            "id, not_before, not_after, window_secs, view, \
+            "id, not_before, not_after, window_secs, view, unused_from IS NOT NULL AS counted_unused, \
              (SELECT dedupe_key FROM requests WHERE requests.id = grants.request_id) AS request_slot FROM grants \
              WHERE agent = ?1 AND revoked_at IS NULL AND not_after > ?2 \
              AND json_extract(view, '$.access.kind') = ?3 \
