@@ -5,7 +5,7 @@ use warden_broker_proto::doctor::Check;
 use warden_broker_proto::release::RepoName;
 
 use super::apps::release_jwt;
-use super::client::{Github, ReadToken, reason};
+use super::client::{AskError, Github, ReadToken, reason};
 use super::rulesets::{self, RULESET};
 use super::signers::{Listing, listing};
 use super::{TRY_AGAIN, not_checked};
@@ -94,16 +94,16 @@ async fn read_token(
     app: &ReleaseAppKey,
     installation: u64,
     repo: &RepoName,
-) -> Result<ReadToken, GithubError> {
+) -> Result<ReadToken, AskError> {
     let jwt = release_jwt(app).await?;
     github
         .mint(&jwt, installation, &["contents", "metadata"], Some(repo))
         .await
 }
 
-fn not_installed(repo: &RepoName, error: &GithubError) -> Check {
+fn not_installed(repo: &RepoName, error: &AskError) -> Check {
     match error {
-        GithubError::NotFound => Check::fail(
+        AskError::Call(GithubError::NotFound) => Check::fail(
             REPOSITORY,
             format!("{repo}: the release App is not installed on it, or it does not exist."),
             format!(
@@ -142,7 +142,7 @@ async fn signers_check(github: &Github<'_>, token: &ReadToken, key: &ReleaseSign
         .await;
     let raw = match read {
         Ok(raw) => raw,
-        Err(GithubError::NotFound) => {
+        Err(AskError::Call(GithubError::NotFound)) => {
             return Check::could_not_check(
                 SIGNERS,
                 format!(
@@ -198,7 +198,8 @@ async fn signers_check(github: &Github<'_>, token: &ReadToken, key: &ReleaseSign
             SIGNERS,
             format!(
                 "{repo}: {path} lists the release key with options that doctor does not judge, \
-                 such as a validity period."
+                 such as a validity period, or that ssh-keygen may refuse, such as namespaces \
+                 without quotes."
             ),
             by_hand,
         ),

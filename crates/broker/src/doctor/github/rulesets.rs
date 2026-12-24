@@ -8,7 +8,7 @@ use serde::Deserialize;
 use warden_broker_proto::doctor::Check;
 use warden_broker_proto::release::RepoName;
 
-use super::client::{Github, ReadToken, reason};
+use super::client::{AskError, Github, ReadToken, reason};
 use crate::github_release::GithubError;
 
 pub(super) const RULESET: &str = "github.release-ruleset";
@@ -114,12 +114,13 @@ fn may_match(pattern: &str) -> bool {
     }
 }
 
-/// The rulesets of `repo` that apply to its tags now.
+/// The rulesets of `repo` that apply to its tags now, or `None` if there are more than
+/// doctor reads: they are not judged in part.
 async fn tag_rulesets(
     github: &Github<'_>,
     token: &ReadToken,
     repo: &RepoName,
-) -> Result<Vec<Ruleset>, GithubError> {
+) -> Result<Option<Vec<Ruleset>>, AskError> {
     let base = ["repos", repo.owner(), repo.name(), "rulesets"];
     let listed: Vec<Listed> = github
         .get(token.secret(), &base, &[("per_page", &LISTED.to_string())])
@@ -129,9 +130,8 @@ async fn tag_rulesets(
         .filter(|ruleset| ruleset.target == "tag" && ruleset.enforcement == "active")
         .map(|ruleset| ruleset.id)
         .collect();
-    // More than doctor reads is not understood, rather than judged in part.
     if listed.len() >= LISTED || ids.len() > READ {
-        return Err(GithubError::Unreadable);
+        return Ok(None);
     }
     let mut rulesets = Vec::with_capacity(ids.len());
     for id in ids {
@@ -139,18 +139,32 @@ async fn tag_rulesets(
         let path = [repos, owner, name, segment, &id.to_string()];
         let ruleset: Ruleset = github.get(token.secret(), &path, &[]).await?;
         if ruleset.id != id {
-            return Err(GithubError::Unreadable);
+            return Err(GithubError::Unreadable.into());
         }
         rulesets.push(ruleset);
     }
-    Ok(rulesets)
+    Ok(Some(rulesets))
 }
 
-/// Whether the App number `app` is the only one that may bypass, always.
-fn only_the_app(actors: &[Actor], app: u64) -> bool {
-    matches!(actors, [only] if only.kind == "Integration"
-        && only.id == Some(app)
-        && only.bypass_mode == "always")
+impl Ruleset {
+    fn restricts(&self, rule: &str) -> bool {
+        self.rules.iter().any(|r| r.kind == rule)
+    }
+
+    /// Whether the bypass list is shown and is not right for the release App, number `app`.
+    ///
+    /// The App has to create tags, and never updates or deletes one. So a ruleset that
+    /// lets no one bypass it is right, and stricter, unless it restricts creation.
+    fn has_wrong_bypass(&self, app: u64) -> bool {
+        match self.bypass_actors.as_deref() {
+            None => false,
+            Some([]) => self.restricts("creation"),
+            Some([only]) => {
+                only.kind != "Integration" || only.id != Some(app) || only.bypass_mode != "always"
+            }
+            Some(_) => true,
+        }
+    }
 }
 
 /// The check for `repo`, whose releases the App number `app` makes.
@@ -166,7 +180,14 @@ pub(super) async fn check(
          list holds the release App (App ID {app}) alone, as \"Always allow\"."
     );
     let rulesets = match tag_rulesets(github, token, repo).await {
-        Ok(rulesets) => rulesets,
+        Ok(Some(rulesets)) => rulesets,
+        Ok(None) => {
+            return Check::could_not_check(
+                RULESET,
+                format!("{repo}: there are more rulesets than doctor reads."),
+                by_hand,
+            );
+        }
         Err(e) => {
             return Check::could_not_check(
                 RULESET,
@@ -179,19 +200,14 @@ pub(super) async fn check(
 }
 
 fn judge(rulesets: &[Ruleset], repo: &RepoName, app: u64, by_hand: &str) -> Check {
-    let restricts = |ruleset: &Ruleset, rule: &str| ruleset.rules.iter().any(|r| r.kind == rule);
     let covering: Vec<&Ruleset> = rulesets
         .iter()
         .filter(|r| r.conditions.ref_name.coverage() == Coverage::Every)
-        .filter(|r| RESTRICTED.iter().any(|rule| restricts(r, rule)))
+        .filter(|r| RESTRICTED.iter().any(|rule| r.restricts(rule)))
         .collect();
     let wrong: Vec<String> = covering
         .iter()
-        .filter(|r| {
-            r.bypass_actors
-                .as_ref()
-                .is_some_and(|actors| !only_the_app(actors, app))
-        })
+        .filter(|r| r.has_wrong_bypass(app))
         .map(|r| r.id.to_string())
         .collect();
     if !wrong.is_empty() {
@@ -220,7 +236,7 @@ fn judge(rulesets: &[Ruleset], repo: &RepoName, app: u64, by_hand: &str) -> Chec
     }
     let missing: Vec<&str> = RESTRICTED
         .into_iter()
-        .filter(|rule| !covering.iter().any(|r| restricts(r, rule)))
+        .filter(|rule| !covering.iter().any(|r| r.restricts(rule)))
         .collect();
     if !missing.is_empty() {
         return Check::fail(
@@ -249,7 +265,9 @@ fn judge(rulesets: &[Ruleset], repo: &RepoName, app: u64, by_hand: &str) -> Chec
     }
     Check::pass(
         RULESET,
-        format!("{repo}: release tags are restricted, and only the release App may bypass that."),
+        format!(
+            "{repo}: release tags are restricted, and nothing but the release App may bypass that."
+        ),
     )
 }
 

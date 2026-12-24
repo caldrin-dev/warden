@@ -2225,7 +2225,8 @@ warden's guarantees depend on its environment being set up as follows.
   included, drops them, and prints no secret; with `--send-test-notification` it sends a
   fixed text that holds no request data and no approval link. With `--check-github` it signs
   in to GitHub as each App and mints installation tokens that only read, which it never prints
-  and revokes after use. If the run is killed or GitHub does not answer, such a token can stay
+  and revokes after use, also when its time for GitHub is up. One that GitHub does not show to be
+  as asked is revoked unused. If the run is killed or GitHub does not answer, such a token can stay
   valid for up to an hour, in no one's hands. `warden-server agent
   add` prints a bearer key once, alone on stdout, and sends the instructions for
   the agent's machine to stderr, so that a pipe takes the key and a log of the

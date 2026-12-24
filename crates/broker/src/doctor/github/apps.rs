@@ -8,7 +8,7 @@ use warden_broker_proto::github_permissions::{Permission, PermissionSet};
 use warden_broker_proto::release::RepoName;
 use zeroize::Zeroizing;
 
-use super::client::{Github, reason};
+use super::client::{AskError, Github, reason};
 use super::{TRY_AGAIN, not_checked};
 use crate::github_app::InstallationPermissions;
 use crate::github_http;
@@ -75,21 +75,21 @@ struct CoveredRepository {
 async fn jwt(
     app_id: &str,
     sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, &'static str> + Send + 'static,
-) -> Result<Zeroizing<String>, GithubError> {
+) -> Result<Zeroizing<String>, AskError> {
     let app_id = app_id.to_owned();
     let now = Github::now();
     tokio::task::spawn_blocking(move || github_http::app_jwt(&app_id, now, sign))
         .await
         .map_err(|_| GithubError::Unreachable)?
-        .map_err(GithubError::from)
+        .map_err(|failure| GithubError::from(failure).into())
 }
 
-pub(super) async fn release_jwt(app: &ReleaseAppKey) -> Result<Zeroizing<String>, GithubError> {
+pub(super) async fn release_jwt(app: &ReleaseAppKey) -> Result<Zeroizing<String>, AskError> {
     let signer = app.clone();
     jwt(app.app_id(), move |msg| signer.sign_rs256(msg)).await
 }
 
-async fn agents_jwt(app: &GithubAppKey) -> Result<Zeroizing<String>, GithubError> {
+async fn agents_jwt(app: &GithubAppKey) -> Result<Zeroizing<String>, AskError> {
     let signer = app.clone();
     jwt(app.app_id(), move |msg| {
         signer
@@ -105,26 +105,26 @@ async fn registration(
     github: &Github<'_>,
     jwt: &str,
     app_id: &str,
-) -> Result<Registration, GithubError> {
+) -> Result<Registration, AskError> {
     let app: Registration = github.get(jwt, &["app"], &[]).await?;
     if app.id.to_string() == app_id || app.client_id.as_deref() == Some(app_id) {
         Ok(app)
     } else {
-        Err(GithubError::Unreadable)
+        Err(GithubError::Unreadable.into())
     }
 }
 
 /// The check `name` when `GET /app` gave no App.
-fn not_accepted(name: &str, label: &str, error: &GithubError) -> Check {
+fn not_accepted(name: &str, label: &str, error: &AskError) -> Check {
     match error {
         // 404 is GitHub's answer to an App id it does not know.
-        GithubError::Refused(http::StatusCode::UNAUTHORIZED) | GithubError::NotFound => {
-            Check::fail(
-                name,
-                format!("{label}: GitHub does not accept the App's id and key."),
-                FIX_KEY,
-            )
-        }
+        AskError::Call(
+            GithubError::Refused(http::StatusCode::UNAUTHORIZED) | GithubError::NotFound,
+        ) => Check::fail(
+            name,
+            format!("{label}: GitHub does not accept the App's id and key."),
+            FIX_KEY,
+        ),
         other => Check::could_not_check(name, format!("{label}: {}.", reason(other)), TRY_AGAIN),
     }
 }
@@ -183,7 +183,7 @@ async fn agents_installation(
     app: &GithubAppKey,
     label: &str,
 ) -> Result<Found, Check> {
-    let could_not = |e: &GithubError| {
+    let could_not = |e: &AskError| {
         Check::could_not_check(AGENTS, format!("{label}: {}.", reason(e)), TRY_AGAIN)
     };
     let jwt = agents_jwt(app).await.map_err(|e| could_not(&e))?;
@@ -196,7 +196,7 @@ async fn agents_installation(
         .await
     {
         Ok(installation) => installation,
-        Err(GithubError::NotFound) => {
+        Err(AskError::Call(GithubError::NotFound)) => {
             return Err(Check::fail(
                 AGENTS,
                 format!("{label}: GitHub accepts the App, but it has no such installation."),
@@ -207,7 +207,7 @@ async fn agents_installation(
         Err(e) => return Err(could_not(&e)),
     };
     if installation.id != app.installation_id() || installation.app_id != registered.id {
-        return Err(could_not(&GithubError::Unreadable));
+        return Err(could_not(&GithubError::Unreadable.into()));
     }
     if app
         .owner
@@ -326,7 +326,7 @@ async fn repositories_check(
             }
             Err(e) => e,
         },
-        _ => GithubError::Unreadable,
+        _ => GithubError::Unreadable.into(),
     };
     Check::could_not_check(
         REPOSITORIES,
@@ -345,7 +345,7 @@ async fn covered(
     github: &mut Github<'_>,
     installation: u64,
     jwt: &str,
-) -> Result<Covered, GithubError> {
+) -> Result<Covered, AskError> {
     let token = github.mint(jwt, installation, &["metadata"], None).await?;
     let listed: Result<Covered, _> = github
         .get(
@@ -360,7 +360,7 @@ async fn covered(
     if listed.repositories.len() == listed.total_count.min(NAMED) {
         Ok(listed)
     } else {
-        Err(GithubError::Unreadable)
+        Err(GithubError::Unreadable.into())
     }
 }
 
@@ -372,7 +372,7 @@ pub(super) async fn check_release_app(
     checks: &mut Vec<Check>,
 ) -> Option<u64> {
     let label = format!("{} (App {})", owner.unwrap_or("every owner"), app.app_id());
-    let could_not = |e: &GithubError| {
+    let could_not = |e: &AskError| {
         Check::could_not_check(RELEASE, format!("{label}: {}.", reason(e)), TRY_AGAIN)
     };
     let jwt = match release_jwt(app).await {
@@ -413,12 +413,18 @@ fn release_installations_check(
         .iter()
         .filter(|i| owner.is_none_or(|owner| i.account.login.eq_ignore_ascii_case(owner)))
         .collect();
-    if mine.is_empty() && all.len() >= INSTALLATIONS {
-        return Check::could_not_check(
+    // An account has one installation of an App, so finding the owner's is enough.
+    let more_unread = all.len() >= INSTALLATIONS && (owner.is_none() || mine.is_empty());
+    let unread = || {
+        Check::could_not_check(
             RELEASE,
             format!("{label}: the App has more installations than doctor reads."),
-            "The owner: in the browser, check that the App is installed on the account.",
-        );
+            "The owner: in the browser, check that the App is installed on the accounts warden \
+             releases from, on selected repositories only, and nowhere else.",
+        )
+    };
+    if mine.is_empty() && more_unread {
+        return unread();
     }
     if mine.is_empty() {
         return Check::fail(
@@ -431,7 +437,7 @@ fn release_installations_check(
     if mine.iter().any(|i| i.app_id != app) {
         return Check::could_not_check(
             RELEASE,
-            format!("{label}: {}.", reason(&GithubError::Unreadable)),
+            format!("{label}: {}.", reason(&GithubError::Unreadable.into())),
             TRY_AGAIN,
         );
     }
@@ -449,7 +455,7 @@ fn release_installations_check(
             TRY_AGAIN,
         );
     };
-    for installation in mine {
+    for installation in &mine {
         let missing = installation.permissions.missing(&needed);
         if !missing.is_empty() {
             return Check::fail(
@@ -464,11 +470,37 @@ fn release_installations_check(
             );
         }
     }
+    if let Some(wide) = mine.iter().find(|i| i.repository_selection == "all") {
+        return Check::fail(
+            RELEASE,
+            format!(
+                "{label}: the installation {} covers all repositories of the account, new ones \
+                 included.",
+                wide.id
+            ),
+            "The owner: in the browser, on the installation's page, choose \"Only select \
+             repositories\" and pick those warden releases, and no other (docs/github-app.md).",
+        );
+    }
+    if mine.iter().any(|i| i.repository_selection != "selected") {
+        return Check::could_not_check(
+            RELEASE,
+            format!(
+                "{label}: whether the installation is limited to selected repositories: {}.",
+                reason(&GithubError::Unreadable.into())
+            ),
+            "The owner: in the browser, check that the installation's page says \"Only select \
+             repositories\" and lists those warden releases, and no other.",
+        );
+    }
+    if more_unread {
+        return unread();
+    }
     Check::pass(
         RELEASE,
         format!(
-            "{label}: GitHub accepts the App, and its installation is active and may write \
-             contents."
+            "{label}: GitHub accepts the App, and its installation is active, limited to selected \
+             repositories and may write contents."
         ),
     )
 }

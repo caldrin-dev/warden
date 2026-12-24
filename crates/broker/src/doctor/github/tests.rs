@@ -1,18 +1,19 @@
 //! Each verdict of the GitHub checks, against a fake GitHub that answers over HTTPS in
 //! the order the checks ask.
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
 use warden_broker_proto::doctor::{Check, Report, Status};
 
-use super::{GithubAccess, Keys, access, access_within};
+use super::{GithubAccess, Keys, access};
 use crate::github_app::GithubApi;
 use crate::policy::{GithubAppKey, PolicyError, ReleaseAppKey, ReleaseSigningKey};
 use crate::test_keys::random_key;
 use crate::testkit::github_app::{RSA2048_PKCS8, github_app_key};
-use crate::testkit::upstream::{Gate, HttpsUpstream, Scripted};
+use crate::testkit::upstream::{HttpsUpstream, Scripted};
+
+mod release;
+mod tokens;
 
 const TOKEN: &str = "ghs_doctor_token_do_not_leak";
 /// Text a failing GitHub might say; it must never show up in the report.
@@ -358,24 +359,20 @@ async fn a_token_that_could_not_be_revoked_is_said() {
     );
 }
 
-#[tokio::test]
-async fn a_github_that_does_not_answer_in_time_is_not_a_pass() {
-    let (upstream, api) = github().await;
-    let never = Gate::new();
-    upstream.script_route(APP, Scripted::status(200).held_by(&never));
-    let found = access_within(agents_keys(), &api, Duration::from_millis(50)).await;
-    assert!(
-        found
-            .checks
-            .iter()
-            .all(|c| c.status == Status::CouldNotCheck),
-        "{found:#?}"
-    );
-    assert!(printed(&found).contains("did not answer in time"));
+/// The release App's installation 424242, on `account`.
+fn release_installation(account: &str, selection: &str) -> Value {
+    json!({
+        "id": 424_242,
+        "app_id": RELEASE_APP,
+        "account": {"login": account},
+        "repository_selection": selection,
+        "suspended_at": null,
+        "permissions": {"contents": "write", "metadata": "read"},
+    })
 }
 
-/// Script GitHub up to the token for the release repository.
-fn script_release(upstream: &HttpsUpstream) {
+/// Script a release App that GitHub accepts, with these installations.
+fn script_release_app(upstream: &HttpsUpstream, installations: &[Value]) {
     let permissions = json!({"contents": "write", "metadata": "read"});
     script(
         upstream,
@@ -383,18 +380,15 @@ fn script_release(upstream: &HttpsUpstream) {
         200,
         &json!({"id": RELEASE_APP, "client_id": null, "permissions": permissions}),
     );
-    script(
+    script(upstream, INSTALLATIONS, 200, &json!(installations));
+}
+
+/// Script GitHub up to the token for the release repository, which covers
+/// `repositories`.
+fn script_release_token(upstream: &HttpsUpstream, repositories: &Value) {
+    script_release_app(
         upstream,
-        INSTALLATIONS,
-        200,
-        &json!([{
-            "id": 424_242,
-            "app_id": RELEASE_APP,
-            "account": {"login": "example-owner"},
-            "repository_selection": "selected",
-            "suspended_at": null,
-            "permissions": permissions,
-        }]),
+        &[release_installation("example-owner", "selected")],
     );
     script(upstream, REPO_INSTALLATION, 200, &json!({"id": 424_242}));
     script(
@@ -403,8 +397,15 @@ fn script_release(upstream: &HttpsUpstream) {
         201,
         &token(
             &json!({"contents": "read", "metadata": "read"}),
-            &json!([{"full_name": "example-owner/example-repo"}]),
+            repositories,
         ),
+    );
+}
+
+fn script_release(upstream: &HttpsUpstream) {
+    script_release_token(
+        upstream,
+        &json!([{"full_name": "example-owner/example-repo"}]),
     );
 }
 

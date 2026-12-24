@@ -5,16 +5,17 @@
 //! ([`crate::github_release`]), so no text GitHub sent reaches an error.
 
 use std::fmt::Write as _;
-use std::time::Duration;
 
 use http::{Method, StatusCode};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::json;
+use serde_json::{Value, json};
+use tokio::time::{Instant, timeout, timeout_at};
 use warden_broker_proto::release::RepoName;
 use zeroize::Zeroizing;
 
+use super::{CALL_LIMIT, RUN_LIMIT};
 use crate::github_app::GithubApi;
 use crate::github_http::{self, Payload};
 use crate::github_release::{Call, GithubError, call, endpoint};
@@ -33,25 +34,59 @@ impl ReadToken {
     }
 }
 
+/// Why GitHub gave doctor no answer to judge.
+#[derive(Debug)]
+pub(super) enum AskError {
+    /// The call failed.
+    Call(GithubError),
+    /// The time for all the checks was up, before the call or during it.
+    OutOfTime,
+}
+
+impl From<GithubError> for AskError {
+    fn from(error: GithubError) -> Self {
+        Self::Call(error)
+    }
+}
+
+/// The answer to a mint. Only the token is needed to read it, so that a token is revoked
+/// whatever the rest looks like.
 #[derive(Deserialize)]
 struct TokenAnswer {
     token: String,
     #[serde(default)]
-    permissions: std::collections::BTreeMap<String, String>,
+    permissions: Value,
     #[serde(default)]
-    repositories: Vec<TokenRepository>,
+    repositories: Value,
 }
 
-#[derive(Deserialize)]
-struct TokenRepository {
-    full_name: String,
+impl TokenAnswer {
+    /// Whether the token reads all of `permissions` and nothing else, in `repo` alone if
+    /// there is one. What the answer does not say is not as asked.
+    fn is_as_asked(&self, permissions: &[&str], repo: Option<&RepoName>) -> bool {
+        let Some(given) = self.permissions.as_object() else {
+            return false;
+        };
+        let all_given = permissions.iter().all(|name| given.contains_key(*name));
+        // GitHub adds `metadata: read` to every token.
+        let only_reads = given.iter().all(|(name, level)| {
+            level == "read" && (name == "metadata" || permissions.contains(&name.as_str()))
+        });
+        let as_limited = repo.is_none_or(|repo| {
+            matches!(self.repositories.as_array().map(Vec::as_slice), Some([only])
+                if only["full_name"]
+                    .as_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(repo.as_str())))
+        });
+        all_given && only_reads && as_limited
+    }
 }
 
 /// GitHub's API as doctor uses it, and what became of the tokens it minted.
 pub(super) struct Github<'a> {
     api: &'a GithubApi,
-    /// How long one call may take.
-    limit: Duration,
+    /// When the time for all the checks is up. Only a revocation is made after it.
+    deadline: Instant,
     minted: usize,
     revoked: usize,
     /// Mints whose answer never came or was not understood: GitHub may have made a token.
@@ -59,10 +94,11 @@ pub(super) struct Github<'a> {
 }
 
 impl<'a> Github<'a> {
-    pub(super) const fn new(api: &'a GithubApi, limit: Duration) -> Self {
+    /// The time for all the checks starts now.
+    pub(super) fn new(api: &'a GithubApi) -> Self {
         Self {
             api,
-            limit,
+            deadline: Instant::now() + RUN_LIMIT,
             minted: 0,
             revoked: 0,
             unknown: 0,
@@ -78,14 +114,30 @@ impl<'a> Github<'a> {
         SystemClock.now()
     }
 
-    /// What `work` gives, or [`GithubError::Unreachable`] once the limit has passed.
+    /// [`AskError::OutOfTime`] once the time for all the checks is up.
+    fn time_left(&self) -> Result<(), AskError> {
+        if Instant::now() < self.deadline {
+            Ok(())
+        } else {
+            Err(AskError::OutOfTime)
+        }
+    }
+
+    /// What `work` gives, or [`GithubError::Unreachable`] once [`CALL_LIMIT`] has passed.
+    /// `work` does not start, or is dropped, once the time for all the checks is up.
     pub(super) async fn in_time<T>(
         &self,
         work: impl Future<Output = Result<T, GithubError>>,
-    ) -> Result<T, GithubError> {
-        tokio::time::timeout(self.limit, work)
+    ) -> Result<T, AskError> {
+        self.time_left()?;
+        let until = self.deadline.min(Instant::now() + CALL_LIMIT);
+        let done = timeout_at(until, work)
             .await
-            .unwrap_or(Err(GithubError::Unreachable))
+            .unwrap_or(Err(GithubError::Unreachable));
+        if matches!(done, Err(GithubError::Unreachable)) {
+            self.time_left()?;
+        }
+        Ok(done?)
     }
 
     /// The body of a good answer to a `GET` of the path `segments`.
@@ -95,7 +147,7 @@ impl<'a> Github<'a> {
         accept: &'static str,
         segments: &[&str],
         query: &[(&str, &str)],
-    ) -> Result<Zeroizing<Vec<u8>>, GithubError> {
+    ) -> Result<Zeroizing<Vec<u8>>, AskError> {
         let mut url = endpoint(self.api.base(), segments)?;
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
@@ -114,24 +166,26 @@ impl<'a> Github<'a> {
         credential: &str,
         segments: &[&str],
         query: &[(&str, &str)],
-    ) -> Result<T, GithubError> {
+    ) -> Result<T, AskError> {
         let raw = self
             .bytes(credential, github_http::JSON, segments, query)
             .await?;
-        serde_json::from_slice(&raw).map_err(|_| GithubError::Unreadable)
+        serde_json::from_slice(&raw).map_err(|_| GithubError::Unreadable.into())
     }
 
     /// A token for `installation` that reads `permissions` and nothing else, limited to
     /// `repo` if there is one. The caller hands it to [`Self::revoke`] when done.
     ///
-    /// A token that GitHub's answer shows to be wider than asked is revoked at once.
+    /// A token that GitHub's answer does not show to be as asked is revoked at once.
     pub(super) async fn mint(
         &mut self,
         jwt: &str,
         installation: u64,
         permissions: &[&str],
         repo: Option<&RepoName>,
-    ) -> Result<ReadToken, GithubError> {
+    ) -> Result<ReadToken, AskError> {
+        // Without time nothing is sent, so there is no token to count as unknown.
+        self.time_left()?;
         let mut body = json!({
             "permissions": permissions
                 .iter()
@@ -159,43 +213,41 @@ impl<'a> Github<'a> {
             .in_time(call(self.api, jwt, post))
             .await
             .and_then(|raw| {
-                serde_json::from_slice::<TokenAnswer>(&raw).map_err(|_| GithubError::Unreadable)
+                serde_json::from_slice::<TokenAnswer>(&raw)
+                    .map_err(|_| GithubError::Unreadable.into())
             });
         let answer = match answer {
             Ok(answer) => answer,
             Err(e) => {
-                if matches!(e, GithubError::Unreachable | GithubError::Unreadable) {
+                if !matches!(
+                    e,
+                    AskError::Call(GithubError::Refused(_) | GithubError::NotFound)
+                ) {
                     self.unknown += 1;
                 }
                 return Err(e);
             }
         };
         self.minted += 1;
+        let as_asked = answer.is_as_asked(permissions, repo);
         let token = ReadToken(SecretString::from(answer.token));
-        // GitHub adds `metadata: read` to every token.
-        let only_reads = answer.permissions.iter().all(|(name, level)| {
-            level == "read" && (name == "metadata" || permissions.contains(&name.as_str()))
-        });
-        let as_limited = repo.is_none_or(|repo| {
-            matches!(answer.repositories.as_slice(), [only]
-                if only.full_name.eq_ignore_ascii_case(repo.as_str()))
-        });
-        if only_reads && as_limited {
+        if as_asked {
             Ok(token)
         } else {
             self.revoke(token).await;
-            Err(GithubError::Unreadable)
+            Err(GithubError::Unreadable.into())
         }
     }
 
-    /// End `token` at GitHub. A failure is counted, for [`Self::effects`].
+    /// End `token` at GitHub. A failure is counted, for [`Self::effects`]. It has
+    /// [`CALL_LIMIT`] of its own, also when the time for all the checks is up.
     pub(super) async fn revoke(&mut self, token: ReadToken) {
         let Ok(url) = endpoint(self.api.base(), &["installation", "token"]) else {
             return;
         };
         let delete = Call::json(Method::DELETE, url, Payload::Empty, StatusCode::NO_CONTENT);
-        let ended = self.in_time(call(self.api, token.secret(), delete)).await;
-        if ended.is_ok() {
+        let ended = timeout(CALL_LIMIT, call(self.api, token.secret(), delete)).await;
+        if matches!(ended, Ok(Ok(_))) {
             self.revoked += 1;
         }
     }
@@ -232,13 +284,19 @@ impl<'a> Github<'a> {
 }
 
 /// `error` for a report. It holds nothing GitHub said.
-pub(super) fn reason(error: &GithubError) -> String {
+pub(super) fn reason(error: &AskError) -> String {
     match error {
-        GithubError::Unreachable => {
+        AskError::OutOfTime => format!(
+            "the {} seconds doctor has for all its questions to GitHub were up",
+            RUN_LIMIT.as_secs()
+        ),
+        AskError::Call(GithubError::Unreachable) => {
             "GitHub could not be reached, or did not answer in time".to_owned()
         }
-        GithubError::Refused(status) => format!("GitHub answered HTTP {}", status.as_u16()),
-        GithubError::NotFound => "GitHub answered HTTP 404".to_owned(),
-        GithubError::Unreadable => "GitHub's answer was not understood".to_owned(),
+        AskError::Call(GithubError::Refused(status)) => {
+            format!("GitHub answered HTTP {}", status.as_u16())
+        }
+        AskError::Call(GithubError::NotFound) => "GitHub answered HTTP 404".to_owned(),
+        AskError::Call(GithubError::Unreadable) => "GitHub's answer was not understood".to_owned(),
     }
 }

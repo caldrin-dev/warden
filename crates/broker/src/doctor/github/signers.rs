@@ -22,16 +22,20 @@ enum Scope {
     Any,
     /// These namespaces.
     Only(Vec<String>),
-    /// An option doctor does not judge: a validity period, a pattern, a new one.
+    /// An option doctor does not judge: a validity period, a pattern, a new one, or one
+    /// written in a way for which `ssh-keygen` may refuse the whole line.
     Unknown,
 }
+
+/// What `ssh-keygen` takes for space between fields. Other Unicode spaces are not.
+const SPACES: [char; 2] = [' ', '\t'];
 
 /// What `text` says about `key`, for signatures in each of `namespaces`. A line that
 /// cannot be read lists nothing.
 pub(super) fn listing(text: &str, key: &PublicKey, namespaces: &[&str]) -> Listing {
     let scopes: Vec<Scope> = text
         .lines()
-        .map(str::trim)
+        .map(|line| line.trim_matches(SPACES))
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .filter_map(|line| scope_of(line, key))
         .collect();
@@ -53,22 +57,31 @@ pub(super) fn listing(text: &str, key: &PublicKey, namespaces: &[&str]) -> Listi
     }
 }
 
-/// `text` split where `at` says, except between double quotes.
-fn split_unquoted(text: &str, at: impl Fn(char) -> bool) -> Vec<&str> {
+/// `text` split at each of `at`, except between double quotes. Parts may be empty.
+fn split_unquoted<'a>(text: &'a str, at: &[char]) -> Vec<&'a str> {
     let mut quoted = false;
     text.split(|c: char| {
         if c == '"' {
             quoted = !quoted;
         }
-        !quoted && at(c)
+        !quoted && at.contains(&c)
     })
-    .filter(|part| !part.is_empty())
     .collect()
+}
+
+/// The namespaces in the `value` of a `namespaces` option, exactly as written, as
+/// `ssh-keygen` compares them. `None` unless they are plain names in one pair of quotes.
+fn plain_names(value: &str) -> Option<Vec<String>> {
+    let list = value.strip_prefix('"')?.strip_suffix('"')?;
+    let names: Vec<String> = list.split(',').map(str::to_owned).collect();
+    let plain = |name: &String| !name.is_empty() && !name.contains(['"', '\\', '*', '?', '!']);
+    names.iter().all(plain).then_some(names)
 }
 
 /// How `line` limits `key`, or `None` if the line is not for it.
 fn scope_of(line: &str, key: &PublicKey) -> Option<Scope> {
-    let fields = split_unquoted(line, char::is_whitespace);
+    let mut fields = split_unquoted(line, &SPACES);
+    fields.retain(|field| !field.is_empty());
     // The principals, then maybe the options, then the key's type and its base64.
     let is_key = |kind: &str, blob: &str| {
         PublicKey::from_openssh(&format!("{kind} {blob}"))
@@ -80,22 +93,19 @@ fn scope_of(line: &str, key: &PublicKey) -> Option<Scope> {
         _ => return None,
     };
     let mut scope = Scope::Any;
-    for option in split_unquoted(options, |c| c == ',') {
+    for option in split_unquoted(options, &[',']) {
         let (name, value) = option.split_once('=').unwrap_or((option, ""));
         // The key signs certificates here, and no signature of its own is accepted.
         if name.eq_ignore_ascii_case("cert-authority") {
             return None;
         }
-        let names: Vec<String> = value
-            .trim_matches('"')
-            .split(',')
-            .map(|name| name.trim().to_owned())
-            .collect();
-        let plain = names.iter().all(|name| !name.contains(['*', '?', '!']));
-        if name.eq_ignore_ascii_case("namespaces") && plain && matches!(scope, Scope::Any) {
-            scope = Scope::Only(names);
-        } else {
-            return Some(Scope::Unknown);
+        // A second `namespaces` makes `ssh-keygen` refuse the line.
+        let first = matches!(scope, Scope::Any);
+        match plain_names(value) {
+            Some(names) if first && name.eq_ignore_ascii_case("namespaces") => {
+                scope = Scope::Only(names);
+            }
+            _ => return Some(Scope::Unknown),
         }
     }
     Some(scope)
@@ -157,16 +167,71 @@ mod tests {
         }
     }
 
+    // What `ssh-keygen -Y verify` of OpenSSH 10.6 does with each of these lines.
     #[test]
-    fn quoted_principals_and_options_with_spaces_are_read() {
+    fn a_line_ssh_keygen_refuses_is_never_a_pass() {
         let ours = key();
-        let text = format!(
-            "\"release bot,other\" namespaces=\"git, example-release\" {}",
-            ours.to_openssh().unwrap()
-        );
-        assert_eq!(
-            listing(&text, &ours, &["git", "example-release"]),
-            Listing::Listed
-        );
+        let cases = [
+            // The space is part of the second name.
+            (
+                "namespaces=\"git, example-release\"",
+                Listing::OtherNamespaces,
+            ),
+            ("namespaces=git", Listing::Limited),
+            ("namespaces=\"git\",", Listing::Limited),
+            ("namespaces=\"git,example-release\",", Listing::Limited),
+            (
+                "namespaces=\"git\",,namespaces=\"example-release\"",
+                Listing::Limited,
+            ),
+            (
+                "namespaces=\"git\",namespaces=\"git,example-release\"",
+                Listing::Limited,
+            ),
+            ("namespaces=\"git,example-release\"x", Listing::Limited),
+            ("namespaces=\"\"git,example-release\"\"", Listing::Limited),
+            ("namespaces=\"git,example-release,x\\\"", Listing::Limited),
+            ("namespaces='git,example-release'", Listing::Limited),
+            ("namespaces", Listing::Limited),
+            ("namespaces=\"git,example-release", Listing::Absent),
+            ("namespaces = \"git,example-release\"", Listing::Absent),
+        ];
+        for (options, expected) in cases {
+            assert_eq!(
+                listing(&line(options, &ours), &ours, &["git", "example-release"]),
+                expected,
+                "{options}"
+            );
+        }
+        for options in ["namespaces=git", "namespaces=\"git\","] {
+            assert_eq!(
+                listing(&line(options, &ours), &ours, &["git"]),
+                Listing::Limited,
+                "{options}"
+            );
+        }
+        let odd_space = line("", &ours).replacen("  ", "\u{a0}", 1);
+        assert_eq!(listing(&odd_space, &ours, &["git"]), Listing::Absent);
+    }
+
+    #[test]
+    fn a_line_ssh_keygen_accepts_is_read_the_same_way() {
+        let ours = key();
+        let good = line("namespaces=\"git,example-release\"", &ours);
+        let accepted = [
+            good.replacen("release-bot", "\"release bot,other\"", 1),
+            good.replace(' ', "\t"),
+            good.replace('\n', "\r\n"),
+            good.replacen("namespaces", "NAMESPACES", 1),
+            format!("not a signers line \" at all\n{good}"),
+            format!("{}{good}", line("valid-before=\"20200101\"", &ours)),
+        ];
+        for text in accepted {
+            assert_eq!(
+                listing(&text, &ours, &["git", "example-release"]),
+                Listing::Listed,
+                "{text}"
+            );
+        }
     }
 }

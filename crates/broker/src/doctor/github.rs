@@ -30,6 +30,10 @@ pub(super) const NAME: &str = "github";
 /// How long GitHub has for each call.
 const CALL_LIMIT: Duration = Duration::from_secs(15);
 
+/// How long all the calls may take together, however many Apps and repositories there
+/// are. Only the revocation of the last token may still follow, for [`CALL_LIMIT`].
+const RUN_LIMIT: Duration = Duration::from_secs(120);
+
 const TRY_AGAIN: &str = "Check that this host may reach api.github.com over HTTPS and that \
      githubstatus.com reports no incident, then run doctor again.";
 
@@ -101,12 +105,7 @@ pub(super) fn nothing_to_ask() -> Check {
 
 /// Ask GitHub about everything in `keys`.
 pub(super) async fn access(keys: Keys, api: &GithubApi) -> GithubAccess {
-    access_within(keys, api, CALL_LIMIT).await
-}
-
-/// [`access`], with `limit` for each call.
-async fn access_within(keys: Keys, api: &GithubApi, limit: Duration) -> GithubAccess {
-    let mut github = Github::new(api, limit);
+    let mut github = Github::new(api);
     let mut checks = Vec::new();
     let mut unusable = |what: &str, check: &str| {
         checks.push(Check::could_not_check(

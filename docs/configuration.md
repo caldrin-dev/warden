@@ -274,10 +274,10 @@ deployment exits 7 with `--strict`.
 | `github.agents-app` | With `--check-github`, as every `github.*` check. GitHub accepts the agents' App, and its installation exists, is on the item's `owner` and is not suspended. | GitHub gave no useful answer. |
 | `github.agents-app.permissions` | The installation holds every permission in the item's `default_permissions` and `extra_permissions`. A failure names those it lacks. | `github.agents-app` did not pass. |
 | `github.agents-app.repositories` | The installation is limited to selected repositories, and covers at least one. The detail names up to ten. | `github.agents-app` did not pass, or GitHub gave no useful answer. |
-| `github.release-app` | GitHub accepts the release App, and its installation is not suspended and may write contents. | GitHub gave no useful answer, or the App has more installations than doctor reads. |
+| `github.release-app` | GitHub accepts the release App, and its installation is not suspended, may write contents and is limited to selected repositories. One that covers all repositories is a failure. | GitHub gave no useful answer, or the App has more installations than doctor reads: 100 or more, and the item names no `owner` or the owner's is not among those read. |
 | `github.release-repository` | For each repository with a release signing key: the release App is installed on it. | GitHub gave no useful answer, or `github.release-app` or `release-app` did not pass. |
-| `github.release-signers` | `docs/release-signers` on the repository's default branch lists the public half of its signing key, for tags and for the manifest's namespace. | There is no such file, as the repository may list its keys elsewhere, it cannot be read, or the key's line has options that doctor does not judge. |
-| `github.release-ruleset` | Active tag rulesets restrict creating, updating and deleting `v*` tags, and only the release App may bypass them. No such ruleset is a failure. | GitHub does not show the bypass list, which is normal: it shows it only to those who can change the ruleset. Also when a ruleset leaves out some `v*` tags, such as pre-releases, or cannot be read. Check it in the browser, as the output says. |
+| `github.release-signers` | `docs/release-signers` on the repository's default branch lists the public half of its signing key, for tags and for the manifest's namespace. | There is no such file, as the repository may list its keys elsewhere, it cannot be read, or the key's line has options that doctor does not judge or that `ssh-keygen` may refuse, such as `namespaces` without quotes. |
+| `github.release-ruleset` | Active tag rulesets restrict creating, updating and deleting `v*` tags, and nothing but the release App may bypass them. Expect no pass from an App set up as documented: GitHub hides the bypass list from it, so the best result is "could not check". No such ruleset is a failure, and so is a bypass list that GitHub does show and that is wrong. A ruleset that nobody may bypass is fine, unless it restricts creating tags, which the App has to do. | GitHub does not show the bypass list, which is normal: it shows it only to those who can change the ruleset. Also when a ruleset leaves out some `v*` tags, such as pre-releases, or cannot be read, or there are more than doctor reads (100 or more, or more than 10 active ones for tags). Check it in the browser, as the output says. |
 | `local.policy`, `local.entries`, `local.host-boundary` | Instead of `connect.*`, with `WARDEN_SECRET_BACKEND=local`. See [Checking it](local-backend.md#checking-it). | |
 | `notify` | Never. | Without `--send-test-notification`: nothing was sent. |
 | `notify.<channel>` | With the flag: the channel accepts the message. | Never. |
@@ -308,9 +308,12 @@ What doctor does and does not do:
   App, and makes installation tokens that only read, to list the agents' App's
   repositories and to read each release repository. It revokes each token after use
   and says how many it made and revoked. A run that is killed can leave one valid
-  for up to an hour.
+  for up to an hour. GitHub has 15 seconds for each call and 2 minutes for all of
+  them: what is left then is reported as not checked. Revoking a token already made
+  has 15 seconds of its own after that.
 - **`--check-github` does not check everything.** It does not say when the release
-  App has more permissions than it needs. In the signers file, it does not judge
+  App has more permissions than it needs, or is installed on a selected repository that
+  warden does not release. In the signers file, it does not judge
   the names in front of the keys, and it does not judge validity periods or
   patterns in `namespaces`: a key listed only with those is not a pass.
 - **It writes nothing to the audit log, even with a flag.** The commands that

@@ -486,7 +486,8 @@ keys of one App.
 - **Permissions**: `contents` write and `metadata` read, and no webhooks. warden asks GitHub for
   a token with exactly those two permissions, narrowed to the one repository of the release.
   No `workflows`, no `administration`, no `pull_requests`.
-- **Install it on each repository you release from**, and on no other. The broker looks the
+- **Install it on each repository you release from**, and on no other.
+  `warden-server doctor --check-github` fails when it covers all repositories. The broker looks the
   installation up for the repository when it is needed, so the item holds only `app_id` and
   `private_key` ([1Password items](1password-items.md#release-github-app)). A repository
   without it is refused when the release is asked for.
