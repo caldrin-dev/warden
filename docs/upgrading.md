@@ -8,10 +8,11 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
-## Upgrading from 0.28.0
+## Upgrading to 0.29.0
 
-This is about the release after 0.28.0. If you come from an older version, also follow
-[Upgrading to 0.28.0](#upgrading-to-0280).
+This is what changes from 0.28.0. If you come from an older version, first read
+[Upgrading to 0.28.0](#upgrading-to-0280). The steps are in [Upgrade the server](#upgrade-the-server)
+and [Upgrade the CLI](#upgrade-the-cli).
 
 - **GitHub token grants that nobody uses now end by themselves**, after 14 days, or 3 days with a
   sensitive permission. Every grant you have starts a full new count at the upgrade, so with
@@ -31,7 +32,9 @@ This is about the release after 0.28.0. If you come from an older version, also 
   GitHub token request with your passkey writes, or the new fields `methods` and `asked_methods`
   that each such approval of an API request writes. Back up warden's
   whole data directory, with warden stopped, before the upgrade. To go back, restore all of it, as
-  [Audit entries](#audit-entries) says.
+  [Audit entries](#audit-entries) says. 0.28.0 started on the newer data stops with "migration 21 was
+  previously applied but is missing in the resolved migrations". With only the database restored, it
+  refuses the newer audit log and notifies you that someone may have tampered with it.
 - The server and the CLI can be upgraded in either order. An older CLI also asks for a new grant,
   without saying that the earlier one went unused.
 

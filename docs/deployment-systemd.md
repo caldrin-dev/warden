@@ -165,7 +165,7 @@ maintainer's signature. Set `version` to the release you picked and `platform` t
 `linux-amd64` or `linux-arm64`; releases up to 0.22.0 need `publisher=pecheriere`:
 
 ```sh
-version=0.28.0
+version=0.29.0
 publisher=caldrin-dev
 platform=linux-amd64
 file="warden-server-$version-$platform.tar.gz"
