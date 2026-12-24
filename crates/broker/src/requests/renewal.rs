@@ -24,7 +24,7 @@ use super::grants::access_field;
 use super::insert::Attached;
 use super::transition::detached;
 use super::trimmed::never_granted;
-use super::{RequestError, Requests, Scope, approval_token, begin, parse, stored_view};
+use super::{RequestError, Requests, Scope, Unused, approval_token, begin, parse, stored_view};
 use crate::audit::{AuditEvent, bounded_text};
 use crate::github_app;
 use crate::notify::Doorbell;
@@ -113,14 +113,17 @@ impl OneAtATime {
 
     /// The doorbell telling the owner that `agent`'s grant ends in `left`. It names
     /// the agent and, for a GitHub token, the repositories the owner approved; no other
-    /// text the agent wrote.
+    /// text the agent wrote. `unused` says for how long nobody used it, and whether it
+    /// ends for that before `left` is over.
     fn notice(
         self,
         agent: &AgentName,
         scope: Option<&GrantScope>,
         left: &str,
+        unused: Option<Unused>,
         url: Url,
     ) -> Doorbell {
+        let unused = unused.map_or_else(String::new, |u| format!(" {}", u.said()));
         let without = match self {
             Self::CommitSigning => "this agent's commits fail once it ends",
             Self::GithubToken => {
@@ -131,13 +134,14 @@ impl OneAtATime {
             title: format!("warden: {} for {agent} ends soon", self.name()),
             message: match scope {
                 Some(scope) => format!(
-                    "{} for {} ends in {left}. Renewing takes one passkey approval; without it, \
-                     {without}.",
+                    "{} for {} ends in {left}.{unused} Renewing takes one passkey approval; \
+                     without it, {without}.",
                     self.name(),
                     scope.names()
                 ),
                 None => format!(
-                    "It ends in {left}. Renewing takes one passkey approval; without it, {without}."
+                    "It ends in {left}.{unused} Renewing takes one passkey approval; without it, \
+                     {without}."
                 ),
             },
             url,
@@ -547,7 +551,12 @@ impl Requests {
             .pop_if_empty()
             .push("grants");
         let scope = renewing_scope(row, kind)?;
-        let bell = kind.notice(&agent, scope.as_ref(), &time_left(not_after - now), url);
+        let unused = match kind {
+            OneAtATime::CommitSigning => None,
+            OneAtATime::GithubToken => self.unused_grants().await.get(&grant_id).copied(),
+        };
+        let left = time_left(not_after - now);
+        let bell = kind.notice(&agent, scope.as_ref(), &left, unused, url);
         match self.notifier.ring(&bell).await {
             Ok(channel) => {
                 sqlx::query("UPDATE grants SET renewal_noticed_at = ? WHERE id = ?")

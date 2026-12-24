@@ -2,8 +2,9 @@
 
 use super::super::super::{LiveGrant, LiveProxyCall, LiveRelaySession};
 use super::super::grants;
+use super::github_fixtures::{github_grant, scope_of};
 use super::{NOW, active_grants, id, idle, live_grants_fixture};
-use crate::requests::{FAR_FUTURE, LinkHosts};
+use crate::requests::{FAR_FUTURE, LinkHosts, Unused};
 
 #[test]
 fn the_grants_page_warns_only_while_entries_are_waiting() {
@@ -167,4 +168,49 @@ fn saved_rules_remain_visible_without_a_live_grant() {
     let html = render(&active);
     assert!(html.contains("Auto-approved"));
     assert!(html.contains("Revoke grant"));
+}
+
+#[test]
+fn a_grant_nobody_uses_says_for_how_long_and_when_it_ends() {
+    const DAY: i64 = 86_400;
+    let render = |unused| {
+        let mut grant = github_grant(10, scope_of(&[(1001, "example-owner/example-repo")]));
+        grant.unused = unused;
+        grants(&[grant], &[], &LinkHosts::default(), NOW, 0).into_string()
+    };
+    for (days, ends_in, said) in [
+        (
+            9,
+            Some(5 * DAY),
+            "Not used for 9 days. Ends in 5 days if it stays unused.",
+        ),
+        (
+            1,
+            Some(DAY),
+            "Not used for 1 day. Ends in 1 day if it stays unused.",
+        ),
+        (
+            9,
+            Some(4 * DAY + 1),
+            "Not used for 9 days. Ends in 5 days if it stays unused.",
+        ),
+        (
+            13,
+            Some(DAY - 1),
+            "Not used for 13 days. Ends within a day if it stays unused.",
+        ),
+        (
+            2,
+            Some(0),
+            "Not used for 2 days. Ends within a day if it stays unused.",
+        ),
+        (9, None, "Not used for 9 days."),
+    ] {
+        let html = render(Some(Unused { days, ends_in }));
+        assert!(
+            html.contains(&format!(r#"<p class="detail">{said}</p>"#)),
+            "{said}: {html}"
+        );
+    }
+    assert!(!render(None).contains("Not used"));
 }

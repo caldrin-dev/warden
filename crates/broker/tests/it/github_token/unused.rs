@@ -357,3 +357,34 @@ async fn a_scheduled_read_is_not_told_to_ask_for_a_new_grant() {
         assert_eq!(refused.json()["error"], said, "{target}");
     }
 }
+
+/// Access says when an unused grant ends, and the notice that it ends soon says that
+/// nobody used it, since it asks the owner to renew.
+#[tokio::test]
+async fn the_owner_sees_that_a_grant_goes_unused() {
+    for (count, on_access, in_notice) in [
+        (
+            9,
+            "Not used for 9 days. Ends in 5 days if it stays unused.",
+            " ends in 2 days. Not used for 9 days. Renewing takes ",
+        ),
+        // Unused, it ends before the time that the notice is about.
+        (
+            13,
+            "Not used for 13 days. Ends in 1 day if it stays unused.",
+            " ends in 2 days. Not used for 13 days. Ends in 1 day if it stays unused. Renewing ",
+        ),
+    ] {
+        let (broker, _, _) = counted().await;
+        assert_eq!(check(&broker, days(count)).await, 0);
+        let page = broker.get("/grants").await.body;
+        assert!(page.contains(on_access), "{page}");
+
+        broker.clock.advance(28 * DAY_SECS);
+        broker.state().requests.notify_ending_grants().await;
+        let rung = broker.capture.rung();
+        let bell = rung.iter().find(|bell| bell.title.contains("ends soon"));
+        let message = &bell.expect("a notice").message;
+        assert!(message.contains(in_notice), "{message}");
+    }
+}
