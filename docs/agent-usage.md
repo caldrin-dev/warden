@@ -307,6 +307,15 @@ stores it in the login Keychain (service `warden-broker`, account
 `<server>|<agent>`). The server URL and agent name go into the
 configuration file.
 
+macOS lets only the exact program that stored the key read it without asking.
+After an upgrade of the CLI, the first command that needs the key therefore opens
+a dialog at the Mac and waits: type the login password and choose **Always
+Allow**. Plain **Allow** covers one read, so the next command asks again. After
+2 seconds `warden` says on stderr what it waits for, and after 2 minutes it
+fails and says why. Git shows that line for a commit it signs only if signing
+fails. So upgrade when someone is at the Mac, and run `warden status` there right
+after. A [signing key](#with-a-signing-key) needs no Keychain.
+
 `WARDEN_AGENT_KEY`, when set, takes precedence over the Keychain. Fill it
 from a secret manager, never from a file in a repository. On Linux there is
 no Keychain: write the configuration file yourself and set
@@ -1509,7 +1518,7 @@ happens, so a broken hook never stops the agent.
 - `warden hook session-start` prints what `warden prime --brief` prints, then
   the owner's rules file for this machine, `agent-rules.md` next to `config.toml`
   (first 8 KiB, with a note when it was cut), and saves what the broker offered
-  in the offers cache. It keeps `prime`'s 3 second limit for the broker. Its
+  in the offers cache. It keeps `prime`'s 3 second limit. Its
   output is at most 9,500 characters, so that Claude Code adds it to the
   model's context whole. It is meant for a `SessionStart` hook.
 - `warden hook check` reads a `PreToolUse` event for a shell command on
@@ -1660,7 +1669,8 @@ Give the instructions to an agent one of these ways:
   with no shell access at session start.
 
 Both forms exit 0 whatever the broker does, so a hook never fails because of
-it, and give the broker 3 seconds in all. When the broker cannot be reached,
+it, and give reading the agent's key and the broker 3 seconds in all. When the key
+does not come in time (a Keychain dialog may be open), or the broker cannot be reached,
 does not answer within those 3 seconds, cannot read its policy, refuses the
 call, sends an answer the CLI cannot read or is too old to list what it offers,
 they print the rules without the offers and one line saying which, such as "warden: the broker cannot

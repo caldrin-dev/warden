@@ -162,6 +162,14 @@ impl Client {
         Self::new(&config.server, auth)
     }
 
+    /// The key a bearer-key agent authenticates with.
+    pub(crate) const fn bearer_key(&self) -> Option<&Zeroizing<String>> {
+        match &self.auth {
+            Auth::Bearer(key) => Some(key),
+            Auth::Device(_) | Auth::Signed(_) => None,
+        }
+    }
+
     fn url(&self, path: &str) -> Result<Url, CallError> {
         join(&self.base, path)
     }

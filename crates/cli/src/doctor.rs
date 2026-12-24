@@ -12,6 +12,8 @@
 pub(crate) mod github;
 pub(crate) mod signing;
 
+use std::cell::OnceCell;
+
 use anyhow::Error;
 use url::Url;
 use warden_broker_proto::doctor::{Check, Report};
@@ -40,6 +42,9 @@ pub(crate) trait Probes {
     /// Whether this agent's credential is available here: the signing key in
     /// the `ssh-agent`, or the bearer key.
     async fn credential(&self, config: &Config) -> Result<(), String>;
+    /// Whether the Keychain took long to give the bearer key, as when it asks someone
+    /// at the Mac first.
+    fn key_was_slow(&self) -> bool;
     /// One authenticated call to the broker.
     async fn accepted(&self, config: &Config) -> Result<(), CallError>;
     /// How git is set up to sign, as git itself reads it.
@@ -53,7 +58,21 @@ pub(crate) trait Probes {
 }
 
 /// The real probes.
-pub(crate) struct Live;
+#[derive(Default)]
+pub(crate) struct Live {
+    /// Made once, or why it cannot be: the Keychain may ask someone at the Mac for
+    /// each read of a bearer key.
+    client: OnceCell<Result<Client, String>>,
+}
+
+impl Live {
+    fn client(&self, config: &Config) -> Result<&Client, String> {
+        self.client
+            .get_or_init(|| Client::for_config(config).map_err(|e| format!("{e:#}")))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
 
 impl Probes for Live {
     fn config(&self) -> Result<Config, String> {
@@ -71,25 +90,21 @@ impl Probes for Live {
         }
         match config.signer().map_err(describe)? {
             Some(signer) => signer.check_key_loaded().await.map_err(describe),
-            None => config::agent_key(config).map(drop).map_err(describe),
+            None => self.client(config).map(drop),
         }
     }
 
+    fn key_was_slow(&self) -> bool {
+        config::key_was_slow()
+    }
+
     async fn accepted(&self, config: &Config) -> Result<(), CallError> {
-        let client =
-            Client::for_config(config).map_err(|e| CallError::Refused(format!("{e:#}")))?;
-        // The key is only here so that an echo of it can be removed: a
-        // key-signed agent has none.
-        let key = if !config.device && config.ssh_key.is_none() {
-            config::agent_key(config).ok()
-        } else {
-            None
-        };
+        let client = self.client(config).map_err(CallError::Refused)?;
         client
             .grants()
             .await
             .map(drop)
-            .map_err(|e| without_key(e, key.as_ref()))
+            .map_err(|e| without_key(e, client.bearer_key()))
     }
 
     fn git_signing(&self) -> GitSigning {
@@ -97,8 +112,7 @@ impl Probes for Live {
     }
 
     async fn signing_state(&self, config: &Config) -> Result<SigningState, CallError> {
-        let client =
-            Client::for_config(config).map_err(|e| CallError::Refused(format!("{e:#}")))?;
+        let client = self.client(config).map_err(CallError::Refused)?;
         let grant_active = client
             .grants()
             .await?
@@ -120,8 +134,7 @@ impl Probes for Live {
     }
 
     async fn github_grant(&self, config: &Config) -> Result<bool, CallError> {
-        let client =
-            Client::for_config(config).map_err(|e| CallError::Refused(format!("{e:#}")))?;
+        let client = self.client(config).map_err(CallError::Refused)?;
         Ok(github::has_grant(&client.grants().await?))
     }
 }
@@ -215,7 +228,11 @@ async fn checks(probes: &impl Probes) -> Vec<Check> {
         checks.push(protocol_check(info));
     }
     let credential = probes.credential(&config).await;
-    checks.push(credential_check(&config, credential.as_ref().err()));
+    checks.push(credential_check(
+        &config,
+        credential.as_ref().err(),
+        probes.key_was_slow(),
+    ));
     checks.push(if credential.is_ok() {
         accepted_check(&config, probes.accepted(&config).await)
     } else {
@@ -312,7 +329,7 @@ fn protocol_check(info: &InfoResponse) -> Check {
     }
 }
 
-fn credential_check(config: &Config, problem: Option<&String>) -> Check {
+fn credential_check(config: &Config, problem: Option<&String>, key_was_slow: bool) -> Check {
     let (name, available, action) = if config.device {
         (
             "device",
@@ -326,11 +343,19 @@ fn credential_check(config: &Config, problem: Option<&String>) -> Check {
             "Load the key (`ssh-add -L` lists what the agent holds), and check SSH_AUTH_SOCK or \
              --ssh-agent-socket.",
         )
+    } else if key_was_slow {
+        (
+            "bearer-key",
+            "The bearer key is available, but the Keychain took long to give it, as when it asks \
+             someone at this Mac. Unless they chose \"Always Allow\", the next command waits again.",
+            "Run doctor again with someone at this Mac, who chooses \"Always Allow\" in the dialog.",
+        )
     } else {
         (
             "bearer-key",
             "The bearer key is available.",
-            "Set WARDEN_AGENT_KEY, or on macOS run `warden login` to store it in the Keychain.",
+            "If the Keychain refused, choose \"Always Allow\" in its dialog. If there is no key, \
+             set WARDEN_AGENT_KEY, or on macOS run `warden login` to store it in the Keychain.",
         )
     };
     match problem {
@@ -438,6 +463,7 @@ mod tests {
         config: Result<Config, String>,
         info: Result<InfoResponse, CallError>,
         credential: Result<(), String>,
+        key_was_slow: bool,
         accepted: Result<(), CallError>,
         called_accepted: Cell<bool>,
     }
@@ -448,6 +474,7 @@ mod tests {
                 config: Ok(config(true)),
                 info: Ok(info(PINNED, &[PROTOCOL])),
                 credential: Ok(()),
+                key_was_slow: false,
                 accepted: Ok(()),
                 called_accepted: Cell::new(false),
             }
@@ -465,6 +492,10 @@ mod tests {
 
         fn credential(&self, _config: &Config) -> impl Future<Output = Result<(), String>> {
             ready(self.credential.clone())
+        }
+
+        fn key_was_slow(&self) -> bool {
+            self.key_was_slow
         }
 
         fn git_signing(&self) -> GitSigning {
@@ -695,6 +726,24 @@ mod tests {
         })
         .await;
         assert_eq!(status(&report, "bearer-key"), Status::Fail);
+    }
+
+    #[tokio::test]
+    async fn a_bearer_key_the_keychain_was_slow_to_give_is_reported() {
+        for (credential, expected) in [
+            (Ok(()), Status::Pass),
+            (Err("not within 120 s".to_owned()), Status::Fail),
+        ] {
+            let report = examine(&Fake {
+                config: Ok(config(false)),
+                credential,
+                key_was_slow: true,
+                ..Fake::healthy()
+            })
+            .await;
+            assert_eq!(status(&report, "bearer-key"), expected);
+            assert!(report.render(false).contains("Always Allow"));
+        }
     }
 
     #[tokio::test]
