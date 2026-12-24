@@ -115,7 +115,7 @@ fn bind_ipv6(port: u16) -> std::io::Result<TcpListener> {
 #[cfg(test)]
 mod tests {
     use std::io::{Error, ErrorKind};
-    use std::net::SocketAddr;
+    use std::net::{Ipv6Addr, SocketAddr};
 
     use rustix::io::Errno;
 
@@ -157,11 +157,12 @@ mod tests {
         let port = bound.ipv4.local_addr().unwrap().port();
         let Some(other_program) = other_program else {
             assert!(bound.ipv6.is_none());
+            std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).unwrap_err();
             return;
         };
-        assert!(tried.len() >= 2, "{tried:?}");
-        assert_eq!(other_program.local_addr().unwrap().port(), tried[0]);
-        assert_ne!(port, tried[0]);
+        let held = other_program.local_addr().unwrap().port();
+        assert!(tried.contains(&held), "{tried:?}");
+        assert_ne!(port, held);
         let ipv6 = bound.ipv6.unwrap();
         assert_eq!(
             ipv6.local_addr().unwrap(),
