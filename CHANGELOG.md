@@ -16,7 +16,7 @@ Back up warden's whole data directory, with warden stopped, before upgrading: mi
 with a sensitive permission, now ends by itself. `WARDEN_GITHUB_UNUSED_DAYS=0` turns that off. Upgrade the
 CLI on your agents' machines too: from an older one you cannot leave a repository out of a request.
 
-**Security:** you can approve only part of what an agent asks for, and forgotten GitHub access ends.
+**Security:** you can now grant just part of a GitHub token or API request, and forgotten GitHub access ends.
 Releases verify against the broker's key only.
 
 ### Added
@@ -37,7 +37,7 @@ Releases verify against the broker's key only.
   off. Only time in which the server runs counts, and existing grants get a full new count at the
   upgrade. History and the audit log say that the grant was unused, without a notification, and
   the agent is told to ask for a new one. From one day unused, Access and the ending-soon notice
-  say for how long and when the grant ends for that. Migration 0021 is one-way.
+  say how long the grant has been unused, and when it will end for that. Migration 0021 is one-way.
 
 ### Changed
 

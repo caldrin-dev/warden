@@ -32,7 +32,9 @@ and [Upgrade the CLI](#upgrade-the-cli).
   GitHub token request with your passkey writes, or the new fields `methods` and `asked_methods`
   that each such approval of an API request writes. Back up warden's
   whole data directory, with warden stopped, before the upgrade. To go back, restore all of it, as
-  [Audit entries](#audit-entries) says.
+  [Audit entries](#audit-entries) says. 0.28.0 started on the newer data stops with "migration 21 was
+  previously applied but is missing in the resolved migrations". With only the database restored, it
+  refuses the newer audit log and notifies you that someone may have tampered with it.
 - The server and the CLI can be upgraded in either order. An older CLI also asks for a new grant,
   without saying that the earlier one went unused.
 
