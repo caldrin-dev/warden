@@ -32,7 +32,7 @@ pub use commit_signing_key::{
 pub use github_app::{GithubAppKey, GithubAppProbe, GithubPermissionPolicy, GithubTokenPolicy};
 pub use listing::Listing;
 pub use local::{LocalBackend, LocalProbe};
-pub use onepassword::{CaProbe, ItemsProbe, OnePasswordConnect, VaultProbe};
+pub use onepassword::{AwsKey, AwsTarget, CaProbe, ItemsProbe, OnePasswordConnect, VaultProbe};
 pub use release_app::{ReleaseAppKey, ReleaseAppProbe};
 pub(crate) use release_signing::TAG_NAMESPACE;
 pub use release_signing::{ManifestSpec, ReleaseSigningKey, ReleaseSigningProbe, check_distinct};
@@ -289,6 +289,22 @@ impl fmt::Debug for CaKey {
 /// Source of targets, API secrets and the CA key. Always reads fresh data.
 #[async_trait]
 pub trait SecretBackend: Send + Sync + 'static {
+    /// Retrieve the sole AWS source key. Unconfigured backends have none.
+    ///
+    /// # Errors
+    /// Refuses ambiguous or unreadable credentials.
+    async fn aws_key(&self) -> Result<Option<AwsKey>, PolicyError> {
+        Ok(None)
+    }
+
+    /// Resolve a named AWS role and operator policy.
+    ///
+    /// # Errors
+    /// Refuses missing, ambiguous or malformed targets.
+    async fn aws_target(&self, name: &TargetName) -> Result<AwsTarget, PolicyError> {
+        Err(PolicyError::NotFound(name.to_string()))
+    }
+
     /// Load a dedicated Nomad ACL and TLS identity. Unsupported backends refuse.
     ///
     /// # Errors

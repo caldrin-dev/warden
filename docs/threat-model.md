@@ -86,6 +86,11 @@ never receive this credential. The controller cannot authorize another
 agent's request or retrieve upstream keys. The target user's effective SSH
 privileges include any elevation granted by the remote host.
 
+An AWS source key is long lived. Restrict it to assuming explicitly
+trusted roles. A host or vault compromise exposes those roles. Local
+session policy validation checks syntax only. AWS remains authoritative
+for the role's identity policies and any resource-based grants.
+
 For [Nomad](native-controller.md#nomad), trust the operator controlling the
 cluster, server CA and job definitions. The broker restricts each action
 to an exact namespace and job. The underlying ACL can cover a whole

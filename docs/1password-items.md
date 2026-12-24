@@ -30,7 +30,7 @@ How to create the vault, the Connect server and its token is in
 A missing or malformed field makes the request fail with an error naming the
 item and the field. A required field never falls back to a default.
 `warden-server doctor` finds such items before an agent does: its `connect.items`
-check validates every SSH target and API secret item.
+check validates SSH, API, Nomad and AWS items.
 
 ## SSH target
 
@@ -155,6 +155,39 @@ names the methods (`--methods POST`), which must be in the item's list, and
 may name a narrower `--path` under the item's prefix. List a method in the
 item only if some task needs it; the owner still sees on the approval page
 whether each request can modify.
+
+## AWS source and roles
+
+These items let the broker validate its AWS configuration. Doctor reads
+them locally through Connect. It does not contact AWS or issue credentials.
+
+Use one item tagged `warden:aws` for a dedicated IAM user with only
+`sts:AssumeRole` for the intended roles. Set the concealed fields
+`access_key_id` and `secret_access_key` and set `region` to the commercial
+STS region. A missing source with no targets leaves AWS disabled. Two
+sources or a target without a source fail the item check.
+
+Each `warden:aws-target` item names one target in its title. Use letters
+a to z, digits and hyphens, starting with a letter or digit, up to 32
+characters. Do not put another Warden tag on either kind of item.
+
+| Field | Meaning |
+| --- | --- |
+| `role_arn` | Exact commercial IAM role ARN including its path. |
+| `max_window` | One of `15m`, `30m`, `1h`, `4h`, `1d`, `7d`, `30d`. |
+| `policy` | Optional IAM session policy. Leave absent to select the role without a preset restriction. A blank policy is invalid. |
+| `custom` | Only `allow` opts into custom requests. |
+| `sensitive` | Set `yes` to force sensitive approval. Omitting the policy, using `Allow` with `NotAction`, or allowing anything beyond `sts:GetCallerIdentity` and `ec2:DescribeInstances` always counts as sensitive. |
+| `list` | Optional `full`, `name` or `hidden`. |
+| `description` | Optional single line of up to 500 bytes. |
+
+Policies use [IAM grammar](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html)
+with version `2012-10-17`. Use one statement or an array. Action names
+are data, including ones added after the broker was built. Warden checks
+structure and rejects duplicate keys, principal fields, hidden characters
+and ambiguous input. Use strings for fractional condition values. The
+input limit is 10,240 bytes and the compact form must fit 1,800 characters.
+Validation does not establish what the role or a resource policy permits.
 
 ## Nomad target
 

@@ -3,7 +3,7 @@ REVOKE ALL ON SCHEMA warden_catalog FROM PUBLIC;
 CREATE TABLE warden_catalog.entries (
     item_id TEXT PRIMARY KEY CHECK (item_id ~ '^[a-zA-Z0-9]+$'),
     vault_id TEXT NOT NULL CHECK (vault_id ~ '^[a-zA-Z0-9]+$'),
-    kind TEXT NOT NULL CHECK (kind IN ('warden:ssh-target','warden:api-secret','warden:nomad',
+    kind TEXT NOT NULL CHECK (kind IN ('warden:aws','warden:aws-target','warden:ssh-target','warden:api-secret','warden:nomad',
         'warden:ssh-ca','warden:commit-signing','warden:github-app',
         'warden:github-release-app','warden:release-signing')),
     name TEXT NOT NULL,
@@ -12,7 +12,7 @@ CREATE TABLE warden_catalog.entries (
 );
 CREATE TABLE warden_catalog.bindings (
     item_id TEXT NOT NULL REFERENCES warden_catalog.entries(item_id),
-    slot TEXT NOT NULL CHECK (slot IN ('password','private_key','credential','token','identity_pem')),
+    slot TEXT NOT NULL CHECK (slot IN ('access_key_id','secret_access_key','password','private_key','credential','token','identity_pem')),
     field_id TEXT NOT NULL CHECK (field_id ~ '^[a-zA-Z0-9_-]+$'),
     field_type TEXT NOT NULL,
     PRIMARY KEY (item_id, slot),
