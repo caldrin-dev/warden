@@ -774,7 +774,7 @@ impl SecretBackend for OnePasswordConnect {
     ) -> Result<(ApiSecretPolicy, SecretValue), PolicyError> {
         match self.agent_transport(name).await? {
             (policy, super::ApiTransport::Header(value)) => Ok((policy, value)),
-            (_, super::ApiTransport::NomadHealth(_)) => {
+            (_, super::ApiTransport::NomadHealth(_) | super::ApiTransport::NomadApi(_)) => {
                 Err(PolicyError::UnknownSecret(name.to_string()))
             }
         }

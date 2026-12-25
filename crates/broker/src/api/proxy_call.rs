@@ -296,7 +296,7 @@ async fn call(
         async {
             let failure = |e: proxy::ProxyError| Failure::Client(e.status(), e.to_string());
             match transport {
-                ApiTransport::Header(secret) => {
+                Ready::Header(secret) => {
                     let needles =
                         Needles::new(secret.expose(), &policy.format.render(secret.expose()));
                     let upstream =
@@ -306,7 +306,37 @@ async fn call(
                     drop(secret);
                     off_runtime(move || proxy::redact_response(&upstream, &needles)).await
                 }
-                ApiTransport::NomadHealth(target) => {
+                Ready::NomadApi(target, rights) => {
+                    let call = async {
+                        let secret = crate::delegate::agent_login(state, agent, &target, &rights)
+                            .await
+                            .map_err(failure)?;
+                        if usable_api_grant(state, agent, grant_id).await.is_err() {
+                            return Err(Failure::Client(
+                                StatusCode::FORBIDDEN,
+                                "grant ended".into(),
+                            ));
+                        }
+                        let needles = Needles::new(secret.expose(), secret.expose());
+                        slot.progress().connected();
+                        let upstream = proxy::client::forward_with_client(
+                            &target.client,
+                            &policy,
+                            &secret,
+                            prepared,
+                            &limits,
+                            slot.progress(),
+                        )
+                        .await
+                        .map_err(failure)?;
+                        drop(secret);
+                        off_runtime(move || proxy::redact_response(&upstream, &needles)).await
+                    };
+                    tokio::time::timeout(limits.timeout, call)
+                        .await
+                        .map_err(|_| failure(proxy::ProxyError::Timeout))?
+                }
+                Ready::NomadHealth(target) => {
                     let live = async { usable_api_grant(state, agent, grant_id).await.is_ok() };
                     let call =
                         crate::delegate::read_health(state, agent, &target, slot.progress(), live);
@@ -322,20 +352,19 @@ async fn call(
     .await
 }
 
+enum Ready {
+    Header(crate::policy::SecretValue),
+    NomadApi(Box<crate::policy::NomadTarget>, Vec<String>),
+    NomadHealth(Box<crate::policy::NomadTarget>),
+}
+
 async fn prepare_call(
     state: &AppState,
     agent: &AgentName,
     grant_id: &Id,
     grant: &ApiGrant,
     req: &ProxyRequest,
-) -> Result<
-    (
-        crate::policy::ApiSecretPolicy,
-        ApiTransport,
-        proxy::Prepared,
-    ),
-    Failure,
-> {
+) -> Result<(crate::policy::ApiSecretPolicy, Ready, proxy::Prepared), Failure> {
     let exact: bool = sqlx::query_scalar(
         "SELECT r.device_read = 1 FROM requests r JOIN grants g ON g.request_id=r.id
                  WHERE g.id=$1 AND g.agent=$2",
@@ -379,15 +408,39 @@ async fn prepare_call(
     })?;
     let policy = policy.narrowed(&scope);
     let limits = state.config.proxy;
-    let prepared = proxy::check(&policy, req, limits.max_request_bytes)
+    let mut prepared = proxy::check(&policy, req, limits.max_request_bytes)
         .map_err(|refusal| Failure::Client(StatusCode::BAD_REQUEST, refusal.to_string()))?;
-    if policy.is_provider() && invalid_get() {
+    if matches!(transport, ApiTransport::NomadHealth(_)) && invalid_get() {
         return Err(Failure::Client(
             StatusCode::FORBIDDEN,
             "provider requires an exact, empty GET".into(),
         ));
     }
-    Ok((policy, transport, prepared))
+    let ready = match transport {
+        ApiTransport::Header(value) => Ready::Header(value),
+        ApiTransport::NomadHealth(target) => Ready::NomadHealth(target),
+        ApiTransport::NomadApi(target) => {
+            let denied = || Failure::Client(StatusCode::FORBIDDEN, "invalid Nomad scope".into());
+            let (rights, path) =
+                crate::policy::NomadTarget::route(&grant.path_prefix).ok_or_else(denied)?;
+            if !target.agent_api
+                || prepared.url.path() != grant.path_prefix
+                || prepared
+                    .url
+                    .query_pairs()
+                    .any(|(key, _)| key.eq_ignore_ascii_case("token"))
+                || prepared.headers.contains_key("authorization")
+            {
+                return Err(denied());
+            }
+            prepared.url.set_path(path);
+            if prepared.url.path() != path {
+                return Err(denied());
+            }
+            Ready::NomadApi(target, rights)
+        }
+    };
+    Ok((policy, ready, prepared))
 }
 
 async fn send_call(

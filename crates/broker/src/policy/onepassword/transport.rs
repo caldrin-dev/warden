@@ -18,15 +18,20 @@ impl OnePasswordConnect {
         if let Some(summary) = nomad {
             let target_name = name.to_string().parse().map_err(|_| unknown())?;
             let target = self.read_nomad_item(&target_name, &summary.id).await?;
-            if let Some(policy) = target.health_offer(name.clone()) {
+            if let Some(policy) = target.agent_offer(name.clone()) {
                 if api.is_some() {
                     return Err(invalid(
                         name.as_str(),
                         "title",
-                        "ambiguous API and health target",
+                        "ambiguous API and Nomad target",
                     ));
                 }
-                return Ok((policy, ApiTransport::NomadHealth(Box::new(target))));
+                let transport = if target.agent_api {
+                    ApiTransport::NomadApi(Box::new(target))
+                } else {
+                    ApiTransport::NomadHealth(Box::new(target))
+                };
+                return Ok((policy, transport));
             }
         }
         let summary = api.ok_or_else(unknown)?;

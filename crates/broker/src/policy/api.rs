@@ -320,10 +320,14 @@ impl ApiSecretPolicy {
         methods: Option<&[String]>,
         path_prefix: Option<&str>,
     ) -> Result<ApiScope, String> {
-        if self.format.provider.is_some()
-            && path_prefix.is_some_and(|path| path != self.path_prefix)
-        {
-            return Err("this operation requires the exact path".into());
+        if self.is_provider() {
+            if self.path_prefix == super::nomad::API_PREFIX {
+                if path_prefix.and_then(super::NomadTarget::route).is_none() {
+                    return Err("specify Nomad policies or roles and a /v1/ API path".into());
+                }
+            } else if path_prefix.is_some_and(|path| path != self.path_prefix) {
+                return Err("this operation requires the exact path".into());
+            }
         }
         let name = &self.name;
         let mut chosen: Vec<Method> = match methods {

@@ -221,6 +221,14 @@ impl TestBroker {
     /// # Panics
     /// If any part of the setup fails.
     pub async fn with_secret_backend(backend: Arc<dyn SecretBackend>) -> Self {
+        Self::with_backend_and_budget(backend, Limits::default().proxy_calls_per_day).await
+    }
+
+    /// Test a real policy backend under a daily call limit.
+    pub async fn with_backend_and_budget(
+        backend: Arc<dyn SecretBackend>,
+        proxy_calls_per_day: u32,
+    ) -> Self {
         Self::build(
             Files::fresh().await,
             Arc::new(ManualClock::new(TEST_START)),
@@ -228,7 +236,10 @@ impl TestBroker {
                 fake: Arc::new(FakeBackend::new()),
                 asked: backend,
             },
-            Limits::default(),
+            Limits {
+                proxy_calls_per_day,
+                ..Limits::default()
+            },
             None,
         )
         .await

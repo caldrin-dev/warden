@@ -25,6 +25,8 @@ pub enum ApiTransport {
     Header(SecretValue),
     /// A fixed Nomad query returning validated names, states and counts.
     NomadHealth(Box<NomadTarget>),
+    /// Owner-approved Nomad API scope with a fresh client token per call.
+    NomadApi(Box<NomadTarget>),
 }
 pub mod onepassword;
 mod release_app;

@@ -152,6 +152,19 @@ pub async fn forward(
     progress: &Arc<CallProgress>,
 ) -> Result<Upstream, ProxyError> {
     let client = client_for(policy, limits, progress)?;
+    forward_with_client(&client, policy, secret, prepared, limits, progress).await
+}
+
+/// Use an already pinned provider client while preserving the proxy's
+/// outbound header handling, response limits and audit progress.
+pub(crate) async fn forward_with_client(
+    client: &Client,
+    policy: &ApiSecretPolicy,
+    secret: &SecretValue,
+    prepared: Prepared,
+    limits: &ProxyLimits,
+    progress: &CallProgress,
+) -> Result<Upstream, ProxyError> {
     let rendered = policy.format.render(secret.expose());
     let mut value = HeaderValue::from_str(&rendered).map_err(|_| ProxyError::Credential)?;
     value.set_sensitive(true);

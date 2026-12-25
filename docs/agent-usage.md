@@ -1395,6 +1395,26 @@ revoke <grant>` on this machine deletes it. The owner is told a few days before 
 token grant ends and can renew it from the approval UI with a passkey; otherwise the next
 call after it ends that needs a new token asks the owner again, and approving a new grant ends the old one.
 
+### Nomad API grants
+
+On a dedicated [agent-api target](1password-items.md#nomad-target), put
+the sorted, comma-separated policy and role names in one path segment.
+The rest of the path is the exact Nomad endpoint. For example, to dispatch
+a job that accepts an empty payload, request the following grant.
+
+```sh
+path=/warden/nomad/acl/policy:build,role:runner/v1/job/worker/dispatch
+warden request api scheduler --methods POST --path "$path" --for 5m --goal "Run the worker"
+warden http scheduler POST "https://scheduler.example.org:4646$path" -H 'Content-Type: application/json' -d '{}'
+```
+
+The grant permits repeated calls with the approved methods, ACL names and
+exact path for up to 15 minutes. Query parameters and payloads can vary.
+Limit namespaces and resources in Nomad. The response may include sensitive
+data. Treat a job submission grant as permission to run code. Avoid recurring
+rules for powerful operations. Use a separate agent identity for each caller
+that needs an independent approval boundary.
+
 ### Nomad workload counts
 
 A configured health target appears as an API operation. Use its name and

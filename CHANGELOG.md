@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Request Nomad API calls with a combination of policies and roles on
+  dedicated agent targets. The owner approves methods and an exact path
+  for up to 15 minutes. Health grants keep their filtered response.
+
 ## [0.32.1] - 2026-12-24
 
 ### Fixed

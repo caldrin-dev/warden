@@ -11,7 +11,7 @@ pub mod auth;
 mod catalogue;
 pub mod cli;
 mod dispatch;
-pub(crate) use dispatch::read_health;
+pub(crate) use dispatch::{agent_login, read_health};
 mod failure;
 mod intent;
 mod limit;

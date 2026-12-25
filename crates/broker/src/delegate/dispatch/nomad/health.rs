@@ -1,12 +1,12 @@
 //! A separate agent-facing operation. Nothing supplied by the caller becomes
 //! part of the Nomad URL, ACL selection or response schema.
-use super::{NomadTarget, bounded, login};
+use super::{NomadTarget, bounded};
 use crate::proxy::{CallProgress, ProxyError};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::header::HeaderValue;
 use serde::Deserialize;
 use serde_json::json;
-use warden_broker_proto::{AgentName, Id, ProxyResponse};
+use warden_broker_proto::{AgentName, ProxyResponse};
 
 #[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -53,17 +53,11 @@ pub(crate) async fn read_health(
 ) -> Result<ProxyResponse, ProxyError> {
     let policy = target.health_policy.as_ref().ok_or(ProxyError::Broken)?;
     let rights = [format!("policy:{policy}")];
-    let now = state.clock.now();
-    let claims = json!({"iss":"warden","aud":target.audience,"sub":format!("agent:{agent}"),
-        "iat":now,"exp":now.saturating_add(60),"jti":Id::random(),"rights":rights});
     let limits = state.config.proxy;
-    let request =
-        login::login_request(target, &claims, limits.timeout).map_err(|_| ProxyError::Broken)?;
     progress.connected();
-    let credential = login::receive(request, state, &rights)
-        .await
-        .map_err(|_| ProxyError::Broken)?;
-    let mut token = HeaderValue::from_str(&credential).map_err(|_| ProxyError::Broken)?;
+    let secret = super::agent_login(state, agent, target, &rights).await?;
+    let credential = secret.expose();
+    let mut token = HeaderValue::from_str(credential).map_err(|_| ProxyError::Broken)?;
     token.set_sensitive(true);
     let mut url = target.origin.clone();
     url.set_path("/v1/jobs");
