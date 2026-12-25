@@ -254,6 +254,11 @@ async fn health_returns_only_names_states_and_counts_for_fifteen_minutes() {
     for invalid in [
         Scripted::with_body(200, r#"[{"Name":"web","Status":"private"}]"#),
         Scripted::with_body(200, r#"[{"Name":"invalid\nname","Status":"dead"}]"#),
+        Scripted::with_body(200, r#"[{"Name":"bad/name","Status":"dead"}]"#),
+        Scripted::with_body(
+            200,
+            json!([{"Name":"a".repeat(257),"Status":"running"}]).to_string(),
+        ),
         Scripted::with_body(200, json!([{"Name":TOKEN,"Status":"running"}]).to_string()),
         Scripted::with_body(200, "[]").header("X-Nomad-NextToken", "next"),
     ] {

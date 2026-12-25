@@ -23,7 +23,7 @@ pub use nomad::NomadTarget;
 pub enum ApiTransport {
     /// A credential injected into an ordinary HTTP request.
     Header(SecretValue),
-    /// A fixed Nomad query returning only aggregate counters.
+    /// A fixed Nomad query returning validated names, states and counts.
     NomadHealth(Box<NomadTarget>),
 }
 pub mod onepassword;
