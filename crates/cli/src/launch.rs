@@ -156,17 +156,21 @@ impl Launch {
     async fn owns(&mut self, socket: &TcpStream) -> Result<bool> {
         let local = self.listener.local_addr()?;
         let peer = socket.peer_addr()?;
-        if socket.local_addr()? != local || !peer.ip().is_loopback() || !self.is_live()? {
-            return Ok(false);
-        }
+        ensure!(
+            socket.local_addr()? == local && peer.ip().is_loopback() && self.is_live()?,
+            "invalid launch connection"
+        );
         let client = self.child.id().context("client ended")?;
-        Ok(established(client, None, peer, local).await?
-            && established(std::process::id(), Some(socket.as_raw_fd()), local, peer).await?
-            && self.is_live()?)
+        // Query the same listener port for both the positive and negative
+        // controls. Only a verified different endpoint counts as a refusal.
+        let child_peer = established(client, None, local).await?;
+        let server_peer = established(std::process::id(), Some(socket.as_raw_fd()), local).await?;
+        ensure!(server_peer == peer && self.is_live()?, "connection changed");
+        Ok(child_peer == peer)
     }
 }
 
-async fn established(pid: u32, fd: Option<i32>, from: SocketAddr, to: SocketAddr) -> Result<bool> {
+async fn established(pid: u32, fd: Option<i32>, listener: SocketAddr) -> Result<SocketAddr> {
     let mut cmd = Command::new("/usr/sbin/lsof");
     cmd.env_clear()
         .current_dir("/")
@@ -174,25 +178,51 @@ async fn established(pid: u32, fd: Option<i32>, from: SocketAddr, to: SocketAddr
         .kill_on_drop(true)
         .args(["-anP", "-p"])
         .arg(pid.to_string())
-        .arg(format!("-i4TCP@127.0.0.1:{}", from.port()))
+        .arg(format!("-i4TCP@127.0.0.1:{}", listener.port()))
         .args(["-sTCP:ESTABLISHED", "-Fpfn"]);
     if let Some(fd) = fd {
         cmd.arg("-d").arg(fd.to_string());
     }
     let output = timeout(Duration::from_secs(2), cmd.output()).await??;
-    if !output.status.success() || !output.stderr.is_empty() {
-        return Ok(false);
-    }
+    observed_peer(&output, pid, fd, listener)
+}
+
+fn observed_peer(
+    output: &std::process::Output,
+    pid: u32,
+    fd: Option<i32>,
+    listener: SocketAddr,
+) -> Result<SocketAddr> {
+    ensure!(
+        output.status.success() && output.stderr.is_empty(),
+        "socket inspection failed"
+    );
     let fields = std::str::from_utf8(&output.stdout)?;
     let mut lines = fields.lines();
     let process = lines.next();
     let descriptor = lines
         .next()
         .and_then(|s| s.strip_prefix('f')?.parse::<i32>().ok());
-    Ok(process == Some(format!("p{pid}").as_str())
-        && descriptor.is_some_and(|n| n >= 0 && fd.is_none_or(|expected| n == expected))
-        && lines.next() == Some(format!("n{from}->{to}").as_str())
-        && lines.next().is_none())
+    ensure!(
+        process == Some(format!("p{pid}").as_str())
+            && descriptor.is_some_and(|n| n >= 0 && fd.is_none_or(|expected| n == expected)),
+        "unverified socket owner"
+    );
+    let (from, to) = lines
+        .next()
+        .and_then(|s| s.strip_prefix('n')?.split_once("->"))
+        .context("missing socket endpoints")?;
+    let (bound, remote) = if fd.is_some() { (from, to) } else { (to, from) };
+    let peer: SocketAddr = remote.parse()?;
+    ensure!(
+        lines.next().is_none()
+            && bound == listener.to_string()
+            && peer.ip() == listener.ip()
+            && peer.port() != 0
+            && peer != listener,
+        "ambiguous socket endpoints"
+    );
+    Ok(peer)
 }
 
 pub(super) async fn check() -> Result<()> {
@@ -223,4 +253,32 @@ pub(super) async fn check() -> Result<()> {
     })
     .await
     .context("local proxy check timed out")?
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{ExitStatus, Output};
+
+    #[test]
+    fn failed_or_ambiguous_inspections_cannot_pass_the_negative_control() {
+        let listener = "127.0.0.1:9000".parse().unwrap();
+        let valid = "p41\nf5\nn127.0.0.1:9001->127.0.0.1:9000\n";
+        for (status, stdout, stderr) in [
+            (256, valid, ""),
+            (0, valid, "warning"),
+            (0, "", ""),
+            (0, "p41\nf5\nnmalformed\n", ""),
+            (0, "p41\nf5\nn127.0.0.1:9001->127.0.0.1:9000\nf6\n", ""),
+            (0, "p42\nf5\nn127.0.0.1:9001->127.0.0.1:9000\n", ""),
+            (0, "p41\nf5\nn127.0.0.1:9001->127.0.0.1:9002\n", ""),
+        ] {
+            let output = Output {
+                status: ExitStatus::from_raw(status),
+                stdout: stdout.as_bytes().to_vec(),
+                stderr: stderr.as_bytes().to_vec(),
+            };
+            assert!(super::observed_peer(&output, 41, None, listener).is_err());
+        }
+    }
 }
