@@ -207,21 +207,12 @@ unchanged to preserve grants for repositories that stay with that owner.
 A missing mapping disables releases for that owner. A malformed mapping
 disables releases for all owners.
 
-Schema migrations run at the first start of a new version, in order, so you can
-move across several releases at once. They are **one-way**: an older warden
-cannot open a database that a newer one has migrated. So before every upgrade:
-
-1. Read the [changelog](../CHANGELOG.md) for every release you are moving across,
-   for breaking changes and upgrade notes.
-2. Back up warden's data, with warden stopped.
-
-Then follow the steps for your setup, which include how to roll back:
+Releases through 0.30.0 applied SQLite migrations on startup.
+For 0.31.0 follow the [offline migration](postgres.md) before starting
+the broker. Follow the deployment guide for your setup.
 
 - [Docker](deployment.md#upgrades)
 - [systemd](deployment-systemd.md#9-upgrades-and-rollback)
-
-Do not let an automatic updater upgrade warden, because it would migrate the
-database without a backup.
 
 ## Upgrade the CLI
 
@@ -424,10 +415,9 @@ systemd show it as running. So **monitor `warden-server healthcheck`**, not only
 runs. Some problems still end the server at once, such as a directory that others can write to.
 [What to do](deployment.md#if-the-database-cannot-be-opened).
 
-**Only starting the server creates a database.** The commands `warden-server agent`, `delegate`,
-`enroll`, `passkey` and `audit accept` now fail when there is none. A script that sets up a new
-installation must start the server first. A start with a wrong `WARDEN_DB_PATH`, or without its
-volume, can still create an empty database, so check both before you start the new version.
+Starting a PostgreSQL broker never creates a database. For a fresh
+installation use `init-database`. For existing state use the offline
+importer and preserve the deployment marker.
 
 **A damaged entry in the database** is rare. `doctor` does not look for one.
 
