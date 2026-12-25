@@ -1,0 +1,228 @@
+//! A launcher authenticates exclusively with its enrolled signer. No
+//! device login, bearer fallback, ambient HTTP proxy, redirects or retries.
+
+use std::time::Duration;
+
+use anyhow::{Context, Result, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use hyper::header::{HeaderName, HeaderValue};
+use reqwest::{Client, StatusCode};
+use serde::{Serialize, de::DeserializeOwned};
+use url::Url;
+use warden_broker_proto::{
+    AgentName,
+    launch::{
+        Close, Create, Entry, Execute, Reference, Register, Registered, Reply, Request, Status,
+        Transport,
+    },
+    operation::{self, Operation, Principal},
+};
+use zeroize::Zeroizing;
+
+use crate::{config::Config, sign::Signer, unix_now};
+
+pub(super) struct Broker {
+    http: Client,
+    server: Url,
+    signer: Signer,
+    agent: AgentName,
+    pub(super) registration: Register,
+}
+
+impl Broker {
+    pub(super) fn new(config: &Config, registration: Register, ca: Option<&[u8]>) -> Result<Self> {
+        ensure!(
+            !config.device && config.server.scheme() == "https",
+            "signed launcher over HTTPS required"
+        );
+        crate::config::check_root_url(&config.server)?;
+        let signer = config
+            .signer()?
+            .context("launcher requires an enrolled signing key")?;
+        let mut builder = Client::builder();
+        if let Some(pem) = ca {
+            builder = builder.tls_certs_only([reqwest::Certificate::from_pem(pem)?]);
+        }
+        let http = builder
+            .no_proxy()
+            .http1_only()
+            .retry(reqwest::retry::never())
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        Ok(Self {
+            http,
+            server: config.server.clone(),
+            signer,
+            agent: config.agent.clone(),
+            registration,
+        })
+    }
+
+    async fn post(&self, path: &str, body: &impl Serialize) -> Result<reqwest::Response> {
+        let bytes = serde_json::to_vec(body)?;
+        let signed = self.signer.sign_request("POST", path, &bytes).await?;
+        let mut req = self
+            .http
+            .post(self.server.join(path)?)
+            .header("content-type", "application/json");
+        for (name, value) in signed {
+            req = req.header(name, value);
+        }
+        let response = req
+            .body(bytes)
+            .send()
+            .await
+            .context("launcher exchange failed")?;
+        ensure!(
+            !response.headers().contains_key("content-encoding"),
+            "encoded broker response"
+        );
+        Ok(response)
+    }
+
+    async fn exchange<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T> {
+        let mut res = self.post(path, body).await?;
+        ensure!(
+            res.status() == StatusCode::OK,
+            "broker refused the launch operation"
+        );
+        let mut bytes = Zeroizing::new(Vec::new());
+        while let Some(chunk) = res.chunk().await? {
+            ensure!(
+                chunk.len() <= 2 * 1024 * 1024 - bytes.len(),
+                "broker response too large"
+            );
+            bytes.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("invalid broker response"))
+    }
+
+    pub(super) async fn register(&self) -> Result<Registered> {
+        self.exchange("/v1/launch/register", &self.registration)
+            .await
+    }
+
+    pub(super) async fn close(&self) -> Result<()> {
+        let body = Close {
+            generation: self.registration.generation.clone(),
+        };
+        let res = self.post("/v1/launch/close", &body).await?;
+        ensure!(
+            res.status() == StatusCode::NO_CONTENT,
+            "generation close unconfirmed"
+        );
+        Ok(())
+    }
+
+    pub(super) async fn approve(&self, request: &Request, end: i64) -> Result<Reference> {
+        let body = Create {
+            generation: self.registration.generation.clone(),
+            request: request.clone(),
+        };
+        let created: Entry = self.exchange("/v1/launch/create", &body).await?;
+        let reference = Reference {
+            operation_b64: created.operation_b64,
+        };
+        let op = Operation::parse(&STANDARD.decode(&reference.operation_b64)?, unix_now())?;
+        let scope = op.scope();
+        ensure!(
+            scope.audience == *self.signer.audience()
+                && scope.principal == Principal::Agent(self.agent.clone())
+                && scope.session == self.registration.session
+                && scope.generation == self.registration.generation
+                && scope.project == self.registration.project
+                && scope.repository == self.registration.repository
+                && scope.target == self.registration.target
+                && scope.end_before <= end,
+            "broker returned a different launch"
+        );
+        check(request, Some(&op))?;
+        let mut status = created.status;
+        let mut poll = tokio::time::interval(Duration::from_millis(500));
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        while status == Status::Pending {
+            poll.tick().await;
+            ensure!(unix_now() < scope.dispatch_before, "approval expired");
+            let updated: Entry = self.exchange("/v1/launch/status", &reference).await?;
+            ensure!(
+                updated.operation_b64 == reference.operation_b64,
+                "operation changed"
+            );
+            status = updated.status;
+        }
+        ensure!(status == Status::Approved, "operation not approved");
+        Ok(reference)
+    }
+
+    pub(super) fn prepare(reference: Reference, request: Request) -> Result<Execute> {
+        let op = Operation::parse(&STANDARD.decode(&reference.operation_b64)?, unix_now())?;
+        check(&request, Some(&op))?;
+        Ok(Execute {
+            operation_b64: reference.operation_b64,
+            request,
+        })
+    }
+
+    pub(super) async fn execute(&self, body: &Execute) -> Result<Reply> {
+        self.exchange("/v1/launch/use", body).await
+    }
+}
+
+pub(super) const MAX: usize = 1024 * 1024;
+
+/// Hyper groups repeated names. Sorting stably preserves the original
+/// sequence of values for each field on both paths.
+pub(super) fn canonical(mut request: Request) -> Result<Request> {
+    // Bind the transport's default just as we bind an explicit Accept.
+    if !request.headers.iter().any(|(name, _)| name == "accept") {
+        request
+            .headers
+            .push(("accept".into(), STANDARD.encode(b"*/*")));
+    }
+    check(&request, None)?;
+    request.headers.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(request)
+}
+
+fn check(request: &Request, operation: Option<&Operation>) -> Result<()> {
+    ensure!(
+        request.transport == Transport::Http,
+        "unsupported transport"
+    );
+    ensure!(request.method.len() <= 32, "method too long");
+    ensure!(request.headers.len() <= 100, "too many headers");
+    let headers: Vec<_> = request
+        .headers
+        .iter()
+        .map(|(k, v)| -> Result<_> {
+            let name = HeaderName::from_bytes(k.as_bytes())?;
+            ensure!(
+                name.as_str() == k && k != "accept-encoding",
+                "noncanonical header"
+            );
+            Ok((name, HeaderValue::from_bytes(&STANDARD.decode(v)?)?))
+        })
+        .collect::<Result<_>>()?;
+    let pairs: Vec<_> = headers.iter().map(|(name, value)| (name, value)).collect();
+    let body = Zeroizing::new(STANDARD.decode(&request.body_b64)?);
+    ensure!(body.len() <= MAX, "request body too large");
+    let target: hyper::http::uri::PathAndQuery = request.path_and_query.parse()?;
+    ensure!(
+        target.as_str() == request.path_and_query,
+        "noncanonical request target"
+    );
+    let actual = operation::Request {
+        transport: operation::Transport::Http,
+        method: &request.method.parse()?,
+        path_and_query: &target,
+        headers: &pairs,
+        body: &body,
+    };
+    match operation {
+        Some(op) => op.verify(op.scope(), actual, unix_now())?,
+        None => actual.validate()?,
+    }
+    Ok(())
+}

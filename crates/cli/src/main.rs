@@ -185,6 +185,16 @@ fn parse_failure_exit(e: &clap::Error) -> ExitCode {
 /// nothing, so not even the housekeeping runs before them, and a hook runs on
 /// every shell command, so it has to stay fast.
 const fn runs_housekeeping(cmd: &Cmd) -> bool {
+    #[cfg(target_os = "macos")]
+    if matches!(
+        cmd,
+        Cmd::Launch(_)
+            | Cmd::Request {
+                kind: RequestKind::Launch { .. }
+            }
+    ) {
+        return false;
+    }
     !matches!(
         cmd,
         Cmd::Doctor { .. } | Cmd::List { .. } | Cmd::Prime { .. } | Cmd::Hook { .. }
@@ -211,6 +221,8 @@ fn cleanup_state(now: i64) {
 
 async fn run(cmd: Cmd) -> Result<()> {
     match cmd {
+        #[cfg(target_os = "macos")]
+        Cmd::Launch(options) => launch::run(options, None).await,
         Cmd::Login {
             server,
             agent,
@@ -361,6 +373,8 @@ async fn run_hook(what: HookCmd) {
 
 async fn run_request(kind: RequestKind) -> Result<()> {
     match kind {
+        #[cfg(target_os = "macos")]
+        RequestKind::Launch { operation, options } => launch::run(options, Some(operation)).await,
         RequestKind::Ssh {
             target,
             user,

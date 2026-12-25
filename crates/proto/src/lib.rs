@@ -82,6 +82,7 @@ mod free_text;
 pub mod github_permissions;
 pub mod github_token;
 mod grant;
+pub mod launch;
 mod names;
 pub mod offers;
 pub mod operation;

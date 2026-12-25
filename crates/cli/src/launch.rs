@@ -17,7 +17,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
+mod broker;
+mod supervisor;
 mod tls;
+pub(super) use supervisor::{Options, run};
 
 // Re-exec before the runtime opens descriptors. Running this entry point
 // directly confers no authority. Only the supervisor retains a Child handle.
@@ -35,6 +38,7 @@ const PROFILE: &str = r#"
     (subpath "/private/var/db/dyld")
     (literal "/private/etc/ssl/openssl.cnf")
     (literal (param "TRUST"))
+    (literal (param "INPUT"))
     (literal "/dev/null")
     (literal "/dev/random")
     (literal "/dev/urandom")
@@ -60,6 +64,8 @@ fn isolate() -> Result<()> {
     let trust = Path::new(&args.next().context("missing launch certificate")?).canonicalize()?;
     let mut certificate = OsString::from("TRUST=");
     certificate.push(&trust);
+    let mut input = OsString::from("INPUT=");
+    input.push(std::env::var_os("WARDEN_LAUNCH_INPUT").unwrap_or_else(|| "/dev/null".into()));
     let client = args.next().context("missing client")?;
     let executable = Path::new(&client).canonicalize()?;
     let mut binding = OsString::from("CLIENT=");
@@ -71,6 +77,8 @@ fn isolate() -> Result<()> {
         .env_clear()
         .env("NOMAD_ADDR", format!("https://127.0.0.1:{port}"))
         .env("NOMAD_CACERT", &trust)
+        // Avoid a separate agent/self request for UI links.
+        .env("NOMAD_CLI_SHOW_HINTS", "false")
         .env("CURL_CA_BUNDLE", &trust)
         .env("SSL_CERT_FILE", &trust)
         .env("REQUESTS_CA_BUNDLE", &trust)
@@ -83,6 +91,8 @@ fn isolate() -> Result<()> {
         .arg(binding)
         .arg("-D")
         .arg(certificate)
+        .arg("-D")
+        .arg(input)
         .arg("-D")
         .arg(format!("RELAY=localhost:{port}"))
         .arg("-p")
@@ -125,6 +135,7 @@ impl Launch {
     pub(super) async fn spawn(
         client: &Path,
         origin: &url::Url,
+        input: &Path,
         args: impl FnOnce(SocketAddr) -> Vec<String>,
     ) -> Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -132,6 +143,7 @@ impl Launch {
         let tls = tls::Endpoint::new(origin)?;
         let child = Command::new(std::env::current_exe()?)
             .env_clear()
+            .env("WARDEN_LAUNCH_INPUT", input)
             .current_dir("/")
             .arg(CHILD)
             .arg(local.port().to_string())
@@ -139,8 +151,8 @@ impl Launch {
             .arg(client)
             .args(args(local))
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
         Ok(Self {
@@ -284,20 +296,25 @@ pub(super) async fn check() -> Result<()> {
 async fn check_route(route: tls::Route) -> Result<()> {
     timeout(Duration::from_secs(5), async {
         let origin = url::Url::parse("https://check.invalid/")?;
-        let mut launch = Launch::spawn(Path::new("/usr/bin/curl"), &origin, |local| {
-            let mut args = vec![
-                "-q".into(),
-                "--fail".into(),
-                "--max-time".into(),
-                "4".into(),
-            ];
-            if matches!(route, tls::Route::Direct) {
-                args.extend(["--noproxy".into(), "*".into(), format!("https://{local}/")]);
-            } else {
-                args.push(origin.to_string());
-            }
-            args
-        })
+        let mut launch = Launch::spawn(
+            Path::new("/usr/bin/curl"),
+            &origin,
+            Path::new("/dev/null"),
+            |local| {
+                let mut args = vec![
+                    "-q".into(),
+                    "--fail".into(),
+                    "--max-time".into(),
+                    "4".into(),
+                ];
+                if matches!(route, tls::Route::Direct) {
+                    args.extend(["--noproxy".into(), "*".into(), format!("https://{local}/")]);
+                } else {
+                    args.push(origin.to_string());
+                }
+                args
+            },
+        )
         .await?;
         let client = launch.accept_authenticated().await?;
         let outsider = TcpStream::connect(launch.listener.local_addr()?).await?;

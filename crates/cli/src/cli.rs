@@ -25,6 +25,9 @@ pub(crate) struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Cmd {
+    /// Run one enrolled tool in a local sandbox. Request approval on first use.
+    #[cfg(target_os = "macos")]
+    Launch(crate::launch::Options),
     /// Set up this machine as an agent. With --ssh-key: pin the broker's
     /// audience, check that the ssh-agent holds the key and that the broker
     /// accepts a signed call, and remember all of it (nothing secret).
@@ -317,6 +320,15 @@ pub(crate) enum SetupWhat {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum RequestKind {
+    /// Approve one exact operation before launching the enrolled tool.
+    #[cfg(target_os = "macos")]
+    Launch {
+        /// File containing the exact JSON request, with no credentials.
+        #[arg(long)]
+        operation: PathBuf,
+        #[command(flatten)]
+        options: crate::launch::Options,
+    },
     /// SSH access as a user on a target: a certificate, or for a relay
     /// target a session through the broker's relay.
     Ssh {

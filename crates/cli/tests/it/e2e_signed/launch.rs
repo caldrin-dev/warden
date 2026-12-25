@@ -1,0 +1,558 @@
+//! Real launcher, signer, sandboxed client and TLS, with a scripted broker.
+
+use super::{HANG, HttpsUpstream, SignedCli, now};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::json;
+use ssh_key::Algorithm;
+use std::{fs, path::PathBuf, process::Command};
+use warden_broker::testkit::upstream::{Gate, Scripted};
+use warden_broker_proto::{
+    launch::Register,
+    operation::{self, Operation, Scope},
+};
+
+fn setup(cli: &SignedCli, broker: &HttpsUpstream) -> PathBuf {
+    let checkout = cli.root.path().join("checkout");
+    fs::create_dir(&checkout).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/service",
+        ],
+    ] {
+        assert!(
+            Command::new("/usr/bin/git")
+                .env_clear()
+                .current_dir(&checkout)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let profile = cli.config_path().parent().unwrap().to_owned();
+    fs::create_dir_all(&profile).unwrap();
+    let ca = profile.join("ca.pem");
+    fs::write(&ca, broker.ca_pem()).unwrap();
+    let public = fs::read_to_string(&cli.public_key).unwrap();
+    let (public, _) = public.rsplit_once(' ').unwrap();
+    fs::write(cli.config_path(),format!("server = '{}'\nagent = 'build-agent'\n[ssh_key]\npublic_key = '{public}'\naudience = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n",broker.origin())).unwrap();
+    fs::write(profile.join("launch.toml"),format!("checkout = '{}'\nproject = '33333333333333333333333333333333'\nrepository = 'example/service'\ntarget = 'cluster'\nbroker_ca = '{}'\n[tools]\ncurl = '/usr/bin/curl'\n",checkout.canonicalize().unwrap().display(),ca.display())).unwrap();
+    checkout
+}
+
+fn approved(registration: Register, end: i64, scenario: Scenario) -> String {
+    let mut scope: Scope = serde_json::from_value(
+        serde_json::from_str::<serde_json::Value>(include_str!(
+            "../../../../../fuzz/seeds/proxy_operation/nomad"
+        ))
+        .unwrap()["scope"]
+            .clone(),
+    )
+    .unwrap();
+    scope.session = registration.session;
+    scope.generation = registration.generation;
+    scope.issued = now() - 1;
+    scope.dispatch_before = end;
+    scope.end_before = end;
+    scope.operation = warden_broker_proto::Id::random();
+    scope.nonce = warden_broker_proto::Id::random();
+    let a = hyper::header::HeaderName::from_static("a");
+    let b = hyper::header::HeaderName::from_static("b");
+    let one = hyper::header::HeaderValue::from_static("1");
+    let two = hyper::header::HeaderValue::from_static("2");
+    let three = hyper::header::HeaderValue::from_static("3");
+    let accept = hyper::header::ACCEPT;
+    let value = hyper::header::HeaderValue::from_static(if scenario == Scenario::Sequential {
+        "application/json"
+    } else {
+        "*/*"
+    });
+    let repeated = [(&a, &one), (&a, &three), (&accept, &value), (&b, &two)];
+    let default_headers = [(&accept, &value)];
+    let req = operation::Request {
+        method: &hyper::Method::GET,
+        transport: operation::Transport::Http,
+        path_and_query: &"/v1/jobs".parse().unwrap(),
+        headers: if scenario == Scenario::RepeatedHeaders {
+            &repeated
+        } else {
+            &default_headers
+        },
+        body: b"",
+    };
+    STANDARD.encode(Operation::bind(&scope, req, now()).unwrap().encode())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    OnDemand,
+    Changed,
+    Refused,
+    UnsafeResponse,
+    RepeatedHeaders,
+    SecondUse,
+    Sequential,
+}
+
+#[tokio::test]
+async fn launch_rejects_unregistered_tools_inputs_and_checkouts_before_registering() {
+    let cli = SignedCli::new(&warden_broker::test_keys::random_key(Algorithm::Ed25519));
+    let broker = HttpsUpstream::start().await;
+    let checkout = setup(&cli, &broker);
+    let outside = cli.config_path();
+    let checkout_link = checkout.join("outside");
+    std::os::unix::fs::symlink(outside, &checkout_link).unwrap();
+    for (dir, extra, tool) in [
+        (cli.root.path(), vec![], "curl"),
+        (checkout.as_path(), vec![], "unknown"),
+        (checkout.as_path(), vec!["--input", "outside"], "curl"),
+    ] {
+        let output = tokio::process::Command::from(cli.command())
+            .current_dir(dir)
+            .args(["launch", "--goal", "verify launch boundary"])
+            .args(extra)
+            .args(["--", tool])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(broker.received().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn device_or_bearer_profiles_cannot_register_a_launch() {
+    let cli = SignedCli::new(&warden_broker::test_keys::random_key(Algorithm::Ed25519));
+    let broker = HttpsUpstream::start().await;
+    let checkout = setup(&cli, &broker);
+    for device in [true, false] {
+        fs::write(
+            cli.config_path(),
+            format!(
+                "server = '{}'\nagent = 'build-agent'\ndevice = {device}\n",
+                broker.origin()
+            ),
+        )
+        .unwrap();
+        let output = tokio::process::Command::from(cli.command())
+            .current_dir(&checkout)
+            .env("WARDEN_AGENT_KEY", format!("wdn_{}", "a".repeat(43)))
+            .args(["launch", "--goal", "verify signed launcher", "--", "curl"])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(broker.received().is_empty());
+    }
+}
+
+fn script_result(broker: &HttpsUpstream, scenario: Scenario, operation: &str) {
+    let status = if matches!(scenario, Scenario::Refused | Scenario::RepeatedHeaders) {
+        "pending"
+    } else {
+        "approved"
+    };
+    broker.script_route(
+        "/v1/launch/create",
+        Scripted::with_body(
+            200,
+            json!({"operation_b64":operation,"status":status}).to_string(),
+        ),
+    );
+    if status == "pending" {
+        let decision = if scenario == Scenario::Refused {
+            "denied"
+        } else {
+            "approved"
+        };
+        broker.script_route(
+            "/v1/launch/status",
+            Scripted::with_body(
+                200,
+                json!({"operation_b64": operation,"status":decision}).to_string(),
+            ),
+        );
+    }
+    if !matches!(scenario, Scenario::Changed | Scenario::Refused) {
+        let headers = if scenario == Scenario::UnsafeResponse {
+            json!([["set-cookie", "YQ=="]])
+        } else {
+            json!([])
+        };
+        broker.script_route(
+            "/v1/launch/use",
+            Scripted::with_body(
+                200,
+                json!({"status":200,"headers":headers,"body_b64":"W10="}).to_string(),
+            ),
+        );
+    }
+}
+
+async fn exercise(scenario: Scenario) -> (std::process::Output, Vec<String>) {
+    let cli = SignedCli::new(&warden_broker::test_keys::random_key(Algorithm::Ed25519));
+    let broker = HttpsUpstream::start().await;
+    let checkout = setup(&cli, &broker);
+    let gate = Gate::new();
+    let end = now() + 300;
+    broker.script_route(
+        "/v1/launch/register",
+        Scripted::with_body(
+            200,
+            json!({"origin":"https://cluster.invalid","end_before":end}).to_string(),
+        )
+        .held_by(&gate),
+    );
+    let mut command = launch_command(&cli, &checkout, scenario);
+    if scenario == Scenario::OnDemand {
+        command.args(["-H", "Accept-Encoding: gzip"]);
+    }
+    let output = command.output();
+    tokio::pin!(output);
+    let received = tokio::select! {
+        result = &mut output => panic!("registration failed: {:?}",result.unwrap()),
+        req = tokio::time::timeout(HANG,wait_for_registration(&broker))=>req.unwrap(),
+    };
+    assert_eq!(received.path_and_query, "/v1/launch/register");
+    let registration: Register = serde_json::from_slice(&received.body).unwrap();
+    let operation = approved(registration.clone(), end, scenario);
+    script_result(&broker, scenario, &operation);
+    if scenario == Scenario::Sequential {
+        script_result(
+            &broker,
+            scenario,
+            &approved(registration.clone(), end, scenario),
+        );
+    }
+    broker.script_route("/v1/launch/close", Scripted::status(204));
+    gate.open();
+    let output = tokio::time::timeout(HANG, output).await.unwrap().unwrap();
+    let calls = broker.received();
+    assert!(
+        calls
+            .iter()
+            .all(|call| call.headers.contains_key("warden-signature"))
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&calls.last().unwrap().body).unwrap()["generation"],
+        registration.generation.as_str()
+    );
+    (
+        output,
+        calls.into_iter().map(|c| c.path_and_query).collect(),
+    )
+}
+
+async fn wait_for_registration(broker: &HttpsUpstream) -> warden_broker::testkit::Received {
+    let mut poll = tokio::time::interval(std::time::Duration::from_millis(5));
+    loop {
+        if let Some(first) = broker.received().first() {
+            return first.clone();
+        }
+        poll.tick().await;
+    }
+}
+
+fn launch_command(
+    cli: &SignedCli,
+    checkout: &std::path::Path,
+    scenario: Scenario,
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::from(cli.command());
+    let upfront = !matches!(scenario, Scenario::OnDemand | Scenario::Sequential);
+    if upfront {
+        let headers = if scenario == Scenario::RepeatedHeaders {
+            json!([["a", "MQ=="], ["b", "Mg=="], ["a", "Mw=="]])
+        } else {
+            json!([])
+        };
+        fs::write(checkout.join("request.json"), json!({"transport":"http","method":"GET","path_and_query":"/v1/jobs","headers":headers,"body_b64":""}).to_string()).unwrap();
+        command.arg("request");
+    }
+    command
+        .current_dir(checkout)
+        .kill_on_drop(true)
+        .args(["launch", "--goal", "list jobs"]);
+    if upfront {
+        command.args(["--operation", "request.json"]);
+    }
+    command.args([
+        "--",
+        "curl",
+        "-q",
+        "-fsS",
+        "-H",
+        if scenario == Scenario::Sequential {
+            "Accept: application/json"
+        } else {
+            "Accept:"
+        },
+        "-H",
+        "User-Agent:",
+        if scenario == Scenario::Changed {
+            "https://cluster.invalid/v1/jobs?namespace=other"
+        } else {
+            "https://cluster.invalid/v1/jobs"
+        },
+    ]);
+    if scenario == Scenario::RepeatedHeaders {
+        command.args(["-H", "A: 1", "-H", "B: 2", "-H", "A: 3"]);
+    }
+    if matches!(scenario, Scenario::SecondUse | Scenario::Sequential) {
+        command.arg("https://cluster.invalid/v1/jobs");
+    }
+    command
+}
+
+#[tokio::test]
+async fn pending_approval_keeps_interleaved_header_values_in_order() {
+    let (output, calls) = exercise(Scenario::RepeatedHeaders).await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"[]");
+    assert_eq!(
+        calls,
+        [
+            "/v1/launch/register",
+            "/v1/launch/create",
+            "/v1/launch/status",
+            "/v1/launch/use",
+            "/v1/launch/close"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn second_upfront_use_fails_without_a_second_dispatch() {
+    let (output, calls) = exercise(Scenario::SecondUse).await;
+    assert!(!output.status.success());
+    assert_eq!(
+        calls,
+        [
+            "/v1/launch/register",
+            "/v1/launch/create",
+            "/v1/launch/use",
+            "/v1/launch/close"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn sequential_requests_need_separate_approvals() {
+    let (output, calls) = exercise(Scenario::Sequential).await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"[][]");
+    assert_eq!(
+        calls,
+        [
+            "/v1/launch/register",
+            "/v1/launch/create",
+            "/v1/launch/use",
+            "/v1/launch/create",
+            "/v1/launch/use",
+            "/v1/launch/close"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn invalid_preflight_never_contacts_the_broker() {
+    let cli = SignedCli::new(&warden_broker::test_keys::random_key(Algorithm::Ed25519));
+    let broker = HttpsUpstream::start().await;
+    let checkout = setup(&cli, &broker);
+    for (name, transport, bytes, method_len) in [
+        ("x-nomad-token", "http", 0, 4),
+        ("authorization", "http", 0, 4),
+        ("user-agent", "web_socket", 0, 4),
+        ("user-agent", "http", 1_048_577, 4),
+        ("user-agent", "http", 0, 33),
+        ("user-agent", "http", 1_048_576, 32),
+    ] {
+        let mut command = launch_command(&cli, &checkout, Scenario::Changed);
+        let descriptor = json!({"transport":transport,"method":"X".repeat(method_len),"path_and_query":"/v1/jobs","headers":[[name,"YQ=="]],"body_b64":STANDARD.encode(vec![0;bytes])});
+        fs::write(checkout.join("request.json"), descriptor.to_string()).unwrap();
+        let output = command.output().await.unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        if bytes == 1_048_576 {
+            // The fixture has no scripted approval. Reaching registration
+            // proves the inclusive limit while avoiding a large upload.
+            assert_eq!(broker.received()[0].path_and_query, "/v1/launch/register");
+        } else {
+            assert!(broker.received().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn termination_closes_the_generation_and_preserves_the_primary_error() {
+    use rustix::process::{Pid, Signal, kill_process};
+    use std::process::Stdio;
+    let cli = SignedCli::new(&warden_broker::test_keys::random_key(Algorithm::Ed25519));
+    let broker = HttpsUpstream::start().await;
+    let checkout = setup(&cli, &broker);
+    let gate = Gate::new();
+    broker.script_route("/v1/launch/register", Scripted::status(200).held_by(&gate));
+    broker.script_route("/v1/launch/close", Scripted::status(503));
+    let child = launch_command(&cli, &checkout, Scenario::OnDemand)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = Pid::from_raw(child.id().unwrap().try_into().unwrap()).unwrap();
+    tokio::time::timeout(HANG, wait_for_registration(&broker))
+        .await
+        .unwrap();
+    kill_process(pid, Signal::TERM).unwrap();
+    let output = tokio::time::timeout(HANG, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.contains("terminated") && error.contains("unconfirmed"),
+        "{error}"
+    );
+    assert_eq!(
+        broker
+            .received()
+            .iter()
+            .map(|r| r.path_and_query.as_str())
+            .collect::<Vec<_>>(),
+        ["/v1/launch/register", "/v1/launch/close"]
+    );
+}
+
+#[tokio::test]
+async fn subdirectories_and_multiple_origins_are_not_checkout_identities() {
+    let cli = SignedCli::new(&warden_broker::test_keys::random_key(Algorithm::Ed25519));
+    let broker = HttpsUpstream::start().await;
+    let checkout = setup(&cli, &broker);
+    let nested = checkout.join("subdir");
+    fs::create_dir(&nested).unwrap();
+    let path = cli.config_path().with_file_name("launch.toml");
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(&path, original.replace("checkout'", "checkout/subdir'")).unwrap();
+    assert!(
+        !launch_command(&cli, &nested, Scenario::OnDemand)
+            .output()
+            .await
+            .unwrap()
+            .status
+            .success()
+    );
+    fs::write(path, original).unwrap();
+    assert!(
+        Command::new("/usr/bin/git")
+            .env_clear()
+            .current_dir(&checkout)
+            .args([
+                "config",
+                "--local",
+                "--add",
+                "remote.origin.url",
+                "https://github.com/example/service"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        !launch_command(&cli, &checkout, Scenario::OnDemand)
+            .output()
+            .await
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(broker.received().is_empty());
+}
+
+#[tokio::test]
+async fn unsupported_compression_never_requests_approval() {
+    let cli = SignedCli::new(&warden_broker::test_keys::random_key(Algorithm::Ed25519));
+    let broker = HttpsUpstream::start().await;
+    let checkout = setup(&cli, &broker);
+    for header in ["Accept-Encoding: gzip, identity;q=0", "Accept-Encoding: br"] {
+        broker.script_route(
+            "/v1/launch/register",
+            Scripted::with_body(
+                200,
+                json!({"origin":"https://cluster.invalid","end_before":now()+300}).to_string(),
+            ),
+        );
+        broker.script_route("/v1/launch/close", Scripted::status(204));
+        let mut command = launch_command(&cli, &checkout, Scenario::OnDemand);
+        let output = command.args(["-H", header]).output().await.unwrap();
+        assert!(!output.status.success());
+        let requests = broker.received();
+        assert_eq!(requests.last().unwrap().path_and_query, "/v1/launch/close");
+        assert!(
+            !requests
+                .iter()
+                .any(|req| req.path_and_query == "/v1/launch/create")
+        );
+    }
+}
+
+#[tokio::test]
+async fn ordinary_curl_delivers_only_the_approved_reply_and_closes_the_generation() {
+    let (output, calls) = exercise(Scenario::OnDemand).await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"[]");
+    assert_eq!(
+        calls,
+        [
+            "/v1/launch/register",
+            "/v1/launch/create",
+            "/v1/launch/use",
+            "/v1/launch/close"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn changed_query_cannot_spend_an_upfront_approval() {
+    let (output, calls) = exercise(Scenario::Changed).await;
+    assert!(!output.status.success() && output.stdout.is_empty());
+    assert_eq!(
+        calls,
+        [
+            "/v1/launch/register",
+            "/v1/launch/create",
+            "/v1/launch/close"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn denied_approval_cannot_reach_dispatch() {
+    let (output, calls) = exercise(Scenario::Refused).await;
+    assert!(!output.status.success() && output.stdout.is_empty());
+    assert_eq!(
+        calls,
+        [
+            "/v1/launch/register",
+            "/v1/launch/create",
+            "/v1/launch/status",
+            "/v1/launch/close"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_unapproved_response_header_withholds_the_body_without_repeating_dispatch() {
+    let (output, calls) = exercise(Scenario::UnsafeResponse).await;
+    assert!(!output.status.success() && output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("uncertain"));
+    assert_eq!(
+        calls,
+        [
+            "/v1/launch/register",
+            "/v1/launch/create",
+            "/v1/launch/use",
+            "/v1/launch/close"
+        ]
+    );
+}

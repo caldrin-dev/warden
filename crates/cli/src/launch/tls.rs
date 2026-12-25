@@ -126,7 +126,7 @@ impl Endpoint {
     }
 }
 
-fn host_matches<B>(req: &Request<B>, expected: &str) -> bool {
+pub(super) fn host_matches<B>(req: &Request<B>, expected: &str) -> bool {
     let mut hosts = req.headers().get_all(HOST).iter();
     hosts
         .next()
@@ -168,8 +168,8 @@ async fn connect(stream: TcpStream, authority: &str) -> Result<TcpStream> {
 }
 
 pub(super) struct Channel {
-    stream: TlsStream<TcpStream>,
-    expected_host: String,
+    pub(super) stream: TlsStream<TcpStream>,
+    pub(super) expected_host: String,
 }
 
 impl Channel {

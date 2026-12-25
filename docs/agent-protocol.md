@@ -9,6 +9,42 @@ The [native controller protocol](native-controller.md#wire-protocol) uses
 the same listener under `/v1/delegate`, with a distinct identity and
 one-use request records. Agent authentication and grants do not work there.
 
+The [standalone launcher](agent-usage.md#standalone-launcher) needs a
+separate broker enrollment for its signing key, project, repository and
+target. Every call is an HTTPS `POST` signed as below, with a fresh nonce
+and the pinned audience. The launcher never sends a bearer token or uses
+device authentication. It does not follow redirects or retry a dispatch.
+
+| Path | JSON request | Required response |
+|---|---|---|
+| `/v1/launch/register` | `session`, `generation`, `project`, `repository`, `target`, `goal` | 200 with `origin` and exclusive Unix deadline `end_before` |
+| `/v1/launch/create` | `generation`, `request` | 200 with `operation_b64`, `status` |
+| `/v1/launch/status` | `operation_b64` | 200 with the same `operation_b64` and updated `status` |
+| `/v1/launch/use` | `operation_b64`, `request` | 200 with filtered provider `status`, `headers`, `body_b64` |
+| `/v1/launch/close` | `generation` | 204 |
+
+All IDs are 32 lower-case hexadecimal characters. The launcher creates
+fresh session and generation IDs. `operation_b64` is the canonical
+[operation](proxy-operation.md) in standard padded base64. Only
+`approved` enables use. Poll on `pending`. Stop on `expired`, `denied`,
+`cancelled`, `revoked`, `uncertain`, `completed` or an unknown status.
+A lost response can mean the provider has already acted.
+
+The bounded HTTP request has `transport` equal to `http`, a `method`,
+an origin-form `path_and_query`, `headers` and `body_b64`. Headers in
+both directions are arrays of pairs with a lower-case name and base64
+value. Methods are limited to 32 bytes. An absent `accept` becomes
+`*/*` before approval. An explicit value, including an empty one, is
+preserved. The launcher sorts request headers by name, preserving the order
+of repeated values. For example, `a:1, b:2, a:3` binds as
+`a:1, a:3, accept:*/*, b:2`. The launcher removes a tool's
+`Accept-Encoding` only for simple lists of `gzip` or `identity`. It
+refuses other encodings and quality weights before requesting approval.
+Use standard padded base64 for all binary data. The launcher
+refuses unexpected fields and bounds responses to 2 MiB of JSON.
+Provider bodies are limited to 1 MiB. Close the generation on exit,
+failure or interruption. Expiry remains mandatory if close cannot arrive.
+
 This document is the complete client side of the warden agent API: enough
 to write a client in any language, on any machine, without reading warden's
 code. The `warden` CLI is one such client; everything it does is described
