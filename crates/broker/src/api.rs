@@ -162,6 +162,10 @@ fn launch_routes(
             "/v1/launch/create",
             agent(post(launch::create), PROXY_BODY_LIMIT),
         )
+        .route(
+            "/v1/launch/deploy",
+            agent(post(launch::deploy), PROXY_BODY_LIMIT * 2),
+        )
         .route("/v1/launch/status", agent(post(launch::status), BODY_LIMIT))
         .route(
             "/v1/launch/stream/{digest}",

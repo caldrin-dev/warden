@@ -44,6 +44,7 @@ async fn pending() -> (TestBroker, Operation) {
         operation: Id::random(),
         nonce: Id::random(),
         issued: TEST_START,
+        deployment: None,
         dispatch_before: TEST_START + 300,
         end_before: TEST_START + 900,
     };

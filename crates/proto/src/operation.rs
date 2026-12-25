@@ -72,6 +72,9 @@ pub struct Scope {
     pub destination: Digest,
     /// Effective permissions, workflow constraints and operation effects.
     pub authority: Digest,
+    /// Root descriptor digest on a plan, root operation digest on each child.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment: Option<Digest>,
     /// Permitted disclosures, including headers, errors and stream frames.
     pub output: Digest,
     pub operation: Id,
@@ -164,7 +167,11 @@ impl Request<'_> {
         self.digest().map(drop)
     }
 
-    fn digest(self) -> Result<Digest, ParseError> {
+    /// Compute the canonical request fingerprint used by deployment steps.
+    ///
+    /// # Errors
+    /// Rejects invalid requests using the same checks as operation binding.
+    pub fn digest(self) -> Result<Digest, ParseError> {
         let target = self.path_and_query.as_str();
         if self.method == Method::CONNECT
             || !target.starts_with('/')

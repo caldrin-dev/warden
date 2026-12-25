@@ -1,5 +1,9 @@
 # Security assurance case
 
+[Deployment tests](../crates/broker/tests/it/native/nomad/exchange/launch/deploy.rs)
+exercise passkey approval, mismatched plans, index enforcement, one-use
+registration, result-linked reads, independent cleanup and revocation.
+
 [Launcher integration tests](../crates/broker/tests/it/launch.rs) cover
 signed registration, rejected identity substitutions, expiry, closure
 and an outstanding audit claim. They do not establish host isolation.

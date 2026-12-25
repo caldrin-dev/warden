@@ -55,7 +55,7 @@ rustls-pki-types.workspace = true
 rustls-webpki.workspace = true
 secrecy.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha1.workspace = true
 sha2.workspace = true
 sqlx.workspace = true

@@ -81,8 +81,8 @@ async fn job_lifecycle_discloses_operational_fields_without_specs_or_warnings() 
             Method::GET,
             "jobs",
             // warden-wnic.2: Multiregion is a configuration even on job stubs.
-            json!([{"ID":"demo","Meta":{"key":TOKEN},"Periodic":true,"ParameterizedJob":false,"Multiregion":{"Regions":[{"Name":"west","Meta":{"key":TOKEN}}]}}]),
-            json!([{"ID":"demo","Periodic":true,"ParameterizedJob":false}]),
+            json!([{"ID":"demo","JobSummary":{"Namespace":"default"},"Meta":{"key":TOKEN},"Periodic":true,"ParameterizedJob":false,"Multiregion":{"Regions":[{"Name":"west","Meta":{"key":TOKEN}}]}}]),
+            json!([{"ID":"demo","JobSummary":{"Namespace":"default"},"Periodic":true,"ParameterizedJob":false}]),
         ),
         (
             Method::GET,

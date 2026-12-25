@@ -7,6 +7,7 @@ use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::testkit::{HttpsUpstream, TEST_START, TestBroker, TestResponse};
 use warden_broker_proto::{Id, operation::Operation};
 
+mod deploy;
 mod streaming;
 
 struct Fixture {

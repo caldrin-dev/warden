@@ -214,6 +214,59 @@ impl<'a> Ledger<'a> {
         Ok(())
     }
 
+    pub(crate) async fn workflow_live(self, step: &crate::api::launch::Step) -> Result<(), Error> {
+        let mut db = self.0.pool.acquire().await?;
+        self.check(&mut db, step.root(), "completed").await
+    }
+
+    // Only the broker's reviewed plan can construct a Step. Losing the
+    // in-memory provenance on restart makes continuation impossible.
+    pub(crate) async fn approve_step(
+        self,
+        op: &Operation,
+        step: &crate::api::launch::Step,
+    ) -> Result<(), Error> {
+        let scope = op.scope();
+        let root = step.root().scope();
+        if root.deployment.is_none()
+            || scope.deployment != Some(step.root().digest())
+            || scope.generation != root.generation
+            || scope.session != root.session
+            || scope.project != root.project
+            || scope.repository != root.repository
+            || scope.principal != root.principal
+            || scope.target != root.target
+            || scope.provider != root.provider
+            || scope.destination != root.destination
+            || scope.issued < root.issued
+            || scope.end_before > root.end_before
+        {
+            return Err(Error::Refused);
+        }
+        let mut tx = begin(&self.0.pool).await?;
+        self.check(&mut tx, step.root(), "completed").await?;
+        self.check(&mut tx, op, "pending").await?;
+        let now = self.now()?;
+        let key: String = sqlx::query_scalar(
+            "UPDATE proxy_operations child
+            SET phase='approving',changed=$1,passkey_id=parent.passkey_id,parent=parent.operation
+            FROM proxy_operations parent
+            WHERE child.operation=$2 AND child.phase='pending' AND NOT child.stopped
+            AND parent.operation=$3 AND parent.phase='completed' AND NOT parent.stopped
+            RETURNING child.passkey_id",
+        )
+        .bind(now)
+        .bind(scope.operation.as_str())
+        .bind(root.operation.as_str())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Error::Refused)?;
+        let outcome = format!("deployment-approved/{}", step.root().digest());
+        self.record(tx, event(op, &outcome, Some(key)), now, true)
+            .await?;
+        self.advance(op, "approving", "approved", None).await
+    }
+
     /// Start an owner ceremony for the exact operation reviewed.
     ///
     /// # Errors
@@ -311,17 +364,33 @@ impl<'a> Ledger<'a> {
             "UPDATE proxy_operations SET stopped=true, changed=$1,
             phase=CASE WHEN phase='consumed' THEN phase ELSE $2 END
             WHERE operation=$3 AND digest=$4 AND envelope=$5 AND NOT stopped
-            AND (phase IN ('pending','approving') OR ($2!='denied' AND phase IN ('approved','consumed')))",
+            AND (phase IN ('pending','approving') OR ($2!='denied' AND phase IN ('approved','consumed'))
+            OR ($6 AND $2='revoked' AND phase='completed'))",
         )
         .bind(now)
         .bind(reason)
         .bind(op.scope().operation.as_str())
         .bind(op.digest().as_str())
         .bind(op.encode())
+        .bind(op.scope().deployment.is_some())
         .execute(&mut *tx)
         .await?;
         if updated.rows_affected() != 1 {
             return Err(Error::Refused);
+        }
+        // The same schema write lock protects approve_step and every
+        // advance. Either the new child is stopped by this transaction,
+        // or it sees a stopped root before it can enter approving.
+        if reason == "revoked" && op.scope().deployment.is_some() {
+            sqlx::query(
+                "UPDATE proxy_operations SET stopped=true, changed=$1,
+                phase=CASE WHEN phase='consumed' THEN phase ELSE 'revoked' END
+                WHERE parent=$2 AND NOT stopped AND phase IN ('approving','approved','consumed')",
+            )
+            .bind(now)
+            .bind(op.scope().operation.as_str())
+            .execute(&mut *tx)
+            .await?;
         }
         self.record(tx, event(op, reason, None), now, false).await
     }

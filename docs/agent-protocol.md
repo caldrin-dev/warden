@@ -19,6 +19,7 @@ device authentication. It does not follow redirects or retry a dispatch.
 |---|---|---|
 | `/v1/launch/register` | `session`, `generation`, `project`, `repository`, `target`, `goal` | 200 with `origin` and exclusive Unix deadline `end_before` |
 | `/v1/launch/create` | `generation`, `request` | 200 with `operation_b64`, `status` |
+| `/v1/launch/deploy` | `generation`, `plan`, `run`, optional `logs` | 200 with plan `operation_b64`, `status` |
 | `/v1/launch/status` | `operation_b64` | 200 with the same `operation_b64` and updated `status` |
 | `/v1/launch/use` | `operation_b64`, `request` | 200 with filtered provider `status`, `headers`, `body_b64` |
 | `/v1/launch/close` | `generation` | 204 |
@@ -672,7 +673,20 @@ can close its own launch after policy removal while its key remains enrolled.
 
 Use the [wire types](../crates/proto/src/launch.rs). HTTP 200 carries
 the following results. The signed outer body limit is 2 MiB for create
-and use, 16 KiB for status and cancel.
+and use, 4 MiB for deploy and 16 KiB for status and cancel.
+
+- `POST /v1/launch/deploy` starts one [deployment](proxy-operation.md#approved-deployments).
+  The plan and run each have the same format as a create request's
+  `request`. Optional `logs` specifies `task` and `stream` (stdout or stderr).
+  Verify the plan envelope against the captured plan and verify
+  `scope.deployment` against `Deploy::digest()`. The digest is SHA-256
+  over `warden-nomad-deploy-v1` followed by one zero byte and the compact
+  JSON serialization of the wire struct in declaration order, including
+  null for absent logs. Poll and use the plan as usual. For the exact
+  registration and bounded reads, call create and require `approved`
+  and `scope.deployment` equal to the plan operation digest. Each step is
+  spent independently. A cleanup request is outside the deployment and
+  requires an ordinary approval with no deployment field.
 
 - `POST /v1/launch/create` takes `generation` and `request`. The request
   includes `transport` (`http`), `method`, exact `path_and_query`, `headers`
@@ -684,7 +698,7 @@ and use, 16 KiB for status and cancel.
   Omit `accept-encoding`, `sec-websocket-*`
   and [reserved headers](proxy-operation.md#request-and-operation-hashes).
   All base64 uses standard padding. The result contains `operation_b64`
-  and `status`. The broker independently notifies the owner. The launcher
+  and `status`. Except for approved deployment steps, the broker independently notifies the owner. The launcher
   must verify the returned [operation](proxy-operation.md) against the
   registered context and actual bytes before polling.
 - `POST /v1/launch/status` and `POST /v1/launch/cancel` take only

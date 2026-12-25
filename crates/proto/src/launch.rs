@@ -47,6 +47,40 @@ pub struct Create {
     pub request: Request,
 }
 
+/// Exact preflight and registration bytes captured by one supervisor.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Deploy {
+    pub generation: Id,
+    pub plan: Request,
+    pub run: Request,
+    pub logs: Option<Log>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Log {
+    pub task: String,
+    pub stream: String,
+}
+
+impl Deploy {
+    /// Commit to both captured requests, the launch and optional log access.
+    ///
+    /// # Errors
+    /// Refuse an unencodable descriptor.
+    pub fn digest(&self) -> Result<crate::operation::Digest, crate::ParseError> {
+        use sha2::{Digest as _, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(b"warden-nomad-deploy-v1\0");
+        hash.update(
+            serde_json::to_vec(self)
+                .map_err(|_| crate::ParseError::new("deployment", "invalid descriptor"))?,
+        );
+        hex::encode(hash.finalize()).parse()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {

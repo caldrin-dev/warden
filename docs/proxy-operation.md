@@ -109,6 +109,44 @@ The adapter checks live authority before each output and exec input.
 An interrupted session cannot prove whether a task command finished.
 No credential renewal or automatic reconnect occurs.
 
+## Approved deployments
+
+A [deployment request](agent-protocol.md#launcher-operations) covers one
+specific plan and registration. The launcher captures both before
+approval. The broker shows both bodies, requires identical serialized
+`Job` objects and pins the whole descriptor to the owner's passkey
+decision. It accepts only a PUT plan with diff enabled and a PUT to
+`/v1/jobs` with `EnforceIndex` true in the default namespace and global
+region. Zero is the create-only index. A mismatched job ID or index,
+placement failure or lost plan result cannot authorize registration.
+Nomad checks the same index at registration to protect against a change
+after planning. Capacity can still change.
+
+For up to five minutes from proposal, the same launch can spend up to
+24 reads including optional log access. The broker accepts only evaluation
+IDs from the registration and subsequent matching evaluations, deployments
+from those evaluations and allocations from their allocation lists.
+It checks job identity and index where available. At most one non-following
+stdout or stderr log is allowed, on the selected task of the first allocation
+in a returned evaluation allocation list. If that allocation lacks the task,
+log access may fail. Logs can contain secrets. Exec, unrelated requests and further
+writes are outside this decision.
+
+Every step has its own nonce, request commitment, audit and durable
+single-use record. The launcher cannot supply a parent digest to claim
+access. The broker retains result IDs in memory, expires them with the
+decision and rechecks the root on every child dispatch. Return to the
+original review link to revoke outstanding steps in one transaction.
+Consumed steps retain their uncertain outcome. Closing the launch or
+restarting the broker ends access.
+
+Cleanup uses separate owner approvals. Nomad stop cannot atomically
+compare a job index. A replacement with the same ID could be removed.
+The only saved cross-project exception described here is the existing
+[filtered health rule](agent-usage.md#nomad-workload-counts). It requires
+explicit owner enrollment and a separate client identity, caps grants at
+15 minutes and provides no deployment authority.
+
 ## Broker obligations
 
 1. Authenticate the agent or delegate. Verify the launch, generation and
@@ -146,7 +184,8 @@ in broker memory. A broker restart invalidates outstanding challenges.
 
 The broker serializes approval, cancellation, revocation, generation
 closure and consumption with principal changes. A pending operation
-needs its own passkey decision even for a delegate. The adapter supplies
+needs its own passkey decision unless the broker derives a step of an
+approved deployment. The adapter supplies
 current authority and destination policy at consumption and throughout
 the supervised exchange. It must cancel a disconnected request and close
 the generation on exit. Each transition commits together with a queued
