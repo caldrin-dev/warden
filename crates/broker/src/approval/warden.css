@@ -36,6 +36,7 @@ display:flex;flex-direction:column;gap:14px}
 .who{font-size:17px;font-weight:600}
 .field>*{overflow-wrap:anywhere}
 .field code{word-break:normal}
+.field .request-bytes{white-space:pre-wrap}
 /* Text an agent wrote, in a box of its own: stacked marks stop at its edges instead of drawing over the lines around it. */
 .said{display:inline-block;max-width:100%;overflow:clip;vertical-align:top}
 a{color:var(--primary)}

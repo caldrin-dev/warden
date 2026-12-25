@@ -39,6 +39,7 @@ mod choose;
 mod decision;
 mod github_token;
 pub(crate) mod grant;
+mod operation;
 pub mod pages;
 pub mod passkeys;
 mod pending;
@@ -103,12 +104,17 @@ const REVOKED_BY_OWNER: &str = "owner";
 pub fn router(state: AppState) -> Router {
     // These only end access, so an unusable clock does not stop them.
     let ending = Router::new()
+        .route("/operation/{token}/deny", post(operation::deny))
+        .route("/operation/{token}/revoke", post(operation::revoke))
         .route("/approve/{token}/deny", post(deny))
         .route("/pending/{id}/deny", post(pending::deny))
         .route("/grants/{id}/revoke", post(revoke_grant))
         .route("/automatic/{id}/pause", post(automatic::pause))
         .route("/automatic/{id}/delete", post(automatic::delete));
     Router::new()
+        .route("/operation/{token}", get(operation::page))
+        .route("/operation/{token}/begin", post(operation::begin))
+        .route("/operation/{token}/finish", post(operation::finish))
         .route("/approve/{token}", get(approve_page))
         .route("/approve/{token}/choose", get(choose::page))
         .route("/approve/{token}/begin", post(approve_begin))

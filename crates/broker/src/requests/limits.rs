@@ -47,13 +47,17 @@ const AUDIT_EVERY_SECS: i64 = 60;
 /// Least time between notices to the owner about one agent, in seconds.
 const NOTICE_EVERY_SECS: i64 = 3600;
 
-/// The requests of an agent (`$1`) still pending at `$3`, newest first, from
-/// `$2` on (the oldest a pending request can be). `$4` skips to the one that
-/// is at the limit, which is found through the index without counting.
+/// Count only the agent's unexpired, indexed launcher reservations. A
+/// reservation precedes its ledger row. Use the remaining capacity to
+/// seek directly into the ordinary pending index without sorting history.
 const PENDING_AT_LIMIT: &str = "\
-    SELECT expires_at FROM requests \
+    WITH reviews AS (SELECT count(*) AS held, min(c.proxy_deadline) AS earliest FROM automatic_checks c \
+    LEFT JOIN proxy_operations o ON o.operation=c.proxy_operation \
+    WHERE c.agent=$1 AND c.proxy_deadline > $3 \
+    AND (o.operation IS NULL OR o.phase IN ('pending','approving'))) \
+    SELECT CASE WHEN held > $4 THEN earliest ELSE (SELECT LEAST(earliest, expires_at) FROM requests \
     WHERE agent = $1 AND created_at > $2 AND status = 'pending' AND expires_at > $3 \
-    ORDER BY created_at DESC LIMIT 1 OFFSET $4";
+    ORDER BY created_at DESC LIMIT 1 OFFSET ($4 - held)) END AS expires_at FROM reviews";
 
 /// The requests of an agent (`$1`) made after `$2` and up to now (`$4`), newest first.
 /// `$3` skips to the one that is at the limit, which is found through the indexes
@@ -102,8 +106,9 @@ pub(super) enum Place {
 
 /// What a place is taken for.
 #[derive(Debug, Clone, Copy)]
-enum Allowance {
+enum Allowance<'a> {
     Requests,
+    Proxy { operation: &'a str, deadline: i64 },
     Mints,
 }
 
@@ -261,10 +266,9 @@ async fn check_pending(
         .bind(now - PENDING_TTL_SECS)
         .bind(now)
         .bind(i64::from(limits.max_pending) - 1)
-        .fetch_optional(&mut *conn)
+        .fetch_one(&mut *conn)
         .await?;
-    if let Some(row) = pending {
-        let expires_at: i64 = row.try_get("expires_at")?;
+    if let Some(expires_at) = pending.try_get::<Option<i64>, _>("expires_at")? {
         // Not capped at the pending time: a pending request dated ahead of a
         // clock set back really is pending until then, and the agent is told
         // so. It can cancel one to free a slot at once.
@@ -386,10 +390,33 @@ impl Requests {
         self.reserve(agent, Allowance::Mints).await
     }
 
+    /// Reserve both limits before a launcher can read the catalog. Retain
+    /// the rate charge even when notification fails or the owner declines.
+    pub(crate) async fn reserve_review(
+        &self,
+        agent: &AgentName,
+        operation: &str,
+        deadline: i64,
+    ) -> Result<(), RequestError> {
+        let taken = self
+            .reserve(
+                agent,
+                Allowance::Proxy {
+                    operation,
+                    deadline,
+                },
+            )
+            .await;
+        if let Err(RequestError::Limited(refusal)) = &taken {
+            self.record_refusal(agent, *refusal).await;
+        }
+        taken.map(|_| ())
+    }
+
     async fn reserve(
         &self,
         agent: &AgentName,
-        allowance: Allowance,
+        allowance: Allowance<'_>,
     ) -> Result<Place, RequestError> {
         // Checked here so that a refused request writes nothing and waits for no lock;
         // the transaction that takes the place checks again.
@@ -402,25 +429,35 @@ impl Requests {
         self.check_room(&mut tx, agent, allowance, now).await?;
         // Places dated ahead of the clock (it was set back) go too: nothing else
         // deletes them, as they do not count.
-        sqlx::query("DELETE FROM automatic_checks WHERE agent = $1 AND (abs(started_at) <= $2 OR abs(started_at) > $3)")
+        sqlx::query("DELETE FROM automatic_checks WHERE agent = $1 AND (abs(started_at) <= $2 OR abs(started_at) > $3)
+                    AND (proxy_deadline IS NULL OR proxy_deadline <= $3)")
             .bind(agent.as_str())
             .bind(now.saturating_sub(i64::from(self.limits.window_secs)))
             .bind(now)
             .execute(&mut *tx)
             .await?;
+        let (operation, deadline) = match allowance {
+            Allowance::Proxy {
+                operation,
+                deadline,
+            } => (Some(operation), Some(deadline)),
+            _ => (None, None),
+        };
         let row = sqlx::query_scalar(
-            "INSERT INTO automatic_checks (agent, started_at) VALUES ($1, $2) RETURNING rowid",
+            "INSERT INTO automatic_checks (agent, started_at, proxy_operation, proxy_deadline) VALUES ($1, $2,$3,$4) RETURNING rowid",
         )
         .bind(agent.as_str())
         .bind(match allowance {
-            Allowance::Requests => now,
+            Allowance::Requests | Allowance::Proxy{..} => now,
             Allowance::Mints => -now,
         })
+        .bind(operation)
+        .bind(deadline)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(match allowance {
-            Allowance::Requests => Place::Request { row, taken_at: now },
+            Allowance::Requests | Allowance::Proxy { .. } => Place::Request { row, taken_at: now },
             Allowance::Mints => Place::Mint,
         })
     }
@@ -430,11 +467,11 @@ impl Requests {
         &self,
         conn: &mut PgConnection,
         agent: &AgentName,
-        allowance: Allowance,
+        allowance: Allowance<'_>,
         now: i64,
     ) -> Result<(), RequestError> {
         match allowance {
-            Allowance::Requests => {
+            Allowance::Requests | Allowance::Proxy { .. } => {
                 check_pending(conn, &self.limits, agent, now).await?;
                 check_new(conn, &self.limits, agent, Asker::Agent(None), now).await
             }

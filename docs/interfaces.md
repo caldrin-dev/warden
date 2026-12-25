@@ -27,6 +27,7 @@ specified. Interfaces with a reference of their own are linked, not repeated.
 | Interface | Who uses it | Reference |
 |---|---|---|
 | Signed launch registration and closure | Enrolled trusted host launcher | [Launcher protocol](agent-protocol.md#trusted-launcher-registration) |
+| Signed `POST /v1/launch/{create,status,cancel,use}` | Enrolled launcher for this generation | [Launcher operations](agent-protocol.md#launcher-operations) |
 | Agent API (HTTPS, through Serve), including `GET /v1/offers` (what an agent may request, with the default and extra GitHub permissions), `GET /v1/offers/repository/{owner}/{name}` (account-specific GitHub permissions and whether GitHub tokens, commit signing and releases work for one repository) and the release steps `POST /v1/release/{tag,manifest,publish}` | Agents | [Agent protocol](agent-protocol.md), a complete specification with test vectors |
 | SSH relay (SSH, through a Serve TCP forward) | Agents | [Below](#ssh-relay), and [using a relay grant](agent-protocol.md#relay-grants-kindrelay) |
 | Approval UI (HTTPS, through Serve) | The owner's browser | [Below](#approval-ui) |
@@ -85,6 +86,10 @@ stable API for other clients. The code is in
 
 | Route | Body | What it does |
 |---|---|---|
+| `GET /operation/{token}` | | Shows the proposed operation, effective scope, effects, output and decision state. |
+| `POST /operation/{token}/begin` | `{"target"}` | Starts a passkey challenge bound to the displayed full operation digest. |
+| `POST /operation/{token}/finish` | `{"ceremony","credential"}` | Confirms one use after checking the live launch and destination. |
+| `POST /operation/{token}/{deny,revoke}` | `{}` | Denies a pending operation or stops remaining access. |
 | `GET /approve/{token}` | | The approval page for a pending request. With `?trim=1&r=<repository id>&p=<name:level>`, `r` and `p` once for each item to keep, the page of that part of a GitHub token request. For an API request it is `?trim=1&m=<method>`, `m` once for each method to keep. 400 if those are malformed, name anything that was not asked for, or keep too little: no repository, no permission besides `metadata:read`, or no method. For a GitHub token request, 409 while a live grant of its agent cannot be read: the page then names the grant and can only deny. |
 | `GET /approve/{token}/choose` | | The page to choose what to keep of a GitHub token or API request, a plain form that leads to the page above. Approves nothing. 400 if the request has nothing to choose from. |
 | `POST /approve/{token}/begin` | `{"window","target","keep"}`: the chosen window, and the destination digest the page showed. `keep` is optional and only for a GitHub token or API request: `{"repositories","permissions"}`, the ids and the `name:level` entries to grant, or for an API request those two empty and `methods`, when that is less than was asked | Starts a passkey ceremony bound to the request and the duration the owner chose. An invalid duration outside `1m` through `365d` returns 400. A changed destination returns 409, and so does a `keep` other than the page's. One that names anything the request did not ask for, or keeps too little, returns 400. |

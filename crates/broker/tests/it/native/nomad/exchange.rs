@@ -16,6 +16,8 @@ use warden_broker_proto::{
 };
 use webauthn_authenticator_rs::WebauthnAuthenticator as _;
 
+mod launch;
+
 fn jobs(path: &PathAndQuery) -> Request<'_> {
     Request {
         transport: Transport::Http,

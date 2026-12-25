@@ -31,8 +31,14 @@ and the region from the query or outer request.
 The initial HTTP response policy returns status only. A bodyless job
 list or single job GET also permits the numeric Nomad index. Error
 bodies, login credentials and other headers stay inside the broker.
-The adapter has no independent network listener. Handlers must still
-verify launch identity and owner approval as described below.
+The [launcher routes](agent-protocol.md#launcher-operations) verify
+launch identity and bind the decision to the operation shown on the
+owner listener. Open the private notification link to approve, deny
+or revoke. No reusable grant is created. There is no automatic rule.
+Keep the link to check the outcome during the operation window.
+Only the broker process that prepared a review can finish it. At most
+128 reviews and 16 MiB of escaped request details are retained at once.
+The clock sweep removes expired reviews. The audit ledger survives.
 
 ## Broker obligations
 
@@ -64,7 +70,7 @@ verify launch identity and owner approval as described below.
 ## Broker lifecycle
 
 The [broker ledger](../crates/broker/src/operation.rs) is an internal
-service. It adds no network routes. Only an authenticated owner handler
+service behind the launcher and owner routes. Only an authenticated owner handler
 may begin an approval, verify the resulting assertion or deny or revoke
 access. The passkey challenge is single-use and bound to the full digest
 in broker memory. A broker restart invalidates outstanding challenges.

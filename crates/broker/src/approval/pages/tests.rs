@@ -539,6 +539,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(wrong_clock_page::wrong_clock_pages())
         .chain([history_page::damaged_page()])
         .chain(damaged_page::damaged_pages())
+        .chain(operation_pages())
         .chain([(
             "unreadable-grant",
             unreadable_grant(
@@ -546,6 +547,36 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
                  Nothing was done. Revoke it on Access first.",
             ),
         )])
+}
+
+fn operation_pages() -> [(&'static str, Html); 2] {
+    let operation = warden_broker_proto::operation::Operation::parse(
+        include_str!("../../../../../fuzz/seeds/proxy_operation/nomad")
+            .trim()
+            .as_bytes(),
+        1_700_000_001,
+    )
+    .unwrap();
+    let review = super::operation::View {
+        agent: &agent("build-agent"),
+        goal: &Goal::try_from("Check the build queue".to_owned()).unwrap(),
+        op: &operation,
+        origin: "https://cluster.example:4646",
+        line: "GET /v1/jobs?namespace=build",
+        details: "accept: application/json\nBody: ",
+        effects: "Read job metadata with management access.",
+        disclosure: "HTTP status and numeric Nomad index only.",
+    };
+    [
+        (
+            "approve-operation",
+            super::operation::render(&review, crate::operation::Status::Pending, 1_700_000_001),
+        ),
+        (
+            "approved-operation",
+            super::operation::render(&review, crate::operation::Status::Approved, 1_700_000_001),
+        ),
+    ]
 }
 
 /// Every page with fixture data, named for the screenshot script.

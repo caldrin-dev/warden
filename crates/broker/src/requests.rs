@@ -456,6 +456,7 @@ pub struct Requests {
     /// Token calls per agent that the device cache may answer.
     token_calls: Arc<AgentPeriods>,
     pub(crate) device_tokens: Arc<device_tokens::Cache>,
+    pub(crate) reviews: Arc<crate::api::launch::Reviews>,
     /// Failed rule checks for permissions without a GitHub refusal record.
     automatic_refusals: Arc<Throttle<AgentName, u64>>,
     /// What has been recorded of refusals to sign.
@@ -611,6 +612,7 @@ impl Requests {
             github_unused_days: UNUSED_DAYS,
             token_calls: Arc::new(github_token::token_calls()),
             device_tokens: Arc::default(),
+            reviews: Arc::default(),
             automatic_refusals,
             signing_refusals,
             github_refusals,
@@ -664,6 +666,24 @@ impl Requests {
     /// Now, by this service's clock (Unix seconds).
     pub(crate) fn now(&self) -> i64 {
         self.clock.now()
+    }
+
+    pub(crate) async fn ring_operation(&self, token: &str) -> bool {
+        let mut url = self.public_url.clone();
+        {
+            let Ok(mut path) = url.path_segments_mut() else {
+                return false;
+            };
+            path.pop_if_empty().extend(["operation", token]);
+        }
+        self.notifier
+            .ring(&crate::notify::Doorbell {
+                title: "Review a Nomad operation".into(),
+                message: "Check the request and its effects before approving one use.".into(),
+                url,
+            })
+            .await
+            .is_ok()
     }
 
     /// Where agents reach the relay, if it is configured.

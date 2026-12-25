@@ -112,7 +112,9 @@ Existing deployments apply [0004_launches.sql](../crates/broker/postgres/0004_la
 after the operation tables, in the same private state schema and stopped
 maintenance window. Grant the service role SELECT on `proxy_launcher_policy`
 and SELECT, INSERT and UPDATE of only the two deadline columns on
-`proxy_launches`. New installations use the grants above.
+`proxy_launches`. Also apply [0005_review_limits.sql](../crates/broker/postgres/0005_review_limits.sql)
+in that schema before starting the broker. The service's existing access
+to `automatic_checks` covers the new columns. New installations use the grants above.
 
 The offline operator enrolls a dedicated [signing key](agent-protocol.md#2-enrollment)
 for the trusted launcher. Check the public key fingerprint against the

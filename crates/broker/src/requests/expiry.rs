@@ -63,6 +63,9 @@ impl Requests {
     /// # Errors
     /// Storage or audit failures.
     pub async fn sweep_expired(&self) -> Result<u64, RequestError> {
+        if let Some(now) = self.clock.usable_now() {
+            self.reviews.expire(now);
+        }
         crate::delegate::expire(&self.pool, self.clock.as_ref()).await?;
         let expired = self.expire_due(Scope::All).await?;
         u64::try_from(expired).map_err(|_| RequestError::Internal("count out of range"))
