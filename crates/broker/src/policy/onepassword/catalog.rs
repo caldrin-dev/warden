@@ -85,15 +85,7 @@ fn public_fields(tag: &str) -> Result<&'static [&'static str]> {
         ],
         nomad::TAG => &["origin", "namespace", "job", "ca_pem"],
         super::aws::KEY => &["region"],
-        super::aws::TARGET => &[
-            "role_arn",
-            "max_window",
-            "policy",
-            "custom",
-            "sensitive",
-            "list",
-            "description",
-        ],
+        super::aws::TARGET => super::aws::ROLE_FIELDS,
         GITHUB_APP_TAG => &[
             "owner",
             "app_id",

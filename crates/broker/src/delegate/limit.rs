@@ -275,6 +275,11 @@ async fn current(state: &AppState, name: &DelegateName) -> Result<(i64, Vec<Scop
     Ok((revision, parse(raw.as_bytes()).ok_or(Failure::Unavailable)?))
 }
 
+pub(super) fn valid_aws(r: &intent::AwsRequest) -> bool {
+    provider::aws_rights(r).is_ok_and(|rights| rights.iter().all(|right| right.risk().is_some()))
+        && super::dispatch::aws::policy(r).is_ok()
+}
+
 pub(super) async fn authorized(
     state: &AppState,
     name: &DelegateName,
@@ -291,6 +296,18 @@ pub(super) async fn authorized(
             .ok_or(Failure::Denied)
     };
     let id = match &request.action {
+        Action::Aws { request: r } => {
+            for right in provider::aws_rights(r)? {
+                // No preset limits an STS target. Bind each right to this launch.
+                if !matching
+                    .clone()
+                    .any(|s| s.generation.is_some() && s.permission == right)
+                {
+                    return Err(Failure::Denied);
+                }
+            }
+            None
+        }
         Action::Nomad { request } => {
             require(&|p| matches!(p, Permission::Nomad { request: allowed } if allowed == request))?
         }
@@ -363,7 +380,11 @@ pub(super) fn github_right(action: &Action) -> Option<&str> {
         Action::Github { right, .. } => Some(right),
         Action::Fetch {} => Some("contents:read"),
         Action::Push {} => Some("contents:write"),
-        Action::Nomad { .. } | Action::Api { .. } | Action::Ssh { .. } | Action::Commit {} => None,
+        Action::Aws { .. }
+        | Action::Nomad { .. }
+        | Action::Api { .. }
+        | Action::Ssh { .. }
+        | Action::Commit {} => None,
     }
 }
 
@@ -397,6 +418,18 @@ pub(super) async fn writable(
 pub(super) async fn destination(state: &AppState, intent: &Intent) -> Result<String, Failure> {
     let backend = state.backend.as_ref();
     match &intent.action {
+        Action::Aws { request } => {
+            let target = backend.aws_target(&request.target).await?;
+            if target.name != request.target
+                || !target.custom
+                || target.policy.is_some()
+                || target.service.is_none()
+            {
+                return Err(Failure::Denied);
+            }
+            let source = backend.aws_key().await?.ok_or(Failure::Denied)?;
+            Ok(source.destination(&target))
+        }
         Action::Nomad { request } => {
             let target = backend.nomad_target(&request.target).await?;
             if request.namespace != target.namespace || request.job != target.job {

@@ -158,7 +158,7 @@ These items let the broker validate its AWS configuration. Doctor reads
 them locally through Connect. It does not contact AWS or issue credentials.
 
 Use one item tagged `warden:aws` for a dedicated IAM user with only
-`sts:AssumeRole` for the intended roles. Set the concealed fields
+`sts:AssumeRole` and `sts:SetSourceIdentity` for the intended roles. Set the concealed fields
 `access_key_id` and `secret_access_key` and set `region` to the commercial
 STS region. A missing source with no targets leaves AWS disabled. Two
 sources or a target without a source fail the item check.
@@ -173,6 +173,8 @@ characters. Do not put another Warden tag on either kind of item.
 | `max_window` | One of `15m`, `30m`, `1h`, `4h`, `1d`, `7d`, `30d`. |
 | `policy` | Optional IAM session policy. Leave absent to select the role without a preset restriction. A blank policy is invalid. |
 | `custom` | Only `allow` opts into custom requests. |
+| `return_body` | Defaults to `no`. Set `yes` only if callers may read the service output, including secrets or newly issued credentials. |
+| `service` | For native operations only. Regional endpoint prefix and signing name such as `ec2`. Requires `custom=allow` and no preset policy. |
 | `sensitive` | Set `yes` to force sensitive approval. Omitting the policy, using `Allow` with `NotAction`, or allowing anything beyond `sts:GetCallerIdentity` and `ec2:DescribeInstances` always counts as sensitive. |
 | `list` | Optional `full`, `name` or `hidden`. |
 | `description` | Optional single line of up to 500 bytes. |
@@ -184,6 +186,14 @@ structure and rejects duplicate keys, principal fields, hidden characters
 and ambiguous input. Use strings for fractional condition values. The
 input limit is 10,240 bytes and the compact form must fit 1,800 characters.
 Validation does not establish what the role or a resource policy permits.
+
+To enable [native AWS calls](native-controller.md#aws), grant the issuer
+only the intended roles. Their trust policies must allow the issuer to
+assume the role and set source identity (`sts:SetSourceIdentity`). Configure
+a service and an explicit controller ceiling. Without a service the role
+cannot be used by a native controller. The regional endpoint is
+`https://<service>.<region>.amazonaws.com`. Keep the target specific to a
+single task and review the role's permissions independently.
 
 ## Nomad target
 

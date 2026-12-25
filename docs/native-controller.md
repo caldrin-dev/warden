@@ -128,6 +128,46 @@ ceiling. It does not contact a provider, establish upstream access,
 authorize an operation or change what the execution endpoints support.
 Never treat this response as a credential.
 
+## AWS
+
+Use a [regional role target](1password-items.md#aws-source-and-roles).
+For each requested action, configure the corresponding `aws` permission
+from the preview table with both session and generation. All native
+role calls require launch-bound entries, including ordinary actions.
+Require a trusted controller to approve the
+actual service request, including its body. The action list limits what
+the request can do. It does not describe the body.
+
+```json
+{"kind":"aws","request":{"target":"build","actions":["ec2:DescribeInstances"],"resource":"*","method":"POST","path":"/"}}
+```
+
+The use body is a JSON object with `content_type`, a list of string pairs
+in `query`, and standard base64 `body_b64` for the exact service payload.
+For AWS JSON protocols, `target` sets the X-Amz-Target header. No other
+headers, custom endpoint or presigned query is supported. Use the same
+safe paths and methods as API calls. The response contains a numeric
+`status` only by default. Setting `return_body=yes` on the role includes
+`body_b64` and delegates access to potentially sensitive service results.
+Failures with an unknown outcome require checking
+the service before retrying.
+
+The broker requests [AssumeRole](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html)
+for 900 seconds with the verified session UUID as source identity and
+the request fingerprint as role session name. It supplies an allow for
+the exact actions and resource, an explicit deny outside those actions
+and, for a restricted resource, an explicit deny outside that resource.
+The compact policy must fit 1,800 characters. The broker uses the
+temporary credentials for one regional operation. The original role
+policy and other AWS controls continue to apply.
+
+Only regional HTTPS endpoints with the same DNS prefix and signing
+name are supported. This transport does not cover global, custom,
+streaming or service-specific signing variants. Review service responses
+and side effects when delegating. Allowing a secret read, an operation
+that issues another credential, or code execution can grant access
+beyond the lifetime of a Warden operation. Limit the role itself.
+
 ## Nomad
 
 Use the same JSON object for the permission and the envelope's action.

@@ -19,6 +19,8 @@ All notable changes to this project are recorded here. The format follows
 
 - Doctor validates AWS source credentials, role targets and session policy
   structure in Connect without making an AWS request.
+- Controllers can use one approved regional AWS request with a scoped STS
+  session. The broker keeps both sets of credentials.
 - Native permission entries can be restricted to a specific session or
   launch within a project and repository. Controllers can preview combined
   GitHub permissions, AWS actions and Nomad policy or role names against
