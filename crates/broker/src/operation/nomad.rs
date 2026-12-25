@@ -101,7 +101,9 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
         return streams::classify(request, Provider::Nomad { namespace, region });
     }
     let projection = Projection::for_request(request);
-    let effects = if request.method == Method::GET && projection != Projection::Status {
+    let effects = if projection == Projection::NodeStatus {
+        "Check one Nomad node's HTTP status with management access."
+    } else if request.method == Method::GET && projection != Projection::Status {
         "Read workload metadata with management access."
     } else if projection == Projection::Plan {
         "Plan a job with management access. Planning can disclose cluster capacity."

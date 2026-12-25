@@ -173,6 +173,11 @@ dispatch checks. A rule never authorizes a different provider.
 
 Nomad supports the projected job, evaluation, allocation and deployment
 metadata GETs listed above, individual plans and bounded deployments.
+It also supports the routing probe `GET /v1/node/<uuid>` for one full
+lowercase hexadecimal UUID with hyphens, no query and no request body.
+This probe returns only the upstream HTTP status, withholding the node
+address, all response headers and the body. A different node needs its
+own decision. This read never grants a direct route or permission to exec.
 Direct writes, deletes, standalone streams,
 exec and unclassified operations have no save option. Deployment rules
 include the exact job, submission, selected log disclosure and whether

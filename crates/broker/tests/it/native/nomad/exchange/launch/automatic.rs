@@ -82,6 +82,88 @@ async fn conflicting_rule_saves_leave_the_other_request_available_for_one_time_a
 }
 
 #[tokio::test]
+async fn a_saved_node_probe_returns_only_status_for_the_same_uuid() {
+    let f = Fixture::new().await;
+    let path = "/v1/node/abcd1234-5678-4e90-8f12-3456789abcde";
+    let mut raw = request();
+    raw["path_and_query"] = json!(path);
+    let (reference, url, digest) = f.propose_request(&raw).await;
+    save(&f, &url, &digest, false).await;
+    let generation = launch(&f, &reference["operation_b64"]).await;
+    let mut other = raw.clone();
+    other["path_and_query"] = json!("/v1/node/22222222-2222-4222-8222-222222222222");
+    let changed = f
+        .post("create", &json!({"generation":generation,"request":other}))
+        .await;
+    assert_eq!(changed.json()["status"], "pending");
+    let eligible = f
+        .post("create", &json!({"generation":generation,"request":raw}))
+        .await;
+    assert_eq!(eligible.json()["status"], "approved");
+    f.upstream.script_route(
+        "/v1/acl/login",
+        super::Scripted::with_body(200, super::token().to_string()),
+    );
+    f.upstream.script_route(
+        path,
+        super::Scripted::with_body(200, r#"{"HTTPAddr":"192.0.2.1"}"#)
+            .header("x-nomad-index", "42"),
+    );
+    let reply = f
+        .post(
+            "use",
+            &json!({"operation_b64":eligible.json()["operation_b64"],"request":raw}),
+        )
+        .await;
+    assert_eq!(
+        reply.json(),
+        json!({"status":200,"headers":[],"body_b64":""})
+    );
+}
+
+#[tokio::test]
+async fn node_probe_rules_reject_noncanonical_or_non_read_operations() {
+    let f = Fixture::new().await;
+    let _auth = f.broker.enroll_soft_passkey().await;
+    let path = "/v1/node/11111111-1111-4111-8111-111111111111";
+    for (method, route, body) in [
+        (
+            "GET",
+            "/v1/node/abcd1234-5678-4e90-8f12-3456789abcd".into(),
+            "",
+        ),
+        (
+            "GET",
+            "/v1/node/abcd1234-5678-4e90-8F12-3456789abcde".into(),
+            "",
+        ),
+        (
+            "GET",
+            "/v1/node/abcd123-45678-4e90-8f12-3456789abcde".into(),
+            "",
+        ),
+        ("GET", path.replace("4111", "4g11"), ""),
+        ("GET", format!("{path}?index=1"), ""),
+        ("GET", format!("{path}/allocations"), ""),
+        ("GET", path.to_string(), "e30="),
+        ("DELETE", path.to_string(), ""),
+    ] {
+        let mut raw = request();
+        raw["path_and_query"] = json!(route);
+        raw["method"] = json!(method);
+        raw["body_b64"] = json!(body);
+        let (reference, url, digest) = f.propose_request(&raw).await;
+        let choice = json!({"target":digest,"advance":false,"uses":1,"duration":900});
+        let reply = f
+            .broker
+            .post_json(&format!("{url}/automatic/begin"), &choice)
+            .await;
+        assert_eq!(reply.status, StatusCode::CONFLICT, "{raw}");
+        assert_eq!(f.post("cancel", &reference).await.status, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
 async fn only_one_fresh_launch_spends_the_last_use_and_revocation_stops_it() {
     let f = Fixture::new().await;
     let (reference, url, digest) = f.propose().await;
