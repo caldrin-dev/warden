@@ -113,12 +113,15 @@ Trust the controller to inspect the exact operation and the operator to
 restrict the underlying role.
 
 For [Nomad](native-controller.md#nomad), trust the operator controlling the
-cluster, server CA and job definitions. The broker restricts each action
-to an exact namespace and job. The underlying ACL can cover a whole
-namespace. A template administrator can change what an approved job name
-runs. Keep installation authority separate and use immutable job names.
-Revocation cannot undo a dispatch. The broker holds a dedicated ACL and
-client identity, so compromising its host can expose both.
+cluster, auth method, bindings, server CA and job definitions. The
+broker checks the exact returned policy and role names. Cluster operators
+can change their contents and the token remains valid until expiry.
+API mode exposes operations within the combined ACL, including sensitive
+outputs when enabled. Job mode also pins the namespace and job and filters
+results. Template changes can alter future dispatches. Use immutable job
+names. Revoking Warden access cannot undo a dispatch. Protect the JWT
+signing key and client certificate as authority over all mapped roles.
+Use a separate audience and dedicated key for each trust domain.
 
 | Actor | Trust |
 |---|---|

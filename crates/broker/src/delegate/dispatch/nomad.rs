@@ -1,11 +1,109 @@
-//! Nomad only receives broker-constructed requests. Never forward a jobspec,
-//! metadata, an upstream error body or a job's environment.
+//! Job mode builds fixed requests and filters results. API mode relies on the
+//! selected Nomad ACLs and requires explicit opt-in for response bodies.
 use super::{Failure, Use};
+use crate::policy::NomadTarget;
+use warden_broker_proto::TargetName;
+mod login;
 use crate::delegate::intent::{NomadOperation, NomadRequest};
 use reqwest::header::{CONTENT_ENCODING, HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
+
+async fn send(
+    grant: &Use<'_>,
+    target: &NomadTarget,
+    rights: &[String],
+    builder: reqwest::RequestBuilder,
+) -> Result<(Zeroizing<String>, Zeroizing<Vec<u8>>), Failure> {
+    let credential = login::exchange(grant, target, rights).await?;
+    let mut token = HeaderValue::from_str(&credential).map_err(|_| Failure::Unavailable)?;
+    token.set_sensitive(true);
+    let limits = grant.state.config.proxy;
+    let call = builder
+        .header("X-Nomad-Token", token)
+        .timeout(limits.timeout);
+    grant.before_send().await?;
+    let response = call.send().await.map_err(|_| Failure::Unavailable)?;
+    let body = bounded(response, limits.max_response_bytes.min(1024 * 1024)).await?;
+    Ok((credential, body))
+}
+
+async fn bounded(
+    mut response: reqwest::Response,
+    ceiling: usize,
+) -> Result<Zeroizing<Vec<u8>>, Failure> {
+    if response.status().as_u16() != 200 || response.headers().contains_key(CONTENT_ENCODING) {
+        return Err(Failure::Unavailable);
+    }
+    let mut body = Zeroizing::new(Vec::new());
+    while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Unavailable)? {
+        if chunk.len() > ceiling - body.len() {
+            return Err(Failure::Unavailable);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Payload {
+    query: Vec<(String, String)>,
+    body_b64: String,
+}
+
+pub(super) async fn api(
+    grant: &Use<'_>,
+    name: &TargetName,
+    rights: &[String],
+    method: &str,
+    path: &str,
+    bytes: &[u8],
+) -> Result<Value, Failure> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let payload: Payload = serde_json::from_slice(bytes).map_err(|_| Failure::Invalid)?;
+    let target = grant.state.backend.nomad_target(name).await?;
+    if target.destination != grant.entry.destination || target.job.is_some() {
+        return Err(Failure::Denied);
+    }
+    let mut url = target.origin.clone();
+    url.set_path(path);
+    if url.path() != path
+        || payload.query.len() > 128
+        || payload
+            .query
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("token"))
+    {
+        return Err(Failure::Invalid);
+    }
+    if !payload.query.is_empty() {
+        url.query_pairs_mut().extend_pairs(payload.query);
+    }
+    let builder = target
+        .client
+        .request(method.parse().map_err(|_| Failure::Invalid)?, url)
+        .header("content-type", "application/json")
+        .body(
+            STANDARD
+                .decode(payload.body_b64)
+                .map_err(|_| Failure::Invalid)?,
+        );
+    let (credential, body) = send(grant, &target, rights, builder).await?;
+    if !target.return_body {
+        return Ok(json!({"status":200}));
+    }
+    tokio::task::spawn_blocking(move || {
+        let needles = crate::proxy::Needles::new(&credential, &credential);
+        if crate::proxy::redact(&body, &needles).1 != 0 {
+            return Err(Failure::Unavailable);
+        }
+        Ok(json!({"status":200,"body_b64":STANDARD.encode(&*body)}))
+    })
+    .await
+    .map_err(|_| Failure::Unavailable)?
+}
 
 #[derive(Deserialize)]
 struct Job<'a> {
@@ -26,6 +124,7 @@ struct Receipt<'a> {
 pub(super) async fn execute(
     grant: &Use<'_>,
     request: &NomadRequest,
+    rights: &[String],
     bytes: &[u8],
 ) -> Result<Value, Failure> {
     if bytes != b"{}" {
@@ -33,12 +132,14 @@ pub(super) async fn execute(
     }
     let target = grant.state.backend.nomad_target(&request.target).await?;
     if target.destination != grant.entry.destination
-        || target.job != request.job
-        || target.namespace != request.namespace
+        || !target
+            .job
+            .as_ref()
+            .is_some_and(|(ns, job)| ns == &request.namespace && job == &request.job)
     {
         return Err(Failure::Denied);
     }
-    let mut url = target.origin;
+    let mut url = target.origin.clone();
     url.set_path(&format!("/v1/job/{}", request.job));
     url.query_pairs_mut()
         .append_pair("namespace", request.namespace.as_str());
@@ -53,26 +154,7 @@ pub(super) async fn execute(
             target.client.post(url).json(&json!({}))
         }
     };
-    let mut token =
-        HeaderValue::from_str(target.token.expose()).map_err(|_| Failure::Unavailable)?;
-    token.set_sensitive(true);
-    let limits = grant.state.config.proxy;
-    let call = builder
-        .header("X-Nomad-Token", token)
-        .timeout(limits.timeout);
-    grant.before_send().await?;
-    let mut response = call.send().await.map_err(|_| Failure::Unavailable)?;
-    if response.status().as_u16() != 200 || response.headers().contains_key(CONTENT_ENCODING) {
-        return Err(Failure::Unavailable);
-    }
-    let mut body = Zeroizing::new(Vec::new());
-    let ceiling = limits.max_response_bytes.min(1024 * 1024);
-    while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Unavailable)? {
-        if chunk.len() > ceiling - body.len() {
-            return Err(Failure::Unavailable);
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let (_, body) = send(grant, &target, rights, builder).await?;
     match request.operation {
         NomadOperation::Status => {
             let job: Job<'_> = serde_json::from_slice(&body).map_err(|_| Failure::Unavailable)?;

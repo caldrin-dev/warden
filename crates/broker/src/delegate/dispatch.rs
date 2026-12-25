@@ -116,7 +116,15 @@ pub(super) async fn run(
     let operation = async {
         let data = match &entry.intent.action {
             Action::Aws { request } => aws::execute(&grant, request, &bytes).await,
-            Action::Nomad { request } => nomad::execute(&grant, request, &bytes).await,
+            Action::Nomad { request, rights } => {
+                nomad::execute(&grant, request, rights, &bytes).await
+            }
+            Action::NomadApi {
+                target,
+                rights,
+                method,
+                path,
+            } => nomad::api(&grant, target, rights, method, path, &bytes).await,
             Action::Commit {} => sign(&grant, bytes).await,
             Action::Ssh { target, user } => ssh::execute(&grant, target, user, &bytes).await,
             Action::Api {

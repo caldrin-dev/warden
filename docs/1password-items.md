@@ -201,25 +201,67 @@ single task and review the role's permissions independently.
 
 ## Nomad target
 
-For a [native controller](native-controller.md#nomad) only. Create one item
-per target with the sole Warden tag `warden:nomad`. The title, namespace
-and job each use a lowercase letter or digit followed by up to 31 lowercase
-letters, digits or hyphens. Use one field per label.
+Create one item per [controller target](native-controller.md#nomad) tagged
+only `warden:nomad`. Give each cluster its own signing key and client
+identity. Do not store an ACL token in this item. Static `token` items
+are rejected, including those created during development.
 
-| Label | Value |
+| Field | Meaning |
 | --- | --- |
-| `origin` | Canonical HTTPS origin such as `https://scheduler.example.net:4646`, without a trailing slash. |
-| `namespace` | Exact namespace, for example `build`. |
-| `job` | Fixed job ID, for example `runner`. |
+| `origin` | Canonical HTTPS origin without path, such as `https://scheduler.example.org:4646`. |
 | `ca_pem` | Dedicated PEM trust roots for the Nomad server. |
 | `identity_pem` | Concealed client certificate chain and private key in PEM format. |
-| `token` | Concealed Nomad client ACL secret ID in UUID form. Never use a management token. |
+| `auth_method` | Name of the cluster's JWT auth method. |
+| `audience` | Exact audience for this target, unique across trust domains. |
+| `jwt_key` | Concealed dedicated RSA private key in unencrypted PEM form, at least 2048 bits. Never reuse a GitHub or release key. |
+| `mode` | `job` for filtered status and dispatch on one job, or `api` for ACL-scoped requests. |
+| `namespace`, `job` | Required in job mode and forbidden in API mode. |
+| `return_body` | Optional. Only API mode accepts `yes`. By default only the HTTP status is returned in API mode. |
 
-Use separate credentials per trust domain and grant only the needed
+Use lowercase letters, digits and hyphens for the title, auth method,
+namespace and job, starting with a letter or digit, up to 32 characters.
+Configure the [JWT auth method](https://developer.hashicorp.com/nomad/api-docs/acl/auth-methods)
+with the matching RSA public key, RS256, issuer `warden`, the exact
+audience, local tokens and a short lifetime such as two minutes.
+Map the list claim `rights` to `rights`. Configure one
+[binding rule](https://developer.hashicorp.com/nomad/api-docs/acl/binding-rules)
+for each permitted policy or role, for example a selector
+`"role:runner" in list.rights` binding role `runner`. Do not issue
+management tokens. Grant only the intended
 [namespace capabilities](https://developer.hashicorp.com/nomad/docs/secure/acl/policies).
-Do not reuse these credentials for API secrets. Doctor checks item structure
-and TLS configuration locally. It cannot verify the ACL rights or contact
-the cluster on your behalf.
+Doctor checks the item locally. It cannot inspect cluster-side mappings.
+
+For example, these are the auth method fields for the `scheduler`
+audience. Supply the actual **public** key in PEM format. Keep the
+private key in Connect.
+
+```json
+{
+  "Name": "native",
+  "Type": "JWT",
+  "TokenLocality": "local",
+  "MaxTokenTTL": "2m",
+  "Config": {
+    "JWTValidationPubKeys": ["<public key PEM>"],
+    "BoundAudiences": ["scheduler"],
+    "BoundIssuer": ["warden"],
+    "SigningAlgs": ["RS256"],
+    "ListClaimMappings": {"rights": "rights"}
+  }
+}
+```
+
+A binding rule for one existing role looks like this. For a policy, use
+`policy` in both the selector prefix and `BindType`.
+
+```json
+{
+  "AuthMethod": "native",
+  "Selector": "\"role:runner\" in list.rights",
+  "BindType": "role",
+  "BindName": "runner"
+}
+```
 
 ## Commit signing key
 

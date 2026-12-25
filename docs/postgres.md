@@ -45,7 +45,8 @@ field ID or type requires a new binding.
 
 The entries table stores names, types and policy. Bindings identify slots
 by item and field ID. Certificate targets need no login credential. Nomad
-targets need both a token and a client identity. AWS source items bind
+targets bind the JWT signing key and the mutual TLS client identity.
+Short-lived ACL tokens never enter the catalog. AWS source items bind
 both concealed key components. AWS roles carry policy only, including the
 regional service name and whether callers may receive response bodies. Notes and unrelated fields
 are excluded. Only structured Warden policy is supported. Resolve duplicate
