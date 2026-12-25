@@ -1166,7 +1166,7 @@ starting the new image. Automatic updates cannot perform this transition.
    including WAL files or take the [complete PostgreSQL backup](#what-to-back-up).
    Follow the migration procedure, including offline checks under the runtime role.
 3. Pin the image and approved revision in Compose. Start one broker, run
-   `docker compose exec warden doctor` and verify health before opening traffic.
+   `docker compose exec warden /warden-server doctor` and verify health before opening traffic.
 4. Return to the original SQLite installation only before the first normal
    PostgreSQL start. After that point, use [PostgreSQL recovery](#restoring-an-older-backup).
    Restoring only the volume can revive access or lose audit evidence.
