@@ -681,7 +681,7 @@ and use, 16 KiB for status and cancel.
   Include the effective `accept` header, inserting `*/*` if absent before
   sorting. Proposals share the agent's [pending and sliding-window limits](configuration.md#request-limits)
   before catalog lookup. Cancellation and failed delivery leave the rate charge intact.
-  Omit `accept-encoding`
+  Omit `accept-encoding`, `sec-websocket-*`
   and [reserved headers](proxy-operation.md#request-and-operation-hashes).
   All base64 uses standard padding. The result contains `operation_b64`
   and `status`. The broker independently notifies the owner. The launcher
@@ -701,6 +701,37 @@ Each operation ends within five minutes or sooner when the registered
 lease ends. A renewal cannot extend an existing operation. Expired or
 lost review state can return a refusal instead of a status. No operation
 survives a broker restart as usable authority.
+
+### Launcher streams
+
+For approved streaming logs and exec, use the same proposal and polling
+steps. Choose transport `http` for logs and `web_socket` for exec. Omit
+WebSocket handshake headers in the descriptor. Verify the returned
+commitment against the exact request before connecting.
+For interactive exec append the literal `&stdin=true` to the proposed
+query. This [separate input permission](proxy-operation.md) is visible
+to the owner. The broker removes the marker before forwarding to Nomad.
+
+Serialize the same `Execute` used for ordinary use, once. Sign an empty
+`GET /v1/launch/stream/{digest}` with the lowercase hex SHA-256 of those
+bytes in the path. Use compact JSON. The broker checks the size of
+the complete compact message, including the encoded operation, before
+asking for approval. Use the broker's pinned HTTPS endpoint and a standard
+WebSocket upgrade without Origin or subprotocol. A 101 switches protocols
+only. Send the exact serialized JSON as the first text message within
+five seconds. A changed first message ends the stream. Ping and pong
+frames do not restart the timeout or the authorization check.
+
+Expect a text message `{"kind":"head","status":200,"headers":[]}` with
+the projected status and base64 headers, then binary data messages.
+Logs are read-only. Exec uses one complete UTF-8 JSON message per binary
+frame in either direction under the reviewed input and output policy.
+Wait for the head before sending data. Each message is limited to 64 KiB,
+including the opening message. Data is limited to 1 MiB per direction.
+Only a final text message `{"kind":"end"}` confirms completion. If the
+connection breaks first, reconcile independently and never retry a write.
+The ordinary use route refuses streams and the stream route refuses
+ordinary requests.
 
 ### `GET /healthz`
 

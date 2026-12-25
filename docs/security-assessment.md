@@ -13,6 +13,11 @@ owner can see the exact request, including its untrusted payload. A
 malicious proposal could persuade the owner to approve lasting changes.
 Treat an unfamiliar management operation as privileged code execution.
 
+Interactive operations authorize future messages within the displayed
+limits. The initial request digest cannot describe future input. Approve
+interactive input only when the operator and workload are trusted. A
+disconnect stops the broker stream and cannot undo commands already sent.
+
 **2026-12-25, unreleased.** A management identity requires a dedicated
 Nomad signer and mTLS key. At each lookup the broker compares management
 keys with the active Nomad peers it can read, including when the requested

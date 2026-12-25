@@ -16,7 +16,7 @@ use axum::{
     http::{StatusCode, request::Parts},
 };
 pub(crate) use operation::Reviews;
-pub(super) use operation::{cancel, create, execute, status};
+pub(super) use operation::{cancel, create, execute, status, stream};
 use sqlx::Row as _;
 use url::Url;
 use warden_broker_proto::{

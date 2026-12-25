@@ -272,6 +272,14 @@ prove the identity of a remote process. A compromised launcher key can
 register launches for those bindings. Keep the key out of the sandbox.
 The lease conveys no authority to approve a provider operation.
 
+A [launcher stream](agent-protocol.md#launcher-streams) requires an
+empty signed GET bound to the exact opening message. Each upgraded
+socket retains a listener slot and a per-agent wait slot, including
+during the opening timeout. The connection ends on listener shutdown.
+The broker enforces the operation deadline and monitors revocation
+throughout streaming. Treat bytes delivered before a disconnect as
+already disclosed. Revocation cannot recall them.
+
 The [proxy operation ledger](proxy-operation.md) accepts trusted broker
 inputs only. [Signed launcher routes](agent-protocol.md#launcher-operations)
 create a review. Only the owner listener can approve one. Review links

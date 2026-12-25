@@ -87,24 +87,7 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/info", get(info))
-        .route(
-            "/v1/launch/register",
-            agent(post(launch::register), BODY_LIMIT),
-        )
-        .route("/v1/launch/close", ending(post(launch::close), BODY_LIMIT))
-        .route(
-            "/v1/launch/create",
-            agent(post(launch::create), PROXY_BODY_LIMIT),
-        )
-        .route("/v1/launch/status", agent(post(launch::status), BODY_LIMIT))
-        .route(
-            "/v1/launch/cancel",
-            ending(post(launch::cancel), BODY_LIMIT),
-        )
-        .route(
-            "/v1/launch/use",
-            agent(post(launch::execute), PROXY_BODY_LIMIT),
-        )
+        .merge(launch_routes(agent, ending, waits.clone()))
         .route(
             "/v1/requests",
             agent(post(create_request).get(list_requests), BODY_LIMIT),
@@ -162,6 +145,36 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
         .layer(middleware::from_fn(refuse_funnel))
         .layer(middleware::map_response(no_store))
         .with_state(state)
+}
+
+fn launch_routes(
+    agent: impl Fn(MethodRouter<AppState>, usize) -> MethodRouter<AppState>,
+    ending: impl Fn(MethodRouter<AppState>, usize) -> MethodRouter<AppState>,
+    waits: WaitSlots,
+) -> Router<AppState> {
+    Router::new()
+        .route(
+            "/v1/launch/register",
+            agent(post(launch::register), BODY_LIMIT),
+        )
+        .route("/v1/launch/close", ending(post(launch::close), BODY_LIMIT))
+        .route(
+            "/v1/launch/create",
+            agent(post(launch::create), PROXY_BODY_LIMIT),
+        )
+        .route("/v1/launch/status", agent(post(launch::status), BODY_LIMIT))
+        .route(
+            "/v1/launch/stream/{digest}",
+            agent(get(launch::stream), BODY_LIMIT).layer(Extension(waits)),
+        )
+        .route(
+            "/v1/launch/cancel",
+            ending(post(launch::cancel), BODY_LIMIT),
+        )
+        .route(
+            "/v1/launch/use",
+            agent(post(launch::execute), PROXY_BODY_LIMIT),
+        )
 }
 
 async fn no_store(mut resp: Response) -> Response {

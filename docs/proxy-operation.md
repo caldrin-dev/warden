@@ -101,8 +101,8 @@ within the operation deadline. A timeout does not authorize another call.
 Both modes have a 64 KiB delivery frame limit and a 1 MiB limit per direction.
 The broker accepts up to 96 KiB per upstream JSON log envelope for 64 KiB
 of decoded data. It splits larger projected records across delivery frames.
-The HTTP launcher refuses streams before approval until a streaming
-delivery route is available.
+Launchers must use the [signed stream route](agent-protocol.md#launcher-streams)
+for these operations. The ordinary use route refuses them.
 The configured response limit also caps output. Approval, launch or
 token expiry, revocation, cancellation and lost connections stop delivery.
 The adapter checks live authority before each output and exec input.
