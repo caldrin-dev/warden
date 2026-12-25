@@ -565,7 +565,7 @@ fn operation_pages() -> [(&'static str, Html); 2] {
         line: "GET /v1/jobs?namespace=build",
         details: "accept: application/json\nBody: ",
         effects: "Read job metadata with management access.",
-        disclosure: "HTTP status and numeric Nomad index only.",
+        disclosure: "HTTP status, query metadata and workload names.",
     };
     [
         (

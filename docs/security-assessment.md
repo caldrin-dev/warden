@@ -18,7 +18,10 @@ controller and agent grants. A consumed owner decision lets the broker's
 Nomad adapter exchange a signed assertion for a local management token.
 It checks the token lifetime and revalidates the target before forwarding.
 The cluster can persist changes beyond token expiry. No external launch
-route is enabled by the adapter itself.
+route is enabled by the adapter itself. Owner-approved job operations can
+disclose operational metadata, including names and placement counts.
+The cluster must keep credentials and sensitive text out of these fields.
+Filtered plans omit warnings and changed field values.
 
 **2026-12-25, unreleased.** The standalone launcher trusts an enrolled
 host supervisor and dedicated signing socket. Isolate both from the tool

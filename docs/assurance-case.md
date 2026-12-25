@@ -26,6 +26,9 @@ rotation reuses a management signer for TLS.
 [Exchange tests](../crates/broker/tests/it/native/nomad/exchange.rs)
 use a software passkey and a mutual TLS server to exercise local management
 token constraints and limited response disclosure.
+[Job lifecycle tests](../crates/broker/tests/it/native/nomad/exchange/disclosure.rs)
+exercise filtered plan, run, status, monitoring and stop results, including
+oversized data, malformed metadata and a reflected management token.
 The operator remains responsible for the
 template and the scope of its ACL.
 

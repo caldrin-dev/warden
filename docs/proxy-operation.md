@@ -20,6 +20,10 @@ This follows [Nomad's job routing](https://github.com/hashicorp/nomad/blob/v2.1.
 for unambiguous inputs. Duplicate routing parameters, conflicting scopes
 and multiregion deployments are refused before approval. A single region
 cannot describe a multiregion job's full deployment scope.
+For plans and registrations, the approval includes the supplied job ID
+and rejects disagreement with a path ID. Registration shows an enforced
+modify index when requested. Job IDs in those requests must use up to 128
+ASCII letters, digits, dots, underscores or hyphens.
 
 For [raw dispatch](https://github.com/hashicorp/nomad/blob/v2.1.1/command/agent/job_endpoint.go#L822-L860),
 the payload remains part of the operation commitment, but routing uses
@@ -28,9 +32,42 @@ dispatch reads the outer write request. Scale, tag, periodic force and job
 parsing use the query. Validation takes the namespace from the nested job
 and the region from the query or outer request.
 
-The initial HTTP response policy returns status only. A bodyless job
-list or single job GET also permits the numeric Nomad index. Error
-bodies, login credentials and other headers stay inside the broker.
+### Nomad HTTP output
+
+Each approval binds the [response policy](../crates/broker/src/operation/nomad/disclosure.rs).
+Only these routes under `/v1/` can return a body, and only on HTTP 200.
+
+| Operation | Fields that may leave the broker |
+| --- | --- |
+| PUT or POST `job/:id/plan` | Job and task group names, change types, update and placement counts, evaluation triggers and indexes |
+| PUT or POST `jobs` or `job/:id`, DELETE `job/:id` | Evaluation ID and indexes |
+| GET `jobs`, `job/:id`, `job/:id/summary` | Workload, namespace, pool, group and datacenter names, type, status, counts, priority, timestamps and indexes |
+| GET `job/:id/evaluations`, `evaluation/:id`, `job/:id/deployment`, `deployment/:id` | Operational IDs, status, triggers, timing, group names, counts and indexes |
+| GET `allocations`, `job/:id/allocations`, `evaluation/:id/allocations`, `allocation/:id` | Operational IDs, group, state, timing and indexes. Single allocation lookup also returns task names and limited job identity |
+
+GET requests must have no body. These routes can return numeric
+`X-Nomad-Index`, `X-Nomad-LastContact`, `Retry-After` and boolean
+`X-Nomad-KnownLeader`. Other requests receive only the HTTP status.
+The broker withholds error bodies, free text, credentials and job specs.
+It reads at most the smaller of the configured response limit and 1 MiB.
+Compressed, invalid or oversized data and detected token echoes stop the
+exchange. A stopped exchange after dispatch can still have changed the cluster.
+Pagination tokens are withheld. Returned names are limited to 256 ASCII
+letters, digits and the punctuation in `-_./[]*`.
+
+The [plan](https://github.com/hashicorp/nomad/blob/v2.1.1/command/job_plan.go)
+and [status](https://github.com/hashicorp/nomad/blob/v2.1.1/command/job_status.go)
+views are partial. Plan omits field values, warnings and preemption details.
+Status omits configuration and task internals. Job lists preserve periodic
+and parameterized flags and withhold multiregion configuration.
+Single job reads with periodic, parameterized or
+multiregion configurations fail closed because hiding the configuration
+could misrepresent the job or suppress [stop confirmation](https://github.com/hashicorp/nomad/blob/v2.1.1/command/job_stop.go#L178).
+The broker rejects `Accept-Encoding` before approval. Clients must
+remove compression negotiation before binding the request. Use
+dedicated non-sensitive resource names. Do not rely on these views to
+reconstruct a job specification or to review all effects of a change.
+
 The [launcher routes](agent-protocol.md#launcher-operations) verify
 launch identity and bind the decision to the operation shown on the
 owner listener. Open the private notification link to approve, deny

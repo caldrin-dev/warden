@@ -5,7 +5,9 @@ use sha2::{Digest as _, Sha256};
 use std::time::Duration;
 use warden_broker_proto::operation::{Digest, Operation, Provider, Request, Transport};
 
+mod disclosure;
 mod routing;
+use disclosure::Projection;
 
 /// The owner reviews these effects and disclosures alongside the exact request.
 pub struct Classification {
@@ -14,7 +16,7 @@ pub struct Classification {
     pub output: Digest,
     pub effects: String,
     pub disclosure: String,
-    index: bool,
+    projection: Projection,
 }
 
 /// Only the permitted projection ever leaves the broker.
@@ -53,6 +55,7 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
             matches!(
                 name.as_str(),
                 "x-nomad-namespace"
+                    | "accept-encoding"
                     | "x-nomad-region"
                     | "x-http-method-override"
                     | "content-encoding"
@@ -79,31 +82,28 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
             return Err(Error::Refused);
         }
     }
-    routing::merge_job_scope(request, &mut namespace, &mut region)?;
+    let job = routing::merge_job_scope(request, &mut namespace, &mut region)?;
     let namespace = namespace.unwrap_or_else(|| "default".into());
     let region = region.unwrap_or_else(|| "global".into());
-    let index = request.method == Method::GET
-        && request.body.is_empty()
-        && (path == "/v1/jobs" || path.strip_prefix("/v1/job/").is_some_and(identity));
-    let effects = if index {
-        "Read job metadata with management access."
+    let projection = Projection::for_request(request);
+    let effects = if request.method == Method::GET && projection != Projection::Status {
+        "Read workload metadata with management access."
+    } else if projection == Projection::Plan {
+        "Plan a job with management access. Planning can disclose cluster capacity."
     } else if path.starts_with("/v1/job") {
         "Management access. A job change can execute code, persist access or replace the broker."
     } else {
         "Unclassified management operation. May create credentials, grant lasting access, execute code or change the broker."
     };
-    let disclosure = if index {
-        "HTTP status and numeric Nomad index only."
-    } else {
-        "HTTP status only."
-    };
+    let effects = format!("{effects}{job}");
+    let disclosure = projection.description();
     Ok(Classification {
         provider: Provider::Nomad { namespace, region },
         authority: digest(&format!("nomad-management-v1/{effects}"))?,
-        output: digest(&format!("nomad-response-v1/{disclosure}"))?,
-        effects: effects.into(),
+        output: digest(&format!("nomad-response-v2/{projection:?}/{disclosure}"))?,
+        effects,
         disclosure: disclosure.into(),
-        index,
+        projection,
     })
 }
 
@@ -158,26 +158,14 @@ pub async fn execute(guard: Guard<'_>, request: Request<'_>) -> Option<Reply> {
     if seconds <= 0 {
         return None;
     }
-    let response = tokio::time::timeout(
-        Duration::from_secs(u64::try_from(seconds).ok()?),
-        target.0.client.execute(call),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    if state.clock.now() >= expiry {
-        return None;
-    }
-    let mut headers = Vec::new();
-    if policy.index
-        && let Some(value) = response.headers().get("x-nomad-index")
-    {
-        let index: u64 = value.to_str().ok()?.parse().ok()?;
-        headers.push(("x-nomad-index".into(), index.to_string()));
-    }
-    Some(Reply {
-        status: response.status().as_u16(),
-        headers,
-        body: Vec::new(),
+    let reply = tokio::time::timeout(Duration::from_secs(u64::try_from(seconds).ok()?), async {
+        let response = target.0.client.execute(call).await.ok()?;
+        policy
+            .projection
+            .read(response, state.config.proxy.max_response_bytes, &token)
+            .await
     })
+    .await
+    .ok()??;
+    (state.clock.now() < expiry).then_some(reply)
 }
