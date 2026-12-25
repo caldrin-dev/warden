@@ -8,6 +8,7 @@ import tempfile
 import threading
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -101,13 +102,13 @@ class Connect(BaseHTTPRequestHandler):
         }
         if self.server.mode == "bad_type":
             item["fields"][0]["type"] = "STRING"
-        if self.server.mode in ("clean", "replaced"):
+        if self.server.mode in ("clean", "replaced", "drift"):
             item = {
                 "id": "item1",
                 "vault": {"id": "vault1"},
                 "fields": [
                     {
-                        "id": "field1" if self.server.mode == "clean" else "field3",
+                        "id": "field3" if self.server.mode == "replaced" else "field1",
                         "type": "CONCEALED",
                         "value": "rotated-synthetic-value",
                     }
@@ -133,7 +134,10 @@ class Connect(BaseHTTPRequestHandler):
             ],
             "/v1/vaults/vault1/items/item1": item,
             "/v1/vaults/vault1/items/item2": self.server.nomad,
+            "/v1/vaults/vault1/items/item3": getattr(self.server, "management", None),
         }.get(urlsplit(self.path).path)
+        if self.server.mode == "drift" and data is self.server.management:
+            data["version"] += 1
         self.send_response(200 if data else 404)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -322,10 +326,141 @@ class Catalog(unittest.TestCase):
             server.mode = "replaced"
             self.assertNotEqual(invoke("--verify", revision).returncode, 0)
             server.mode = "clean"
+            revision = self.extend(server, pg, env, invoke, revision, file, proposal)
             pg.execute(
                 """UPDATE warden_catalog.entries SET policy = policy || '{"methods":"POST"}'::jsonb"""
             )
             self.assertNotEqual(invoke("--verify", revision).returncode, 0)
+
+    def extend(self, server, pg, env, invoke, revision, file, proposal):
+        # warden-2s62: one isolated management identity, no authority churn.
+        audience = file.with_name("audience")
+        audience.write_text("a" * 32)
+        audience.chmod(0o600)
+        env.update(WARDEN_CATALOG_REVISION=revision, WARDEN_AUDIENCE_PATH=str(audience))
+        pg.execute("UPDATE automatic_rules SET state='enabled'")
+        pg.execute("""INSERT INTO requests(id,agent,fingerprint,dedupe_key,body,approval_token_hash,status,created_at,expires_at)
+            VALUES('request','agent','f','d','{}','t','approved',1,4102444800)""")
+        pg.execute("""INSERT INTO grants(id,request_id,agent,window_secs,not_before,not_after,view)
+            VALUES('grant','request','agent',3600,1,4102444800,'{}')""")
+        args = ("--from", file, "--extend", revision)
+
+        def state():
+            return (
+                pg.execute("SELECT * FROM broker_identity").fetchall(),
+                pg.execute(
+                    "SELECT * FROM warden_catalog.changes ORDER BY id"
+                ).fetchall(),
+            )
+
+        original = state()
+        server.management = nomad_item()
+        server.management["id"] = "item3"
+        client, signer = server.management["fields"][-2:]
+        client["id"], signer["id"] = "tls3", "jwt3"
+        policy = dict(proposal["entries"]["item2"]["policy"])
+        del policy["return_body"]
+        policy.update(mode="management", auth_method="manager", audience="management")
+        entry = proposal["entries"]["item3"] = {
+            "vault": "vault1",
+            "kind": "warden:nomad",
+            "name": "manager",
+            "policy": policy,
+            "slots": {
+                "identity_pem": ["tls3", "CONCEALED"],
+                "jwt_key": ["jwt3", "CONCEALED"],
+            },
+        }
+        file.write_text(json.dumps(proposal))
+        # The test fixture initially shares the client target's signing key.
+        self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
+        signer["value"] = subprocess.run(
+            [
+                "openssl",
+                "genpkey",
+                "-algorithm",
+                "RSA",
+                "-pkeyopt",
+                "rsa_keygen_bits:2048",
+            ],
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout
+        for obj, key, value in [
+            (entry, "name", "example"),
+            (entry, "vault", "other"),
+            (policy, "mode", "api"),
+            (policy, "auth_method", "native"),
+            (policy, "audience", "scheduler"),
+            (entry["slots"], "jwt_key", ["tls3", "CONCEALED"]),
+            (proposal["entries"]["item1"]["policy"], "methods", "POST"),
+        ]:
+            old = obj[key]
+            obj[key] = value
+            file.write_text(json.dumps(proposal))
+            self.assertNotEqual(invoke(*args, "--commit").returncode, 0, key)
+            obj[key] = old
+        # Both altered bindings resolve to valid credentials in Connect.
+        for field, slot, field_id in [
+            (signer, entry["slots"]["jwt_key"], "signer"),
+            (
+                server.nomad["fields"][-1],
+                proposal["entries"]["item2"]["slots"]["jwt_key"],
+                "newid",
+            ),
+        ]:
+            original_id = field["id"]
+            field["id"] = slot[0] = field_id
+            file.write_text(json.dumps(proposal))
+            self.assertNotEqual(invoke(*args, "--commit").returncode, 0, field_id)
+            field["id"] = slot[0] = original_id
+        file.write_text(json.dumps(proposal))
+        env["WARDEN_CATALOG_REVISION"] = "f" * 64
+        self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
+        env["WARDEN_CATALOG_REVISION"] = revision
+        audience.write_text("c" * 32)
+        self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
+        audience.write_text("a" * 32)
+        server.mode = "drift"
+        self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
+        self.assertEqual(state(), original)
+        server.mode = "clean"
+        pg.execute("SELECT pg_advisory_lock(hashtextextended(current_schema(),1))")
+        self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
+        pg.execute("SELECT pg_advisory_unlock_all()")
+        dry = invoke(*args)
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertEqual(state(), original)
+        self.assertEqual(invoke("--verify", revision).returncode, 0)
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            attempts = [workers.submit(invoke, *args, "--commit") for _ in range(2)]
+            results = [attempt.result() for attempt in attempts]
+        winners = [result for result in results if result.returncode == 0]
+        self.assertEqual(len(winners), 1, [result.stderr for result in results])
+        changed = winners[0]
+        current = changed.stdout.split()[-1]
+        self.assertEqual(current, dry.stdout.split()[-1])
+        self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
+        self.assertEqual(invoke("--verify", current).returncode, 0)
+        self.assertEqual(
+            pg.execute("SELECT catalog FROM broker_identity").fetchone(), (current,)
+        )
+        self.assertEqual(
+            pg.execute(
+                "SELECT previous,revision,changed,actor FROM warden_catalog.changes ORDER BY id DESC LIMIT 1"
+            ).fetchone(),
+            (revision, current, ["item3"], pg.info.user),
+        )
+        self.assertEqual(
+            pg.execute("SELECT id,state FROM automatic_rules").fetchall(),
+            [("id", "enabled")],
+        )
+        self.assertEqual(
+            pg.execute("SELECT id,revoked_at,not_after FROM grants").fetchall(),
+            [("grant", None, 4102444800)],
+        )
+        return current
 
 
 if __name__ == "__main__":

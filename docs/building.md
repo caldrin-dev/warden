@@ -10,6 +10,8 @@ For the managed database transport test, build `warden-server` and set
 `WARDEN_TEST_SERVER` to the binary. Run
 `uv run --python 3.13 --with 'psycopg[binary]==3.3.11' scripts/test_postgres_tls.py`.
 It uses OpenSSL and a disposable PostgreSQL server on loopback.
+With the same binary, exercise offline catalog edits and preserved grants
+using `bash scripts/postgres-test.sh uv run --python 3.13 --with 'psycopg[binary]==3.3.11' scripts/test_stage_catalog.py`.
 
 Use `cargo nextest run -p warden-broker --all-features --locked -E 'test(/^(native|delegate_auth|delegate_cli)::/)'`
 for the [native controller](native-controller.md). The integration tests use

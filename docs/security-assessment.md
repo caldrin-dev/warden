@@ -1,5 +1,11 @@
 # Security assessment
 
+**2026-12-25, unreleased.** An offline catalog operator can add one
+Nomad management identity while existing approvals remain valid.
+This requires the pinned deployment and unchanged prior entries.
+Freeze Connect edits during maintenance. Database locks cannot prevent
+external credential rotation after the final version check.
+
 **2026-12-25, unreleased.** A saved Nomad node check can reveal whether
 the server knows a specific node ID during the rule's lifetime. The check
 does not establish whether the node is reachable. Only a bodyless GET
