@@ -29,6 +29,9 @@ and from untrusted same-user programs. The local HTTPS trust root is
 temporary and scoped to one tool invocation. The broker still determines
 the upstream and must independently authorize the exact request and
 permitted output. An interrupted write may already have taken effect.
+Managed profiles also trust the pinned host controller to verify and
+monitor its caller. Closing the controller channel cancels pending work
+and requests a generation close. It cannot undo a dispatched operation.
 
 **2026-12-25, release 0.33.0.** Opt-in Nomad agent targets expose full API
 responses under owner-approved methods, an exact path and a set of

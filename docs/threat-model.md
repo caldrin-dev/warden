@@ -115,6 +115,14 @@ restricts one child to that listener. A client can disclose any input
 file or output it receives. Never enroll a credential as an input file.
 Host commands approved outside the sandbox remain outside this boundary.
 
+The managed launcher additionally trusts its enrolled parent to verify
+the caller, confine its network and close the private socket when the
+caller disconnects or loses access. Warden checks the parent process,
+executable path and socket peer at enrollment into the launch. A path
+check cannot authenticate a replacement executable or a compromised host.
+The controller must keep the socket private and never transfer it.
+Neither session identifiers nor the socket convey broker approval.
+
 An explicit GitHub REST entry delegates the entire method and path to
 one launch. The broker verifies the repository, requested App rights
 and payload digest. It cannot infer side effects or filter structured

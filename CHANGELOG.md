@@ -19,10 +19,11 @@ All notable changes to this project are recorded here. The format follows
   exchange. The adapter limits local tokens to two minutes. Job planning,
   registration, status, monitoring and cleanup can return selected operational
   fields. Job specifications, warnings and credentials stay inside the broker.
-
 - Record owner passkey decisions and single-use proxy operations in
   PostgreSQL. Existing installations need the [operation
   tables](docs/postgres.md#proxy-operation-records) before enabling access.
+- On macOS a trusted controller can use `warden launch --managed`
+  to bind a command to a live session and cancel pending work on disconnect.
 - On macOS, `warden launch` holds ordinary HTTPS requests for approval.
   `warden request launch` requests one exact operation before starting
   the tool. Both require a dedicated launcher enrollment on the broker.
