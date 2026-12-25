@@ -8,6 +8,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Doctor checks that a reserved Nomad management identity has dedicated
+  keys, audience and auth method. Agent and controller grants cannot use it.
 - On macOS, `warden doctor --proxy` checks isolated loopback access with
   a disposable, sandboxed curl process. The check uses no credentials.
 

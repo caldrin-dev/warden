@@ -210,10 +210,22 @@ are rejected, including those created during development.
 | `auth_method` | Name of the cluster's JWT auth method. |
 | `audience` | Exact audience for this target, unique across trust domains. |
 | `jwt_key` | Concealed dedicated RSA private key in unencrypted PEM form, at least 2048 bits. Never reuse a GitHub or release key. |
-| `mode` | `job` for one job, `api` for controller ACL requests, `agent-api` for [agent grants](agent-usage.md#nomad-api-grants), or `health` for a [filtered agent read](agent-usage.md#nomad-workload-counts). |
+| `mode` | `job` for one job, `api` for controller ACL requests, `agent-api` for [agent grants](agent-usage.md#nomad-api-grants), `health` for a [filtered agent read](agent-usage.md#nomad-workload-counts), or `management` for an isolated broker identity. |
 | `health_policy` | Required only in health mode. One policy name of 1–128 ASCII letters, digits, underscores or hyphens. Bind only `list-jobs` on the intended namespaces. |
 | `namespace`, `job` | Required in job mode and forbidden in all other modes. |
-| `return_body` | Required as `yes` for agent-api. Optional in api mode, which returns only status by default. Other modes refuse `yes`. |
+| `return_body` | Required as `yes` for agent-api. Optional in api mode, which returns only status by default. Omit in management mode. Other modes refuse `yes`. |
+
+Management mode reserves a broker-only identity. Doctor checks its fields
+and compares its public keys, audience and auth method name with every
+other active Nomad item in the catalog. Give it a unique title, a dedicated
+RSA signer and a separate mTLS key in Warden's dedicated vault. Neither key
+may serve either role in another Nomad item. Warden repeats these checks
+when resolving client credentials. An unreadable Nomad peer prevents
+resolution. Doctor reports both sides of a conflict. A matching API secret
+title is ambiguous.
+This check performs no login. Agent grants and controller permissions cannot
+select this identity. Leave it unenrolled until the owner approval path is
+available. The following client-token setup applies only to the other modes.
 
 Give agent-api its own key, audience and auth method. The signed assertion
 includes the list `rights` and one scalar claim per entry at its zero-based

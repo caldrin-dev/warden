@@ -105,12 +105,22 @@ impl OnePasswordConnect {
                 .or_default()
                 .push(summary.id);
         }
+        let mut nomad = super::nomad::Batch::default();
+        if matches!(kind, Kind::Nomad) {
+            match self.nomad_batch(items).await {
+                Ok(batch) => nomad = batch,
+                Err(e) => {
+                    probe.unread.push(e.to_string());
+                    return 0;
+                }
+            }
+        }
         let mut valid = 0;
         for (title, ids) in ids_by_title {
             // A title that is not a valid name can hold anything, line breaks included.
             let shown = title.escape_debug().to_string();
             let read = match ids.as_slice() {
-                [id] => self.probe_item(kind, &title, &shown, id).await,
+                [id] => self.probe_item(kind, &title, &shown, id, &mut nomad).await,
                 _ => Err(invalid(
                     &shown,
                     "title",
@@ -136,6 +146,7 @@ impl OnePasswordConnect {
         title: &str,
         shown: &str,
         id: &str,
+        nomad: &mut super::nomad::Batch,
     ) -> Result<(), PolicyError> {
         let bad_title =
             |e: warden_broker_proto::ParseError| invalid(shown, "title", &e.to_string());
@@ -144,10 +155,7 @@ impl OnePasswordConnect {
                 let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;
                 return self.read_aws_item(&name, id).await.map(drop);
             }
-            Kind::Nomad => {
-                let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;
-                return self.read_nomad_item(&name, id).await.map(drop);
-            }
+            Kind::Nomad => return nomad.take(id).map(drop),
             Kind::Target => {
                 let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;
                 self.read_target_item(&name, id).await?.0.listing

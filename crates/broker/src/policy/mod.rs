@@ -17,7 +17,7 @@ mod github_app;
 mod listing;
 pub mod local;
 mod nomad;
-pub use nomad::NomadTarget;
+pub use nomad::{NomadManagement, NomadTarget};
 
 /// Material resolved alongside a policy for a single approved call.
 pub enum ApiTransport {
@@ -320,6 +320,14 @@ pub trait SecretBackend: Send + Sync + 'static {
     /// # Errors
     /// Returns a policy error if the target is missing, ambiguous or invalid.
     async fn nomad_target(&self, name: &TargetName) -> Result<NomadTarget, PolicyError> {
+        Err(PolicyError::NotFound(name.to_string()))
+    }
+
+    /// Resolve a management-only destination outside agent and controller grants.
+    ///
+    /// # Errors
+    /// Refuses missing, unreadable, ambiguous or shared management identities.
+    async fn nomad_management(&self, name: &TargetName) -> Result<NomadManagement, PolicyError> {
         Err(PolicyError::NotFound(name.to_string()))
     }
 

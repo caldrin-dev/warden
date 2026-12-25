@@ -135,6 +135,14 @@ names. Revoking Warden access cannot undo a dispatch. Protect the JWT
 signing key and client certificate as authority over all mapped roles.
 Use a separate audience and dedicated key for each trust domain.
 
+The management identity is reserved for the broker. Its resolver checks
+both public keys against active Nomad entries, including when resolving
+clients. Connect reads are not atomic. Quiesce traffic during rotations and
+remove old cluster trust before allowing access again. The operator must
+also prevent reuse outside that inventory, including withdrawn credentials
+that remain trusted by the cluster. A valid local item does not establish
+the cluster's token lifetime or binding policy.
+
 Agent API grants authorize repeated calls to an exact Nomad path with the
 selected methods and ACL names. Query parameters, including namespace, and
 payloads can vary. The named ACLs must enforce the resource boundary.
