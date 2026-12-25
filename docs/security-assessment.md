@@ -1,5 +1,10 @@
 # Security assessment
 
+**2026-12-25, unreleased.** Nomad logs and exec output can contain workload
+secrets. Interactive input can issue commands beyond the initial command.
+Only approve access to trusted workloads with that disclosure in mind.
+Ending a stream does not reverse effects or guarantee process termination.
+
 **2026-12-25, unreleased.** A separately enrolled launcher key can
 register generations within offline bindings and learn a target origin.
 The launcher must isolate its signer and verify the local checkout.

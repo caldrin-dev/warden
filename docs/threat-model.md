@@ -172,6 +172,14 @@ data. Use non-sensitive names, and trust the cluster to populate those
 fields honestly. A hostile cluster can encode secrets there. Warnings,
 specifications and free-form error messages are excluded.
 
+For [allocation streams](proxy-operation.md#nomad-allocation-streams),
+approval explicitly includes task output. Logs, stdout and stderr can
+contain arbitrary secrets and terminal control sequences. Treat them as
+untrusted. The broker checks for reflected management tokens across
+decoded chunks. That check cannot prevent deliberate encoding by a
+malicious cluster. Interactive access permits additional commands after
+approval. Revocation cannot recall bytes already in transit.
+
 Agent API grants authorize repeated calls to an exact Nomad path with the
 selected methods and ACL names. Query parameters, including namespace, and
 payloads can vary. The named ACLs must enforce the resource boundary.

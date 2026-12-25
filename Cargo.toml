@@ -80,6 +80,8 @@ tokio-stream = { version = "0.1.19", default-features = false }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 # Reads a bounded number of 1Password items at once. Already in the tree through hyper.
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
+# Nomad exec upgrades the broker's authenticated HTTP/1.1 connection.
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 memchr = "2.7"
 url = { version = "2.5.9", features = ["serde"] }
 

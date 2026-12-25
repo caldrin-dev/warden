@@ -39,6 +39,14 @@ impl<'a> Guard<'a> {
     }
 
     pub(super) async fn check_live(&self) -> Result<(), Error> {
+        self.check_before(self.scope().dispatch_before).await
+    }
+
+    pub(super) async fn check_active(&self) -> Result<(), Error> {
+        self.check_before(self.scope().end_before).await
+    }
+
+    async fn check_before(&self, deadline: i64) -> Result<(), Error> {
         let current = timeout(Duration::from_secs(1), (self.live)())
             .await
             .map_err(|_| Error::Unavailable)?;
@@ -50,7 +58,7 @@ impl<'a> Guard<'a> {
         let mut db = self.ledger.0.pool.acquire().await?;
         self.ledger.check(&mut db, self.op, "consumed").await?;
         let now = self.ledger.now()?;
-        if now < self.scope().issued || now >= self.scope().dispatch_before {
+        if now < self.scope().issued || now >= deadline {
             return Err(Error::Refused);
         }
         Ok(())

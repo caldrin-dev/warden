@@ -590,6 +590,12 @@ async fn authenticate(
 /// nothing that ships enables.
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing {
+    /// Canonical input, output or log frame accepted by the Nomad adapter.
+    #[must_use]
+    pub fn nomad_frame(kind: u8, bytes: &[u8]) -> Option<Vec<u8>> {
+        crate::operation::nomad::fuzz_frame(kind, bytes)
+    }
+
     use axum::http::HeaderMap;
     use ssh_key::PublicKey;
     use warden_broker_proto::AgentName;

@@ -27,6 +27,7 @@ use url::Url;
 
 use super::github_release::GithubReleaseFake;
 mod github_reference;
+mod websocket;
 use crate::policy::{ApiSecretPolicy, Listing, ValueFormat};
 
 /// Body length served by `/huge` and `/huge-chunked`: twice the default
@@ -209,6 +210,7 @@ type ScriptedRoutes = Arc<Mutex<VecDeque<(String, Scripted)>>>;
 /// What the handlers share.
 #[derive(Clone)]
 struct Shared {
+    upgrades: Arc<Mutex<tokio::task::JoinSet<()>>>,
     routes: ScriptedRoutes,
     log: Log,
     /// How many `/hang` and `/drip` calls the caller walked away from.
@@ -290,6 +292,7 @@ impl HttpsUpstream {
         let token_calls = Arc::new(watch::Sender::new(0));
         let github_release = GithubReleaseFake::default();
         let router = Router::new().fallback(handle).with_state(Shared {
+            upgrades: Arc::default(),
             routes: responses.clone(),
             log: received.clone(),
             abandoned: abandoned.clone(),
@@ -511,6 +514,7 @@ async fn serve(listener: tokio::net::TcpListener, acceptor: TlsAcceptor, router:
                     let service = hyper_util::service::TowerToHyperService::new(router);
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(hyper_util::rt::TokioIo::new(tls), service)
+                        .with_upgrades()
                         .await;
                 });
             }
@@ -545,7 +549,7 @@ async fn handle(State(shared): State<Shared>, req: Request) -> Response {
         .unwrap()
         .pop_front_if(|(name, _)| *name == path_and_query);
     if let Some((_, reply)) = scripted {
-        return answer_scripted(reply).await;
+        return websocket::answer(parts, reply, &shared.upgrades).await;
     }
     // The release fake takes every /repos path. Route this specific public
     // reference first, after any scenario's own scripted answer.

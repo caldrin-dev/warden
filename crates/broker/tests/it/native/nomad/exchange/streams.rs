@@ -1,0 +1,248 @@
+use super::{
+    Ledger, PathAndQuery, Request, Scripted, TEST_ORIGIN, TOKEN, Transport, classify, jobs, setup,
+    token,
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use tokio::sync::mpsc;
+use warden_broker::operation::nomad::{Frame, stream};
+use webauthn_authenticator_rs::WebauthnAuthenticator as _;
+
+const EXEC: &str = "/v1/client/allocation/11111111-1111-4111-8111-111111111111/exec?namespace=build&region=west&task=app&tty=false&command=%5B%22pwd%22%5D";
+const LOGS: &str = "/v1/client/fs/logs/11111111-1111-4111-8111-111111111111?namespace=build&region=west&task=app&type=stdout&follow=true";
+
+fn request(path: &PathAndQuery) -> Request<'_> {
+    Request {
+        transport: if path.path().ends_with("/exec") {
+            Transport::WebSocket
+        } else {
+            Transport::Http
+        },
+        ..jobs(path)
+    }
+}
+
+#[test]
+fn stream_approval_pins_command_input_and_task() {
+    let plain = classify(request(&EXEC.parse().unwrap())).unwrap();
+    let interactive = classify(request(&format!("{EXEC}&stdin=true").parse().unwrap())).unwrap();
+    assert_ne!(plain.authority, interactive.authority);
+    assert!(interactive.effects.contains("pwd"));
+    for path in [
+        format!("{EXEC}&stdin=true&stdin=true"),
+        format!("{EXEC}&command=other"),
+        format!("{EXEC}&task=other"),
+        EXEC.replace("tty=false", "tty=true"),
+        EXEC.replace("pwd", "%5Cu202e"),
+        format!("{LOGS}&type=stderr"),
+        format!("{LOGS}&plain=yes"),
+    ] {
+        assert!(classify(request(&path.parse().unwrap())).is_err());
+    }
+}
+
+async fn send(path: &str, reply: Scripted, stdin: &str) -> (bool, Vec<Frame>) {
+    let path: PathAndQuery = path.parse().unwrap();
+    let request = request(&path);
+    let (_server, upstream, broker, mut scope, _) = setup(request).await;
+    // warden-wnic.12: active streams outlive the initial dispatch deadline.
+    scope.dispatch_before = scope.issued + 60;
+    let mut auth = broker.enroll_soft_passkey().await;
+    let ledger = Ledger::new(broker.state());
+    let op = ledger.create(&scope, request).await.unwrap();
+    let (id, options) = ledger.begin(&op).await.unwrap();
+    let assertion = auth
+        .do_authentication(TEST_ORIGIN.parse().unwrap(), options)
+        .unwrap();
+    ledger.approve(&op, &id, &assertion).await.unwrap();
+    upstream.script_route(
+        "/v1/acl/login",
+        Scripted::with_body(200, token().to_string()),
+    );
+    let revoke_after_head = reply.stall_body;
+    upstream.script_route(path.as_str().trim_end_matches("&stdin=true"), reply);
+    let dispatch = ledger.consume(&op, &scope, request).await.unwrap();
+    let (tx, input) = mpsc::channel(1);
+    let (output, mut rx) = mpsc::channel(2);
+    let run = dispatch.run(
+        || async { Some(scope.clone()) },
+        async |guard| stream(guard, request, input, output).await,
+    );
+    let receive = async {
+        let mut frames = Vec::new();
+        while let Some(frame) = rx.recv().await {
+            if revoke_after_head && matches!(frame, Frame::Head { .. }) {
+                ledger.revoke(&op).await.unwrap();
+            } else if matches!(frame, Frame::Head { status: 101, .. }) {
+                broker.clock.advance(60);
+                tx.send(stdin.as_bytes().to_vec()).await.unwrap();
+            }
+            frames.push(frame);
+        }
+        frames
+    };
+    let (result, frames) = tokio::join!(run, receive);
+    (result.is_ok(), frames)
+}
+
+#[tokio::test]
+async fn revocation_stops_stalled_log_stream() {
+    let mut response = Scripted::status(200);
+    response.stall_body = true;
+    let (ok, frames) =
+        tokio::time::timeout(warden_broker::test_wait::HANG, send(LOGS, response, ""))
+            .await
+            .unwrap();
+    assert!(!ok);
+    assert!(matches!(
+        frames.as_slice(),
+        [Frame::Head { status: 200, .. }]
+    ));
+}
+
+#[tokio::test]
+async fn exec_requires_explicit_interactive_permission_before_sending_input() {
+    let reply = || Scripted::with_body(101, r#"{"exited":true,"result":{"exit_code":7}}"#);
+    let bytes = r#"{"stdin":{"data":"aGk="}}"#;
+    let close = r#"{"stdin":{"close":true}}"#;
+    let interactive = format!("{EXEC}&stdin=true");
+    let tty = interactive.replace("tty=false", "tty=true");
+    let resize = r#"{"tty_size":{"height":30,"width":100}}"#;
+    for (url, data, ok) in [
+        (EXEC, close, true),
+        (EXEC, bytes, false),
+        (EXEC, r#"{"STDIN":{"data":"aGk="}}"#, false),
+        (&interactive, bytes, true),
+        (
+            &interactive,
+            r#"{"stdin":{"data":"aGk=","close":true}}"#,
+            false,
+        ),
+        (&interactive, resize, false),
+        (&tty, resize, true),
+    ] {
+        let scripted = if ok {
+            let expected = if data == bytes {
+                r#"{"stdin":{"data":"aGk=","close":false}}"#
+            } else {
+                data
+            };
+            reply().header("expected-input", expected)
+        } else {
+            reply()
+        };
+        let (success, frames) = send(url, scripted, data).await;
+        assert_eq!(success, ok);
+        if ok {
+            let [
+                Frame::Head { status: 101, .. },
+                Frame::Data(output),
+                Frame::End,
+            ] = frames.as_slice()
+            else {
+                panic!("missing exec result")
+            };
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(output).unwrap()["result"]["exit_code"],
+                7
+            );
+        } else {
+            assert!(matches!(
+                frames.as_slice(),
+                [Frame::Head { status: 101, .. }]
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn exec_counts_all_upstream_frames_against_one_mib() {
+    // Sixteen valid 64 KiB heartbeat messages consume the entire budget.
+    // The tiny normalized output must not make room for a final exit.
+    let heartbeat = format!("{{}}{}\n", " ".repeat(65534));
+    let exit = r#"{"exited":true,"result":{"exit_code":0}}"#;
+    let close = r#"{"stdin":{"close":true}}"#;
+    let script = heartbeat.repeat(16) + exit;
+    let (ok, frames) = send(EXEC, Scripted::with_body(101, script), close).await;
+    assert!(!ok);
+    assert!(matches!(
+        frames.first(),
+        Some(Frame::Head { status: 101, .. })
+    ));
+    assert_eq!(frames.len(), 17);
+    assert!(frames[1..].iter().all(|f| matches!(f, Frame::Data(_))));
+}
+
+#[tokio::test]
+async fn exec_refuses_bad_handshake_conflicting_operations_and_oversize_frames() {
+    let exit = r#"{"exited":true,"result":{"exit_code":0}}"#;
+    let close = r#"{"stdin":{"close":true}}"#;
+    let invalid = Scripted::with_body(101, exit).header("sec-websocket-accept", "incorrect");
+    let (ok, frames) = send(EXEC, invalid, close).await;
+    assert!(!ok && frames.is_empty());
+    let large = format!("{exit}{}", " ".repeat(65536));
+    let input = format!("{close}{}", " ".repeat(65536));
+    for (output, data) in [
+        (
+            r#"{"stdout":{"data":"aGk="},"exited":true,"result":{"exit_code":0}}"#,
+            close,
+        ),
+        (r#"{"stdout":{"data":"aGk=","close":true}}"#, close),
+        (&large, close),
+        (exit, &input),
+    ] {
+        let (ok, frames) = send(EXEC, Scripted::with_body(101, output), data).await;
+        assert!(!ok);
+        assert!(matches!(
+            frames.as_slice(),
+            [Frame::Head { status: 101, .. }]
+        ));
+    }
+}
+
+#[tokio::test]
+async fn logs_forward_only_bounded_data_and_reject_split_credentials() {
+    let plain = format!("{LOGS}&plain=true");
+    let (ok, frames) = send(&plain, Scripted::with_body(200, "hello"), "").await;
+    assert!(ok);
+    assert!(
+        matches!(frames.as_slice(),[Frame::Head{status:200,..},Frame::Data(data),Frame::End] if data==b"hello")
+    );
+    let encoded =
+        |s: &str| serde_json::json!({"Data":STANDARD.encode(s),"File":"private"}).to_string();
+    let (ok, frames) = send(LOGS, Scripted::with_body(200, encoded("hi")), "").await;
+    assert!(ok);
+    assert!(
+        matches!(frames.as_slice(),[Frame::Head{status:200,..},Frame::Data(data),Frame::End] if data==b"{\"Data\":\"aGk=\"}\n")
+    );
+    let full = "x".repeat(65536);
+    let (ok, frames) = send(LOGS, Scripted::with_body(200, encoded(&full)).chunked(), "").await;
+    assert!(ok);
+    let [
+        Frame::Head { .. },
+        Frame::Data(first),
+        Frame::Data(last),
+        Frame::End,
+    ] = frames.as_slice()
+    else {
+        panic!("missing full log record")
+    };
+    assert!(first.len() <= 65536 && last.len() <= 65536);
+    let data: serde_json::Value =
+        serde_json::from_slice(&[first.as_slice(), last.as_slice()].concat()).unwrap();
+    assert_eq!(
+        STANDARD.decode(data["Data"].as_str().unwrap()).unwrap(),
+        full.as_bytes()
+    );
+    let split = encoded(&TOKEN[..15]) + &encoded(&TOKEN[15..]);
+    for (path, body) in [
+        (LOGS, split),
+        (LOGS, encoded(&"x".repeat(65537))),
+        (LOGS, "{".to_owned()),
+        (&plain, TOKEN.to_owned()),
+        (&plain, "x".repeat(1024 * 1024 + 1)),
+    ] {
+        let (ok, frames) = send(path, Scripted::with_body(200, body).chunked(), "").await;
+        assert!(!ok);
+        assert!(!matches!(frames.last(), Some(Frame::End)));
+    }
+}
