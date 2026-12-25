@@ -3,7 +3,16 @@
 set -euo pipefail
 umask 077
 bindir=$(pg_config --bindir)
-root=$(mktemp -d /tmp/warden-postgres.XXXXXXXX)
+# Each test schema creates many small files. Keep this disposable cluster
+# on the hosted Linux runner's tmpfs when it has room for data and WAL.
+# Container runners often have only 64 MiB there. Keep the normal PostgreSQL
+# settings and the disk-backed path on those runners and developer machines.
+base=/tmp
+if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Linux && -w /dev/shm ]] &&
+    df -Pk /dev/shm | awk 'NR == 2 { enough = $4 >= 6 * 1024 * 1024 } END { exit !enough }'; then
+    base=/dev/shm
+fi
+root=$(mktemp -d "$base/warden-postgres.XXXXXXXX")
 export PGHOST="$root" PGDATABASE=postgres PGUSER=warden_test PGPORT=5432
 unset PGSERVICE PGSERVICEFILE PGHOSTADDR PGOPTIONS PGPASSWORD PGPASSFILE
 cleanup() {
