@@ -77,13 +77,21 @@ Only the broker process that prepared a review can finish it. At most
 128 reviews and 16 MiB of escaped request details are retained at once.
 The clock sweep removes expired reviews. The audit ledger survives.
 
+### Nomad blocking reads
+
+Blocking job queries preserve the original index and wait parameters.
+A long wait can return early when the index changes. The broker ends the
+call before the local management token expires (at most two minutes from
+issuance), or sooner on operation expiry, cancellation or revocation.
+No token renewal, shortened query or automatic retry occurs. A saved
+polling range controls which requests qualify, not how long a connection
+can stay open.
+
 ### Nomad allocation streams
 
 The [stream adapter](../crates/broker/src/operation/nomad/streams.rs)
 uses the same single-use approval, destination verification and local
 token as a job operation. It has no independent network listener.
-Blocking job queries preserve the request's index and wait parameters
-within the operation deadline. A timeout does not authorize another call.
 
 * GET `/v1/client/fs/logs/:allocation` requires a full allocation UUID,
   task and stdout or stderr. The approval covers follow mode, origin and
@@ -185,7 +193,8 @@ the two cleanup lookups are enabled. Deletion always needs fresh approval.
 Only the following optional variations are available.
 
 - On a polling read, allow different existing unsigned `index` values
-  and `wait` values of 1–300 whole seconds. This requires simple unique
+  and `wait` values of 1–300 whole seconds. Use the same unit as the
+  reviewed query, either `s` or `ms` (multiples of 1000). This requires simple unique
   query fields with only optional region and namespace alongside the
   polling parameters. Ordering and routing stay fixed.
 - For an existing job, allow a different positive registration index

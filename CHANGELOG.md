@@ -56,6 +56,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- The launcher waits for approved blocking Nomad reads beyond 30 seconds.
+  Saved polling rules recognize whole-second waits expressed in milliseconds.
+
 - A successful Nomad exec can now finish when Nomad omits the zero exit
   code from its terminal result.
 

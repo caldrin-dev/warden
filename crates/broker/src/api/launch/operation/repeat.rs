@@ -24,9 +24,19 @@ fn polling(request: Request<'_>) -> Option<Digest> {
                 changed = true;
                 "index=0"
             }
-            "wait" if matches!(val.strip_suffix('s')?.parse::<u16>().ok()?, 1..=300) => {
+            "wait" => {
+                // Retain the reviewed unit. The stock client's millisecond
+                // encoding qualifies only for the same whole-second range.
+                let (seconds, marker) = if let Some(seconds) = val.strip_suffix("000ms") {
+                    (seconds, "wait=1000ms")
+                } else {
+                    (val.strip_suffix('s')?, "wait=1s")
+                };
+                if !matches!(seconds.parse::<u16>().ok()?, 1..=300) {
+                    return None;
+                }
                 changed = true;
-                "wait=1s"
+                marker
             }
             "namespace" | "region" => pair,
             _ => return None,

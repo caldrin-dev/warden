@@ -292,3 +292,26 @@ async fn polling_allows_only_validated_cursors_for_the_same_scope() {
         assert_eq!(reply.json()["status"], status);
     }
 }
+
+// warden-wnic.21: stock clients express their blocking interval in milliseconds.
+#[tokio::test]
+async fn polling_preserves_the_reviewed_whole_second_range_in_milliseconds() {
+    let f = Fixture::new().await;
+    let mut raw = request();
+    raw["path_and_query"] = json!("/v1/jobs?index=1&wait=60000ms");
+    let (_, url, digest) = f.propose_request(&raw).await;
+    save(&f, &url, &digest, true).await;
+    for (wait, status) in [
+        ("0ms", "pending"),
+        ("60s", "pending"),
+        ("1001ms", "pending"),
+        ("301000ms", "pending"),
+        ("300000ms", "approved"),
+    ] {
+        raw["path_and_query"] = json!(format!("/v1/jobs?index=2&wait={wait}"));
+        let reply = f
+            .post("create", &json!({"generation":f.generation,"request":raw}))
+            .await;
+        assert_eq!(reply.json()["status"], status, "{wait}");
+    }
+}

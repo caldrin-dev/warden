@@ -716,7 +716,10 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   The reply contains numeric HTTP `status`, projected `headers` in the
   same pair format, and `body_b64`. An uncertain outcome, including
   disconnect after submission, requires independent reconciliation.
-  Never automatically resubmit.
+  Never automatically resubmit. The launcher allows 310 seconds for this
+  exchange to cover the broker's operation window and response delivery.
+  The [Nomad token deadline](proxy-operation.md#nomad-blocking-reads)
+  can end a blocking request earlier.
 
 Each operation ends within five minutes or sooner when the registered
 lease ends. A renewal cannot extend an existing operation. Expired or
