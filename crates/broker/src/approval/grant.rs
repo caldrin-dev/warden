@@ -24,6 +24,12 @@ pub(super) async fn build_grant(
     window: Window,
     now: i64,
 ) -> Result<GrantView, Box<Response>> {
+    if view.provider_window().is_some_and(|max| window > max) {
+        return Err(Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            "window exceeds the requested provider access",
+        )));
+    }
     let ca = if matches!(&view.destination, Destination::Ssh(target) if target.mode != SshMode::Relay)
     {
         Some(

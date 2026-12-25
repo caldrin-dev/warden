@@ -210,8 +210,9 @@ are rejected, including those created during development.
 | `auth_method` | Name of the cluster's JWT auth method. |
 | `audience` | Exact audience for this target, unique across trust domains. |
 | `jwt_key` | Concealed dedicated RSA private key in unencrypted PEM form, at least 2048 bits. Never reuse a GitHub or release key. |
-| `mode` | `job` for filtered status and dispatch on one job, or `api` for ACL-scoped requests. |
-| `namespace`, `job` | Required in job mode and forbidden in API mode. |
+| `mode` | `job` for one job, `api` for ACL-scoped requests, or `health` for a [filtered agent read](agent-usage.md#nomad-workload-counts). |
+| `health_policy` | Required only in health mode. One policy name of 1–128 ASCII letters, digits, underscores or hyphens. Bind only `list-jobs` on the intended namespaces. |
+| `namespace`, `job` | Required in job mode and forbidden in all other modes. |
 | `return_body` | Optional. Only API mode accepts `yes`. By default only the HTTP status is returned in API mode. |
 
 Use lowercase letters, digits and hyphens for the title, auth method,

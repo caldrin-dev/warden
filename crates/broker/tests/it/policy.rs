@@ -114,6 +114,22 @@ fn list() -> Value {
     serde_json::from_str(ITEMS).unwrap()
 }
 
+pub(super) async fn with_api_item(item: &Value) -> (MockServer, OnePasswordConnect) {
+    let server = connect_mock().await;
+    let api = fill(
+        include_str!("../fixtures/item-api.json"),
+        "{{CREDENTIAL}}",
+        "test-credential-0123456789abcdef",
+    );
+    let summary = |v: &Value| json!({"id":v["id"],"title":v["title"],"tags":v["tags"]});
+    mount_items(&server, &json!([summary(item), summary(&api)])).await;
+    for v in [item, &api] {
+        mount_item(&server, v["id"].as_str().unwrap(), v).await;
+    }
+    let connect = backend(&server);
+    (server, connect)
+}
+
 pub(super) async fn single_item(item: &Value) -> (MockServer, OnePasswordConnect) {
     let server = MockServer::start().await;
     replace_single_item(&server, item).await;

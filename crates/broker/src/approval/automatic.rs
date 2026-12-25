@@ -379,6 +379,14 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
     let pending = if let Some(approval) = &input.approval {
         let view = state.requests.pending_for_token(&approval.token).await?;
         let expected = rule_from_request(&view, input.rule.cap, input.rule.expires_at);
+        if view
+            .provider_window()
+            .is_some_and(|max| approval.window > max.min(input.rule.cap))
+        {
+            return Err(RequestError::Rejected(
+                "window exceeds provider approval".into(),
+            ));
+        }
         if input.rule != expected {
             return Err(RequestError::Rejected(DESTINATION_CHANGED.to_owned()));
         }

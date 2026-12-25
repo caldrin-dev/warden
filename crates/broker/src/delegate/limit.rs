@@ -501,7 +501,7 @@ pub(super) async fn destination(state: &AppState, intent: &Intent) -> Result<Str
             path,
         } => {
             let policy = backend.api_secret(secret).await?;
-            if &policy.name != secret {
+            if &policy.name != secret || policy.is_provider() {
                 return Err(Failure::Denied);
             }
             policy

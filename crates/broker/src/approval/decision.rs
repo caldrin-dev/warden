@@ -100,6 +100,12 @@ pub(super) async fn approve_begin(
         Ok(window) => window,
         Err(error) => return json_error(StatusCode::BAD_REQUEST, error.to_string()),
     };
+    if view.provider_window().is_some_and(|max| window > max) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "window exceeds the requested provider access",
+        );
+    }
     if let Err(message) = check_policy(&view, state.requests.relay()) {
         return json_error(StatusCode::BAD_REQUEST, message);
     }

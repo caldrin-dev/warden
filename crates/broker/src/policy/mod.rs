@@ -18,6 +18,14 @@ mod listing;
 pub mod local;
 mod nomad;
 pub use nomad::NomadTarget;
+
+/// Material resolved alongside a policy for a single approved call.
+pub enum ApiTransport {
+    /// A credential injected into an ordinary HTTP request.
+    Header(SecretValue),
+    /// A fixed Nomad query returning validated names, states and counts.
+    NomadHealth(Box<NomadTarget>),
+}
 pub mod onepassword;
 mod release_app;
 mod release_signing;
@@ -519,6 +527,19 @@ pub trait SecretBackend: Send + Sync + 'static {
     /// [`PolicyError::UnknownSecret`], [`PolicyError::Invalid`] or
     /// [`PolicyError::Unavailable`].
     async fn api_secret(&self, name: &SecretName) -> Result<ApiSecretPolicy, PolicyError>;
+
+    /// Resolve the policy and the transport atomically for an agent request.
+    ///
+    /// # Errors
+    /// As for [`Self::api_secret`].
+    async fn api_transport(
+        &self,
+        name: &SecretName,
+    ) -> Result<(ApiSecretPolicy, ApiTransport), PolicyError> {
+        self.api_secret_with_value(name)
+            .await
+            .map(|(policy, value)| (policy, ApiTransport::Header(value)))
+    }
 
     /// Look up an API secret's policy and value in one read of its item,
     /// only when a call is about to be made, so the value always belongs to

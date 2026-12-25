@@ -22,6 +22,7 @@ pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
         ssh_destination(SshMode::Relay),
     );
     rule.scope.target = RuleTarget::Exact(ExactScope {
+        provider_limit: None,
         access: view.request.access.clone(),
         destination_digest: view.destination_digest(),
         details: ExactDetails::Ssh {

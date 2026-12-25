@@ -57,6 +57,233 @@ async fn configure(b: &TestBroker, actions: &[Value]) -> anyhow::Result<()> {
     .await
 }
 
+#[tokio::test]
+async fn api_name_is_ambiguous_only_when_nomad_offers_an_agent_operation() {
+    use warden_broker::policy::SecretBackend as _;
+    let (_, mut job) = fixture().await;
+    let (_, mut health) = health_fixture().await;
+    for (item, expected) in [(&mut job, true), (&mut health, false)] {
+        item["title"] = json!("github");
+        let (_server, backend) = crate::policy::with_api_item(item).await;
+        let name = "github".parse().unwrap();
+        assert_eq!(backend.api_secret(&name).await.is_ok(), expected);
+        assert_eq!(
+            backend
+                .list_api_secrets()
+                .await
+                .unwrap()
+                .iter()
+                .any(|s| s.name == name),
+            expected
+        );
+    }
+}
+
+async fn health_fixture() -> (HttpsUpstream, Value) {
+    let (upstream, mut item) = fixture().await;
+    item["fields"][4]["value"] = json!("health");
+    let fields = item["fields"].as_array_mut().unwrap();
+    fields.truncate(7);
+    fields.push(json!({"label":"health_policy","value":"read"}));
+    (upstream, item)
+}
+
+#[tokio::test]
+async fn health_rule_saved_from_request_keeps_its_limit_and_detects_policy_changes() {
+    use crate::common::automatic::{AGENT, create, enable};
+    use warden_broker_proto::Window;
+    let (_upstream, mut item) = health_fixture().await;
+    let (server, backend) = crate::policy::single_item(&item).await;
+    let b = TestBroker::with_secret_backend(Arc::new(backend)).await;
+    let key = b
+        .add_signing_agent(AGENT, ssh_key::Algorithm::Ed25519)
+        .await;
+    let request = TestBroker::api_request("scheduler", "Check workload health", Window::M15);
+    let (_, rule) = enable(&b, &key, &request).await;
+    // warden-rrq.20: the generic editor must preserve the reviewed limit.
+    let edit = format!("/automatic/review?agent={AGENT}&repositories=&extras=&replace={rule}&cap=");
+    assert_eq!(b.get(&format!("{edit}10m")).await.status, 200);
+    assert!(b.get(&format!("{edit}30m")).await.status.is_client_error());
+    b.clock.advance(900);
+    item["fields"][7]["value"] = json!("different");
+    crate::policy::replace_single_item(&server, &item).await;
+    assert!(b.get(&format!("{edit}30m")).await.status.is_client_error());
+    assert_eq!(create(&b, &key, &request).await.automatic, None);
+}
+
+#[tokio::test]
+async fn declining_or_approving_one_health_request_never_enables_the_next_one() {
+    use crate::common::automatic::{AGENT, create};
+    use warden_broker::testkit::CapturingNotifier;
+    use warden_broker_proto::Window;
+    let (_upstream, item) = health_fixture().await;
+    let (_server, backend) = crate::policy::single_item(&item).await;
+    let b = TestBroker::with_secret_backend(Arc::new(backend)).await;
+    let key = b
+        .add_signing_agent(AGENT, ssh_key::Algorithm::Ed25519)
+        .await;
+    let request = TestBroker::api_request("scheduler", "Read job counts", Window::M15);
+    let mut auth = b.enroll_soft_passkey().await;
+    for approve in [false, true] {
+        assert_eq!(create(&b, &key, &request).await.automatic, None);
+        let token = CapturingNotifier::token(&b.capture.next().await);
+        if approve {
+            assert_eq!(b.begin_approval(&token, Window::M30).await.status, 400);
+            assert_eq!(
+                b.approve_with(&mut auth, &token, Window::M15).await.status,
+                200
+            );
+        } else {
+            assert!(b.deny(&token).await.status.is_success());
+        }
+    }
+    b.clock.advance(900);
+    assert_eq!(create(&b, &key, &request).await.automatic, None);
+}
+
+#[tokio::test]
+async fn health_cannot_be_used_for_raw_delegate_reads() {
+    let (_upstream, item) = health_fixture().await;
+    let (_server, backend) = crate::policy::single_item(&item).await;
+    let b = TestBroker::with_secret_backend(Arc::new(backend)).await;
+    let key = b.add_delegate("controller").await;
+    let path = "/warden/nomad/health";
+    super::configure(
+        &b,
+        &[json!({"kind":"api","secret":"scheduler","method":"GET","prefix":path})],
+    )
+    .await
+    .unwrap();
+    let api = json!({"kind":"api","secret":"scheduler","method":"GET","path":path});
+    assert_eq!(
+        b.api_post_json(&key, CREATE, &intent(&b, 1, api, b"{}"))
+            .await
+            .status,
+        403
+    );
+    configure(&b, &[]).await.unwrap();
+    let raw = json!({"kind":"nomad_api","target":"scheduler","method":"GET","path":"/v1/jobs","rights":["policy:read"]});
+    assert!(
+        b.api_post_json(&key, CREATE, &intent(&b, 2, raw, b"{}"))
+            .await
+            .status
+            .is_client_error()
+    );
+}
+
+#[tokio::test]
+async fn health_returns_only_names_states_and_counts_for_fifteen_minutes() {
+    use crate::common::automatic::{AGENT, create, enable, submit};
+    use base64::engine::general_purpose::STANDARD;
+    use warden_broker_proto::{RequestStatus, Window};
+    let (upstream, item) = health_fixture().await;
+    let (_server, backend) = crate::policy::single_item(&item).await;
+    let b = TestBroker::with_secret_backend(Arc::new(backend)).await;
+    let key = b
+        .add_signing_agent(AGENT, ssh_key::Algorithm::Ed25519)
+        .await;
+    let request = TestBroker::api_request("scheduler", "Check workload health", Window::M15);
+    let mut longer = request.clone();
+    longer.window = Window::M30;
+    assert!(submit(&b, &key, &longer).await.status.is_client_error());
+    let (id, _) = enable(&b, &key, &request).await;
+    let agent = AGENT.to_owned().try_into().unwrap();
+    let RequestStatus::Approved(view) = b
+        .state()
+        .requests
+        .status(&agent, &id, std::time::Duration::ZERO)
+        .await
+        .unwrap()
+    else {
+        panic!("missing grant")
+    };
+    let path = format!("/v1/grants/{}/http", view.grant_id);
+    let url = upstream.url("/warden/nomad/health");
+    let get = |suffix: &str| {
+        json!({"method":"GET","url":format!("{url}{suffix}"),"headers":[],"body_b64":null})
+            .to_string()
+    };
+    for data in [
+        get("?meta=true"),
+        get("/jobs"),
+        json!({"method":"GET","url":url,"headers":[["accept","text/plain"]],"body_b64":null})
+            .to_string(),
+    ] {
+        assert!(
+            b.api_signed(&key, AGENT, "POST", &path, data.as_bytes())
+                .await
+                .status
+                .is_client_error()
+        );
+    }
+    assert!(upstream.received().is_empty());
+    let mut token = issued(&b);
+    token["Roles"] = json!([]);
+    upstream.script_route("/v1/acl/login", Scripted::with_body(200, token.to_string()));
+    script_health_jobs(&upstream);
+    let reply = b
+        .api_signed(&key, AGENT, "POST", &path, get("").as_bytes())
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let result = reply.json();
+    assert_eq!(
+        result["headers"],
+        json!([["content-type", "application/json"]])
+    );
+    let decoded = STANDARD
+        .decode(result["body_b64"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&decoded).unwrap(),
+        json!({"pending":1,"running":2,"dead":0,"jobs":[
+            {"name":"worker","status":"running"},{"name":"batch","status":"pending"},{"name":"web-1","status":"running"}
+        ]})
+    );
+    for invalid in [
+        Scripted::with_body(200, r#"[{"Name":"web","Status":"private"}]"#),
+        Scripted::with_body(200, r#"[{"Name":"invalid\nname","Status":"dead"}]"#),
+        Scripted::with_body(200, r#"[{"Name":"bad/name","Status":"dead"}]"#),
+        Scripted::with_body(
+            200,
+            json!([{"Name":"a".repeat(257),"Status":"running"}]).to_string(),
+        ),
+        Scripted::with_body(200, json!([{"Name":TOKEN,"Status":"running"}]).to_string()),
+        Scripted::with_body(200, "[]").header("X-Nomad-NextToken", "next"),
+    ] {
+        upstream.script_route("/v1/acl/login", Scripted::with_body(200, token.to_string()));
+        upstream.script_route("/v1/jobs?namespace=*", invalid);
+        let denied = b
+            .api_signed(&key, AGENT, "POST", &path, get("").as_bytes())
+            .await;
+        assert!(denied.status.is_server_error());
+        assert!(!denied.body.contains("private"));
+    }
+    b.clock.advance(900);
+    assert!(
+        b.api_signed(&key, AGENT, "POST", &path, get("").as_bytes())
+            .await
+            .status
+            .is_client_error()
+    );
+    assert!(create(&b, &key, &request).await.automatic.is_some());
+}
+
+fn script_health_jobs(upstream: &HttpsUpstream) {
+    upstream.script_route(
+        "/v1/jobs?namespace=*",
+        Scripted::with_body(
+            200,
+            json!([
+                {"Status":"running","Name":"worker","Meta":{"password":TOKEN}},
+                {"Status":"pending","Name":"batch","StatusDescription":"sensitive"},
+                {"Status":"running","Name":"web-1"}
+            ])
+            .to_string(),
+        )
+        .header("x-private", TOKEN),
+    );
+}
+
 fn issued(b: &TestBroker) -> Value {
     json!({"Type":"client","Global":false,"Policies":["read"],"Roles":[{"Name":"run"}],"SecretID":TOKEN,"ExpirationTime":jiff::Timestamp::from_second(b.clock.now()+180).unwrap().to_string()})
 }

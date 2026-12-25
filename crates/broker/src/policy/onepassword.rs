@@ -48,6 +48,7 @@ mod one_list;
 mod probe;
 mod provider;
 mod release;
+mod transport;
 mod vault;
 
 use super::github_app::{parse_item as parse_github_app, parse_permission_fields};
@@ -570,38 +571,6 @@ impl OnePasswordConnect {
         with_tag(&self.summaries().await?, tag)
     }
 
-    /// Fetch and validate the API secret item `name`. The body and the
-    /// credential stay in `Zeroizing` buffers throughout.
-    async fn api_item(
-        &self,
-        name: &SecretName,
-    ) -> Result<(ApiSecretPolicy, SecretValue), PolicyError> {
-        let items = self.summaries().await?;
-        let summary = titled_among(&items, API_TAG, name.as_str(), "an API secret")?
-            .ok_or_else(|| PolicyError::UnknownSecret(name.as_str().to_owned()))?;
-        self.read_api_item(name, &summary.id).await
-    }
-
-    /// Read the item with Connect id `id` and validate it as the API secret
-    /// `name`. The body and the credential stay in `Zeroizing` buffers
-    /// throughout.
-    async fn read_api_item(
-        &self,
-        name: &SecretName,
-        id: &str,
-    ) -> Result<(ApiSecretPolicy, SecretValue), PolicyError> {
-        check_id(id)?;
-        let body = self.vault_bytes(&["items", id]).await?;
-        // Never interpolate the serde error: it can quote the credential.
-        let item: ApiItem = serde_json::from_slice(&body).map_err(|_| {
-            PolicyError::Unavailable(format!(
-                "1Password Connect sent an unreadable item for API secret \"{name}\""
-            ))
-        })?;
-        drop(body);
-        parse_api_secret(name, &item)
-    }
-
     /// Fetch and validate the SSH target item `name`. The body and any
     /// relay credential stay in `Zeroizing` buffers throughout.
     async fn target_item(
@@ -789,14 +758,26 @@ impl SecretBackend for OnePasswordConnect {
     }
 
     async fn api_secret(&self, name: &SecretName) -> Result<ApiSecretPolicy, PolicyError> {
-        self.api_item(name).await.map(|(policy, _value)| policy)
+        self.agent_transport(name).await.map(|(policy, _)| policy)
+    }
+
+    async fn api_transport(
+        &self,
+        name: &SecretName,
+    ) -> Result<(ApiSecretPolicy, super::ApiTransport), PolicyError> {
+        self.agent_transport(name).await
     }
 
     async fn api_secret_with_value(
         &self,
         name: &SecretName,
     ) -> Result<(ApiSecretPolicy, SecretValue), PolicyError> {
-        self.api_item(name).await
+        match self.agent_transport(name).await? {
+            (policy, super::ApiTransport::Header(value)) => Ok((policy, value)),
+            (_, super::ApiTransport::NomadHealth(_)) => {
+                Err(PolicyError::UnknownSecret(name.to_string()))
+            }
+        }
     }
 
     async fn list_ssh_targets(&self) -> Result<Vec<SshTarget>, PolicyError> {

@@ -74,6 +74,11 @@ impl RuleScope {
     }
 
     fn validate(&self, now: i64) -> Result<(), RequestError> {
+        if let RuleTarget::Exact(scope) = &self.target
+            && scope.provider_limit.is_some_and(|limit| self.cap > limit)
+        {
+            return Err(refused("grant cap exceeds the provider limit"));
+        }
         if self.cap > Window::H1 || self.window_at(self.cap, now).is_none() {
             return Err(refused(
                 "choose a cap up to one hour and an end date in the future",

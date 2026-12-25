@@ -1395,6 +1395,28 @@ revoke <grant>` on this machine deletes it. The owner is told a few days before 
 token grant ends and can renew it from the approval UI with a passkey; otherwise the next
 call after it ends that needs a new token asks the owner again, and approving a new grant ends the old one.
 
+### Nomad workload counts
+
+A configured health target appears as an API operation. Use its name and
+the origin from the approved grant. For example,
+
+```sh
+warden request api scheduler --for 15m --goal "Check workload counts after the rollout"
+warden http scheduler GET https://scheduler.example.org:4646/warden/nomad/health
+```
+
+The URL identifies a broker operation. Warden constructs the upstream request.
+Use exactly that path without headers, a query or a body. Warden returns job names,
+states and counts across the allowed namespaces. Names must contain only
+ASCII letters, digits, underscores, periods and hyphens (1–256 bytes).
+An invalid name fails the entire read. A running job may still
+have unhealthy allocations.
+
+The owner can approve once or save a matching rule with a passkey.
+A rule applies across projects using that agent identity. Use separately
+enrolled profiles to separate callers. Every grant ends within 15 minutes.
+The broker keeps the Nomad client token. No standing rule ships enabled.
+
 ## Ending a grant
 
 Revoke a grant right after use, also when the task failed, when it can do harm:

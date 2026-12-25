@@ -12,7 +12,7 @@ use super::{
 use crate::AppState;
 use crate::audit::{AuditEvent, bounded_text};
 use crate::identity::AuthedAgent;
-use crate::policy::{ApiScope, PolicyError};
+use crate::policy::{ApiScope, ApiTransport, PolicyError};
 use crate::proxy::{self, CallEnd, CallInfo, CallSlot, GrantState, Needles};
 use crate::requests::{DailyUse, RequestError};
 
@@ -285,6 +285,57 @@ async fn call(
     slot: &CallSlot,
     record: &mut CallRecord,
 ) -> Result<ProxyResponse, Failure> {
+    let (policy, transport, prepared) = prepare_call(state, agent, grant_id, grant, req).await?;
+    let limits = state.config.proxy;
+    send_call(
+        state,
+        agent,
+        grant_id,
+        slot,
+        record,
+        async {
+            let failure = |e: proxy::ProxyError| Failure::Client(e.status(), e.to_string());
+            match transport {
+                ApiTransport::Header(secret) => {
+                    let needles =
+                        Needles::new(secret.expose(), &policy.format.render(secret.expose()));
+                    let upstream =
+                        proxy::forward(&policy, &secret, prepared, &limits, slot.progress())
+                            .await
+                            .map_err(failure)?;
+                    drop(secret);
+                    off_runtime(move || proxy::redact_response(&upstream, &needles)).await
+                }
+                ApiTransport::NomadHealth(target) => {
+                    let live = async { usable_api_grant(state, agent, grant_id).await.is_ok() };
+                    let call =
+                        crate::delegate::read_health(state, agent, &target, slot.progress(), live);
+                    tokio::time::timeout(limits.timeout, call)
+                        .await
+                        .map_err(|_| failure(proxy::ProxyError::Timeout))?
+                        .map_err(failure)
+                }
+            }
+        },
+        grant,
+    )
+    .await
+}
+
+async fn prepare_call(
+    state: &AppState,
+    agent: &AgentName,
+    grant_id: &Id,
+    grant: &ApiGrant,
+    req: &ProxyRequest,
+) -> Result<
+    (
+        crate::policy::ApiSecretPolicy,
+        ApiTransport,
+        proxy::Prepared,
+    ),
+    Failure,
+> {
     let exact: bool = sqlx::query_scalar(
         "SELECT r.device_read = 1 FROM requests r JOIN grants g ON g.request_id=r.id
                  WHERE g.id=$1 AND g.agent=$2",
@@ -294,20 +345,21 @@ async fn call(
     .fetch_one(&state.pool)
     .await
     .map_err(RequestError::Db)?;
-    if exact
-        && (req.method != "GET"
+    let invalid_get = || {
+        req.method != "GET"
             || req.url != format!("{}{}", grant.origin, grant.path_prefix)
             || !req.headers.is_empty()
-            || req.body_b64.is_some())
-    {
+            || req.body_b64.is_some()
+    };
+    if exact && invalid_get() {
         return Err(Failure::Client(
             StatusCode::FORBIDDEN,
             "device GET requires the exact URL without headers or body".into(),
         ));
     }
-    let (policy, secret) = state
+    let (policy, transport) = state
         .backend
-        .api_secret_with_value(&grant.secret)
+        .api_transport(&grant.secret)
         .await
         .map_err(|e| policy_failure(e, exact))?;
     if policy.destination_digest() != grant.digest {
@@ -329,7 +381,24 @@ async fn call(
     let limits = state.config.proxy;
     let prepared = proxy::check(&policy, req, limits.max_request_bytes)
         .map_err(|refusal| Failure::Client(StatusCode::BAD_REQUEST, refusal.to_string()))?;
-    let needles = Needles::new(secret.expose(), &policy.format.render(secret.expose()));
+    if policy.is_provider() && invalid_get() {
+        return Err(Failure::Client(
+            StatusCode::FORBIDDEN,
+            "provider requires an exact, empty GET".into(),
+        ));
+    }
+    Ok((policy, transport, prepared))
+}
+
+async fn send_call(
+    state: &AppState,
+    agent: &AgentName,
+    grant_id: &Id,
+    slot: &CallSlot,
+    record: &mut CallRecord,
+    send: impl Future<Output = Result<ProxyResponse, Failure>>,
+    grant: &ApiGrant,
+) -> Result<ProxyResponse, Failure> {
     // The budget is taken once the call is known to be sendable, so refused calls
     // leave it whole, and just before the start is recorded.
     let kind = DailyUse::ProxyCall {
@@ -368,14 +437,13 @@ async fn call(
     let forwarded = tokio::select! {
         biased;
         end = call_ended(state, agent, grant_id, slot) => Err(end),
-        result = proxy::forward(&policy, &secret, prepared, &limits, slot.progress()) => Ok(result),
+        result = send => Ok(result),
     };
-    drop(secret);
     // How far the answer came, whether it was used, refused, broken off or stopped.
     record.status = slot.progress().status();
     record.response_bytes = slot.progress().bytes();
-    let upstream = match forwarded {
-        Ok(result) => result.map_err(|e| Failure::Client(e.status(), e.to_string()))?,
+    let response = match forwarded {
+        Ok(result) => result?,
         Err(end) => {
             record.aborted = Some(end);
             // Stopped while it still connected, it never went out.
@@ -388,10 +456,6 @@ async fn call(
             return Err(failure);
         }
     };
-    // Redaction scans every needle over up to 1 MiB, then the result is
-    // base64 encoded: both run off the async workers. The needles are
-    // moved in and wiped when the work ends.
-    let response = off_runtime(move || proxy::redact_response(&upstream, &needles)).await?;
     // Checked last, redaction included: a grant that has ended gets nothing.
     if let Some(end) = grant_end(state, agent, grant_id).await? {
         return Err(end.into());

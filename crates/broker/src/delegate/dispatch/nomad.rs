@@ -3,8 +3,10 @@
 use super::{Failure, Use};
 use crate::policy::NomadTarget;
 use warden_broker_proto::TargetName;
+mod health;
 mod login;
 use crate::delegate::intent::{NomadOperation, NomadRequest};
+pub(crate) use health::read_health;
 use reqwest::header::{CONTENT_ENCODING, HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};

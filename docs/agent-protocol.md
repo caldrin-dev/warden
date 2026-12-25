@@ -1027,6 +1027,13 @@ after that. End your own sessions when you revoke.
 
 ### `POST /v1/grants/{id}/http`
 
+For a [Nomad health grant](agent-usage.md#nomad-workload-counts), only
+an exact GET of the approved origin plus `/warden/nomad/health` is valid.
+Send an empty headers array and omit the body. The decoded body is a
+JSON object with integer counts for `pending`, `running` and `dead`,
+plus a `jobs` array of objects containing only `name` and `status`.
+A malformed, partial or paginated upstream result fails the call.
+
 Have the broker make one HTTPS call with an `api` grant's secret; see
 [section 7](#api-grants-kindapi) for the body and the rules.
 
