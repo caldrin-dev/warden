@@ -24,6 +24,26 @@ struct Job<'a> {
     status: Status,
 }
 
+fn valid_name(name: &str) -> bool {
+    let segment = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    if name.len() > 256 {
+        return false;
+    }
+    let Some((parent, child)) = name.split_once('/') else {
+        return segment(name);
+    };
+    segment(parent)
+        && !matches!(parent, "." | "..")
+        && child
+            .strip_prefix("dispatch-")
+            .or_else(|| child.strip_prefix("periodic-"))
+            .is_some_and(segment)
+}
+
 pub(crate) async fn read_health(
     state: &crate::AppState,
     agent: &AgentName,
@@ -67,11 +87,7 @@ pub(crate) async fn read_health(
     let jobs: Vec<Job<'_>> = serde_json::from_slice(&data).map_err(|_| ProxyError::Broken)?;
     let (mut pending, mut running, mut dead) = (0usize, 0usize, 0usize);
     for job in &jobs {
-        if !(1..=256).contains(&job.name.len())
-            || !job
-                .name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        if !valid_name(job.name)
             || job
                 .name
                 .as_bytes()

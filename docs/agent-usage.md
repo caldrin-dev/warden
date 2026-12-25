@@ -91,7 +91,7 @@ Set `version` to the release you picked. `platform` is `linux-amd64`, `linux-arm
 need `publisher=pecheriere`.
 
 ```sh
-version=0.32.0
+version=0.32.1
 publisher=caldrin-dev
 platform=linux-amd64
 file="warden-$version-$platform.tar.gz"
@@ -118,7 +118,7 @@ repository, so install the next release's package yourself. The file is
 Releases up to 0.22.0 need `publisher=pecheriere`.
 
 ```sh
-version=0.32.0
+version=0.32.1
 publisher=caldrin-dev
 file="warden_${version}_amd64.deb"
 curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
@@ -134,7 +134,7 @@ The packages hold only the CLI. They are not signed with a package key, so
 On another platform, build the CLI from source with Rust 1.100 or later:
 
 ```sh
-cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.32.0 warden-broker-cli
+cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.32.1 warden-broker-cli
 ```
 
 For an older release without binaries, substitute that release's tag.
@@ -1407,8 +1407,10 @@ warden http scheduler GET https://scheduler.example.org:4646/warden/nomad/health
 
 The URL identifies a broker operation. Warden constructs the upstream request.
 Use exactly that path without headers, a query or a body. Warden returns job names,
-states and counts across the allowed namespaces. Names must contain only
-ASCII letters, digits, underscores, periods and hyphens (1–256 bytes).
+states and counts across the allowed namespaces. Names are 1–256 bytes
+of ASCII letters, digits, underscores, periods and hyphens. A child job
+may have one slash separating its parent from a nonempty `dispatch-`
+or `periodic-` suffix. The broker treats these names as data only.
 An invalid name fails the entire read. A running job may still
 have unhealthy allocations.
 
