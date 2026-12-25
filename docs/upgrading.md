@@ -14,6 +14,14 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading to 0.31.0
+
+From 0.30.0 or 0.29.0 at SQLite migration 22, use the
+[offline PostgreSQL procedure](postgres.md). Rehearse on a private copy
+and verify both the state and the credential catalog before switching.
+Keep the original database and vault metadata intact through verification.
+If coming from 0.29.0, also review the controller changes below.
+
 ## Upgrading to 0.30.0
 
 This is what changes from 0.29.0. If you come from an older version, first read
