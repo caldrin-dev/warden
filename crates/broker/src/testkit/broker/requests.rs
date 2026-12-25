@@ -28,6 +28,24 @@ use crate::testkit::{CapturingNotifier, TEST_ORIGIN, TEST_OWNER};
 use crate::{agents, delegate};
 
 impl TestBroker {
+    /// Bind the disposable launcher to its only allowed repository and Nomad fixture.
+    ///
+    /// # Panics
+    /// If test setup fails.
+    pub async fn enroll_nomad_launcher(
+        &self,
+        fields: std::collections::HashMap<String, zeroize::Zeroizing<String>>,
+    ) -> PrivateKey {
+        let key = self
+            .add_signing_agent("build-agent", Algorithm::Ed25519)
+            .await;
+        sqlx::query("INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+            SELECT name,key_fingerprint,'33333333333333333333333333333333','example/service','cluster',$1 FROM agents WHERE name='build-agent'")
+            .bind(fields["origin"].as_str()).execute(&self.state.pool).await.unwrap();
+        self.backend.set_nomad(fields);
+        key
+    }
+
     /// Add an agent and return its key.
     ///
     /// # Panics

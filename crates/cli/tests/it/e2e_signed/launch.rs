@@ -13,6 +13,7 @@ use warden_broker_proto::{
 
 mod controller;
 mod deploy;
+mod rehearsal;
 mod stream;
 
 fn setup(cli: &SignedCli, broker: &HttpsUpstream) -> PathBuf {

@@ -1,0 +1,39 @@
+{
+  "Job": {
+    "ID": "demo",
+    "Name": "demo",
+    "Type": "batch",
+    "Datacenters": [
+      "dc1"
+    ],
+    "TaskGroups": [
+      {
+        "Name": "worker",
+        "Count": 1,
+        "EphemeralDisk": {
+          "SizeMB": 20
+        },
+        "Tasks": [
+          {
+            "Name": "app",
+            "Driver": "raw_exec",
+            "LogConfig": {
+              "MaxFiles": 2,
+              "MaxFileSizeMB": 2
+            },
+            "Config": {
+              "command": "/bin/echo",
+              "args": [
+                "warden-fixture-ok"
+              ]
+            },
+            "Resources": {
+              "CPU": 100,
+              "MemoryMB": 32
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

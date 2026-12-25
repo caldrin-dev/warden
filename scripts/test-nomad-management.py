@@ -15,7 +15,9 @@ import io
 import json
 import os
 import ssl
+import stat
 import subprocess
+import sys
 import tarfile
 import time
 import urllib.error
@@ -24,7 +26,7 @@ import uuid
 from pathlib import Path
 
 
-def material():
+def material(broker=None):
     from ipaddress import ip_address
 
     from cryptography import x509
@@ -75,7 +77,7 @@ def material():
         )
         if name == "server":
             builder = builder.add_extension(
-                x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]),
+                x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1")), x509.DNSName("localhost")]),
                 False,
             )
         cert = builder.sign(parent[1] if parent else key, hashes.SHA256())
@@ -90,6 +92,14 @@ def material():
     issue("server", ca)
     issue("client", ca)
     issuer = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    if broker is not None:
+        broker.update(
+            ca_pem=files["ca.pem"].decode(),
+            identity_pem=(files["client.pem"] + files["client.key"]).decode(),
+            jwt_key=issuer.private_bytes(
+                pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            ).decode(),
+        )
     files["issuer.pem"] = issuer.public_key().public_bytes(
         pem, serialization.PublicFormat.SubjectPublicKeyInfo
     )
@@ -118,6 +128,11 @@ def material():
 
 
 def launch():
+    broker = {} if sys.argv[1:] == ["--launcher"] else None
+    if broker is not None and not all(
+        stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in (0, 1)
+    ):
+        raise SystemExit("Use the launcher integration test")
     binary = Path(os.environ["NOMAD_LINUX"]).read_bytes()
     if (
         hashlib.sha256(binary).hexdigest()
@@ -138,20 +153,21 @@ def launch():
         "--tmpfs=/tmp:rw,exec,nosuid,size=512m",
         "--workdir=/tmp",
     ]
-    # The alpine Python image uses musl. Supply the glibc loader for the official binary.
+    # Nomad re-execs its own binary for task plugins. Run it natively under
+    # glibc, with the pinned Alpine Python runtime isolated under /tmp.
     runtime = subprocess.check_output(
         docker
         + [
-            "debian@sha256:a64d9dbf633e2a2503afac76be521dc25d9b5765150b30d31a3914d4ae969cab",
+            "python@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d",
             "tar",
-            "-chf",
+            "-cf",
             "-",
             "-C",
-            "/lib/aarch64-linux-gnu",
-            "ld-linux-aarch64.so.1",
-            "libc.so.6",
-            "libpthread.so.0",
-            "libresolv.so.2",
+            "/",
+            "lib/ld-musl-aarch64.so.1",
+            "usr/lib",
+            "usr/local/lib",
+            "usr/local/bin/python3.13",
         ]
     )
     container = f"warden-nomad-test-{uuid.uuid4().hex}"
@@ -160,34 +176,51 @@ def launch():
         + [
             "--name",
             container,
+            *(["-e", "REHEARSE=1"] if broker is not None else []),
             "-i",
-            "python@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d",
+            "debian@sha256:a64d9dbf633e2a2503afac76be521dc25d9b5765150b30d31a3914d4ae969cab",
             "sh",
             "-ec",
-            """umask 077; tar xf -; exec python -I -B -c 'import runpy; runpy.run_path("fixture.py")["guest"]()'""",
+            """umask 077; tar xf -; exec ./python -I -B -c 'import runpy; runpy.run_path("fixture.py")["guest"]()'""",
         ],
         stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE if broker is not None else None,
     ) as runner:
         with tarfile.open(fileobj=runner.stdin, mode="w|") as archive:
             with tarfile.open(fileobj=io.BytesIO(runtime)) as libs:
                 for member in libs:
-                    archive.addfile(member, libs.extractfile(member))
+                    archive.addfile(member, libs.extractfile(member) if member.isfile() else None)
+            loader = b'#!/bin/sh\nexec ./lib/ld-musl-aarch64.so.1 --library-path ./usr/local/lib:./usr/lib ./usr/local/bin/python3.13 "$@"\n'
+            entry = tarfile.TarInfo("python")
+            entry.size = len(loader)
+            entry.mode = 0o700
+            archive.addfile(entry, io.BytesIO(loader))
             entry = tarfile.TarInfo("nomad")
             entry.size = len(binary)
             entry.mode = 0o700
             archive.addfile(entry, io.BytesIO(binary))
             archive.add(Path(__file__).resolve(), "fixture.py")
-            for name, data in material().items():
+            if broker is not None:
+                archive.add(Path(__file__).with_name("nomad-test-job.json"), "job.json")
+            for name, data in material(broker).items():
                 entry = tarfile.TarInfo(name)
                 entry.size = len(data)
                 entry.mode = 0o600
                 archive.addfile(entry, io.BytesIO(data))
         runner.stdin.close()
         try:
+            if broker is not None:
+                if not runner.stdout.readline().startswith(b"Nomad 2.1.1:"):
+                    raise SystemExit("Isolated Nomad did not start")
+                from nomad_relay import rehearse
+
+                rehearse(container, broker, runner.stdout)
             result = runner.wait(timeout=180)
-        except subprocess.TimeoutExpired:
+        except BaseException:
             try:
-                subprocess.run(["docker", "kill", container], check=True, timeout=10)
+                if runner.poll() is None:
+                    subprocess.run(["docker", "kill", container], timeout=10,
+                                   stderr=subprocess.DEVNULL)
             finally:
                 runner.kill()
             raise
@@ -196,6 +229,16 @@ def launch():
 
 
 def guest():
+    worker = """
+client {
+  enabled = true
+  network_interface = "lo"
+  cpu_total_compute = 2000
+  memory_total_mb = 1024
+  servers = ["127.0.0.1:4647"]
+}
+plugin "raw_exec" { config { enabled = true } }
+""" if os.getenv("REHEARSE") else ""
     Path("server.hcl").write_text("""
 advertise { http = "127.0.0.1" rpc = "127.0.0.1" serf = "127.0.0.1" }
 tls {
@@ -205,12 +248,9 @@ tls {
   cert_file = "/tmp/server.pem"
   key_file = "/tmp/server.key"
 }
-""")
+""" + worker)
     with subprocess.Popen(
         [
-            "./ld-linux-aarch64.so.1",
-            "--library-path",
-            "/tmp",
             "./nomad",
             "agent",
             "-server",
@@ -341,12 +381,38 @@ def verify(server):
         raise SystemExit("ACL protection missing")
     if not protected_read(token["SecretID"]):
         raise SystemExit("Cannot read management data")
+    if os.getenv("REHEARSE"):
+        while not any(n["Status"] == "ready" for n in call("GET", "nodes", root)):
+            if time.monotonic() > deadline:
+                raise SystemExit("No disposable worker")
+            time.sleep(0.1)
+        spec = json.loads(Path("job.json").read_bytes())
+        plan = call("PUT", "job/demo/plan", root, dict(spec, Diff=True))
+        if plan.get("FailedTGAllocs"):
+            raise SystemExit("Cannot schedule fixture")
+        if plan.get("JobModifyIndex") != 0 or plan["Diff"].get("ID") != "demo":
+            raise SystemExit("Unexpected create-only plan")
     print(
         "Nomad 2.1.1: mTLS enforced, non-management claim denied, local management TTL",
         ttl,
         flush=True,
     )
     expiry = dt.datetime.fromisoformat(token["ExpirationTime"])
+    if os.getenv("REHEARSE"):
+        while not Path("done").exists():
+            if Path("wait-running").exists():
+                for row in call("GET", "allocations", root):
+                    if (row["JobID"] == "demo" and row["ClientStatus"] == "running"
+                        and (row.get("TaskStates") or {}).get("app", {}).get("State") == "running"):
+                        Path("wait-running").unlink()
+                        print("running", flush=True)
+                        break
+            if server.poll() is not None or time.monotonic() > deadline + 150:
+                raise SystemExit("Launcher rehearsal timed out")
+            time.sleep(0.1)
+        if call("GET", "jobs", root):
+            raise SystemExit("Rehearsal did not purge the batch job")
+        return
     while dt.datetime.now(dt.UTC) < expiry:
         time.sleep(min(1, max(0, (expiry - dt.datetime.now(dt.UTC)).total_seconds())))
     try:
