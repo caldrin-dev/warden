@@ -138,7 +138,8 @@ Use a separate audience and dedicated key for each trust domain.
 Health mode lets an approved agent learn workload counts across the
 namespaces visible to the configured ACL. Counts and their changes can
 reveal activity. The broker discards all upstream fields except the
-validated job state and builds a new response. No raw proxy or controller
+validated job name and state and builds a new response. Job names are
+visible across projects. Keep secrets and confidential data out of names. No raw proxy or controller
 action can use this target. An owner-approved rule covers all processes
 using the same agent identity. Separate identities are required for
 isolation. A change in the underlying ACL under the same name is invisible

@@ -7,7 +7,7 @@ HTTPS endpoints, a configured API origin, a pinned SSH target or the
 [configured Nomad endpoint](native-controller.md#nomad) over mutual TLS.
 A [health operation](agent-usage.md#nomad-workload-counts) uses the existing
 agent API grant routes. The broker performs a Nomad login followed by a
-jobs listing and returns only state counts.
+jobs listing and returns only job names, states and counts.
 
 The optional [GitHub rules file](github-app.md#file-managed-approvals) is
 operator input. The web interface shows the proposed permissions for review.

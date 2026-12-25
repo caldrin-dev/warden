@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 use warden_broker_proto::{AgentName, Id, ProxyResponse};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Status {
     Pending,
@@ -16,9 +16,11 @@ enum Status {
     Dead,
 }
 
-#[derive(Deserialize)]
-struct Job {
-    #[serde(rename = "Status")]
+#[derive(Deserialize, serde::Serialize)]
+struct Job<'a> {
+    #[serde(rename(deserialize = "Name"))]
+    name: &'a str,
+    #[serde(rename(deserialize = "Status"))]
     status: Status,
 }
 
@@ -62,16 +64,32 @@ pub(crate) async fn read_health(
     let data = bounded(response, limits.max_response_bytes.min(1024 * 1024))
         .await
         .map_err(|_| ProxyError::Broken)?;
-    let jobs: Vec<Job> = serde_json::from_slice(&data).map_err(|_| ProxyError::Broken)?;
+    let jobs: Vec<Job<'_>> = serde_json::from_slice(&data).map_err(|_| ProxyError::Broken)?;
     let (mut pending, mut running, mut dead) = (0usize, 0usize, 0usize);
-    for job in jobs {
+    for job in &jobs {
+        if !(1..=256).contains(&job.name.len())
+            || !job
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            || job
+                .name
+                .as_bytes()
+                .windows(credential.len())
+                .any(|part| part.eq_ignore_ascii_case(credential.as_bytes()))
+        {
+            return Err(ProxyError::Broken);
+        }
         match job.status {
             Status::Pending => pending += 1,
             Status::Running => running += 1,
             Status::Dead => dead += 1,
         }
     }
-    let body = json!({"pending":pending,"running":running,"dead":dead}).to_string();
+    let body = json!({"pending":pending,"running":running,"dead":dead,"jobs":jobs}).to_string();
+    if body.len() > limits.max_response_bytes {
+        return Err(ProxyError::TooLarge(limits.max_response_bytes));
+    }
     progress.response_started(http::StatusCode::OK);
     progress.received(body.len());
     Ok(ProxyResponse {

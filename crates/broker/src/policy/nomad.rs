@@ -37,7 +37,7 @@ impl NomadTarget {
             origin: self.origin.origin(),
             header: http::HeaderName::from_static("x-nomad-token"),
             format: super::ValueFormat::provider(super::digest_parts([
-                "nomad-health-v1",
+                "nomad-named-health-v1",
                 &self.destination,
                 policy.as_str(),
             ])),

@@ -398,7 +398,7 @@ token. See [Agent usage](docs/agent-usage.md#releases),
 An operator can authorize a [native controller](docs/native-controller.md)
 to approve individual operations for verified local sessions. This is a
 separate trust decision. No controller or permissions exist on upgrade.
-Agents can request [Nomad workload counts](docs/agent-usage.md#nomad-workload-counts)
+Agents can request [Nomad job names and status](docs/agent-usage.md#nomad-workload-counts)
 with a 15-minute API grant. Only a passkey decision can save a recurring rule.
 
 With 1Password Connect the controller can [read Nomad job status or dispatch

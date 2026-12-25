@@ -10,7 +10,7 @@ All notable changes to this project are recorded here. The format follows
 
 - Request filtered Nomad workload counts through an API grant capped at
   15 minutes. Owners can save a recurring rule with a passkey. The broker
-  keeps the short-lived Nomad token and discards names and metadata.
+  keeps the short-lived Nomad token and returns only names, states and counts.
 
 ## [0.31.0] - 2026-12-24
 

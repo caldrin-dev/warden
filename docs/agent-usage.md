@@ -1406,8 +1406,10 @@ warden http scheduler GET https://scheduler.example.org:4646/warden/nomad/health
 ```
 
 The URL identifies a broker operation. Warden constructs the upstream request.
-Use exactly that path without headers, a query or a body. Only the counts
-of pending, running and dead jobs are returned. A running job may still
+Use exactly that path without headers, a query or a body. Warden returns job names,
+states and counts across the allowed namespaces. Names must contain only
+ASCII letters, digits, underscores, periods and hyphens (1–256 bytes).
+An invalid name fails the entire read. A running job may still
 have unhealthy allocations.
 
 The owner can approve once or save a matching rule with a passkey.

@@ -172,7 +172,7 @@ async fn health_cannot_be_used_for_raw_delegate_reads() {
 }
 
 #[tokio::test]
-async fn health_requires_owner_rule_and_only_returns_counts_for_fifteen_minutes() {
+async fn health_returns_only_names_states_and_counts_for_fifteen_minutes() {
     use crate::common::automatic::{AGENT, create, enable, submit};
     use base64::engine::general_purpose::STANDARD;
     use warden_broker_proto::{RequestStatus, Window};
@@ -225,9 +225,9 @@ async fn health_requires_owner_rule_and_only_returns_counts_for_fifteen_minutes(
         Scripted::with_body(
             200,
             json!([
-                {"Status":"running","Name":"private","Meta":{"password":TOKEN}},
-                {"Status":"pending","StatusDescription":"sensitive"},
-                {"Status":"running"}
+                {"Status":"running","Name":"worker","Meta":{"password":TOKEN}},
+                {"Status":"pending","Name":"batch","StatusDescription":"sensitive"},
+                {"Status":"running","Name":"web-1"}
             ])
             .to_string(),
         )
@@ -247,10 +247,14 @@ async fn health_requires_owner_rule_and_only_returns_counts_for_fifteen_minutes(
         .unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&decoded).unwrap(),
-        json!({"pending":1,"running":2,"dead":0})
+        json!({"pending":1,"running":2,"dead":0,"jobs":[
+            {"name":"worker","status":"running"},{"name":"batch","status":"pending"},{"name":"web-1","status":"running"}
+        ]})
     );
     for invalid in [
-        Scripted::with_body(200, r#"[{"Status":"private"}]"#),
+        Scripted::with_body(200, r#"[{"Name":"web","Status":"private"}]"#),
+        Scripted::with_body(200, r#"[{"Name":"invalid\nname","Status":"dead"}]"#),
+        Scripted::with_body(200, json!([{"Name":TOKEN,"Status":"running"}]).to_string()),
         Scripted::with_body(200, "[]").header("X-Nomad-NextToken", "next"),
     ] {
         upstream.script_route("/v1/acl/login", Scripted::with_body(200, token.to_string()));

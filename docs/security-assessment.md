@@ -1,8 +1,8 @@
 # Security assessment
 
 **2026-12-24, filtered Nomad reads.** A health target issues a fixed jobs
-query with an internal, short-lived client token. Only state counts leave
-the broker. Their timing and changes disclose cluster activity. Grant
+query with an internal, short-lived client token. Only job names, states and
+counts leave the broker. Keep sensitive data out of names. Their timing and changes disclose cluster activity. Grant
 approval is bound to the policy name, credential configuration and output
 contract. Limit the cluster binding to listing jobs and use separate
 agent identities for independent approval rules.
