@@ -118,6 +118,9 @@ jobs:
           echo "WARDEN_TEST_BIND_MOUNT_SOURCE=$mounted/source.toml" >> "$GITHUB_ENV"
           echo "WARDEN_TEST_BIND_MOUNTED_FILE=$mounted/mounted.toml" >> "$GITHUB_ENV"
       - name: Run the tests
+        # Overlap database and network waits on the four-core hosted runner.
+        env:
+          NEXTEST_TEST_THREADS: "10"
         run: scripts/gate.sh test
 
   coverage:
@@ -193,6 +196,8 @@ jobs:
           echo "WARDEN_TEST_BIND_MOUNT_SOURCE=$mounted/source.toml" >> "$GITHUB_ENV"
           echo "WARDEN_TEST_BIND_MOUNTED_FILE=$mounted/mounted.toml" >> "$GITHUB_ENV"
       - name: Run the tests with coverage
+        env:
+          NEXTEST_TEST_THREADS: "10"
         run: bash scripts/postgres-test.sh cargo llvm-cov nextest --workspace --all-features --locked --no-report
       # An explicit bash has pipefail on, so a broken report fails through the tee.
       - name: Report coverage
