@@ -1,6 +1,6 @@
 # Security assessment
 
-**2026-12-25, Nomad agent API.** Opt-in agent targets expose full API
+**2026-12-25, release 0.33.0.** Opt-in Nomad agent targets expose full API
 responses under owner-approved methods, an exact path and a set of
 policies and roles. Query strings and request bodies can change. The
 broker verifies the returned ACL names and lifetime. The cluster controls

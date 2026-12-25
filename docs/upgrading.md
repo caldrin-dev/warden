@@ -14,6 +14,18 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading to 0.33.0
+
+No database migration is needed from 0.32.x. Health and controller
+targets keep their existing permissions. Enroll a dedicated
+[agent-api target](1password-items.md#nomad-target) to enable owner-approved
+Nomad API grants.
+
+Version 0.32.x rejects agent-api items. Before returning to 0.32.x after
+enrollment, retire the associated grants and recurring rules, remove the
+agent-api target and replace the catalog and its pin using the current
+broker tools. Keep a matching backup of the database and private volume.
+
 ## Upgrading to 0.32.0
 
 From 0.31.0 the existing PostgreSQL schema and catalog still work.
