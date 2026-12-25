@@ -144,6 +144,49 @@ async fn startup_repeats_no_damaged_agent_name_and_passes_over_ended_grants() {
     assert_eq!(requests.end_unscoped_github().await.unwrap(), 1);
 }
 
+// warden-kblr: freeze the broker as soon as startup returns. A queued
+// rollback cannot run while the independent writer checks the lock.
+#[test]
+fn an_empty_startup_cleanup_releases_the_writer_lock_before_returning() {
+    use sqlx::Connection as _;
+
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    };
+    let startup = runtime();
+    let broker = startup.block_on(TestBroker::new());
+    let pool = &broker.state().pool;
+    let key: i64 = startup
+        .block_on(
+            sqlx::query_scalar("SELECT hashtextextended(current_schema(), 0)").fetch_one(pool),
+        )
+        .unwrap();
+    assert_eq!(
+        startup
+            .block_on(broker.state().requests.end_unscoped_github())
+            .unwrap(),
+        0
+    );
+
+    let available: bool = runtime().block_on(async {
+        let mut writer = sqlx::PgConnection::connect_with(&pool.connect_options())
+            .await
+            .unwrap();
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+            .bind(key)
+            .fetch_one(&mut writer)
+            .await
+            .unwrap()
+    });
+    assert!(
+        available,
+        "startup returned with the writer lock still held"
+    );
+}
+
 #[tokio::test]
 async fn ending_unscoped_is_idempotent() {
     let (broker, _key, _grant, _pending) = upgraded().await;
