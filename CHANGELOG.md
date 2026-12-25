@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.32.1] - 2026-12-24
+
+### Fixed
+
+- Nomad health reads now accept dispatched and periodic child job names.
+  A child job with a generated slash used to make the entire read fail.
+
 ## [0.32.0] - 2026-12-24
 
 ### Added

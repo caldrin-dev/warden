@@ -236,13 +236,17 @@ async fn health_returns_only_names_states_and_counts_for_fifteen_minutes() {
     assert_eq!(
         serde_json::from_slice::<Value>(&decoded).unwrap(),
         json!({"pending":1,"running":2,"dead":0,"jobs":[
-            {"name":"worker","status":"running"},{"name":"batch","status":"pending"},{"name":"web-1","status":"running"}
+            {"name":"worker","status":"running"},{"name":"batch/periodic-1734984300","status":"pending"},{"name":"web-1/dispatch-1734984300-a1b2c3d4","status":"running"}
         ]})
     );
     for invalid in [
         Scripted::with_body(200, r#"[{"Name":"web","Status":"private"}]"#),
         Scripted::with_body(200, r#"[{"Name":"invalid\nname","Status":"dead"}]"#),
         Scripted::with_body(200, r#"[{"Name":"bad/name","Status":"dead"}]"#),
+        Scripted::with_body(200, r#"[{"Name":"bad/dispatch-","Status":"dead"}]"#),
+        Scripted::with_body(200, r#"[{"Name":"bad/periodic-1/extra","Status":"dead"}]"#),
+        Scripted::with_body(200, r#"[{"Name":"../dispatch-1","Status":"dead"}]"#),
+        Scripted::with_body(200, r#"[{"Name":"/dispatch-1","Status":"dead"}]"#),
         Scripted::with_body(
             200,
             json!([{"Name":"a".repeat(257),"Status":"running"}]).to_string(),
@@ -275,8 +279,8 @@ fn script_health_jobs(upstream: &HttpsUpstream) {
             200,
             json!([
                 {"Status":"running","Name":"worker","Meta":{"password":TOKEN}},
-                {"Status":"pending","Name":"batch","StatusDescription":"sensitive"},
-                {"Status":"running","Name":"web-1"}
+                {"Status":"pending","Name":"batch/periodic-1734984300","StatusDescription":"sensitive"},
+                {"Status":"running","Name":"web-1/dispatch-1734984300-a1b2c3d4"}
             ])
             .to_string(),
         )

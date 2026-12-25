@@ -26,7 +26,7 @@ Set `platform` from what `uname -sm` prints: `linux-amd64` (`Linux x86_64`),
 In a first terminal:
 
 ```sh
-version=0.32.0
+version=0.32.1
 publisher=caldrin-dev
 platform=linux-amd64
 base="https://github.com/caldrin-dev/warden/releases/download/v$version"
