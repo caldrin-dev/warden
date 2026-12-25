@@ -57,6 +57,14 @@ struct State {
     allocations: BTreeSet<String>,
     reads: u8,
     logs: bool,
+    cleanup: Option<Cleanup>,
+}
+
+#[derive(PartialEq)]
+enum Cleanup {
+    List,
+    Detail,
+    Purge,
 }
 
 pub(super) struct Workflow {
@@ -75,6 +83,8 @@ pub(crate) struct Step {
 
 enum Action {
     Register,
+    List,
+    Detail,
     Evaluation(String),
     Allocations(String),
     Deployment(String),
@@ -101,13 +111,27 @@ fn uuid(value: &str) -> bool {
 }
 
 impl Workflow {
-    // Cleanup is never inherited. Even its preparatory reads require a new
-    // decision on the launcher's ordinary single-operation path.
-    pub(super) fn cleanup(&self, request: Request<'_>) -> bool {
-        let path = request.path_and_query.path();
-        (matches!(*request.method, Method::GET | Method::DELETE)
-            && path == format!("/v1/job/{}", self.job))
-            || (request.method == Method::GET && path == "/v1/jobs")
+    // Only the separately approved stop can leave the deployment path.
+    pub(super) fn purge(&self, request: Request<'_>) -> Result<bool, Failure> {
+        if request.method != Method::DELETE {
+            return Ok(false);
+        }
+        let mut state = self.state.lock().map_err(|_| denied())?;
+        if request.path_and_query.path() != format!("/v1/job/{}", self.job)
+            || !request.body.is_empty()
+            || !matches!(
+                request.path_and_query.query(),
+                Some(
+                    "purge=true"
+                        | "eval_priority=0&global=false&namespace=default&no_shutdown_delay=false&purge=true"
+                )
+            )
+            || state.cleanup != Some(Cleanup::Purge)
+        {
+            return Err(denied());
+        }
+        state.cleanup = None;
+        Ok(true)
     }
     pub(super) fn new(
         deploy: &launch::Deploy,
@@ -160,8 +184,11 @@ impl Workflow {
         }
         let index = submit.job_modify_index;
         policy.effects = format!(
-            "Plan job {job}, then register this exact job once at modify index {index}. Management access can execute code, persist access or replace the broker. Allow up to 24 monitor reads from returned IDs for at most five minutes. Cleanup requires new approval."
+            "Plan job {job}, then register this exact job once at modify index {index}. Management access can execute code, persist access or replace the broker. Allow up to 24 reads from returned IDs for at most five minutes."
         );
+        if deploy.cleanup {
+            policy.effects.push_str(" This includes two cleanup lookups limited to the registered job ID, namespace and revision. Deletion requires separate approval.");
+        }
         policy.disclosure = "Plan changes and counts, evaluation and deployment status, allocation and task names, IDs, timestamps and indexes.".into();
         if let Some(log) = &deploy.logs
             && (!identifier(&log.task) || !matches!(log.stream.as_str(), "stdout" | "stderr"))
@@ -176,7 +203,10 @@ impl Workflow {
             job: job.into(),
             index,
             log: deploy.logs.clone(),
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                cleanup: deploy.cleanup.then_some(Cleanup::List),
+                ..State::default()
+            }),
         })
     }
 
@@ -226,7 +256,9 @@ impl Workflow {
             {
                 return Err(denied());
             }
-            let action = state.read(request, self.log.as_ref()).ok_or_else(denied)?;
+            let action = state
+                .read(request, &self.job, self.log.as_ref())
+                .ok_or_else(denied)?;
             state.reads += 1;
             action
         };
@@ -235,9 +267,23 @@ impl Workflow {
 }
 
 impl State {
-    fn read(&mut self, req: Request<'_>, logs: Option<&launch::Log>) -> Option<Action> {
+    fn read(&mut self, req: Request<'_>, job: &str, logs: Option<&launch::Log>) -> Option<Action> {
         let path = req.path_and_query.path();
         let query = req.path_and_query.query().unwrap_or_default();
+        if path == "/v1/jobs"
+            && query == format!("per_page=20&prefix={job}")
+            && self.cleanup == Some(Cleanup::List)
+        {
+            self.cleanup = None;
+            return Some(Action::List);
+        }
+        if path == format!("/v1/job/{job}")
+            && query == "namespace=default"
+            && self.cleanup == Some(Cleanup::Detail)
+        {
+            self.cleanup = None;
+            return Some(Action::Detail);
+        }
         if let Some(suffix) = path.strip_prefix("/v1/evaluation/") {
             if let Some(id) = suffix.strip_suffix("/allocations") {
                 return (query.is_empty() && self.evaluations.contains(id))
@@ -306,8 +352,11 @@ impl Step {
         &self.root.op
     }
 
-    pub(super) fn observe(&self, reply: &nomad::Reply) -> Result<(), Failure> {
+    pub(super) fn observe(&self, reply: &mut nomad::Reply) -> Result<(), Failure> {
         if reply.status != 200 {
+            if matches!(self.action, Action::List | Action::Detail) {
+                return Err(denied());
+            }
             return Ok(());
         }
         let wf = self.root.workflow.as_ref().ok_or_else(denied)?;
@@ -315,6 +364,17 @@ impl Step {
         let v: Value = serde_json::from_slice(&reply.body).map_err(|_| denied())?;
         let same = |item: &Value| item["Namespace"] == "default" && item["JobID"] == wf.job;
         match &self.action {
+            Action::List | Action::Detail => {
+                let list = matches!(self.action, Action::List);
+                let revision = state.registration.ok_or_else(denied)?;
+                reply.body = cleanup_reply(&v, &wf.job, revision, list)?;
+                reply.headers.clear();
+                state.cleanup = Some(if list {
+                    Cleanup::Detail
+                } else {
+                    Cleanup::Purge
+                });
+            }
             Action::Register => {
                 let index = v["JobModifyIndex"]
                     .as_u64()
@@ -379,4 +439,32 @@ impl Step {
         }
         Ok(())
     }
+}
+
+fn cleanup_reply(data: &Value, job: &str, revision: u64, list: bool) -> Result<Vec<u8>, Failure> {
+    let matches = |row: &Value| row["Namespace"] == "default" && row["ID"] == job;
+    let row = if list {
+        let mut rows = data
+            .as_array()
+            .ok_or_else(denied)?
+            .iter()
+            .filter(|row| matches(row));
+        let single = rows.next().ok_or_else(denied)?;
+        if rows.next().is_some() {
+            return Err(denied());
+        }
+        single
+    } else {
+        data
+    };
+    if !matches(row) || row["JobModifyIndex"].as_u64() != Some(revision) {
+        return Err(denied());
+    }
+    let mut result = serde_json::json!({"ID":job,"Namespace":"default","JobModifyIndex":revision});
+    if list {
+        // Nomad stop reads the namespace from the nested summary.
+        result["JobSummary"] = serde_json::json!({"Namespace":"default"});
+        result = Value::Array(vec![result]);
+    }
+    serde_json::to_vec(&result).map_err(|_| denied())
 }

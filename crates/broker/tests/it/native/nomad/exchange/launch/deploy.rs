@@ -27,7 +27,7 @@ fn deploy(f: &Fixture) -> Value {
     json!({"generation":f.generation,
         "plan":put("/v1/job/demo/plan",&json!({"Job":spec,"Diff":true,"SecretID":"","Region":"","Namespace":""})),
         "run":put("/v1/jobs",&json!({"Job":spec,"EnforceIndex":true,"JobModifyIndex":8})),
-        "logs":{"task":"app","stream":"stdout"}})
+        "cleanup":true,"logs":{"task":"app","stream":"stdout"}})
 }
 
 async fn approve(f: &Fixture, deploy: &Value) -> (Value, String) {
@@ -73,17 +73,33 @@ async fn child(f: &Fixture, raw: &Value) -> Value {
 }
 
 async fn execute(f: &Fixture, encoded: &Value, raw: &Value, reply: Value) -> StatusCode {
+    response(f, encoded, raw, reply).await.status
+}
+
+async fn response(f: &Fixture, encoded: &Value, raw: &Value, reply: Value) -> super::TestResponse {
+    scripted(
+        f,
+        encoded,
+        raw,
+        Scripted::with_body(200, reply.to_string()).header("X-Nomad-Index", "42"),
+    )
+    .await
+}
+
+async fn scripted(
+    f: &Fixture,
+    encoded: &Value,
+    raw: &Value,
+    reply: Scripted,
+) -> super::TestResponse {
     f.upstream.script_route(
         "/v1/acl/login",
         Scripted::with_body(200, token().to_string()),
     );
-    f.upstream.script_route(
-        raw["path_and_query"].as_str().unwrap(),
-        Scripted::with_body(200, reply.to_string()),
-    );
+    f.upstream
+        .script_route(raw["path_and_query"].as_str().unwrap(), reply);
     f.post("use", &json!({"operation_b64":encoded,"request":raw}))
         .await
-        .status
 }
 
 fn plan(index: u64) -> Value {
@@ -203,7 +219,12 @@ async fn step(f: &Fixture, raw: &Value, reply: Value) -> StatusCode {
 }
 
 async fn registered(f: &Fixture, logs: bool) {
+    register(f, logs, false).await;
+}
+
+async fn register(f: &Fixture, logs: bool, cleanup: bool) {
     let mut body = deploy(f);
+    body["cleanup"] = json!(cleanup);
     if !logs {
         body["logs"] = Value::Null;
     }
@@ -222,6 +243,7 @@ async fn registered(f: &Fixture, logs: bool) {
 async fn result_ids_require_the_registered_job_revision_and_matching_evaluation() {
     let f = Fixture::new().await;
     registered(&f, false).await;
+    assert_eq!(propose(&f, &get(LIST)).await.status, StatusCode::FORBIDDEN);
     let eval = get(&format!("/v1/evaluation/{EVAL}"));
     let next = get(&format!("/v1/evaluation/{NEXT}"));
     let deployment = get(&format!("/v1/deployment/{DEPLOYMENT}?index=3&wait=10s"));
@@ -382,9 +404,6 @@ async fn one_preflight_authorizes_one_exact_run_and_only_result_linked_monitorin
     );
     child(&f, &log).await;
     assert_eq!(propose(&f, &log).await.status, StatusCode::FORBIDDEN);
-    let mut cleanup = get("/v1/job/demo?purge=true");
-    cleanup["method"] = json!("DELETE");
-    assert_eq!(propose(&f, &cleanup).await.json()["status"], "pending");
     let pending = child(&f, &eval).await;
     let revoked = f
         .broker
@@ -404,4 +423,136 @@ async fn one_preflight_authorizes_one_exact_run_and_only_result_linked_monitorin
         StatusCode::FORBIDDEN
     );
     assert_eq!(propose(&f, &eval).await.status, StatusCode::FORBIDDEN);
+}
+
+const LIST: &str = "/v1/jobs?per_page=20&prefix=demo";
+const DETAIL: &str = "/v1/job/demo?namespace=default";
+
+fn revision() -> Value {
+    json!({"ID":"demo","Namespace":"default","JobModifyIndex":9})
+}
+
+fn purge() -> Value {
+    let mut cleanup = get(
+        "/v1/job/demo?eval_priority=0&global=false&namespace=default&no_shutdown_delay=false&purge=true",
+    );
+    cleanup["method"] = json!("DELETE");
+    cleanup
+}
+
+#[tokio::test]
+async fn both_purge_forms_require_independent_approval() {
+    let mut cleanup = get("/v1/job/demo?purge=true");
+    cleanup["method"] = json!("DELETE");
+    for request in [cleanup, purge()] {
+        let f = Fixture::new().await;
+        register(&f, false, true).await;
+        verify_cleanup(&f, request).await;
+    }
+}
+
+async fn verify_cleanup(f: &Fixture, cleanup: Value) {
+    for wrong in [
+        get("/v1/jobs?per_page=20&prefix=dem"),
+        get(DETAIL),
+        cleanup.clone(),
+    ] {
+        assert_eq!(propose(f, &wrong).await.status, StatusCode::FORBIDDEN);
+    }
+    let list = get(LIST);
+    let encoded = child(f, &list).await;
+    let rows = json!([{"ID":"demo-other","Namespace":"default","JobModifyIndex":9},revision()]);
+    let reply = response(f, &encoded, &list, rows).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()["headers"], json!([]));
+    let data: Value = serde_json::from_slice(
+        &STANDARD
+            .decode(reply.json()["body_b64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        data,
+        json!([{"ID":"demo","Namespace":"default","JobModifyIndex":9,"JobSummary":{"Namespace":"default"}}])
+    );
+    assert_eq!(propose(f, &list).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(propose(f, &cleanup).await.status, StatusCode::FORBIDDEN);
+    let detail = get(DETAIL);
+    let mut job = revision();
+    job["Name"] = json!("not-disclosed");
+    let reply = response(f, &child(f, &detail).await, &detail, job).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()["headers"], json!([]));
+    let data: Value = serde_json::from_slice(
+        &STANDARD
+            .decode(reply.json()["body_b64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(data, revision());
+    assert_eq!(propose(f, &get(DETAIL)).await.status, StatusCode::FORBIDDEN);
+    let mut wrong = cleanup.clone();
+    wrong["path_and_query"] = json!("/v1/job/demo?global=true&purge=true");
+    assert_eq!(propose(f, &wrong).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(propose(f, &cleanup).await.json()["status"], "pending");
+    assert_eq!(propose(f, &cleanup).await.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn ambiguous_or_failed_lookup_cannot_advance_cleanup() {
+    for (path, reply) in [
+        (
+            LIST,
+            Scripted::with_body(200, json!([revision(), revision()]).to_string()),
+        ),
+        (LIST, Scripted::status(404)),
+        (DETAIL, Scripted::status(404)),
+    ] {
+        let f = Fixture::new().await;
+        register(&f, false, true).await;
+        if path == DETAIL {
+            assert_eq!(
+                step(&f, &get(LIST), json!([revision()])).await,
+                StatusCode::OK
+            );
+        }
+        let raw = get(path);
+        let encoded = child(&f, &raw).await;
+        assert_eq!(
+            scripted(&f, &encoded, &raw, reply).await.status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            propose(&f, &get(DETAIL)).await.status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(propose(&f, &purge()).await.status, StatusCode::FORBIDDEN);
+    }
+}
+
+// warden-wnic.20: both lookups must resolve the registered revision.
+#[tokio::test]
+async fn cleanup_rejects_other_jobs_and_revision_changes() {
+    for (field, value) in [
+        ("ID", json!("demo-other")),
+        ("Namespace", json!("other")),
+        ("JobModifyIndex", json!(10)),
+    ] {
+        for list in [true, false] {
+            let f = Fixture::new().await;
+            register(&f, false, true).await;
+            let mut wrong = revision();
+            wrong[field] = value.clone();
+            let status = if list {
+                step(&f, &get(LIST), json!([wrong])).await
+            } else {
+                assert_eq!(
+                    step(&f, &get(LIST), json!([revision()])).await,
+                    StatusCode::OK
+                );
+                step(&f, &get(DETAIL), wrong).await
+            };
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+    }
 }

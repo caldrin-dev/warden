@@ -31,7 +31,8 @@ All notable changes to this project are recorded here. The format follows
   PostgreSQL. Existing installations need the [operation
   tables](docs/postgres.md#proxy-operation-records) before enabling access.
 - The standalone macOS launcher can plan, register and monitor a Nomad
-  JSON job in one approved deployment. Cleanup requires separate approval.
+  JSON job in one approved deployment. Optional cleanup includes two
+  revision-checked lookups. Deletion requires separate approval.
 
 - The macOS launcher carries concurrent Nomad logs and exec streams.
   Interactive input requires `--stdin` and separate broker approval.

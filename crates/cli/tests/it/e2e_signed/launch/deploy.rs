@@ -23,6 +23,7 @@ const EVAL: &str = "11111111-1111-4111-8111-111111111111";
 const NEXT: &str = "22222222-2222-4222-8222-222222222222";
 const FIRST: &str = "99999999-9999-4999-8999-999999999999";
 const JOB: &str = r#"{"Job":{"ID":"demo","Name":"demo"}}"#;
+const PURGE: &str = "/v1/job/demo?eval_priority=0&global=false&namespace=default&no_shutdown_delay=false&purge=true";
 
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Case {
@@ -96,6 +97,7 @@ impl Broker {
                 );
                 assert_eq!(deploy.plan.path_and_query, "/v1/job/demo/plan");
                 assert_eq!(deploy.run.path_and_query, "/v1/jobs");
+                assert!(deploy.cleanup);
                 if matches!(
                     self.case,
                     Case::NoAllocation | Case::Follow | Case::Unsorted
@@ -113,9 +115,7 @@ impl Broker {
             }
             "/v1/launch/create" => {
                 let body: Create = serde_json::from_slice(body).unwrap();
-                let root = if self.case == Case::OtherParent
-                    || (self.calls.len() >= 4 && body.request.path_and_query.starts_with("/v1/job"))
-                {
+                let root = if self.case == Case::OtherParent || body.request.method == "DELETE" {
                     None
                 } else {
                     self.parent.clone()
@@ -154,12 +154,13 @@ impl Broker {
                         let next = (self.case == Case::Follow && p.contains(EVAL)).then_some(NEXT);
                         json!({"ID":if p.contains(NEXT){NEXT}else{EVAL},"NextEval":next,"Status":"complete","JobID":"demo","Namespace":"default","JobModifyIndex":13})
                     }
-                    p if p.starts_with("/v1/jobs?") => {
-                        json!([{"ID":"demo","Name":"demo","Namespace":"default","JobSummary":{"Namespace":"default"}}])
+                    "/v1/jobs?per_page=20&prefix=demo" => {
+                        json!([{"ID":"demo","JobModifyIndex":13,"Namespace":"default","JobSummary":{"Namespace":"default"}}])
                     }
-                    p if p.starts_with("/v1/job/demo") => {
-                        json!({"ID":"demo","Name":"demo","Namespace":"default","EvalID":EVAL})
+                    "/v1/job/demo?namespace=default" => {
+                        json!({"ID":"demo","JobModifyIndex":13,"Namespace":"default"})
                     }
+                    PURGE => json!({"EvalID":EVAL}),
                     _ => panic!("unexpected target {target}"),
                 };
                 json!({"status":status,"headers":[],"body_b64":STANDARD.encode(response.to_string())})
@@ -345,7 +346,7 @@ fn verify_calls(case: Case, state: &Broker, result: &std::process::Output) {
                 "/v1/evaluation/11111111-1111-4111-8111-111111111111/allocations",
                 "/v1/jobs?per_page=20&prefix=demo",
                 "/v1/job/demo?namespace=default",
-                "/v1/job/demo?eval_priority=0&global=false&namespace=default&no_shutdown_delay=false&purge=true"
+                PURGE
             ]
         ),
         Case::OtherWorkflow => assert!(state.calls.is_empty(), "{:?}", state.calls),

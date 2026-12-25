@@ -140,7 +140,11 @@ original review link to revoke outstanding steps in one transaction.
 Consumed steps retain their uncertain outcome. Closing the launch or
 restarting the broker ends access.
 
-Cleanup uses separate owner approvals. Nomad stop cannot atomically
+If requested in the deployment, cleanup uses two of the 24 reads.
+The prefix lookup returns only the exact job. Both lookups must match
+the registered ID, default namespace and `JobModifyIndex`. Only these
+three fields are disclosed. The owner approves deletion separately.
+Nomad stop cannot atomically
 compare a job index. A replacement with the same ID could be removed.
 The only saved cross-project exception described here is the existing
 [filtered health rule](agent-usage.md#nomad-workload-counts). It requires

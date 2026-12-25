@@ -231,7 +231,7 @@ enum Step<'a> {
     Plan(Reference),
     Run(&'a deploy::Monitor),
     Logs(&'a warden_broker_proto::operation::Digest),
-    Cleanup(&'a str),
+    Cleanup(&'a str, &'a warden_broker_proto::operation::Digest),
 }
 
 struct Tool<'a> {

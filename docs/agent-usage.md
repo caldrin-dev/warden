@@ -441,8 +441,10 @@ approval stops the sequence. Check the job state before any retry.
 
 Add `--logs TASK` before `--` to request one bounded read of stdout from
 a matching allocation. Add `--stderr` to select stderr instead.
-`--cleanup` asks for separately approved lookup and purge operations
-after success. A purge can remove a replacement job with the same ID.
+`--cleanup` includes two lookups in the deployment approval and asks
+separately to purge the job after success. Both lookups return only the
+registered ID, namespace and job modify index. A mismatch stops cleanup.
+A purge can remove a replacement job with the same ID.
 Check the current job before authorizing deletion. Failure never triggers
 automatic rollback. Managed sessions, interactive input, custom command
 arguments and single-request approvals cannot be combined with this mode.
