@@ -1,0 +1,150 @@
+//! A durable spend followed by at most one in-process send.
+
+use super::{Error, Ledger};
+use futures_util::future::BoxFuture;
+use std::time::Duration;
+use tokio::time::{Instant, sleep, timeout};
+use warden_broker_proto::operation::{Digest, Operation, Request, Scope};
+
+/// Available only within a supervised dispatch. An adapter uses this to
+/// check the target and credential policy before exchanging credentials.
+pub struct Guard<'a> {
+    ledger: Ledger<'a>,
+    op: &'a Operation,
+    live: &'a (dyn Fn() -> BoxFuture<'a, Option<Scope>> + Sync),
+}
+
+impl Guard<'_> {
+    #[must_use]
+    pub fn scope(&self) -> &Scope {
+        self.op.scope()
+    }
+
+    #[must_use]
+    pub fn digest(&self) -> Digest {
+        self.op.digest()
+    }
+
+    /// Recheck after credential exchange, immediately before sending.
+    ///
+    /// # Errors
+    /// A closed generation, revoked principal, expired dispatch window or
+    /// unavailable broker state prevents sending.
+    pub async fn before_send(self) -> Result<(), Error> {
+        let current = timeout(Duration::from_secs(1), (self.live)())
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        if current.as_ref() != Some(self.scope()) {
+            return Err(Error::Refused);
+        }
+        // The owner can revoke while the launch callback is pending.
+        // Keep the broker check last, with no further await before send.
+        let mut db = self.ledger.0.pool.acquire().await?;
+        self.ledger.check(&mut db, self.op, "consumed").await?;
+        let now = self.ledger.now()?;
+        if now < self.scope().issued || now >= self.scope().dispatch_before {
+            return Err(Error::Refused);
+        }
+        Ok(())
+    }
+}
+
+/// A single use. Dropping it cannot make another dispatch possible.
+#[must_use]
+pub struct Dispatch<'a> {
+    ledger: Ledger<'a>,
+    op: Operation,
+}
+
+impl<'a> Ledger<'a> {
+    /// Atomically spend the exact owner's approval before sending. Rebuild
+    /// scope and request from the live launch and provider configuration.
+    ///
+    /// # Errors
+    /// Mismatches, inactive launches, concurrent spends and audit failures.
+    /// Never infer that it is safe to resend from a storage failure.
+    pub async fn consume(
+        self,
+        op: &Operation,
+        live: &Scope,
+        request: Request<'_>,
+    ) -> Result<Dispatch<'a>, Error> {
+        op.verify(live, request, self.now()?)
+            .map_err(|_| Error::Refused)?;
+        self.advance(op, "approved", "consumed", None).await?;
+        Ok(Dispatch {
+            ledger: self,
+            op: op.clone(),
+        })
+    }
+}
+
+impl Dispatch<'_> {
+    async fn check<F: Future<Output = Option<Scope>>>(&self, current: F) -> Result<(), Error> {
+        let scope = self.op.scope();
+        if current.await.as_ref() != Some(scope) {
+            return Err(Error::Refused);
+        }
+        let mut db = self.ledger.0.pool.acquire().await?;
+        self.ledger.check(&mut db, &self.op, "consumed").await
+    }
+
+    /// Send once and supervise the entire exchange. The adapter supplies
+    /// current trusted launch and policy state (None on disconnect), limits
+    /// the credential lifetime, and disables retries and redirects. It must
+    /// keep any response stream inside `send` and return Some only for a
+    /// known outcome. Dropping this future cancels both futures.
+    ///
+    /// # Errors
+    /// Refuses stale authorization before send. Once a send may have begun,
+    /// cancellation, lost replies and storage errors all leave an uncertain
+    /// result. Reconcile with a separate read, never by repeating the write.
+    pub async fn run<T, F>(
+        self,
+        live: impl Fn() -> F + Sync,
+        send: impl AsyncFnOnce(Guard<'_>) -> Option<T>,
+    ) -> Result<T, Error>
+    where
+        F: Future<Output = Option<Scope>> + Send,
+    {
+        let scope = self.op.scope();
+        timeout(Duration::from_secs(1), self.check(live()))
+            .await
+            .map_err(|_| Error::Unavailable)??;
+        let now = self.ledger.now()?;
+        if now < scope.issued || now >= scope.dispatch_before {
+            return Err(Error::Refused);
+        }
+        let seconds = u64::try_from(scope.end_before - now).map_err(|_| Error::Refused)?;
+        let end = Instant::now()
+            .checked_add(Duration::from_secs(seconds))
+            .ok_or(Error::Refused)?;
+        let watch = async {
+            loop {
+                sleep(Duration::from_millis(200)).await;
+                if !matches!(
+                    timeout(Duration::from_secs(1), self.check(live())).await,
+                    Ok(Ok(()))
+                ) {
+                    break;
+                }
+            }
+        };
+        let recheck = || -> BoxFuture<'_, Option<Scope>> { Box::pin(live()) };
+        let value = tokio::select! {
+            biased;
+            () = tokio::time::sleep_until(end) => return Err(Error::Uncertain),
+            () = watch => return Err(Error::Uncertain),
+            result = send(Guard { ledger: self.ledger, op: &self.op, live: &recheck }) => result.ok_or(Error::Uncertain)?,
+        };
+        timeout(Duration::from_secs(1), self.check(live()))
+            .await
+            .map_err(|_| Error::Uncertain)?
+            .map_err(|_| Error::Uncertain)?;
+        self.ledger
+            .advance(&self.op, "consumed", "completed", None)
+            .await
+            .map_err(|_| Error::Uncertain)?;
+        Ok(value)
+    }
+}

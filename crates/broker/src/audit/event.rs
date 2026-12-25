@@ -709,6 +709,20 @@ pub enum AuditEvent {
         /// Number of permitted scopes.
         scopes: usize,
     },
+    /// A proxy operation changed state. The request bytes stay out of the log.
+    ProxyOperation {
+        principal: warden_broker_proto::operation::Principal,
+        generation: Id,
+        operation: Id,
+        digest: warden_broker_proto::operation::Digest,
+        outcome: String,
+        passkey_id: Option<String>,
+    },
+    /// A launch was closed, including any operations still in flight.
+    ProxyLaunchClosed {
+        principal: warden_broker_proto::operation::Principal,
+        generation: Id,
+    },
     /// A one-shot native operation. No credentials, queries, commands or bodies.
     NativeOperation {
         /// Authenticated controller.

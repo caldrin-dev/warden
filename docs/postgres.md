@@ -71,6 +71,8 @@ and volume. Example grants for an imported installation follow.
 ```sql
 GRANT USAGE ON SCHEMA warden TO run_warden;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA warden TO run_warden;
+REVOKE DELETE ON warden.proxy_operations FROM run_warden;
+REVOKE UPDATE, DELETE ON warden.proxy_closed FROM run_warden;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA warden TO run_warden;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA warden TO run_warden;
 REVOKE INSERT, UPDATE, DELETE ON warden.broker_identity FROM run_warden;
@@ -82,6 +84,23 @@ For a fresh installation only, allow UPDATE of the audience and catalog
 columns on broker_identity for the first controlled startup, then revoke
 that permission. A migrated database already has both values. A local-file
 deployment omits the two catalog grants and the catalog revision setting.
+
+## Proxy operation records
+
+Fresh installations and offline SQLite imports create the operation tables.
+For an existing PostgreSQL installation, stop the broker and back up the
+database and volume together. As the schema owner, use the state schema
+identified by the private marker as the first schema on the search path.
+Apply [0003_operations.sql](../crates/broker/postgres/0003_operations.sql)
+once in a transaction. In that transaction grant the service role SELECT,
+INSERT and UPDATE on `proxy_operations` and SELECT and INSERT on
+`proxy_closed`. Verify access through the service role before enabling
+traffic. Missing tables or privileges prevent operations.
+
+Keep both tables during a rollback. Do not clear closed generations,
+operation IDs or nonce history. After restoring an older backup, keep
+launches offline, retire old generations and reconcile uncertain writes
+against the upstream before authorizing further work.
 
 ## Catalog
 

@@ -379,13 +379,13 @@ impl Requests {
     }
 
     /// Whether `entries`, which were to be written, are on record.
-    pub(super) async fn outcome_of(&self, entries: &StoredEntries) -> AuditOutcome {
+    pub(crate) async fn outcome_of(&self, entries: &StoredEntries) -> AuditOutcome {
         entries.outcome(&self.pool, true).await
     }
 
     /// Write the waiting entries, report loudly if any must stay waiting, and say
     /// whether `own`, those of the caller's change, are on record.
-    pub(super) async fn settle_entries(&self, own: &StoredEntries) -> AuditOutcome {
+    pub(crate) async fn settle_entries(&self, own: &StoredEntries) -> AuditOutcome {
         let written = write_bounded(
             &self.pool,
             &self.audit,
