@@ -324,9 +324,12 @@ impl Server {
             .unwrap()
             .close()
             .await;
-        for file in ["audit.jsonl", "audience"] {
+        for (file, contents) in [
+            ("audit.jsonl", ""),
+            ("audience", "0123456789abcdef0123456789abcdef"),
+        ] {
             let path = files.root.join(file);
-            fs::write(&path, "").unwrap();
+            fs::write(&path, contents).unwrap();
             chmod(&path, 0o600);
         }
         Self {

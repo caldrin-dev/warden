@@ -47,18 +47,18 @@ const AUDIT_EVERY_SECS: i64 = 60;
 /// Least time between notices to the owner about one agent, in seconds.
 const NOTICE_EVERY_SECS: i64 = 3600;
 
-/// The requests of an agent (`?1`) still pending at `?3`, newest first, from
-/// `?2` on (the oldest a pending request can be); `?4` skips to the one that
+/// The requests of an agent (`$1`) still pending at `$3`, newest first, from
+/// `$2` on (the oldest a pending request can be). `$4` skips to the one that
 /// is at the limit, which is found through the index without counting.
 const PENDING_AT_LIMIT: &str = "\
     SELECT expires_at FROM requests \
     WHERE agent = $1 AND created_at > $2 AND status = 'pending' AND expires_at > $3 \
     ORDER BY created_at DESC LIMIT 1 OFFSET $4";
 
-/// The requests of an agent (`?1`) made after `?2` and up to now (`?4`), newest first;
-/// `?3` skips to the one that is at the limit, which is found through the indexes
-/// without counting. If `?5`, those that the policy refused count too, stored or only
-/// holding a place, but not the place in row `?6`. A row dated after now (the clock was
+/// The requests of an agent (`$1`) made after `$2` and up to now (`$4`), newest first.
+/// `$3` skips to the one that is at the limit, which is found through the indexes
+/// without counting. If `$5`, those that the policy refused count too, stored or only
+/// holding a place, but not the place in row `$6`. A row dated after now (the clock was
 /// set back) does not count: it would hold the limit until the clock caught up, however
 /// far that is, and the window must stay the longest this limit can last.
 ///
@@ -80,7 +80,7 @@ const NEW_AT_LIMIT: &str = "\
     ORDER BY started_at DESC LIMIT ($3 + 1)) \
     ORDER BY at DESC LIMIT 1 OFFSET $3";
 
-/// As [`NEW_AT_LIMIT`], for the mints of agent `?1`.
+/// As [`NEW_AT_LIMIT`], for the mints of agent `$1`.
 const MINTS_AT_LIMIT: &str = "\
     SELECT -started_at AS at FROM automatic_checks \
     WHERE agent = $1 AND started_at < -$2 AND started_at >= -$4 \

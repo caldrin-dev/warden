@@ -130,6 +130,7 @@ def stage(source, target):
     target.execute("ALTER TABLE requests DISABLE TRIGGER history_repository_on_request")
     counts = {name: copy_table(source, target, name) for name in tables}
     target.execute("ALTER TABLE requests ENABLE TRIGGER history_repository_on_request")
+    target.execute("ANALYZE requests, automatic_checks, grants")
     return counts
 
 
