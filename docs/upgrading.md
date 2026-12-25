@@ -14,6 +14,38 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading to 0.34.0
+
+**Schedule downtime for PostgreSQL migrations 0003 through 0007.**
+From 0.33.x, stop the broker and any other writers. Preserve the database,
+private volume, audit log and catalog pin together. Apply the
+[operation tables](postgres.md#proxy-operation-records), then the
+[launcher migrations and grants](postgres.md#trusted-launchers) in the
+state schema named by the deployment marker. Installations created with
+the new binary and fresh SQLite imports already include these tables.
+Never rerun the SQLite importer on a PostgreSQL deployment.
+
+Start the new broker with the matching volume and pin. Verify
+`warden-server doctor`, the audit chain and `warden status` before
+enabling traffic. Existing health, agent API and controller access
+keeps its original scope. No launcher or saved proxy rule is enabled
+by the upgrade.
+
+To use the [standalone launcher](agent-usage.md#standalone-launcher),
+upgrade the macOS CLI, check the gateway's [deployment requirements](deployment.md),
+and separately enroll a launcher key and a
+[Nomad management target](postgres.md#adding-a-nomad-management-target).
+Use `stage-catalog --extend` during stopped maintenance to retain existing
+grants and rules. Keep an independent recovery path available.
+
+Earlier brokers cannot enforce proxy rules or use the management target.
+Before a rollback, stop launcher traffic, revoke saved rules and close
+launches. Reconcile uncertain writes with Nomad. Preserve the operation
+history and retire the management binding. Follow the
+[catalog replacement procedure](postgres.md#replacing-policy) to remove
+the management target before returning to an earlier broker. Never
+restore a backup over newer revocations or spent approvals.
+
 ## Upgrading to 0.33.0
 
 No database migration is needed from 0.32.x. Health and controller

@@ -4,63 +4,53 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.34.0] - 2026-12-25
+
+**Schedule a stopped database upgrade.** Existing PostgreSQL installations
+need migrations 0003 through 0007 and their service grants. Back up the
+database and private volume together. Follow the
+[upgrade steps](https://github.com/caldrin-dev/warden/blob/v0.34.0/docs/upgrading.md#upgrading-to-0340)
+before starting the new broker.
+
+The new macOS launcher lets ordinary Nomad tools request approval through
+warden. Enrollment is optional. Existing host approvals and health, agent
+API and controller grants keep their scope. No management access or
+automatic approval is enabled by default.
 
 ### Added
 
-- A stopped Connect broker can add one isolated Nomad management target
-  with `stage-catalog --extend` while preserving unrelated grants and rules.
-
-- Save the exact node status lookup used by Nomad before an exec.
-  The lookup returns only HTTP status. Each exec still needs approval.
-
-- Save an owner-approved, time- and use-limited rule for matching Nomad
-  launcher reads, plans or deployments. Remove it in Access to stop
-  remaining operations and deployment steps.
-
-- Approve an exact Nomad plan and index-checked registration together.
-  Monitoring follows IDs from the broker's responses. Optional task logs
-  require an explicit selection. Deletion requires a separate decision.
-
-- Doctor checks that a reserved Nomad management identity has dedicated
-  keys, audience and auth method. Agent and controller grants cannot use it.
-- Enrolled launchers can stream approved Nomad logs and exec messages
-  over a signed WebSocket upgrade.
-- The broker can supervise one owner-approved Nomad task log or exec
-  stream with expiry, byte limits and separately approved input.
-- Review one signed Nomad request on the owner listener. The passkey
-  decision binds its exact bytes, management effects and response limits.
-- A trusted launcher can register and retire a signed, project-bound
-  generation. Registration grants no provider access. Existing PostgreSQL
-  installations need the [launcher tables](docs/postgres.md#trusted-launchers).
-- A consumed owner approval can authorize a broker-only Nomad management
-  exchange. The adapter limits local tokens to two minutes. Job planning,
-  registration, status, monitoring and cleanup can return selected operational
-  fields. Job specifications, warnings and credentials stay inside the broker.
-- Record owner passkey decisions and single-use proxy operations in
-  PostgreSQL. Existing installations need the [operation
-  tables](docs/postgres.md#proxy-operation-records) before enabling access.
-- The standalone macOS launcher can plan, register and monitor a Nomad
-  JSON job in one approved deployment. Optional cleanup includes two
-  revision-checked lookups. Deletion requires separate approval.
-
-- The macOS launcher carries concurrent Nomad logs and exec streams.
-  Interactive input requires `--stdin` and separate broker approval.
-- On macOS a trusted controller can use `warden launch --managed`
-  to bind a command to a live session and cancel pending work on disconnect.
-- On macOS, `warden launch` holds ordinary HTTPS requests for approval.
-  `warden request launch` requests one exact operation before starting
-  the tool. Both require a dedicated launcher enrollment on the broker.
-- On macOS, `warden doctor --proxy` checks isolated direct and tunneled HTTPS
-  with disposable, sandboxed curl processes. No broker credentials are needed.
+- Run a tool with [`warden launch`](https://github.com/caldrin-dev/warden/blob/v0.34.0/docs/agent-usage.md#standalone-launcher)
+  and approve the exact request when it arrives, or request approval up
+  front with `warden request launch`. Check local isolation and HTTPS
+  routing with `warden doctor --proxy`. A trusted controller can optionally
+  supervise a launch with `--managed`.
+- [Save a rule](https://github.com/caldrin-dev/warden/blob/v0.34.0/docs/proxy-operation.md#saved-proxy-rules)
+  with a passkey for matching Nomad reads, plans or bounded deployments
+  across launches. Limit the duration and number of uses. Revoke the rule
+  in **Access** to stop remaining operations and deployment steps.
+- [Approve a deployment](https://github.com/caldrin-dev/warden/blob/v0.34.0/docs/agent-usage.md#nomad-deployment)
+  covering an exact plan, index-checked registration and monitoring of
+  the resulting work. Select task logs or two revision-checked cleanup
+  lookups explicitly. Deletion always needs separate approval.
+- Stream logs and run [Nomad exec](https://github.com/caldrin-dev/warden/blob/v0.34.0/docs/agent-usage.md#nomad-streams)
+  over signed WebSocket connections with time and byte limits. Exec always
+  needs approval. Interactive input requires `--stdin` and explicit consent.
+  A saved node routing check discloses only HTTP status.
+- Enroll a [dedicated management target](https://github.com/caldrin-dev/warden/blob/v0.34.0/docs/postgres.md#adding-a-nomad-management-target)
+  with `stage-catalog --extend` while the broker is stopped. Existing
+  grants and rules survive the extension. Doctor checks key, audience
+  and auth method separation. The broker keeps the management token
+  and limits its lifetime to two minutes.
+- Bind each launch to a registered key, project and repository. Record
+  passkey decisions and single-use operations in PostgreSQL. The broker
+  limits approved job responses to selected operational fields.
 
 ### Fixed
 
 - The launcher waits for approved blocking Nomad reads beyond 30 seconds.
   Saved polling rules recognize whole-second waits expressed in milliseconds.
-
-- A successful Nomad exec can now finish when Nomad omits the zero exit
-  code from its terminal result.
+- A successful Nomad exec can finish when Nomad omits the zero exit code
+  from its terminal result.
 
 ## [0.33.0] - 2026-12-25
 
