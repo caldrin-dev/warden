@@ -124,35 +124,31 @@ pub(super) async fn with_api_item(item: &Value) -> (MockServer, OnePasswordConne
 }
 
 pub(super) async fn with_items(items: &[&Value]) -> (MockServer, OnePasswordConnect) {
-    let server = connect_mock().await;
+    let server = MockServer::start().await;
+    replace_items(&server, items).await;
+    let connect = backend(&server);
+    (server, connect)
+}
+
+pub(super) async fn replace_items(server: &MockServer, items: &[&Value]) {
+    server.reset().await;
+    mount_vault(server).await;
     let summaries: Vec<_> = items
         .iter()
         .map(|v| json!({"id":v["id"],"title":v["title"],"tags":v["tags"]}))
         .collect();
-    mount_items(&server, &json!(summaries)).await;
+    mount_items(server, &json!(summaries)).await;
     for v in items {
-        mount_item(&server, v["id"].as_str().unwrap(), v).await;
+        mount_item(server, v["id"].as_str().unwrap(), v).await;
     }
-    let connect = backend(&server);
-    (server, connect)
 }
 
 pub(super) async fn single_item(item: &Value) -> (MockServer, OnePasswordConnect) {
-    let server = MockServer::start().await;
-    replace_single_item(&server, item).await;
-    let connect = backend(&server);
-    (server, connect)
+    with_items(&[item]).await
 }
 
 pub(super) async fn replace_single_item(server: &MockServer, item: &Value) {
-    server.reset().await;
-    mount_vault(server).await;
-    mount_items(
-        server,
-        &json!([{"id":item["id"],"title":item["title"],"tags":item["tags"]}]),
-    )
-    .await;
-    mount_item(server, item["id"].as_str().unwrap(), item).await;
+    replace_items(server, &[item]).await;
 }
 
 async fn with_targets() -> MockServer {

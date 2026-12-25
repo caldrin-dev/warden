@@ -219,8 +219,10 @@ Management mode reserves a broker-only identity. Doctor checks its fields
 and compares its public keys, audience and auth method name with every
 other active Nomad item in the catalog. Give it a unique title, a dedicated
 RSA signer and a separate mTLS key in Warden's dedicated vault. Neither key
-may serve either role in another Nomad item. An unreadable peer prevents
-management validation. A matching API secret title is ambiguous.
+may serve either role in another Nomad item. Warden repeats these checks
+when resolving client credentials. An unreadable Nomad peer prevents
+resolution. Doctor reports both sides of a conflict. A matching API secret
+title is ambiguous.
 This check performs no login. Agent grants and controller permissions cannot
 select this identity. Leave it unenrolled until the owner approval path is
 available. The following client-token setup applies only to the other modes.

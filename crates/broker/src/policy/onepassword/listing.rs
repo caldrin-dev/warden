@@ -92,7 +92,8 @@ impl OnePasswordConnect {
             };
             let Some(super::nomad::Item::Client(target)) = kept(
                 &summary.title,
-                self.read_nomad_item(&target_name, &summary.id).await,
+                self.read_nomad_item(&target_name, &summary.id, &items)
+                    .await,
             )?
             else {
                 hidden.insert(summary.title);

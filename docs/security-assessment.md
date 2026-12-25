@@ -1,9 +1,12 @@
 # Security assessment
 
 **2026-12-25, unreleased.** A management identity requires a dedicated
-Nomad signer and mTLS key. The broker rejects key reuse across active Nomad
-items and excludes management from controller and agent grants. This adds
-local validation only and grants no new ability to contact a cluster.
+Nomad signer and mTLS key. At each lookup the broker compares management
+keys with the active Nomad peers it can read, including when the requested
+identity is a client. This detects reuse after rotation on the next lookup.
+Connect reads are separate, so a concurrent change can escape that check.
+Client identities are not compared with each other. Management stays outside
+controller and agent grants. Validation grants no new cluster access.
 
 **2026-12-25, release 0.33.0.** Opt-in Nomad agent targets expose full API
 responses under owner-approved methods, an exact path and a set of

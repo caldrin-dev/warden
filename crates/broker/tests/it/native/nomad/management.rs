@@ -71,22 +71,65 @@ async fn management_requires_isolated_keys_audience_and_auth_method() {
         shared["fields"][i] = item["fields"][i].clone();
         let (_server, conflict) = with_items(&[&item, &shared]).await;
         assert!(conflict.nomad_management(&name).await.is_err());
-        assert_eq!(conflict.probe_items().await.problems.len(), 1);
+        // Both sides of the conflict are now unusable.
+        assert_eq!(conflict.probe_items().await.problems.len(), 2);
+        assert!(conflict.list_api_secrets().await.unwrap().is_empty());
     }
     health["fields"][6]["value"] = json!("unreadable");
     let (_server, unreadable) = with_items(&[&item, &health]).await;
     assert!(unreadable.nomad_management(&name).await.is_err());
 }
 
-#[tokio::test]
-async fn management_signer_cannot_double_as_its_tls_identity() {
-    let mut item = management().await;
+fn signer_as_identity(item: &Value) -> Value {
     let key = rcgen::KeyPair::from_pem(item["fields"][6]["value"].as_str().unwrap()).unwrap();
     let cert = rcgen::CertificateParams::new(vec!["client.example".to_owned()])
         .unwrap()
         .self_signed(&key)
         .unwrap();
-    item["fields"][2]["value"] = json!(format!("{}{}", cert.pem(), key.serialize_pem()));
+    json!(format!("{}{}", cert.pem(), key.serialize_pem()))
+}
+
+// warden-wnic.8: client lookups must notice a rotation even after a successful read.
+#[tokio::test]
+async fn client_lookup_refuses_management_signer_rotated_into_tls_identity() {
+    let item = management().await;
+    let (_, mut client) = health_fixture().await;
+    client["id"] = json!("other");
+    client["title"] = json!("reader");
+    client["fields"][3]["value"] = json!("reader");
+    client["fields"][5]["value"] = json!("reader");
+    client["fields"][6]["value"] = json!(
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256)
+            .unwrap()
+            .serialize_pem()
+    );
+    let api = "reader".parse().unwrap();
+    let controller = "reader".parse().unwrap();
+    for mode in ["health", "agent-api", "api"] {
+        client["fields"][4]["value"] = json!(mode);
+        if mode == "agent-api" {
+            client["fields"][7] = json!({"label":"return_body","value":"yes"});
+        }
+        let (server, backend) = with_items(&[&item, &client]).await;
+        let allowed = async || {
+            if mode == "api" {
+                backend.nomad_target(&controller).await.is_ok()
+            } else {
+                backend.api_transport(&api).await.is_ok()
+            }
+        };
+        assert!(allowed().await);
+        let mut rotated = client.clone();
+        rotated["fields"][2]["value"] = signer_as_identity(&item);
+        crate::policy::replace_items(&server, &[&item, &rotated]).await;
+        assert!(!allowed().await, "{mode}");
+    }
+}
+
+#[tokio::test]
+async fn management_signer_cannot_double_as_its_tls_identity() {
+    let mut item = management().await;
+    item["fields"][2]["value"] = signer_as_identity(&item);
     let (_server, backend) = single_item(&item).await;
     assert!(matches!(
         backend.nomad_management(&"scheduler".parse().unwrap()).await,

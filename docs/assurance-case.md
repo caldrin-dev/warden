@@ -12,8 +12,9 @@ and the restricted response. The same tests cover filtered health reads,
 one-time decisions, recurring rules, expiry, changed policy names and
 rejection of raw controller calls on a health target.
 [Management identity tests](../crates/broker/tests/it/native/nomad/management.rs)
-check agent and controller exclusion, rotation and rejection of shared
-Nomad keys, audiences and auth method names.
+check agent and controller exclusion, rejection of shared Nomad keys,
+audiences and auth method names, and client lookups after a credential
+rotation reuses a management signer for TLS.
 The operator remains responsible for the
 template and the scope of its ACL.
 

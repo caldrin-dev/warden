@@ -110,7 +110,7 @@ impl OnePasswordConnect {
             // A title that is not a valid name can hold anything, line breaks included.
             let shown = title.escape_debug().to_string();
             let read = match ids.as_slice() {
-                [id] => self.probe_item(kind, &title, &shown, id).await,
+                [id] => self.probe_item(kind, &title, &shown, id, items).await,
                 _ => Err(invalid(
                     &shown,
                     "title",
@@ -136,6 +136,7 @@ impl OnePasswordConnect {
         title: &str,
         shown: &str,
         id: &str,
+        items: &[ItemSummary],
     ) -> Result<(), PolicyError> {
         let bad_title =
             |e: warden_broker_proto::ParseError| invalid(shown, "title", &e.to_string());
@@ -146,12 +147,7 @@ impl OnePasswordConnect {
             }
             Kind::Nomad => {
                 let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;
-                return match self.read_nomad_item(&name, id).await? {
-                    super::nomad::Item::Client(_) => Ok(()),
-                    super::nomad::Item::Management(_) => {
-                        self.read_management(&name).await.map(drop)
-                    }
-                };
+                return self.read_nomad_item(&name, id, items).await.map(drop);
             }
             Kind::Target => {
                 let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;

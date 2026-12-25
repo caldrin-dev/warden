@@ -29,9 +29,22 @@ impl OnePasswordConnect {
         let items = self.summaries().await?;
         let summary = titled_among(&items, TAG, name.as_str(), "a Nomad target")?
             .ok_or_else(|| PolicyError::NotFound(name.to_string()))?;
-        let Item::Management(management) = self.read_nomad_item(name, &summary.id).await? else {
+        let Item::Management(management) = self.read_nomad_item(name, &summary.id, &items).await?
+        else {
             return Err(PolicyError::NotFound(name.to_string()));
         };
+        Ok(management)
+    }
+
+    // Connect can rotate either credential after enrollment. Recheck both
+    // sides whenever returning a target, including legacy client lookups.
+    pub(super) async fn read_nomad_item(
+        &self,
+        name: &TargetName,
+        id: &str,
+        items: &[super::ItemSummary],
+    ) -> Result<Item, PolicyError> {
+        let item = self.parse_nomad_item(name, id).await?;
         let invalid = || {
             super::invalid(
                 name.as_str(),
@@ -39,21 +52,28 @@ impl OnePasswordConnect {
                 "require a dedicated Nomad identity",
             )
         };
-        let target = &management.0;
-        if target.keys[0] == target.keys[1]
-            || titled_among(&items, super::API_TAG, name.as_str(), "an API secret")?.is_some()
-        {
-            return Err(invalid());
-        }
-        for other in super::with_tag(&items, TAG)? {
-            if other.id == summary.id {
+        let target = match &item {
+            Item::Management(NomadManagement(target)) => {
+                if target.keys[0] == target.keys[1]
+                    || titled_among(items, super::API_TAG, name.as_str(), "an API secret")?
+                        .is_some()
+                {
+                    return Err(invalid());
+                }
+                target
+            }
+            Item::Client(target) => target,
+        };
+        for other in super::with_tag(items, TAG)? {
+            if other.id == id {
                 if other.title != name.as_str() {
                     return Err(invalid());
                 }
                 continue;
             }
             let peer = other.title.parse().map_err(|_| invalid())?;
-            let peer = match self.read_nomad_item(&peer, &other.id).await? {
+            let peer = match self.parse_nomad_item(&peer, &other.id).await? {
+                Item::Client(_) if matches!(&item, Item::Client(_)) => continue,
                 Item::Client(t) | Item::Management(NomadManagement(t)) => t,
             };
             if peer.audience == target.audience
@@ -63,18 +83,14 @@ impl OnePasswordConnect {
                 return Err(invalid());
             }
         }
-        Ok(management)
+        Ok(item)
     }
 
     pub(super) async fn read_nomad(&self, name: &TargetName) -> Result<NomadTarget, PolicyError> {
-        let summary = titled_among(
-            &self.summaries().await?,
-            TAG,
-            name.as_str(),
-            "a Nomad target",
-        )?
-        .ok_or_else(|| PolicyError::NotFound(name.to_string()))?;
-        let Item::Client(target) = self.read_nomad_item(name, &summary.id).await? else {
+        let items = self.summaries().await?;
+        let summary = titled_among(&items, TAG, name.as_str(), "a Nomad target")?
+            .ok_or_else(|| PolicyError::NotFound(name.to_string()))?;
+        let Item::Client(target) = self.read_nomad_item(name, &summary.id, &items).await? else {
             return Err(PolicyError::NotFound(name.to_string()));
         };
         if target.health_policy.is_some() || target.agent_api {
@@ -83,11 +99,7 @@ impl OnePasswordConnect {
         Ok(target)
     }
 
-    pub(super) async fn read_nomad_item(
-        &self,
-        name: &TargetName,
-        id: &str,
-    ) -> Result<Item, PolicyError> {
+    async fn parse_nomad_item(&self, name: &TargetName, id: &str) -> Result<Item, PolicyError> {
         let mut item = self.provider_item(TAG, name.as_str(), id).await?;
         item.check_labels(&[POLICY_FIELDS, CREDENTIALS].concat())?;
         let invalid =
