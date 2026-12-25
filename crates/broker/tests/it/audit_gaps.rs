@@ -610,11 +610,7 @@ async fn approving_holds_no_write_lock_while_the_log_waits() {
     let requests = broker.state().requests.clone();
     // Awaited entries: Approved and CertIssued.
     assert_no_write_lock_while_log_waits(&broker, 2, async move {
-        drop(
-            requests
-                .mark_approved(&token, Window::M15, grant, "passkey", &[])
-                .await,
-        );
+        drop(Box::pin(requests.mark_approved(&token, Window::M15, grant, "passkey", &[])).await);
     })
     .await;
 }

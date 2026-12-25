@@ -117,7 +117,7 @@ async fn a_stopping_server_finishes_telling_the_owner() {
     // longer, one of them runs out before this test answers: the server says so, and
     // then nothing was shown.
     within_hang("a stop within the server's own limits", async {
-        while !stopped_while_telling_the_owner().await {}
+        while !Box::pin(stopped_while_telling_the_owner()).await {}
     })
     .await;
 }
