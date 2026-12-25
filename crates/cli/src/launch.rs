@@ -160,17 +160,45 @@ impl Launch {
             socket.local_addr()? == local && peer.ip().is_loopback() && self.is_live()?,
             "invalid launch connection"
         );
-        let client = self.child.id().context("client ended")?;
-        // Query the same listener port for both the positive and negative
-        // controls. Only a verified different endpoint counts as a refusal.
-        let child_peer = established(client, None, local).await?;
-        let server_peer = established(std::process::id(), Some(socket.as_raw_fd()), local).await?;
-        ensure!(server_peer == peer && self.is_live()?, "connection changed");
-        Ok(child_peer == peer)
+        let connection = Connection {
+            listener: local,
+            peer,
+            client: self.child.id().context("client ended")?,
+            server: std::process::id(),
+            fd: socket.as_raw_fd(),
+        };
+        let owned = connection.belongs_to_client(inspect).await?;
+        ensure!(self.is_live()?, "client exited during inspection");
+        Ok(owned)
     }
 }
 
-async fn established(pid: u32, fd: Option<i32>, listener: SocketAddr) -> Result<SocketAddr> {
+struct Connection {
+    listener: SocketAddr,
+    peer: SocketAddr,
+    client: u32,
+    server: u32,
+    fd: i32,
+}
+
+impl Connection {
+    // Query the same listener port for both the positive and negative
+    // controls. Only a verified different endpoint counts as a refusal.
+    async fn belongs_to_client(
+        &self,
+        query: impl AsyncFn(u32, Option<i32>, SocketAddr) -> Result<std::process::Output>,
+    ) -> Result<bool> {
+        let child = query(self.client, None, self.listener).await?;
+        let child_peer = observed_peer(&child, self.client, None, self.listener)?;
+        let fd = Some(self.fd);
+        let server = query(self.server, fd, self.listener).await?;
+        let server_peer = observed_peer(&server, self.server, fd, self.listener)?;
+        ensure!(server_peer == self.peer, "connection changed");
+        Ok(child_peer == self.peer)
+    }
+}
+
+async fn inspect(pid: u32, fd: Option<i32>, listener: SocketAddr) -> Result<std::process::Output> {
     let mut cmd = Command::new("/usr/sbin/lsof");
     cmd.env_clear()
         .current_dir("/")
@@ -183,8 +211,7 @@ async fn established(pid: u32, fd: Option<i32>, listener: SocketAddr) -> Result<
     if let Some(fd) = fd {
         cmd.arg("-d").arg(fd.to_string());
     }
-    let output = timeout(Duration::from_secs(2), cmd.output()).await??;
-    observed_peer(&output, pid, fd, listener)
+    Ok(timeout(Duration::from_secs(2), cmd.output()).await??)
 }
 
 fn observed_peer(
@@ -260,25 +287,47 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
     use std::process::{ExitStatus, Output};
 
-    #[test]
-    fn failed_or_ambiguous_inspections_cannot_pass_the_negative_control() {
-        let listener = "127.0.0.1:9000".parse().unwrap();
+    #[tokio::test]
+    async fn failed_or_ambiguous_inspections_cannot_pass_the_negative_control() {
+        let outsider = super::Connection {
+            listener: "127.0.0.1:9000".parse().unwrap(),
+            peer: "127.0.0.1:9002".parse().unwrap(),
+            client: 41,
+            server: 40,
+            fd: 6,
+        };
         let valid = "p41\nf5\nn127.0.0.1:9001->127.0.0.1:9000\n";
-        for (status, stdout, stderr) in [
-            (256, valid, ""),
-            (0, valid, "warning"),
-            (0, "", ""),
-            (0, "p41\nf5\nnmalformed\n", ""),
-            (0, "p41\nf5\nn127.0.0.1:9001->127.0.0.1:9000\nf6\n", ""),
-            (0, "p42\nf5\nn127.0.0.1:9001->127.0.0.1:9000\n", ""),
-            (0, "p41\nf5\nn127.0.0.1:9001->127.0.0.1:9002\n", ""),
+        let server = "p40\nf6\nn127.0.0.1:9000->127.0.0.1:9002\n";
+        for (status, stdout, stderr, reply) in [
+            (256, valid, "", server),
+            (0, valid, "warning", server),
+            (0, "", "", server),
+            (0, "p41\nf5\nnmalformed\n", "", server),
+            (
+                0,
+                "p41\nf5\nn127.0.0.1:9001->127.0.0.1:9000\nf6\n",
+                "",
+                server,
+            ),
+            (0, "p42\nf5\nn127.0.0.1:9001->127.0.0.1:9000\n", "", server),
+            (0, "p41\nf5\nn127.0.0.1:9001->127.0.0.1:9002\n", "", server),
+            (0, valid, "", ""),
+            (0, valid, "", "p40\nf7\nn127.0.0.1:9000->127.0.0.1:9002\n"),
+            (0, valid, "", "p40\nf6\nn127.0.0.1:9000->127.0.0.1:9001\n"),
         ] {
-            let output = Output {
-                status: ExitStatus::from_raw(status),
-                stdout: stdout.as_bytes().to_vec(),
-                stderr: stderr.as_bytes().to_vec(),
+            let query = async |pid, _, _| {
+                let (code, data, warning) = if pid == 41 {
+                    (status, stdout, stderr)
+                } else {
+                    (0, reply, "")
+                };
+                Ok(Output {
+                    status: ExitStatus::from_raw(code),
+                    stdout: data.as_bytes().to_vec(),
+                    stderr: warning.as_bytes().to_vec(),
+                })
             };
-            assert!(super::observed_peer(&output, 41, None, listener).is_err());
+            assert!(outsider.belongs_to_client(query).await.is_err());
         }
     }
 }
