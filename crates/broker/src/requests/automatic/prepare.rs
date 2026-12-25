@@ -33,10 +33,8 @@ impl Requests {
             .api_secret(name)
             .await
             .map_err(RequestError::from_secret_lookup)?;
-        if !policy.is_provider() || input.cap > policy.max_window {
-            return Err(refused(
-                "choose a filtered provider operation within its grant limit",
-            ));
+        if !policy.is_provider() {
+            return Err(refused("choose a filtered provider operation"));
         }
         let access = Access::Api {
             secret: name.clone(),
@@ -126,13 +124,6 @@ impl Requests {
         } else {
             return Err(refused("choose one to ten GitHub repositories"));
         };
-        if let Some(view) = pending
-            && let crate::requests::Destination::Api(policy) = &view.destination
-            && policy.is_provider()
-            && input.cap > policy.max_window
-        {
-            return Err(refused("grant cap exceeds the provider limit"));
-        }
         let plan = RulePlan {
             scopes: targets
                 .into_iter()

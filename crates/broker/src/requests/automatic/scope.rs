@@ -58,6 +58,10 @@ pub(crate) struct ExactScope {
     pub access: Access,
     pub destination_digest: String,
     pub details: ExactDetails,
+    /// Keep the original ceiling even when an edit only changes the limits
+    /// and the operator has since removed or changed the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_limit: Option<Window>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -130,6 +134,10 @@ impl ExactScope {
         Ok(Self {
             access: normalized(access),
             destination_digest: destination.digest(),
+            provider_limit: match destination {
+                Destination::Api(policy) if policy.is_provider() => Some(policy.max_window),
+                _ => None,
+            },
             details,
         })
     }

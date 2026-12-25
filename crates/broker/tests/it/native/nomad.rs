@@ -131,11 +131,18 @@ async fn admin_can_save_only_the_filtered_operation_and_only_with_a_passkey() {
         )
         .await;
     assert_eq!(saved.status, 200, "{}", saved.body);
+    // warden-rrq.20: the generic editor must preserve the reviewed limit.
+    let event = &b.audit_events("automatic_rule_enabled")[0];
+    let rule = event["rule_id"].as_str().unwrap();
+    let edit = format!("/automatic/review?agent={AGENT}&repositories=&extras=&replace={rule}&cap=");
+    assert_eq!(b.get(&format!("{edit}10m")).await.status, 200);
+    assert!(b.get(&format!("{edit}30m")).await.status.is_client_error());
     let request = TestBroker::api_request("scheduler", "Check workload health", Window::M15);
     assert!(create(&b, &key, &request).await.automatic.is_some());
     b.clock.advance(900);
     item["fields"][7]["value"] = json!("different");
     crate::policy::replace_single_item(&server, &item).await;
+    assert!(b.get(&format!("{edit}30m")).await.status.is_client_error());
     assert_eq!(create(&b, &key, &request).await.automatic, None);
 }
 
