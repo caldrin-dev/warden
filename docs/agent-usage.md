@@ -383,10 +383,14 @@ nomad = "/opt/tools/nomad"
 Start in the canonical checkout root with a matching GitHub origin.
 The launcher supplies the local `NOMAD_ADDR` and proxy settings.
 It disables Nomad UI hints to avoid an extra agent lookup. Each
-tool receives a fresh session, generation and public CA certificate.
+ordinary invocation receives a fresh session, generation and public CA certificate.
 It cannot fork, read the host profile, or contact other services.
 Use `--input` to let the tool read one regular input file in the checkout.
 The tool starts at `/`, so use the absolute path in its arguments.
+For the enrolled `nomad job plan` and `nomad job run`, when the last
+argument is the canonical input path, Warden passes that file (up to
+1 MiB) as standard input and substitutes `-`. This keeps Nomad from
+creating a temporary copy. The controller channel stays private.
 
 ```sh
 warden launch --goal 'Check the current jobs' -- nomad job status -json
@@ -416,6 +420,32 @@ connections. HTTP bodies are limited to 1 MiB in each direction.
 If a connection fails after dispatch, reconcile against provider state
 before requesting any further change. Closing the launch cannot recall
 an operation the provider already received.
+
+### Nomad deployment
+
+Use a standalone macOS launcher with a broker that supports deployments.
+For a new job in the default namespace and region, run from the checkout root
+
+```sh
+warden launch --goal 'Deploy the example worker' --input job.json \
+  --deploy-index 0 -- nomad
+```
+
+Supply a Nomad JSON job. Use the current job modify index for an update.
+The supervisor starts isolated copies of the enrolled Nomad CLI to capture
+the exact plan and registration requests locally. No preview reaches Nomad.
+The owner approves both requests together with bounded monitoring of the
+resulting evaluation. Each live command gets a separate sandbox in that
+same generation. A changed request, failed plan, failed monitor or loss of
+approval stops the sequence. Check the job state before any retry.
+
+Add `--logs TASK` before `--` to request one bounded read of stdout from
+a matching allocation. Add `--stderr` to select stderr instead.
+`--cleanup` asks for separately approved lookup and purge operations
+after success. A purge can remove a replacement job with the same ID.
+Check the current job before authorizing deletion. Failure never triggers
+automatic rollback. Managed sessions, interactive input, custom command
+arguments and single-request approvals cannot be combined with this mode.
 
 ### Nomad streams
 

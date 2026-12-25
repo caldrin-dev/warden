@@ -136,7 +136,7 @@ impl Launch {
         client: &Path,
         origin: &url::Url,
         input: &Path,
-        interactive: bool,
+        stdin: Stdio,
         args: impl FnOnce(SocketAddr) -> Vec<String>,
     ) -> Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -151,11 +151,7 @@ impl Launch {
             .arg(tls.certificate())
             .arg(client)
             .args(args(local))
-            .stdin(if interactive {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -316,7 +312,7 @@ async fn check_route(route: tls::Route) -> Result<()> {
             Path::new("/usr/bin/curl"),
             &origin,
             Path::new("/dev/null"),
-            false,
+            Stdio::null(),
             |local| {
                 let mut args = vec![
                     "-q".into(),
