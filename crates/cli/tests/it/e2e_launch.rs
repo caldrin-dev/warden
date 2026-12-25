@@ -28,6 +28,7 @@ fn stock_client_cannot_use_an_unrelated_loopback_port() {
         .env_clear()
         .arg("--internal-isolated-client")
         .arg(own.local_addr().unwrap().port().to_string())
+        .arg("/private/etc/ssl/cert.pem")
         .args(["/usr/bin/curl", "-q", "--noproxy", "*", "--max-time", "1"])
         .arg(format!("http://{}/", other.local_addr().unwrap()))
         .status()

@@ -13,10 +13,11 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{Dir, Mode, OFlags, open};
 use rustix::process::{Pid, getsid, setsid};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
+
+mod tls;
 
 // Re-exec before the runtime opens descriptors. Running this entry point
 // directly confers no authority. Only the supervisor retains a Child handle.
@@ -33,7 +34,7 @@ const PROFILE: &str = r#"
     (subpath "/private/preboot/Cryptexes")
     (subpath "/private/var/db/dyld")
     (literal "/private/etc/ssl/openssl.cnf")
-    (literal "/private/etc/ssl/cert.pem")
+    (literal (param "TRUST"))
     (literal "/dev/null")
     (literal "/dev/random")
     (literal "/dev/urandom")
@@ -56,6 +57,9 @@ fn isolate() -> Result<()> {
         .and_then(|v| v.to_str()?.parse().ok())
         .context("missing port")?;
     ensure!(port != 0, "invalid port");
+    let trust = Path::new(&args.next().context("missing launch certificate")?).canonicalize()?;
+    let mut certificate = OsString::from("TRUST=");
+    certificate.push(&trust);
     let client = args.next().context("missing client")?;
     let executable = Path::new(&client).canonicalize()?;
     let mut binding = OsString::from("CLIENT=");
@@ -65,8 +69,11 @@ fn isolate() -> Result<()> {
     check_descriptors()?;
     Err(std::process::Command::new("/usr/bin/sandbox-exec")
         .env_clear()
-        .env("NOMAD_ADDR", &addr)
-        .env("NOMAD_CACERT", "/private/etc/ssl/cert.pem")
+        .env("NOMAD_ADDR", format!("https://127.0.0.1:{port}"))
+        .env("NOMAD_CACERT", &trust)
+        .env("CURL_CA_BUNDLE", &trust)
+        .env("SSL_CERT_FILE", &trust)
+        .env("REQUESTS_CA_BUNDLE", &trust)
         .env("HTTP_PROXY", &addr)
         .env("HTTPS_PROXY", &addr)
         .env("http_proxy", &addr)
@@ -74,6 +81,8 @@ fn isolate() -> Result<()> {
         .current_dir("/")
         .arg("-D")
         .arg(binding)
+        .arg("-D")
+        .arg(certificate)
         .arg("-D")
         .arg(format!("RELAY=localhost:{port}"))
         .arg("-p")
@@ -109,24 +118,36 @@ fn check_descriptors() -> Result<()> {
 pub(super) struct Launch {
     listener: TcpListener,
     child: Child,
+    tls: tls::Endpoint,
 }
 
 impl Launch {
-    pub(super) async fn spawn(client: &Path, args: &[&str]) -> Result<Self> {
+    pub(super) async fn spawn(
+        client: &Path,
+        origin: &url::Url,
+        args: impl FnOnce(SocketAddr) -> Vec<String>,
+    ) -> Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let local = listener.local_addr()?;
+        let tls = tls::Endpoint::new(origin)?;
         let child = Command::new(std::env::current_exe()?)
             .env_clear()
             .current_dir("/")
             .arg(CHILD)
-            .arg(listener.local_addr()?.port().to_string())
+            .arg(local.port().to_string())
+            .arg(tls.certificate())
             .arg(client)
-            .args(args)
+            .args(args(local))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()?;
-        Ok(Self { listener, child })
+        Ok(Self {
+            listener,
+            child,
+            tls,
+        })
     }
 
     pub(super) fn is_live(&mut self) -> Result<bool> {
@@ -253,25 +274,36 @@ fn observed_peer(
 }
 
 pub(super) async fn check() -> Result<()> {
+    tokio::try_join!(check_route(true), check_route(false))?;
+    Ok(())
+}
+
+async fn check_route(direct: bool) -> Result<()> {
     timeout(Duration::from_secs(5), async {
-        let mut launch = Launch::spawn(
-            Path::new("/usr/bin/curl"),
-            &["-q", "--fail", "--max-time", "4", "http://check.invalid/"],
-        )
+        let origin = url::Url::parse("https://check.invalid/")?;
+        let mut launch = Launch::spawn(Path::new("/usr/bin/curl"), &origin, |local| {
+            let mut args = vec![
+                "-q".into(),
+                "--fail".into(),
+                "--max-time".into(),
+                "4".into(),
+            ];
+            if direct {
+                args.extend(["--noproxy".into(), "*".into(), format!("https://{local}/")]);
+            } else {
+                args.push(origin.to_string());
+            }
+            args
+        })
         .await?;
-        let mut client = launch.accept_authenticated().await?;
+        let client = launch.accept_authenticated().await?;
         let outsider = TcpStream::connect(launch.listener.local_addr()?).await?;
         let (other, _) = launch.listener.accept().await?;
         ensure!(
             other.peer_addr()? == outsider.local_addr()? && !launch.owns(&other).await?,
             "cannot distinguish an unrelated caller"
         );
-        let mut method = [0u8; 4];
-        client.read_exact(&mut method).await?;
-        ensure!(&method == b"GET ", "unexpected proxy request");
-        client
-            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-            .await?;
+        launch.tls.open(client).await?.check().await?;
         ensure!(
             launch.child.wait().await?.success(),
             "sandboxed request failed"
