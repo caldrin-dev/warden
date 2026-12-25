@@ -8,6 +8,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Save the exact node status lookup used by Nomad before an exec.
+  The lookup returns only HTTP status. Each exec still needs approval.
+
 - Save an owner-approved, time- and use-limited rule for matching Nomad
   launcher reads, plans or deployments. Remove it in Access to stop
   remaining operations and deployment steps.

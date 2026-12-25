@@ -7,6 +7,7 @@ use zeroize::Zeroizing;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Projection {
     Status,
+    NodeStatus,
     Job,
     Jobs,
     Summary,
@@ -19,6 +20,19 @@ pub(super) enum Projection {
     Deployment,
 }
 
+// The stock routing probe names a single canonical node. Do not extend
+// saved reads to sibling paths, node lists or query-driven operations.
+fn node_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == b'-'
+            } else {
+                c.is_ascii_digit() || (b'a'..=b'f').contains(&c)
+            }
+        })
+}
+
 impl Projection {
     pub(super) fn for_request(request: Request<'_>) -> Self {
         let parts: Vec<_> = request.path_and_query.path().split('/').skip(2).collect();
@@ -29,6 +43,9 @@ impl Projection {
                 Self::Write
             }
             _ if request.method != Method::GET || !request.body.is_empty() => Self::Status,
+            (_, ["node", id]) if node_id(id) && request.path_and_query.query().is_none() => {
+                Self::NodeStatus
+            }
             (_, ["jobs"]) => Self::Jobs,
             (_, ["allocations"]) => Self::Allocations,
             (_, ["allocation", id]) if identity(id) => Self::Allocation,
@@ -45,6 +62,7 @@ impl Projection {
     pub(super) fn description(self) -> &'static str {
         match self {
             Self::Status => "HTTP status only.",
+            Self::NodeStatus => "HTTP status only. Node address, headers and body withheld.",
             Self::Write => "HTTP status, query metadata, evaluation ID and indexes.",
             Self::Plan => {
                 "HTTP status, query metadata, job and group names, change types, scheduling counts and indexes. Field values and warnings withheld."
@@ -69,7 +87,7 @@ impl Projection {
             headers: Vec::new(),
             body: Vec::new(),
         };
-        if self == Self::Status {
+        if matches!(self, Self::Status | Self::NodeStatus) {
             return Some(reply);
         }
         for name in [
@@ -125,7 +143,7 @@ impl Projection {
 
     fn project(self, value: &Value) -> Option<Value> {
         match self {
-            Self::Status => None,
+            Self::Status | Self::NodeStatus => None,
             Self::Jobs => array(value, |stub| job(stub, true)),
             Self::Evaluations => list(value, Self::Evaluation),
             Self::Allocation => allocation(value, &[("Job", allocation_job)]),

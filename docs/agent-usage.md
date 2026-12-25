@@ -369,6 +369,12 @@ a passkey. [Saved rules](proxy-operation.md#saved-proxy-rules) work
 across launches with or without a controller. Start the tool normally
 and give a fresh goal. Host approvals still apply.
 
+Before an exec, the stock Nomad CLI can list allocations by ID prefix,
+read an allocation and check its node. The owner can save each of those
+reads separately. An identical command can then reuse those reads while
+their rules remain active. The node check returns only the HTTP status.
+Each exec still needs a fresh decision, including when the reads match.
+
 The operator puts `launch.toml` next to that profile's `config.toml`,
 outside the checkout. Keep both files, the signing socket, the installed
 tool and the Warden executable under host control. For example,

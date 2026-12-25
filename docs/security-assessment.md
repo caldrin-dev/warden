@@ -1,5 +1,12 @@
 # Security assessment
 
+**2026-12-25, unreleased.** A saved Nomad node check can reveal whether
+the server knows a specific node ID during the rule's lifetime. The check
+does not establish whether the node is reachable. Only a bodyless GET
+for that exact UUID with no query qualifies. The broker discloses no node
+address or other response data beyond the HTTP status. Exec remains a
+separate owner decision.
+
 **2026-12-25, unreleased.** Nomad logs and exec output can contain workload
 secrets. Interactive input can issue commands beyond the initial command.
 Only approve access to trusted workloads with that disclosure in mind.
