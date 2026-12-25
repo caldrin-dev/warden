@@ -385,7 +385,7 @@ impl Requests {
 
     /// Write the waiting entries, report loudly if any must stay waiting, and say
     /// whether `own`, those of the caller's change, are on record.
-    pub(super) async fn settle_entries(&self, own: &StoredEntries) -> AuditOutcome {
+    pub(crate) async fn settle_entries(&self, own: &StoredEntries) -> AuditOutcome {
         let written = write_bounded(
             &self.pool,
             &self.audit,

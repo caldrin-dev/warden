@@ -32,6 +32,29 @@ a proxy operation.
    and output filtering remain broker responsibilities. An uncertain
    outcome cannot authorize another send.
 
+## Broker lifecycle
+
+The [broker ledger](../crates/broker/src/operation.rs) is an internal
+service. It adds no network routes. Only an authenticated owner handler
+may begin an approval, verify the resulting assertion or deny or revoke
+access. The passkey challenge is single-use and bound to the full digest
+in broker memory. A broker restart invalidates outstanding challenges.
+
+The broker serializes approval, cancellation, revocation, generation
+closure and consumption with principal changes. A pending operation
+needs its own passkey decision even for a delegate. The adapter supplies
+current authority and destination policy at consumption and throughout
+the supervised exchange. It must cancel a disconnected request and close
+the generation on exit. Each transition commits together with a queued
+audit event. Dispatch requires confirmation of the consumption audit.
+
+A consumed operation is recorded as uncertain until a known response
+is confirmed. A crash, lost reply, cancellation or revocation can leave
+that state permanently. Never repeat the original mutation. Reconcile
+with a separately authorized read. Revocation cancels ongoing work but
+cannot undo upstream effects. Keep the [operation tables](postgres.md#proxy-operation-records)
+with the other broker state.
+
 ## Canonical encoding
 
 Use the precise field order and spelling in the [reference

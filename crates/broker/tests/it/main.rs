@@ -69,6 +69,8 @@ mod nested_certificates;
 #[cfg(test)]
 mod notify;
 #[cfg(test)]
+mod operation;
+#[cfg(test)]
 mod passkey_compat;
 #[cfg(test)]
 mod pending_ceremonies;

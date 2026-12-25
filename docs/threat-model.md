@@ -228,6 +228,17 @@ defends against it.
 
 ## Approval binding
 
+The [proxy operation ledger](proxy-operation.md) accepts trusted broker
+inputs only. It exposes no network route. A proxy passkey challenge is
+bound in memory to the full operation digest. No agent grant, automatic
+rule or controller ceiling substitutes for that ceremony. The adapter
+must establish the launch and current policy, show the exact effects and
+disclosures to the owner, and supervise the entire upstream exchange.
+The ledger cannot verify a remote process or undo a dispatched write.
+If the broker loses the response after recording consumption, treat the
+result as uncertain. A restored database may predate consumption. Keep
+old launches offline during [recovery](postgres.md#proxy-operation-records).
+
 The [permission preview](native-controller.md#preview-a-permission-set)
 reveals whether an authenticated controller's own policy covers a set
 for a claimed session. Only the controller can attest that session.

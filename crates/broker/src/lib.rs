@@ -37,6 +37,7 @@ mod kept;
 pub mod load;
 pub mod notify;
 pub mod offers_cache;
+pub mod operation;
 mod per_agent;
 pub mod policy;
 pub mod private_files;
