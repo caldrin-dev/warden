@@ -5,12 +5,16 @@
 """Stage a stopped broker's v22 SQLite snapshot in an unused PostgreSQL schema.
 
 uv run scripts/migrate_postgres.py SNAPSHOT [--commit]
-Use a private libpq service or local socket. Never put passwords in arguments.
+Use verified TLS or a private local socket. Never put passwords in arguments.
 The default performs the complete copy and verification and rolls it back.
 """
 
 import argparse
 import hashlib
+import json
+import os
+import re
+import secrets
 import sqlite3
 import sys
 from contextlib import closing
@@ -126,10 +130,89 @@ def stage(source, target):
     target.execute("ALTER TABLE requests DISABLE TRIGGER history_repository_on_request")
     counts = {name: copy_table(source, target, name) for name in tables}
     target.execute("ALTER TABLE requests ENABLE TRIGGER history_repository_on_request")
+    target.execute("ANALYZE requests, automatic_checks, grants")
     return counts
 
 
-def run(path, commit):
+def catalog_digest(target):
+    target.execute(
+        "LOCK TABLE warden_catalog.entries, warden_catalog.bindings IN SHARE MODE"
+    )
+    rows = target.execute(
+        "SELECT item_id,vault_id,name,kind,policy FROM warden_catalog.entries ORDER BY item_id"
+    )
+    # Rust hashes the fields in declaration order and each BTreeMap in key order.
+    entries = {
+        key: {
+            "vault": vault,
+            "name": name,
+            "kind": kind,
+            "policy": dict(sorted(policy.items())),
+            "slots": {},
+        }
+        for key, vault, name, kind, policy in rows
+    }
+    if not entries:
+        raise Refusal("missing catalog")
+    for key, slot, field, kind in target.execute(
+        "SELECT item_id,slot,field_id,field_type FROM warden_catalog.bindings ORDER BY item_id,slot"
+    ):
+        entries[key]["slots"][slot] = [field, kind]
+    encoded = json.dumps(entries, ensure_ascii=False, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def bind_deployment(target, audience_path, revision):
+    if (
+        audience_path is None
+        or audience_path.is_symlink()
+        or not audience_path.is_file()
+        or audience_path.stat().st_size > 64
+    ):
+        raise Refusal("existing broker audience required")
+    audience = audience_path.read_bytes().removesuffix(b"\n")
+    if not re.fullmatch(rb"[a-f0-9]{32}", audience):
+        raise Refusal("invalid broker audience")
+    if revision != "local":
+        if not re.fullmatch(r"[a-f0-9]{64}", revision or ""):
+            raise Refusal("approved catalog revision required")
+        if catalog_digest(target) != revision:
+            raise Refusal("unapproved catalog revision")
+    # Do not silently carry a grant over to a different credential or destination.
+    # Historical rows remain unchanged, including audit and revocation evidence.
+    if target.execute("""
+        SELECT EXISTS (SELECT FROM grants WHERE revoked_at IS NULL AND
+            not_after > extract(epoch FROM transaction_timestamp()))
+        OR EXISTS (SELECT FROM requests WHERE status='pending')
+        OR EXISTS (SELECT FROM automatic_rules WHERE state='enabled')
+        OR EXISTS (SELECT FROM native_requests WHERE state IN ('pending','approved'))
+        OR EXISTS (SELECT FROM device_reads d JOIN agents a ON a.name=d.agent
+            WHERE a.revoked_at IS NULL)
+    """).fetchone()[0]:
+        raise Refusal("retire outstanding approvals and device reads before cutover")
+    deployment = secrets.token_hex(16)
+    target.execute(
+        "INSERT INTO broker_identity (version,deployment,audience,catalog) VALUES(1,%s,%s,%s)",
+        (deployment, audience.decode("ascii"), revision),
+    )
+    return deployment
+
+
+def run(path, commit, marker=None, audience=None, revision=None):
+    host = os.environ.get("PGHOST", "")
+    if (
+        not host
+        or "," in host
+        or "PGHOSTADDR" in os.environ
+        or "PGSERVICE" in os.environ
+    ):
+        raise Refusal("set one explicit PGHOST without PGHOSTADDR or PGSERVICE")
+    if not os.path.isabs(host) and (
+        "/" in host
+        or host.startswith("@")
+        or not os.path.isabs(os.environ.get("PGSSLROOTCERT", ""))
+    ):
+        raise Refusal("network PostgreSQL requires a host and absolute PGSSLROOTCERT")
     if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
         raise Refusal("expected a private snapshot file")
     with closing(
@@ -139,10 +222,28 @@ def run(path, commit):
         source.execute("PRAGMA query_only=ON")
         source.execute("BEGIN")
         with (
-            psycopg.connect(sslmode="verify-full", autocommit=True) as target,
+            psycopg.connect(
+                sslmode="verify-full", gssencmode="disable", autocommit=True
+            ) as target,
             target.transaction(force_rollback=not commit),
         ):
             counts = stage(source, target)
+            if commit:
+                if marker is None:
+                    raise Refusal("a new deployment marker path is required")
+                deployment = bind_deployment(target, audience, revision)
+                descriptor = os.open(
+                    marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
+                )
+                with os.fdopen(descriptor, "w") as output:
+                    output.write(f"warden:{deployment}\n")
+                    output.flush()
+                    os.fsync(output.fileno())
+                directory = os.open(marker.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
     return counts
 
 
@@ -150,9 +251,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("--commit", action="store_true")
+    parser.add_argument("--marker", type=Path)
+    parser.add_argument("--audience", type=Path)
+    parser.add_argument(
+        "--revision",
+        help="approved catalog digest, or local for file-backed installations",
+    )
     args = parser.parse_args()
     try:
-        result = run(args.snapshot, args.commit)
+        result = run(
+            args.snapshot, args.commit, args.marker, args.audience, args.revision
+        )
     except Refusal as error:
         sys.exit(str(error))
     except (

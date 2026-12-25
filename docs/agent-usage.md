@@ -1,5 +1,9 @@
 # Agent usage
 
+The broker operator manages destinations and permissions in a
+[PostgreSQL catalog](postgres.md). Agents keep using the same names and
+commands. After migration, request fresh access for retired grants.
+
 `warden` is how an agent (or a person at a terminal) asks the owner for
 short-lived access, an SSH shell or calls to an HTTP API that needs a
 secret, and then uses it. The owner approves on their phone with a passkey.

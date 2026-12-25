@@ -36,7 +36,7 @@ docker run -d --name "$name" --privileged --cgroupns=private --tmpfs /run --tmpf
   -e GITHUB_ACTIONS \
   -v "$PWD:/repo:ro" -v "$binary:/warden-server-under-test:ro" "$image" bash -euc '
     export DEBIAN_FRONTEND=noninteractive
-    packages="systemd systemd-sysv dbus ca-certificates openssh-client openssl libbpf1 python3"
+    packages="systemd systemd-sysv dbus ca-certificates openssh-client openssl libbpf1 python3 postgresql libpq-dev"
     # Without --error-on, a failed update only warns.
     bash /repo/scripts/retry.sh 60 apt-get update -qq --error-on=any -o Acquire::http::Timeout=20
     bash /repo/scripts/retry.sh 75 apt-get install -y -qq --download-only \

@@ -57,7 +57,7 @@ pub(super) fn recorded(h: &Harness, event: &str) -> usize {
 /// Make the database keep no entry that waits for the log, whatever it is. The broker then
 /// writes the outcome of a step to the log itself.
 pub(super) const KEEP_NO_ENTRY: &str = "CREATE TRIGGER refuse BEFORE INSERT ON unwritten_audit \
-     BEGIN SELECT RAISE(ABORT, 'refused'); END";
+     FOR EACH ROW EXECUTE FUNCTION test_refuse()";
 
 pub(super) async fn execute(h: &Harness, sql: &'static str) {
     sqlx::query(sql)

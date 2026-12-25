@@ -9,7 +9,7 @@
 
 use std::fmt::Display;
 
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 
 use super::RequestError;
 use crate::audit::{AuditError, AuditEvent, AuditLog, bounded_text};
@@ -79,8 +79,12 @@ where
 
 /// Start a write transaction that takes the write lock up front, so
 /// concurrent writers queue on the busy timeout instead of failing.
-pub(crate) async fn begin(pool: &SqlitePool) -> Result<Transaction<'static, Sqlite>, sqlx::Error> {
-    pool.begin_with("BEGIN IMMEDIATE").await
+pub(crate) async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), 0))")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
 }
 
 #[cfg(test)]

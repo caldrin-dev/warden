@@ -25,7 +25,7 @@ fn open_directory() -> tempfile::TempDir {
 }
 
 /// Force a write, so `SQLite` has its WAL and SHM files in place.
-async fn write(pool: &sqlx::SqlitePool) {
+async fn write(pool: &sqlx::PgPool) {
     sqlx::query("INSERT INTO agents (name, key_hash, created_at) VALUES ('bot', 'h', 1)")
         .execute(pool)
         .await
@@ -33,13 +33,14 @@ async fn write(pool: &sqlx::SqlitePool) {
 }
 
 #[tokio::test]
-async fn a_new_database_and_the_files_sqlite_makes_are_private() {
+async fn a_new_marker_is_private_and_has_no_local_database_files() {
     let dir = open_directory();
     let db = dir.path().join("warden.db");
     let pool = store::open(&db).await.unwrap();
     write(&pool).await;
-    for name in ["warden.db", "warden.db-wal", "warden.db-shm"] {
-        assert_eq!(mode(&dir.path().join(name)), 0o600, "{name}");
+    assert_eq!(mode(&db), 0o600);
+    for name in ["warden.db-wal", "warden.db-shm"] {
+        assert!(!dir.path().join(name).exists());
     }
     pool.close().await;
 }
@@ -133,12 +134,18 @@ async fn only_a_data_directory_that_is_clearly_warden_s_is_tightened() {
 /// `data`. Its API port is taken, so that a server that gets past the checks of
 /// its directories stops too.
 fn serve(data: &Path, audience: &Path, relay_key: &Path, relay: bool) -> String {
+    let files = crate::local_backend_support::Files::new();
+    files.policy("");
+    if !data.join("warden.db").exists() {
+        warden_broker::testkit::create_database(&data.join("warden.db"));
+    }
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_warden-server"));
     // Only `cargo llvm-cov` sets this: without it, this process reports no coverage.
     command
         .arg("serve")
         .env_clear()
+        .envs(warden_broker::testkit::postgres_env())
         .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
         .env("WARDEN_DB_PATH", data.join("warden.db"))
         .env("WARDEN_AUDIT_PATH", data.join("audit.jsonl"))
@@ -146,8 +153,9 @@ fn serve(data: &Path, audience: &Path, relay_key: &Path, relay: bool) -> String 
         .env("WARDEN_RELAY_HOST_KEY_PATH", relay_key)
         .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
         .env("WARDEN_OWNER_LOGIN", "owner@example.com")
-        .env("WARDEN_OP_CONNECT_URL", "http://127.0.0.1:9")
-        .env("WARDEN_OP_CONNECT_TOKEN", "unused")
+        .env("WARDEN_SECRET_BACKEND", "local")
+        .env("WARDEN_LOCAL_POLICY_FILE", &files.settings.policy_file)
+        .env("WARDEN_LOCAL_SECRETS_DIR", &files.settings.secrets_dir)
         .env("WARDEN_NOTIFY", "ntfy")
         .env("WARDEN_NOTIFY_NTFY_URL", "https://ntfy.invalid/warden")
         .env("WARDEN_API_LISTEN", taken.local_addr().unwrap().to_string())

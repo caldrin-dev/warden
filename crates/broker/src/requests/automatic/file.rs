@@ -316,7 +316,7 @@ impl Requests {
         let mut tx = begin(&self.pool).await?;
         let now = self.clock.now();
         let raw = serde_json::to_string(limit)?;
-        let changed = sqlx::query("UPDATE automatic_rules SET file_limit = ?, generation = generation + 1 WHERE id = ? AND generation = ? AND state = 'enabled'")
+        let changed = sqlx::query("UPDATE automatic_rules SET file_limit = $1, generation = generation + 1 WHERE id = $2 AND generation = $3 AND state = 'enabled'")
             .bind(&raw).bind(rule.id.as_str()).bind(rule.generation).execute(&mut *tx).await?;
         // The caller holds `file_pass`, so no other pass reduced it meanwhile. It was
         // stopped since it was read, and there is nothing left to reduce, or the owner

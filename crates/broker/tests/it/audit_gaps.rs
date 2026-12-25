@@ -7,8 +7,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{ConnectOptions as _, Row as _};
+
 use ssh_key::Certificate;
 use warden_broker::agents;
 use warden_broker::approval::passkeys::{self, PasskeyError};
@@ -541,20 +540,7 @@ async fn assert_no_write_lock_while_log_waits<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) {
     let audit = broker.state().audit.clone();
-    let file: String = sqlx::query("PRAGMA database_list")
-        .fetch_one(&broker.state().pool)
-        .await
-        .unwrap()
-        .get("file");
-    let mut other = SqliteConnectOptions::new()
-        .filename(file)
-        // A write lock held across a held append would never be let go, so this
-        // waits only for a short write, however slow the machine is. Under `HANG`,
-        // which bounds the whole check, so that a held lock is what is reported.
-        .busy_timeout(HANG / 2)
-        .connect()
-        .await
-        .unwrap();
+    let mut other = broker.state().pool.acquire().await.unwrap();
     let mut stall = audit.stall_appends(|_| true);
     let mut task = tokio::spawn(work);
     let held = within_hang("the work finishing", async {
@@ -567,11 +553,16 @@ async fn assert_no_write_lock_while_log_waits<T: Send + 'static>(
                     return held;
                 }
             }
-            sqlx::query("BEGIN IMMEDIATE")
-                .execute(&mut other)
-                .await
-                .expect("a writer holds the database while it waits for the audit log");
-            sqlx::query("ROLLBACK").execute(&mut other).await.unwrap();
+            let locked: bool = sqlx::query_scalar(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema(), 0))",
+            )
+            .fetch_one(&mut *other)
+            .await
+            .unwrap();
+            assert!(
+                locked,
+                "a writer holds the database while it waits for the audit log"
+            );
             held += 1;
             // Hold the next append before letting this one go.
             let next = audit.stall_appends(|_| true);
@@ -594,7 +585,7 @@ async fn creating_a_request_holds_no_write_lock_while_the_log_waits() {
     let request = TestBroker::pi_request("restart the job", Window::M15);
     // Awaited entries: RequestCreated; the notice's Notified is left to a detached task.
     assert_no_write_lock_while_log_waits(&broker, 1, async move {
-        drop(requests.create(&bot, request).await);
+        drop(Box::pin(requests.create(&bot, request)).await);
     })
     .await;
 }
@@ -619,11 +610,7 @@ async fn approving_holds_no_write_lock_while_the_log_waits() {
     let requests = broker.state().requests.clone();
     // Awaited entries: Approved and CertIssued.
     assert_no_write_lock_while_log_waits(&broker, 2, async move {
-        drop(
-            requests
-                .mark_approved(&token, Window::M15, grant, "passkey", &[])
-                .await,
-        );
+        drop(Box::pin(requests.mark_approved(&token, Window::M15, grant, "passkey", &[])).await);
     })
     .await;
 }
@@ -688,7 +675,7 @@ async fn a_refused_request_holds_no_write_lock_while_the_log_waits() {
     let refused = TestBroker::api_request("github", "list issues", Window::M15);
     // Awaited entries: RequestLimited and LimitNotified.
     assert_no_write_lock_while_log_waits(&broker, 2, async move {
-        let got = requests.create(&bot, refused).await;
+        let got = Box::pin(requests.create(&bot, refused)).await;
         assert!(
             matches!(got, Err(RequestError::Limited(_))),
             "{:?}",

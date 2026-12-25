@@ -254,7 +254,7 @@ async fn enrollment_reports_a_racing_operator_separately_from_storage_failure() 
 
     sqlx::query(
         "CREATE TRIGGER fail_add BEFORE INSERT ON delegates
-        BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END",
+        FOR EACH ROW EXECUTE FUNCTION test_refuse()",
     )
     .execute(&state.pool)
     .await

@@ -2,7 +2,7 @@
 //! decision, a new approval link for one, and denying one by its id.
 
 use sqlx::Row as _;
-use sqlx::sqlite::SqliteRow;
+use sqlx::postgres::PgRow;
 use url::Url;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Id, PendingRequest};
 
@@ -55,7 +55,7 @@ pub struct UnreadableRequest {
 }
 
 impl UnreadableRequest {
-    fn of(row: &SqliteRow) -> Self {
+    fn of(row: &PgRow) -> Self {
         Self {
             id: parse(row, "id").ok(),
             agent: parse(row, "agent").ok(),
@@ -65,7 +65,7 @@ impl UnreadableRequest {
 }
 
 /// The entry in `row`, with no policy yet.
-fn read_pending(row: &SqliteRow) -> Result<PendingEntry, RequestError> {
+fn read_pending(row: &PgRow) -> Result<PendingEntry, RequestError> {
     let body: String = row.try_get("body")?;
     Ok(PendingEntry {
         id: parse(row, "id")?,
@@ -89,7 +89,7 @@ impl Requests {
     pub async fn pending_requests(&self) -> Result<PendingList, RequestError> {
         let rows = sqlx::query(
             "SELECT id, agent, fingerprint, body, expires_at FROM requests \
-             WHERE status = 'pending' AND expires_at > ? ORDER BY expires_at, rowid",
+                         WHERE status = 'pending' AND expires_at > $1 ORDER BY expires_at, rowid",
         )
         .bind(over_by(self.clock.now()))
         .fetch_all(&self.pool)
@@ -126,7 +126,7 @@ impl Requests {
     pub async fn pending_expiries(&self) -> Result<Vec<(Id, Option<i64>)>, RequestError> {
         let rows = sqlx::query(
             "SELECT id, expires_at FROM requests \
-             WHERE status = 'pending' AND expires_at > ? ORDER BY expires_at, rowid",
+                         WHERE status = 'pending' AND expires_at > $1 ORDER BY expires_at, rowid",
         )
         .bind(over_by(self.clock.now()))
         .fetch_all(&self.pool)
@@ -151,14 +151,18 @@ impl Requests {
     ) -> Result<Vec<PendingRequest>, RequestError> {
         let rows = sqlx::query(
             "SELECT id, fingerprint, body, created_at, expires_at FROM requests \
-             WHERE agent = ? AND status = 'pending' AND expires_at > ? \
-             ORDER BY expires_at, rowid",
+                         WHERE agent = $1 AND status = 'pending' AND expires_at > $2 \
+                         ORDER BY expires_at, rowid",
         )
         .bind(agent.as_str())
         .bind(self.clock.now())
         .fetch_all(&self.pool)
         .await?;
         super::grants::readable(&rows, "request", |row| {
+            let expires_at = row.try_get("expires_at")?;
+            if super::is_unusable(expires_at) {
+                return Err(RequestError::Corrupt("invalid request expiry".to_owned()));
+            }
             let body: String = row.try_get("body")?;
             let CreateRequest {
                 goal,
@@ -176,7 +180,7 @@ impl Requests {
                 session,
                 link,
                 created_at: row.try_get("created_at")?,
-                expires_at: row.try_get("expires_at")?,
+                expires_at,
             })
         })
     }
@@ -243,7 +247,7 @@ impl Requests {
         // Checked here so a replacement that cannot apply writes nothing; the
         // update below checks again.
         sqlx::query(
-            "SELECT 1 FROM requests WHERE id = ? AND status = 'pending' AND expires_at > ?",
+            "SELECT 1 FROM requests WHERE id = $1 AND status = 'pending' AND expires_at > $2",
         )
         .bind(id.as_str())
         .bind(self.clock.now())
@@ -257,8 +261,8 @@ impl Requests {
             let mut tx = begin(&self.pool).await?;
             // The time again: writing the log may have taken long.
             let updated = sqlx::query(
-                "UPDATE requests SET approval_token_hash = ?1 \
-                 WHERE id = ?2 AND status = 'pending' AND expires_at > ?3",
+                "UPDATE requests SET approval_token_hash = $1 \
+                                 WHERE id = $2 AND status = 'pending' AND expires_at > $3",
             )
             .bind(sha256_hex(&token))
             .bind(id.as_str())
@@ -291,8 +295,8 @@ impl Requests {
             let now = this.clock.now();
             let mut tx = begin(&this.pool).await?;
             let denied = sqlx::query(
-                "UPDATE requests SET status = 'denied', decided_at = ?1 \
-                 WHERE id = ?2 AND status = 'pending' AND expires_at > ?3",
+                "UPDATE requests SET status = 'denied', decided_at = $1 \
+                                 WHERE id = $2 AND status = 'pending' AND expires_at > $3",
             )
             .bind(now)
             .bind(id.as_str())

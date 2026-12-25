@@ -3,7 +3,7 @@
 //! Here are a rule's types, reading it, storing it and stopping it.
 
 use serde::{Deserialize, Serialize};
-use sqlx::{Row as _, SqliteConnection};
+use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::github_permissions::PermissionSet;
 #[cfg(test)]
 use warden_broker_proto::github_token::GrantRepository;
@@ -145,7 +145,7 @@ pub(crate) struct Rule {
 }
 
 impl Rule {
-    fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, RequestError> {
+    fn from_row(row: &sqlx::postgres::PgRow) -> Result<Self, RequestError> {
         let scope: String = row.try_get("scope")?;
         let mut scope = RuleScope::decode(&scope)?;
         file::apply_limit(&mut scope, row.try_get("file_limit")?)?;
@@ -164,12 +164,12 @@ fn refused(message: &str) -> RequestError {
 }
 
 async fn enrolled_key(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     agent: &AgentName,
 ) -> Result<Option<String>, RequestError> {
     Ok(sqlx::query_scalar(
         "SELECT key_fingerprint FROM agent_identities
-         WHERE name = ? AND auth_kind IN ('ssh-key','device') AND revoked_at IS NULL",
+                 WHERE name = $1 AND auth_kind IN ('ssh-key','device') AND revoked_at IS NULL",
     )
     .bind(agent.as_str())
     .fetch_optional(conn)
@@ -192,10 +192,10 @@ impl Requests {
     ) -> Result<bool, RequestError> {
         let row = sqlx::query(
             "SELECT v.scope, a.key_fingerprint AS enrolled, g.revoked_at
-             FROM automatic_decisions d JOIN grants g ON g.id = d.grant_id
-             JOIN agent_identities a ON a.name = g.agent
-             LEFT JOIN automatic_rule_versions v ON v.rule_id = d.rule_id AND v.revision = d.revision
-             WHERE d.grant_id = ? AND d.reused = 0",
+                         FROM automatic_decisions d JOIN grants g ON g.id = d.grant_id
+                         JOIN agent_identities a ON a.name = g.agent
+                         LEFT JOIN automatic_rule_versions v ON v.rule_id = d.rule_id AND v.revision = d.revision
+                         WHERE d.grant_id = $1 AND d.reused = 0",
         )
         .bind(grant.as_str())
         .fetch_optional(&self.pool)
@@ -213,7 +213,7 @@ impl Requests {
 
     pub(crate) async fn automatic_rule(&self, id: &Id) -> Result<Rule, RequestError> {
         let row = sqlx::query(
-            "SELECT * FROM current_automatic_rules WHERE id = ? AND state != 'deleted'",
+            "SELECT * FROM current_automatic_rules WHERE id = $1 AND state != 'deleted'",
         )
         .bind(id.as_str())
         .fetch_optional(&self.pool)
@@ -228,7 +228,7 @@ impl Requests {
         revision: i64,
     ) -> Result<RuleScope, RequestError> {
         let scope: String = sqlx::query_scalar(
-            "SELECT scope FROM automatic_rule_versions WHERE rule_id = ? AND revision = ?",
+            "SELECT scope FROM automatic_rule_versions WHERE rule_id = $1 AND revision = $2",
         )
         .bind(id.as_str())
         .bind(revision)
@@ -323,10 +323,10 @@ impl Requests {
         // A damaged revision must not keep the rule from ending: it is recorded as 0,
         // which no rule has.
         let revision = sqlx::query_scalar(
-            "UPDATE automatic_rules SET state = ?, generation = generation + 1
-             WHERE id = ? AND state != 'deleted'
-               AND (?3 IS NULL OR (generation = ?3 AND state = 'enabled'))
-             RETURNING iif(typeof(revision) = 'integer', revision, 0)",
+            "UPDATE automatic_rules SET state = $1, generation = generation + 1
+                         WHERE id = $2 AND state != 'deleted'
+                           AND ($3 IS NULL OR (generation = $3 AND state = 'enabled'))
+                         RETURNING revision",
         )
         .bind(state)
         .bind(id.as_str())
@@ -396,14 +396,14 @@ async fn require_installation(
 }
 
 async fn check_plan(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     plan: &RulePlan,
     now: i64,
 ) -> Result<(), RequestError> {
     if let Some(prior) = &plan.replacement {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM automatic_rules
-             WHERE id = ? AND generation = ? AND state != 'deleted')",
+                         WHERE id = $1 AND generation = $2 AND state != 'deleted')",
         )
         .bind(prior.id.as_str())
         .bind(prior.generation)
@@ -421,8 +421,8 @@ async fn check_plan(
         let (slot, extras) = scope.target.slot()?;
         let other: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM automatic_rules
-             WHERE agent = ? AND repository = ? AND extras = ? AND state != 'deleted'
-             AND id != ?)",
+                         WHERE agent = $1 AND repository = $2 AND extras = $3 AND state != 'deleted'
+                         AND id != $4)",
         )
         .bind(scope.agent.as_str())
         .bind(slot)
@@ -465,7 +465,7 @@ impl<'a> PreparedRules<'a> {
 
     pub(super) async fn link_grant(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut PgConnection,
         request_id: &Id,
         grant_id: &Id,
     ) -> Result<(), RequestError> {
@@ -476,7 +476,7 @@ impl<'a> PreparedRules<'a> {
         };
         sqlx::query(
             "INSERT INTO automatic_decisions (request_id,rule_id,revision,grant_id,reused)
-             VALUES (?, ?, ?, ?, 0)",
+                         VALUES ($1, $2, $3, $4, 0)",
         )
         .bind(request_id.as_str())
         .bind(write.id.as_str())
@@ -493,7 +493,7 @@ impl<'a> PreparedRules<'a> {
 
     pub(super) async fn store(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut PgConnection,
         now: i64,
     ) -> Result<(), RequestError> {
         check_plan(conn, self.plan, now).await?;
@@ -533,7 +533,7 @@ fn prepare_writes(plan: &RulePlan, passkey_id: &str) -> Result<Vec<RuleWrite>, R
 }
 
 async fn store_versions(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     plan: &RulePlan,
     prepared: &[RuleWrite],
     passkey_id: &str,
@@ -543,11 +543,11 @@ async fn store_versions(
         let (slot, extras) = scope.target.slot()?;
         sqlx::query(
             "INSERT INTO automatic_rules (id, agent, repository, extras, revision, generation, state, file_limit)
-             VALUES (?, ?, ?, ?, ?, 1, 'enabled', ?)
-             ON CONFLICT(id) DO UPDATE SET agent = excluded.agent, repository = excluded.repository,
-                extras = excluded.extras, revision = excluded.revision,
-                file_limit = excluded.file_limit,
-                generation = automatic_rules.generation + 1, state = 'enabled'",
+                         VALUES ($1, $2, $3, $4, $5, 1, 'enabled', $6)
+                         ON CONFLICT(id) DO UPDATE SET agent = excluded.agent, repository = excluded.repository,
+                            extras = excluded.extras, revision = excluded.revision,
+                            file_limit = excluded.file_limit,
+                            generation = automatic_rules.generation + 1, state = 'enabled'",
         )
         .bind(write.id.as_str())
         .bind(scope.agent.as_str())
@@ -559,7 +559,7 @@ async fn store_versions(
         .await?;
         sqlx::query(
             "INSERT INTO automatic_rule_versions (rule_id, revision, scope, passkey_id, created_at)
-             VALUES (?, ?, ?, ?, ?)",
+                         VALUES ($1, $2, $3, $4, $5)",
         )
         .bind(write.id.as_str())
         .bind(write.revision)
@@ -579,7 +579,7 @@ struct Revoked {
 }
 
 async fn end_rule_grants(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     id: &Id,
     now: i64,
     events: &mut Vec<AuditEvent>,
@@ -587,12 +587,12 @@ async fn end_rule_grants(
     const STOPPED: &str = "automatic approval rule stopped";
     // By its request too, which finds a grant whose own id is damaged.
     let rows = sqlx::query(
-        "UPDATE grants SET revoked_at = ?1, revoked_by = ?4
-         WHERE revoked_at IS NULL AND not_after > ?2
-         AND (id IN (SELECT grant_id FROM automatic_decisions WHERE rule_id = ?3 AND reused = 0)
-              OR request_id IN
-                 (SELECT request_id FROM automatic_decisions WHERE rule_id = ?3 AND reused = 0))
-         RETURNING id, request_id",
+        "UPDATE grants SET revoked_at = $1, revoked_by = $4
+                 WHERE revoked_at IS NULL AND not_after > $2
+                 AND (id IN (SELECT grant_id FROM automatic_decisions WHERE rule_id = $3 AND reused = 0)
+                      OR request_id IN
+                         (SELECT request_id FROM automatic_decisions WHERE rule_id = $3 AND reused = 0))
+                 RETURNING id, request_id",
     )
     .bind(now)
     .bind(over_by(now))

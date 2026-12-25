@@ -88,6 +88,8 @@ tokio-rustls = { workspace = true, optional = true }
 webauthn-authenticator-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The historical migrations are exercised only by the SQLite compatibility suite.
+sqlx = { workspace = true, features = ["sqlite", "migrate", "macros"] }
 # Enables the testkit feature for this crate's own integration tests.
 warden-broker = { workspace = true, features = ["testkit"] }
 http-body-util.workspace = true

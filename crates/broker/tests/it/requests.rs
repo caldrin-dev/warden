@@ -6,7 +6,7 @@ use std::sync::Arc;
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use secrecy::SecretString;
 use serde_json::Value;
-use sqlx::{Row as _, SqlitePool};
+use sqlx::{PgPool, Row as _};
 use ssh_key::{Algorithm, PrivateKey};
 use url::Url;
 use warden_broker::audit::AuditLog;
@@ -41,7 +41,7 @@ const PUBLIC_URL: &str = "https://warden.test/";
 
 struct Harness {
     requests: Requests,
-    pool: SqlitePool,
+    pool: PgPool,
     clock: Arc<ManualClock>,
     capture: Arc<CapturingNotifier>,
     audit_path: std::path::PathBuf,
@@ -239,7 +239,7 @@ async fn wait_for_waiter(h: &Harness) {
     .expect("long-poll never subscribed");
 }
 
-async fn row_count(pool: &SqlitePool, table: &str) -> i64 {
+async fn row_count(pool: &PgPool, table: &str) -> i64 {
     let sql = match table {
         "requests" => "SELECT COUNT(*) AS n FROM requests",
         "grants" => "SELECT COUNT(*) AS n FROM grants",

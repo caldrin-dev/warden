@@ -1,15 +1,15 @@
 //! A grant its agent leaves unused ends by itself, and the agent is told why. Run time is
 //! passed to the check, so days go by without waiting.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::Algorithm;
-use warden_broker::requests::{AuditOutcome, Clock as _, sweep_loop};
+use warden_broker::requests::{AuditOutcome, Clock as _, sweep_with_step};
 use warden_broker::testkit::github_app::minted_answer;
 use warden_broker::testkit::upstream::Scripted;
-use warden_broker::testkit::wait::{HANG, within_hang};
+use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::github_token::{
     NO_ACTIVE_GRANT, PERMISSIONS_NOT_IN_GRANT, UNUSED_GRANT_ENDED,
@@ -41,7 +41,7 @@ pub(super) async fn start_counting(broker: &TestBroker) {
 
 /// Who ended `grant`, if anyone.
 async fn ended_by(broker: &TestBroker, grant: &str) -> Option<String> {
-    sqlx::query_scalar("SELECT revoked_by FROM grants WHERE id = ?")
+    sqlx::query_scalar("SELECT revoked_by FROM grants WHERE id = $1")
         .bind(grant)
         .fetch_one(&broker.state().pool)
         .await
@@ -284,15 +284,11 @@ async fn history_says_that_the_grant_was_unused() {
 #[tokio::test]
 async fn a_grant_from_before_the_count_existed_gets_the_whole_limit() {
     let (broker, _, grant) = counted().await;
-    // The database as the version before left it.
+    // SQLite migration 21 leaves pre-existing grants without an idle clock.
+    // The offline import preserves those NULLs and starts broker time at zero.
     sqlx::raw_sql(
-        "DROP TABLE trimmed_approvals; \
-         ALTER TABLE requests DROP COLUMN accepts_partial; \
-         ALTER TABLE github_permissions DROP COLUMN left_out; \
-         ALTER TABLE grants DROP COLUMN unused_from; \
-         ALTER TABLE grants DROP COLUMN unused_secs; \
-         DROP TABLE broker_run_time; \
-         DELETE FROM _sqlx_migrations WHERE version >= 21",
+        "UPDATE grants SET unused_from = NULL, unused_secs = NULL; \
+         UPDATE broker_run_time SET secs = 0",
     )
     .execute(&broker.state().pool)
     .await
@@ -311,16 +307,20 @@ async fn the_sweep_ends_unused_grants() {
     assert_eq!(check(&broker, short).await, 0);
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let requests = broker.state().requests.clone();
-    let sweeper = tokio::spawn(sweep_loop(requests, Duration::from_millis(10), stopped));
-    let began = Instant::now();
-    while ended_by(&broker, grant.as_str()).await.is_none() {
-        assert!(began.elapsed() < HANG, "the sweep never ended the grant");
-        // A minute more between two steps of the sweep, the most that one counts.
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(60)).await;
-        tokio::time::resume();
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    // Model one minute per sweep without jumping past SQLx's acquisition
+    // deadline while a database operation is still in flight.
+    let sweeper = tokio::spawn(sweep_with_step(
+        requests,
+        Duration::from_millis(10),
+        stopped,
+        Duration::from_secs(60),
+    ));
+    within_hang("the sweep ending the grant", async {
+        while ended_by(&broker, grant.as_str()).await.is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     stop.send(true).unwrap();
     within_hang("the sweep stopping", sweeper).await.unwrap();
     assert_eq!(

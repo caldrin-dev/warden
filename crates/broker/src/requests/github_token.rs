@@ -7,7 +7,7 @@
 //! under those extras.
 
 use sqlx::Row as _;
-use sqlx::sqlite::SqliteRow;
+use sqlx::postgres::PgRow;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::github_token::GrantRepository;
 use warden_broker_proto::release::RepoName;
@@ -92,7 +92,7 @@ impl StoredGithubGrant {
     ///
     /// # Errors
     /// Any column that cannot be read.
-    fn read(agent: &AgentName, row: &SqliteRow) -> Result<Self, RequestError> {
+    fn read(agent: &AgentName, row: &PgRow) -> Result<Self, RequestError> {
         let is_narrow = row
             .try_get::<String, _>("request_slot")?
             .starts_with(&format!("{agent}|installation|"));
@@ -105,6 +105,11 @@ impl StoredGithubGrant {
         let window: i64 = row.try_get("window_secs")?;
         let not_before: i64 = row.try_get("not_before")?;
         let not_after: i64 = row.try_get("not_after")?;
+        if not_before >= not_after || super::is_unusable(not_after) || window < 0 {
+            return Err(RequestError::Corrupt(
+                "invalid GitHub grant bounds".to_owned(),
+            ));
+        }
         let window_secs = [
             window,
             not_after.saturating_sub(not_before),
@@ -152,15 +157,15 @@ impl Requests {
     /// Storage failures: the caller refuses.
     pub(crate) async fn take_mint(&self, agent: &AgentName) -> Result<bool, RequestError> {
         let taken = sqlx::query(
-            "INSERT INTO github_token_mints (agent, mint_hour, mint_count) VALUES (?1, ?2, 1) \
-             ON CONFLICT(agent) DO UPDATE SET \
-             mint_count = CASE WHEN mint_hour = excluded.mint_hour THEN mint_count + 1 ELSE 1 END, \
-             mint_hour = excluded.mint_hour \
-             WHERE mint_hour IS NOT excluded.mint_hour OR mint_count < ?3",
+            "INSERT INTO github_token_mints (agent, mint_hour, mint_count) VALUES ($1, $2, 1) \
+                         ON CONFLICT(agent) DO UPDATE SET \
+                         mint_count = CASE WHEN github_token_mints.mint_hour = excluded.mint_hour THEN github_token_mints.mint_count + 1 ELSE 1 END, \
+                         mint_hour = excluded.mint_hour \
+                         WHERE github_token_mints.mint_hour IS DISTINCT FROM excluded.mint_hour OR github_token_mints.mint_count < $3",
         )
         .bind(agent.as_str())
         .bind(self.clock.now().div_euclid(3600))
-        .bind(self.github_token_per_hour)
+        .bind(i64::from(self.github_token_per_hour))
         .execute(&self.pool)
         .await?
         .rows_affected();

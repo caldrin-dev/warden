@@ -853,39 +853,18 @@ the empty state, that no live update moves a card, that the list says when it
 stops updating, that the time left follows the answer, that polling posts
 nothing, and that what a denial said stays on screen when the last card goes.
 
-## 10. Policy: 1Password as the source of truth
+## 10. Credential policy
 
-A dedicated vault (**`Warden`** by default) is the only vault the Connect
-token can read (read-only). Item conventions (documented in
-[1password-items.md](1password-items.md) and validated with clear errors):
+The [PostgreSQL catalog](postgres.md) holds policy, including destinations,
+allowed operations, host pins, visibility and credential bindings. The operator
+approves its digest outside the database. Startup checks the deployment marker,
+audience and revision, then validates the catalog with Connect. An edit requires
+a stopped broker and a fresh startup. Agents and approvers cannot edit policy.
 
-- **SSH target item** (one per host): address (host:port), mode (`cert` |
-  `relay`), allowed users and pinned host key(s); for relay mode the
-  onward credential (`private_key` or `password` field on the same item).
-- **API secret item**: the secret field, website field = allowed origin
-  (scheme+host+port, exact), allowed header and format (default
-  `Authorization: Bearer {{secret}}`), allowed methods, optional path prefix,
-  optional pinned CA.
-- **CA item**: the SSH CA private key. Read at each approval, zeroized on drop.
-  (CA rotation: [documented](assurance-case.md#the-ssh-ca-key), not automated.)
-
-warden reads policy from Connect on each request; an item without required
-fields is unusable (fail closed). Only the owner, in 1Password, can change
-where a secret may go.
-
-No item is cached, only the public half of the commit signing key, for a minute and
-only to show it to agents: each signature reads the items. The vault id is
-cached for a minute, so a vault that was renamed or
-replaced stops serving policy. When a lookup gets no answer from Connect (no
-connection, a cut answer or a server error), the id is used until five minutes
-after Connect last gave it, and the lookup is retried every 15 seconds. Any other
-failed lookup drops the id at once. A name that several visible vaults have
-resolves to none of them. Concurrent callers share one lookup, and its failure
-too, so an outage does not make them wait one after another. When Connect
-answers 404 for a vault-scoped request, warden resolves the vault by name
-again and, if the vault now has a different id, repeats the request
-once with it. A 404 for a missing item in an unchanged vault, a vault that
-no longer resolves, or a second 404 is reported as unavailable: no retry loop.
+Only the migration tool discovers legacy items. Serving resolves credential
+slots by exact vault, item and field identifiers, checks type and state, and
+reads the bound values at use. Replacing an item requires a new binding.
+The file backend keeps its sealed local policy.
 
 ## 11. Audit log
 
@@ -910,11 +889,10 @@ no longer resolves, or a second 404 is reported as unavailable: no retry loop.
 
 ## 12. State
 
-SQLite (in WAL mode) for requests, grants, agents, passkey credentials,
-enrollment codes and request nonces. It lives on the data volume with the
-audit log, the audience file and the relay host key; the volume should be
-backed up, with warden stopped. Losing the database loses requests, grants,
-enrolled passkeys and agents (re-enroll them).
+PostgreSQL stores all broker tables. An advisory lock serializes writer
+transactions, and a dedicated session lock prevents a second serving broker.
+The private volume holds the deployment marker, audience file, audit chain
+and relay host key. Stop all writers and back up both stores together.
 
 ## 13. Deployment model
 

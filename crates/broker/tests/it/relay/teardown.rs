@@ -362,7 +362,7 @@ async fn a_session_whose_grant_is_no_longer_found_is_closed() {
     .await;
     let agent = approved_agent(&s.broker, "bot").await;
     let (c, _channel) = hold_session(&s, &agent.key).await;
-    sqlx::query("UPDATE grants SET id = 'planted' WHERE id = ?")
+    sqlx::query("UPDATE grants SET id = 'planted' WHERE id = $1")
         .bind(agent.grant_id.as_str())
         .execute(&s.broker.state().pool)
         .await

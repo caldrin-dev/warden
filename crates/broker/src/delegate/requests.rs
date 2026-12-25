@@ -13,10 +13,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use sqlx::{Row as _, Sqlite, Transaction, sqlite::SqliteRow};
+use sqlx::{Postgres, Row as _, Transaction, postgres::PgRow};
 use warden_broker_proto::DelegateName;
 
-type Tx = Transaction<'static, Sqlite>;
+type Tx = Transaction<'static, Postgres>;
 
 #[derive(Serialize)]
 pub(super) struct Entry {
@@ -70,7 +70,7 @@ impl Intent {
 }
 
 impl Entry {
-    fn from_row(row: &SqliteRow, now: i64) -> Result<Self, Failure> {
+    fn from_row(row: &PgRow, now: i64) -> Result<Self, Failure> {
         let raw: String = row.try_get("envelope")?;
         let intent = Intent::parse(raw.as_bytes()).ok_or(Failure::Unavailable)?;
         let fingerprint: String = row.try_get("fingerprint")?;
@@ -118,7 +118,7 @@ pub(super) async fn get(state: &AppState, name: &DelegateName, id: &str) -> Resu
     if !uuid(id) {
         return Err(Failure::Invalid);
     }
-    let row = sqlx::query("SELECT * FROM native_requests WHERE delegate=? AND nonce=?")
+    let row = sqlx::query("SELECT * FROM native_requests WHERE delegate=$1 AND nonce=$2")
         .bind(name.as_str())
         .bind(id)
         .fetch_optional(&state.pool)
@@ -134,8 +134,8 @@ pub(super) async fn get(state: &AppState, name: &DelegateName, id: &str) -> Resu
         && state.clock.usable_now().is_some()
     {
         sqlx::query(
-            "UPDATE native_requests SET state='expired',changed=?
-            WHERE delegate=? AND nonce=? AND state IN ('pending','approved')",
+            "UPDATE native_requests SET state='expired',changed=$1
+                        WHERE delegate=$2 AND nonce=$3 AND state IN ('pending','approved')",
         )
         .bind(now)
         .bind(name.as_str())
@@ -147,11 +147,11 @@ pub(super) async fn get(state: &AppState, name: &DelegateName, id: &str) -> Resu
 }
 
 /// Expire every operation past its end, unless the clock is unusable.
-pub(crate) async fn expire(pool: &sqlx::SqlitePool, clock: &dyn Clock) -> Result<(), sqlx::Error> {
+pub(crate) async fn expire(pool: &sqlx::PgPool, clock: &dyn Clock) -> Result<(), sqlx::Error> {
     let Some(now) = clock.usable_now() else {
         return Ok(());
     };
-    sqlx::query("UPDATE native_requests SET state='expired',changed=? WHERE expires<=? AND state IN ('pending','approved')")
+    sqlx::query("UPDATE native_requests SET state='expired',changed=$1 WHERE expires<=$2 AND state IN ('pending','approved')")
         .bind(now).bind(now).execute(pool).await?;
     Ok(())
 }
@@ -159,7 +159,7 @@ pub(crate) async fn expire(pool: &sqlx::SqlitePool, clock: &dyn Clock) -> Result
 pub(super) async fn pending(state: &AppState, name: &DelegateName) -> Result<Vec<Entry>, Failure> {
     let now = state.clock.now();
     expire(&state.pool, state.clock.as_ref()).await?;
-    sqlx::query("SELECT * FROM native_requests WHERE delegate=? AND state='pending' AND expires>? ORDER BY expires,nonce LIMIT 128")
+    sqlx::query("SELECT * FROM native_requests WHERE delegate=$1 AND state='pending' AND expires>$2 ORDER BY expires,nonce LIMIT 128")
         .bind(name.as_str()).bind(now).fetch_all(&state.pool).await?.iter().map(|r|Entry::from_row(r,now)).collect()
 }
 
@@ -173,17 +173,17 @@ async fn active(
     if !request.live(now) {
         return Err(Failure::Expired);
     }
-    let valid: i64 = sqlx::query_scalar(
+    let valid: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM delegates d JOIN delegate_limits l ON l.delegate=d.name
-        WHERE d.name=? AND d.revoked IS NULL AND l.revision=? AND NOT EXISTS
-        (SELECT 1 FROM native_closed c WHERE c.delegate=d.name AND c.generation=?))",
+                WHERE d.name=$1 AND d.revoked IS NULL AND l.revision=$2 AND NOT EXISTS
+                (SELECT 1 FROM native_closed c WHERE c.delegate=d.name AND c.generation=$3))",
     )
     .bind(name.as_str())
     .bind(revision)
     .bind(&request.generation)
     .fetch_one(&mut **tx)
     .await?;
-    if valid != 1 {
+    if !valid {
         return Err(Failure::Denied);
     }
     Ok(())
@@ -194,9 +194,9 @@ async fn bind_launch(tx: &mut Tx, name: &DelegateName, i: &Intent) -> Result<(),
         Provider::Claude => "claude",
         Provider::Codex => "codex",
     };
-    let result=sqlx::query("INSERT INTO native_launches(delegate,generation,session,project,provider) VALUES(?,?,?,?,?)
-        ON CONFLICT(delegate,generation) DO UPDATE SET generation=excluded.generation
-        WHERE session=excluded.session AND project=excluded.project AND provider=excluded.provider")
+    let result=sqlx::query("INSERT INTO native_launches(delegate,generation,session,project,provider) VALUES($1,$2,$3,$4,$5)
+            ON CONFLICT(delegate,generation) DO UPDATE SET generation=excluded.generation
+            WHERE native_launches.session=excluded.session AND native_launches.project=excluded.project AND native_launches.provider=excluded.provider")
         .bind(name.as_str()).bind(&i.generation).bind(&i.session).bind(&i.project).bind(provider).execute(&mut **tx).await?;
     if result.rows_affected() != 1 {
         return Err(Failure::Conflict);
@@ -226,13 +226,13 @@ pub(super) async fn create(
     let now = state.clock.now();
     active(&mut tx, name, i, revision, now).await?;
     bind_launch(&mut tx, name, i).await?;
-    let count:i64=sqlx::query_scalar("SELECT count(*) FROM native_requests WHERE delegate=? AND state IN ('pending','approved') AND expires>?")
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM native_requests WHERE delegate=$1 AND state IN ('pending','approved') AND expires>$2")
         .bind(name.as_str()).bind(now).fetch_one(&mut *tx).await?;
     if count >= 128 {
         return Err(Failure::Busy);
     }
     let recent: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM native_requests WHERE delegate=? AND created>?")
+        sqlx::query_scalar("SELECT count(*) FROM native_requests WHERE delegate=$1 AND created>$2")
             .bind(name.as_str())
             .bind(now.saturating_sub(60))
             .fetch_one(&mut *tx)
@@ -241,7 +241,7 @@ pub(super) async fn create(
         return Err(Failure::Busy);
     }
     let created=sqlx::query("INSERT INTO native_requests(delegate,nonce,generation,revision,envelope,fingerprint,destination,expires,state,changed,created)
-        VALUES(?,?,?,?,?,?,?,?,'pending',?,?) ON CONFLICT(delegate,nonce) DO NOTHING")
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10) ON CONFLICT(delegate,nonce) DO NOTHING")
         .bind(name.as_str()).bind(&i.nonce).bind(&i.generation).bind(revision).bind(raw).bind(&fingerprint)
         .bind(destination).bind(i.expires).bind(now).bind(now).execute(&mut *tx).await?;
     if created.rows_affected() == 1 {
@@ -298,8 +298,8 @@ pub(super) async fn decide(
     if d.choice == Choice::Approve {
         active(&mut tx, name, &entry.intent, entry.revision, now).await?;
     }
-    let changed=sqlx::query("UPDATE native_requests SET state=?,changed=? WHERE delegate=? AND nonce=? AND fingerprint=? AND
-        (state='pending' OR (? IN ('revoked','canceled') AND state IN ('approved','consumed')))")
+    let changed=sqlx::query("UPDATE native_requests SET state=$1,changed=$2 WHERE delegate=$3 AND nonce=$4 AND fingerprint=$5 AND
+            (state='pending' OR ($6 IN ('revoked','canceled') AND state IN ('approved','consumed')))")
         .bind(target).bind(now).bind(name.as_str()).bind(id).bind(&d.fingerprint).bind(target).execute(&mut *tx).await?;
     if changed.rows_affected() == 1 {
         commit_with_entries(tx, vec![entry.intent.event(name, target)], now).await?;
@@ -330,12 +330,12 @@ pub(super) async fn close(
     }
     let mut tx = begin(&state.pool).await?;
     let now = state.clock.now();
-    let result=sqlx::query("INSERT INTO native_closed(delegate,generation,closed) VALUES(?,?,?) ON CONFLICT DO NOTHING")
+    let result=sqlx::query("INSERT INTO native_closed(delegate,generation,closed) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
         .bind(name.as_str()).bind(generation).bind(now).execute(&mut *tx).await?;
     if result.rows_affected() == 0 {
         return Ok(());
     }
-    sqlx::query("UPDATE native_requests SET state='revoked',changed=? WHERE delegate=? AND generation=? AND state IN ('pending','approved','consumed')")
+    sqlx::query("UPDATE native_requests SET state='revoked',changed=$1 WHERE delegate=$2 AND generation=$3 AND state IN ('pending','approved','consumed')")
         .bind(now).bind(name.as_str()).bind(generation).execute(&mut *tx).await?;
     let event = AuditEvent::NativeClosed {
         delegate: name.clone(),
@@ -365,7 +365,7 @@ pub(super) async fn consume(
         Budget::Github => ("github", mints, 3600),
     };
     let used: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM native_requests WHERE delegate=? AND budget=? AND used>?",
+        "SELECT count(*) FROM native_requests WHERE delegate=$1 AND budget=$2 AND used>$3",
     )
     .bind(name.as_str())
     .bind(budget)
@@ -376,8 +376,8 @@ pub(super) async fn consume(
         return Err(Failure::Busy);
     }
     let changed = sqlx::query(
-        "UPDATE native_requests SET state='consumed',used=?,changed=?,budget=?
-        WHERE delegate=? AND nonce=? AND fingerprint=? AND state='approved' AND revision=?",
+        "UPDATE native_requests SET state='consumed',used=$1,changed=$2,budget=$3
+                WHERE delegate=$4 AND nonce=$5 AND fingerprint=$6 AND state='approved' AND revision=$7",
     )
     .bind(now)
     .bind(now)
@@ -401,12 +401,12 @@ pub(super) async fn consume(
 }
 
 pub(super) async fn live(state: &AppState, name: &DelegateName, e: &Entry) -> Result<(), Failure> {
-    let valid:i64=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM native_requests r JOIN delegates d ON d.name=r.delegate
-        JOIN delegate_limits l ON l.delegate=d.name WHERE d.name=? AND d.revoked IS NULL AND r.state='consumed'
-        AND r.nonce=? AND r.fingerprint=? AND r.revision=? AND l.revision=r.revision AND r.destination=?)")
+    let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM native_requests r JOIN delegates d ON d.name=r.delegate
+            JOIN delegate_limits l ON l.delegate=d.name WHERE d.name=$1 AND d.revoked IS NULL AND r.state='consumed'
+            AND r.nonce=$2 AND r.fingerprint=$3 AND r.revision=$4 AND l.revision=r.revision AND r.destination=$5)")
         .bind(name.as_str()).bind(&e.intent.nonce).bind(&e.fingerprint).bind(e.revision)
         .bind(&e.destination).fetch_one(&state.pool).await?;
-    if valid != 1 || !e.intent.live(state.clock.now()) {
+    if !valid || !e.intent.live(state.clock.now()) {
         return Err(Failure::Expired);
     }
     Ok(())

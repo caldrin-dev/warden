@@ -230,7 +230,7 @@ impl Requests {
         &self,
         agent: &AgentName,
     ) -> Result<bool, RequestError> {
-        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM automatic_rules WHERE agent = ? AND state = 'enabled' AND repository LIKE 'installation:%')")
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM automatic_rules WHERE agent = $1 AND state = 'enabled' AND repository LIKE 'installation:%')")
             .bind(agent.as_str()).fetch_one(&self.pool).await?)
     }
 
@@ -303,7 +303,7 @@ impl Requests {
     ) -> Result<Option<Rule>, RequestError> {
         let row = sqlx::query(
             "SELECT * FROM current_automatic_rules
-             WHERE agent = ? AND repository = ? AND extras = ? AND state = 'enabled'",
+                         WHERE agent = $1 AND repository = $2 AND extras = $3 AND state = 'enabled'",
         )
         .bind(agent.as_str())
         .bind(&index.0)

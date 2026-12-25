@@ -15,8 +15,8 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest as _, Sha256};
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row as _, SqlitePool};
+use sqlx::postgres::PgRow;
+use sqlx::{PgPool, Row as _};
 use url::Url;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{
@@ -113,6 +113,8 @@ pub(crate) mod history;
 mod insert;
 
 pub use self::expiry::sweep_loop;
+#[cfg(feature = "testkit")]
+pub use self::expiry::sweep_with_step;
 pub use self::grants::{ActiveGrants, AgentRevoked, UnreadableGrant, revoke_agent};
 
 /// How long a request waits for the owner, in seconds.
@@ -403,7 +405,7 @@ pub(crate) enum GrantEnd {
 #[derive(Clone)]
 pub struct Requests {
     github_rules: Arc<std::sync::OnceLock<std::path::PathBuf>>,
-    pool: SqlitePool,
+    pool: PgPool,
     audit: Arc<AuditLog>,
     backend: Arc<dyn SecretBackend>,
     notifier: Arc<dyn Notifier>,
@@ -538,7 +540,7 @@ impl Requests {
     /// [`ProxyLimits`]; see [`Requests::with_call_limits`].
     #[must_use]
     pub fn new(
-        pool: SqlitePool,
+        pool: PgPool,
         audit: Arc<AuditLog>,
         backend: Arc<dyn SecretBackend>,
         notifier: Arc<dyn Notifier>,
@@ -678,7 +680,7 @@ impl Requests {
 }
 
 /// Read a validated string column.
-fn parse<T>(row: &SqliteRow, column: &str) -> Result<T, RequestError>
+fn parse<T>(row: &PgRow, column: &str) -> Result<T, RequestError>
 where
     T: TryFrom<String, Error = warden_broker_proto::ParseError>,
 {

@@ -23,6 +23,13 @@ pub use broker::{BaseUrls, LiveHold, TestBroker, TestResponse, request_signature
 pub use clock::ManualClock;
 pub use closed_port::ClosedPort;
 pub use database::{create_database, new_database};
+
+/// Connection settings for children that run against the isolated test cluster.
+pub fn postgres_env() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
+    ["PGHOST", "PGPORT", "PGUSER", "PGDATABASE"]
+        .into_iter()
+        .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
+}
 pub use github_app::github_app_key;
 pub use notify::{CapturingNotifier, FailingNotifier, LongErrorNotifier};
 pub use upstream::{HttpsUpstream, Received};

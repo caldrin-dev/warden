@@ -1,5 +1,11 @@
 # Upgrading
 
+**Crossing the PostgreSQL boundary requires an offline migration.** Follow
+[the migration procedure](postgres.md) before launching this broker.
+The SQLite backup and rollback instructions below apply only to earlier
+versions. After the new broker writes, restore PostgreSQL and its matching
+private volume together. Never restart an older broker against stale grants.
+
 **Only the latest release gets fixes, including security fixes.** warden does
 not maintain older versions: the way to get a fix is to upgrade. See the
 [security policy](../SECURITY.md).

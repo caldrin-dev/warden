@@ -18,10 +18,12 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const TOKEN: &str = "connect-token-do-not-leak-0123456789";
 const VAULT_ID: &str = "vault0000000000000000000a1";
+pub(super) const REVISION: &str =
+    "e682e5223ea2742426dea11f6e19522476d2140e19cdcce14c8caaf30dc559da";
 
 /// A deployment in a directory: the server's files, and sockets standing in
 /// for its listeners.
-struct Deployment {
+pub(super) struct Deployment {
     dir: tempfile::TempDir,
     api: TcpListener,
     approval: TcpListener,
@@ -29,7 +31,7 @@ struct Deployment {
 }
 
 impl Deployment {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         store::open(&dir.path().join("warden.db"))
@@ -59,7 +61,7 @@ impl Deployment {
             ),
             (
                 format!("/v1/vaults/{VAULT_ID}/items/ca1"),
-                json!({"fields": [{"id": "private_key", "value": pem}]}),
+                json!({"id":"ca1","vault":{"id":VAULT_ID},"fields": [{"type":"CONCEALED","id": "private_key", "value": pem}]}),
             ),
         ];
         for (at, body) in routes {
@@ -80,10 +82,20 @@ impl Deployment {
         self.dir.path().join(file).display().to_string()
     }
 
+    pub(super) fn serve(&self) -> Command {
+        fs::remove_file(self.path("audience")).unwrap();
+        let mut cmd = self.command();
+        cmd.arg("serve")
+            .env("WARDEN_API_LISTEN", "127.0.0.1:0")
+            .env("WARDEN_APPROVAL_LISTEN", "127.0.0.1:0");
+        cmd
+    }
+
     fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_warden-server"));
         // Only `cargo llvm-cov` sets this: without it, this process reports no coverage.
         cmd.env_clear()
+            .envs(warden_broker::testkit::postgres_env())
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
             .env("WARDEN_DB_PATH", self.path("warden.db"))
             .env("WARDEN_AUDIT_PATH", self.path("audit.jsonl"))
@@ -92,6 +104,7 @@ impl Deployment {
             .env("WARDEN_OWNER_LOGIN", "owner@example.com")
             .env("WARDEN_OP_CONNECT_URL", self.connect.uri())
             .env("WARDEN_OP_CONNECT_TOKEN", TOKEN)
+            .env("WARDEN_CATALOG_REVISION", REVISION)
             .env("WARDEN_NOTIFY", "ntfy")
             .env(
                 "WARDEN_NOTIFY_NTFY_URL",
@@ -141,6 +154,33 @@ fn content(dir: &Path, name: &str) -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unapproved_first_start_does_not_bind_the_deployment() {
+    let deployment = Deployment::new().await;
+    let failed = deployment
+        .serve()
+        .env("WARDEN_CATALOG_REVISION", "0".repeat(64))
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    let pool = store::open_existing(&deployment.dir.path().join("warden.db"))
+        .await
+        .unwrap();
+    let empty: bool =
+        sqlx::query_scalar("SELECT audience IS NULL AND catalog IS NULL FROM broker_identity")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(empty);
+    sqlx::query("UPDATE broker_identity SET audience=repeat('a',32),catalog=$1")
+        .bind(REVISION)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let output = deployment.command().arg("doctor").output().unwrap();
+    assert!(line_of(&stdout(&output), "deployment").starts_with("FAIL"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_working_setup_exits_0_and_lists_what_only_the_owner_can_check() {
     let deployment = Deployment::new().await;
     deployment.enroll_a_passkey().await;
@@ -172,7 +212,7 @@ async fn a_working_setup_exits_0_and_lists_what_only_the_owner_can_check() {
 
 /// No usable App, so that the real binary, which knows only the real GitHub, calls nobody.
 #[tokio::test(flavor = "multi_thread")]
-async fn check_github_reads_the_apps_from_connect_and_calls_nobody_without_one() {
+async fn check_github_ignores_unbound_apps_and_reports_a_missing_bound_key() {
     let deployment = Deployment::new().await;
     deployment.enroll_a_passkey().await;
     let doctor = || {
@@ -208,11 +248,8 @@ async fn check_github_reads_the_apps_from_connect_and_calls_nobody_without_one()
     }
     let (code, text) = doctor();
     assert_eq!(code, Some(1), "{text}");
-    assert!(line_of(&text, "github-app").starts_with("FAIL"), "{text}");
-    assert!(
-        line_of(&text, "github").starts_with("COULD NOT CHECK"),
-        "{text}"
-    );
+    assert!(line_of(&text, "ssh-ca").starts_with("FAIL"), "{text}");
+    assert!(line_of(&text, "github").starts_with("pass"), "{text}");
     assert!(text.contains("Did not call GitHub."), "{text}");
 }
 

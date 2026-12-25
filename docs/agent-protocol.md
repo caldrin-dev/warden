@@ -1,5 +1,8 @@
 # warden agent protocol
 
+The PostgreSQL migration changes server storage only. Credential item and
+field identifiers stay on the broker. Existing audience IDs must be preserved.
+
 **Protocol version warden-request-v1**
 
 The [native controller protocol](native-controller.md#wire-protocol) uses

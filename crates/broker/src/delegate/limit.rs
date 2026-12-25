@@ -2,7 +2,7 @@
 //! implicit target, repository, right, or method, including on first boot.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use std::collections::HashSet;
 use warden_broker_proto::{
     DelegateName, SecretName, TargetName, UnixUser, github_permissions::PermissionSet,
@@ -200,7 +200,7 @@ fn parse(input: &[u8]) -> Option<Vec<Scope>> {
 /// # Errors
 /// An invalid policy, unknown or revoked principal, or audit or storage failure.
 pub async fn configure(
-    pool: &SqlitePool,
+    pool: &PgPool,
     audit: &AuditLog,
     name: &DelegateName,
     input: &[u8],
@@ -212,7 +212,7 @@ pub async fn configure(
 }
 
 pub(super) async fn configure_local(
-    pool: &SqlitePool,
+    pool: &PgPool,
     audit_path: anyhow::Result<std::path::PathBuf>,
     name: &DelegateName,
     input: &[u8],
@@ -237,7 +237,7 @@ pub(super) async fn configure_local(
 
 /// Returns the entries left waiting in the database, which only an empty list has.
 async fn replace(
-    pool: &SqlitePool,
+    pool: &PgPool,
     audit: Option<&AuditLog>,
     name: &DelegateName,
     scopes: &[Scope],
@@ -260,15 +260,15 @@ async fn replace(
     let mut tx = begin(pool).await?;
     let result = sqlx::query(
         "INSERT INTO delegate_limits(delegate,policy,revision)
-        SELECT name,?,1 FROM delegates WHERE name=? AND revoked IS NULL
-        ON CONFLICT(delegate) DO UPDATE SET policy=excluded.policy,revision=revision+1",
+                SELECT name,$1,1 FROM delegates WHERE name=$2 AND revoked IS NULL
+                ON CONFLICT(delegate) DO UPDATE SET policy=excluded.policy,revision=delegate_limits.revision+1",
     )
     .bind(&policy)
     .bind(name.as_str())
     .execute(&mut *tx)
     .await?;
     anyhow::ensure!(result.rows_affected() == 1, "unknown or revoked delegate");
-    sqlx::query("UPDATE native_requests SET state='revoked',changed=? WHERE delegate=? AND state IN ('pending','approved','consumed')")
+    sqlx::query("UPDATE native_requests SET state='revoked',changed=$1 WHERE delegate=$2 AND state IN ('pending','approved','consumed')")
         .bind(now).bind(name.as_str()).execute(&mut *tx).await?;
     if scopes.is_empty() {
         Ok(commit_with_entries(tx, vec![event], now).await?)
@@ -287,7 +287,7 @@ pub(super) async fn check(
 }
 
 async fn current(state: &AppState, name: &DelegateName) -> Result<(i64, Vec<Scope>), Failure> {
-    let (revision,raw):(i64,String)=sqlx::query_as("SELECT revision,policy FROM delegate_limits l JOIN delegates d ON d.name=l.delegate WHERE l.delegate=? AND d.revoked IS NULL")
+    let (revision,raw):(i64,String)=sqlx::query_as("SELECT revision,policy FROM delegate_limits l JOIN delegates d ON d.name=l.delegate WHERE l.delegate=$1 AND d.revoked IS NULL")
         .bind(name.as_str()).fetch_optional(&state.pool).await?.ok_or(Failure::Denied)?;
     Ok((revision, parse(raw.as_bytes()).ok_or(Failure::Unavailable)?))
 }
@@ -398,7 +398,7 @@ pub(super) async fn github_scope(
     repo: &RepoName,
 ) -> Result<GithubScope, Failure> {
     let (revision, raw):(i64,String) = sqlx::query_as(
-        "SELECT revision,policy FROM delegate_limits l JOIN delegates d ON d.name=l.delegate WHERE l.delegate=? AND d.revoked IS NULL")
+        "SELECT revision,policy FROM delegate_limits l JOIN delegates d ON d.name=l.delegate WHERE l.delegate=$1 AND d.revoked IS NULL")
         .bind(name.as_str()).fetch_optional(&state.pool).await?.ok_or(Failure::Denied)?;
     let mut rights = std::collections::BTreeSet::new();
     let mut id = None;
@@ -443,7 +443,7 @@ pub(super) async fn writable(
     branch: &str,
 ) -> Result<(), Failure> {
     let raw: String =
-        sqlx::query_scalar("SELECT policy FROM delegate_limits WHERE delegate=? AND revision=?")
+        sqlx::query_scalar("SELECT policy FROM delegate_limits WHERE delegate=$1 AND revision=$2")
             .bind(delegate.as_str())
             .bind(revision)
             .fetch_optional(&state.pool)

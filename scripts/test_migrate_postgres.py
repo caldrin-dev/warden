@@ -80,6 +80,21 @@ class Migration(unittest.TestCase):
                     migration.stage(self.source, self.pg)
                 self.source.execute("ROLLBACK TO change")
 
+    def test_existing_authority_blocks_activation(self):
+        audience = self.path.with_name("audience")
+        audience.write_text("a" * 32 + "\n")
+        migration.stage(self.source, self.pg)
+        with self.assertRaises(migration.Refusal):
+            migration.bind_deployment(self.pg, audience, "local")
+        self.pg.execute("UPDATE automatic_rules SET state='needs_review'")
+        with self.assertRaises(migration.Refusal):
+            migration.bind_deployment(self.pg, audience, "stale")
+        migration.bind_deployment(self.pg, audience, "local")
+        self.assertEqual(
+            self.pg.execute("SELECT audience,catalog FROM broker_identity").fetchone(),
+            ("a" * 32, "local"),
+        )
+
     def test_failed_copy_leaves_no_schema(self):
         self.source.execute("INSERT INTO passkeys VALUES('bad','x',?,1,0)", ("a\0b",))
         self.source.commit()

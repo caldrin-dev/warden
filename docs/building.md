@@ -1,5 +1,16 @@
 # Building and dependencies
 
+Install PostgreSQL 16 or later with `pg_config`, `initdb`, `pg_ctl` and
+`psql` from the same installation. Run broker tests with
+`bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked`.
+The gate creates a disposable database with a private Unix socket.
+Prefix individual nextest examples below with `bash scripts/postgres-test.sh`.
+
+For the managed database transport test, build `warden-server` and set
+`WARDEN_TEST_SERVER` to the binary. Run
+`uv run --python 3.13 --with 'psycopg[binary]==3.3.11' scripts/test_postgres_tls.py`.
+It uses OpenSSL and a disposable PostgreSQL server on loopback.
+
 Use `cargo nextest run -p warden-broker --all-features --locked -E 'test(/^(native|delegate_auth|delegate_cli)::/)'`
 for the [native controller](native-controller.md). The integration tests use
 disposable TLS and SSH endpoints. Fuzz targets `controller_envelope` and

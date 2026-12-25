@@ -17,7 +17,7 @@
 #
 # It creates a user and writes under /etc, /usr/local and /var/lib, so it refuses to
 # run without that flag. It needs root, a running systemd with BPF_FRAMEWORK, libbpf,
-# python3, openssl and ssh-keygen. systemd loads libbpf once: after installing it, run
+# python3, openssl, PostgreSQL 16+ and ssh-keygen. systemd loads libbpf once: after installing it, run
 # `systemctl daemon-reexec`. Without enforcement this fails rather than pass by testing
 # nothing.
 set -euo pipefail
@@ -49,6 +49,42 @@ install -d -m 0755 /usr/local/lib/warden /etc/warden
 install -m 0755 "$binary" /usr/local/lib/warden/warden-server-test
 ln -sfn /usr/local/lib/warden/warden-server-test /usr/local/bin/warden-server
 install -d -m 0755 "$results"
+# The unit disallows Unix sockets. Use a throwaway mutual TLS server on
+# loopback so the real unit keeps its address-family restrictions.
+pg=$(pg_config --bindir)
+cluster=$results/pg
+install -d -m 0700 -o postgres -g postgres "$cluster"
+runuser -u postgres -- "$pg/initdb" -D "$cluster/data" --no-locale -E UTF8 \
+  --auth-host=reject --auth-local=peer > /dev/null
+(
+  umask 077
+  cd "$cluster"
+  openssl req -new -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=test-ca \
+    -addext basicConstraints=critical,CA:TRUE -keyout ca.key -out ca.pem
+  openssl req -new -nodes -newkey rsa:2048 -subj /CN=warden -keyout test.key -out test.csr
+  printf 'subjectAltName=IP:127.0.0.1\n' > extensions
+  openssl x509 -req -in test.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
+    -extfile extensions -days 1 -out test.pem
+  install -m 0644 ca.pem test.pem /etc/warden/
+  install -m 0600 -o warden test.key /etc/warden/test.key
+  chown postgres ca.pem test.pem test.key
+  printf 'local all all peer\nhostssl all warden 127.0.0.1/32 cert\n' > data/pg_hba.conf
+)
+runuser -u postgres -- "$pg/pg_ctl" -D "$cluster/data" -l "$cluster/log" \
+  -o "-k $cluster -h 127.0.0.1 -p 15432 -c ssl=on -c ssl_cert_file=$cluster/test.pem -c ssl_key_file=$cluster/test.key -c ssl_ca_file=$cluster/ca.pem" -w start
+stop_database() {
+  runuser -u postgres -- "$pg/pg_ctl" -D "$cluster/data" -m fast -w stop
+}
+trap stop_database EXIT
+runuser -u postgres -- "$pg/psql" -X -h "$cluster" -p 15432 -v ON_ERROR_STOP=1 \
+  -c 'CREATE ROLE warden LOGIN' -c 'CREATE DATABASE warden OWNER warden'
+printf '%s\n' PGHOST=127.0.0.1 PGPORT=15432 PGUSER=warden PGDATABASE=warden \
+  PGSSLROOTCERT=/etc/warden/ca.pem PGSSLCERT=/etc/warden/test.pem \
+  PGSSLKEY=/etc/warden/test.key PGSSLMODE=verify-full > /etc/warden/postgres.conf
+set -a
+# shellcheck source=/dev/null
+. /etc/warden/postgres.conf
+set +a
 cat > /etc/warden/warden.conf <<EOF
 WARDEN_PUBLIC_URL=https://warden.example.ts.net
 WARDEN_OWNER_LOGIN=owner@example.com
@@ -56,6 +92,8 @@ WARDEN_NOTIFY=ntfy
 WARDEN_NOTIFY_NTFY_URL=$notify_url
 EOF
 install -d -o warden -g warden -m 0700 /var/lib/warden /var/lib/warden/secrets
+cat /etc/warden/postgres.conf >> /etc/warden/warden.conf
+runuser -u warden -- env WARDEN_DB_PATH=/var/lib/warden/warden.db /usr/local/bin/warden-server init-database
 if [ ! -e /var/lib/warden/secrets/ssh-ca ]; then
   ssh-keygen -q -t ed25519 -N '' -f /var/lib/warden/secrets/ssh-ca
   rm /var/lib/warden/secrets/ssh-ca.pub
@@ -132,7 +170,7 @@ echo 'ok: the unit allows only its two ports and an ephemeral UDP socket'
 
 # 2. warden starts under the unit as it is, and answers.
 install_unit warden-test '/usr/local/bin/warden-server serve' exec "$local_backend"
-trap 'systemctl stop warden-test.service' EXIT
+trap 'systemctl stop warden-test.service; stop_database' EXIT
 systemctl start warden-test.service
 set -a
 # shellcheck source=/dev/null
@@ -184,7 +222,11 @@ WARDEN_PUBLIC_URL=https://warden.example.ts.net
 WARDEN_OWNER_LOGIN=owner@example.com
 WARDEN_OP_CONNECT_URL=http://127.0.0.1:18080
 WARDEN_NOTIFY=ntfy
+WARDEN_DB_PATH=/var/lib/warden/connect.marker
+WARDEN_AUDIT_PATH=/var/lib/warden/connect.jsonl
+WARDEN_AUDIENCE_PATH=/var/lib/warden/connect.audience
 EOF
+cat /etc/warden/postgres.conf >> /etc/warden/credential.conf
 cat > /etc/warden/stand-in.py <<'STAND_IN'
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -209,7 +251,19 @@ class StandIn(BaseHTTPRequestHandler):
         if self.headers["Authorization"] != f"Bearer {TOKEN}":
             self.answer(401, {})
         elif urlsplit(self.path).path == "/v1/vaults":
-            self.answer(200, [{"id": "vault0000000000000000000a1", "name": "Warden"}])
+            self.answer(200, [{"id": "vault1", "name": "Warden"}])
+        elif urlsplit(self.path).path == "/v1/vaults/vault1/items":
+            self.answer(200, [{"id": "item1", "title": "example", "tags": ["warden:api-secret"]}])
+        elif urlsplit(self.path).path == "/v1/vaults/vault1/items/item1":
+            self.answer(200, {
+                "id": "item1", "title": "example", "tags": ["warden:api-secret"],
+                "vault": {"id": "vault1"}, "version": 3,
+                "urls": [{"href": "https://api.example.com"}],
+                "fields": [
+                    {"id": "field1", "type": "CONCEALED", "label": "credential", "value": "synthetic-credential-value"},
+                    {"id": "field2", "type": "STRING", "label": "methods", "value": "POST"},
+                ],
+            })
         else:
             self.answer(200, [])
 
@@ -227,9 +281,22 @@ server.serve_forever()
 STAND_IN
 coproc STAND_IN { exec python3 -I /etc/warden/stand-in.py; }
 stand_in=$STAND_IN_PID
-trap 'systemctl stop warden-test-credential.service; kill "$stand_in"' EXIT
+trap 'systemctl stop warden-test-credential.service; kill "$stand_in"; stop_database' EXIT
 read -r _ <&"${STAND_IN[0]}" || fail "the stand-in for Connect and ntfy did not start"
 
+runuser -u warden -- env WARDEN_DB_PATH=/var/lib/warden/connect.marker /usr/local/bin/warden-server init-database
+catalog=$(
+  set -a
+  # shellcheck source=/dev/null
+  . /etc/warden/credential.conf
+  unset WARDEN_NOTIFY_NTFY_URL
+  WARDEN_OP_CONNECT_TOKEN_FILE=/etc/warden/credentials/op-connect-token
+  WARDEN_NOTIFY_NTFY_URL_FILE=/etc/warden/credentials/ntfy-url
+  /usr/local/bin/warden-server stage-catalog --commit
+)
+revision=$(awk '$1 == "revision" {print $2}' <<< "$catalog")
+[[ "$revision" =~ ^[a-f0-9]{64}$ ]] || fail "missing catalog revision"
+printf 'WARDEN_CATALOG_REVISION=%s\n' "$revision" >> /etc/warden/credential.conf
 install_unit warden-test-credential '/usr/local/bin/warden-server serve' exec \
   'EnvironmentFile=
 EnvironmentFile=/etc/warden/credential.conf
@@ -243,9 +310,6 @@ stat -c '%A %U:%G %n' "$credentials"/*
 # Doctor exits non-zero because no passkey is enrolled, so only the lines below count.
 # shellcheck disable=SC2016 # Expanded by the inner shell, not this one.
 report=$(runuser -u warden -- env -i sh -c 'umask 077; set -a; . /etc/warden/credential.conf
-  WARDEN_DB_PATH=/var/lib/warden/warden.db
-  WARDEN_AUDIT_PATH=/var/lib/warden/audit.jsonl
-  WARDEN_AUDIENCE_PATH=/var/lib/warden/audience
   WARDEN_OP_CONNECT_TOKEN_FILE=$1/op-connect-token
   WARDEN_NOTIFY_NTFY_URL_FILE=$1/ntfy-url
   exec /usr/local/bin/warden-server doctor --send-test-notification' \

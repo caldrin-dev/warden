@@ -14,8 +14,8 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row as _, SqliteExecutor};
+use sqlx::postgres::PgRow;
+use sqlx::{PgExecutor, Row as _};
 use warden_broker_proto::release::ReleaseGrant;
 use warden_broker_proto::{AgentName, GrantAccess, Id};
 
@@ -93,34 +93,34 @@ impl Kept<'_> {
     /// Store this for `grant` at `now`. The first outcome stays.
     async fn store(
         self,
-        database: impl SqliteExecutor<'_>,
+        database: impl PgExecutor<'_>,
         grant: &Id,
         now: i64,
     ) -> Result<(), RequestError> {
         let query = match self {
             Self::Published => sqlx::query(
-                "UPDATE release_steps SET publish_recorded_at = ? \
-                 WHERE grant_id = ? AND publish_recorded_at IS NULL",
+                "UPDATE release_steps SET publish_recorded_at = $1 \
+                                 WHERE grant_id = $2 AND publish_recorded_at IS NULL",
             )
             .bind(now),
             Self::Settled => sqlx::query(
-                "UPDATE release_steps SET publish_outcome_at = ? \
-                 WHERE grant_id = ? AND publish_outcome_at IS NULL",
+                "UPDATE release_steps SET publish_outcome_at = $1 \
+                                 WHERE grant_id = $2 AND publish_outcome_at IS NULL",
             )
             .bind(now),
             Self::Untold(outcome) => sqlx::query(
-                "UPDATE release_steps SET publish_outcome_at = ?1, publish_untold = ?2, \
-                 publish_notice_tried_at = ?1 \
-                 WHERE grant_id = ?3 AND publish_outcome_at IS NULL",
+                "UPDATE release_steps SET publish_outcome_at = $1, publish_untold = $2, \
+                                 publish_notice_tried_at = $1 \
+                                 WHERE grant_id = $3 AND publish_outcome_at IS NULL",
             )
             .bind(now)
             .bind(serde_json::to_string(outcome)?),
             Self::NotTaken => sqlx::query(
-                "UPDATE release_steps SET publish_notice_failed_at = ? WHERE grant_id = ?",
+                "UPDATE release_steps SET publish_notice_failed_at = $1 WHERE grant_id = $2",
             )
             .bind(now),
             Self::Told => {
-                sqlx::query("UPDATE release_steps SET publish_untold = NULL WHERE grant_id = ?")
+                sqlx::query("UPDATE release_steps SET publish_untold = NULL WHERE grant_id = $1")
             }
         };
         query.bind(grant.as_str()).execute(database).await?;
@@ -276,7 +276,7 @@ impl ReleaseNotice {
     ///
     /// # Errors
     /// When the row does not even name a grant.
-    fn untold(row: &SqliteRow) -> Result<Self, RequestError> {
+    fn untold(row: &PgRow) -> Result<Self, RequestError> {
         let grant_id: Id = parse(row, "grant_id")?;
         let has_failed = row.try_get("has_failed")?;
         let notice = Self::kept(row, &grant_id).unwrap_or_else(|doubt| {
@@ -291,7 +291,7 @@ impl ReleaseNotice {
 
     /// The notice of the outcome that `row` keeps, if that outcome is one of the release
     /// that `grant_id` was approved for.
-    fn kept(row: &SqliteRow, grant_id: &Id) -> Result<Self, Doubt> {
+    fn kept(row: &PgRow, grant_id: &Id) -> Result<Self, Doubt> {
         // A value that is not text cannot be read either.
         let outcome: AuditEvent = row
             .try_get::<String, _>("publish_untold")
@@ -345,7 +345,7 @@ fn publish_unconfirmed(agent: &AgentName, grant_id: &Id, grant: &ReleaseGrant) -
 
 /// What was approved under `grant_id`, from the `view` in `row`. The grant may have ended
 /// since.
-fn approved_release(row: &SqliteRow, grant_id: &Id) -> Result<ReleaseGrant, RequestError> {
+fn approved_release(row: &PgRow, grant_id: &Id) -> Result<ReleaseGrant, RequestError> {
     let view: String = row.try_get("view")?;
     let view = super::stored_view(&view)?;
     if view.grant_id != *grant_id {
@@ -363,7 +363,7 @@ fn approved_release(row: &SqliteRow, grant_id: &Id) -> Result<ReleaseGrant, Requ
 
 /// The outcome to record for the publish of `grant_id` in `row`, which was cut before it
 /// had one.
-fn cut_outcome(row: &SqliteRow, grant_id: &Id) -> Result<AuditEvent, RequestError> {
+fn cut_outcome(row: &PgRow, grant_id: &Id) -> Result<AuditEvent, RequestError> {
     let grant = approved_release(row, grant_id)?;
     let agent = parse(row, "agent")?;
     Ok(if row.try_get("is_published")? {
@@ -581,12 +581,12 @@ impl Requests {
         let claimed = async {
             let mut tx = begin(&self.pool).await?;
             let rows = sqlx::query(
-                "UPDATE release_steps SET publish_notice_tried_at = ?1 \
-                 WHERE publish_untold IS NOT NULL AND (publish_notice_tried_at IS NULL \
-                 OR publish_notice_tried_at <= ?2 OR publish_notice_tried_at > ?1) \
-                 RETURNING grant_id, publish_untold, \
-                 publish_notice_failed_at IS NOT NULL AS has_failed, \
-                 (SELECT g.view FROM grants g WHERE g.id = release_steps.grant_id) AS view",
+                "UPDATE release_steps SET publish_notice_tried_at = $1 \
+                                 WHERE publish_untold IS NOT NULL AND (publish_notice_tried_at IS NULL \
+                                 OR publish_notice_tried_at <= $2 OR publish_notice_tried_at > $1) \
+                                 RETURNING grant_id, publish_untold, \
+                                 publish_notice_failed_at IS NOT NULL AS has_failed, \
+                                 (SELECT g.view FROM grants g WHERE g.id = release_steps.grant_id) AS view",
             )
             .bind(now)
             .bind(now.saturating_sub(every))

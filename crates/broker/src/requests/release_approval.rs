@@ -4,7 +4,7 @@
 //!
 //! Nothing GitHub said is quoted in an error here either.
 
-use sqlx::{Row as _, Sqlite, Transaction};
+use sqlx::{Postgres, Row as _, Transaction};
 use warden_broker_proto::release::{ReleaseGrant, ReleaseTag, RepoName};
 use warden_broker_proto::{Access, AgentName, GrantAccess, Id};
 
@@ -34,7 +34,7 @@ pub struct ReleaseProgress {
 
 impl ReleaseProgress {
     /// Read from a row that selects the `release_steps` columns of a `LEFT JOIN`.
-    pub(super) fn of(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
+    pub(super) fn of(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
         let claimed = |column: &str| -> Result<bool, sqlx::Error> {
             Ok(row.try_get::<Option<i64>, _>(column)?.is_some())
         };
@@ -49,10 +49,10 @@ impl ReleaseProgress {
 /// Start tracking the steps of release grant `grant`, in the transaction that
 /// stores the grant, so a grant never exists without its row.
 pub(super) async fn insert_steps(
-    tx: &mut Transaction<'static, Sqlite>,
+    tx: &mut Transaction<'static, Postgres>,
     grant: &Id,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT INTO release_steps (grant_id) VALUES (?)")
+    sqlx::query("INSERT INTO release_steps (grant_id) VALUES ($1)")
         .bind(grant.as_str())
         .execute(&mut **tx)
         .await?;
@@ -67,7 +67,7 @@ pub(super) async fn insert_steps(
 /// # Errors
 /// [`RequestError::Rejected`] when they are not; storage failures.
 pub(super) async fn end_replaced(
-    tx: &mut Transaction<'static, Sqlite>,
+    tx: &mut Transaction<'static, Postgres>,
     agent: &AgentName,
     kept: &Id,
     new: &ReleaseGrant,
@@ -76,8 +76,8 @@ pub(super) async fn end_replaced(
 ) -> Result<Vec<Id>, RequestError> {
     let rows = sqlx::query(
         "SELECT id, request_id, view FROM grants \
-         WHERE agent = ?1 AND id != ?2 AND revoked_at IS NULL AND not_after > ?3 \
-         AND json_extract(view, '$.access.kind') = 'release'",
+                 WHERE agent = $1 AND id != $2 AND revoked_at IS NULL AND not_after > $3 \
+                 AND json_extract(view, '$.access.kind') = 'release'",
     )
     .bind(agent.as_str())
     .bind(kept.as_str())
@@ -95,7 +95,7 @@ pub(super) async fn end_replaced(
 }
 
 /// Whether the release grant in `row` (with a `view`) is one `new` replaces.
-fn replaces(row: &sqlx::sqlite::SqliteRow, new: &ReleaseGrant) -> Result<bool, RequestError> {
+fn replaces(row: &sqlx::postgres::PgRow, new: &ReleaseGrant) -> Result<bool, RequestError> {
     let view: String = row.try_get("view")?;
     let view = super::stored_view(&view)?;
     let GrantAccess::Release(grant) = view.access else {
@@ -138,7 +138,7 @@ impl Requests {
     /// [`RequestError::Corrupt`] when the request has no facts or they cannot be
     /// read; storage failures.
     pub(super) async fn release_facts(&self, id: &Id) -> Result<ReleaseFacts, RequestError> {
-        let row = sqlx::query("SELECT facts FROM release_facts WHERE request_id = ?")
+        let row = sqlx::query("SELECT facts FROM release_facts WHERE request_id = $1")
             .bind(id.as_str())
             .fetch_optional(&self.pool)
             .await?

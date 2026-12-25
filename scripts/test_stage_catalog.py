@@ -1,8 +1,10 @@
 """Exercise the built server with synthetic Connect data and an isolated PostgreSQL socket."""
 
+import fcntl
 import json
 import os
 import subprocess
+import tempfile
 import threading
 import unittest
 import uuid
@@ -10,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import migrate_postgres
 import psycopg
 from psycopg import sql
 
@@ -245,13 +248,82 @@ class Catalog(unittest.TestCase):
                 ],
             )
             revision = result.stdout.split()[-1]
+            with pg.transaction():
+                self.assertEqual(migrate_postgres.catalog_digest(pg), revision)
             server.mode = "clean"
+            folder = tempfile.TemporaryDirectory()
+            self.addCleanup(folder.cleanup)
+            file = Path(folder.name) / "catalog.json"
+            self.assertEqual(
+                invoke("--verify", revision, "--export", file).returncode, 0
+            )
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn(NOTE, file.read_text())
+            self.assertNotIn(VALUE, file.read_text())
+            self.assertNotEqual(
+                invoke("--verify", revision, "--export", file).returncode, 0
+            )
+            proposal = json.loads(file.read_text())
+            policy = proposal["entries"]["item1"]["policy"]
+            policy["credential"] = VALUE
+            file.write_text(json.dumps(proposal))
+            self.assertNotEqual(invoke("--from", file).returncode, 0)
+            del policy["credential"]
+            policy["methods"] = "GET"
+            file.write_text(json.dumps(proposal))
+            marker = Path(folder.name) / "deployment"
+            env["WARDEN_DB_PATH"] = str(marker)
+            marker.write_text("warden:" + "b" * 32)
+            pg.execute("CREATE SCHEMA warden; SET search_path=warden,pg_catalog")
+            pg.execute(
+                (
+                    Path(__file__).resolve().parents[1]
+                    / "crates/broker/postgres/0001_state.sql"
+                ).read_text()
+            )
+            pg.execute(
+                "INSERT INTO broker_identity VALUES (1,%s,%s,%s)",
+                ("b" * 32, "a" * 32, revision),
+            )
+            args = ("--from", file, "--replace", revision)
+            file.write_text(
+                file.read_text().replace('"methods":', '"methods":"POST","methods":')
+            )
+            self.assertNotEqual(invoke(*args).returncode, 0)
+            file.write_text(json.dumps(proposal))
+            pg.execute("SELECT pg_advisory_lock(hashtextextended(current_schema(),1))")
+            self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
+            pg.execute("SELECT pg_advisory_unlock_all()")
+            with marker.open("rb") as locked:
+                fcntl.flock(locked, fcntl.LOCK_EX)
+                self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
+            pg.execute(
+                "INSERT INTO agents(name,key_hash,created_at) VALUES('agent','h',1)"
+            )
+            pg.execute(
+                "INSERT INTO automatic_rules(id,agent,repository,extras,revision,state,generation) VALUES('id','agent','Org/Repo','[]',1,'enabled',1)"
+            )
+            self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
+            pg.execute("UPDATE automatic_rules SET state='needs_review'")
+            dry = invoke(*args)
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertEqual(invoke("--verify", revision).returncode, 0)
+            changed = invoke(*args, "--commit")
+            self.assertEqual(changed.returncode, 0, changed.stderr)
+            self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
+            self.assertNotEqual(invoke("--verify", revision).returncode, 0)
+            revision = changed.stdout.split()[-1]
+            self.assertEqual(revision, dry.stdout.split()[-1])
+            self.assertEqual(
+                pg.execute("SELECT catalog FROM broker_identity").fetchone()[0],
+                revision,
+            )
             self.assertEqual(invoke("--verify", revision).returncode, 0)
             server.mode = "replaced"
             self.assertNotEqual(invoke("--verify", revision).returncode, 0)
             server.mode = "clean"
             pg.execute(
-                """UPDATE warden_catalog.entries SET policy = policy || '{"methods":"GET"}'::jsonb"""
+                """UPDATE warden_catalog.entries SET policy = policy || '{"methods":"POST"}'::jsonb"""
             )
             self.assertNotEqual(invoke("--verify", revision).returncode, 0)
 

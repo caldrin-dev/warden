@@ -1,7 +1,6 @@
 use std::future::{Future as _, poll_fn};
 use std::task::Poll;
 
-use sqlx::Row as _;
 use url::Url;
 use warden_broker_proto::{AgentName, Window};
 
@@ -219,31 +218,57 @@ async fn a_database_that_cannot_be_read_refuses_the_request() {
 async fn limit_lookups_read_through_the_agent_index() {
     let dir = tempfile::tempdir().unwrap();
     let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
+    crate::requests::tests::seed_history(&pool).await;
+    // A busy agent with enough recent activity for the limit to matter.
+    sqlx::raw_sql(
+        "INSERT INTO agents(name,key_hash,created_at) VALUES('bot','bot-hash',-10000);
+        UPDATE requests SET agent='bot', status='pending', expires_at=300 WHERE rowid BETWEEN 2000 AND 2250;
+        UPDATE automatic_checks SET agent='bot' WHERE rowid BETWEEN 2000 AND 2250;
+        ANALYZE requests; ANALYZE automatic_checks;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The historic rows are settled, allowing PostgreSQL index-only scans.
+    sqlx::query("VACUUM (ANALYZE) requests, automatic_checks")
+        .execute(&pool)
+        .await
+        .unwrap();
     for (sql, index) in [
-        (PENDING_AT_LIMIT, "INDEX requests_agent_created_at"),
-        (NEW_AT_LIMIT, "INDEX requests_agent_created_at"),
-        (NEW_AT_LIMIT, "INDEX automatic_checks_recent"),
-        (MINTS_AT_LIMIT, "INDEX automatic_checks_recent"),
+        (PENDING_AT_LIMIT, "requests_pending_agent_created_at"),
+        (NEW_AT_LIMIT, "requests_agent_created_at"),
+        (NEW_AT_LIMIT, "automatic_checks_recent"),
+        (MINTS_AT_LIMIT, "automatic_checks_recent"),
     ] {
         // Test-only: `sql` is one of this module's constant queries.
-        let steps: Vec<String> =
-            sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")))
-                .bind("bot")
-                .bind(0_i64)
-                .bind(0_i64)
-                .bind(0_i64)
-                .fetch_all(&pool)
-                .await
-                .unwrap()
-                .iter()
-                .map(|row| row.get::<String, _>("detail"))
-                .collect();
-        assert!(steps.iter().any(|s| s.contains(index)), "{steps:?}");
-        // The index gives the order, so nothing is sorted or scanned.
-        assert!(
-            !steps.iter().any(|s| s.contains("TEMP B-TREE")),
-            "{steps:?}"
-        );
+        let query = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN (FORMAT JSON) {sql}")))
+            .bind("bot")
+            .bind(-9_000_i64)
+            .bind(0_i64)
+            .bind(0_i64);
+        let query = if sql == NEW_AT_LIMIT {
+            query.bind(true).bind(None::<i64>)
+        } else {
+            query
+        };
+        let plan: sqlx::types::Json<serde_json::Value> = query.fetch_one(&pool).await.unwrap();
+        let mut pending = vec![&plan[0]["Plan"]];
+        let mut indexed = false;
+        while let Some(step) = pending.pop() {
+            indexed |= step["Index Name"] == index;
+            // Merge Append lists a Sort Key even when both inputs are ordered.
+            assert!(
+                !matches!(
+                    step["Node Type"].as_str().unwrap(),
+                    "Sort" | "Incremental Sort" | "Seq Scan"
+                ),
+                "{plan:?}"
+            );
+            if let Some(children) = step["Plans"].as_array() {
+                pending.extend(children);
+            }
+        }
+        assert!(indexed, "{plan:?}");
     }
 }
 
@@ -346,7 +371,7 @@ async fn a_create_queued_for_the_write_lock_counts_what_it_waited_for() {
     let state = broker.state();
 
     let mut holder = state.pool.acquire().await.unwrap();
-    sqlx::query("BEGIN IMMEDIATE")
+    sqlx::raw_sql("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), 0))")
         .execute(&mut *holder)
         .await
         .unwrap();
@@ -368,8 +393,8 @@ async fn a_create_queued_for_the_write_lock_counts_what_it_waited_for() {
     broker.clock.advance(1);
     sqlx::query(
         "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
-         approval_token_hash, status, created_at, expires_at) \
-         VALUES ('earlier', 'bot', 'f', 'other-slot', '{}', 'h', 'pending', ?1, ?1 + 900)",
+                 approval_token_hash, status, created_at, expires_at) \
+                 VALUES ('earlier', 'bot', 'f', 'other-slot', '{}', 'h', 'pending', $1, $1 + 900)",
     )
     .bind(broker.clock.now())
     .execute(&mut *holder)

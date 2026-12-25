@@ -1,38 +1,29 @@
-//! A new database without the disk writes of its migrations.
-
-use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
+//! Use the same PostgreSQL initialization as a new broker.
+use sqlx::PgPool;
 use std::path::Path;
 
-use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{ConnectOptions as _, Connection as _, SqlitePool};
-use tokio::sync::OnceCell;
-
-use crate::store;
-
-/// A database with every migration applied and no rows, as its file holds it.
-static MIGRATED: OnceCell<Vec<u8>> = OnceCell::const_new();
-
-/// Open a new database at `path`, as [`store::open`] leaves one.
-///
-/// On a new file, `store::open` runs every migration and commits them to disk. When
-/// all the tests run at once, that takes most of the time of a short test. Here the
-/// same migrations run once per process, in memory, and each database starts as a copy
-/// of the result. `store::open` then opens it as it opens any database that is up to
-/// date.
+/// Create a private test schema and its deployment marker.
 ///
 /// # Panics
-/// If there is a file at `path`, or the database cannot be made or opened.
-pub async fn new_database(path: &Path) -> SqlitePool {
-    let migrated = MIGRATED.get_or_init(migrate_in_memory).await;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .and_then(|mut file| file.write_all(migrated))
-        .expect("write the new database");
-    store::open(path).await.expect("open database")
+/// If initialization fails.
+pub async fn new_database(path: &Path) -> PgPool {
+    let pool = crate::store::initialize(path)
+        .await
+        .expect("initialize test database");
+    sqlx::raw_sql("CREATE FUNCTION json_set(body text, path text, replacement text) RETURNS text LANGUAGE sql AS $$
+        SELECT jsonb_set(body::jsonb,string_to_array(substr(path,3),'.'),to_jsonb(replacement))::text $$;
+        CREATE FUNCTION json_set(body text, path text, replacement integer) RETURNS text LANGUAGE sql AS $$
+        SELECT jsonb_set(body::jsonb,string_to_array(replace(substr(path,3),'[0]','.0'),'.'),to_jsonb(replacement))::text $$;
+        CREATE FUNCTION json_set(body text, path text, replacement json) RETURNS text LANGUAGE sql AS $$
+        SELECT jsonb_set(body::jsonb,string_to_array(substr(path,3),'.'),replacement::jsonb)::text $$;
+        CREATE FUNCTION test_refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'storage unavailable'; END $$;
+        CREATE FUNCTION test_stop_other() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            UPDATE automatic_rules SET state = TG_ARGV[0], generation = generation + 1 WHERE id != NEW.id;
+            RETURN NEW;
+        END $$;").execute(&pool).await.expect("initialize failure fixtures");
+    pool
 }
 
 /// Leave a new database at `path` for a program to open, as a server that has
@@ -51,69 +42,4 @@ pub fn create_database(path: &Path) {
                 .block_on(async { new_database(path).await.close().await });
         });
     });
-}
-
-async fn migrate_in_memory() -> Vec<u8> {
-    let mut database = SqliteConnectOptions::new()
-        .in_memory(true)
-        .foreign_keys(true)
-        .connect()
-        .await
-        .expect("open a database in memory");
-    store::MIGRATIONS
-        .run(&mut database)
-        .await
-        .expect("apply the migrations");
-    let migrated = database
-        .serialize(None)
-        .await
-        .expect("copy the database")
-        .to_vec();
-    database.close().await.expect("close the database");
-    migrated
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Everything the file defines, and the migrations it says were applied.
-    async fn contents(pool: &SqlitePool) -> (Vec<(String, String, Option<String>)>, Vec<i64>) {
-        let schema = sqlx::query_as("SELECT type, name, sql FROM sqlite_master ORDER BY rowid")
-            .fetch_all(pool)
-            .await
-            .unwrap();
-        let applied = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
-            .fetch_all(pool)
-            .await
-            .unwrap();
-        (schema, applied)
-    }
-
-    /// Tests built on the copy would otherwise prove nothing of a real database.
-    #[tokio::test]
-    async fn a_copy_is_what_the_server_would_have_made() {
-        let dir = tempfile::tempdir().unwrap();
-        let made = store::open(&dir.path().join("made.db")).await.unwrap();
-        let copied = new_database(&dir.path().join("copied.db")).await;
-        let expected = contents(&made).await;
-        assert!(!expected.0.is_empty() && !expected.1.is_empty());
-        assert_eq!(contents(&copied).await, expected);
-        for setting in ["journal_mode", "synchronous", "foreign_keys", "page_size"] {
-            let read = |pool: SqlitePool| async move {
-                let sql = sqlx::AssertSqlSafe(format!(
-                    "SELECT CAST({setting} AS TEXT) FROM pragma_{setting}"
-                ));
-                sqlx::query_scalar::<_, String>(sql)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap()
-            };
-            assert_eq!(
-                read(copied.clone()).await,
-                read(made.clone()).await,
-                "{setting}"
-            );
-        }
-    }
 }

@@ -39,7 +39,7 @@ specified. Interfaces with a reference of their own are linked, not repeated.
 
 | Interface | Why | What it sends | Reference |
 |---|---|---|---|
-| 1Password Connect API | Policy, secrets, the CA key, the commit signing key, the release signing keys, the GitHub App and the release App | `GET` requests, with the token as a bearer | [Deployment](deployment.md#3-1password) |
+| 1Password Connect API | Bound credential fields | Read-only requests by vault and item ID | [Credential catalog](postgres.md) |
 | Home Assistant webhook, ntfy | Notifications | The agent, the access, a stated session label, a shortened goal, a link | [Notifications](notifications.md) |
 | `api.github.com` | Minting GitHub tokens, and asking whether the installation covers a repository an agent names (the answer is kept for 5 minutes) | A JWT signed with the App's key, as a bearer, in a `GET` of the App and installation (read live at discovery and at each approval step), and in a `POST` to the installation's access tokens with at most the grant's permissions (the set the mint names, or the owner's default limited to the grant), or with `metadata: read` only for that one repository, whose token is dropped unused | [GitHub tokens](github-app.md) |
 | `api.github.com` | Published GitHub App permissions and installation token levels | Anonymous GET of two fixed GitHub repository contents paths, with no App or installation credential | [Permission discovery](github-app.md#sensitive-permissions) |
@@ -60,7 +60,7 @@ specified. Interfaces with a reference of their own are linked, not repeated.
 | Audit log | One JSON object per line, in a hash chain: `{"seq","ts","prev","event","hash"}`. `event` has a `type`. The types are in [`audit/event.rs`](../crates/broker/src/audit/event.rs). For a GitHub token, `approved` holds `permissions` and `repository_ids` (granted), and `asked_permissions` and `asked_repository_ids`: they differ when the owner left something out. For an API grant approved with a passkey it holds `methods` (granted) and `asked_methods`. | [Audit log](design.md#11-audit-log), `warden-server audit verify` |
 | `~/.local/bin/gh` and `github-token.json` | `warden setup github` writes a `gh` wrapper. Key and bearer logins cache tokens by repository and permission set in the state directory (0600). Devices use broker memory. | [GitHub tokens](agent-usage.md#github-tokens) |
 | Standard output | Logs (`RUST_LOG`), and each audit entry again under the target `audit` | [Server data](configuration.md#server-data) |
-| SQLite database | Internal; it may change between releases, with one-way migrations | [Backups and upgrades](deployment.md#9-backups-and-upgrades) |
+| PostgreSQL | Internal state and credential metadata, bound to the deployment marker | [Migration and backup](postgres.md) |
 
 ## Approval UI
 

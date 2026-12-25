@@ -85,11 +85,11 @@ async fn prior_github_usage_limits_http_fetch_and_push_until_the_hour_boundary()
     let wire = json!({"repository":REPO,"method":"GET","path":"/repos/example/service"});
     let http = s.approved(1, &wire).await;
     // Model a full rolling window written by the v1 broker before upgrade.
-    sqlx::query("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?)
-        INSERT INTO native_requests(delegate,nonce,generation,revision,envelope,fingerprint,destination,budget,used,created,expires,state,changed)
-        SELECT delegate,'prior-'||i,generation,revision,envelope,fingerprint,destination,'github',?,created,expires,'consumed',changed
-        FROM native_requests CROSS JOIN n WHERE state='approved'")
-        .bind(warden_broker::requests::MINTS_PER_HOUR)
+    sqlx::query("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<$1)
+            INSERT INTO native_requests(delegate,nonce,generation,revision,envelope,fingerprint,destination,budget,used,created,expires,state,changed)
+            SELECT delegate,'prior-'||i,generation,revision,envelope,fingerprint,destination,'github',$2,created,expires,'consumed',changed
+            FROM native_requests CROSS JOIN n WHERE state='approved'")
+        .bind(i64::from(warden_broker::requests::MINTS_PER_HOUR))
         .bind(s.b.clock.now()-3599)
         .execute(&s.b.state().pool).await.unwrap();
     for (n, kind) in [(2, "fetch"), (3, "push")] {

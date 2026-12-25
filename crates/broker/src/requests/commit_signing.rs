@@ -51,13 +51,13 @@ impl Requests {
     /// Storage failures: the caller refuses.
     pub(crate) async fn take_signature(&self, grant: &Id) -> Result<bool, RequestError> {
         let taken = sqlx::query(
-            "UPDATE grants SET signing_day = ?1, signing_count = \
-             CASE WHEN signing_day = ?1 THEN signing_count + 1 ELSE 1 END \
-             WHERE id = ?2 AND (signing_day IS NOT ?1 OR signing_count < ?3)",
+            "UPDATE grants SET signing_day = $1, signing_count = \
+                         CASE WHEN signing_day = $1 THEN signing_count + 1 ELSE 1 END \
+                         WHERE id = $2 AND (signing_day IS DISTINCT FROM $1 OR signing_count < $3)",
         )
         .bind(self.clock.now().div_euclid(86_400))
         .bind(grant.as_str())
-        .bind(self.commit_signing_per_day)
+        .bind(i64::from(self.commit_signing_per_day))
         .execute(&self.pool)
         .await?
         .rows_affected();
@@ -69,8 +69,8 @@ impl Requests {
     /// recorded, and the refusals keep being recorded either way.
     pub(crate) async fn signature_limit_reached(&self, agent: &AgentName, grant: &Id) {
         let claimed = sqlx::query(
-            "UPDATE grants SET signing_limit_noticed_day = ?1 \
-             WHERE id = ?2 AND signing_limit_noticed_day IS NOT ?1",
+            "UPDATE grants SET signing_limit_noticed_day = $1 \
+                         WHERE id = $2 AND signing_limit_noticed_day IS DISTINCT FROM $1",
         )
         .bind(self.clock.now().div_euclid(86_400))
         .bind(grant.as_str())

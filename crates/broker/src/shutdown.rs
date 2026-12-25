@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -43,14 +43,11 @@ pub struct Stopped {
 }
 
 impl Stopped {
-    /// Close the database, which nothing needs any more. `SQLite` then moves what is still
-    /// in `warden.db-wal` to `warden.db`, so that a copy of that file alone has everything.
-    /// Without this, the process can end first. Nothing is lost if this is cut: the next
-    /// start reads both files.
+    /// Close PostgreSQL sessions after the last in-flight request and audit write.
     ///
     /// # Errors
     /// That of the servers, once the database is closed.
-    pub async fn close(self, pool: &SqlitePool) -> Result<()> {
+    pub async fn close(self, pool: &PgPool) -> Result<()> {
         if timeout_at(self.close_by, pool.close()).await.is_err() {
             tracing::warn!("the database was not closed in time; exiting");
         }

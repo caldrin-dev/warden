@@ -30,7 +30,7 @@ async fn two_of_one_agent() -> (TestBroker, String, [(Id, String); 2]) {
 async fn grant(broker: &TestBroker, (id, token): &(Id, String)) -> String {
     let approved = broker.approve(token, Window::M15).await;
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
-    sqlx::query_scalar("SELECT id FROM grants WHERE request_id = ?")
+    sqlx::query_scalar("SELECT id FROM grants WHERE request_id = $1")
         .bind(id.as_str())
         .fetch_one(&broker.state().pool)
         .await
@@ -57,8 +57,8 @@ async fn assert_list_fails(broker: &TestBroker, key: &str, path: &str) {
 #[tokio::test]
 async fn an_agent_gets_its_other_grants_when_one_is_damaged() {
     for sql in [
-        "UPDATE grants SET view = 'planted' WHERE id = ?",
-        "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = ?",
+        "UPDATE grants SET view = 'planted' WHERE id = $1",
+        "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = $1",
     ] {
         let (broker, key, [first, second]) = two_of_one_agent().await;
         let damaged = grant(&broker, &first).await;
@@ -77,7 +77,7 @@ async fn an_agent_gets_its_other_grants_when_one_is_damaged() {
 async fn an_agent_sees_a_grant_whose_request_cannot_be_found() {
     let (broker, key, [first, _]) = two_of_one_agent().await;
     let damaged = grant(&broker, &first).await;
-    let sql = "UPDATE grants SET request_id = 'planted' WHERE id = ?";
+    let sql = "UPDATE grants SET request_id = 'planted' WHERE id = $1";
     damage(&broker, sql, &damaged).await;
     let grants = listed(&broker, &key, "/v1/grants", "grant_id").await;
     assert_eq!(grants, [json!(damaged)]);
@@ -86,9 +86,9 @@ async fn an_agent_sees_a_grant_whose_request_cannot_be_found() {
 #[tokio::test]
 async fn an_agent_gets_its_other_pending_requests_when_one_is_damaged() {
     for sql in [
-        "UPDATE requests SET body = 'planted' WHERE id = ?",
-        "UPDATE requests SET fingerprint = 'planted' WHERE id = ?",
-        "UPDATE requests SET expires_at = 'planted' WHERE id = ?",
+        "UPDATE requests SET body = 'planted' WHERE id = $1",
+        "UPDATE requests SET fingerprint = 'planted' WHERE id = $1",
+        "UPDATE requests SET expires_at = 9223372036854775807 WHERE id = $1",
     ] {
         let (broker, key, [(damaged, _), (good, _)]) = two_of_one_agent().await;
         damage(&broker, sql, damaged.as_str()).await;
@@ -126,10 +126,10 @@ async fn a_damaged_grant_refuses_no_other_relay_login() {
 
     for sql in [
         // First in the list, so that it is met before the other one.
-        "UPDATE grants SET not_after = not_after + 1 WHERE id = ?",
+        "UPDATE grants SET not_after = not_after + 1 WHERE id = $1",
         "UPDATE requests SET body = '{}'
-         WHERE id = (SELECT request_id FROM grants WHERE id = ?)",
-        "UPDATE grants SET view = 'planted' WHERE id = ?",
+                 WHERE id = (SELECT request_id FROM grants WHERE id = $1)",
+        "UPDATE grants SET view = 'planted' WHERE id = $1",
     ] {
         damage(&broker, sql, &damaged).await;
         let admitted = requests.active_relay_grant(&nas, &good_key).await.unwrap();
@@ -144,7 +144,7 @@ async fn a_damaged_grant_refuses_no_other_relay_login() {
 #[tokio::test]
 async fn the_sweep_expires_a_request_with_a_damaged_id_and_the_others() {
     let (broker, [(damaged, _), (good, _)]) = two_pending().await;
-    let sql = "UPDATE requests SET id = 'planted' WHERE id = ?";
+    let sql = "UPDATE requests SET id = 'planted' WHERE id = $1";
     damage(&broker, sql, damaged.as_str()).await;
     broker.clock.advance(600);
     let requests = &broker.state().requests;
@@ -175,7 +175,7 @@ async fn the_start_names_a_damaged_rule_and_the_way_out() {
         let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
         let request = TestBroker::pi_request("Check backups", Window::M15);
         let (_, rule) = enable(&broker, &key, &request).await;
-        let sql = "UPDATE automatic_rule_versions SET scope = 'planted' WHERE rule_id = ?";
+        let sql = "UPDATE automatic_rule_versions SET scope = 'planted' WHERE rule_id = $1";
         damage(&broker, sql, rule.as_str()).await;
 
         let requests = &broker.state().requests;
@@ -203,8 +203,8 @@ async fn the_start_names_a_damaged_rule_and_the_way_out() {
 #[tokio::test]
 async fn a_rule_gives_no_signing_beside_a_damaged_live_grant() {
     for sql in [
-        "UPDATE grants SET view = 'planted' WHERE id = ?",
-        "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = ?",
+        "UPDATE grants SET view = 'planted' WHERE id = $1",
+        "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = $1",
     ] {
         let broker = TestBroker::new().await;
         let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
@@ -239,7 +239,7 @@ async fn a_damaged_rule_gives_nothing_and_keeps_no_other_from_being_added() {
     let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
     let ssh = || TestBroker::pi_request("Check backups", Window::M15);
     let (_, rule) = enable(&broker, &key, &ssh()).await;
-    let sql = "UPDATE automatic_rule_versions SET scope = 'planted' WHERE rule_id = ?";
+    let sql = "UPDATE automatic_rule_versions SET scope = 'planted' WHERE rule_id = $1";
     damage(&broker, sql, rule.as_str()).await;
 
     let signing = TestBroker::commit_signing_request("Sign commits", Window::M15);
@@ -255,7 +255,7 @@ async fn a_damaged_rule_gives_nothing_and_keeps_no_other_from_being_added() {
         .revoke_agent(&"gone".parse().unwrap())
         .await
         .unwrap();
-    let sql = "UPDATE automatic_rules SET agent = 'gone' WHERE id = ?";
+    let sql = "UPDATE automatic_rules SET agent = 'gone' WHERE id = $1";
     damage(&broker, sql, rule.as_str()).await;
     requests.configure_github_file(None).await.unwrap();
     assert_eq!(create(&broker, &key, &ssh()).await.automatic, None);
@@ -269,8 +269,8 @@ async fn the_start_repeats_no_damaged_agent_name_of_a_rule() {
     let request = TestBroker::pi_request("Check backups", Window::M15);
     let (_, rule) = enable(&broker, &key, &request).await;
     for sql in [
-        "UPDATE automatic_rule_versions SET scope = 'planted' WHERE rule_id = ?",
-        "UPDATE automatic_rules SET agent = 'planted text' WHERE id = ?",
+        "UPDATE automatic_rule_versions SET scope = 'planted' WHERE rule_id = $1",
+        "UPDATE automatic_rules SET agent = 'planted text' WHERE id = $1",
     ] {
         damage(&broker, sql, rule.as_str()).await;
     }

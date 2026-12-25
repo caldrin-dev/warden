@@ -354,7 +354,7 @@ async fn less_privileged_grant_approved_during_mint_withholds_the_token() {
     let last = refused.last().expect("a refusal entry");
     assert_eq!(last["grant_id"], held.as_str());
     assert_eq!(last["reason"], OTHER_GRANT_APPLIES, "{last}");
-    let revoked_at: Option<i64> = sqlx::query_scalar("SELECT revoked_at FROM grants WHERE id = ?")
+    let revoked_at: Option<i64> = sqlx::query_scalar("SELECT revoked_at FROM grants WHERE id = $1")
         .bind(held.as_str())
         .fetch_one(&broker.state().pool)
         .await
@@ -402,10 +402,10 @@ async fn warden_47s_a_valid_permission_cannot_be_reclassified_after_approval() {
     // The full set still covers this value. Only the original request tells
     // us that actions:write, not contents:write, was an extra.
     for mutation in [
-        "UPDATE grants SET view = json_set(view,'$.access.extra_permissions','contents:write,metadata:read') WHERE id = ?",
-        "DELETE FROM github_permissions WHERE request_id = (SELECT request_id FROM grants WHERE id = ?)",
+        "UPDATE grants SET view = json_set(view,'$.access.extra_permissions','contents:write,metadata:read') WHERE id = $1",
+        "DELETE FROM github_permissions WHERE request_id = (SELECT request_id FROM grants WHERE id = $1)",
     ] {
-        let original: String = sqlx::query_scalar("SELECT view FROM grants WHERE id = ?")
+        let original: String = sqlx::query_scalar("SELECT view FROM grants WHERE id = $1")
             .bind(&grant)
             .fetch_one(&broker.state().pool)
             .await
@@ -431,7 +431,7 @@ async fn warden_47s_a_valid_permission_cannot_be_reclassified_after_approval() {
             "{mutation}"
         );
         assert_eq!(upstream.received().len(), before);
-        sqlx::query("UPDATE grants SET view = ? WHERE id = ?")
+        sqlx::query("UPDATE grants SET view = $1 WHERE id = $2")
             .bind(original)
             .bind(&grant)
             .execute(&broker.state().pool)
@@ -444,14 +444,14 @@ async fn warden_47s_a_valid_permission_cannot_be_reclassified_after_approval() {
 async fn unreadable_grant_permissions_refuse() {
     let (broker, key, upstream, _, sensitive) = everyday_and_sensitive().await;
     let pool = &broker.state().pool;
-    let view: String = sqlx::query_scalar("SELECT view FROM grants WHERE id = ?")
+    let view: String = sqlx::query_scalar("SELECT view FROM grants WHERE id = $1")
         .bind(sensitive.as_str())
         .fetch_one(pool)
         .await
         .unwrap();
     let newer = view.replace("workflows:write", "new_thing:write,workflows:write");
     assert_ne!(newer, view);
-    sqlx::query("UPDATE grants SET view = ? WHERE id = ?")
+    sqlx::query("UPDATE grants SET view = $1 WHERE id = $2")
         .bind(newer)
         .bind(sensitive.as_str())
         .execute(pool)
@@ -480,7 +480,7 @@ async fn unreadable_grant_extras_refuse() {
     // the extras can refuse.
     sqlx::query(
         "UPDATE grants SET view = json_set(view, '$.access.extra_permissions', \
-         'new_thing:write,workflows:write') WHERE id = ?",
+                 'new_thing:write,workflows:write') WHERE id = $1",
     )
     .bind(sensitive.as_str())
     .execute(&broker.state().pool)
@@ -508,8 +508,8 @@ async fn unreadable_grant_extras_refuse() {
 #[tokio::test]
 async fn a_damaged_grant_refuses_its_agents_mints_until_it_is_revoked() {
     for sql in [
-        "UPDATE grants SET view = 'planted' WHERE id = ?",
-        "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = ?",
+        "UPDATE grants SET view = 'planted' WHERE id = $1",
+        "UPDATE grants SET view = json_set(view, '$.access.kind', 'planted') WHERE id = $1",
     ] {
         let (broker, key, upstream, everyday, _) = everyday_and_sensitive().await;
         let helper = broker.add_agent("helper").await;

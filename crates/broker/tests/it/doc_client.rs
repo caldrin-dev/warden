@@ -105,6 +105,7 @@ impl Session {
             .arg(self.dir.join("warden-call"))
             .args(args)
             .env_clear()
+            .envs(warden_broker::testkit::postgres_env())
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(&self.dir)

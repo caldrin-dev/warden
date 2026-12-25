@@ -13,7 +13,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
-use sqlx::{Row as _, SqliteExecutor, SqlitePool};
+use sqlx::{PgExecutor, PgPool, Row as _};
 use ssh_key::PublicKey;
 use warden_broker_proto::AgentName;
 use warden_broker_proto::signing::{SigningKeyError, SigningPublicKey};
@@ -314,7 +314,7 @@ impl std::str::FromStr for DeviceRead {
 /// # Errors
 /// Refuses reused names, audit failure and database errors.
 pub async fn add_device(
-    pool: &SqlitePool,
+    pool: &PgPool,
     audit: &AuditLog,
     name: &AgentName,
 ) -> Result<(), AgentError> {
@@ -326,7 +326,7 @@ pub async fn add_device(
 /// # Errors
 /// As for [`add_device`]. Duplicate entries abort the entire enrolment.
 pub async fn add_device_with_reads(
-    pool: &SqlitePool,
+    pool: &PgPool,
     audit: &AuditLog,
     name: &AgentName,
     reads: &[DeviceRead],
@@ -346,12 +346,13 @@ pub async fn add_device_with_reads(
     .await?;
     let applied = async {
         let mut tx = begin(pool).await?;
-        let result = sqlx::query("INSERT INTO agents(name, key_hash, created_at) VALUES (?, ?, ?)")
-            .bind(name.as_str())
-            .bind(format!("device:{name}"))
-            .bind(created_at()?)
-            .execute(&mut *tx)
-            .await;
+        let result =
+            sqlx::query("INSERT INTO agents(name, key_hash, created_at) VALUES ($1, $2, $3)")
+                .bind(name.as_str())
+                .bind(format!("device:{name}"))
+                .bind(created_at()?)
+                .execute(&mut *tx)
+                .await;
         match result {
             Ok(_) => {}
             Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
@@ -360,7 +361,7 @@ pub async fn add_device_with_reads(
             Err(e) => return Err(e.into()),
         }
         for DeviceRead(secret, url) in reads {
-            sqlx::query("INSERT INTO device_reads(agent, secret, url) VALUES (?,?,?)")
+            sqlx::query("INSERT INTO device_reads(agent, secret, url) VALUES ($1,$2,$3)")
                 .bind(name.as_str())
                 .bind(secret.as_str())
                 .bind(url)
@@ -382,10 +383,10 @@ pub async fn add_device_with_reads(
 /// [`AgentError::AlreadyExists`] if the name is taken, even by a revoked
 /// agent; [`AgentError::Db`] on database failure; [`AgentError::Random`] if
 /// no randomness is available.
-pub async fn add(pool: &SqlitePool, name: &AgentName) -> Result<AgentKey, AgentError> {
+pub async fn add(pool: &PgPool, name: &AgentName) -> Result<AgentKey, AgentError> {
     let key = AgentKey::generate()?;
     let result = sqlx::query(
-        "INSERT INTO agents (name, auth_kind, key_hash, created_at) VALUES (?, 'bearer', ?, ?)",
+        "INSERT INTO agents (name, auth_kind, key_hash, created_at) VALUES ($1, 'bearer', $2, $3)",
     )
     .bind(name.as_str())
     .bind(key_hash(key.expose()))
@@ -408,7 +409,7 @@ pub async fn add(pool: &SqlitePool, name: &AgentName) -> Result<AgentKey, AgentE
 /// (the agent is revoked); [`AgentError::UnauditedNotRevoked`] if revoking it
 /// failed too.
 pub async fn add_audited(
-    pool: &SqlitePool,
+    pool: &PgPool,
     audit: &AuditLog,
     name: &AgentName,
 ) -> Result<AgentKey, AgentError> {
@@ -431,12 +432,12 @@ pub async fn add_audited(
 /// The agent other than `name` that has registered `key`, if any. Revoked
 /// agents keep their key, so they count.
 async fn other_key_owner(
-    tx: &mut sqlx::SqliteConnection,
+    tx: &mut sqlx::PgConnection,
     name: &AgentName,
     key: &AgentPublicKey,
 ) -> Result<Option<AgentName>, AgentError> {
     let owner: Option<String> =
-        sqlx::query_scalar("SELECT name FROM agents WHERE key_fingerprint = ? AND name <> ?")
+        sqlx::query_scalar("SELECT name FROM agents WHERE key_fingerprint = $1 AND name <> $2")
             .bind(key.fingerprint())
             .bind(name.as_str())
             .fetch_optional(tx)
@@ -459,7 +460,7 @@ async fn other_key_owner(
 /// [`AgentError::Audit`] if the audit log could not be written (nothing is
 /// created); [`AgentError::Db`] on database failure.
 pub async fn add_key_audited(
-    pool: &SqlitePool,
+    pool: &PgPool,
     audit: &AuditLog,
     name: &AgentName,
     key: &AgentPublicKey,
@@ -469,7 +470,7 @@ pub async fn add_key_audited(
     if let Some(owner) = other_key_owner(&mut conn, name, key).await? {
         return Err(AgentError::KeyInUse(owner));
     }
-    let taken = sqlx::query("SELECT 1 FROM agents WHERE name = ?")
+    let taken = sqlx::query("SELECT 1 FROM agents WHERE name = $1")
         .bind(name.as_str())
         .fetch_optional(&mut *conn)
         .await?;
@@ -495,7 +496,7 @@ pub async fn add_key_audited(
         }
         let inserted = sqlx::query(
             "INSERT INTO agents (name, auth_kind, public_key, key_fingerprint, created_at) \
-             VALUES (?, 'ssh-key', ?, ?, ?)",
+                         VALUES ($1, 'ssh-key', $2, $3, $4)",
         )
         .bind(name.as_str())
         .bind(key.openssh())
@@ -530,7 +531,7 @@ pub async fn add_key_audited(
 /// [`AgentError::Audit`] if the audit log could not be written (nothing is
 /// changed); [`AgentError::Db`] on database failure.
 pub async fn set_key_audited(
-    pool: &SqlitePool,
+    pool: &PgPool,
     audit: &AuditLog,
     name: &AgentName,
     key: &AgentPublicKey,
@@ -549,8 +550,8 @@ pub async fn set_key_audited(
         let mut tx = begin(pool).await?;
         check_can_set_key(&mut tx, name, key).await?;
         sqlx::query(
-            "UPDATE agents SET auth_kind = 'ssh-key', key_hash = NULL, public_key = ?, \
-             key_fingerprint = ? WHERE name = ?",
+            "UPDATE agents SET auth_kind = 'ssh-key', key_hash = NULL, public_key = $1, \
+                         key_fingerprint = $2 WHERE name = $3",
         )
         .bind(key.openssh())
         .bind(key.fingerprint())
@@ -568,12 +569,12 @@ pub async fn set_key_audited(
 /// Refuse switching agent `name` to `key` if it does not exist or is revoked, or
 /// if another agent has the key.
 async fn check_can_set_key(
-    conn: &mut sqlx::SqliteConnection,
+    conn: &mut sqlx::PgConnection,
     name: &AgentName,
     key: &AgentPublicKey,
 ) -> Result<(), AgentError> {
     let revoked_at: Option<(Option<i64>, String)> =
-        sqlx::query_as("SELECT revoked_at, auth_kind FROM agent_identities WHERE name = ?")
+        sqlx::query_as("SELECT revoked_at, auth_kind FROM agent_identities WHERE name = $1")
             .bind(name.as_str())
             .fetch_optional(&mut *conn)
             .await?;
@@ -596,9 +597,9 @@ async fn check_can_set_key(
 ///
 /// [`AgentError::Unknown`] if no agent has this key, [`AgentError::Revoked`]
 /// if its agent is revoked.
-pub async fn authenticate(pool: &SqlitePool, presented: &str) -> Result<AgentName, AgentError> {
+pub async fn authenticate(pool: &PgPool, presented: &str) -> Result<AgentName, AgentError> {
     let row = sqlx::query(
-        "SELECT name, revoked_at FROM agents WHERE auth_kind = 'bearer' AND key_hash = ?",
+        "SELECT name, revoked_at FROM agents WHERE auth_kind = 'bearer' AND key_hash = $1",
     )
     .bind(key_hash(presented))
     .fetch_optional(pool)
@@ -621,12 +622,12 @@ pub async fn authenticate(pool: &SqlitePool, presented: &str) -> Result<AgentNam
 /// if its agent is revoked; [`AgentError::Db`] on database failure or a stored
 /// name or key that does not parse.
 pub async fn signer(
-    pool: &SqlitePool,
+    pool: &PgPool,
     fingerprint: &str,
 ) -> Result<(AgentName, PublicKey), AgentError> {
     let row = sqlx::query(
         "SELECT name, revoked_at, public_key FROM agents \
-         WHERE auth_kind = 'ssh-key' AND key_fingerprint = ?",
+                 WHERE auth_kind = 'ssh-key' AND key_fingerprint = $1",
     )
     .bind(fingerprint)
     .fetch_optional(pool)
@@ -650,7 +651,7 @@ pub async fn signer(
 /// # Errors
 ///
 /// Fails on database error or a stored name that does not validate.
-pub async fn list(pool: &SqlitePool) -> Result<Vec<AgentInfo>, AgentError> {
+pub async fn list(pool: &PgPool) -> Result<Vec<AgentInfo>, AgentError> {
     let rows = sqlx::query(
         "SELECT name, created_at, revoked_at, auth_kind, key_fingerprint FROM agent_identities \
          ORDER BY created_at, name",
@@ -683,10 +684,10 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<AgentInfo>, AgentError> {
 /// [`AgentError::Unknown`] if no such agent exists.
 pub async fn revoke<'e, E>(executor: E, name: &AgentName, now: i64) -> Result<(), AgentError>
 where
-    E: SqliteExecutor<'e>,
+    E: PgExecutor<'e>,
 {
     let result =
-        sqlx::query("UPDATE agents SET revoked_at = COALESCE(revoked_at, ?) WHERE name = ?")
+        sqlx::query("UPDATE agents SET revoked_at = COALESCE(revoked_at, $1) WHERE name = $2")
             .bind(now)
             .bind(name.as_str())
             .execute(executor)

@@ -40,7 +40,10 @@ proxy is not supported for these connections.
 
 | Variable | Meaning |
 |----------|---------|
-| `WARDEN_DB_PATH` | The SQLite database, for example `/data/warden.db`. |
+| `WARDEN_DB_PATH` | Private deployment marker, for example `/data/warden.marker`. Create it with `init-database` or the [offline importer](postgres.md). |
+| `PGHOST`, `PGDATABASE`, `PGUSER` | PostgreSQL DNS name or absolute private socket directory, database and login. Set these on the broker and its administrative commands. |
+| `PGSSLROOTCERT` | Absolute CA bundle path required for network connections. See [managed PostgreSQL](postgres.md) for TLS trust and client authentication. |
+| `WARDEN_CATALOG_REVISION` | Required for Connect. Approved SHA-256 digest printed by `stage-catalog`. |
 | `WARDEN_AUDIT_PATH` | The audit log, for example `/data/audit.jsonl`. |
 | `WARDEN_PUBLIC_URL` | The approval UI's URL: `https`, a domain name (not an IP address), no path, query or credentials. Its host is the WebAuthn relying party: changing it invalidates every enrolled passkey. Notifications link to it. |
 | `WARDEN_OWNER_LOGIN` | The owner's Tailscale login (as Tailscale Serve reports it in `Tailscale-User-Login`). Only this login may use the approval UI or a bearer agent key. |
@@ -204,7 +207,7 @@ systemd service, see [Server commands](deployment-systemd.md#7-server-commands)
 there.
 
 The commands that list or change agents, controllers or passkeys, `enroll` and `audit accept`
-need the database that the server creates when it first starts.
+need an initialized PostgreSQL deployment and its marker.
 
 | Command | What it does | Needs |
 |---------|--------------|-------|
@@ -296,8 +299,7 @@ deployment exits 7 with `--strict`.
 What doctor does and does not do:
 
 - **It is read-only by default.** It creates and migrates nothing, and opens
-  the database read-only. The one exception is outside warden's control: on a
-  database in WAL mode, SQLite may create the `-shm` file that readers share.
+  PostgreSQL in a read-only session.
   Its reads of the vault, the CA item included, appear in 1Password's usage
   reports like any other. With the local backend, it reads the same files by
   the same rules as the server, and audits no refusal.
@@ -356,7 +358,7 @@ on a private network. Any other scheme is refused.
 
 | Path (default) | Holds |
 |----------------|-------|
-| `WARDEN_DB_PATH` (with `-wal` and `-shm` files) | Requests, grants, agents, passkeys, enrollment codes, nonces. SQLite in WAL mode. |
+| PostgreSQL and `WARDEN_DB_PATH` | All broker tables, including the credential catalog. The marker identifies the deployment. |
 | `WARDEN_AUDIT_PATH` | The audit log: one JSON object per line, each with the hash of the previous one. Every entry is also logged on stdout. Do not rotate, truncate or replace it while warden runs: see [Archive the audit log](deployment.md#archive-the-audit-log). |
 | `/data/audience` | The audience id. |
 | `/data/relay_host_ed25519` | The relay's host key. |

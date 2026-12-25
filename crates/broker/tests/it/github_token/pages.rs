@@ -21,7 +21,7 @@ async fn a_request_beside_a_damaged_grant_can_be_denied_on_its_page() {
         TestBroker::github_token_request("push more", Window::D7, &["example-owner/other-repo"]);
     let (created, token) = broker.create_request("bot", request).await;
     let pool = &broker.state().pool;
-    sqlx::query("UPDATE grants SET view = 'planted' WHERE id = ?")
+    sqlx::query("UPDATE grants SET view = 'planted' WHERE id = $1")
         .bind(&damaged)
         .execute(pool)
         .await
@@ -39,7 +39,7 @@ async fn a_request_beside_a_damaged_grant_can_be_denied_on_its_page() {
     let denied = broker.deny(&token).await;
     assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
     assert_eq!(denied.json()["message"], "Denied.");
-    let stored: String = sqlx::query_scalar("SELECT status FROM requests WHERE id = ?")
+    let stored: String = sqlx::query_scalar("SELECT status FROM requests WHERE id = $1")
         .bind(created.id.as_str())
         .fetch_one(pool)
         .await
@@ -49,7 +49,7 @@ async fn a_request_beside_a_damaged_grant_can_be_denied_on_its_page() {
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert_eq!(entries[0]["id"], json!(created.id));
     let active: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM grants WHERE id = ? AND revoked_at IS NULL")
+        sqlx::query_scalar("SELECT count(*) FROM grants WHERE id = $1 AND revoked_at IS NULL")
             .bind(&damaged)
             .fetch_one(pool)
             .await

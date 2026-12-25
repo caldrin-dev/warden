@@ -548,14 +548,14 @@ async fn an_answer_is_withheld_when_its_entry_cannot_be_written() {
 async fn a_damaged_grant_sends_nothing() {
     let s = setup().await;
     let pool = &s.broker.state().pool;
-    let view: String = sqlx::query_scalar("SELECT view FROM grants WHERE id = ?")
+    let view: String = sqlx::query_scalar("SELECT view FROM grants WHERE id = $1")
         .bind(s.grant.as_str())
         .fetch_one(pool)
         .await
         .unwrap();
     let damaged = view.replace(r#""GET""#, r#""NOT A METHOD""#);
     assert_ne!(damaged, view);
-    sqlx::query("UPDATE grants SET view = ? WHERE id = ?")
+    sqlx::query("UPDATE grants SET view = $1 WHERE id = $2")
         .bind(damaged)
         .bind(s.grant.as_str())
         .execute(pool)

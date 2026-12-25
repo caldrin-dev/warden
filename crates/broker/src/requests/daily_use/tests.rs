@@ -56,13 +56,13 @@ async fn open(dir: &Path, clock: Arc<ManualClock>, notifier: Arc<dyn Notifier>) 
 /// A bare grant row: its request and agent do not matter here.
 async fn grant(requests: &Requests, id: &str) -> Id {
     let mut conn = requests.pool.acquire().await.unwrap();
-    sqlx::query("PRAGMA foreign_keys = OFF")
+    sqlx::query("SET session_replication_role = replica")
         .execute(&mut *conn)
         .await
         .unwrap();
     sqlx::query(
         "INSERT INTO grants (id, request_id, agent, window_secs, not_before, not_after, view) \
-         VALUES (?, ?, 'a', 900, 0, 9999999999, '{}')",
+                 VALUES ($1, $2, 'a', 900, 0, 9999999999, '{}')",
     )
     .bind(id)
     .bind(format!("r{}", &id[1..]))

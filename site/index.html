@@ -129,7 +129,7 @@
     <ol class="flow">
       <li class="step half">
         <h3>The agent asks</h3>
-        <p>It names the access, the window and the goal, then waits. warden checks the request against your policy, in a 1Password vault in the recommended setup. Without <code class="nb">--methods</code>, an API request is read-only.</p>
+        <p>It names the access, the window and the goal, then waits. warden checks the request against your policy, in the PostgreSQL catalog. Without <code class="nb">--methods</code>, an API request is read-only.</p>
         <figure class="cmd">
           <figcaption>On the agent's machine</figcaption>
 <pre><code>warden request api home-api \
@@ -270,7 +270,7 @@
         <h3><svg class="ico" width="20" height="20" aria-hidden="true"><use href="#i-warn"/></svg>What warden does not protect against</h3>
         <ul class="plain">
           <li><strong>Whoever controls the warden host.</strong> Root there can read the CA key and relay credentials (and every secret, with the local backend), rewrite the database and audit log, and issue grants. Keep the host as locked down as the most sensitive thing it reaches.</li>
-          <li><strong>Whoever controls the 1Password vault.</strong> The vault decides what warden may hand out and where secrets may go.</li>
+          <li><strong>The catalog operator and database administrators.</strong> They control policy and authorization records. The vault supplies credential values.</li>
           <li><strong>A compromised agent machine, within its approvals.</strong> Code running as the agent's OS user can make requests and use its active grants. A copied agent key works until you revoke the agent, though it cannot approve anything.</li>
           <li><strong>A grant used for another task.</strong> Grants are not tied to a task, so everything running as that OS user can use them (<a href="https://github.com/caldrin-dev/warden/issues/49">#49</a>).</li>
           <li><strong>A misleading goal you approve.</strong> warden shows the goal, the scope and a fingerprint. It cannot judge whether the goal is honest.</li>

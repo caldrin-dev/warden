@@ -30,7 +30,7 @@ fn error(response: &warden_broker::testkit::TestResponse) -> String {
 }
 
 async fn claimed(h: &Harness, grant: &Id) -> bool {
-    let row = sqlx::query("SELECT tag_claimed_at FROM release_steps WHERE grant_id = ?")
+    let row = sqlx::query("SELECT tag_claimed_at FROM release_steps WHERE grant_id = $1")
         .bind(grant.as_str())
         .fetch_one(&h.broker.state().pool)
         .await
@@ -193,7 +193,7 @@ async fn tag_step_refuses_when_key_changed() {
 async fn tag_step_refuses_after_revocation() {
     let h = harness(Shape::Everything).await;
     let release = approved(&h).await;
-    sqlx::query("UPDATE grants SET revoked_at = ? WHERE id = ?")
+    sqlx::query("UPDATE grants SET revoked_at = $1 WHERE id = $2")
         .bind(NOW)
         .bind(release.grant_id().as_str())
         .execute(&h.broker.state().pool)

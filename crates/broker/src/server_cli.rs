@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tracing_subscriber::EnvFilter;
 use warden_broker_proto::AgentName;
 use warden_broker_proto::output::{self, Log, Stream, eprintln, println};
@@ -123,7 +123,7 @@ pub fn show_key(name: &AgentName, key: &str) -> Result<()> {
 ///
 /// # Errors
 /// The log cannot be opened, does not verify or does not hold that entry.
-pub async fn open_audit(path: &Path, pool: &SqlitePool) -> Result<AuditLog> {
+pub async fn open_audit(path: &Path, pool: &PgPool) -> Result<AuditLog> {
     AuditLog::open_with_database(path, pool)
         .await
         .with_context(|| format!("opening audit log {}", path.display()))
@@ -195,18 +195,12 @@ pub async fn open_database_or_tell(
     teller: Teller<'_>,
     pause: impl AsyncFn(Wait),
     elapsed: impl Fn() -> Duration,
-) -> Result<SqlitePool> {
+) -> Result<PgPool> {
     let mut tell_at = DATABASE_PATIENCE;
-    let mut first = true;
     let mut directory = None;
     loop {
         directory = Some(check_directories(config, directory.as_ref()).await?);
-        let opened = if first {
-            store::open(&config.db_path).await
-        } else {
-            store::open_existing(&config.db_path).await
-        };
-        first = false;
+        let opened = store::open_existing(&config.db_path).await;
         let e = match opened {
             Err(e) if store::may_open_later(&e) => e,
             done => return done,
@@ -252,7 +246,7 @@ pub async fn open_database_or_tell(
 /// As for [`open_audit`], or the directory cannot be used.
 pub async fn open_audit_or_tell(
     path: &Path,
-    pool: &SqlitePool,
+    pool: &PgPool,
     teller: Teller<'_>,
     pause: impl AsyncFn(Wait),
 ) -> Result<AuditLog> {
@@ -288,7 +282,7 @@ pub async fn open_audit_or_tell(
     }
 }
 
-async fn open_audit_for_server(path: &Path, pool: &SqlitePool) -> Result<AuditLog> {
+async fn open_audit_for_server(path: &Path, pool: &PgPool) -> Result<AuditLog> {
     private_files::check_directories(&[path]).await?;
     open_audit(path, pool).await
 }
@@ -299,7 +293,7 @@ async fn open_audit_for_server(path: &Path, pool: &SqlitePool) -> Result<AuditLo
 ///
 /// # Errors
 /// Nothing was accepted, for the reason given.
-pub async fn accept_audit(path: &Path, pool: &SqlitePool, last_entry: Option<u64>) -> Result<()> {
+pub async fn accept_audit(path: &Path, pool: &PgPool, last_entry: Option<u64>) -> Result<()> {
     let standing = AuditLog::standing(path, pool).await.with_context(|| {
         format!(
             "checking {}: a log that does not verify cannot be accepted, so move it away, keep \
@@ -356,7 +350,7 @@ pub async fn accept_audit(path: &Path, pool: &SqlitePool, last_entry: Option<u64
 /// process with status 1. A running server writes those entries once the log
 /// works.
 pub async fn record_revocation(
-    pool: &SqlitePool,
+    pool: &PgPool,
     audit_path: Result<std::path::PathBuf>,
     entries: &StoredEntries,
     subject: &str,

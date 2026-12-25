@@ -56,7 +56,7 @@ async fn a_request_changed_during_the_ceremony_is_not_approved() {
     } else {
         "0000-0000-0000"
     };
-    sqlx::query("UPDATE requests SET fingerprint = ? WHERE id = ?")
+    sqlx::query("UPDATE requests SET fingerprint = $1 WHERE id = $2")
         .bind(another)
         .bind(created.id.as_str())
         .execute(&broker.state().pool)

@@ -1,7 +1,7 @@
 //! The rules as the owner's pages list them, also when the database is damaged.
 
 use sqlx::Row as _;
-use sqlx::sqlite::SqliteRow;
+use sqlx::postgres::PgRow;
 use warden_broker_proto::{AgentName, Id};
 
 use super::{RequestError, Requests, Rule, parse};
@@ -26,7 +26,7 @@ pub(crate) struct UnreadableRule {
 }
 
 impl UnreadableRule {
-    fn of(row: &SqliteRow) -> Self {
+    fn of(row: &PgRow) -> Self {
         Self {
             id: parse(row, "id").ok(),
             agent: parse(row, "agent").ok(),

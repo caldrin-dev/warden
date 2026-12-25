@@ -2,8 +2,8 @@
 //! before it is written, stored with the grant, compared with the grant at each use, and
 //! read back to tell the agent what it did not get.
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row as _, SqliteConnection};
+use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::github_permissions::{Permission, PermissionSet};
 use warden_broker_proto::github_token::GrantScope;
 use warden_broker_proto::release::RepoName;
@@ -119,7 +119,7 @@ impl Requests {
     /// What GitHub token request `id` asked for, read again from what is stored.
     async fn asked(&self, id: &Id) -> Result<Asked, RequestError> {
         let row =
-            sqlx::query("SELECT body, accepts_partial = 1 AS partial FROM requests WHERE id = ?")
+            sqlx::query("SELECT body, accepts_partial = 1 AS partial FROM requests WHERE id = $1")
                 .bind(id.as_str())
                 .fetch_one(&self.pool)
                 .await?;
@@ -138,7 +138,7 @@ impl Requests {
 
     /// What request `id` asked for, as stored.
     async fn access_of(&self, id: &Id) -> Result<Access, RequestError> {
-        let body: String = sqlx::query_scalar("SELECT body FROM requests WHERE id = ?")
+        let body: String = sqlx::query_scalar("SELECT body FROM requests WHERE id = $1")
             .bind(id.as_str())
             .fetch_one(&self.pool)
             .await?;
@@ -208,7 +208,7 @@ impl Requests {
 /// Store what was left out of request `id`, if anything was, in the transaction that
 /// stores its grant.
 pub(super) async fn store(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     id: &Id,
     checked: Option<&Checked>,
 ) -> Result<(), RequestError> {
@@ -218,7 +218,7 @@ pub(super) async fn store(
     let repository_ids = row.repository_ids.as_ref();
     sqlx::query(
         "INSERT INTO trimmed_approvals \
-         (request_id, permissions, extras, repository_ids, withheld) VALUES (?, ?, ?, ?, ?)",
+                 (request_id, permissions, extras, repository_ids, withheld) VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(id.as_str())
     .bind(&row.permissions)
@@ -254,7 +254,7 @@ pub(super) use approved_part;
 /// [`RequestError::Corrupt`] for a grant that is not what was approved, or a record that
 /// is not what this module writes for that grant.
 pub(super) fn validate(
-    row: &SqliteRow,
+    row: &PgRow,
     grant: &GithubTokenGrant,
     permissions: Option<&str>,
     extras: Option<&str>,
@@ -315,7 +315,7 @@ pub(super) fn validate(
 ///
 /// # Errors
 /// [`RequestError::Corrupt`] when any of it is not what this version writes.
-pub(super) fn never_granted(row: &SqliteRow) -> Result<Vec<Permission>, RequestError> {
+pub(super) fn never_granted(row: &PgRow) -> Result<Vec<Permission>, RequestError> {
     let text = |column: &str| row.try_get::<Option<String>, _>(column);
     let mut never = Vec::new();
     if let Some(left_out) = text("approved_left_out")? {
@@ -340,7 +340,7 @@ pub(super) fn never_granted(row: &SqliteRow) -> Result<Vec<Permission>, RequestE
 ///
 /// # Errors
 /// [`RequestError::Encoding`] when the record does not parse.
-pub(super) fn repositories_left_out(row: &SqliteRow) -> Result<Vec<RepoName>, RequestError> {
+pub(super) fn repositories_left_out(row: &PgRow) -> Result<Vec<RepoName>, RequestError> {
     let Some(withheld) = row.try_get::<Option<String>, _>("trimmed_withheld")? else {
         return Ok(Vec::new());
     };
@@ -351,7 +351,7 @@ pub(super) fn repositories_left_out(row: &SqliteRow) -> Result<Vec<RepoName>, Re
 /// holds in its `withheld` column. It is never part of the stored grant: a rule can give
 /// the same grant to a later request, which lost nothing. An API grant is compared with
 /// that and with the request in the `body` column, if that can be read.
-pub(super) fn grant_told(row: &SqliteRow, view: &str) -> Result<GrantView, RequestError> {
+pub(super) fn grant_told(row: &PgRow, view: &str) -> Result<GrantView, RequestError> {
     let grant = GrantView {
         withheld: withheld(row)?.map(Box::new),
         ..serde_json::from_str(view)?
@@ -367,7 +367,7 @@ pub(super) fn grant_told(row: &SqliteRow, view: &str) -> Result<GrantView, Reque
 
 /// What the owner left out of a request, from the `withheld` column of `row`; `None` when
 /// nothing was.
-pub(super) fn withheld(row: &SqliteRow) -> Result<Option<Withheld>, RequestError> {
+pub(super) fn withheld(row: &PgRow) -> Result<Option<Withheld>, RequestError> {
     let stored: Option<String> = row.try_get("withheld")?;
     Ok(stored.map(|text| serde_json::from_str(&text)).transpose()?)
 }

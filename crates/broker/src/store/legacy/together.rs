@@ -85,7 +85,7 @@ mod tests {
     use tokio::task::JoinSet;
 
     use super::*;
-    use crate::store::{MIGRATIONS, may_open_later, open};
+    use crate::store::legacy::{MIGRATIONS, may_open_later, open};
 
     fn new_file(path: &Path) -> SqliteConnectOptions {
         SqliteConnectOptions::new()

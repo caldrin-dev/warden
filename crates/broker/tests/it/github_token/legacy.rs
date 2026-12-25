@@ -35,7 +35,7 @@ async fn startup_ends_unscoped_grants() {
         let pool = broker.state().pool.clone();
         let id = id.to_owned();
         async move {
-            sqlx::query_scalar::<_, String>("SELECT status FROM requests WHERE id = ?")
+            sqlx::query_scalar::<_, String>("SELECT status FROM requests WHERE id = $1")
                 .bind(id)
                 .fetch_one(&pool)
                 .await
@@ -43,7 +43,7 @@ async fn startup_ends_unscoped_grants() {
         }
     };
     assert_eq!(status(&pending).await, "expired");
-    let granted: String = sqlx::query_scalar("SELECT request_id FROM grants WHERE id = ?")
+    let granted: String = sqlx::query_scalar("SELECT request_id FROM grants WHERE id = $1")
         .bind(&grant)
         .fetch_one(&broker.state().pool)
         .await
@@ -80,9 +80,9 @@ async fn startup_on_an_unusable_clock_ends_unscoped_grants_too() {
 #[tokio::test]
 async fn startup_names_a_grant_or_request_that_is_not_json_and_ends_nothing() {
     for (damage, what) in [
-        ("UPDATE grants SET view = 'planted' WHERE id = ?", "grant"),
+        ("UPDATE grants SET view = 'planted' WHERE id = $1", "grant"),
         (
-            "UPDATE requests SET body = 'planted' WHERE id = ?",
+            "UPDATE requests SET body = 'planted' WHERE id = $1",
             "request",
         ),
     ] {
@@ -123,9 +123,9 @@ async fn startup_repeats_no_damaged_agent_name_and_passes_over_ended_grants() {
     let pool = &broker.state().pool;
     let mut conn = pool.acquire().await.unwrap();
     for damage in [
-        "PRAGMA foreign_keys = OFF",
+        "SET session_replication_role = replica",
         "UPDATE grants SET view = 'planted', agent = 'planted text'",
-        "PRAGMA foreign_keys = ON",
+        "SET session_replication_role = origin",
     ] {
         sqlx::query(damage).execute(&mut *conn).await.unwrap();
     }

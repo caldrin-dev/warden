@@ -3,9 +3,11 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::{ConnectOptions as _, PgConnection};
+use sqlx::PgConnection;
+use sqlx::postgres::PgPoolOptions;
 use zeroize::Zeroizing;
+
+mod edit;
 
 use super::{
     API_TAG, CA_TAG, COMMIT_SIGNING_TAG, GITHUB_APP_TAG, ItemSummary, ItemUrl, OnePasswordConnect,
@@ -47,12 +49,15 @@ struct Legacy {
     urls: Vec<ItemUrl>,
 }
 
-#[derive(PartialEq, Eq, Serialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Entry {
     vault: String,
     name: String,
     kind: String,
+    #[serde(deserialize_with = "edit::unique")]
     policy: BTreeMap<String, String>,
+    #[serde(deserialize_with = "edit::unique")]
     slots: BTreeMap<String, (String, String)>,
 }
 
@@ -336,7 +341,13 @@ impl Catalog {
             let bytes = client
                 .get_found(&["v1", "vaults", &entry.vault, "items", id], &[])
                 .await?
-                .ok_or_else(refused)?;
+                .ok_or_else(|| {
+                    if entry.kind == CA_TAG {
+                        PolicyError::Ca("bound CA item missing".into())
+                    } else {
+                        refused()
+                    }
+                })?;
             item = Item::decode(&bytes, &entry.vault, id)?;
             view.updated = item.updated.as_deref();
             for (label, (field_id, kind)) in &entry.slots {
@@ -362,6 +373,10 @@ impl Catalog {
         sqlx::raw_sql(include_str!("../../../postgres/0002_catalog.sql"))
             .execute(&mut *db)
             .await?;
+        self.write_rows(db).await
+    }
+
+    async fn write_rows(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
         for (id, e) in &self.0 {
             sqlx::query("INSERT INTO warden_catalog.entries(item_id,vault_id,kind,name,policy) VALUES($1,$2,$3,$4,$5::jsonb)")
                 .bind(id).bind(&e.vault).bind(&e.kind).bind(&e.name).bind(sqlx::types::Json(&e.policy))
@@ -376,6 +391,33 @@ impl Catalog {
 }
 
 impl OnePasswordConnect {
+    /// Load the independently approved catalog at startup. Discovery is for migration only.
+    ///
+    /// # Errors
+    /// The revision must identify a complete and usable catalog.
+    pub async fn configured(settings: &crate::config::ConnectSettings) -> Result<Self> {
+        let client = Self::for_diagnostics(settings).await?;
+        client
+            .validate_catalog()
+            .await
+            .map_err(|_| anyhow!("catalog credentials unavailable"))?;
+        Ok(client)
+    }
+
+    /// Doctor probes credentials individually after verifying the same pinned policy as serve.
+    pub(crate) async fn for_diagnostics(settings: &crate::config::ConnectSettings) -> Result<Self> {
+        let client = Self::new(
+            settings.url.clone(),
+            settings.token.clone(),
+            settings.vault.clone(),
+        )?;
+        let expected = settings
+            .revision
+            .as_ref()
+            .ok_or_else(|| anyhow!("missing WARDEN_CATALOG_REVISION"))?;
+        client.load_pinned(expected).await
+    }
+
     async fn inventory(&self) -> Result<(Catalog, BTreeMap<String, i64>)> {
         let vault = self.vault_id().await?;
         check_id(&vault)?;
@@ -456,7 +498,7 @@ impl OnePasswordConnect {
         Ok(())
     }
 
-    /// Stage the catalog on a private local PostgreSQL socket, without activating it.
+    /// Stage the catalog in PostgreSQL without activating it.
     ///
     /// # Errors
     /// Refuses changed inventories, invalid bindings or an existing catalog.
@@ -492,6 +534,12 @@ impl OnePasswordConnect {
             .map_err(|_| anyhow!("catalog readback failed"))?;
         ensure!(loaded == *catalog, "catalog readback mismatch");
         let digest = loaded.digest()?;
+        sqlx::query("INSERT INTO warden_catalog.changes(revision,changed) VALUES($1,$2)")
+            .bind(&digest)
+            .bind(catalog.0.keys().cloned().collect::<Vec<_>>())
+            .execute(&mut *tx)
+            .await
+            .map_err(err)?;
         if commit {
             tx.commit().await.map_err(err)?;
         } else {
@@ -504,7 +552,16 @@ impl OnePasswordConnect {
     ///
     /// # Errors
     /// Refuses an unrecognized policy revision or an unusable credential.
-    pub async fn with_catalog(mut self, expected: &str) -> Result<Self> {
+    pub async fn with_catalog(self, expected: &str) -> Result<Self> {
+        let client = self.load_pinned(expected).await?;
+        client
+            .validate_catalog()
+            .await
+            .map_err(|_| anyhow!("catalog credentials unavailable"))?;
+        Ok(client)
+    }
+
+    async fn load_pinned(mut self, expected: &str) -> Result<Self> {
         let pool = Self::catalog_pool().await?;
         let read = async {
             let mut tx = pool.begin().await?;
@@ -519,23 +576,11 @@ impl OnePasswordConnect {
         let catalog = read.map_err(|_| anyhow!("cannot read policy catalog"))?;
         ensure!(catalog.digest()? == expected, "unapproved policy revision");
         self.catalog = Some(Box::new(catalog));
-        self.validate_catalog()
-            .await
-            .map_err(|_| anyhow!("catalog credentials unavailable"))?;
         Ok(self)
     }
 
     async fn catalog_pool() -> Result<sqlx::PgPool> {
-        let socket = std::env::var_os("PGHOST")
-            .map(std::path::PathBuf::from)
-            .ok_or_else(|| anyhow!("missing PGHOST"))?;
-        let options = PgConnectOptions::new()
-            .socket(socket)
-            .disable_statement_logging();
-        ensure!(
-            options.get_socket().is_some_and(|p| p.is_absolute()),
-            "PGHOST must be a private Unix socket directory"
-        );
+        let options = crate::store::connection_options().await?;
         let err =
             |_| anyhow!("catalog database operation failed, check destination before retrying");
         let pool = PgPoolOptions::new()

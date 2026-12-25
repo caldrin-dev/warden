@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use warden_broker_proto::Id;
 
 use super::{KnownEntry, load};
@@ -14,17 +14,17 @@ fn event() -> AuditEvent {
     AuditEvent::Denied { id: Id::random() }
 }
 
-async fn setup(dir: &tempfile::TempDir) -> (SqlitePool, PathBuf) {
+async fn setup(dir: &tempfile::TempDir) -> (PgPool, PathBuf) {
     let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
     (pool, dir.path().join("audit.jsonl"))
 }
 
-async fn known_seq(pool: &SqlitePool) -> Option<u64> {
+async fn known_seq(pool: &PgPool) -> Option<u64> {
     load(pool).await.unwrap().map(|known| known.seq)
 }
 
-async fn store(pool: &SqlitePool, entry: &KnownEntry) {
-    sqlx::query("UPDATE audit_head SET seq = ?, hash = ?")
+async fn store(pool: &PgPool, entry: &KnownEntry) {
+    sqlx::query("UPDATE audit_head SET seq = $1, hash = $2")
         .bind(i64::try_from(entry.seq).unwrap())
         .bind(&entry.hash)
         .execute(pool)

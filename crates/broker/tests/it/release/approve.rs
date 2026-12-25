@@ -269,7 +269,7 @@ async fn the_grant_is_not_kept_when_its_steps_cannot_be_stored() {
     // The database refuses the steps row, as a full disk or a lost file might.
     sqlx::query(
         "CREATE TRIGGER refuse_steps BEFORE INSERT ON release_steps \
-         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+         FOR EACH ROW EXECUTE FUNCTION test_refuse()",
     )
     .execute(&h.broker.state().pool)
     .await
@@ -301,7 +301,7 @@ async fn approve_for(h: &Harness, agent: &str, tag: &str) {
 async fn is_active(h: &Harness, id: &str) -> bool {
     let row = sqlx::query(
         "SELECT g.revoked_at AS revoked_at, r.status AS status \
-         FROM grants g JOIN requests r ON r.id = g.request_id WHERE g.id = ?",
+                 FROM grants g JOIN requests r ON r.id = g.request_id WHERE g.id = $1",
     )
     .bind(id)
     .fetch_one(&h.broker.state().pool)
@@ -336,7 +336,7 @@ async fn approving_a_rerun_ends_the_earlier_grant() {
         &signed_tag_object(&h.key, "git", TAG, HEAD, 1_794_000_000),
     );
     assert_eq!(revocations(&h), 0);
-    let first_request: String = sqlx::query("SELECT request_id FROM grants WHERE id = ?")
+    let first_request: String = sqlx::query("SELECT request_id FROM grants WHERE id = $1")
         .bind(first.grant_id().as_str())
         .fetch_one(&h.broker.state().pool)
         .await
@@ -428,7 +428,7 @@ async fn an_approval_never_ends_a_release_grant_it_did_not_record() {
         .stall_appends(|event| matches!(event, AuditEvent::Approved { .. }));
     let (refused, ()) = tokio::join!(h.broker.approve(&token, Window::MIN), async {
         stall.until_holding(1).await;
-        sqlx::query("UPDATE grants SET revoked_at = NULL, revoked_by = NULL WHERE id = ?")
+        sqlx::query("UPDATE grants SET revoked_at = NULL, revoked_by = NULL WHERE id = $1")
             .bind(old.as_str())
             .execute(&h.broker.state().pool)
             .await

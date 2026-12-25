@@ -77,7 +77,7 @@ impl Server {
     async fn add_passkey(&self, id: &str) {
         let pool = store::open(&self.path("db.sqlite")).await.unwrap();
         sqlx::query(
-            "INSERT INTO passkeys (id, label, credential, created_at) VALUES (?, 'phone', '{}', 1)",
+            "INSERT INTO passkeys (id, label, credential, created_at) VALUES ($1, 'phone', '{}', 1)",
         )
         .bind(id)
         .execute(&pool)
@@ -489,6 +489,8 @@ impl Drop for Running {
 /// A full disk must not make a supervisor take a clean stop for a crash.
 #[test]
 fn a_server_whose_log_cannot_be_written_still_stops_cleanly() {
+    let files = crate::local_backend_support::Files::new();
+    files.policy("");
     let server = Server::new();
     let (log, stdout) = UnixStream::pair().unwrap();
     let mut filler = stdout.try_clone().unwrap();
@@ -497,8 +499,9 @@ fn a_server_whose_log_cannot_be_written_still_stops_cleanly() {
         .env("WARDEN_AUDIENCE_PATH", server.path("audience"))
         .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
         .env("WARDEN_OWNER_LOGIN", "owner@example.com")
-        .env("WARDEN_OP_CONNECT_URL", "http://127.0.0.1:9")
-        .env("WARDEN_OP_CONNECT_TOKEN", "unused")
+        .env("WARDEN_SECRET_BACKEND", "local")
+        .env("WARDEN_LOCAL_POLICY_FILE", &files.settings.policy_file)
+        .env("WARDEN_LOCAL_SECRETS_DIR", &files.settings.secrets_dir)
         .env("WARDEN_NOTIFY", "ntfy")
         .env("WARDEN_NOTIFY_NTFY_URL", "https://ntfy.invalid/warden")
         .env("WARDEN_API_LISTEN", "127.0.0.1:0")

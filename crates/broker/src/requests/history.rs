@@ -1,8 +1,8 @@
 //! Bounded, indexed request history on the owner's listener.
 
 use serde::Deserialize;
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row as _, SqliteConnection};
+use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, Row as _};
 use url::form_urlencoded::Serializer;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, CreateRequest, Id, fingerprint};
@@ -96,12 +96,12 @@ pub(crate) struct Limited {
 }
 
 const SELECT_HISTORY: &str = "
-    SELECT r.device_read, r.id, r.agent, r.fingerprint, r.body, r.created_at, r.decided_at,
+    SELECT r.device_read=1 AS device_read, r.id, r.agent, r.fingerprint, r.body, r.created_at, r.decided_at,
            CASE WHEN f.request_id IS NOT NULL THEN 'refused'
                 WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL THEN 'revoked'
                 ELSE r.status END AS outcome,
            CASE WHEN r.approval_token_hash LIKE 'automatic:%' THEN d.rule_id END AS rule_id,
-           d.revision, d.reused, f.reason, g.id AS grant_id, g.request_id AS grant_request, g.window_secs,
+           d.revision, d.reused=1 AS reused, f.reason, g.id AS grant_id, g.request_id AS grant_request, g.window_secs,
            g.not_after, g.revoked_at, g.revoked_by, g.unused_secs,
            CASE WHEN json_valid(g.view) THEN json_extract(g.view, '$.access.permissions') END
                AS permissions,
@@ -112,20 +112,22 @@ const SELECT_HISTORY: &str = "
         (g.id = d.grant_id OR (d.grant_id IS NULL AND g.request_id = r.id))
     LEFT JOIN trimmed_approvals t ON t.request_id = r.id AND g.request_id = r.id
     LEFT JOIN github_request_refusals f ON f.request_id = r.id
-    WHERE (?1 IS NULL OR r.agent = ?1)
-      AND (?2 IS NULL OR r.id IN (SELECT request_id FROM history_repositories WHERE repository = ?2))
-      AND (?3 IS NULL OR d.rule_id = ?3)
-      AND (?4 IS NULL OR (r.created_at, r.id) <
-        ((SELECT created_at FROM requests WHERE id = ?4), ?4))
-      AND CASE ?5
-        WHEN '' THEN 1
-        WHEN 'automatic' THEN r.device_read OR (d.rule_id IS NOT NULL AND NOT d.reused AND r.approval_token_hash LIKE 'automatic:%')
-        WHEN 'reused' THEN d.reused
-        WHEN 'expired' THEN r.status = 'expired' OR (g.revoked_at IS NULL AND g.not_after <= ?6)
+    WHERE ($1 IS NULL OR r.agent = $1)
+      AND ($2 IS NULL OR r.id IN (SELECT request_id FROM history_repositories WHERE repository_folded = lower($2 COLLATE \"C\")))
+      AND ($3 IS NULL OR d.rule_id = $3)
+      AND ($4 IS NULL OR (r.created_at, r.id) <
+        ((SELECT created_at FROM requests WHERE id = $4), $4))
+      AND CASE $5
+        WHEN '' THEN true
+        WHEN 'automatic' THEN r.device_read=1 OR (d.rule_id IS NOT NULL AND d.reused=0 AND r.approval_token_hash LIKE 'automatic:%')
+        WHEN 'reused' THEN d.reused=1
+        WHEN 'expired' THEN r.status = 'expired' OR (g.revoked_at IS NULL AND g.not_after <= $6)
         WHEN 'approved' THEN r.status IN ('approved', 'revoked') AND g.id IS NOT NULL
-        ELSE outcome = ?5 END
-      AND (?8 IS NULL OR r.id = ?8)
-    ORDER BY r.created_at DESC, r.id DESC LIMIT ?7";
+        ELSE (CASE WHEN f.request_id IS NOT NULL THEN 'refused'
+                   WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL THEN 'revoked'
+                   ELSE r.status END) = $5 END
+      AND ($8 IS NULL OR r.id = $8)
+    ORDER BY r.created_at DESC, r.id DESC LIMIT $7";
 
 /// A stored request as History shows it: its entry, or for one that cannot be read back,
 /// its id if that can be told.
@@ -170,11 +172,11 @@ impl Requests {
         &self,
         filter: &Filter,
         limit: u32,
-    ) -> Result<(Vec<SqliteRow>, i64), RequestError> {
+    ) -> Result<(Vec<PgRow>, i64), RequestError> {
         // Its time stays in the database, which compares it as it sorts it: a damaged one
         // has its place in the list too.
         if let Some(id) = &filter.before {
-            sqlx::query("SELECT 1 FROM requests WHERE id = ?")
+            sqlx::query("SELECT 1 FROM requests WHERE id = $1")
                 .bind(id.as_str())
                 .fetch_optional(&self.pool)
                 .await?
@@ -194,7 +196,7 @@ impl Requests {
             .bind(filter.before.as_ref().map(Id::as_str))
             .bind(&filter.outcome)
             .bind(now)
-            .bind(limit)
+            .bind(i64::from(limit))
             .bind(filter.request.as_ref().map(Id::as_str))
             .fetch_all(&self.pool)
             .await?;
@@ -211,14 +213,14 @@ impl Requests {
         let agent = parse_filter::<AgentName>(&filter.agent)?;
         sqlx::query(
             "SELECT id, agent, created_at, pending, rate FROM request_limit_history
-             WHERE (?1 IS NULL OR agent = ?1)
-               AND (?2 IS NULL OR (created_at, id) <
-                 ((SELECT created_at FROM request_limit_history WHERE id = ?2), ?2))
-             ORDER BY created_at DESC, id DESC LIMIT ?3",
+                         WHERE ($1 IS NULL OR agent = $1)
+                           AND ($2 IS NULL OR (created_at, id) <
+                             ((SELECT created_at FROM request_limit_history WHERE id = $2), $2))
+                         ORDER BY created_at DESC, id DESC LIMIT $3",
         )
         .bind(agent.as_ref().map(AgentName::as_str))
         .bind(filter.before_limit)
-        .bind(limit)
+        .bind(i64::from(limit))
         .fetch_all(&self.pool)
         .await?
         .iter()
@@ -275,17 +277,22 @@ where
     }
 }
 
-fn read_limited(row: &SqliteRow, id: i64) -> Result<Limited, RequestError> {
+fn read_limited(row: &PgRow, id: i64) -> Result<Limited, RequestError> {
+    let rate: i64 = row.try_get("rate")?;
+    let pending: i64 = row.try_get("pending")?;
+    if rate < 0 || pending < 0 {
+        return Err(RequestError::Internal("negative request count"));
+    }
     Ok(Limited {
         id,
         agent: parse(row, "agent")?,
         created_at: row.try_get("created_at")?,
-        pending: row.try_get("pending")?,
-        rate: row.try_get("rate")?,
+        pending,
+        rate,
     })
 }
 
-fn read_entry(row: &SqliteRow, now: i64) -> Result<HistoryEntry, RequestError> {
+fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
     // What a damaged view granted cannot be told, so nor can the entry.
     if row.try_get::<Option<bool>, _>("view_damaged")? == Some(true) {
         return Err(RequestError::Corrupt("a grant view is not JSON".to_owned()));
@@ -338,7 +345,7 @@ fn read_entry(row: &SqliteRow, now: i64) -> Result<HistoryEntry, RequestError> {
 }
 
 async fn save_refusal(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     agent: &AgentName,
     request: &CreateRequest,
     slot: &str,
@@ -351,9 +358,9 @@ async fn save_refusal(
     let fp = fingerprint(agent, request);
     let stored = sqlx::query(
         "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
-                               status, created_at, expires_at, decided_at)
-         SELECT ?, ?, ?, ?, ?, ?, 'error', ?, ?, ?
-         WHERE EXISTS (SELECT 1 FROM agents WHERE name = ? AND revoked_at IS NULL)",
+                                       status, created_at, expires_at, decided_at)
+                 SELECT $1, $2, $3, $4, $5, $6, 'error', $7, $8, $9
+                 WHERE EXISTS (SELECT 1 FROM agents WHERE name = $10 AND revoked_at IS NULL)",
     )
     .bind(id.as_str())
     .bind(agent.as_str())
@@ -370,7 +377,7 @@ async fn save_refusal(
     if stored.rows_affected() == 0 {
         return Ok(None);
     }
-    sqlx::query("INSERT INTO github_request_refusals (request_id, reason) VALUES (?, ?)")
+    sqlx::query("INSERT INTO github_request_refusals (request_id, reason) VALUES ($1, $2)")
         .bind(id.as_str())
         .bind(reason)
         .execute(&mut *conn)

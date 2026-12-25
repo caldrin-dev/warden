@@ -136,7 +136,7 @@ async fn approve_applies_window_chosen_at_begin() {
     // The counter column mirrors the one inside the stored credential.
     let mirrored: i64 = sqlx::query(
         "SELECT COUNT(*) FROM passkeys WHERE counter > 0 \
-         AND counter = json_extract(credential, '$.cred.counter')",
+         AND counter = json_extract(credential, '$.cred.counter')::bigint",
     )
     .fetch_one(&broker.state().pool)
     .await

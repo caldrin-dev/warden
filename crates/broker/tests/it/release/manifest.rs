@@ -66,7 +66,7 @@ fn error(response: &warden_broker::testkit::TestResponse) -> String {
 }
 
 async fn claimed(h: &Harness, grant: &Id) -> bool {
-    let row = sqlx::query("SELECT manifest_claimed_at FROM release_steps WHERE grant_id = ?")
+    let row = sqlx::query("SELECT manifest_claimed_at FROM release_steps WHERE grant_id = $1")
         .bind(grant.as_str())
         .fetch_one(&h.broker.state().pool)
         .await
@@ -150,7 +150,7 @@ async fn manifest_step_uploads_manifest_and_signature() {
     assert!(!verifies(&h, &signature, "git", manifest().as_bytes()));
 
     let row = sqlx::query(
-        "SELECT manifest_sha256, signature_sha256 FROM release_steps WHERE grant_id = ?",
+        "SELECT manifest_sha256, signature_sha256 FROM release_steps WHERE grant_id = $1",
     )
     .bind(release.grant_id().as_str())
     .fetch_one(&h.broker.state().pool)
@@ -379,7 +379,7 @@ async fn manifest_step_refuses_after_revocation() {
         .upstream
         .github_release()
         .add_release(&repo(REPO), TAG, true);
-    sqlx::query("UPDATE grants SET revoked_at = ? WHERE id = ?")
+    sqlx::query("UPDATE grants SET revoked_at = $1 WHERE id = $2")
         .bind(NOW)
         .bind(release.grant_id().as_str())
         .execute(&h.broker.state().pool)

@@ -54,7 +54,7 @@ async fn an_unreadable_stored_request_hides_no_grant_and_stays_out_of_the_logs()
         assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
         requests.push(created.id);
     }
-    sqlx::query("UPDATE requests SET body = ? WHERE id = ?")
+    sqlx::query("UPDATE requests SET body = $1 WHERE id = $2")
         .bind(UNREADABLE)
         .bind(requests[0].as_str())
         .execute(&broker.state().pool)

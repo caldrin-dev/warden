@@ -82,9 +82,9 @@ impl Requests {
             return Ok(0);
         };
         sqlx::query(
-            "DELETE FROM native_requests WHERE expires <= ? AND EXISTS
-            (SELECT 1 FROM native_closed c WHERE c.delegate=native_requests.delegate
-            AND c.generation=native_requests.generation)",
+            "DELETE FROM native_requests WHERE expires <= $1 AND EXISTS
+                        (SELECT 1 FROM native_closed c WHERE c.delegate=native_requests.delegate
+                        AND c.generation=native_requests.generation)",
         )
         .bind(now.saturating_sub(86_400))
         .execute(&self.pool)
@@ -108,19 +108,19 @@ impl Requests {
         let mut tx = begin(&self.pool).await?;
         let query = match scope {
             Scope::All => sqlx::query(
-                "UPDATE requests SET status = 'expired', decided_at = ?1 \
-                 WHERE status = 'pending' AND expires_at <= ?1 RETURNING id",
+                "UPDATE requests SET status = 'expired', decided_at = $1 \
+                                 WHERE status = 'pending' AND expires_at <= $1 RETURNING id",
             )
             .bind(now),
             Scope::Dedupe(key) => sqlx::query(
-                "UPDATE requests SET status = 'expired', decided_at = ?1 \
-                 WHERE status = 'pending' AND expires_at <= ?1 AND dedupe_key = ?2 RETURNING id",
+                "UPDATE requests SET status = 'expired', decided_at = $1 \
+                                 WHERE status = 'pending' AND expires_at <= $1 AND dedupe_key = $2 RETURNING id",
             )
             .bind(now)
             .bind(key),
             Scope::Request(id) => sqlx::query(
-                "UPDATE requests SET status = 'expired', decided_at = ?1 \
-                 WHERE status = 'pending' AND expires_at <= ?1 AND id = ?2 RETURNING id",
+                "UPDATE requests SET status = 'expired', decided_at = $1 \
+                                 WHERE status = 'pending' AND expires_at <= $1 AND id = $2 RETURNING id",
             )
             .bind(now)
             .bind(id.as_str()),
@@ -159,12 +159,38 @@ impl Requests {
 pub async fn sweep_loop(
     requests: Requests,
     every: Duration,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    sweep_with_clock(requests, every, shutdown, tokio::time::Instant::now).await;
+}
+
+/// Advance idle accounting by a fixed amount for each sweep, independently
+/// of database and network deadlines.
+#[cfg(feature = "testkit")]
+pub async fn sweep_with_step(
+    requests: Requests,
+    every: Duration,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+    step: Duration,
+) {
+    let mut tick = tokio::time::Instant::now();
+    sweep_with_clock(requests, every, shutdown, move || {
+        tick += step;
+        tick
+    })
+    .await;
+}
+
+async fn sweep_with_clock(
+    requests: Requests,
+    every: Duration,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
+    mut now: impl FnMut() -> tokio::time::Instant,
 ) {
     let mut ticker = tokio::time::interval(every);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut run_time = RunTime::default();
-    let mut last_tick = tokio::time::Instant::now();
+    let mut last_tick = now();
     loop {
         tokio::select! {
             _ = ticker.tick() => {
@@ -180,7 +206,7 @@ pub async fn sweep_loop(
                 if let Err(e) = requests.sweep_nonces().await {
                     tracing::error!(error = %e, "nonce sweep failed");
                 }
-                let this_tick = tokio::time::Instant::now();
+                let this_tick = now();
                 requests.sweep_unused(&mut run_time, this_tick - last_tick).await;
                 last_tick = this_tick;
                 requests.flush_waiting_entries().await;

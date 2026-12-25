@@ -169,7 +169,7 @@ async fn a_report_that_cannot_be_stored_is_made_again() {
     let _message = notice(&h, "may have been published").await;
     std::fs::write(h.broker.audit_path(), good).unwrap();
     assert_eq!(recorded(&h, UNCONFIRMED), 0);
-    execute(&h, "DROP TRIGGER refuse").await;
+    execute(&h, "DROP TRIGGER refuse ON unwritten_audit").await;
     let h = restarted(h).await;
     report(&h).await;
     let _message = notice(&h, "may have been published").await;
@@ -204,15 +204,15 @@ async fn a_notice_that_was_cut_is_sent_at_the_next_start() {
         execute(
             &h,
             "CREATE TRIGGER cut BEFORE UPDATE OF publish_untold ON release_steps \
-             WHEN NEW.publish_untold IS NULL AND OLD.publish_untold IS NOT NULL \
-             BEGIN SELECT RAISE(ABORT, 'cut'); END",
+             FOR EACH ROW WHEN (NEW.publish_untold IS NULL AND OLD.publish_untold IS NOT NULL) \
+             EXECUTE FUNCTION test_refuse()",
         )
         .await;
         let response = step(&h, "publish").await;
         assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
         let _message = notice(&h, title).await;
         let h = restarted(h).await;
-        execute(&h, "DROP TRIGGER cut").await;
+        execute(&h, "DROP TRIGGER cut ON release_steps").await;
         report(&h).await;
         let message = notice(&h, title).await;
         assert!(message.contains(says), "{message}");

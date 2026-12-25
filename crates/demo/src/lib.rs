@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use axum::Router;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use tempfile::TempDir;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -205,7 +205,7 @@ fn serve_all(
 /// from this, so no key can reach the terminal.
 pub struct Prepared {
     dir: TempDir,
-    pool: SqlitePool,
+    pool: PgPool,
     config: Arc<Config>,
     audit: Arc<AuditLog>,
     passkeys: Arc<Passkeys>,
@@ -249,7 +249,7 @@ impl Prepared {
             approval_url.clone(),
         )?);
 
-        let pool = store::open(&config.db_path).await?;
+        let pool = store::initialize(&config.db_path).await?;
         let audit = Arc::new(AuditLog::open_with_database(&config.audit_path, &pool).await?);
         let clock = Arc::new(SystemClock);
         let passkeys = Arc::new(
@@ -420,7 +420,7 @@ impl Prepared {
 /// [`Demo::finish`] (or on drop).
 pub struct Demo {
     dir: TempDir,
-    pool: SqlitePool,
+    pool: PgPool,
     approval_url: Url,
     api_url: Url,
     target_url: Url,
@@ -505,6 +505,24 @@ impl Demo {
     /// If the audit log does not verify or the directory cannot be deleted.
     pub async fn finish(mut self) -> Result<u64> {
         self.servers.shutdown().await;
+        // Only the randomly named schema initialized in this private run is disposable.
+        let deployment: String = sqlx::query_scalar(
+            "SELECT deployment FROM broker_identity WHERE version=1 AND audience IS NULL
+                AND current_schema() = 'warden_' || deployment",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let deployment = warden_broker_proto::Id::try_from(deployment)?;
+        let marker = tokio::fs::read_to_string(self.dir.path().join("warden.db")).await?;
+        anyhow::ensure!(
+            marker.trim() == format!("warden_{deployment}:{deployment}"),
+            "temporary database identity changed"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP SCHEMA warden_{deployment} CASCADE"
+        )))
+        .execute(&self.pool)
+        .await?;
         self.pool.close().await;
         let audit_path = self.audit_path();
         let entries = tokio::task::spawn_blocking(move || audit::verify(&audit_path))

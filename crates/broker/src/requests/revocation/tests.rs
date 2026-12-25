@@ -33,7 +33,7 @@ fn event() -> AuditEvent {
 }
 
 /// A database, and an audit log with its path.
-async fn setup(dir: &tempfile::TempDir) -> (sqlx::SqlitePool, Arc<AuditLog>, std::path::PathBuf) {
+async fn setup(dir: &tempfile::TempDir) -> (sqlx::PgPool, Arc<AuditLog>, std::path::PathBuf) {
     let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
     let path = dir.path().join("audit.jsonl");
     let audit = AuditLog::open_with_database(&path, &pool).await.unwrap();
@@ -48,7 +48,7 @@ const STALL_WAIT: Duration = Duration::from_millis(50);
 /// Write the waiting entries as a process of its own does, all of them the
 /// caller's, waiting at most `wait`.
 async fn write_within(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     audit: &Arc<AuditLog>,
     clock: &Arc<dyn Clock>,
     wait: Duration,
@@ -70,14 +70,14 @@ async fn write_within(
 
 /// [`write_within`] the real limit.
 async fn write_entries(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::PgPool,
     audit: &Arc<AuditLog>,
     clock: &Arc<dyn Clock>,
 ) -> EntriesWritten {
     write_within(pool, audit, clock, WRITE_WAIT).await
 }
 
-async fn commit_one(pool: &sqlx::SqlitePool, now: i64) -> AuditEvent {
+async fn commit_one(pool: &sqlx::PgPool, now: i64) -> AuditEvent {
     let entry = event();
     let tx = begin(pool).await.unwrap();
     commit_with_entries(tx, vec![entry.clone()], now)
@@ -133,8 +133,8 @@ async fn an_entry_the_log_refuses_stays_and_is_written_later_with_a_note() {
 }
 
 /// Store `event` as text to be read back, as a change of time 1000 does.
-async fn store_raw(pool: &sqlx::SqlitePool, event: &str) {
-    sqlx::query("INSERT INTO unwritten_audit (event, took_effect_at) VALUES (?, 1000)")
+async fn store_raw(pool: &sqlx::PgPool, event: &str) {
+    sqlx::query("INSERT INTO unwritten_audit (event, took_effect_at) VALUES ($1, 1000)")
         .bind(event)
         .execute(pool)
         .await

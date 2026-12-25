@@ -324,9 +324,12 @@ impl Server {
             .unwrap()
             .close()
             .await;
-        for file in ["audit.jsonl", "audience"] {
+        for (file, contents) in [
+            ("audit.jsonl", ""),
+            ("audience", "0123456789abcdef0123456789abcdef"),
+        ] {
             let path = files.root.join(file);
-            fs::write(&path, "").unwrap();
+            fs::write(&path, contents).unwrap();
             chmod(&path, 0o600);
         }
         Self {
@@ -341,6 +344,7 @@ impl Server {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_warden-server"));
         // Only `cargo llvm-cov` sets this: without it, this process reports no coverage.
         cmd.env_clear()
+            .envs(warden_broker::testkit::postgres_env())
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
             .env("WARDEN_SECRET_BACKEND", "local")
             .env("WARDEN_LOCAL_POLICY_FILE", &self.files.settings.policy_file)
@@ -506,16 +510,8 @@ async fn the_startup_line_names_the_vault_or_the_local_backend() {
     assert!(line.contains("secret_backend"), "{line}");
     assert!(!line.contains("vault="), "{line}");
 
-    let mut connect = server.command(&["serve"]);
-    connect
-        .env_remove("WARDEN_SECRET_BACKEND")
-        .env_remove("WARDEN_LOCAL_POLICY_FILE")
-        .env_remove("WARDEN_LOCAL_SECRETS_DIR")
-        .env("WARDEN_OP_CONNECT_URL", "http://172.31.251.11:8080")
-        .env("WARDEN_OP_CONNECT_TOKEN", "connect-token-not-used")
-        .env("WARDEN_API_LISTEN", "127.0.0.1:0")
-        .env("WARDEN_APPROVAL_LISTEN", "127.0.0.1:0");
-    let line = listening_line(connect);
+    let connect = crate::doctor::Deployment::new().await;
+    let line = listening_line(connect.serve());
     assert!(line.contains("vault=Warden"), "{line}");
     assert!(!line.contains("secret_backend"), "{line}");
 }
@@ -630,6 +626,7 @@ async fn a_hand_edit_is_refused_until_seal_policy_runs() {
     // Needs none of warden's settings, and shows the file before sealing it.
     let refused = Command::new(env!("CARGO_BIN_EXE_warden-server"))
         .env_clear()
+        .envs(warden_broker::testkit::postgres_env())
         .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
         .args(["seal-policy"])
         .arg(&policy_file)
@@ -645,6 +642,7 @@ async fn a_hand_edit_is_refused_until_seal_policy_runs() {
 
     let seal = Command::new(env!("CARGO_BIN_EXE_warden-server"))
         .env_clear()
+        .envs(warden_broker::testkit::postgres_env())
         .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
         .args(["seal-policy", "--accept-unverified"])
         .arg(&policy_file)
@@ -671,6 +669,7 @@ fn seal_policy_refuses_a_draft_cut_short() {
     fs::write(&draft, API_ONLY).unwrap();
     let seal = Command::new(env!("CARGO_BIN_EXE_warden-server"))
         .env_clear()
+        .envs(warden_broker::testkit::postgres_env())
         .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
         .args(["seal-policy", "--from"])
         .arg(&draft)

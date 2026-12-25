@@ -9,8 +9,8 @@ use super::{
     transition::detached,
 };
 use crate::audit::AuditEvent;
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row as _, SqliteConnection};
+use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::{
     Access, AgentName, ApiGrant, AutomaticApproval, CreateRequest, CreatedResponse, GrantAccess,
     GrantView, Id, Window, fingerprint,
@@ -30,18 +30,18 @@ impl Read {
         url(&self.scope)
     }
 
-    async fn allowed(&self, conn: &mut SqliteConnection) -> Result<bool, RequestError> {
+    async fn allowed(&self, conn: &mut PgConnection) -> Result<bool, RequestError> {
         allowed(conn, &self.agent, &self.scope, &self.slot).await
     }
 
     async fn live(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut PgConnection,
         now: i64,
     ) -> Result<Option<CreatedResponse>, RequestError> {
         let row = sqlx::query(
             "SELECT r.id, r.fingerprint, g.view FROM grants g JOIN requests r ON r.id=g.request_id
-            WHERE r.dedupe_key=? AND r.device_read=1 AND g.agent=? AND g.revoked_at IS NULL AND g.not_after>?"
+                        WHERE r.dedupe_key=$1 AND r.device_read=1 AND g.agent=$2 AND g.revoked_at IS NULL AND g.not_after>$3"
         )
         .bind(&self.slot)
         .bind(self.agent.as_str())
@@ -66,15 +66,15 @@ fn url(scope: &ApiGrant) -> String {
 /// Whether the read `scope` is enrolled for the device `agent`, with no request pending
 /// in its `slot`.
 async fn allowed(
-    conn: &mut SqliteConnection,
+    conn: &mut PgConnection,
     agent: &AgentName,
     scope: &ApiGrant,
     slot: &str,
 ) -> Result<bool, RequestError> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM device_reads d JOIN agent_identities a ON a.name=d.agent
-         WHERE a.auth_kind='device' AND a.revoked_at IS NULL AND d.agent=? AND d.secret=? AND d.url=?)
-         AND NOT EXISTS(SELECT 1 FROM requests WHERE dedupe_key=? AND status='pending')"
+                 WHERE a.auth_kind='device' AND a.revoked_at IS NULL AND d.agent=$1 AND d.secret=$2 AND d.url=$3)
+                 AND NOT EXISTS(SELECT 1 FROM requests WHERE dedupe_key=$4 AND status='pending')"
     )
     .bind(agent.as_str())
     .bind(scope.secret.as_str())
@@ -86,7 +86,7 @@ async fn allowed(
 
 /// The answer that gives the live read whose request is in `row` (`id` and
 /// `fingerprint`).
-fn reused(row: &SqliteRow) -> Result<CreatedResponse, RequestError> {
+fn reused(row: &PgRow) -> Result<CreatedResponse, RequestError> {
     Ok(CreatedResponse {
         id: parse(row, "id")?,
         fingerprint: parse(row, "fingerprint")?,
@@ -110,9 +110,9 @@ impl Requests {
         let mut conn = self.pool.acquire().await?;
         let rows = sqlx::query(
             "SELECT r.id, r.fingerprint, r.dedupe_key, r.body, g.view
-            FROM grants g JOIN requests r ON r.id=g.request_id
-            WHERE g.agent=? AND r.device_read=1 AND g.revoked_at IS NULL
-            AND g.not_before<=? AND g.not_after>?",
+                        FROM grants g JOIN requests r ON r.id=g.request_id
+                        WHERE g.agent=$1 AND r.device_read=1 AND g.revoked_at IS NULL
+                        AND g.not_before<=$2 AND g.not_after>$3",
         )
         .bind(agent.as_str())
         .bind(now)
@@ -254,8 +254,8 @@ impl Requests {
         limits::give_up(&mut tx, &read.agent, read.place).await?;
         sqlx::query(
             "INSERT INTO requests (id,agent,fingerprint,dedupe_key,body,approval_token_hash,
-             status,created_at,expires_at,decided_at,device_read)
-             VALUES (?,?,?,?,?,?,'approved',?,?,?,1)",
+                         status,created_at,expires_at,decided_at,device_read)
+                         VALUES ($1,$2,$3,$4,$5,$6,'approved',$7,$8,$9,1)",
         )
         .bind(response.id.as_str())
         .bind(read.agent.as_str())
@@ -270,7 +270,7 @@ impl Requests {
         .await?;
         sqlx::query(
             "INSERT INTO grants(id,request_id,agent,window_secs,not_before,not_after,view)
-             VALUES(?,?,?,?,?,?,?)",
+                         VALUES($1,$2,$3,$4,$5,$6,$7)",
         )
         .bind(grant.grant_id.as_str())
         .bind(response.id.as_str())

@@ -40,7 +40,7 @@ pub(super) async fn mint_from(
 
 /// What the pending request `asked.id` does not ask for again, as stored.
 pub(super) async fn left_out(asked: &Asked) -> String {
-    sqlx::query_scalar("SELECT left_out FROM github_permissions WHERE request_id = ?")
+    sqlx::query_scalar("SELECT left_out FROM github_permissions WHERE request_id = $1")
         .bind(asked.id.as_str())
         .fetch_one(&asked.broker.state().pool)
         .await
@@ -290,7 +290,7 @@ async fn an_unreadable_left_out_refuses_the_grant() {
     ] {
         let mut asked = Asked::new().await;
         let grant = asked.approve(&choice(&[1], &["contents:write"])).await;
-        sqlx::query("UPDATE github_permissions SET left_out = ?")
+        sqlx::query("UPDATE github_permissions SET left_out = $1")
             .bind(planted)
             .execute(&asked.broker.state().pool)
             .await

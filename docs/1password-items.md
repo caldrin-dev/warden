@@ -1,16 +1,12 @@
 # 1Password item conventions
 
-warden reads its policy from a 1Password vault through a
-[1Password Connect](https://developer.1password.com/docs/connect/) server.
-Every request, approval and use reads the items afresh, so an edit in
-1Password takes effect on the next request. Only what `warden list` and
-`warden prime` show, `list` included, and the public half of the
-[commit signing key](#commit-signing-key) as agents see it can be up to a minute
-old; signing always reads the item. The vault's id is also kept,
-for up to a minute, so renaming or replacing the vault takes that long. While Connect
-cannot answer the lookup (no connection, a cut answer or a server error), the id
-is used for up to five minutes after Connect last gave it. Any other failed
-lookup, such as a missing or ambiguous name or a refused token, drops it at once.
+This is the legacy input format for `warden-server stage-catalog`. The examples
+below describe the old vault layout for migrations. For new installations use
+[the PostgreSQL catalog](postgres.md). Keep only credential values in Connect.
+Bind slots to exact vault, item and field IDs. Editing a title, tag, note or URL
+in 1Password does not edit live policy.
+
+## Legacy discovery
 
 - The vault is named by `WARDEN_OP_VAULT` (default `Warden`). Keep it for
   warden's items only. Exactly one vault the token can see may have that name:

@@ -256,7 +256,7 @@ async fn stored_resolution(broker: &TestBroker) -> Resolution {
     let pending = broker.state().requests.pending_expiries().await.unwrap();
     assert_eq!(pending.len(), 1);
     let text: String =
-        sqlx::query_scalar("SELECT resolution FROM github_repositories WHERE request_id = ?")
+        sqlx::query_scalar("SELECT resolution FROM github_repositories WHERE request_id = $1")
             .bind(pending[0].0.as_str())
             .fetch_one(&broker.state().pool)
             .await
@@ -285,7 +285,7 @@ async fn renewal_copies_names_and_ids() {
         Resolution::Resolved(vec![scoped(1001, "example-owner/example-repo", None)])
     );
     let pending = broker.state().requests.pending_expiries().await.unwrap();
-    let body: String = sqlx::query_scalar("SELECT body FROM requests WHERE id = ?")
+    let body: String = sqlx::query_scalar("SELECT body FROM requests WHERE id = $1")
         .bind(pending[0].0.as_str())
         .fetch_one(&broker.state().pool)
         .await
@@ -600,7 +600,7 @@ async fn renewal_refuses_a_grant_whose_stored_extra_no_longer_parses() {
     .await;
     sqlx::query(
         "UPDATE grants SET view = json_set(view, '$.access.extra_permissions', \
-         'future_thing:read,metadata:read') WHERE id = ?",
+                 'future_thing:read,metadata:read') WHERE id = $1",
     )
     .bind(&old)
     .execute(&broker.state().pool)
@@ -636,7 +636,7 @@ async fn renewal_refuses_a_grant_whose_stored_extra_no_longer_parses() {
             .len(),
         pending
     );
-    let revoked_at: Option<i64> = sqlx::query_scalar("SELECT revoked_at FROM grants WHERE id = ?")
+    let revoked_at: Option<i64> = sqlx::query_scalar("SELECT revoked_at FROM grants WHERE id = $1")
         .bind(&old)
         .fetch_one(&broker.state().pool)
         .await

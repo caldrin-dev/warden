@@ -137,7 +137,7 @@ Three more lines matter:
 The Saltzer and Schroeder principles, with how each applies, and where warden
 falls short.
 
-- **Economy of mechanism.** One process, one SQLite file, one append-only log, no
+- **Economy of mechanism.** One broker, PostgreSQL, one independent append-only log, no
   plugin system. The approval UI is server-rendered with one script. A separate
   question is size: the relay and its dependencies are the largest part of the
   attack surface, and it can be left off (`WARDEN_RELAY_PUBLIC_ADDR` unset).

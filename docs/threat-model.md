@@ -1,5 +1,17 @@
 # Threat model
 
+PostgreSQL administrators and the offline catalog operator are trusted for
+authorization state. Give the broker read-only access to the credential
+catalog and isolate the database network, local sockets and backups.
+Network connections verify the server name. The broker trusts public roots
+as well as the configured CA bundle. The offline importer uses that bundle
+alone. Restrict the managed endpoint at the network boundary.
+The external digest checks
+policy content on startup. A database administrator can still modify grants,
+passkeys and audit checkpoints. Protect the independent audit volume and
+verify both stores before service resumes. Only the legacy importer uses
+vault metadata. Connect remains trusted for the values of bound credentials.
+
 This describes what warden protects, who it trusts, what it must never allow,
 and the risks that are accepted. It covers the SSH certificate mode, the SSH
 relay mode (sessions the broker relays to targets that cannot trust a CA) and
@@ -2322,7 +2334,7 @@ warden's guarantees depend on its environment being set up as follows.
   listed another target's principal, would accept certificates approved for
   other targets. A target that cannot be set up this way is outside this
   release.
-- **Backups.** The SQLite database, the audit log, the audience and the relay
+- **Backups.** PostgreSQL, the deployment marker, the audit log, the audience and the relay
   host key live on `/data` (`/var/lib/warden` for the systemd service). Losing the database loses requests, grants,
   enrolled passkeys and agents, which are all enrolled again; losing the
   audience makes key-signed agents log in again. Migrations are one-way, so
