@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/proto", "crates/hook", "crates/broker", "crates/cli", "crates/demo"]
 
 [workspace.package]
-version = "0.31.0"
+version = "0.32.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -54,10 +54,10 @@ overflow-checks = true
 
 [workspace.dependencies]
 # Internal crates
-warden-broker-proto = { path = "crates/proto", version = "0.31.0" }
-warden-agent-hook = { path = "crates/hook", version = "0.31.0" }
-warden-broker = { path = "crates/broker", version = "0.31.0" }
-warden-demo = { path = "crates/demo", version = "0.31.0" }
+warden-broker-proto = { path = "crates/proto", version = "0.32.0" }
+warden-agent-hook = { path = "crates/hook", version = "0.32.0" }
+warden-broker = { path = "crates/broker", version = "0.32.0" }
+warden-demo = { path = "crates/demo", version = "0.32.0" }
 
 # Async runtime and web
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "process", "fs", "io-util"] }
