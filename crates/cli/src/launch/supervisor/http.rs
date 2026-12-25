@@ -201,13 +201,16 @@ async fn dispatch(
         upgrade.is_some() || (request.method == "GET" && stream::logs(&request.path_and_query));
     let terminal = match &generation.step {
         Step::Logs(_) => streaming,
-        Step::Cleanup(job) => {
+        Step::Cleanup(job, _) => {
             let path = request.path_and_query.split('?').next().unwrap_or_default();
             let exact = path == format!("/v1/job/{job}");
             ensure!(
                 !streaming
                     && match request.method.as_str() {
-                        "GET" => exact || path == "/v1/jobs",
+                        "GET" =>
+                            request.path_and_query == format!("/v1/jobs?per_page=20&prefix={job}")
+                                || request.path_and_query
+                                    == format!("/v1/job/{job}?namespace=default"),
                         "DELETE" => exact,
                         _ => false,
                     },
@@ -219,7 +222,7 @@ async fn dispatch(
     };
     let previous = terminal && generation.started.swap(true, Ordering::AcqRel);
     ensure!(
-        !previous || !matches!(generation.step, Step::Logs(_) | Step::Cleanup(_)),
+        !previous || !matches!(generation.step, Step::Logs(_) | Step::Cleanup(..)),
         "duplicate deployment step"
     );
     match &generation.step {
@@ -254,6 +257,7 @@ async fn dispatch(
         let root = match &generation.step {
             Step::Run(m) => Some(&m.root),
             Step::Logs(digest) => Some(*digest),
+            Step::Cleanup(_, digest) if request.method == "GET" => Some(*digest),
             _ => None,
         };
         generation

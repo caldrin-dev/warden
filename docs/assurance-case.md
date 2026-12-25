@@ -2,7 +2,8 @@
 
 [Deployment tests](../crates/broker/tests/it/native/nomad/exchange/launch/deploy.rs)
 exercise passkey approval, mismatched plans, index enforcement, one-use
-registration, result-linked reads, independent cleanup and revocation.
+registration, result-linked reads, exact revision filtering for cleanup,
+separate deletion approval and revocation.
 
 [Launcher integration tests](../crates/broker/tests/it/launch.rs) cover
 signed registration, rejected identity substitutions, expiry, closure

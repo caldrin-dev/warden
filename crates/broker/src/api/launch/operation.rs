@@ -374,13 +374,13 @@ async fn propose(
     let mut step = None;
     if let Some(root) = parent {
         let wf = root.workflow.as_ref().ok_or_else(denied)?;
-        if root.launch != launch || workflow.is_some() {
+        if root.launch != launch
+            || workflow.is_some()
+            || root.op.scope().provider != policy.provider
+        {
             return Err(denied());
         }
-        if !wf.cleanup(request) {
-            if root.op.scope().provider != policy.provider {
-                return Err(denied());
-            }
+        if !wf.purge(request)? {
             deadline = deadline.min(root.op.scope().end_before);
             step = Some(wf.reserve(root.clone(), request)?);
         }
@@ -535,7 +535,7 @@ pub(in crate::api) async fn execute(
     let mut headers = vec![];
     let request = bytes.request(&mut headers);
     let dispatch = consume(&state, &review, request, false).await?;
-    let reply = dispatch
+    let mut reply = dispatch
         .run(
             || review.live(&state),
             async |guard| nomad::execute(guard, request).await,
@@ -548,7 +548,7 @@ pub(in crate::api) async fn execute(
         workflow.planned(&reply)?;
     }
     if let Some(step) = &review.step {
-        step.observe(&reply)?;
+        step.observe(&mut reply)?;
     }
     Ok(Json(Reply {
         status: reply.status,

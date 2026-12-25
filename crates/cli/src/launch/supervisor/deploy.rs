@@ -116,6 +116,7 @@ impl Workflow {
             plan,
             run,
             logs: self.logs,
+            cleanup: self.cleanup,
         };
         let (approved, root) = session.broker.deploy(&descriptor, session.end).await?;
         session
@@ -159,7 +160,7 @@ impl Workflow {
                         "-detach".into(),
                         monitor.job.clone(),
                     ],
-                    Step::Cleanup(&monitor.job),
+                    Step::Cleanup(&monitor.job, &monitor.root),
                 )
                 .await
                 .context("job cleanup failed")?;

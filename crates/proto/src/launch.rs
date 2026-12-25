@@ -55,6 +55,7 @@ pub struct Deploy {
     pub plan: Request,
     pub run: Request,
     pub logs: Option<Log>,
+    pub cleanup: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -65,7 +66,7 @@ pub struct Log {
 }
 
 impl Deploy {
-    /// Commit to both captured requests, the launch and optional log access.
+    /// Commit to both captured requests, the launch, logs and cleanup lookups.
     ///
     /// # Errors
     /// Refuse an unencodable descriptor.

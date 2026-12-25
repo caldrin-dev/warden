@@ -590,7 +590,7 @@ fn operation_pages() -> [(&'static str, Html); 5] {
         op: &deployment,
         goal: &Goal::try_from("Deploy the staging service".to_owned()).unwrap(),
         line: "PUT /v1/job/worker/plan",
-        effects: "Plan job worker, then register this exact job once at modify index 8. Management access can execute code, persist access or replace the broker. Allow up to 24 monitor reads from returned IDs for at most five minutes. Cleanup requires new approval.",
+        effects: "Plan job worker, then register this exact job once at modify index 8. Management access can execute code, persist access or replace the broker. Allow up to 24 reads from returned IDs for at most five minutes. This includes two cleanup lookups limited to the registered job ID, namespace and revision. Deletion requires separate approval.",
         disclosure: "Plan changes and counts, evaluation and deployment status, allocation and task names, IDs, timestamps and indexes.",
         ..review
     };

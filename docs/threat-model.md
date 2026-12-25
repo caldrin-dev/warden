@@ -130,7 +130,8 @@ The standalone Nomad deployment trusts the enrolled CLI to implement
 its plan exit codes and monitor the resulting evaluation. Each command
 has its own sandbox. The broker binds the plan and registration to one
 approval and constrains follow-up reads to the resulting deployment.
-Optional cleanup needs separate authorization because the job can change
+Optional cleanup reads disclose only the exact registered ID, namespace
+and revision. Deletion needs separate authorization because the job can change
 between lookup and deletion.
 
 The managed launcher additionally trusts its enrolled parent to verify

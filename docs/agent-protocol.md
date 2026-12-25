@@ -682,11 +682,14 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   `scope.deployment` against `Deploy::digest()`. The digest is SHA-256
   over `warden-nomad-deploy-v1` followed by one zero byte and the compact
   JSON serialization of the wire struct in declaration order, including
-  null for absent logs. Poll and use the plan as usual. For the exact
+  null for absent logs and a final required boolean `cleanup` for the two
+  cleanup lookups. Poll and use the plan as usual. For the exact
   registration and bounded reads, call create and require `approved`
   and `scope.deployment` equal to the plan operation digest. Each step is
-  spent independently. A cleanup request is outside the deployment and
-  requires an ordinary approval with no deployment field.
+  spent independently. With `cleanup` enabled, issue one
+  `GET /v1/jobs?per_page=20&prefix=<id>` and then one
+  `GET /v1/job/<id>?namespace=default` against the registered revision.
+  Deletion requires ordinary approval with no deployment field.
 
 - `POST /v1/launch/create` takes `generation` and `request`. The request
   includes `transport` (`http`), `method`, exact `path_and_query`, `headers`
