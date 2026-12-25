@@ -13,6 +13,9 @@ All notable changes to this project are recorded here. The format follows
 - Record owner passkey decisions and single-use proxy operations in
   PostgreSQL. Existing installations need the [operation
   tables](docs/postgres.md#proxy-operation-records) before enabling access.
+- On macOS, `warden launch` holds ordinary HTTPS requests for approval.
+  `warden request launch` requests one exact operation before starting
+  the tool. Both require a dedicated launcher enrollment on the broker.
 - On macOS, `warden doctor --proxy` checks isolated direct and tunneled HTTPS
   with disposable, sandboxed curl processes. No broker credentials are needed.
 

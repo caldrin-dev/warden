@@ -30,7 +30,7 @@ ssh-encoding.workspace = true
 getrandom.workspace = true
 ssh-key = { workspace = true, features = ["ed25519", "getrandom"] }
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
 toml.workspace = true
 url.workspace = true
 warden-agent-hook.workspace = true

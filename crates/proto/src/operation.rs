@@ -156,6 +156,14 @@ fn frame(hash: &mut Sha256, bytes: &[u8]) -> Result<(), ParseError> {
 }
 
 impl Request<'_> {
+    /// Check the same request constraints used when binding an operation.
+    ///
+    /// # Errors
+    /// Rejects reserved headers, unsupported request targets or methods.
+    pub fn validate(self) -> Result<(), ParseError> {
+        self.digest().map(drop)
+    }
+
     fn digest(self) -> Result<Digest, ParseError> {
         let target = self.path_and_query.as_str();
         if self.method == Method::CONNECT

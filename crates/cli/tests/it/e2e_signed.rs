@@ -21,6 +21,8 @@ use warden_broker::testkit::wait::HANG;
 use warden_broker::testkit::{CapturingNotifier, HttpsUpstream, TestBroker};
 use warden_broker_proto::{TargetName, UnixUser, Window};
 
+#[cfg(target_os = "macos")]
+mod launch;
 mod profiles;
 
 const SECRET_NAME: &str = "svc";

@@ -8,6 +8,13 @@ Connect reads are separate, so a concurrent change can escape that check.
 Client identities are not compared with each other. Management stays outside
 controller and agent grants. Validation grants no new cluster access.
 
+**2026-12-25, unreleased.** The standalone launcher trusts an enrolled
+host supervisor and dedicated signing socket. Isolate both from the tool
+and from untrusted same-user programs. The local HTTPS trust root is
+temporary and scoped to one tool invocation. The broker still determines
+the upstream and must independently authorize the exact request and
+permitted output. An interrupted write may already have taken effect.
+
 **2026-12-25, release 0.33.0.** Opt-in Nomad agent targets expose full API
 responses under owner-approved methods, an exact path and a set of
 policies and roles. Query strings and request bodies can change. The

@@ -354,6 +354,70 @@ the broker's `https://` address.
 The CLI never sets the `Tailscale-User-Login` header: Tailscale Serve adds it
 after authenticating the machine.
 
+### Standalone launcher
+
+On macOS, use the trusted host launcher outside the tool sandbox. The
+host's own approvals still apply. The launcher requires an enrolled
+SSH-signed Warden agent profile with a dedicated signing socket, an HTTPS
+broker and the broker's matching launcher enrollment. It fails closed
+when that service is unavailable. A bearer, device login or existing API
+grant cannot stand in for this enrollment.
+
+The operator puts `launch.toml` next to that profile's `config.toml`,
+outside the checkout. Keep both files, the signing socket, the installed
+tool and the Warden executable under host control. For example,
+
+```toml
+project = "33333333333333333333333333333333"
+repository = "example/service"
+checkout = "/work/service"
+target = "cluster"
+# Optional PEM file for a private broker. Replaces system roots for this client.
+# broker_ca = "/etc/warden/broker-ca.pem"
+
+[tools]
+curl = "/usr/bin/curl"
+nomad = "/opt/tools/nomad"
+```
+
+Start in the canonical checkout root with a matching GitHub origin.
+The launcher supplies the local `NOMAD_ADDR` and proxy settings.
+It disables Nomad UI hints to avoid an extra agent lookup. Each
+tool receives a fresh session, generation and public CA certificate.
+It cannot fork, read the host profile, or contact other services.
+Use `--input` to let the tool read one regular input file in the checkout.
+The tool starts at `/`, so use the absolute path in its arguments.
+
+```sh
+warden launch --goal 'Check the current jobs' -- nomad job status -json
+```
+
+For approval before launch, put the exact request in a JSON file. The
+headers are ordered pairs of lower-case names and standard base64 values.
+The launcher removes the host, content length, connection framing and
+compression preference. Only unweighted lists of `gzip` and `identity`
+are supported. It adds `Accept: */*` if absent. Methods are
+limited to 32 bytes. Do not include credentials. For example, with
+`jobs.json` containing the following request,
+
+```json
+{"transport":"http","method":"GET","path_and_query":"/v1/jobs","headers":[],"body_b64":""}
+```
+
+```sh
+warden request launch --goal 'List jobs' --operation jobs.json -- \
+  curl -q -fsS -H 'Accept:' -H 'User-Agent:' https://cluster.example.com/v1/jobs
+```
+
+The URL must match the configured origin. A changed request or second
+operation cannot spend this approval. The on-demand form can request
+additional operations individually. This transport handles sequential
+HTTP/1 calls with at most 1 MiB of body data in either direction. Streams,
+interactive commands and concurrent connections require separate support.
+If a connection fails after dispatch, reconcile against provider state
+before requesting any further change. Closing the launch cannot recall
+an operation the provider already received.
+
 ### Parallel programs on one host
 
 Use a separate **enrolled agent and signing key** per program that needs
