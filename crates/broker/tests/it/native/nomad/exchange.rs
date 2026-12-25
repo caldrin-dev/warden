@@ -16,6 +16,7 @@ use warden_broker_proto::{
 };
 use webauthn_authenticator_rs::WebauthnAuthenticator as _;
 
+mod disclosure;
 mod launch;
 
 fn jobs(path: &PathAndQuery) -> Request<'_> {
@@ -31,6 +32,16 @@ fn jobs(path: &PathAndQuery) -> Request<'_> {
 #[test]
 fn routing_uses_nomad_defaults_and_rejects_ambiguous_credentials_or_scope() {
     let target = PathAndQuery::from_static("/v1/jobs");
+    assert!(
+        classify(Request {
+            headers: &[(
+                &http::header::ACCEPT_ENCODING,
+                &http::HeaderValue::from_static("gzip")
+            )],
+            ..jobs(&target)
+        })
+        .is_err()
+    );
     assert_eq!(
         classify(jobs(&target)).unwrap().provider,
         Provider::Nomad {
@@ -63,6 +74,13 @@ fn job_scope_includes_body_routing_and_fails_closed_on_conflict() {
             ..jobs(path)
         })
     };
+    let registration = classify_job(
+        &plain,
+        br#"{"Job":{"ID":"service"},"EnforceIndex":true,"JobModifyIndex":91}"#,
+    )
+    .unwrap();
+    assert!(registration.effects.contains("service"));
+    assert!(registration.effects.contains("91"));
     for (path, body) in [
         (&plain, r#"{"Namespace":"build","Region":"west","Job":{}}"#),
         (&plain, r#"{"Job":{"namespace":"build","region":"west"}}"#),
@@ -80,6 +98,8 @@ fn job_scope_includes_body_routing_and_fails_closed_on_conflict() {
         );
     }
     for body in [
+        r#"{"Job":{"ID":"different"}}"#,
+        r#"{"Job":{"ID":"demo","id":"different"}}"#,
         r#"{"Namespace":"other"}"#,
         r#"{"Region":"east"}"#,
         r#"{"Job":{"Region":"east"}}"#,

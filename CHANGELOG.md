@@ -16,8 +16,9 @@ All notable changes to this project are recorded here. The format follows
   generation. Registration grants no provider access. Existing PostgreSQL
   installations need the [launcher tables](docs/postgres.md#trusted-launchers).
 - A consumed owner approval can authorize a broker-only Nomad management
-  exchange. The adapter limits local tokens to two minutes and withholds
-  credentials and response bodies.
+  exchange. The adapter limits local tokens to two minutes. Job planning,
+  registration, status, monitoring and cleanup can return selected operational
+  fields. Job specifications, warnings and credentials stay inside the broker.
 
 - Record owner passkey decisions and single-use proxy operations in
   PostgreSQL. Existing installations need the [operation

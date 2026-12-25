@@ -1,5 +1,5 @@
 //! Full signed launcher → owner listener → local TLS Nomad service.
-use super::{Scripted, TOKEN, jobs, setup, token};
+use super::{Scripted, jobs, setup, token};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{StatusCode, uri::PathAndQuery};
 use serde_json::{Value, json};
@@ -176,7 +176,7 @@ async fn passkey_authorizes_one_signed_request_and_only_the_reviewed_output() {
     for marker in [
         &digest,
         "&lt;script&gt;",
-        "Nomad index",
+        "query metadata",
         "GET /v1/jobs?namespace=build&amp;region=west",
         "accept: */*",
     ] {
@@ -215,7 +215,7 @@ async fn passkey_authorizes_one_signed_request_and_only_the_reviewed_output() {
     );
     f.upstream.script_route(
         "/v1/jobs?namespace=build&region=west",
-        Scripted::with_body(200, TOKEN).header("x-nomad-index", "42"),
+        Scripted::with_body(200, "[]").header("x-nomad-index", "42"),
     );
     let reply = f.post("use", &send).await;
     assert_eq!(
@@ -224,7 +224,7 @@ async fn passkey_authorizes_one_signed_request_and_only_the_reviewed_output() {
     );
     assert_eq!(
         reply.json(),
-        json!({"status":200,"headers":[["x-nomad-index","NDI="]],"body_b64":""})
+        json!({"status":200,"headers":[["x-nomad-index","NDI="]],"body_b64":"W10="})
     );
     assert_eq!(f.post("use", &send).await.status, StatusCode::FORBIDDEN);
     assert_eq!(
@@ -270,6 +270,7 @@ async fn signer_and_owner_rejections_never_forward_an_operation() {
         json!([]),
         json!([["z", ""], ["accept", "Ki8q"]]),
         json!([["accept", "Ki8q"], ["accept-encoding", ""]]),
+        json!([["accept", "Ki8q"], ["accept-encoding", "Z3ppcA=="]]),
         json!([["X-Test", ""], ["accept", "Ki8q"]]),
         json!([["accept", "??"]]),
     ] {

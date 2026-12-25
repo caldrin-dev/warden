@@ -158,6 +158,11 @@ The adapter verifies type, locality and an issuance-to-expiration interval
 of at most two minutes. A management operation can execute code, create
 other credentials or replace the broker. Expiry and revocation cannot undo
 those effects. Treat unknown operations as privileged, even for a GET.
+The [HTTP response policy](proxy-operation.md#nomad-http-output) permits
+selected workload metadata. Resource names and identifiers are cluster
+data. Use non-sensitive names, and trust the cluster to populate those
+fields honestly. A hostile cluster can encode secrets there. Warnings,
+specifications and free-form error messages are excluded.
 
 Agent API grants authorize repeated calls to an exact Nomad path with the
 selected methods and ACL names. Query parameters, including namespace, and
