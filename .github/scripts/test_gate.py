@@ -52,6 +52,10 @@ LINT_NAMES = [
     "doc-private",
 ]
 TEST = [
+    "pg_config --bindir",
+    "initdb",
+    "pg_ctl",
+    "psql",
     "cargo nextest run --workspace --all-features --locked",
     "cargo test --doc --workspace --all-features --locked",
 ]
@@ -100,12 +104,17 @@ class GateTest(unittest.TestCase):
         self.root = Path(directory.name)
         (self.root / "scripts").mkdir()
         shutil.copy(ROOT / "scripts/gate.sh", self.root / "scripts/gate.sh")
+        shutil.copy(ROOT / "scripts/postgres-test.sh", self.root / "scripts/postgres-test.sh")
         for name in (*LINT[2:5], LINT[6]):
             self.tool(f"scripts/{name}")
         (self.root / "bin").mkdir()
         for name in ("cargo", "docker", "uvx"):
             self.tool(f"bin/{name}")
         self.tool("bin/python3", PYTHON)
+        self.tool("bin/pg_config", 'dirname "$0"\n')
+        # The cluster directory is generated anew for each run.
+        for name in ("initdb", "pg_ctl", "psql"):
+            self.tool(f"bin/{name}", 'call="${0##*/}"\n')
 
     def tool(self, path: str, extra: str = "") -> None:
         """Write a recording tool."""
@@ -170,8 +179,8 @@ class GateTest(unittest.TestCase):
         checks = {
             "dco": [DCO.format("origin/main")],
             **{name: [call] for name, call in zip(LINT_NAMES, LINT, strict=True)},
-            "nextest": TEST[:1],
-            "doctest": TEST[1:],
+            "nextest": TEST[:-1],
+            "doctest": TEST[-1:],
             "deny": CARGO_DENY,
             "scripts": SCRIPTS,
             "crate-age": [CRATE_AGE.format("origin/main")],
