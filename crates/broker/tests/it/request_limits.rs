@@ -90,6 +90,25 @@ fn limited_entries(broker: &TestBroker) -> Vec<(String, u64, u64)> {
 }
 
 #[tokio::test]
+async fn mixed_queue_retries_at_the_first_review_expiry() {
+    // warden-wnic.11: one ordinary request and one reserved launcher review.
+    let broker = broker().await;
+    let key = broker.add_agent("build-agent").await;
+    created_id(&broker, &key, 1).await;
+    sqlx::query(
+        "INSERT INTO automatic_checks (agent,started_at,proxy_operation,proxy_deadline)
+        SELECT agent,created_at,$1,created_at+90 FROM requests",
+    )
+    .bind(warden_broker_proto::Id::random().as_str())
+    .execute(&broker.state().pool)
+    .await
+    .unwrap();
+    let refused = create(&broker, &key, 2).await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.header("retry-after"), "90");
+}
+
+#[tokio::test]
 async fn pending_limit_refuses_clearly_stores_nothing_and_audits() {
     let broker = broker().await;
     let key = broker.add_agent("build-agent").await;

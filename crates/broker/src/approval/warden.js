@@ -101,6 +101,18 @@
   // --- approval page ------------------------------------------------------------
 
   const setupApproval = () => {
+    const stop = document.getElementById('stop-operation');
+    stop?.addEventListener('click', async () => {
+      busy([stop], true);
+      try {
+        const done = await post(window.location.pathname + '/revoke', {});
+        show(done.message, true);
+        stop.remove();
+      } catch (error) {
+        show(error.message, false);
+        busy([stop], false);
+      }
+    });
     const approve = document.getElementById('approve');
     const deny = document.getElementById('deny');
     const approval = document.getElementById('approval');
@@ -130,6 +142,10 @@
     const complete = (done, approved) => {
       if (!done.message) throw new Error('Decision unknown. Check Access before retrying.');
       window.clearTimeout(timer);
+      if (approval.dataset.operation) {
+        window.location.reload();
+        return;
+      }
       const status = el('p', 'receipt-status', done.message);
       status.tabIndex = -1;
       approval.querySelector('.expiry').replaceWith(status);

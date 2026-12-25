@@ -23,6 +23,7 @@ mod github_also_live;
 mod github_token;
 mod grants;
 mod history;
+pub(super) mod operation;
 mod pending;
 mod release;
 mod server_clock;

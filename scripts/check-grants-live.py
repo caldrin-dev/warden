@@ -475,6 +475,21 @@ def check_decisions(browser, origin, check):
         "message": "Approved for 1h.", "not_after": 1893456000
     }))
     page.route("**/deny", lambda route: route.fulfill(json={"message": "Denied."}))
+    operation = origin + "/approve-operation.html"
+    page.goto(operation)
+    target = page.locator("#approval").get_attribute("data-target")
+    with page.expect_request("**/begin") as begun, page.expect_response(operation):
+        page.locator("#approve").click()
+    check("one use binds the reviewed digest and refreshes the operation",
+          begun.value.post_data_json.get("target") == target and len(target) == 64,
+          str(begun.value.post_data_json))
+    page.wait_for_load_state()
+    page.route("**/revoke", lambda route: route.fulfill(json={"message": "Stopped."}))
+    page.goto(origin + "/approved-operation.html")
+    page.locator("#stop-operation").click()
+    page.locator("#result.ok").wait_for()
+    check("successful revocation retires the action",
+          not page.locator("#stop-operation, #approve").count(), page.locator("main").inner_text())
     url = origin + "/approve-ssh-cert.html"
     page.goto(url)
     for width, height, paired in [(466, 678, False), (669, 951, False),

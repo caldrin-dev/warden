@@ -1,5 +1,13 @@
 # Security assessment
 
+**2026-12-25, unreleased.** A separately enrolled launcher key can
+register generations within offline bindings and learn a target origin.
+The launcher must isolate its signer and verify the local checkout.
+Each launcher operation needs a separate owner passkey decision. The
+owner can see the exact request, including its untrusted payload. A
+malicious proposal could persuade the owner to approve lasting changes.
+Treat an unfamiliar management operation as privileged code execution.
+
 **2026-12-25, unreleased.** A management identity requires a dedicated
 Nomad signer and mTLS key. At each lookup the broker compares management
 keys with the active Nomad peers it can read, including when the requested
@@ -18,11 +26,6 @@ and from untrusted same-user programs. The local HTTPS trust root is
 temporary and scoped to one tool invocation. The broker still determines
 the upstream and must independently authorize the exact request and
 permitted output. An interrupted write may already have taken effect.
-
-**2026-12-25, unreleased.** A separately enrolled launcher key can
-register generations within offline bindings and learn a target origin.
-The launcher must isolate its signer and verify the local checkout.
-The broker requires an independent decision for provider operations.
 
 **2026-12-25, release 0.33.0.** Opt-in Nomad agent targets expose full API
 responses under owner-approved methods, an exact path and a set of

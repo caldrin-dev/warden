@@ -619,7 +619,7 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 
 ### Trusted launcher registration
 
-Both launch routes require the [enrolled launcher](postgres.md#trusted-launchers)
+All launch routes require the [enrolled launcher](postgres.md#trusted-launchers)
 to sign the exact request with the pinned broker audience. Bearer keys
 and device login cannot substitute. Use JSON without query parameters.
 
@@ -636,6 +636,40 @@ registration nor renewal grants or extends provider access.
 204 and ends operations for this generation, including active exchanges.
 Expiry or closure requires a fresh generation. The old signing identity
 can close its own launch after policy removal while its key remains enrolled.
+
+### Launcher operations
+
+Use the [wire types](../crates/proto/src/launch.rs). HTTP 200 carries
+the following results. The signed outer body limit is 2 MiB for create
+and use, 16 KiB for status and cancel.
+
+- `POST /v1/launch/create` takes `generation` and `request`. The request
+  includes `transport` (`http`), `method`, exact `path_and_query`, `headers`
+  (at most 100 pairs of lowercase name and base64 value, stably sorted by
+  name) and `body_b64` (at most 1 MiB decoded). Limit methods to 32 bytes.
+  Include the effective `accept` header, inserting `*/*` if absent before
+  sorting. Proposals share the agent's [pending and sliding-window limits](configuration.md#request-limits)
+  before catalog lookup. Cancellation and failed delivery leave the rate charge intact.
+  Omit `accept-encoding`
+  and [reserved headers](proxy-operation.md#request-and-operation-hashes).
+  All base64 uses standard padding. The result contains `operation_b64`
+  and `status`. The broker independently notifies the owner. The launcher
+  must verify the returned [operation](proxy-operation.md) against the
+  registered context and actual bytes before polling.
+- `POST /v1/launch/status` and `POST /v1/launch/cancel` take only
+  `operation_b64` and return the same envelope and current status. Only
+  `approved` permits an attempt. Poll only while `pending`. A cancellation
+  cannot undo a request already sent.
+- `POST /v1/launch/use` takes `operation_b64` and the same `request`.
+  The reply contains numeric HTTP `status`, projected `headers` in the
+  same pair format, and `body_b64`. An uncertain outcome, including
+  disconnect after submission, requires independent reconciliation.
+  Never automatically resubmit.
+
+Each operation ends within five minutes or sooner when the registered
+lease ends. A renewal cannot extend an existing operation. Expired or
+lost review state can return a refusal instead of a status. No operation
+survives a broker restart as usable authority.
 
 ### `GET /healthz`
 

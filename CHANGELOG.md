@@ -10,6 +10,8 @@ All notable changes to this project are recorded here. The format follows
 
 - Doctor checks that a reserved Nomad management identity has dedicated
   keys, audience and auth method. Agent and controller grants cannot use it.
+- Review one signed Nomad request on the owner listener. The passkey
+  decision binds its exact bytes, management effects and response limits.
 - A trusted launcher can register and retire a signed, project-bound
   generation. Registration grants no provider access. Existing PostgreSQL
   installations need the [launcher tables](docs/postgres.md#trusted-launchers).

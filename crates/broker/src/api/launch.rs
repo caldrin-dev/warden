@@ -2,6 +2,7 @@
 //! ordinary signed agent can register an unapproved checkout and target.
 
 use super::Failure;
+mod operation;
 use crate::{
     AppState,
     audit::AuditEvent,
@@ -14,6 +15,8 @@ use axum::{
     extract::{FromRequestParts, State},
     http::{StatusCode, request::Parts},
 };
+pub(crate) use operation::Reviews;
+pub(super) use operation::{cancel, create, execute, status};
 use sqlx::Row as _;
 use url::Url;
 use warden_broker_proto::{

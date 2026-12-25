@@ -3,6 +3,10 @@
 [Launcher integration tests](../crates/broker/tests/it/launch.rs) cover
 signed registration, rejected identity substitutions, expiry, closure
 and an outstanding audit claim. They do not establish host isolation.
+[Signed operation tests](../crates/broker/tests/it/native/nomad/exchange/launch.rs)
+join the agent and owner listeners with a software passkey, disposable
+PostgreSQL and a local TLS upstream. They check substitutions, policy
+replacement, cancellation, replay and response projection.
 
 For [native controllers](native-controller.md), separate credentials,
 tables and routes keep authorizations out of the agent grant pool.

@@ -252,7 +252,14 @@ register launches for those bindings. Keep the key out of the sandbox.
 The lease conveys no authority to approve a provider operation.
 
 The [proxy operation ledger](proxy-operation.md) accepts trusted broker
-inputs only. It exposes no network route. A proxy passkey challenge is
+inputs only. [Signed launcher routes](agent-protocol.md#launcher-operations)
+create a review. Only the owner listener can approve one. Review links
+carry random tokens, stored only as hashes in the broker. The notification
+provider sees the link but cannot use it without the owner identity.
+The broker holds escaped request details in memory until the review
+expires and sends them to the owner page. Keep secrets out of requests.
+The goal is untrusted. Effects and permitted output come from broker policy.
+A proxy passkey challenge is
 bound in memory to the full operation digest. No agent grant, automatic
 rule or controller ceiling substitutes for that ceremony. The adapter
 must establish the launch and current policy, show the exact effects and
