@@ -18,6 +18,7 @@ use webauthn_authenticator_rs::WebauthnAuthenticator as _;
 
 mod disclosure;
 mod launch;
+mod streams;
 
 fn jobs(path: &PathAndQuery) -> Request<'_> {
     Request {

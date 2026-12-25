@@ -7,7 +7,11 @@ use warden_broker_proto::operation::{Digest, Operation, Provider, Request, Trans
 
 mod disclosure;
 mod routing;
+mod streams;
 use disclosure::Projection;
+#[cfg(feature = "fuzzing")]
+pub(crate) use streams::fuzz_frame;
+pub use streams::{Frame, is_stream, stream};
 
 /// The owner reviews these effects and disclosures alongside the exact request.
 pub struct Classification {
@@ -46,7 +50,7 @@ fn digest(value: &str) -> Result<Digest, Error> {
 pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
     let path = request.path_and_query.path();
     let query = request.path_and_query.query().unwrap_or_default();
-    if !matches!(request.transport, Transport::Http)
+    if (!matches!(request.transport, Transport::Http) && !is_stream(request))
         || !path.starts_with("/v1/")
         || path.len() == 4
         || query.contains(';')
@@ -85,6 +89,9 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
     let job = routing::merge_job_scope(request, &mut namespace, &mut region)?;
     let namespace = namespace.unwrap_or_else(|| "default".into());
     let region = region.unwrap_or_else(|| "global".into());
+    if is_stream(request) {
+        return streams::classify(request, Provider::Nomad { namespace, region });
+    }
     let projection = Projection::for_request(request);
     let effects = if request.method == Method::GET && projection != Projection::Status {
         "Read workload metadata with management access."
@@ -110,6 +117,39 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
 /// Rebuild the operation from actual bytes and trusted catalog state. Any
 /// failure returns no result to the ledger, so the spend stays uncertain.
 pub async fn execute(guard: Guard<'_>, request: Request<'_>) -> Option<Reply> {
+    if is_stream(request) {
+        return None;
+    }
+    let state = guard.state();
+    let Prepared {
+        client,
+        call,
+        token,
+        expiry,
+        policy,
+    } = prepare(&guard, request).await?;
+    guard.before_send().await.ok()?;
+    let reply = tokio::time::timeout(remaining(expiry, state.clock.now())?, async {
+        let response = client.execute(call).await.ok()?;
+        policy
+            .projection
+            .read(response, state.config.proxy.max_response_bytes, &token)
+            .await
+    })
+    .await
+    .ok()??;
+    (state.clock.now() < expiry).then_some(reply)
+}
+
+struct Prepared {
+    client: reqwest::Client,
+    call: reqwest::Request,
+    token: zeroize::Zeroizing<String>,
+    expiry: i64,
+    policy: Classification,
+}
+
+async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Option<Prepared> {
     let state = guard.state();
     let scope = guard.scope();
     let policy = classify(request).ok()?;
@@ -127,7 +167,8 @@ pub async fn execute(guard: Guard<'_>, request: Request<'_>) -> Option<Reply> {
     if scope.destination.as_str() != target.destination() {
         return None;
     }
-    let address = format!("{}{}", target.origin(), request.path_and_query);
+    let path = streams::upstream_path(request);
+    let address = format!("{}{path}", target.origin());
     let url = url::Url::parse(&address).ok()?;
     if url.as_str() != address
         || url.origin() != target.0.origin.origin()
@@ -141,7 +182,7 @@ pub async fn execute(guard: Guard<'_>, request: Request<'_>) -> Option<Reply> {
     }
     let mut call = call.body(request.body.to_vec()).build().ok()?;
     guard.check_live().await.ok()?;
-    let (token, expiry) = crate::delegate::management_login(&guard, &target, state).await?;
+    let (token, expiry) = crate::delegate::management_login(guard, &target, state).await?;
     // Rotation can race a successful login. Re-read the destination and
     // peer identities before the final launch and revocation check.
     let current = state.backend.nomad_management(&scope.target).await.ok()?;
@@ -151,21 +192,21 @@ pub async fn execute(guard: Guard<'_>, request: Request<'_>) -> Option<Reply> {
     let mut header = HeaderValue::from_str(&token).ok()?;
     header.set_sensitive(true);
     call.headers_mut().insert("x-nomad-token", header);
-    guard.before_send().await.ok()?;
+    Some(Prepared {
+        client: target.0.client.clone(),
+        call,
+        token,
+        expiry,
+        policy,
+    })
+}
+
+fn remaining(expiry: i64, now: i64) -> Option<Duration> {
     // The clock has one-second resolution. End early rather than permitting
     // an in-flight call to cross the token deadline.
-    let seconds = expiry.checked_sub(state.clock.now())?.checked_sub(1)?;
+    let seconds = expiry.checked_sub(now)?.checked_sub(1)?;
     if seconds <= 0 {
         return None;
     }
-    let reply = tokio::time::timeout(Duration::from_secs(u64::try_from(seconds).ok()?), async {
-        let response = target.0.client.execute(call).await.ok()?;
-        policy
-            .projection
-            .read(response, state.config.proxy.max_response_bytes, &token)
-            .await
-    })
-    .await
-    .ok()??;
-    (state.clock.now() < expiry).then_some(reply)
+    Some(Duration::from_secs(u64::try_from(seconds).ok()?))
 }

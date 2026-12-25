@@ -77,6 +77,38 @@ Only the broker process that prepared a review can finish it. At most
 128 reviews and 16 MiB of escaped request details are retained at once.
 The clock sweep removes expired reviews. The audit ledger survives.
 
+### Nomad allocation streams
+
+The [stream adapter](../crates/broker/src/operation/nomad/streams.rs)
+uses the same single-use approval, destination verification and local
+token as a job operation. It has no independent network listener.
+Blocking job queries preserve the request's index and wait parameters
+within the operation deadline. A timeout does not authorize another call.
+
+* GET `/v1/client/fs/logs/:allocation` requires a full allocation UUID,
+  task and stdout or stderr. The approval covers follow mode, origin and
+  offset. Plain output is task data. The [Nomad JSON format](https://github.com/hashicorp/nomad/blob/v2.1.1/api/fs.go)
+  returns data and offsets only. File paths and events are withheld.
+* WebSocket GET `/v1/client/allocation/:allocation/exec` requires a full
+  UUID, task, tty boolean and [JSON command array](https://github.com/hashicorp/nomad/blob/v2.1.1/api/allocations_exec.go).
+  The review shows the exact ASCII command, up to 2048 serialized bytes.
+  Only a reviewed final `&stdin=true` permits input data. The broker removes
+  this control before contacting Nomad. TTY resizing requires interactive
+  permission and a TTY. A noninteractive client may signal EOF and send
+  heartbeats. Only standard output, standard error and exit results leave
+  the exec stream. The broker validates the upstream WebSocket handshake.
+
+Both modes have a 64 KiB delivery frame limit and a 1 MiB limit per direction.
+The broker accepts up to 96 KiB per upstream JSON log envelope for 64 KiB
+of decoded data. It splits larger projected records across delivery frames.
+The HTTP launcher refuses streams before approval until a streaming
+delivery route is available.
+The configured response limit also caps output. Approval, launch or
+token expiry, revocation, cancellation and lost connections stop delivery.
+The adapter checks live authority before each output and exec input.
+An interrupted session cannot prove whether a task command finished.
+No credential renewal or automatic reconnect occurs.
+
 ## Broker obligations
 
 1. Authenticate the agent or delegate. Verify the launch, generation and

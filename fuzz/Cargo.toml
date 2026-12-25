@@ -46,6 +46,12 @@ warden-broker = { path = "../crates/broker", version = "0.33.0", features = ["fu
 warden-broker-proto = { path = "../crates/proto", version = "0.33.0" }
 
 [[bin]]
+name = "nomad_frame"
+path = "fuzz_targets/nomad_frame.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "proxy_operation"
 path = "fuzz_targets/proxy_operation.rs"
 test = false

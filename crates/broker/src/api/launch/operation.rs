@@ -287,6 +287,10 @@ pub(in crate::api) async fn create(
     let bytes = Bytes::decode(request)?;
     let mut headers = vec![];
     let request = bytes.request(&mut headers);
+    // This launcher has no stream delivery route.
+    if nomad::is_stream(request) {
+        return Err(denied());
+    }
     let policy = nomad::classify(request).map_err(|_| denied())?;
     let (launch, end) = current(
         &state,
