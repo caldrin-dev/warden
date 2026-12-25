@@ -31,17 +31,18 @@ impl Guard<'_> {
     /// A closed generation, revoked principal, expired dispatch window or
     /// unavailable broker state prevents sending.
     pub async fn before_send(self) -> Result<(), Error> {
-        let mut db = self.ledger.0.pool.acquire().await?;
-        self.ledger.check(&mut db, self.op, "consumed").await?;
-        drop(db);
         let current = timeout(Duration::from_secs(1), (self.live)())
             .await
             .map_err(|_| Error::Unavailable)?;
+        if current.as_ref() != Some(self.scope()) {
+            return Err(Error::Refused);
+        }
+        // The owner can revoke while the launch callback is pending.
+        // Keep the broker check last, with no further await before send.
+        let mut db = self.ledger.0.pool.acquire().await?;
+        self.ledger.check(&mut db, self.op, "consumed").await?;
         let now = self.ledger.now()?;
-        if current.as_ref() != Some(self.scope())
-            || now < self.scope().issued
-            || now >= self.scope().dispatch_before
-        {
+        if now < self.scope().issued || now >= self.scope().dispatch_before {
             return Err(Error::Refused);
         }
         Ok(())

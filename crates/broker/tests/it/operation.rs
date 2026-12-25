@@ -328,6 +328,34 @@ async fn failed_approval_audit_stays_unusable_after_recovery() {
 }
 
 #[tokio::test]
+async fn revocation_during_final_launch_check_blocks_send() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    let ledger = Ledger::new(broker.state());
+    let scope = op.scope();
+    let dispatch = ledger.consume(&op, scope, request()).await.unwrap();
+    let exchanged = AtomicBool::new(false);
+    let result = dispatch
+        .run(
+            || async {
+                if exchanged.swap(false, Ordering::SeqCst) {
+                    ledger.revoke(&op).await.unwrap();
+                }
+                Some(scope.clone())
+            },
+            async |guard| {
+                exchanged.store(true, Ordering::SeqCst);
+                assert!(matches!(guard.before_send().await, Err(Error::Refused)));
+                None::<()>
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(Error::Uncertain)));
+}
+
+#[tokio::test]
 async fn lost_launch_during_exchange_blocks_application_send() {
     let (broker, op) = pending().await;
     approve(&broker, &op).await;
