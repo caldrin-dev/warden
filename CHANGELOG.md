@@ -30,6 +30,9 @@ All notable changes to this project are recorded here. The format follows
 - Record owner passkey decisions and single-use proxy operations in
   PostgreSQL. Existing installations need the [operation
   tables](docs/postgres.md#proxy-operation-records) before enabling access.
+- The standalone macOS launcher can plan, register and monitor a Nomad
+  JSON job in one approved deployment. Cleanup requires separate approval.
+
 - The macOS launcher carries concurrent Nomad logs and exec streams.
   Interactive input requires `--stdin` and separate broker approval.
 - On macOS a trusted controller can use `warden launch --managed`

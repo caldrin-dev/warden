@@ -12,6 +12,7 @@ use warden_broker_proto::{
 };
 
 mod controller;
+mod deploy;
 mod stream;
 
 fn setup(cli: &SignedCli, broker: &HttpsUpstream) -> PathBuf {
@@ -68,6 +69,11 @@ fn approval(
     path: &str,
     transport: operation::Transport,
 ) -> String {
+    let scope = scope(registration, end);
+    bind_ordinary(&scope, scenario, path, transport)
+}
+
+fn scope(registration: Register, end: i64) -> Scope {
     let mut scope: Scope = serde_json::from_value(
         serde_json::from_str::<serde_json::Value>(include_str!(
             "../../../../../fuzz/seeds/proxy_operation/nomad"
@@ -83,6 +89,15 @@ fn approval(
     scope.end_before = end;
     scope.operation = warden_broker_proto::Id::random();
     scope.nonce = warden_broker_proto::Id::random();
+    scope
+}
+
+fn bind_ordinary(
+    scope: &Scope,
+    scenario: Scenario,
+    path: &str,
+    transport: operation::Transport,
+) -> String {
     let a = hyper::header::HeaderName::from_static("a");
     let b = hyper::header::HeaderName::from_static("b");
     let one = hyper::header::HeaderValue::from_static("1");
@@ -107,7 +122,7 @@ fn approval(
         },
         body: b"",
     };
-    STANDARD.encode(Operation::bind(&scope, req, now()).unwrap().encode())
+    STANDARD.encode(Operation::bind(scope, req, now()).unwrap().encode())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

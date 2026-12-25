@@ -12,8 +12,8 @@ use url::Url;
 use warden_broker_proto::{
     AgentName,
     launch::{
-        Close, Create, Entry, Execute, Reference, Register, Registered, Reply, Request, Status,
-        Transport,
+        Close, Create, Deploy, Entry, Execute, Reference, Register, Registered, Reply, Request,
+        Status, Transport,
     },
     operation::{self, Operation, Principal},
 };
@@ -138,12 +138,40 @@ impl Broker {
         Ok(())
     }
 
-    pub(super) async fn approve(&self, request: &Request, end: i64) -> Result<Reference> {
+    pub(super) async fn approve(
+        &self,
+        request: &Request,
+        end: i64,
+        deployment: Option<&operation::Digest>,
+    ) -> Result<Reference> {
         let body = Create {
             generation: self.registration.generation.clone(),
             request: request.clone(),
         };
         let created: Entry = self.exchange("/v1/launch/create", &body).await?;
+        Ok(self
+            .await_approval(created, request, end, deployment)
+            .await?
+            .0)
+    }
+
+    pub(super) async fn deploy(
+        &self,
+        body: &Deploy,
+        end: i64,
+    ) -> Result<(Reference, operation::Digest)> {
+        let created: Entry = self.exchange("/v1/launch/deploy", body).await?;
+        self.await_approval(created, &body.plan, end, Some(&body.digest()?))
+            .await
+    }
+
+    async fn await_approval(
+        &self,
+        created: Entry,
+        request: &Request,
+        end: i64,
+        deployment: Option<&operation::Digest>,
+    ) -> Result<(Reference, operation::Digest)> {
         let reference = Reference {
             operation_b64: created.operation_b64,
         };
@@ -157,6 +185,7 @@ impl Broker {
                 && scope.project == self.registration.project
                 && scope.repository == self.registration.repository
                 && scope.target == self.registration.target
+                && scope.deployment.as_ref() == deployment
                 && scope.end_before <= end,
             "broker returned a different launch"
         );
@@ -175,7 +204,7 @@ impl Broker {
             status = updated.status;
         }
         ensure!(status == Status::Approved, "operation not approved");
-        Ok(reference)
+        Ok((reference, op.digest()))
     }
 
     pub(super) fn prepare(reference: Reference, request: Request) -> Result<Execute> {

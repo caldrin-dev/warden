@@ -1,0 +1,396 @@
+//! Real isolation and signed launcher against a scripted HTTPS broker.
+use super::{HANG, scope, stream};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use http_body_util::{BodyExt as _, Full};
+use hyper::{
+    Request, Response,
+    body::{Bytes, Incoming},
+    header::{HeaderName, HeaderValue},
+};
+use serde_json::{Value, json};
+use std::{
+    convert::Infallible,
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use warden_broker_proto::{
+    launch::{self, Create, Deploy, Execute, Register},
+    operation::{self, Operation},
+};
+
+const EVAL: &str = "11111111-1111-4111-8111-111111111111";
+const NEXT: &str = "22222222-2222-4222-8222-222222222222";
+const FIRST: &str = "99999999-9999-4999-8999-999999999999";
+const JOB: &str = r#"{"Job":{"ID":"demo","Name":"demo"}}"#;
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Case {
+    #[default]
+    Complete,
+    OtherWorkflow,
+    ChangedInput,
+    OtherParent,
+    FailedPlan,
+    NoAllocation,
+    FailedMonitor,
+    Follow,
+    Unsorted,
+}
+
+#[derive(Default)]
+struct Broker {
+    case: Case,
+    input: PathBuf,
+    registration: Option<Register>,
+    parent: Option<operation::Digest>,
+    deployed: usize,
+    calls: Vec<String>,
+    closed: usize,
+}
+
+impl Broker {
+    fn bind(&self, request: &launch::Request, digest: Option<operation::Digest>) -> Operation {
+        let mut scope = scope(self.registration.clone().unwrap(), super::now() + 200);
+        scope.deployment = digest;
+        let headers: Vec<_> = request
+            .headers
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.parse::<HeaderName>().unwrap(),
+                    HeaderValue::from_bytes(&STANDARD.decode(v).unwrap()).unwrap(),
+                )
+            })
+            .collect();
+        let pairs: Vec<_> = headers.iter().map(|(k, v)| (k, v)).collect();
+        Operation::bind(
+            &scope,
+            operation::Request {
+                transport: operation::Transport::Http,
+                method: &request.method.parse().unwrap(),
+                path_and_query: &request.path_and_query.parse().unwrap(),
+                headers: &pairs,
+                body: &STANDARD.decode(&request.body_b64).unwrap(),
+            },
+            super::now(),
+        )
+        .unwrap()
+    }
+
+    fn response(&mut self, path: &str, body: &[u8]) -> Value {
+        match path {
+            "/v1/launch/register" => {
+                assert!(
+                    self.registration
+                        .replace(serde_json::from_slice(body).unwrap())
+                        .is_none()
+                );
+                json!({"origin":"https://cluster.invalid","end_before":super::now()+300})
+            }
+            "/v1/launch/deploy" => {
+                let deploy: Deploy = serde_json::from_slice(body).unwrap();
+                assert_eq!(
+                    deploy.generation,
+                    self.registration.as_ref().unwrap().generation
+                );
+                assert_eq!(deploy.plan.path_and_query, "/v1/job/demo/plan");
+                assert_eq!(deploy.run.path_and_query, "/v1/jobs");
+                if matches!(
+                    self.case,
+                    Case::NoAllocation | Case::Follow | Case::Unsorted
+                ) {
+                    let log = deploy.logs.as_ref().unwrap();
+                    assert_eq!((&*log.task, &*log.stream), ("app", "stderr"));
+                } else {
+                    assert!(deploy.logs.is_none());
+                }
+                let digest = (self.case != Case::OtherWorkflow).then(|| deploy.digest().unwrap());
+                let op = self.bind(&deploy.plan, digest);
+                self.parent = Some(op.digest());
+                self.deployed += 1;
+                json!({"operation_b64":STANDARD.encode(op.encode()),"status":"approved"})
+            }
+            "/v1/launch/create" => {
+                let body: Create = serde_json::from_slice(body).unwrap();
+                let root = if self.case == Case::OtherParent
+                    || (self.calls.len() >= 4 && body.request.path_and_query.starts_with("/v1/job"))
+                {
+                    None
+                } else {
+                    self.parent.clone()
+                };
+                let op = self.bind(&body.request, root);
+                json!({"operation_b64":STANDARD.encode(op.encode()),"status":"approved"})
+            }
+            "/v1/launch/use" => {
+                let body: Execute = serde_json::from_slice(body).unwrap();
+                let target = body.request.path_and_query;
+                self.calls.push(target.clone());
+                let mut status = 200;
+                let response = match target.as_str() {
+                    "/v1/job/demo/plan" => {
+                        if self.case == Case::ChangedInput {
+                            fs::write(&self.input, r#"{"Job":{"ID":"other"}}"#).unwrap();
+                        }
+                        if self.case == Case::FailedPlan {
+                            status = 409;
+                        }
+                        json!({"JobModifyIndex":0,"Diff":{"ID":"demo","Type":"Added"},"Annotations":{"DesiredTGUpdates":{"task":{"Place":1}}}})
+                    }
+                    "/v1/jobs" => json!({"JobModifyIndex":13,"EvalID":EVAL}),
+                    p if p.ends_with("/allocations")
+                        && (self.case == Case::Unsorted || p.contains(NEXT)) =>
+                    {
+                        let id = if p.contains(NEXT) { NEXT } else { EVAL };
+                        json!([{"ID":FIRST,"JobID":"demo","Namespace":"default","EvalID":id},
+                        {"ID":"33333333-3333-4333-8333-333333333333","JobID":"demo","Namespace":"default","EvalID":id}])
+                    }
+                    p if p.ends_with("/allocations") => json!([]),
+                    p if p.starts_with("/v1/evaluation/") => {
+                        if self.case == Case::FailedMonitor {
+                            status = 503;
+                        }
+                        let next = (self.case == Case::Follow && p.contains(EVAL)).then_some(NEXT);
+                        json!({"ID":if p.contains(NEXT){NEXT}else{EVAL},"NextEval":next,"Status":"complete","JobID":"demo","Namespace":"default","JobModifyIndex":13})
+                    }
+                    p if p.starts_with("/v1/jobs?") => {
+                        json!([{"ID":"demo","Name":"demo","Namespace":"default","JobSummary":{"Namespace":"default"}}])
+                    }
+                    p if p.starts_with("/v1/job/demo") => {
+                        json!({"ID":"demo","Name":"demo","Namespace":"default","EvalID":EVAL})
+                    }
+                    _ => panic!("unexpected target {target}"),
+                };
+                json!({"status":status,"headers":[],"body_b64":STANDARD.encode(response.to_string())})
+            }
+            _ => panic!("unexpected route {path}"),
+        }
+    }
+}
+
+async fn handle(
+    shared: Arc<Mutex<Broker>>,
+    mut req: Request<Incoming>,
+) -> Result<Response<Full<Bytes>>, Infallible> {
+    assert!(req.headers().contains_key("warden-signature"));
+    let path = req.uri().path().to_owned();
+    if path.starts_with("/v1/launch/stream/") {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use tokio_tungstenite::{
+            WebSocketStream,
+            tungstenite::{Message, handshake::derive_accept_key, protocol::Role},
+        };
+        let key = derive_accept_key(req.headers()["sec-websocket-key"].as_bytes());
+        let upgraded = hyper::upgrade::on(&mut req);
+        tokio::spawn(async move {
+            let mut ws = WebSocketStream::from_raw_socket(
+                hyper_util::rt::TokioIo::new(upgraded.await.unwrap()),
+                Role::Server,
+                None,
+            )
+            .await;
+            let execute: Execute =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            shared
+                .lock()
+                .unwrap()
+                .calls
+                .push(execute.request.path_and_query);
+            ws.send(Message::text(
+                r#"{"kind":"head","status":200,"headers":[]}"#,
+            ))
+            .await
+            .unwrap();
+            ws.send(Message::binary(b"deployment-log".as_slice()))
+                .await
+                .unwrap();
+            ws.send(Message::text(r#"{"kind":"end"}"#)).await.unwrap();
+        });
+        return Ok(Response::builder()
+            .status(101)
+            .header("upgrade", "websocket")
+            .header("connection", "Upgrade")
+            .header("sec-websocket-accept", key)
+            .body(Full::new(Bytes::new()))
+            .unwrap());
+    }
+    let body = req.into_body().collect().await.unwrap().to_bytes();
+    let mut state = shared.lock().unwrap();
+    if path == "/v1/launch/close" {
+        state.closed += 1;
+        return Ok(Response::builder()
+            .status(204)
+            .body(Full::new(Bytes::new()))
+            .unwrap());
+    }
+    Ok(Response::new(Full::new(
+        state.response(&path, &body).to_string().into(),
+    )))
+}
+
+#[tokio::test]
+async fn one_approved_deployment_binds_plan_run_and_monitor_in_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let binary = tmp.path().join("client");
+    assert!(
+        std::process::Command::new("/usr/bin/cc")
+            .args(["-lcurl", "-o"])
+            .arg(&binary)
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/it/e2e_signed/launch/client.c"
+            ))
+            .status()
+            .unwrap()
+            .success()
+    );
+    for case in [
+        Case::Unsorted,
+        Case::Follow,
+        Case::FailedMonitor,
+        Case::Complete,
+        Case::OtherWorkflow,
+        Case::ChangedInput,
+        Case::OtherParent,
+        Case::FailedPlan,
+        Case::NoAllocation,
+    ] {
+        let state = Arc::new(Mutex::new(Broker {
+            case,
+            ..Broker::default()
+        }));
+        let shared = state.clone();
+        let (serve, cli, dir) = stream::server(move |req| handle(shared.clone(), req)).await;
+        let input = dir.join("job.json");
+        fs::write(
+            &input,
+            if case == Case::Follow {
+                r#"{"Job":{"ID":"demo","Name":"follow-up"}}"#
+            } else {
+                JOB
+            },
+        )
+        .unwrap();
+        state.lock().unwrap().input = input.clone();
+        let profile = cli.config_path().with_file_name("launch.toml");
+        let original = fs::read_to_string(&profile).unwrap();
+        fs::write(
+            profile,
+            format!(
+                "{original}nomad = '{}'\n",
+                binary.canonicalize().unwrap().display()
+            ),
+        )
+        .unwrap();
+        let mut command = tokio::process::Command::from(cli.command());
+        command.current_dir(dir).kill_on_drop(true).args([
+            "launch",
+            "--goal",
+            "deploy fixture",
+            "--input",
+            "job.json",
+            "--deploy-index",
+            "0",
+            "--cleanup",
+        ]);
+        if matches!(case, Case::NoAllocation | Case::Follow | Case::Unsorted) {
+            command.args(["--logs", "app", "--stderr"]);
+        }
+        command.args(["--", "nomad"]);
+        let result = tokio::time::timeout(HANG, command.output())
+            .await
+            .unwrap()
+            .unwrap();
+        serve.abort();
+        let state = state.lock().unwrap();
+        assert_eq!(
+            result.status.success(),
+            matches!(case, Case::Complete | Case::Follow | Case::Unsorted),
+            "{result:?} {:?}",
+            state.calls
+        );
+        assert_eq!((state.deployed, state.closed), (1, 1), "{result:?}");
+        verify_calls(case, &state, &result);
+    }
+}
+
+fn verify_calls(case: Case, state: &Broker, result: &std::process::Output) {
+    match case {
+        Case::Unsorted | Case::Follow => {
+            assert!(String::from_utf8_lossy(&result.stdout).contains("deployment-log"));
+            let index = if case == Case::Follow { 6 } else { 4 };
+            assert_eq!(
+                state.calls[index],
+                format!(
+                    "/v1/client/fs/logs/{FIRST}?follow=false&offset=0&origin=start&task=app&type=stderr"
+                )
+            );
+            assert!(state.calls[index + 3].contains("purge=true"));
+        }
+        Case::FailedMonitor => assert_eq!(
+            state.calls,
+            [
+                "/v1/job/demo/plan",
+                "/v1/jobs",
+                "/v1/evaluation/11111111-1111-4111-8111-111111111111?related=true"
+            ]
+        ),
+        Case::Complete => assert_eq!(
+            state.calls,
+            [
+                "/v1/job/demo/plan",
+                "/v1/jobs",
+                "/v1/evaluation/11111111-1111-4111-8111-111111111111?related=true",
+                "/v1/evaluation/11111111-1111-4111-8111-111111111111/allocations",
+                "/v1/jobs?per_page=20&prefix=demo",
+                "/v1/job/demo?namespace=default",
+                "/v1/job/demo?eval_priority=0&global=false&namespace=default&no_shutdown_delay=false&purge=true"
+            ]
+        ),
+        Case::OtherWorkflow => assert!(state.calls.is_empty(), "{:?}", state.calls),
+        Case::NoAllocation => {
+            assert_eq!(state.calls.len(), 4);
+            assert!(String::from_utf8_lossy(&result.stderr).contains("no matching allocation"));
+        }
+        _ => assert_eq!(state.calls, ["/v1/job/demo/plan"]),
+    }
+}
+
+#[tokio::test]
+async fn deployment_refuses_other_tools_commands_and_controller_scopes_before_registration() {
+    let broker = super::HttpsUpstream::start().await;
+    let cli = super::SignedCli::new(&warden_broker::test_keys::random_key(
+        ssh_key::Algorithm::Ed25519,
+    ));
+    let checkout = super::setup(&cli, &broker);
+    fs::write(checkout.join("job.json"), JOB).unwrap();
+    let profile = cli.config_path().with_file_name("launch.toml");
+    let original = fs::read_to_string(&profile).unwrap();
+    fs::write(profile, format!("{original}nomad = '/usr/bin/true'\n")).unwrap();
+    for (tail, code) in [
+        (vec!["--", "curl"], 1),
+        (vec!["--", "nomad", "job", "run"], 1),
+        (vec!["--managed", "--", "nomad"], 64),
+        (vec!["--stdin", "--", "nomad"], 64),
+        (vec!["--logs", "../unsafe", "--", "nomad"], 1),
+    ] {
+        let result = tokio::process::Command::from(cli.command())
+            .current_dir(&checkout)
+            .args([
+                "launch",
+                "--goal",
+                "deployment",
+                "--input",
+                "job.json",
+                "--deploy-index",
+                "0",
+            ])
+            .args(tail)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(result.status.code(), Some(code), "{result:?}");
+        assert!(broker.received().is_empty());
+    }
+}

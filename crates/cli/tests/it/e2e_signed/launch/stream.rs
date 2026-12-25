@@ -242,6 +242,18 @@ async fn fixture(
         ready: Notify::new(),
         stopped: Notify::new(),
     });
+    let shared = state.clone();
+    let (serve, cli, dir) = server(move |req| shared.clone().handle(req)).await;
+    (state, serve, cli, dir)
+}
+
+pub(super) async fn server<F, Fut>(
+    handle: F,
+) -> (tokio::task::JoinHandle<()>, SignedCli, std::path::PathBuf)
+where
+    F: Fn(Request<Incoming>) -> Fut + Clone + Send + 'static,
+    Fut: Future<Output = Result<Response<Full<Bytes>>, Infallible>> + Send + 'static,
+{
     let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
     let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
@@ -255,19 +267,15 @@ async fn fixture(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("https://{}", listener.local_addr().unwrap());
     let acceptor = TlsAcceptor::from(Arc::new(config));
-    let shared = state.clone();
     let serve = tokio::spawn(async move {
         loop {
             let socket = listener.accept().await.unwrap().0;
             let tls = acceptor.clone();
-            let app = shared.clone();
+            let app = handle.clone();
             tokio::spawn(async move {
                 let io = tls.accept(socket).await.unwrap();
                 let _ = http1::Builder::new()
-                    .serve_connection(
-                        TokioIo::new(io),
-                        service_fn(move |req| app.clone().handle(req)),
-                    )
+                    .serve_connection(TokioIo::new(io), service_fn(app))
                     .with_upgrades()
                     .await;
             });
@@ -275,7 +283,7 @@ async fn fixture(
     });
     let cli = SignedCli::new(&warden_broker::test_keys::random_key(Algorithm::Ed25519));
     let dir = profile(&cli, &origin, cert.cert.pem().as_bytes());
-    (state, serve, cli, dir)
+    (serve, cli, dir)
 }
 
 fn command(cli: &SignedCli, dir: &std::path::Path, case: Case) -> Command {

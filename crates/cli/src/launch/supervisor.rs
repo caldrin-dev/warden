@@ -26,10 +26,13 @@ use crate::{config, unix_now};
 use super::{Launch, broker::Broker, tls::Route};
 
 pub(super) mod controller;
+mod deploy;
 mod http;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Options {
+    #[command(flatten)]
+    deployment: deploy::Options,
     /// Allow bounded input to one approved interactive exec session.
     #[arg(long, conflicts_with = "managed")]
     stdin: bool,
@@ -147,6 +150,9 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
     let profile = Profile::load()?;
     let (tool, args) = options.command.split_first().context("missing tool")?;
     let (client, input) = profile.paths(tool, options.input.as_deref())?;
+    let deployment = options
+        .deployment
+        .validate(tool, args, operation.is_some())?;
     let mut control = controller::Channel::connect(&profile, options.managed).await?;
     ensure!(
         control.is_none() || operation.is_none(),
@@ -192,7 +198,7 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
         _ = termination.recv() => Err(anyhow::anyhow!("launch terminated")),
         _ = hangup.recv() => Err(anyhow::anyhow!("launch disconnected")),
         _ = tokio::signal::ctrl_c() => Err(anyhow::anyhow!("launch interrupted")),
-        result = supervise(&broker, client, input, args, upfront, &sending,options.stdin) => result,
+        result = supervise(&broker, Tool { client,input,args,interactive:options.stdin,nomad:tool=="nomad" }, upfront, &sending,deployment) => result,
     };
     let closed = timeout(Duration::from_secs(5), broker.close())
         .await
@@ -213,21 +219,43 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
 struct Generation<'a> {
     broker: &'a Broker,
     end: i64,
-    upfront: Option<Reference>,
+    step: Step<'a>,
     started: AtomicBool,
     sending: &'a AtomicUsize,
     pending: AtomicUsize,
     stdin: Mutex<Option<tokio::process::ChildStdin>>,
 }
 
-async fn supervise(
-    broker: &Broker,
+enum Step<'a> {
+    Ordinary(Option<Reference>),
+    Plan(Reference),
+    Run(&'a deploy::Monitor),
+    Logs(&'a warden_broker_proto::operation::Digest),
+    Cleanup(&'a str),
+}
+
+struct Tool<'a> {
+    nomad: bool,
     client: PathBuf,
     input: PathBuf,
-    args: &[String],
+    args: &'a [String],
+    interactive: bool,
+}
+
+struct Session<'a> {
+    broker: &'a Broker,
+    tool: Tool<'a>,
+    end: i64,
+    origin: url::Url,
+    sending: &'a AtomicUsize,
+}
+
+async fn supervise(
+    broker: &Broker,
+    tool: Tool<'_>,
     upfront: Option<Request>,
     sending: &AtomicUsize,
-    interactive: bool,
+    deployment: Option<deploy::Workflow>,
 ) -> Result<()> {
     let registration = broker.register().await?;
     let origin = registration.origin.parse()?;
@@ -235,18 +263,76 @@ async fn supervise(
     let duration = u64::try_from(end.saturating_sub(unix_now()))?;
     ensure!((1..=900).contains(&duration), "invalid launch deadline");
     timeout(Duration::from_secs(duration), async {
+        let session = Session {
+            broker,
+            tool,
+            end,
+            origin,
+            sending,
+        };
+        if let Some(workflow) = deployment {
+            return workflow.run(&session).await;
+        }
         let upfront = match upfront {
-            Some(request) => Some(broker.approve(&request, end).await?),
+            Some(request) => Some(broker.approve(&request, end, None).await?),
             None => None,
         };
-        let mut launch =
-            Launch::spawn(&client, &origin, &input, interactive, |_| args.to_vec()).await?;
+        session
+            .command(session.tool.args, Step::Ordinary(upfront))
+            .await
+    })
+    .await
+    .context("launch expired")?
+}
+
+impl Session<'_> {
+    async fn spawn(&self, original: &[String]) -> Result<Launch> {
+        use rustix::fs::{Mode, OFlags, getpath, open};
+        use std::{fs::File, process::Stdio};
+        let mut argv = original.to_vec();
+        let mut input = self.tool.input.as_path();
+        let stdin = if self.tool.nomad
+            && input != Path::new("/dev/null")
+            && matches!(argv.as_slice(),[group,action,..,file] if group=="job" && matches!(action.as_str(),"plan"|"run") && Path::new(file)==input)
+        {
+            // File arguments make Nomad write a temporary copy. Pass the
+            // checked descriptor directly and grant no directory writes.
+            ensure!(
+                !self.tool.interactive,
+                "job input conflicts with interactive input"
+            );
+            let file = File::from(open(
+                input,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?);
+            let meta = file.metadata()?;
+            ensure!(
+                meta.is_file()
+                    && meta.len() <= 1024 * 1024
+                    && getpath(&file)?.as_bytes() == input.as_os_str().as_encoded_bytes(),
+                "invalid job input"
+            );
+            argv.pop();
+            argv.push("-".into());
+            input = Path::new("/dev/null");
+            Stdio::from(file)
+        } else if self.tool.interactive {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        };
+        Launch::spawn(&self.tool.client, &self.origin, input, stdin, |_| argv).await
+    }
+
+    async fn command(&self, args: &[String], step: Step<'_>) -> Result<()> {
+        let mut launch = self.spawn(args).await?;
         let generation = Generation {
-            broker,
-            end,
-            upfront,
+            broker: self.broker,
+            end: self.end,
+            step,
             started: AtomicBool::new(false),
-            sending,
+            sending: self.sending,
             pending: AtomicUsize::new(0),
             stdin: Mutex::new(launch.child.stdin.take()),
         };
@@ -270,7 +356,9 @@ async fn supervise(
                 active.push(serve(&tls, &generation, socket));
             };
             ensure!(
-                status.success() && generation.pending.load(Ordering::Acquire) == 0,
+                (status.success()
+                    || (matches!(generation.step, Step::Plan(_)) && status.code() == Some(1)))
+                    && generation.pending.load(Ordering::Acquire) == 0,
                 "tool failed"
             );
             ensure!(
@@ -285,9 +373,7 @@ async fn supervise(
             async { Ok(tokio::io::copy(&mut err, &mut stderr).await?) }
         )?;
         Ok(())
-    })
-    .await
-    .context("launch expired")?
+    }
 }
 
 async fn serve(

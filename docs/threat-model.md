@@ -126,6 +126,13 @@ from the operator through a pipe. Treat the command as able to transmit
 that input. Never provide credentials through this channel. Independent
 connections share one tool process and each needs its own broker decision.
 
+The standalone Nomad deployment trusts the enrolled CLI to implement
+its plan exit codes and monitor the resulting evaluation. Each command
+has its own sandbox. The broker binds the plan and registration to one
+approval and constrains follow-up reads to the resulting deployment.
+Optional cleanup needs separate authorization because the job can change
+between lookup and deletion.
+
 The managed launcher additionally trusts its enrolled parent to verify
 the caller, confine its network and close the private socket when the
 caller disconnects or loses access. Warden checks the parent process,

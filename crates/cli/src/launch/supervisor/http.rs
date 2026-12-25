@@ -19,7 +19,7 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use warden_broker_proto::launch::{self, Reply, Transport};
 
-use super::Generation;
+use super::{Generation, Step};
 use crate::launch::broker::stream;
 use tokio::sync::oneshot;
 mod transfer;
@@ -121,7 +121,33 @@ async fn capture(
     })
 }
 
-fn response(reply: Reply) -> Result<Response<Full<Bytes>>> {
+pub(super) async fn preview(channel: Channel) -> Result<launch::Request> {
+    let (tx, rx) = oneshot::channel();
+    let sender = Mutex::new(Some(tx));
+    let server = http1::Builder::new()
+        .keep_alive(false)
+        .max_buf_size(32768)
+        .serve_connection(
+            TokioIo::new(channel.stream),
+            service_fn(|req| async {
+                let request = capture(req, &channel.expected_host, false, false).await?;
+                let tx = sender
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take())
+                    .context("duplicate preview")?;
+                tx.send(request)
+                    .map_err(|_| anyhow::anyhow!("preview cancelled"))?;
+                std::future::pending::<Result<Response<Full<Bytes>>>>().await
+            }),
+        );
+    tokio::select! {
+        request=rx=>Ok(request?),
+        result=server=>{ result?;anyhow::bail!("incomplete preview") }
+    }
+}
+
+fn response(reply: Reply) -> Result<Response<Bytes>> {
     let status = StatusCode::from_u16(reply.status)?;
     ensure!(
         status.is_success() || status.is_client_error() || status.is_server_error(),
@@ -129,7 +155,7 @@ fn response(reply: Reply) -> Result<Response<Full<Bytes>>> {
     );
     let body = STANDARD.decode(reply.body_b64)?;
     ensure!(body.len() <= MAX, "response too large");
-    let mut result = Response::new(Full::new(Bytes::from(body)));
+    let mut result = Response::new(Bytes::from(body));
     *result.status_mut() = status;
     for (name, value) in reply.headers {
         ensure!(
@@ -173,12 +199,67 @@ async fn dispatch(
     let request = capture(req, expected, upgrade.is_some(), input.is_some()).await?;
     let streaming =
         upgrade.is_some() || (request.method == "GET" && stream::logs(&request.path_and_query));
-    let previous = generation.started.swap(true, Ordering::AcqRel);
-    let reference = if let Some(approved) = &generation.upfront {
+    let terminal = match &generation.step {
+        Step::Logs(_) => streaming,
+        Step::Cleanup(job) => {
+            let path = request.path_and_query.split('?').next().unwrap_or_default();
+            let exact = path == format!("/v1/job/{job}");
+            ensure!(
+                !streaming
+                    && match request.method.as_str() {
+                        "GET" => exact || path == "/v1/jobs",
+                        "DELETE" => exact,
+                        _ => false,
+                    },
+                "unexpected cleanup operation"
+            );
+            request.method == "DELETE"
+        }
+        _ => true,
+    };
+    let previous = terminal && generation.started.swap(true, Ordering::AcqRel);
+    ensure!(
+        !previous || !matches!(generation.step, Step::Logs(_) | Step::Cleanup(_)),
+        "duplicate deployment step"
+    );
+    match &generation.step {
+        Step::Run(monitor) => ensure!(
+            if previous {
+                request.method == "GET" && !streaming
+            } else {
+                request == monitor.expected
+            },
+            "changed deployment request"
+        ),
+        Step::Logs(_) => {
+            ensure!(
+                request.method == "GET" && upgrade.is_none(),
+                "unexpected log operation"
+            );
+            // Stock Nomad probes a direct node route. Keep it on the
+            // authenticated server instead of returning a node address.
+            if request.path_and_query.starts_with("/v1/node/") {
+                let mut fallback = Response::new(Full::new(Bytes::new()).boxed_unsync());
+                *fallback.status_mut() = StatusCode::NOT_FOUND;
+                return Ok(fallback);
+            }
+        }
+        _ => {}
+    }
+    let reference = if let Step::Ordinary(Some(approved)) | Step::Plan(approved) = &generation.step
+    {
         ensure!(!previous, "upfront operation already used");
         approved.clone()
     } else {
-        generation.broker.approve(&request, generation.end).await?
+        let root = match &generation.step {
+            Step::Run(m) => Some(&m.root),
+            Step::Logs(digest) => Some(*digest),
+            _ => None,
+        };
+        generation
+            .broker
+            .approve(&request, generation.end, root)
+            .await?
     };
     let body = super::Broker::prepare(reference, request)?;
     generation.sending.fetch_add(1, Ordering::AcqRel);
@@ -187,7 +268,16 @@ async fn dispatch(
     }
     let reply = response(generation.broker.execute(&body).await?)?;
     generation.sending.fetch_sub(1, Ordering::AcqRel);
-    Ok(reply.map(BodyExt::boxed_unsync))
+    if !matches!(generation.step, Step::Ordinary(_)) {
+        ensure!(
+            reply.status().is_success(),
+            "unsuccessful deployment operation"
+        );
+        if let Step::Run(monitor) = &generation.step {
+            monitor.observe(&body.request.path_and_query, reply.body())?;
+        }
+    }
+    Ok(reply.map(|body| Full::new(body).boxed_unsync()))
 }
 
 pub(super) async fn serve(channel: Channel, generation: &Generation<'_>) -> Result<()> {
