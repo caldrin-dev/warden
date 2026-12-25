@@ -17,6 +17,17 @@ disposable TLS and SSH endpoints. Fuzz targets `controller_envelope` and
 `controller_transport` check the time and identity fields, Git packet
 directions and GraphQL operation classification without a network.
 
+To check Nomad's management token lifetime, set `NOMAD_LINUX` to the
+unpacked Linux arm64 executable from the
+[Nomad 2.1.1 release](https://releases.hashicorp.com/nomad/2.1.1/).
+Run `uv run scripts/test-nomad-management.py` with Docker on an arm64 host.
+The script checks the executable digest, then runs a disposable ACL server
+with no network or host mounts. It generates its own certificates and JWT
+issuer, tests client certificate enforcement and the management binding,
+and checks a privileged read before and after the two-minute token expires.
+This checks Nomad's contract only. It neither contacts a deployed cluster
+nor exercises Warden's approval path.
+
 Use the nextest filter `test(automatic::file)` to exercise installation
 file changes during passkey verification and token issuance.
 
