@@ -411,12 +411,32 @@ warden request launch --goal 'List jobs' --operation jobs.json -- \
 
 The URL must match the configured origin. A changed request or second
 operation cannot spend this approval. The on-demand form can request
-additional operations individually. This transport handles sequential
-HTTP/1 calls with at most 1 MiB of body data in either direction. Streams,
-interactive commands and concurrent connections require separate support.
+additional operations individually. A tool can open up to eight concurrent
+connections. HTTP bodies are limited to 1 MiB in each direction.
 If a connection fails after dispatch, reconcile against provider state
 before requesting any further change. Closing the launch cannot recall
 an operation the provider already received.
+
+### Nomad streams
+
+The launcher recognizes Nomad allocation logs and exec. Enable them only
+with a broker and provider policy that support those streams. Each log
+connection requires its own approval, including concurrent stdout and
+stderr. The broker still filters what the tool can receive.
+
+For a command without input, use `nomad alloc exec -i=false -t=false`.
+For input, the trusted host must specify `warden launch --stdin` and the
+broker must approve exec with `stdin=true`. Only the first exec can use
+the bounded input pipe. Use `-t=false` because the pipe is not a terminal.
+Managed launchers reserve standard input for their controller and refuse
+`--stdin`.
+
+Streams end on cancellation, lost approval, expiry or a stalled reader
+that exceeds the 32-message output queue. Exec results reach the client
+only after the broker confirms completion. A frame may carry
+up to 64 KiB and each direction up to 1 MiB per stream. The launcher
+reports a missing completion message as uncertain. Check the job before
+repeating any command.
 
 ### Managed launcher
 

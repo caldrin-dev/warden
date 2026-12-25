@@ -14,7 +14,6 @@ All notable changes to this project are recorded here. The format follows
   over a signed WebSocket upgrade.
 - The broker can supervise one owner-approved Nomad task log or exec
   stream with expiry, byte limits and separately approved input.
-
 - Review one signed Nomad request on the owner listener. The passkey
   decision binds its exact bytes, management effects and response limits.
 - A trusted launcher can register and retire a signed, project-bound
@@ -27,6 +26,8 @@ All notable changes to this project are recorded here. The format follows
 - Record owner passkey decisions and single-use proxy operations in
   PostgreSQL. Existing installations need the [operation
   tables](docs/postgres.md#proxy-operation-records) before enabling access.
+- The macOS launcher carries concurrent Nomad logs and exec streams.
+  Interactive input requires `--stdin` and separate broker approval.
 - On macOS a trusted controller can use `warden launch --managed`
   to bind a command to a live session and cancel pending work on disconnect.
 - On macOS, `warden launch` holds ordinary HTTPS requests for approval.

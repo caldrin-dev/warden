@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 
 use super::supervisor::controller::Channel;
 use crate::{config::Config, sign::Signer, unix_now};
+pub(super) mod stream;
 
 pub(super) struct Broker {
     http: Client,
@@ -208,10 +209,9 @@ pub(super) fn canonical(mut request: Request) -> Result<Request> {
 }
 
 fn check(request: &Request, operation: Option<&Operation>) -> Result<()> {
-    ensure!(
-        request.transport == Transport::Http,
-        "unsupported transport"
-    );
+    if request.transport == Transport::WebSocket {
+        ensure!(stream::exec(&request.path_and_query), "unsupported upgrade");
+    }
     ensure!(request.method.len() <= 32, "method too long");
     ensure!(request.headers.len() <= 100, "too many headers");
     let headers: Vec<_> = request
@@ -220,7 +220,7 @@ fn check(request: &Request, operation: Option<&Operation>) -> Result<()> {
         .map(|(k, v)| -> Result<_> {
             let name = HeaderName::from_bytes(k.as_bytes())?;
             ensure!(
-                name.as_str() == k && k != "accept-encoding",
+                name.as_str() == k && k != "accept-encoding" && !k.starts_with("sec-websocket-"),
                 "noncanonical header"
             );
             Ok((name, HeaderValue::from_bytes(&STANDARD.decode(v)?)?))
@@ -235,7 +235,10 @@ fn check(request: &Request, operation: Option<&Operation>) -> Result<()> {
         "noncanonical request target"
     );
     let actual = operation::Request {
-        transport: operation::Transport::Http,
+        transport: match request.transport {
+            Transport::Http => operation::Transport::Http,
+            Transport::WebSocket => operation::Transport::WebSocket,
+        },
         method: &request.method.parse()?,
         path_and_query: &target,
         headers: &pairs,
