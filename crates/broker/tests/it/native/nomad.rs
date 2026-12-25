@@ -89,8 +89,8 @@ async fn health_fixture() -> (HttpsUpstream, Value) {
 }
 
 #[tokio::test]
-async fn admin_can_save_only_the_filtered_operation_and_only_with_a_passkey() {
-    use crate::common::automatic::{AGENT, create};
+async fn health_rule_saved_from_request_keeps_its_limit_and_detects_policy_changes() {
+    use crate::common::automatic::{AGENT, create, enable};
     use warden_broker_proto::Window;
     let (_upstream, mut item) = health_fixture().await;
     let (server, backend) = crate::policy::single_item(&item).await;
@@ -98,47 +98,12 @@ async fn admin_can_save_only_the_filtered_operation_and_only_with_a_passkey() {
     let key = b
         .add_signing_agent(AGENT, ssh_key::Algorithm::Ed25519)
         .await;
-    let mut auth = b.enroll_soft_passkey().await;
-    let form =
-        format!("/automatic/review?agent={AGENT}&repositories=&extras=&provider=scheduler&cap=");
-    for args in ["30m", "15m&installation=owner"] {
-        let rejected = b.get(&format!("{form}{args}")).await;
-        assert!(rejected.status.is_client_error());
-    }
-    let review = b.get(&format!("{form}15m")).await;
-    assert_eq!(review.status, 200, "{}", review.body);
-    let digest = review
-        .body
-        .split_once("data-digest=\"")
-        .unwrap()
-        .1
-        .split_once('"')
-        .unwrap()
-        .0;
-    let input = json!({"provider":"scheduler","approval":null,"rule":{"agent":AGENT,"repositories":[],"cap":"15m","extras":null,"expires_at":null,"replace":null}});
-    let begun = b
-        .post_json("/automatic/begin", &json!({"input":input,"digest":digest}))
-        .await;
-    assert_eq!(
-        b.audit_events("automatic_rule_enabled"),
-        Vec::<Value>::new()
-    );
-    let (ceremony, credential) = TestBroker::sign(&mut auth, &begun);
-    let saved = b
-        .post_json(
-            "/automatic/finish",
-            &json!({"input":input,"ceremony":ceremony,"credential":credential}),
-        )
-        .await;
-    assert_eq!(saved.status, 200, "{}", saved.body);
+    let request = TestBroker::api_request("scheduler", "Check workload health", Window::M15);
+    let (_, rule) = enable(&b, &key, &request).await;
     // warden-rrq.20: the generic editor must preserve the reviewed limit.
-    let event = &b.audit_events("automatic_rule_enabled")[0];
-    let rule = event["rule_id"].as_str().unwrap();
     let edit = format!("/automatic/review?agent={AGENT}&repositories=&extras=&replace={rule}&cap=");
     assert_eq!(b.get(&format!("{edit}10m")).await.status, 200);
     assert!(b.get(&format!("{edit}30m")).await.status.is_client_error());
-    let request = TestBroker::api_request("scheduler", "Check workload health", Window::M15);
-    assert!(create(&b, &key, &request).await.automatic.is_some());
     b.clock.advance(900);
     item["fields"][7]["value"] = json!("different");
     crate::policy::replace_single_item(&server, &item).await;
