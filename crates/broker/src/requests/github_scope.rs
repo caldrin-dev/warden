@@ -532,6 +532,9 @@ impl Requests {
         }
         let ended = events.len();
         if ended == 0 {
+            // Dropping the transaction only queues rollback. Release the writer
+            // lock before startup hands the database to the first request.
+            tx.rollback().await?;
             return Ok(0);
         }
         let entries = commit_with_entries(tx, events, now).await?;
