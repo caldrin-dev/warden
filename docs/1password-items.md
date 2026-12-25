@@ -210,10 +210,17 @@ are rejected, including those created during development.
 | `auth_method` | Name of the cluster's JWT auth method. |
 | `audience` | Exact audience for this target, unique across trust domains. |
 | `jwt_key` | Concealed dedicated RSA private key in unencrypted PEM form, at least 2048 bits. Never reuse a GitHub or release key. |
-| `mode` | `job` for one job, `api` for ACL-scoped requests, or `health` for a [filtered agent read](agent-usage.md#nomad-workload-counts). |
+| `mode` | `job` for one job, `api` for controller ACL requests, `agent-api` for [agent grants](agent-usage.md#nomad-api-grants), or `health` for a [filtered agent read](agent-usage.md#nomad-workload-counts). |
 | `health_policy` | Required only in health mode. One policy name of 1–128 ASCII letters, digits, underscores or hyphens. Bind only `list-jobs` on the intended namespaces. |
 | `namespace`, `job` | Required in job mode and forbidden in all other modes. |
-| `return_body` | Optional. Only API mode accepts `yes`. By default only the HTTP status is returned in API mode. |
+| `return_body` | Required as `yes` for agent-api. Optional in api mode, which returns only status by default. Other modes refuse `yes`. |
+
+Give agent-api its own key, audience and auth method. The signed assertion
+includes the list `rights` and one scalar claim per entry at its zero-based
+position. For instance, `policy:build,role:runner` produces `policy_0` with
+value `build` and `role_1` with value `runner`. Nomad can map these claims
+to templated binding names. Only map names the signer is trusted to select.
+The broker rejects a missing or additional policy or role at login.
 
 Use lowercase letters, digits and hyphens for the title, auth method,
 namespace and job, starting with a letter or digit, up to 32 characters.

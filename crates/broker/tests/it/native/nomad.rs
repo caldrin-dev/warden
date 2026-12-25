@@ -288,6 +288,101 @@ fn script_health_jobs(upstream: &HttpsUpstream) {
     );
 }
 
+#[tokio::test]
+async fn agent_write_binds_the_approved_acl_set_method_and_endpoint() {
+    use crate::common::automatic::{AGENT, create, enable, submit};
+    use warden_broker_proto::{Access, RequestStatus, Window};
+    let (upstream, mut item) = fixture().await;
+    item["fields"].as_array_mut().unwrap().truncate(7);
+    item["fields"][4]["value"] = json!("agent-api");
+    item["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"label":"return_body","value":"yes"}));
+    let (_server, backend) = crate::policy::single_item(&item).await;
+    let b = TestBroker::with_backend_and_budget(Arc::new(backend), 1).await;
+    let key = b
+        .add_signing_agent(AGENT, ssh_key::Algorithm::Ed25519)
+        .await;
+    let request = |scope: &str| {
+        let mut req = TestBroker::api_request("scheduler", "Run reviewed job", Window::M15);
+        req.access = Access::Api {
+            secret: "scheduler".to_owned().try_into().unwrap(),
+            methods: Some(vec!["POST".into()]),
+            path_prefix: Some(scope.into()),
+        };
+        req
+    };
+    for bad in [
+        "/warden/nomad/acl/",
+        "/warden/nomad/acl/policy:read,policy:read/v1/jobs",
+        "/warden/nomad/acl/role:/v1/jobs",
+        "/warden/nomad/acl/policy:read/api/jobs",
+    ] {
+        assert!(
+            submit(&b, &key, &request(bad))
+                .await
+                .status
+                .is_client_error()
+        );
+    }
+    let scope = "/warden/nomad/acl/policy:read,role:run/v1/job/worker/dispatch";
+    let (id, _) = enable(&b, &key, &request(scope)).await;
+    let agent = AGENT.to_owned().try_into().unwrap();
+    let RequestStatus::Approved(view) = b
+        .state()
+        .requests
+        .status(&agent, &id, std::time::Duration::ZERO)
+        .await
+        .unwrap()
+    else {
+        panic!("missing grant")
+    };
+    let path = format!("/v1/grants/{}/http", view.grant_id);
+    let send = |method: &str, endpoint: &str| {
+        serde_json::to_vec(
+            &json!({"method":method,"url":upstream.url(endpoint),"headers":[],"body_b64":"e30="}),
+        )
+        .unwrap()
+    };
+    for data in [
+        send("PUT", scope),
+        send("POST", &format!("{scope}/extra")),
+        send("POST", &scope.replace("role:run", "role:admin")),
+        send("POST", &format!("{scope}?token=bad")),
+    ] {
+        assert!(
+            b.api_signed(&key, AGENT, "POST", &path, &data)
+                .await
+                .status
+                .is_client_error()
+        );
+    }
+    assert!(upstream.received().is_empty());
+    login(&upstream, &b);
+    upstream.script_route(
+        "/v1/job/worker/dispatch",
+        Scripted::with_body(200, format!("ok {TOKEN}")),
+    );
+    let reply = b
+        .api_signed(&key, AGENT, "POST", &path, &send("POST", scope))
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let result: Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(result["status"], 200);
+    assert_eq!(result["redactions"], 1);
+    let calls = upstream.received();
+    let claims = signed_claims(&calls[0].body);
+    assert_eq!(claims["policy_0"], "read");
+    assert_eq!(claims["role_1"], "run");
+    assert_eq!(claims["rights"], json!(["policy:read", "role:run"]));
+    assert_eq!(calls[1].body, b"{}");
+    assert_eq!(calls[1].headers["x-nomad-token"], TOKEN);
+    b.clock.advance(900);
+    let other = request(&scope.replace("role:run", "role:admin"));
+    assert_eq!(create(&b, &key, &other).await.automatic, None);
+}
+
 fn issued(b: &TestBroker) -> Value {
     json!({"Type":"client","Global":false,"Policies":["read"],"Roles":[{"Name":"run"}],"SecretID":TOKEN,"ExpirationTime":jiff::Timestamp::from_second(b.clock.now()+180).unwrap().to_string()})
 }
@@ -370,7 +465,7 @@ async fn api_login_rejects_any_change_to_the_requested_acl_and_never_forwards_th
     }
 }
 
-fn verify_login(body: &[u8], fingerprint: &Value, now: i64) {
+fn signed_claims(body: &[u8]) -> Value {
     use aws_lc_rs::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
     let request: Value = serde_json::from_slice(body).unwrap();
     assert_eq!(request["AuthMethodName"], "native");
@@ -388,6 +483,11 @@ fn verify_login(body: &[u8], fingerprint: &Value, now: i64) {
             .unwrap(),
     )
     .unwrap();
+    claims
+}
+
+fn verify_login(body: &[u8], fingerprint: &Value, now: i64) {
+    let claims = signed_claims(body);
     assert_eq!(claims["rights"], json!(["policy:read", "role:run"]));
     assert_eq!(&claims["jti"], fingerprint);
     assert_eq!(claims["aud"], "scheduler");

@@ -26,7 +26,7 @@ impl OnePasswordConnect {
         )?
         .ok_or_else(|| PolicyError::NotFound(name.to_string()))?;
         let target = self.read_nomad_item(name, &summary.id).await?;
-        if target.health_policy.is_some() {
+        if target.health_policy.is_some() || target.agent_api {
             return Err(PolicyError::NotFound(name.to_string()));
         }
         Ok(target)
@@ -64,7 +64,7 @@ impl OnePasswordConnect {
                     .parse()
                     .map_err(|_| invalid())?,
             )),
-            "api" | "health"
+            "api" | "health" | "agent-api"
                 if item.optional("namespace")?.is_none() && item.optional("job")?.is_none() =>
             {
                 None
@@ -78,6 +78,10 @@ impl OnePasswordConnect {
         };
         let mut target = NomadTarget::parse(name, id, job, body, |label| item.required(label))?;
         target.health_policy = health;
+        target.agent_api = mode.as_str() == "agent-api";
+        if target.agent_api && !body {
+            return Err(invalid());
+        }
         Ok(target)
     }
 }

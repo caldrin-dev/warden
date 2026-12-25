@@ -1027,6 +1027,16 @@ after that. End your own sessions when you revoke.
 
 ### `POST /v1/grants/{id}/http`
 
+For a [Nomad API grant](agent-usage.md#nomad-api-grants), the path is
+`/warden/nomad/acl/<rights>/v1/<endpoint>`. Rights are unique,
+lexicographically sorted `policy:name` or `role:name` entries separated by
+commas. Use plain paths without percent escapes. Despite the generic
+`path_prefix` field name, this operation requires an exact path. The broker
+removes the prefix and rights, rejects caller authorization and token
+query parameters, and exchanges its assertion for a fresh local client
+token with exactly the requested names. Query parameters and bodies are
+within the caller's control.
+
 For a [Nomad health grant](agent-usage.md#nomad-workload-counts), only
 an exact GET of the approved origin plus `/warden/nomad/health` is valid.
 Send an empty headers array and omit the body. The decoded body is a

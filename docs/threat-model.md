@@ -135,6 +135,12 @@ names. Revoking Warden access cannot undo a dispatch. Protect the JWT
 signing key and client certificate as authority over all mapped roles.
 Use a separate audience and dedicated key for each trust domain.
 
+Agent API grants authorize repeated calls to an exact Nomad path with the
+selected methods and ACL names. Query parameters, including namespace, and
+payloads can vary. The named ACLs must enforce the resource boundary.
+Responses can contain secrets. A policy name can retain its spelling while
+its authority changes. Review recurring rules before changing ACLs.
+
 Health mode lets an approved agent learn workload counts across the
 namespaces visible to the configured ACL. Counts and their changes can
 reveal activity. The broker discards all upstream fields except the

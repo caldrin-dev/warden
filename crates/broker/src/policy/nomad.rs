@@ -1,16 +1,43 @@
 //! Nomad accepts a short-lived signed assertion over mutual TLS.
 use super::{PolicyError, github_app::parse_rsa_key};
+use http::Method;
 use reqwest::{Certificate, Client, Identity, Url};
 use sha2::{Digest as _, Sha256};
 use std::sync::Arc;
 use warden_broker_proto::TargetName;
 use zeroize::Zeroizing;
 
+pub(super) const API_PREFIX: &str = "/warden/nomad/acl/";
+
+impl NomadTarget {
+    // The ACL set forms one path segment so a prefix grant cannot be extended
+    // with another policy. Require canonical order, matching login verification.
+    pub(crate) fn route(path: &str) -> Option<(Vec<String>, &str)> {
+        let (selector, suffix) = path.strip_prefix(API_PREFIX)?.split_once('/')?;
+        if !suffix.starts_with("v1/") || suffix.len() == 3 || suffix.contains('%') {
+            return None;
+        }
+        let rights: Vec<String> = selector.split(',').map(str::to_owned).collect();
+        if !rights.windows(2).all(|pair| pair[0] < pair[1])
+            || !rights.iter().all(|right| {
+                right
+                    .strip_prefix("policy:")
+                    .or_else(|| right.strip_prefix("role:"))
+                    .is_some_and(Self::valid_acl_name)
+            })
+        {
+            return None;
+        }
+        Some((rights, &path[path.len() - suffix.len() - 1..]))
+    }
+}
+
 /// A validated Nomad destination. Credentials stay in the provider.
 pub struct NomadTarget {
     pub(crate) client: Client,
     pub(crate) origin: Url,
     pub(crate) health_policy: Option<String>,
+    pub(crate) agent_api: bool,
     pub(crate) job: Option<(TargetName, TargetName)>,
     pub(crate) issuer: Arc<aws_lc_rs::rsa::KeyPair>,
     pub(crate) audience: String,
@@ -27,7 +54,38 @@ impl NomadTarget {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     }
 
-    pub(crate) fn health_offer(
+    pub(crate) fn agent_offer(
+        &self,
+        name: warden_broker_proto::SecretName,
+    ) -> Option<super::ApiSecretPolicy> {
+        if !self.agent_api {
+            return self.health_offer(name);
+        }
+        Some(super::ApiSecretPolicy {
+            name,
+            origin: self.origin.origin(),
+            header: http::HeaderName::from_static("x-nomad-token"),
+            format: super::ValueFormat::provider(super::digest_parts([
+                "nomad-agent-api-v1",
+                &self.destination,
+            ])),
+            methods: vec![
+                Method::GET,
+                Method::HEAD,
+                Method::POST,
+                Method::PUT,
+                Method::DELETE,
+                Method::PATCH,
+                Method::OPTIONS,
+            ],
+            path_prefix: API_PREFIX.into(),
+            ca_pem: None,
+            max_window: warden_broker_proto::Window::M15,
+            listing: super::Listing::Name,
+        })
+    }
+
+    fn health_offer(
         &self,
         name: warden_broker_proto::SecretName,
     ) -> Option<super::ApiSecretPolicy> {
@@ -41,7 +99,7 @@ impl NomadTarget {
                 &self.destination,
                 policy.as_str(),
             ])),
-            methods: vec![http::Method::GET],
+            methods: vec![Method::GET],
             path_prefix: "/warden/nomad/health".into(),
             ca_pem: None,
             max_window: warden_broker_proto::Window::M15,
@@ -115,6 +173,7 @@ impl NomadTarget {
             return_body,
             job,
             health_policy: None,
+            agent_api: false,
             destination: hex::encode(hash.finalize()),
         })
     }

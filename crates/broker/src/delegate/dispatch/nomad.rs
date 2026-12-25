@@ -7,6 +7,33 @@ mod health;
 mod login;
 use crate::delegate::intent::{NomadOperation, NomadRequest};
 pub(crate) use health::read_health;
+
+pub(crate) async fn agent_login(
+    state: &crate::AppState,
+    agent: &warden_broker_proto::AgentName,
+    target: &NomadTarget,
+    rights: &[String],
+) -> Result<crate::policy::SecretValue, crate::proxy::ProxyError> {
+    let now = state.clock.now();
+    let mut claims = json!({"iss":"warden","aud":target.audience,"sub":format!("agent:{agent}"),
+        "iat":now,"exp":now.saturating_add(60),"jti":warden_broker_proto::Id::random(),"rights":rights});
+    // Scalar claims let Nomad interpolate names in binding rules. Keep health
+    // on its original list-only assertion and separate trust domain.
+    if target.agent_api {
+        for (index, right) in rights.iter().enumerate() {
+            let (kind, name) = right
+                .split_once(':')
+                .ok_or(crate::proxy::ProxyError::Broken)?;
+            claims[format!("{kind}_{index}")] = json!(name);
+        }
+    }
+    let request = login::login_request(target, &claims, state.config.proxy.timeout)
+        .map_err(|_| crate::proxy::ProxyError::Broken)?;
+    login::receive(request, state, rights)
+        .await
+        .map(crate::policy::SecretValue::new)
+        .map_err(|_| crate::proxy::ProxyError::Broken)
+}
 use reqwest::header::{CONTENT_ENCODING, HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};

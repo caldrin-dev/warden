@@ -98,7 +98,7 @@ impl OnePasswordConnect {
                 hidden.insert(summary.title);
                 continue;
             };
-            if let Some(offer) = target.health_offer(name) {
+            if let Some(offer) = target.agent_offer(name) {
                 if api.iter().any(|item| item.title == summary.title) {
                     hidden.insert(summary.title);
                 } else {
