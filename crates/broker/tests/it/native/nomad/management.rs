@@ -45,35 +45,18 @@ async fn management_is_neither_an_agent_offer_nor_a_controller_target() {
 }
 
 #[tokio::test]
-async fn batch_checks_read_each_nomad_identity_once_even_on_conflict() {
+async fn listing_and_doctor_work_with_one_read_per_identity() {
     let item = management().await;
-    let (_, mut health) = health_fixture().await;
-    health["id"] = json!("other");
-    health["title"] = json!("health");
-    let (server, backend) = with_items(&[&item, &health]).await;
-    for expected in [1, 2] {
-        if expected == 1 {
-            assert!(backend.list_api_secrets().await.unwrap().is_empty());
-        } else {
-            assert_eq!(backend.probe_items().await.problems.len(), 2);
-        }
-        let requests = server.received_requests().await.unwrap();
-        for suffix in ["/items/nomad1", "/items/other"] {
-            assert_eq!(
-                requests
-                    .iter()
-                    .filter(|r| r.url.path().ends_with(suffix))
-                    .count(),
-                expected,
-                "{suffix}"
-            );
-        }
-    }
+    let health = isolated_health().await;
+    let (_listing, backend) = crate::policy::one_read_per_item(&[&item, &health]).await;
+    let offers = backend.list_api_secrets().await.unwrap();
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0].name.as_str(), "health");
+    let (_doctor, backend) = crate::policy::one_read_per_item(&[&item, &health]).await;
+    assert_eq!(backend.probe_items().await.nomad, 2);
 }
 
-#[tokio::test]
-async fn management_requires_isolated_keys_audience_and_auth_method() {
-    let item = management().await;
+async fn isolated_health() -> Value {
     let (_, mut health) = health_fixture().await;
     health["id"] = json!("other");
     health["title"] = json!("health");
@@ -84,6 +67,13 @@ async fn management_requires_isolated_keys_audience_and_auth_method() {
             .unwrap()
             .serialize_pem()
     );
+    health
+}
+
+#[tokio::test]
+async fn management_requires_isolated_keys_audience_and_auth_method() {
+    let item = management().await;
+    let mut health = isolated_health().await;
     let name = "scheduler".parse().unwrap();
     let (_server, backend) = with_items(&[&item, &health]).await;
     backend.nomad_management(&name).await.unwrap();
@@ -120,16 +110,8 @@ fn signer_as_identity(item: &Value) -> Value {
 #[tokio::test]
 async fn client_lookup_refuses_management_signer_rotated_into_tls_identity() {
     let item = management().await;
-    let (_, mut client) = health_fixture().await;
-    client["id"] = json!("other");
+    let mut client = isolated_health().await;
     client["title"] = json!("reader");
-    client["fields"][3]["value"] = json!("reader");
-    client["fields"][5]["value"] = json!("reader");
-    client["fields"][6]["value"] = json!(
-        rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256)
-            .unwrap()
-            .serialize_pem()
-    );
     let api = "reader".parse().unwrap();
     let controller = "reader".parse().unwrap();
     for mode in ["health", "agent-api", "api"] {
