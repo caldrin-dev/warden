@@ -14,25 +14,39 @@ and uses PostgreSQL for broker state.
 
 ## Isolation and provisioning
 
-Use a fresh UTF-8 database with C collation. Mount a private Unix socket at
-an absolute `PGHOST` path and set `PGUSER`, `PGDATABASE` and optionally
-`PGPORT` consistently on all commands. Use peer authentication with explicit
-user mappings. Restrict the socket directory, disable public database access
-and schema creation, and keep PostgreSQL off the agent network. Never expose
+Create a fresh UTF-8 database with C collation on the managed service.
+Use a direct connection to the primary. Transaction pooling breaks session
+locks and schema selection. Set `PGHOST`, `PGUSER`, `PGDATABASE` and optionally
+`PGPORT` consistently on all commands. Omit `PGSERVICE` and `PGHOSTADDR`.
+Give the operator ownership of this database and revoke public access and
+schema creation. Keep PostgreSQL off the agent network. Never expose
 database credentials in job files, shell arguments or support logs. Disable
 statement logging, parameter capture and error statement logging for this
 database. Protect backups like the broker volume.
 
+Use the certificate DNS name as `PGHOST` and mount a PEM bundle at the
+absolute path in `PGSSLROOTCERT`. TCP connections require verified TLS
+even when the environment permits plaintext. SQLx trusts the supplied
+certificates alongside its public roots. The offline Python importer trusts
+the supplied bundle alone. Use a private service name and restrict network
+egress to the service. Where exclusive private roots are required, terminate
+the upstream connection in a local proxy enforcing that trust policy and
+exposing a private Unix socket. For mutual TLS supply `PGSSLCERT` and
+`PGSSLKEY` through private runtime mounts. Use separate identities for
+maintenance and service. For local PostgreSQL use an absolute private
+socket directory as `PGHOST` and peer authentication with explicit mappings.
+
 Use separate schema owner and service roles. The offline operator owns both
-schemas. Never run the broker as a superuser or schema owner. In Nomad, use
-one allocation with an exclusive persistent volume for PostgreSQL and a
-separate exclusive volume for the broker. The tasks can share the private
-socket directory in the allocation. Disable automatic replacement of either
-volume. An example service task excerpt follows.
+schemas. Never run the broker as a superuser or schema owner. In Nomad, run
+one broker allocation with an exclusive persistent volume. Disable automatic
+volume replacement. The managed service owns database storage and failover.
+An example service task excerpt follows.
 
 ```hcl
 env {
-  PGHOST                  = "/alloc/pg"
+  PGHOST                  = "postgres.service.example"
+  PGSSLROOTCERT           = "/secrets/postgres-ca.pem"
+  PGSSLMODE               = "verify-full"
   PGDATABASE              = "warden"
   PGUSER                  = "warden_runtime"
   WARDEN_DB_PATH          = "/data/warden.marker"

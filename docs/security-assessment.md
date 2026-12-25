@@ -4,7 +4,9 @@
 The new catalog stores destinations and bindings. Startup compares the
 approved digest with the catalog and binds it to the broker audience.
 Database access now exposes authorization records and authentication
-verifiers. Isolate the socket, restrict the runtime role and disable query
+verifiers. Managed connections verify TLS and hostnames. The broker also
+trusts public roots, so restrict outbound access to the database service.
+Isolate local sockets, restrict the runtime role and disable query
 parameter logging. The broker requires one writable audit volume and one
 active serving process. Stop writers for policy replacement and recovery.
 The [migration procedure](postgres.md) covers validation and rollback.

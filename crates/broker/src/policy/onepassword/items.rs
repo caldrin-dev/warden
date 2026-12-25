@@ -9,8 +9,6 @@ use std::net::Ipv6Addr;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http::{HeaderName, Method};
-use rustls_pki_types::CertificateDer;
-use rustls_pki_types::pem::PemObject as _;
 use serde::Deserialize;
 use ssh_key::{Algorithm, LineEnding, PrivateKey, PublicKey};
 use url::{Origin, Url};
@@ -416,7 +414,7 @@ pub(in crate::policy) fn parse_api_secret(
     let ca_pem = match get("ca_pem") {
         None => None,
         Some(pem) => {
-            check_ca_pem(pem).map_err(|reason| fail("ca_pem", reason))?;
+            crate::check_ca_pem(pem).map_err(|reason| fail("ca_pem", reason))?;
             Some(pem.to_owned())
         }
     };
@@ -478,21 +476,6 @@ fn parse_methods(list: &str) -> Result<Vec<Method>, &'static str> {
         }
     }
     Ok(methods)
-}
-
-/// One or more PEM certificates, each usable as a TLS trust anchor.
-fn check_ca_pem(pem: &str) -> Result<(), &'static str> {
-    let certs = CertificateDer::pem_slice_iter(pem.as_bytes())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| "is not readable PEM")?;
-    if certs.is_empty() {
-        return Err("contains no PEM certificate");
-    }
-    for cert in &certs {
-        webpki::anchor_from_trusted_cert(cert)
-            .map_err(|_| "contains a certificate that is not a valid X.509 CA certificate")?;
-    }
-    Ok(())
 }
 
 /// Split `host`, `host:port` or `[ipv6]:port`; the port defaults to 22.

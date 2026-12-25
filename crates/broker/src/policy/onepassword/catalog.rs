@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::{ConnectOptions as _, PgConnection};
+use sqlx::PgConnection;
+use sqlx::postgres::PgPoolOptions;
 use zeroize::Zeroizing;
 
 mod edit;
@@ -582,16 +582,7 @@ impl OnePasswordConnect {
     }
 
     async fn catalog_pool() -> Result<sqlx::PgPool> {
-        let socket = std::env::var_os("PGHOST")
-            .map(std::path::PathBuf::from)
-            .ok_or_else(|| anyhow!("missing PGHOST"))?;
-        let options = PgConnectOptions::new()
-            .socket(socket)
-            .disable_statement_logging();
-        ensure!(
-            options.get_socket().is_some_and(|p| p.is_absolute()),
-            "PGHOST must be a private Unix socket directory"
-        );
+        let options = crate::store::connection_options().await?;
         let err =
             |_| anyhow!("catalog database operation failed, check destination before retrying");
         let pool = PgPoolOptions::new()

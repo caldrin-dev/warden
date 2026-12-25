@@ -65,6 +65,24 @@ pub mod test_wait;
 )]
 pub mod testkit;
 
+/// One or more PEM certificates, each usable as a TLS trust anchor.
+fn check_ca_pem(pem: &str) -> Result<(), &'static str> {
+    use rustls_pki_types::CertificateDer;
+    use rustls_pki_types::pem::PemObject as _;
+
+    let certs = CertificateDer::pem_slice_iter(pem.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "is not readable PEM")?;
+    if certs.is_empty() {
+        return Err("contains no PEM certificate");
+    }
+    for cert in &certs {
+        webpki::anchor_from_trusted_cert(cert)
+            .map_err(|_| "contains a certificate that is not a valid X.509 CA certificate")?;
+    }
+    Ok(())
+}
+
 /// Shared state handed to every request handler.
 #[derive(Clone)]
 pub struct AppState {

@@ -5,7 +5,7 @@
 """Stage a stopped broker's v22 SQLite snapshot in an unused PostgreSQL schema.
 
 uv run scripts/migrate_postgres.py SNAPSHOT [--commit]
-Use a private libpq service or local socket. Never put passwords in arguments.
+Use verified TLS or a private local socket. Never put passwords in arguments.
 The default performs the complete copy and verification and rolls it back.
 """
 
@@ -199,6 +199,20 @@ def bind_deployment(target, audience_path, revision):
 
 
 def run(path, commit, marker=None, audience=None, revision=None):
+    host = os.environ.get("PGHOST", "")
+    if (
+        not host
+        or "," in host
+        or "PGHOSTADDR" in os.environ
+        or "PGSERVICE" in os.environ
+    ):
+        raise Refusal("set one explicit PGHOST without PGHOSTADDR or PGSERVICE")
+    if not os.path.isabs(host) and (
+        "/" in host
+        or host.startswith("@")
+        or not os.path.isabs(os.environ.get("PGSSLROOTCERT", ""))
+    ):
+        raise Refusal("network PostgreSQL requires a host and absolute PGSSLROOTCERT")
     if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
         raise Refusal("expected a private snapshot file")
     with closing(
@@ -208,7 +222,9 @@ def run(path, commit, marker=None, audience=None, revision=None):
         source.execute("PRAGMA query_only=ON")
         source.execute("BEGIN")
         with (
-            psycopg.connect(sslmode="verify-full", autocommit=True) as target,
+            psycopg.connect(
+                sslmode="verify-full", gssencmode="disable", autocommit=True
+            ) as target,
             target.transaction(force_rollback=not commit),
         ):
             counts = stage(source, target)

@@ -1,7 +1,7 @@
 //! PostgreSQL broker state. The private local file identifies a specific deployment.
 //! A missing, replaced or partially imported database never gets initialized by a reader.
 use anyhow::{Context as _, Result, ensure};
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{ConnectOptions as _, PgPool};
 use std::path::Path;
 use warden_broker_proto::Id;
@@ -13,14 +13,39 @@ mod legacy;
 
 const BASELINE: &str = include_str!("../postgres/0001_state.sql");
 
+/// Use one explicit destination for the broker and offline catalog commands.
+/// Network connections must authenticate the server even if the environment
+/// would otherwise allow fallback to a plaintext connection.
+pub(crate) async fn connection_options() -> Result<PgConnectOptions> {
+    let host = std::env::var("PGHOST").context("missing PostgreSQL host or socket")?;
+    ensure!(
+        !host.is_empty()
+            && !host.contains(',')
+            && std::env::var_os("PGHOSTADDR").is_none()
+            && std::env::var_os("PGSERVICE").is_none(),
+        "set one explicit PGHOST without PGHOSTADDR or PGSERVICE"
+    );
+    let options = PgConnectOptions::new().disable_statement_logging();
+    if Path::new(&host).is_absolute() {
+        return Ok(options.socket(host).ssl_mode(PgSslMode::Disable));
+    }
+    let root = std::env::var("PGSSLROOTCERT").context("missing PostgreSQL CA certificate")?;
+    ensure!(
+        Path::new(&root).is_absolute() && !host.contains('/') && !host.starts_with('@'),
+        "network PostgreSQL requires a host and absolute PGSSLROOTCERT"
+    );
+    let pem = tokio::fs::read_to_string(root)
+        .await
+        .context("reading PostgreSQL CA bundle")?;
+    crate::check_ca_pem(&pem).map_err(|reason| anyhow::anyhow!("PostgreSQL CA bundle {reason}"))?;
+    Ok(options
+        .host(&host)
+        .ssl_root_cert_from_pem(pem.into_bytes())
+        .ssl_mode(PgSslMode::VerifyFull))
+}
+
 async fn connect(schema: &str, read_only: bool, expected: Option<String>) -> Result<PgPool> {
-    let socket = std::env::var_os("PGHOST")
-        .map(std::path::PathBuf::from)
-        .context("PGHOST must name a private PostgreSQL socket directory")?;
-    ensure!(socket.is_absolute(), "PGHOST must be absolute");
-    let options = PgConnectOptions::new()
-        .socket(socket)
-        .disable_statement_logging();
+    let options = connection_options().await?;
     let search_path = format!("{schema},pg_catalog,pg_temp");
     let pool = PgPoolOptions::new().max_connections(8)
         .after_connect(move |conn,_|{

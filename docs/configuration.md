@@ -41,7 +41,8 @@ proxy is not supported for these connections.
 | Variable | Meaning |
 |----------|---------|
 | `WARDEN_DB_PATH` | Private deployment marker, for example `/data/warden.marker`. Create it with `init-database` or the [offline importer](postgres.md). |
-| `PGHOST`, `PGDATABASE`, `PGUSER` | Absolute private Unix socket directory, database and PostgreSQL login. Set these on the broker and its administrative commands. |
+| `PGHOST`, `PGDATABASE`, `PGUSER` | PostgreSQL DNS name or absolute private socket directory, database and login. Set these on the broker and its administrative commands. |
+| `PGSSLROOTCERT` | Absolute CA bundle path required for network connections. See [managed PostgreSQL](postgres.md) for TLS trust and client authentication. |
 | `WARDEN_CATALOG_REVISION` | Required for Connect. Approved SHA-256 digest printed by `stage-catalog`. |
 | `WARDEN_AUDIT_PATH` | The audit log, for example `/data/audit.jsonl`. |
 | `WARDEN_PUBLIC_URL` | The approval UI's URL: `https`, a domain name (not an IP address), no path, query or credentials. Its host is the WebAuthn relying party: changing it invalidates every enrolled passkey. Notifications link to it. |

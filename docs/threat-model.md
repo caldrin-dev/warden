@@ -2,7 +2,11 @@
 
 PostgreSQL administrators and the offline catalog operator are trusted for
 authorization state. Give the broker read-only access to the credential
-catalog and isolate the socket and backups. The external digest checks
+catalog and isolate the database network, local sockets and backups.
+Network connections verify the server name. The broker trusts public roots
+as well as the configured CA bundle. The offline importer uses that bundle
+alone. Restrict the managed endpoint at the network boundary.
+The external digest checks
 policy content on startup. A database administrator can still modify grants,
 passkeys and audit checkpoints. Protect the independent audit volume and
 verify both stores before service resumes. Only the legacy importer uses
