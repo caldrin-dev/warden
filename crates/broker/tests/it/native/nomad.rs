@@ -220,19 +220,7 @@ async fn health_returns_only_names_states_and_counts_for_fifteen_minutes() {
     let mut token = issued(&b);
     token["Roles"] = json!([]);
     upstream.script_route("/v1/acl/login", Scripted::with_body(200, token.to_string()));
-    upstream.script_route(
-        "/v1/jobs?namespace=*",
-        Scripted::with_body(
-            200,
-            json!([
-                {"Status":"running","Name":"worker","Meta":{"password":TOKEN}},
-                {"Status":"pending","Name":"batch","StatusDescription":"sensitive"},
-                {"Status":"running","Name":"web-1"}
-            ])
-            .to_string(),
-        )
-        .header("x-private", TOKEN),
-    );
+    script_health_jobs(&upstream);
     let reply = b
         .api_signed(&key, AGENT, "POST", &path, get("").as_bytes())
         .await;
@@ -278,6 +266,22 @@ async fn health_returns_only_names_states_and_counts_for_fifteen_minutes() {
             .is_client_error()
     );
     assert!(create(&b, &key, &request).await.automatic.is_some());
+}
+
+fn script_health_jobs(upstream: &HttpsUpstream) {
+    upstream.script_route(
+        "/v1/jobs?namespace=*",
+        Scripted::with_body(
+            200,
+            json!([
+                {"Status":"running","Name":"worker","Meta":{"password":TOKEN}},
+                {"Status":"pending","Name":"batch","StatusDescription":"sensitive"},
+                {"Status":"running","Name":"web-1"}
+            ])
+            .to_string(),
+        )
+        .header("x-private", TOKEN),
+    );
 }
 
 fn issued(b: &TestBroker) -> Value {
