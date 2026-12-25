@@ -19,6 +19,8 @@ mod install;
 mod interruption;
 #[cfg(any(target_os = "macos", test))]
 mod keychain;
+#[cfg(target_os = "macos")]
+mod launch;
 mod list;
 mod login;
 mod prime;
@@ -120,6 +122,10 @@ fn tell_done(report: &str, grant: &Id) -> Result<()> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(launch::CHILD)) {
+        return launch::enter();
+    }
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(e) => {
@@ -259,7 +265,13 @@ async fn run(cmd: Cmd) -> Result<()> {
         }
         Cmd::Ssh { target, command } => run_ssh(&target, &command),
         Cmd::SshConfig(request) => ssh_config::run(&request),
-        Cmd::Doctor { strict } => {
+        #[cfg(target_os = "macos")]
+        Cmd::Doctor { proxy: true, .. } => {
+            launch::check().await?;
+            print!("local proxy check passed for a single sandboxed curl process\n");
+            Ok(())
+        }
+        Cmd::Doctor { strict, .. } => {
             let report = doctor::examine(&doctor::Live::default()).await;
             print!("{}", report.render(strict));
             let code = report.exit_code(strict);

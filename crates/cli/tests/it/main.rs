@@ -17,6 +17,8 @@ mod e2e_github_token;
 mod e2e_hook;
 #[cfg(test)]
 mod e2e_http;
+#[cfg(all(test, target_os = "macos"))]
+mod e2e_launch;
 #[cfg(test)]
 mod e2e_leftover_grants;
 #[cfg(test)]

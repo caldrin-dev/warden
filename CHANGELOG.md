@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- On macOS, `warden doctor --proxy` checks isolated loopback access with
+  a disposable, sandboxed curl process. The check uses no credentials.
+
 ## [0.33.0] - 2026-12-25
 
 ### Added
