@@ -47,10 +47,7 @@ impl Permission {
             Self::NomadAcl { right, .. } => {
                 let (kind, name) = right.split_once(':')?;
                 (matches!(kind, "policy" | "role")
-                    && (1..=128).contains(&name.len())
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+                    && crate::policy::NomadTarget::valid_acl_name(name))
                 .then_some(true)
             }
             _ => None,

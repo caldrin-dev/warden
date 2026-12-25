@@ -10,6 +10,7 @@ pub(super) const POLICY_FIELDS: &[&str] = &[
     "job",
     "namespace",
     "return_body",
+    "health_policy",
 ];
 pub(super) const CREDENTIALS: &[&str] = &["identity_pem", "jwt_key"];
 
@@ -24,7 +25,11 @@ impl OnePasswordConnect {
             "a Nomad target",
         )?
         .ok_or_else(|| PolicyError::NotFound(name.to_string()))?;
-        self.read_nomad_item(name, &summary.id).await
+        let target = self.read_nomad_item(name, &summary.id).await?;
+        if target.health_policy.is_some() {
+            return Err(PolicyError::NotFound(name.to_string()));
+        }
+        Ok(target)
     }
 
     pub(super) async fn read_nomad_item(
@@ -36,7 +41,19 @@ impl OnePasswordConnect {
         item.check_labels(&[POLICY_FIELDS, CREDENTIALS].concat())?;
         let invalid =
             || super::invalid(name.as_str(), "mode", "check the operation mode and scope");
-        let job = match item.required("mode")?.as_str() {
+        let mode = item.required("mode")?;
+        let health = item
+            .optional("health_policy")?
+            .map(|s| {
+                NomadTarget::valid_acl_name(&s)
+                    .then(|| s.to_string())
+                    .ok_or_else(invalid)
+            })
+            .transpose()?;
+        if (mode.as_str() == "health") != health.is_some() {
+            return Err(invalid());
+        }
+        let job = match mode.as_str() {
             "job" => Some((
                 item.required("namespace")?
                     .to_string()
@@ -47,16 +64,20 @@ impl OnePasswordConnect {
                     .parse()
                     .map_err(|_| invalid())?,
             )),
-            "api" if item.optional("namespace")?.is_none() && item.optional("job")?.is_none() => {
+            "api" | "health"
+                if item.optional("namespace")?.is_none() && item.optional("job")?.is_none() =>
+            {
                 None
             }
             _ => return Err(invalid()),
         };
         let body = match item.optional("return_body")?.as_deref().map(String::as_str) {
             None | Some("no") => false,
-            Some("yes") if job.is_none() => true,
+            Some("yes") if job.is_none() && health.is_none() => true,
             _ => return Err(invalid()),
         };
-        NomadTarget::parse(name, id, job, body, |label| item.required(label))
+        let mut target = NomadTarget::parse(name, id, job, body, |label| item.required(label))?;
+        target.health_policy = health;
+        Ok(target)
     }
 }

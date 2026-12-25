@@ -98,6 +98,12 @@ complete versioned JSON document. Each entry key is an item ID. Slots map
 a credential role to its exact field ID and type. A certificate-only SSH
 target or AWS role has no slots and uses a stable alphanumeric record ID.
 Nomad binds a JWT signing key and the mutual TLS client identity.
+For a filtered read use a dedicated `warden:nomad` entry with `mode` set to
+`health`, a unique title and `health_policy` set to one policy name.
+Bind its JWT claim `policy:<name>` only to a policy with `list-jobs` on
+the intended namespaces. Use a dedicated audience and auth method.
+The [agent call](agent-usage.md#nomad-workload-counts) has no raw API mode.
+Adding the target does not create an approval rule.
 Short-lived ACL tokens never enter the catalog. AWS source keys require
 both key components. AWS role policy includes the regional service name
 and whether callers may receive response bodies.

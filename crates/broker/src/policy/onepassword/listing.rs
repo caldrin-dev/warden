@@ -78,7 +78,35 @@ impl OnePasswordConnect {
     /// [`PolicyError::Unavailable`].
     pub(super) async fn listed_api_secrets(&self) -> Result<Vec<ApiSecretPolicy>, PolicyError> {
         let mut secrets = Vec::new();
-        for summary in uniquely_titled(self.tagged(API_TAG).await?) {
+        let items = self.summaries().await?;
+        let api = super::with_tag(&items, API_TAG)?;
+        let mut hidden = std::collections::BTreeSet::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for summary in super::with_tag(&items, super::nomad::TAG)? {
+            if !seen.insert(summary.title.clone()) {
+                hidden.insert(summary.title);
+                continue;
+            }
+            let (Ok(name), Ok(target_name)) = (summary.title.parse(), summary.title.parse()) else {
+                continue;
+            };
+            let Some(target) = kept(
+                &summary.title,
+                self.read_nomad_item(&target_name, &summary.id).await,
+            )?
+            else {
+                hidden.insert(summary.title);
+                continue;
+            };
+            if let Some(offer) = target.health_offer(name) {
+                if api.iter().any(|item| item.title == summary.title) {
+                    hidden.insert(summary.title);
+                } else {
+                    secrets.push(offer);
+                }
+            }
+        }
+        for summary in uniquely_titled(api) {
             let Ok(name) = SecretName::try_from(summary.title.clone()) else {
                 tracing::warn!(item = %summary.title, "item left out of the listing");
                 continue;
@@ -89,6 +117,7 @@ impl OnePasswordConnect {
                 .map(|(policy, _)| policy);
             secrets.extend(kept(&summary.title, read)?);
         }
+        secrets.retain(|policy| !hidden.contains(policy.name.as_str()));
         secrets.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
         Ok(secrets)
     }

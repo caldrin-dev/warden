@@ -104,6 +104,8 @@ pub(crate) fn check_path_prefix(prefix: &str) -> Result<(), &'static str> {
 pub struct ValueFormat {
     prefix: String,
     suffix: String,
+    // An upstream login is bound to its target, credentials and output contract.
+    provider: Option<String>,
 }
 
 impl ValueFormat {
@@ -128,7 +130,16 @@ impl ValueFormat {
         Ok(Self {
             prefix: prefix.to_owned(),
             suffix: suffix.to_owned(),
+            provider: None,
         })
+    }
+
+    pub(super) fn provider(binding: String) -> Self {
+        Self {
+            prefix: String::new(),
+            suffix: String::new(),
+            provider: Some(binding),
+        }
     }
 
     /// Text before the secret.
@@ -164,6 +175,7 @@ impl Default for ValueFormat {
         Self {
             prefix: "Bearer ".to_owned(),
             suffix: String::new(),
+            provider: None,
         }
     }
 }
@@ -235,6 +247,10 @@ pub struct ApiSecretPolicy {
 }
 
 impl ApiSecretPolicy {
+    pub(crate) fn is_provider(&self) -> bool {
+        self.format.provider.is_some()
+    }
+
     /// Lowercase hex SHA-256 over where and how the secret is sent: origin,
     /// path prefix, header, value format, pinned CA and the set of methods
     /// (sorted, so order does not matter). The secret value and the window
@@ -262,7 +278,8 @@ impl ApiSecretPolicy {
                 count.as_str(),
             ]
             .into_iter()
-            .chain(methods),
+            .chain(methods)
+            .chain(self.format.provider.as_deref()),
         )
     }
 
@@ -303,6 +320,11 @@ impl ApiSecretPolicy {
         methods: Option<&[String]>,
         path_prefix: Option<&str>,
     ) -> Result<ApiScope, String> {
+        if self.format.provider.is_some()
+            && path_prefix.is_some_and(|path| path != self.path_prefix)
+        {
+            return Err("this operation requires the exact path".into());
+        }
         let name = &self.name;
         let mut chosen: Vec<Method> = match methods {
             None => self

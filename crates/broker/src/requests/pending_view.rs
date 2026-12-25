@@ -31,6 +31,15 @@ pub struct PendingView {
 }
 
 impl PendingView {
+    pub(crate) fn provider_window(&self) -> Option<warden_broker_proto::Window> {
+        match &self.destination {
+            Destination::Api(policy) if policy.is_provider() => {
+                Some(self.request.window.min(policy.max_window))
+            }
+            _ => None,
+        }
+    }
+
     /// Lowercase hex digest of what approving binds the owner's passkey to:
     /// [`Destination::digest`], for a GitHub token also the repositories it
     /// resolved to and the grants approving would end, and for a part of an API request

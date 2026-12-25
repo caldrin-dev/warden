@@ -13,10 +13,48 @@ use crate::requests::github_scope::{self, Resolution, resolution_of};
 use crate::requests::{PendingView, RequestError, Requests};
 
 impl Requests {
+    async fn provider_target(
+        &self,
+        name: &warden_broker_proto::SecretName,
+        input: &RuleInput,
+        pending: bool,
+    ) -> Result<RuleTarget, RequestError> {
+        if pending
+            || input.replace.is_some()
+            || input.installation.is_some()
+            || input.scheduled.is_some()
+            || input.extras.is_some()
+            || !input.repositories.is_empty()
+        {
+            return Err(refused("review a single provider operation"));
+        }
+        let policy = self
+            .backend
+            .api_secret(name)
+            .await
+            .map_err(RequestError::from_secret_lookup)?;
+        if !policy.is_provider() || input.cap > policy.max_window {
+            return Err(refused(
+                "choose a filtered provider operation within its grant limit",
+            ));
+        }
+        let access = Access::Api {
+            secret: name.clone(),
+            methods: None,
+            path_prefix: None,
+        };
+        Ok(RuleTarget::Exact(ExactScope::new(
+            &access,
+            &crate::requests::Destination::Api(policy),
+            None,
+        )?))
+    }
+
     pub(crate) async fn prepare_rule(
         &self,
         input: &RuleInput,
         pending: Option<&PendingView>,
+        provider: Option<&warden_broker_proto::SecretName>,
     ) -> Result<RulePlan, RequestError> {
         let now = self.clock.now();
         let mut existing = if let Some(id) = &input.replace {
@@ -43,7 +81,9 @@ impl Requests {
                 "scheduled reads require a separate repository rule without extras",
             ));
         }
-        let targets = if let Some(owner) = &input.installation {
+        let targets = if let Some(name) = provider {
+            vec![self.provider_target(name, input, pending.is_some()).await?]
+        } else if let Some(owner) = &input.installation {
             if pending.is_some()
                 || input.scheduled.is_some()
                 || !input.repositories.is_empty()
@@ -86,6 +126,13 @@ impl Requests {
         } else {
             return Err(refused("choose one to ten GitHub repositories"));
         };
+        if let Some(view) = pending
+            && let crate::requests::Destination::Api(policy) = &view.destination
+            && policy.is_provider()
+            && input.cap > policy.max_window
+        {
+            return Err(refused("grant cap exceeds the provider limit"));
+        }
         let plan = RulePlan {
             scopes: targets
                 .into_iter()

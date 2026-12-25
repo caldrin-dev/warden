@@ -26,16 +26,9 @@ struct Login<'a> {
 }
 
 fn assertion(
-    grant: &Use<'_>,
     target: &NomadTarget,
-    rights: &[String],
+    claims: &serde_json::Value,
 ) -> Result<Zeroizing<String>, Failure> {
-    let i = &grant.entry.intent;
-    let now = grant.state.clock.now();
-    let claims = json!({"iss":"warden","aud":target.audience,"sub":grant.delegate.as_str(),
-        "iat":now,"exp":now.saturating_add(60).min(i.expires),"jti":grant.entry.fingerprint,
-        "session":i.session,"generation":i.generation,"repository":i.repository,
-        "project":i.project,"rights":rights});
     let mut token = Zeroizing::new(format!(
         "{}.{}",
         URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#),
@@ -61,31 +54,54 @@ pub(super) async fn exchange(
     target: &NomadTarget,
     rights: &[String],
 ) -> Result<Zeroizing<String>, Failure> {
+    let i = &grant.entry.intent;
+    let now = grant.state.clock.now();
+    let claims = json!({"iss":"warden","aud":target.audience,"sub":grant.delegate.as_str(),
+        "iat":now,"exp":now.saturating_add(60).min(i.expires),"jti":grant.entry.fingerprint,
+        "session":i.session,"generation":i.generation,"repository":i.repository,
+        "project":i.project,"rights":rights});
+    let request = login_request(target, &claims, grant.state.config.proxy.timeout)?;
+    grant.before_send().await?;
+    receive(request, grant.state, rights).await
+}
+
+pub(super) fn login_request(
+    target: &NomadTarget,
+    claims: &serde_json::Value,
+    timeout: std::time::Duration,
+) -> Result<reqwest::RequestBuilder, Failure> {
     #[derive(serde::Serialize)]
     #[serde(rename_all = "PascalCase")]
     struct LoginRequest<'a> {
         auth_method_name: &'a str,
         login_token: &'a str,
     }
-    let jwt = assertion(grant, target, rights)?;
+    let jwt = assertion(target, claims)?;
     let mut url = target.origin.clone();
     url.set_path("/v1/acl/login");
     let request = target
         .client
         .post(url)
-        .timeout(grant.state.config.proxy.timeout)
+        .timeout(timeout)
         .json(&LoginRequest {
             auth_method_name: target.auth_method.as_str(),
             login_token: &jwt,
         });
-    grant.before_send().await?;
+    Ok(request)
+}
+
+pub(super) async fn receive(
+    request: reqwest::RequestBuilder,
+    state: &crate::AppState,
+    rights: &[String],
+) -> Result<Zeroizing<String>, Failure> {
     let body = bounded(
         request.send().await.map_err(|_| Failure::Unavailable)?,
         65536,
     )
     .await?;
     let login: Login<'_> = serde_json::from_slice(&body).map_err(|_| Failure::Unavailable)?;
-    let now = grant.state.clock.now();
+    let now = state.clock.now();
     let expiry = login
         .expiration_time
         .parse::<jiff::Timestamp>()

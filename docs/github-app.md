@@ -92,7 +92,7 @@ request the access. Use **Approve once** when the reason matters each time.
 | Request | What must match |
 |---|---|
 | SSH | Target, account and destination policy, including relay or certificate mode. Each new grant uses its own SSH key. |
-| API | Secret name, methods, path prefix and destination policy. |
+| API | Secret name, methods, path prefix and destination policy. A [Nomad health operation](agent-usage.md#nomad-workload-counts) binds the target and policy name and limits grants to 15 minutes. |
 | Commit signing | The signing key. The agent can sign arbitrary commits under a grant. |
 | GitHub | The complete repository selection, names and IDs, App installation and exact permissions. Policy still limits extras, including sensitive permissions. |
 | Release | Repository, tag, commit, release policy and facts, including the remaining steps. A different version or commit requires a separate approval. |

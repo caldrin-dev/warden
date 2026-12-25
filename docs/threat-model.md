@@ -135,6 +135,15 @@ names. Revoking Warden access cannot undo a dispatch. Protect the JWT
 signing key and client certificate as authority over all mapped roles.
 Use a separate audience and dedicated key for each trust domain.
 
+Health mode lets an approved agent learn workload counts across the
+namespaces visible to the configured ACL. Counts and their changes can
+reveal activity. The broker discards all upstream fields except the
+validated job state and builds a new response. No raw proxy or controller
+action can use this target. An owner-approved rule covers all processes
+using the same agent identity. Separate identities are required for
+isolation. A change in the underlying ACL under the same name is invisible
+to the broker. Restrict changes to cluster administrators.
+
 | Actor | Trust |
 |---|---|
 | Owner (phone, workstation) | Root of trust. Holds the passkey. Edits the 1Password vault. |

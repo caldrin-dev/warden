@@ -441,10 +441,18 @@ impl Requests {
                     .api_secret(secret)
                     .await
                     .map_err(RequestError::from_secret_lookup)?;
+                if policy.is_provider() && req.window > policy.max_window {
+                    return Err(RequestError::Rejected(
+                        "requested window exceeds provider limit".into(),
+                    ));
+                }
                 let scope = policy
                     .scope(methods.as_deref(), path_prefix.as_deref())
                     .map_err(RequestError::Rejected)?;
-                if scope.methods() == [http::Method::GET] && path_prefix.is_some() {
+                if !policy.is_provider()
+                    && scope.methods() == [http::Method::GET]
+                    && path_prefix.is_some()
+                {
                     read = Some(policy.grant_for(&scope));
                 }
                 let methods: Vec<&str> = scope.methods().iter().map(http::Method::as_str).collect();

@@ -6,11 +6,11 @@ use std::sync::Arc;
 use warden_broker_proto::TargetName;
 use zeroize::Zeroizing;
 
-/// A validated Nomad destination. Only the native adapter can
-/// construct requests with its credentials.
+/// A validated Nomad destination. Credentials stay in the provider.
 pub struct NomadTarget {
     pub(crate) client: Client,
     pub(crate) origin: Url,
+    pub(crate) health_policy: Option<String>,
     pub(crate) job: Option<(TargetName, TargetName)>,
     pub(crate) issuer: Arc<aws_lc_rs::rsa::KeyPair>,
     pub(crate) audience: String,
@@ -20,6 +20,35 @@ pub struct NomadTarget {
 }
 
 impl NomadTarget {
+    pub(crate) fn valid_acl_name(name: &str) -> bool {
+        (1..=128).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    }
+
+    pub(crate) fn health_offer(
+        &self,
+        name: warden_broker_proto::SecretName,
+    ) -> Option<super::ApiSecretPolicy> {
+        let policy = self.health_policy.as_ref()?;
+        Some(super::ApiSecretPolicy {
+            name,
+            origin: self.origin.origin(),
+            header: http::HeaderName::from_static("x-nomad-token"),
+            format: super::ValueFormat::provider(super::digest_parts([
+                "nomad-health-v1",
+                &self.destination,
+                policy.as_str(),
+            ])),
+            methods: vec![http::Method::GET],
+            path_prefix: "/warden/nomad/health".into(),
+            ca_pem: None,
+            max_window: warden_broker_proto::Window::M15,
+            listing: super::Listing::Name,
+        })
+    }
+
     pub(super) fn parse(
         name: &TargetName,
         id: &str,
@@ -85,6 +114,7 @@ impl NomadTarget {
             audience,
             return_body,
             job,
+            health_policy: None,
             destination: hex::encode(hash.finalize()),
         })
     }

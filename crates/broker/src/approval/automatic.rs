@@ -27,6 +27,7 @@ pub(super) struct Settings {
 
 #[derive(Deserialize)]
 pub(super) struct RuleForm {
+    provider: Option<warden_broker_proto::SecretName>,
     catalogue_revision: Option<String>,
     #[serde(default)]
     installation: Option<String>,
@@ -57,6 +58,8 @@ struct RequestApproval {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ReviewInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<warden_broker_proto::SecretName>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     catalogue_revision: Option<String>,
     rule: RuleInput,
@@ -124,6 +127,7 @@ pub(super) async fn page(State(state): State<AppState>, Query(form): Query<Setti
             &state,
             ReviewInput {
                 catalogue_revision: None,
+                provider: None,
                 rule: entry.input(),
                 approval: None,
             },
@@ -212,6 +216,7 @@ fn parse_form(form: RuleForm) -> Result<ReviewInput, RequestError> {
         ));
     }
     Ok(ReviewInput {
+        provider: form.provider,
         catalogue_revision: form.catalogue_revision.filter(|r| !r.is_empty()),
         rule: RuleInput {
             installation: form.installation.clone(),
@@ -252,6 +257,7 @@ pub(super) async fn for_request(
         ReviewInput {
             catalogue_revision: None,
             rule,
+            provider: None,
             approval: Some(RequestApproval { token, window }),
         },
     )
@@ -379,6 +385,14 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
     let pending = if let Some(approval) = &input.approval {
         let view = state.requests.pending_for_token(&approval.token).await?;
         let expected = rule_from_request(&view, input.rule.cap, input.rule.expires_at);
+        if view
+            .provider_window()
+            .is_some_and(|max| approval.window > max.min(input.rule.cap))
+        {
+            return Err(RequestError::Rejected(
+                "window exceeds provider approval".into(),
+            ));
+        }
         if input.rule != expected {
             return Err(RequestError::Rejected(DESTINATION_CHANGED.to_owned()));
         }
@@ -389,7 +403,7 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
     };
     let plan = state
         .requests
-        .prepare_rule(&input.rule, pending.as_ref())
+        .prepare_rule(&input.rule, pending.as_ref(), input.provider.as_ref())
         .await?;
     let mut plan_digest = plan.digest()?;
     if let Some(revision) = &input.catalogue_revision {
