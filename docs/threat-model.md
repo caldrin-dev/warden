@@ -97,6 +97,13 @@ An AWS source key is long lived. Restrict it to assuming explicitly
 trusted roles. A host or vault compromise exposes those roles. Local
 session policy validation checks syntax only. AWS remains authoritative
 for the role's identity policies and any resource-based grants.
+The [native AWS adapter](native-controller.md#aws) trusts regional AWS
+endpoints with the signed request. Only the broker uses the resulting
+session. It can interrupt its use but cannot recall an AWS operation
+already sent. Resource patterns follow IAM semantics. Granting access
+to a credential-producing operation can confer independent authority.
+Trust the controller to inspect the exact operation and the operator to
+restrict the underlying role.
 
 For [Nomad](native-controller.md#nomad), trust the operator controlling the
 cluster, server CA and job definitions. The broker restricts each action

@@ -14,6 +14,9 @@ pub(super) enum Provider {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Action {
+    Aws {
+        request: AwsRequest,
+    },
     Nomad {
         request: NomadRequest,
     },
@@ -110,6 +113,16 @@ pub(super) fn under(p: &str, prefix: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct AwsRequest {
+    pub target: TargetName,
+    pub actions: Vec<String>,
+    pub resource: String,
+    pub method: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct NomadRequest {
     pub target: TargetName,
     pub namespace: TargetName,
@@ -136,6 +149,9 @@ impl NomadOperation {
 impl Action {
     pub(super) fn valid(&self, repo: &RepoName) -> bool {
         match self {
+            Self::Aws { request: r } => {
+                method(&r.method) && path(&r.path) && super::limit::valid_aws(r)
+            }
             Self::Github {
                 method: m,
                 path: p,
@@ -156,6 +172,9 @@ impl Action {
     }
     pub(super) fn resource(&self) -> String {
         match self {
+            Self::Aws { request } => {
+                format!("aws {} {}", request.target, request.actions.join(","))
+            }
             Self::Nomad { request } => format!(
                 "nomad {} {}/{} {}",
                 request.target,

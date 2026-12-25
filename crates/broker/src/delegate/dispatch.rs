@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{AppState, commit_signing, proxy};
 use axum::body::Bytes;
+pub(super) mod aws;
 mod git;
 mod github;
 mod nomad;
@@ -114,6 +115,7 @@ pub(super) async fn run(
     };
     let operation = async {
         let data = match &entry.intent.action {
+            Action::Aws { request } => aws::execute(&grant, request, &bytes).await,
             Action::Nomad { request } => nomad::execute(&grant, request, &bytes).await,
             Action::Commit {} => sign(&grant, bytes).await,
             Action::Ssh { target, user } => ssh::execute(&grant, target, user, &bytes).await,

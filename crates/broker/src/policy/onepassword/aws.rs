@@ -6,11 +6,24 @@ use crate::policy::{Listing, SecretValue, digest_parts};
 use warden_broker_proto::{Window, aws::RoleArn, aws_policy::PolicyDocument, is_hidden_char};
 
 pub(super) const KEY: &str = "warden:aws";
+pub(super) const ROLE_FIELDS: &[&str] = &[
+    "role_arn",
+    "service",
+    "return_body",
+    "max_window",
+    "policy",
+    "custom",
+    "sensitive",
+    "list",
+    "description",
+];
 pub(super) const TARGET: &str = "warden:aws-target";
 
 /// Long-lived source credentials for a dedicated STS-only principal.
 /// Both key components are wiped on drop and excluded from diagnostics.
 pub struct AwsKey {
+    #[cfg(feature = "testkit")]
+    pub(crate) fixture: Option<(String, String)>,
     /// IAM user access key ID.
     pub access_key_id: SecretValue,
     /// IAM user signing secret.
@@ -23,6 +36,10 @@ pub struct AwsKey {
 
 /// Operator ceiling for an AWS role. A target never contains source credentials.
 pub struct AwsTarget {
+    /// Configured regional service prefix and `SigV4` signing name.
+    pub service: Option<String>,
+    /// The operator explicitly permits passing service results to callers.
+    pub return_body: bool,
     /// Stable operator label.
     pub name: TargetName,
     /// Exact role to assume.
@@ -41,6 +58,18 @@ pub struct AwsTarget {
     pub description: Option<String>,
 }
 
+impl AwsKey {
+    pub(crate) fn destination(&self, target: &AwsTarget) -> String {
+        digest_parts([
+            "aws-controller-v1",
+            self.region.as_str(),
+            self.access_key_id.expose(),
+            self.secret_access_key.expose(),
+            &target.destination_digest(),
+        ])
+    }
+}
+
 impl AwsTarget {
     /// An unrestricted role or any unclassified grant requires sensitive approval.
     #[must_use]
@@ -57,6 +86,12 @@ impl AwsTarget {
     pub fn destination_digest(&self) -> String {
         digest_parts([
             "aws-v1",
+            self.service.as_deref().unwrap_or(""),
+            if self.return_body {
+                "response"
+            } else {
+                "receipt"
+            },
             self.name.as_str(),
             self.role.as_str(),
             &self.max_window.to_string(),
@@ -133,6 +168,8 @@ impl OnePasswordConnect {
             .and_then(|t| t.parse::<jiff::Timestamp>().ok())
             .map(jiff::Timestamp::as_second);
         Ok(Some(AwsKey {
+            #[cfg(feature = "testkit")]
+            fixture: self.upstreams.aws_fixture.clone(),
             access_key_id: SecretValue::new(id),
             secret_access_key: SecretValue::new(secret),
             region,
@@ -160,15 +197,7 @@ impl OnePasswordConnect {
         id: &str,
     ) -> Result<AwsTarget, PolicyError> {
         let mut item = self.provider_item(TARGET, name.as_str(), id).await?;
-        item.check_labels(&[
-            "role_arn",
-            "max_window",
-            "policy",
-            "custom",
-            "sensitive",
-            "list",
-            "description",
-        ])?;
+        item.check_labels(ROLE_FIELDS)?;
         let bad = |label| invalid(name.as_str(), label, "invalid value");
         let role = item
             .required("role_arn")?
@@ -199,7 +228,28 @@ impl OnePasswordConnect {
         }) {
             return Err(bad("description"));
         }
+        let service = item.optional("service")?.map(|v| v.to_string());
+        if service.as_deref().is_some_and(|s| {
+            s.is_empty()
+                || s.len() > 63
+                || s.starts_with('-')
+                || s.ends_with('-')
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                || !custom
+                || policy.is_some()
+        }) {
+            return Err(bad("service"));
+        }
+        let return_body = match item.optional("return_body")?.as_deref().map(String::as_str) {
+            None | Some("no") => false,
+            Some("yes") if service.is_some() => true,
+            _ => return Err(bad("return_body")),
+        };
         Ok(AwsTarget {
+            return_body,
+            service,
             name: name.clone(),
             role,
             max_window,

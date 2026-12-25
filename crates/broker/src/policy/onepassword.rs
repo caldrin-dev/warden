@@ -231,13 +231,20 @@ fn titled_among(
     }
 }
 
+#[derive(Default)]
+struct Upstreams {
+    request_all: Option<crate::github_app::GithubApi>,
+    #[cfg(feature = "testkit")]
+    aws_fixture: Option<(String, String)>,
+}
+
 /// Reads policy from a 1Password Connect server. Items are fetched on every
 /// call; only the vault id is cached, for a minute (five while Connect cannot look it
 /// up), and it is resolved again sooner when Connect stops knowing it (the vault was
 /// recreated).
 pub struct OnePasswordConnect {
     catalog: Option<Box<catalog::Catalog>>,
-    request_all: Option<Box<crate::github_app::GithubApi>>,
+    upstreams: Box<Upstreams>,
     client: reqwest::Client,
     base: Url,
     token: SecretString,
@@ -246,6 +253,13 @@ pub struct OnePasswordConnect {
 }
 
 impl OnePasswordConnect {
+    /// Pin STS and service calls to one local HTTPS fixture.
+    #[cfg(feature = "testkit")]
+    #[must_use]
+    pub fn with_aws_fixture(mut self, server: &crate::testkit::HttpsUpstream) -> Self {
+        self.upstreams.aws_fixture = Some((server.origin(), server.ca_pem().to_owned()));
+        self
+    }
     /// Create a client for `vault` on the Connect server at `url`.
     ///
     /// # Errors
@@ -262,7 +276,7 @@ impl OnePasswordConnect {
             .build()?;
         Ok(Self {
             catalog: None,
-            request_all: None,
+            upstreams: Box::default(),
             client,
             base: url,
             token,
@@ -418,7 +432,7 @@ impl OnePasswordConnect {
         mut self,
         api: Option<crate::github_app::GithubApi>,
     ) -> Self {
-        self.request_all = api.map(Box::new);
+        self.upstreams.request_all = api;
         self
     }
 
@@ -436,7 +450,7 @@ impl OnePasswordConnect {
 
     async fn selected_app(&self, owner: Option<&str>) -> Result<GithubAppKey, PolicyError> {
         let app = select_app(self.github_apps().await?, owner)?;
-        let Some(api) = &self.request_all else {
+        let Some(api) = &self.upstreams.request_all else {
             return Ok(app);
         };
         let mut policy = app.permissions().clone();
@@ -694,7 +708,7 @@ impl SecretBackend for OnePasswordConnect {
         &self,
         owner: Option<&str>,
     ) -> Result<GithubPermissionPolicy, PolicyError> {
-        if self.request_all.is_some() {
+        if self.upstreams.request_all.is_some() {
             return Ok(self.selected_app(owner).await?.permissions().clone());
         }
         self.configured_permissions(owner).await
