@@ -19,6 +19,7 @@ use webauthn_rs::prelude::{PublicKeyCredential, RequestChallengeResponse};
 
 mod dispatch;
 pub mod nomad;
+pub(crate) mod rules;
 pub use dispatch::{Dispatch, Guard};
 
 type Tx = Transaction<'static, Postgres>;
@@ -35,6 +36,12 @@ pub enum Status {
     Revoked,
     Uncertain,
     Completed,
+}
+
+pub(crate) struct Snapshot {
+    pub status: Status,
+    pub rule: Option<String>,
+    pub open: bool,
 }
 
 /// A refusal never includes request bytes, credentials or database contents.
@@ -157,9 +164,19 @@ impl<'a> Ledger<'a> {
     /// # Errors
     /// Unknown or inconsistent records and database failures.
     pub async fn status(self, op: &Operation) -> Result<Status, Error> {
+        Ok(self.snapshot(op).await?.status)
+    }
+
+    // The result of an earlier send survives expiry and revocation. Read
+    // remaining authority and the link to any rule in the same snapshot.
+    pub(crate) async fn snapshot(self, op: &Operation) -> Result<Snapshot, Error> {
         let scope = op.scope();
-        let phase: String = sqlx::query_scalar(
-            "SELECT phase FROM proxy_operations WHERE operation=$1 AND digest=$2 AND envelope=$3",
+        let row = sqlx::query(
+            "SELECT o.phase,o.stopped OR c.generation IS NOT NULL AS closed,r.ends,
+                CASE WHEN r.published AND NOT r.stopped THEN r.id END AS active
+             FROM proxy_operations o LEFT JOIN proxy_rules r ON r.id=o.rule_id
+             LEFT JOIN proxy_closed c ON (c.principal,c.generation)=(o.principal,o.generation)
+             WHERE o.operation=$1 AND o.digest=$2 AND o.envelope=$3",
         )
         .bind(scope.operation.as_str())
         .bind(op.digest().as_str())
@@ -167,27 +184,42 @@ impl<'a> Ledger<'a> {
         .fetch_optional(&self.0.pool)
         .await?
         .ok_or(Error::Refused)?;
-        match phase.as_str() {
-            "pending" | "approving" | "approved" if self.now()? >= scope.dispatch_before => {
-                Ok(Status::Expired)
+        let ends: Option<i64> = row.try_get("ends")?;
+        let now = self.0.clock.usable_now();
+        let rule = if ends.zip(now).is_some_and(|(end, now)| now < end) {
+            row.try_get("active")?
+        } else {
+            None
+        };
+        let open = !row.try_get::<bool, _>("closed")?
+            && (ends.is_none() || rule.is_some())
+            && now.is_some_and(|now| now < scope.end_before);
+        let status = match row.try_get::<&str, _>("phase")? {
+            "pending" | "approving" | "approved"
+                if self.now()?
+                    >= ends.map_or(scope.dispatch_before, |end| end.min(scope.dispatch_before)) =>
+            {
+                Status::Expired
             }
-            "pending" | "approving" => Ok(Status::Pending),
-            "approved" => Ok(Status::Approved),
-            "consumed" => Ok(Status::Uncertain),
-            "completed" => Ok(Status::Completed),
-            "denied" => Ok(Status::Denied),
-            "cancelled" => Ok(Status::Cancelled),
-            "revoked" => Ok(Status::Revoked),
-            _ => Err(Error::Unavailable),
-        }
+            "pending" | "approving" => Status::Pending,
+            "approved" if open => Status::Approved,
+            "approved" | "revoked" => Status::Revoked,
+            "consumed" => Status::Uncertain,
+            "completed" => Status::Completed,
+            "denied" => Status::Denied,
+            "cancelled" => Status::Cancelled,
+            _ => return Err(Error::Unavailable),
+        };
+        Ok(Snapshot { status, rule, open })
     }
 
     async fn check(self, db: &mut PgConnection, op: &Operation, phase: &str) -> Result<(), Error> {
         let scope = op.scope();
         let rev = revision(db, &scope.principal).await?;
         let row = sqlx::query(
-            "SELECT revision,envelope,digest,nonce,principal,generation FROM proxy_operations
-            WHERE operation=$1 AND phase=$2 AND NOT stopped",
+            "SELECT revision,envelope,digest,nonce,principal,generation,rule_id,r.starts,r.ends
+             FROM proxy_operations o LEFT JOIN proxy_rules r ON r.id=o.rule_id AND NOT r.stopped
+            WHERE operation=$1 AND phase=$2 AND NOT o.stopped",
         )
         .bind(scope.operation.as_str())
         .bind(phase)
@@ -205,6 +237,16 @@ impl<'a> Ledger<'a> {
             return Err(Error::Refused);
         }
         let now = self.now()?;
+        if row.try_get::<Option<String>, _>("rule_id")?.is_some()
+            && !(row
+                .try_get::<Option<i64>, _>("starts")?
+                .is_some_and(|s| s <= now)
+                && row
+                    .try_get::<Option<i64>, _>("ends")?
+                    .is_some_and(|e| now < e))
+        {
+            return Err(Error::Refused);
+        }
         if now < scope.issued
             || now >= scope.end_before
             || (phase != "consumed" && now >= scope.dispatch_before)
@@ -249,7 +291,7 @@ impl<'a> Ledger<'a> {
         let now = self.now()?;
         let key: String = sqlx::query_scalar(
             "UPDATE proxy_operations child
-            SET phase='approving',changed=$1,passkey_id=parent.passkey_id,parent=parent.operation
+            SET phase='approving',changed=$1,passkey_id=parent.passkey_id,parent=parent.operation,rule_id=parent.rule_id
             FROM proxy_operations parent
             WHERE child.operation=$2 AND child.phase='pending' AND NOT child.stopped
             AND parent.operation=$3 AND parent.phase='completed' AND NOT parent.stopped

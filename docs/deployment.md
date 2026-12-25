@@ -1138,7 +1138,8 @@ Existing PostgreSQL installations need the [proxy operation
 tables](postgres.md#proxy-operation-records) before using launch-bound
 operations. Apply the schema change while the broker is stopped.
 In the same window apply the [trusted launcher tables](postgres.md#trusted-launchers)
-before enabling launch registration.
+including the saved proxy rules table and grants before enabling launch
+registration. Existing launcher installations also need this upgrade.
 
 For [file-managed GitHub approvals](github-app.md#file-managed-approvals),
 bind a dedicated directory read-only into the container, for example

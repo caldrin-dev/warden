@@ -71,7 +71,7 @@ reconstruct a job specification or to review all effects of a change.
 The [launcher routes](agent-protocol.md#launcher-operations) verify
 launch identity and bind the decision to the operation shown on the
 owner listener. Open the private notification link to approve, deny
-or revoke. No reusable grant is created. There is no automatic rule.
+or revoke. Approving once creates no reusable grant.
 Keep the link to check the outcome during the operation window.
 Only the broker process that prepared a review can finish it. At most
 128 reviews and 16 MiB of escaped request details are retained at once.
@@ -150,6 +150,42 @@ The only saved cross-project exception described here is the existing
 [filtered health rule](agent-usage.md#nomad-workload-counts). It requires
 explicit owner enrollment and a separate client identity, caps grants at
 15 minutes and provides no deployment authority.
+
+## Saved proxy rules
+
+A separate passkey decision approves the displayed request and saves
+permission for 1–100 additional matching operations over 15 minutes,
+one hour or 24 hours. Each match spends a use before delivery, even
+if the attempt fails. The normal request rate limits still apply.
+Access shows each rule's resource, scope, disclosed output, expiration
+and remaining uses. A saved operation links back to the rule. If two
+overlapping saves arrive concurrently, the second request stays pending
+for a one-time decision. Remove a rule in **Access** to stop remaining
+authority, including in-flight deployment steps. Revoking one operation leaves the rule
+available. Neither action can reverse a change already sent.
+
+The broker matches the enrolled principal and key, project, repository,
+target, broker audience, origin, credential policy, launcher policy
+revision, provider and effective scope, effects, disclosure and exact
+application request. New sessions, launch generations, reasons and
+operation IDs may differ. Each use has its own audit record and live
+dispatch checks. A rule never authorizes a different provider.
+
+Nomad supports the projected job, evaluation, allocation and deployment
+metadata GETs listed above, individual plans and bounded deployments.
+Direct writes, deletes, standalone streams,
+exec and unclassified operations have no save option. Deployment rules
+include the exact job, submission, selected log disclosure and whether
+the two cleanup lookups are enabled. Deletion always needs fresh approval.
+Only the following optional variations are available.
+
+- On a polling read, allow different existing unsigned `index` values
+  and `wait` values of 1–300 whole seconds. This requires simple unique
+  query fields with only optional region and namespace alongside the
+  polling parameters. Ordering and routing stay fixed.
+- For an existing job, allow a different positive registration index
+  verified by a new successful plan. This can overwrite intervening
+  changes. Zero never matches this option. The job bytes remain fixed.
 
 ## Broker obligations
 

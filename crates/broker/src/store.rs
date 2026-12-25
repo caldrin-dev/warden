@@ -134,6 +134,9 @@ pub async fn initialize(path: &Path) -> Result<PgPool> {
     sqlx::raw_sql(include_str!("../postgres/0006_workflows.sql"))
         .execute(&mut *tx)
         .await?;
+    sqlx::raw_sql(include_str!("../postgres/0007_proxy_rules.sql"))
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
         .execute(&mut *tx)
         .await?;

@@ -301,15 +301,18 @@ already disclosed. Revocation cannot recall them.
 
 The [proxy operation ledger](proxy-operation.md) accepts trusted broker
 inputs only. [Signed launcher routes](agent-protocol.md#launcher-operations)
-create a review. Only the owner listener can approve one. Review links
+create a review. Only the owner listener can accept a new scope. Review links
 carry random tokens, stored only as hashes in the broker. The notification
 provider sees the link but cannot use it without the owner identity.
 The broker holds escaped request details in memory until the review
 expires and sends them to the owner page. Keep secrets out of requests.
 The goal is untrusted. Effects and permitted output come from broker policy.
 A proxy passkey challenge is
-bound in memory to the full operation digest. No agent grant, automatic
-rule or controller ceiling substitutes for that ceremony. The adapter
+bound in memory to the full operation digest. A separate
+[saved decision](proxy-operation.md#saved-proxy-rules) binds the same
+digest and repeat limits. Matching launches can spend the remaining
+budget without another ceremony, even for a different stated goal.
+Only enable this for trusted launchers. The adapter
 must establish the launch and current policy, show the exact effects and
 disclosures to the owner, and supervise the entire upstream exchange.
 The ledger cannot verify a remote process or undo a dispatched write.

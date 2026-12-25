@@ -24,6 +24,7 @@ use warden_broker_proto::{
     release::RepoName,
 };
 use zeroize::Zeroizing;
+mod repeat;
 mod streaming;
 mod workflow;
 pub(in crate::api) use streaming::stream;
@@ -44,6 +45,18 @@ struct Launch {
 }
 
 impl Launch {
+    async fn proposal_destination(
+        &self,
+        state: &AppState,
+        step: Option<&Step>,
+    ) -> Result<Digest, Failure> {
+        let destination = self.destination(state).await?;
+        if step.is_some_and(|s| s.root().scope().destination != destination) {
+            return Err(denied());
+        }
+        Ok(destination)
+    }
+
     async fn destination(&self, state: &AppState) -> Result<Digest, Failure> {
         let management = state
             .backend
@@ -98,6 +111,7 @@ async fn current(
 // The private link, review details and launch snapshot never enter the ledger.
 // A restart loses these capabilities and cannot silently resume a dispatch.
 pub(crate) struct Review {
+    pub(crate) pattern: Option<crate::operation::rules::Pattern>,
     workflow: Option<Workflow>,
     step: Option<Step>,
     _capacity: (OwnedSemaphorePermit, OwnedSemaphorePermit),
@@ -344,6 +358,23 @@ pub(in crate::api) async fn deploy(
     .await
 }
 
+fn reserve_step(
+    root: &Arc<Review>,
+    launch: &Launch,
+    request: Request<'_>,
+    policy: &nomad::Classification,
+    deploying: bool,
+) -> Result<Option<Step>, Failure> {
+    let workflow = root.workflow.as_ref().ok_or_else(denied)?;
+    if &root.launch != launch || deploying || root.op.scope().provider != policy.provider {
+        return Err(denied());
+    }
+    if workflow.purge(request)? {
+        return Ok(None);
+    }
+    workflow.reserve(root.clone(), request).map(Some)
+}
+
 async fn propose(
     state: &AppState,
     signer: &SignedAgent,
@@ -371,19 +402,12 @@ async fn propose(
         .requests
         .reviews
         .workflow(signer.agent(), &generation)?;
-    let mut step = None;
-    if let Some(root) = parent {
-        let wf = root.workflow.as_ref().ok_or_else(denied)?;
-        if root.launch != launch
-            || workflow.is_some()
-            || root.op.scope().provider != policy.provider
-        {
-            return Err(denied());
-        }
-        if !wf.purge(request)? {
-            deadline = deadline.min(root.op.scope().end_before);
-            step = Some(wf.reserve(root.clone(), request)?);
-        }
+    let step = match &parent {
+        Some(root) => reserve_step(root, &launch, request, &policy, workflow.is_some())?,
+        None => None,
+    };
+    if let Some(child) = &step {
+        deadline = deadline.min(child.root().scope().end_before);
     }
     if request.method == Method::DELETE && request.path_and_query.path().starts_with("/v1/job/") {
         policy.effects.push_str(
@@ -401,13 +425,8 @@ async fn propose(
             .reserve_review(signer.agent(), operation.as_str(), deadline)
             .await?;
     }
-    let destination = launch.destination(state).await?;
-    if step
-        .as_ref()
-        .is_some_and(|s| s.root().scope().destination != destination)
-    {
-        return Err(denied());
-    }
+    let destination = launch.proposal_destination(state, step.as_ref()).await?;
+    let repeatable = parent.is_none() && policy.repeatable(request);
     let scope = Scope {
         audience: state.audience.clone(),
         principal: Principal::Agent(signer.agent().clone()),
@@ -430,12 +449,24 @@ async fn propose(
         dispatch_before: deadline,
         end_before: deadline,
     };
+    let pattern = repeatable
+        .then(|| {
+            repeat::pattern(
+                &launch,
+                &scope,
+                request,
+                workflow.as_ref(),
+                &policy.disclosure,
+            )
+        })
+        .transpose()?;
     if nomad::is_stream(request) {
         streaming::check_opening(&scope, request, raw)?;
     }
     let ledger = Ledger::new(state);
     let op = ledger.create(&scope, request).await.map_err(|_| denied())?;
     let review = Review {
+        pattern,
         workflow,
         step,
         _capacity: capacity,
@@ -454,12 +485,18 @@ async fn deliver(state: &AppState, review: Review) -> Result<Json<Entry>, Failur
     let ledger = Ledger::new(state);
     let op = review.op.clone();
     let operation_b64 = review.encoded.clone();
-    let derived = review.step.is_some();
+    let mut derived = review.step.is_some();
     if let Some(child) = &review.step {
         ledger
             .approve_step(&op, child)
             .await
             .map_err(|_| denied())?;
+    }
+    if let Some(pattern) = &review.pattern {
+        derived = ledger
+            .automatic(&op, pattern)
+            .await
+            .map_err(|_| unavailable())?;
     }
     if let Ok(token) = state.requests.reviews.insert(review)
         && (derived || state.requests.ring_operation(token.as_str()).await)

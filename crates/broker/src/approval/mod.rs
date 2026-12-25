@@ -106,6 +106,7 @@ pub fn router(state: AppState) -> Router {
     let ending = Router::new()
         .route("/operation/{token}/deny", post(operation::deny))
         .route("/operation/{token}/revoke", post(operation::revoke))
+        .route("/proxy-rules/{id}/delete", post(operation::remove_rule))
         .route("/approve/{token}/deny", post(deny))
         .route("/pending/{id}/deny", post(pending::deny))
         .route("/grants/{id}/revoke", post(revoke_grant))
@@ -115,6 +116,14 @@ pub fn router(state: AppState) -> Router {
         .route("/operation/{token}", get(operation::page))
         .route("/operation/{token}/begin", post(operation::begin))
         .route("/operation/{token}/finish", post(operation::finish))
+        .route(
+            "/operation/{token}/automatic/begin",
+            post(operation::begin_rule),
+        )
+        .route(
+            "/operation/{token}/automatic/finish",
+            post(operation::finish_rule),
+        )
         .route("/approve/{token}", get(approve_page))
         .route("/approve/{token}/choose", get(choose::page))
         .route("/approve/{token}/begin", post(approve_begin))
@@ -266,10 +275,19 @@ struct Enrolled {
 /// relay sessions and in-flight proxy calls.
 #[derive(Serialize)]
 struct LiveActivity<'a> {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    proxy_rules: Vec<LiveProxyRule>,
     /// The page is another one while the server's clock is wrong. Left out otherwise.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     clock_wrong: bool,
     grants: Vec<LiveGrant<'a>>,
+}
+
+#[derive(Serialize)]
+struct LiveProxyRule {
+    id: String,
+    remaining: i32,
+    expires_in: Option<i64>,
 }
 
 /// What an active grant is doing right now.
@@ -539,6 +557,10 @@ async fn grants_page(State(state): State<AppState>) -> Response {
                 }
                 Err(e) => return internal_page("saved rules", &e),
             };
+            let rules = match crate::operation::Ledger::new(&state).saved().await {
+                Ok(proxy) => maud::html! { (rules) (pages::operation::saved(&proxy,now)) },
+                Err(e) => return internal_page("saved proxy rules", &e),
+            };
             // Reapply enrollment validation before displaying stored device destinations.
             let reads = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
                 "SELECT a.name, d.secret, d.url
@@ -580,8 +602,21 @@ async fn grants_live(State(state): State<AppState>) -> Response {
     };
     let sessions = state.requests.live_sessions().snapshot();
     let calls = state.requests.proxy_calls().snapshot();
+    let now = state.clock.usable_now();
+    let proxy_rules = match crate::operation::Ledger::new(&state).saved().await {
+        Ok(rows) => rows
+            .into_iter()
+            .map(|(id, _, ends, remaining)| LiveProxyRule {
+                id,
+                remaining,
+                expires_in: now.map(|n| ends.saturating_sub(n)),
+            })
+            .collect(),
+        Err(e) => return internal("proxy rule activity", &e),
+    };
     let live = LiveActivity {
-        clock_wrong: state.clock.usable_now().is_none(),
+        proxy_rules,
+        clock_wrong: now.is_none(),
         grants: live_grants(&grants, &sessions, &calls, state.clock.now()),
     };
     Json(live).into_response()

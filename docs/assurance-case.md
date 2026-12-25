@@ -1,5 +1,10 @@
 # Security assurance case
 
+[Saved proxy rule tests](../crates/broker/tests/it/native/nomad/exchange/launch/automatic.rs)
+check passkey-bound limits, concurrent spending, cross-launch matching,
+polling scope and revocation. Deployment tests also check submission
+changes and the distinction between positive and create-only indexes.
+
 [Deployment tests](../crates/broker/tests/it/native/nomad/exchange/launch/deploy.rs)
 exercise passkey approval, mismatched plans, index enforcement, one-use
 registration, result-linked reads, exact revision filtering for cleanup,

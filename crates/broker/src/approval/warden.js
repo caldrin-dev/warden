@@ -106,6 +106,7 @@
       busy([stop], true);
       try {
         const done = await post(window.location.pathname + '/revoke', {});
+        document.querySelector('#approval .expiry').textContent = 'Further steps stopped';
         show(done.message, true);
         stop.remove();
       } catch (error) {
@@ -122,7 +123,9 @@
     const duration = document.getElementById('grant-window');
     const presets = approval.querySelectorAll('button[data-window]');
     const setupRule = document.getElementById('set-up-rule');
-    const controls = [approve, deny, duration, setupRule, ...presets];
+    const save = document.getElementById('save-proxy-rule');
+    const options = approval.querySelectorAll('#rule-duration, #rule-uses, #rule-advance');
+    const controls = [approve, deny, duration, setupRule, save, ...options, ...presets];
     const updatePresets = () => {
       const value = document.getElementById('window-value');
       if (value) value.textContent = duration.value.trim() || 'Choose duration';
@@ -187,6 +190,26 @@
     setupRule?.addEventListener('click', () => {
       const params = new URLSearchParams({ window: duration.value.trim() });
       window.location.assign(`${base}/automatic?${params}`);
+    });
+
+    save?.addEventListener('click', async () => {
+      busy(controls, true);
+      try {
+        const choice = {
+          target: approval.dataset.target,
+          duration: Number(document.getElementById('rule-duration').value),
+          uses: Number(document.getElementById('rule-uses').value),
+          advance: document.getElementById('rule-advance')?.checked ?? false,
+        };
+        const begun = await post(base + '/automatic/begin', choice);
+        show('Confirm the rule with your passkey…', true);
+        const credential = await getAssertion(begun.options);
+        await post(base + '/automatic/finish', { ...choice, ceremony: begun.ceremony, credential });
+        window.location.assign('/grants');
+      } catch (error) {
+        show(error.message, false);
+        busy(controls, expired);
+      }
     });
 
     approve?.addEventListener('click', async () => {
@@ -910,6 +933,17 @@
         window.location.reload();
         return;
       }
+      const rules = new Map((data.proxy_rules || []).map((rule) => [rule.id, rule]));
+      for (const card of document.querySelectorAll('[data-proxy-rule]')) {
+        const rule = rules.get(card.dataset.proxyRule);
+        if (!rule) {
+          card.remove();
+          continue;
+        }
+        rules.delete(rule.id);
+        const expiry = rule.expires_in === null ? '' : ' · expires in ' + Math.ceil(rule.expires_in / 60) + ' minutes';
+        card.querySelector('[data-rule-balance]').textContent = rule.remaining + ' additional uses left' + expiry;
+      }
       const byGrant = new Map((data.grants || []).map((live) => [live.grant_id, live]));
       const ended = [];
       for (const area of document.querySelectorAll('.live-area[data-grant]')) {
@@ -942,6 +976,7 @@
       const onPage = new Set(
         [...document.querySelectorAll('.live-area[data-grant]')].map((area) => area.dataset.grant));
       const added = [...byGrant.keys()].filter((id) => !onPage.has(id));
+      for (const id of rules.keys()) added.push('proxy-' + id);
       if (added.length && !document.querySelector('button.revoke:disabled') && reloadOnceFor(added)) {
         stop();
         window.location.reload();

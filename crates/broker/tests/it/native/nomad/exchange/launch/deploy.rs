@@ -106,6 +106,106 @@ fn plan(index: u64) -> Value {
     json!({"JobModifyIndex":index,"Diff":{"ID":"demo","Type":"Edited"},"FailedTGAllocs":null})
 }
 
+#[tokio::test]
+async fn removing_the_saved_rule_after_planning_closes_the_window_and_blocks_registration() {
+    // warden-wnic.17: retain the recorded plan result after authority ends.
+    let f = Fixture::new().await;
+    let body = deploy(&f);
+    let encoded = f.post("deploy", &body).await.json()["operation_b64"].clone();
+    let op = Operation::parse(
+        &STANDARD.decode(encoded.as_str().unwrap()).unwrap(),
+        TEST_START,
+    )
+    .unwrap();
+    let url = f.broker.capture.next().await.url;
+    super::automatic::save(&f, url.path(), op.digest().as_str(), true).await;
+    assert_eq!(
+        execute(&f, &encoded, &body["plan"], plan(8)).await,
+        StatusCode::OK
+    );
+    assert!(
+        f.broker
+            .get(url.path())
+            .await
+            .body
+            .contains("id=\"stop-operation\"")
+    );
+    let id: String = sqlx::query_scalar("SELECT id FROM proxy_rules")
+        .fetch_one(&f.broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.broker
+            .post_json(&format!("/proxy-rules/{id}/delete"), &json!({}))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert!(
+        !f.broker
+            .get(url.path())
+            .await
+            .body
+            .contains("id=\"stop-operation\"")
+    );
+    assert_eq!(
+        f.post("status", &json!({"operation_b64":encoded}))
+            .await
+            .json()["status"],
+        "completed"
+    );
+    assert_eq!(
+        propose(&f, &body["run"]).await.status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn saved_deployments_require_the_same_submission_and_a_fresh_verified_index() {
+    let f = Fixture::new().await;
+    let mut body = deploy(&f);
+    body["cleanup"] = json!(false);
+    let proposed = f.post("deploy", &body).await;
+    let encoded = proposed.json()["operation_b64"].clone();
+    let op = Operation::parse(
+        &STANDARD.decode(encoded.as_str().unwrap()).unwrap(),
+        TEST_START,
+    )
+    .unwrap();
+    let url = f.broker.capture.next().await.url;
+    super::automatic::save(&f, url.path(), op.digest().as_str(), true).await;
+    for (index, submission, cleanup, status) in [
+        (0, false, false, "pending"),
+        (9, true, false, "pending"),
+        (9, false, true, "pending"),
+        (9, false, false, "approved"),
+    ] {
+        body["cleanup"] = json!(cleanup);
+        body["generation"] = json!(super::automatic::launch(&f, &encoded).await);
+        let mut run: Value = serde_json::from_slice(
+            &STANDARD
+                .decode(body["run"]["body_b64"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        run["JobModifyIndex"] = json!(index);
+        if submission {
+            run["Submission"] = json!({"Source":"changed"});
+        } else {
+            run.as_object_mut().unwrap().remove("Submission");
+        }
+        body["run"] = put("/v1/jobs", &run);
+        let reply = f.post("deploy", &body).await;
+        assert_eq!(reply.json()["status"], status, "{}", reply.body);
+        if status == "approved" {
+            assert_ne!(
+                execute(&f, &reply.json()["operation_b64"], &body["plan"], plan(10)).await,
+                StatusCode::OK
+            );
+        }
+    }
+}
+
 // warden-wnic.4: a stale launch snapshot cannot outlive revocation of the plan.
 #[tokio::test]
 async fn revocation_after_launch_check_stops_the_registration_before_send() {

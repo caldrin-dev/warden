@@ -1,4 +1,4 @@
-//! Read-only review data, separate from agent grants and automatic rules.
+//! Review a single request or explicitly save a bounded decision.
 use crate::operation::Status;
 use maud::{Html, html};
 use warden_broker_proto::{
@@ -7,7 +7,10 @@ use warden_broker_proto::{
 };
 
 pub(in crate::approval) struct View<'a> {
+    pub rule: Option<&'a str>,
+    pub open: bool,
     pub deployment_log: Option<&'a warden_broker_proto::launch::Log>,
+    pub automatic: Option<bool>,
     pub agent: &'a AgentName,
     pub goal: &'a Goal,
     pub origin: &'a str,
@@ -32,12 +35,15 @@ pub(in crate::approval) fn render(view: &View<'_>, status: Status, now: i64) -> 
                             "Request "
                             span #countdown data-remaining=(remaining) { "expires in " (remaining) " seconds" }
                         }
+                        Status::Approved if view.rule.is_some() => { "Approved with a saved rule" }
                         Status::Approved => { "Approved once" }
                         Status::Expired => { "Expired" }
                         Status::Cancelled => { "Cancelled" }
                         Status::Denied => { "Denied" }
                         Status::Revoked => { "Revoked" }
-                        Status::Completed if scope.deployment.is_some() && remaining>0 => { "Plan complete. Deployment window open." }
+                        Status::Completed if scope.deployment.is_some() => { "Plan complete. "
+                            @if view.open && remaining>0 {"Deployment window open."} @else {"Deployment window closed."}
+                        }
                         Status::Completed => { "Completed" }
                         Status::Uncertain => { "Sent or in progress. Outcome unknown." }
                     }
@@ -88,6 +94,14 @@ pub(in crate::approval) fn render(view: &View<'_>, status: Status, now: i64) -> 
                         span { "Operation digest" } code { (view.op.digest()) }
                     }
                 }
+                @if let Some(rule)=view.rule {
+                    div.field {
+                        strong {"A saved rule covers this request."}
+                        p {"Revoking this operation leaves the rule in place for future matches."}
+                        a.text-link href=(format!("/grants#proxy-{rule}")) {"Review or remove the rule in Access"}
+                    }
+                }
+                @if pending { (automatic(view)) }
                 div.actions {
                     @if pending {
                         input #grant-window type="hidden" value="once";
@@ -95,9 +109,9 @@ pub(in crate::approval) fn render(view: &View<'_>, status: Status, now: i64) -> 
                             button.btn.deny #deny type="button" {"Deny"}
                             button.btn.approve #approve type="button" aria-label="Approve once with passkey" {"Approve once"}
                         }
-                    } @else if matches!(status, Status::Uncertain | Status::Approved) || (status==Status::Completed && scope.deployment.is_some() && remaining>0) {
-                        p {"Revoking stops further access. Changes already sent can still take effect."}
-                        button.btn.deny #stop-operation type="button" {"Revoke"}
+                    } @else if view.open && (matches!(status, Status::Uncertain | Status::Approved) || (status==Status::Completed && scope.deployment.is_some() && remaining>0)) {
+                        p {"Changes already sent can still take effect."}
+                        button.btn.deny #stop-operation type="button" {"Revoke this operation"}
                     }
                     p.result #result role="status" {}
                 }
@@ -105,4 +119,59 @@ pub(in crate::approval) fn render(view: &View<'_>, status: Status, now: i64) -> 
         }
     };
     super::layout("Review operation", None, true, &content)
+}
+
+fn automatic(view: &View<'_>) -> Html {
+    let scope = view.op.scope();
+    html! {
+        @if let Some(variable) = view.automatic {
+            details.disclosure {
+                summary { "Approve automatically next time" }
+                div.field {
+                    p { "Approve now and repeat the same Nomad request, effects and output across sessions for this agent key, project, repository and target. Future reasons may differ." }
+                    div.rule-form {
+                        label { "For " select #rule-duration {
+                            option value="900" {"15 minutes"}
+                            option value="3600" {"1 hour"}
+                            option value="86400" {"24 hours"}
+                        }}
+                        label { "Additional uses " select #rule-uses {
+                            @for count in [1,5,20,100] {option value=(count) {(count)}}
+                        }}
+                    }
+                    @if variable {
+                        label { input type="checkbox" #rule-advance;
+                            @if scope.deployment.is_some() {
+                                " Allow a different positive modify index verified by each new plan. This can overwrite later changes with this exact job."
+                            } @else {
+                                " Allow other polling indexes and waits of 1–300 seconds."
+                            }
+                        }
+                    }
+                    p.detail { "Review or revoke the rule in Access. Each attempt counts, even if it fails." }
+                    button.btn.approve #save-proxy-rule type="button" {"Approve and save rule"}
+                }
+            }
+        }
+    }
+}
+
+pub(in crate::approval) fn saved(rows: &[crate::operation::rules::Listing], now: i64) -> Html {
+    html! {
+        @for (id,label,ends,uses) in rows {
+            section.card.rule-card id=(format!("proxy-{id}")) data-proxy-rule=(id) {
+                h2 {"Automatic proxy access"}
+                div.field {
+                    @for line in label.lines() {
+                        p { bdi {(line)} }
+                    }
+                }
+                p data-rule-balance="" {(uses) " additional uses left"
+                    @if *ends>now { " · expires in " (ends.saturating_sub(now).saturating_add(59)/60) " minutes" }
+                }
+                p.detail {"Removal stops unused approvals and remaining deployment steps. Sent changes can still take effect."}
+                button.btn.deny type="button" data-stop-rule=(format!("/proxy-rules/{id}/delete")) {"Remove and revoke"}
+            }
+        }
+    }
 }

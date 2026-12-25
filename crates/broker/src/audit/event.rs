@@ -718,6 +718,8 @@ pub enum AuditEvent {
         outcome: String,
         passkey_id: Option<String>,
     },
+    /// Owner removed a saved proxy decision and all remaining authority.
+    ProxyRuleStopped { rule: Id },
     /// Signed launcher registration. Excludes the declared goal and checkout path.
     ProxyLaunchRegistered {
         agent: AgentName,

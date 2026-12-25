@@ -8,8 +8,10 @@ Ending a stream does not reverse effects or guarantee process termination.
 **2026-12-25, unreleased.** A separately enrolled launcher key can
 register generations within offline bindings and learn a target origin.
 The launcher must isolate its signer and verify the local checkout.
-Each launcher operation needs a separate owner passkey decision except
-for a bounded deployment approved as a whole. That decision can authorize
+An owner may approve one operation, a bounded deployment or a
+[saved rule](proxy-operation.md#saved-proxy-rules) spanning future
+launches. An accepted rule can repeat a deployment over newer job
+changes if the owner permits fresh indexes. That decision can authorize
 a registration with lasting effects and disclose selected task logs.
 Cleanup lookups are limited to the registered revision. Deletion
 requires independent approval and can race a job replacement. The

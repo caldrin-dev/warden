@@ -30,6 +30,9 @@ creates fresh session and generation IDs. `operation_b64` is the canonical
 `approved` enables use. Poll on `pending`. Stop on `expired`, `denied`,
 `cancelled`, `revoked`, `uncertain`, `completed` or an unknown status.
 A lost response can mean the provider has already acted.
+Both create and deploy can return `approved` immediately under an
+[owner-saved rule](proxy-operation.md#saved-proxy-rules). The launcher
+cannot select a rule or change its limits.
 
 The bounded HTTP request has `transport` equal to `http`, a `method`,
 an origin-form `path_and_query`, `headers` and `body_b64`. Headers in
@@ -701,7 +704,8 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   Omit `accept-encoding`, `sec-websocket-*`
   and [reserved headers](proxy-operation.md#request-and-operation-hashes).
   All base64 uses standard padding. The result contains `operation_b64`
-  and `status`. Except for approved deployment steps, the broker independently notifies the owner. The launcher
+  and `status`. Except for approved deployment steps and saved rule
+  matches, the broker independently notifies the owner. The launcher
   must verify the returned [operation](proxy-operation.md) against the
   registered context and actual bytes before polling.
 - `POST /v1/launch/status` and `POST /v1/launch/cancel` take only
