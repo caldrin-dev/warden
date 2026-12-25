@@ -549,7 +549,25 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         )])
 }
 
-fn operation_pages() -> [(&'static str, Html); 5] {
+fn proxy_saved_page(rule: &str, deploy: &super::operation::View<'_>) -> Html {
+    let saved = super::operation::saved(
+        &[(
+            rule.to_owned(),
+            format!(
+                "Nomad deploy worker · namespace default · region global\nbuild-agent · cluster · example/service · project {}\nReturns {}\nMatching: fresh positive plan index\nSource: {}",
+                deploy.op.scope().project,
+                deploy.disclosure,
+                deploy.op.digest()
+            ),
+            NOW + 900,
+            5,
+        )],
+        NOW,
+    );
+    super::access(&[], &[], &LinkHosts::default(), NOW, 0, &saved)
+}
+
+fn operation_pages() -> [(&'static str, Html); 7] {
     let operation = warden_broker_proto::operation::Operation::parse(
         include_str!("../../../../../fuzz/seeds/proxy_operation/nomad")
             .trim()
@@ -558,7 +576,10 @@ fn operation_pages() -> [(&'static str, Html); 5] {
     )
     .unwrap();
     let review = super::operation::View {
+        rule: None,
+        open: true,
         deployment_log: None,
+        automatic: Some(false),
         agent: &agent("build-agent"),
         goal: &Goal::try_from("Check the build queue".to_owned()).unwrap(),
         op: &operation,
@@ -587,6 +608,7 @@ fn operation_pages() -> [(&'static str, Html); 5] {
     )
     .unwrap();
     let deploy = super::operation::View {
+        automatic: Some(true),
         op: &deployment,
         goal: &Goal::try_from("Deploy the staging service".to_owned()).unwrap(),
         line: "PUT /v1/job/worker/plan",
@@ -594,7 +616,20 @@ fn operation_pages() -> [(&'static str, Html); 5] {
         disclosure: "Plan changes and counts, evaluation and deployment status, allocation and task names, IDs, timestamps and indexes.",
         ..review
     };
+    let rule = "22222222222222222222222222222222";
     [
+        ("proxy-saved", proxy_saved_page(rule, &deploy)),
+        (
+            "proxy-approved",
+            super::operation::render(
+                &super::operation::View {
+                    rule: Some(rule),
+                    ..deploy
+                },
+                crate::operation::Status::Approved,
+                1_700_000_001,
+            ),
+        ),
         (
             "approve-deployment-log",
             super::operation::render(

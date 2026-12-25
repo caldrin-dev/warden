@@ -363,6 +363,12 @@ broker and the broker's matching launcher enrollment. It fails closed
 when that service is unavailable. A bearer, device login or existing API
 grant cannot stand in for this enrollment.
 
+An owner can choose **Approve automatically next time** on eligible
+Nomad requests, select limits and confirm **Approve and save rule** with
+a passkey. [Saved rules](proxy-operation.md#saved-proxy-rules) work
+across launches with or without a controller. Start the tool normally
+and give a fresh goal. Host approvals still apply.
+
 The operator puts `launch.toml` next to that profile's `config.toml`,
 outside the checkout. Keep both files, the signing socket, the installed
 tool and the Warden executable under host control. For example,

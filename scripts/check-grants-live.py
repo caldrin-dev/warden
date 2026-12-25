@@ -682,6 +682,18 @@ def run_checks(browser, mock, origin, url, out, listed, with_new, empty, check):
     loads = mock.count(PAGE)
     check("matching grants do not reload", loads == 1, f"{loads} page loads")
 
+    saved = f"{origin}/proxy-saved.html"
+    mock.set(200, b'{"grants":[],"proxy_rules":[{"id":"22222222222222222222222222222222",'
+                  b'"remaining":3,"expires_in":480}]}')
+    dom = load(saved, 12_000)
+    balance = re.search(r'data-rule-balance="">([^<]*)<', dom)
+    check("a saved proxy rule refreshes its budget and expiry",
+          balance and re.findall(r"\d+", balance.group(1)) == ["3", "8"], "stale balance")
+    mock.set(200, live_body())
+    dom = load(saved, 12_000)
+    check("an expired proxy rule loses its card",
+          'data-proxy-rule=' not in dom and 'class="access"' in dom, "stale card")
+
     mock.set(200, live_body(RELAY, API, CERT, idle_secs=3660))
     dom = load(url, 12_000)
     check("a session's idle time follows the answer", "Idle 1 h 1 min" in dom, "not shown")

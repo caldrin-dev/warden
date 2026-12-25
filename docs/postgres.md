@@ -72,6 +72,7 @@ and volume. Example grants for an imported installation follow.
 GRANT USAGE ON SCHEMA warden TO run_warden;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA warden TO run_warden;
 REVOKE DELETE ON warden.proxy_operations FROM run_warden;
+REVOKE DELETE ON warden.proxy_rules FROM run_warden;
 REVOKE UPDATE, DELETE ON warden.proxy_closed FROM run_warden;
 REVOKE INSERT, UPDATE, DELETE ON warden.proxy_launcher_policy FROM run_warden;
 REVOKE DELETE, UPDATE ON warden.proxy_launches FROM run_warden;
@@ -113,8 +114,12 @@ after the operation tables, in the same private state schema and stopped
 maintenance window. Grant the service role SELECT on `proxy_launcher_policy`
 and SELECT, INSERT and UPDATE of only the two deadline columns on
 `proxy_launches`. Also apply [0005_review_limits.sql](../crates/broker/postgres/0005_review_limits.sql)
-and [0006_workflows.sql](../crates/broker/postgres/0006_workflows.sql)
-in that schema before starting the broker. The service's existing access
+then [0006_workflows.sql](../crates/broker/postgres/0006_workflows.sql)
+and [0007_proxy_rules.sql](../crates/broker/postgres/0007_proxy_rules.sql)
+in that schema before starting the broker. Grant SELECT, INSERT and
+UPDATE on `proxy_rules` to the service. When restoring old state, stop
+all saved proxy rules before allowing traffic. A backup may omit a
+revocation or restore a spent use. The service's existing access
 to `automatic_checks` covers the new columns. New installations use the grants above.
 
 The offline operator enrolls a dedicated [signing key](agent-protocol.md#2-enrollment)

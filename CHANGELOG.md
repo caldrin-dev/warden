@@ -8,9 +8,13 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Save an owner-approved, time- and use-limited rule for matching Nomad
+  launcher reads, plans or deployments. Remove it in Access to stop
+  remaining operations and deployment steps.
+
 - Approve an exact Nomad plan and index-checked registration together.
   Monitoring follows IDs from the broker's responses. Optional task logs
-  require an explicit selection. Cleanup requires a separate decision.
+  require an explicit selection. Deletion requires a separate decision.
 
 - Doctor checks that a reserved Nomad management identity has dedicated
   keys, audience and auth method. Agent and controller grants cannot use it.

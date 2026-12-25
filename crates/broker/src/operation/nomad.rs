@@ -23,6 +23,14 @@ pub struct Classification {
     projection: Projection,
 }
 
+impl Classification {
+    pub(crate) fn repeatable(&self, request: Request<'_>) -> bool {
+        request.method != Method::DELETE
+            && !is_stream(request)
+            && !matches!(self.projection, Projection::Status | Projection::Write)
+    }
+}
+
 /// Only the permitted projection ever leaves the broker.
 pub struct Reply {
     pub status: u16,
