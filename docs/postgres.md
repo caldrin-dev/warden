@@ -113,6 +113,7 @@ after the operation tables, in the same private state schema and stopped
 maintenance window. Grant the service role SELECT on `proxy_launcher_policy`
 and SELECT, INSERT and UPDATE of only the two deadline columns on
 `proxy_launches`. Also apply [0005_review_limits.sql](../crates/broker/postgres/0005_review_limits.sql)
+and [0006_workflows.sql](../crates/broker/postgres/0006_workflows.sql)
 in that schema before starting the broker. The service's existing access
 to `automatic_checks` covers the new columns. New installations use the grants above.
 

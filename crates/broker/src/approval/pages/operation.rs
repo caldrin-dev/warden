@@ -7,6 +7,7 @@ use warden_broker_proto::{
 };
 
 pub(in crate::approval) struct View<'a> {
+    pub deployment_log: Option<&'a warden_broker_proto::launch::Log>,
     pub agent: &'a AgentName,
     pub goal: &'a Goal,
     pub origin: &'a str,
@@ -36,8 +37,18 @@ pub(in crate::approval) fn render(view: &View<'_>, status: Status, now: i64) -> 
                         Status::Cancelled => { "Cancelled" }
                         Status::Denied => { "Denied" }
                         Status::Revoked => { "Revoked" }
+                        Status::Completed if scope.deployment.is_some() && remaining>0 => { "Plan complete. Deployment window open." }
                         Status::Completed => { "Completed" }
                         Status::Uncertain => { "Sent or in progress. Outcome unknown." }
+                    }
+                }
+                @if let Some(log) = view.deployment_log {
+                    div.field.tight {
+                        strong { "Logs may contain secrets. " }
+                        div {
+                            "One " bdi { (log.stream) } " log for task " bdi { (log.task) }
+                            ", up to 1 MiB. Only the first allocation in a returned evaluation list is eligible. It may lack this task."
+                        }
                     }
                 }
                 h1 {
@@ -45,7 +56,8 @@ pub(in crate::approval) fn render(view: &View<'_>, status: Status, now: i64) -> 
                     em { bdi { (view.agent) } }
                     @if pending {" to use "} @else {" for "}
                     em { bdi { (scope.target) } }
-                    @if pending {" once?"}
+                    @if pending && scope.deployment.is_some() {" for one deployment?"}
+                    @else if pending {" once?"}
                 }
                 div.field.tight {
                     code { bdi { (view.line) } }
@@ -83,7 +95,7 @@ pub(in crate::approval) fn render(view: &View<'_>, status: Status, now: i64) -> 
                             button.btn.deny #deny type="button" {"Deny"}
                             button.btn.approve #approve type="button" aria-label="Approve once with passkey" {"Approve once"}
                         }
-                    } @else if matches!(status, Status::Uncertain | Status::Approved) {
+                    } @else if matches!(status, Status::Uncertain | Status::Approved) || (status==Status::Completed && scope.deployment.is_some() && remaining>0) {
                         p {"Revoking stops further access. Changes already sent can still take effect."}
                         button.btn.deny #stop-operation type="button" {"Revoke"}
                     }

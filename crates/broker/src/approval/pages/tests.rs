@@ -549,7 +549,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         )])
 }
 
-fn operation_pages() -> [(&'static str, Html); 2] {
+fn operation_pages() -> [(&'static str, Html); 5] {
     let operation = warden_broker_proto::operation::Operation::parse(
         include_str!("../../../../../fuzz/seeds/proxy_operation/nomad")
             .trim()
@@ -558,6 +558,7 @@ fn operation_pages() -> [(&'static str, Html); 2] {
     )
     .unwrap();
     let review = super::operation::View {
+        deployment_log: None,
         agent: &agent("build-agent"),
         goal: &Goal::try_from("Check the build queue".to_owned()).unwrap(),
         op: &operation,
@@ -567,7 +568,55 @@ fn operation_pages() -> [(&'static str, Html); 2] {
         effects: "Read job metadata with management access.",
         disclosure: "HTTP status, query metadata and workload names.",
     };
+    let mut scope = operation.scope().clone();
+    scope.deployment = Some("f".repeat(64).parse().unwrap());
+    scope.provider = warden_broker_proto::operation::Provider::Nomad {
+        namespace: "default".into(),
+        region: "global".into(),
+    };
+    let deployment = warden_broker_proto::operation::Operation::bind(
+        &scope,
+        warden_broker_proto::operation::Request {
+            transport: warden_broker_proto::operation::Transport::Http,
+            method: &Method::PUT,
+            path_and_query: &"/v1/job/worker/plan".parse().unwrap(),
+            headers: &[],
+            body: b"{}",
+        },
+        1_700_000_001,
+    )
+    .unwrap();
+    let deploy = super::operation::View {
+        op: &deployment,
+        goal: &Goal::try_from("Deploy the staging service".to_owned()).unwrap(),
+        line: "PUT /v1/job/worker/plan",
+        effects: "Plan job worker, then register this exact job once at modify index 8. Management access can execute code, persist access or replace the broker. Allow up to 24 monitor reads from returned IDs for at most five minutes. Cleanup requires new approval.",
+        disclosure: "Plan changes and counts, evaluation and deployment status, allocation and task names, IDs, timestamps and indexes.",
+        ..review
+    };
     [
+        (
+            "approve-deployment-log",
+            super::operation::render(
+                &super::operation::View {
+                    deployment_log: Some(&warden_broker_proto::launch::Log {
+                        task: "app".into(),
+                        stream: "stderr".into(),
+                    }),
+                    ..deploy
+                },
+                crate::operation::Status::Pending,
+                1_700_000_001,
+            ),
+        ),
+        (
+            "approve-deployment",
+            super::operation::render(&deploy, crate::operation::Status::Pending, 1_700_000_001),
+        ),
+        (
+            "deployment-active",
+            super::operation::render(&deploy, crate::operation::Status::Completed, 1_700_000_001),
+        ),
         (
             "approve-operation",
             super::operation::render(&review, crate::operation::Status::Pending, 1_700_000_001),

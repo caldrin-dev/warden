@@ -1,5 +1,12 @@
 # Threat model
 
+[Deployment approvals](proxy-operation.md#approved-deployments) rely on
+the authenticated Nomad cluster for job indexes, evaluation IDs and
+allocation provenance. A dishonest cluster can misattribute a workload.
+Do not treat an index check as a guarantee of cluster capacity or of the
+future effects of an approved job. Job registration can persist privileges.
+Only approve task logs if the agent may read their contents.
+
 PostgreSQL administrators and the offline catalog operator are trusted for
 authorization state. Give the broker read-only access to the credential
 catalog and isolate the database network, local sockets and backups.

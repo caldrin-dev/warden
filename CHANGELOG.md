@@ -8,6 +8,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Approve an exact Nomad plan and index-checked registration together.
+  Monitoring follows IDs from the broker's responses. Optional task logs
+  require an explicit selection. Cleanup requires a separate decision.
+
 - Doctor checks that a reserved Nomad management identity has dedicated
   keys, audience and auth method. Agent and controller grants cannot use it.
 - Enrolled launchers can stream approved Nomad logs and exec messages

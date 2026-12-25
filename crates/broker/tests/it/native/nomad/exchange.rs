@@ -198,6 +198,7 @@ async fn setup(
         },
         destination: identity.destination().parse().unwrap(),
         authority: policy.authority,
+        deployment: None,
         output: policy.output,
         operation: Id::random(),
         nonce: Id::random(),

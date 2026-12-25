@@ -8,7 +8,10 @@ Ending a stream does not reverse effects or guarantee process termination.
 **2026-12-25, unreleased.** A separately enrolled launcher key can
 register generations within offline bindings and learn a target origin.
 The launcher must isolate its signer and verify the local checkout.
-Each launcher operation needs a separate owner passkey decision. The
+Each launcher operation needs a separate owner passkey decision except
+for a bounded deployment approved as a whole. That decision can authorize
+a registration with lasting effects and disclose selected task logs.
+Cleanup requires independent approval and can race a job replacement. The
 owner can see the exact request, including its untrusted payload. A
 malicious proposal could persuade the owner to approve lasting changes.
 Treat an unfamiliar management operation as privileged code execution.

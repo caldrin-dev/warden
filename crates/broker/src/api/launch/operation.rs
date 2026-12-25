@@ -25,7 +25,10 @@ use warden_broker_proto::{
 };
 use zeroize::Zeroizing;
 mod streaming;
+mod workflow;
 pub(in crate::api) use streaming::stream;
+pub(crate) use workflow::Step;
+use workflow::Workflow;
 
 #[derive(PartialEq, Eq)]
 struct Launch {
@@ -95,6 +98,8 @@ async fn current(
 // The private link, review details and launch snapshot never enter the ledger.
 // A restart loses these capabilities and cannot silently resume a dispatch.
 pub(crate) struct Review {
+    workflow: Option<Workflow>,
+    step: Option<Step>,
     _capacity: (OwnedSemaphorePermit, OwnedSemaphorePermit),
     launch: Launch,
     encoded: String,
@@ -106,6 +111,12 @@ pub(crate) struct Review {
 }
 
 impl Review {
+    pub(crate) fn deployment_log(&self) -> Option<&launch::Log> {
+        self.workflow.as_ref()?.log.as_ref()
+    }
+    pub(crate) fn deployment(&self) -> bool {
+        self.workflow.is_some()
+    }
     pub(crate) fn goal(&self) -> &Goal {
         &self.launch.goal
     }
@@ -130,6 +141,9 @@ impl Review {
         )
         .await
         .ok()?;
+        if let Some(step) = &self.step {
+            Ledger::new(state).workflow_live(step).await.ok()?;
+        }
         (self.launch == fresh && scope.end_before <= deadline && state.audience == scope.audience)
             .then(|| scope.clone())
     }
@@ -179,6 +193,15 @@ impl Reviews {
 
     fn insert(&self, review: Review) -> Result<Id, Failure> {
         let mut reviews = self.entries.lock().map_err(|_| unavailable())?;
+        if review.deployment()
+            && reviews.values().any(|r| {
+                r.deployment()
+                    && r.agent() == review.agent()
+                    && r.op.scope().generation == review.op.scope().generation
+            })
+        {
+            return Err(denied());
+        }
         let token = Id::random();
         let hash = sha256_hex(token.as_str());
         if reviews.contains_key(&hash) {
@@ -186,6 +209,18 @@ impl Reviews {
         }
         reviews.insert(hash, Arc::new(review));
         Ok(token)
+    }
+
+    fn workflow(&self, agent: &AgentName, generation: &Id) -> Result<Option<Arc<Review>>, Failure> {
+        Ok(self
+            .entries
+            .lock()
+            .map_err(|_| unavailable())?
+            .values()
+            .find(|r| {
+                r.agent() == agent && r.deployment() && &r.op.scope().generation == generation
+            })
+            .cloned())
     }
 
     pub(crate) fn owner(&self, token: &str) -> Option<Arc<Review>> {
@@ -290,34 +325,89 @@ pub(in crate::api) async fn create(
         generation,
         request: raw,
     }) = body.map_err(|_| denied())?;
+    propose(&state, &signer, generation, raw, None).await
+}
+
+pub(in crate::api) async fn deploy(
+    State(state): State<AppState>,
+    Launcher(signer): Launcher,
+    body: Body<launch::Deploy>,
+) -> Result<Json<Entry>, Failure> {
+    let Json(deploy) = body.map_err(|_| denied())?;
+    propose(
+        &state,
+        &signer,
+        deploy.generation.clone(),
+        deploy.plan.clone(),
+        Some(&deploy),
+    )
+    .await
+}
+
+async fn propose(
+    state: &AppState,
+    signer: &SignedAgent,
+    generation: Id,
+    raw: launch::Request,
+    deploy: Option<&launch::Deploy>,
+) -> Result<Json<Entry>, Failure> {
     let bytes = Bytes::decode(&raw)?;
     let mut headers = vec![];
     let request = bytes.request(&mut headers);
-    let policy = nomad::classify(request).map_err(|_| denied())?;
-    let (launch, end) = current(
-        &state,
-        signer.agent(),
-        signer.key_fingerprint(),
-        &generation,
-    )
-    .await?;
+    let mut policy = nomad::classify(request).map_err(|_| denied())?;
+    let (launch, end) =
+        current(state, signer.agent(), signer.key_fingerprint(), &generation).await?;
     let issued = state.clock.usable_now().ok_or_else(unavailable)?;
-    let deadline = end.min(issued.saturating_add(300));
+    let mut deadline = end.min(issued.saturating_add(300));
     let line = match request.transport {
         Transport::Http => format!("{} {}", bytes.method, bytes.path),
         Transport::WebSocket => format!("WebSocket {} {}", bytes.method, bytes.path),
     };
-    let details = bytes.details();
+    let mut details = bytes.details();
+    let workflow = deploy
+        .map(|d| Workflow::new(d, request, &mut policy, &mut details))
+        .transpose()?;
+    let parent = state
+        .requests
+        .reviews
+        .workflow(signer.agent(), &generation)?;
+    let mut step = None;
+    if let Some(root) = parent {
+        let wf = root.workflow.as_ref().ok_or_else(denied)?;
+        if root.launch != launch || workflow.is_some() {
+            return Err(denied());
+        }
+        if !wf.cleanup(request) {
+            if root.op.scope().provider != policy.provider {
+                return Err(denied());
+            }
+            deadline = deadline.min(root.op.scope().end_before);
+            step = Some(wf.reserve(root.clone(), request)?);
+        }
+    }
+    if request.method == Method::DELETE && request.path_and_query.path().starts_with("/v1/job/") {
+        policy.effects.push_str(
+            " Nomad cannot compare the job index on stop. A concurrent replacement can be deleted.",
+        );
+    }
     let capacity = state
         .requests
         .reviews
         .reserve(issued, line.len() + details.len())?;
     let operation = Id::random();
-    state
-        .requests
-        .reserve_review(signer.agent(), operation.as_str(), deadline)
-        .await?;
-    let destination = launch.destination(&state).await?;
+    if step.is_none() {
+        state
+            .requests
+            .reserve_review(signer.agent(), operation.as_str(), deadline)
+            .await?;
+    }
+    let destination = launch.destination(state).await?;
+    if step
+        .as_ref()
+        .is_some_and(|s| s.root().scope().destination != destination)
+    {
+        return Err(denied());
+    }
     let scope = Scope {
         audience: state.audience.clone(),
         principal: Principal::Agent(signer.agent().clone()),
@@ -329,6 +419,10 @@ pub(in crate::api) async fn create(
         provider: policy.provider,
         destination,
         authority: policy.authority,
+        deployment: workflow
+            .as_ref()
+            .map(Workflow::digest)
+            .or_else(|| step.as_ref().map(|s| s.root().digest())),
         output: policy.output,
         operation,
         nonce: Id::random(),
@@ -339,25 +433,44 @@ pub(in crate::api) async fn create(
     if nomad::is_stream(request) {
         streaming::check_opening(&scope, request, raw)?;
     }
-    let ledger = Ledger::new(&state);
+    let ledger = Ledger::new(state);
     let op = ledger.create(&scope, request).await.map_err(|_| denied())?;
-    let operation_b64 = STANDARD.encode(op.encode());
     let review = Review {
+        workflow,
+        step,
         _capacity: capacity,
         launch,
-        encoded: operation_b64.clone(),
-        op: op.clone(),
+        encoded: STANDARD.encode(op.encode()),
+        op,
         effects: policy.effects,
         disclosure: policy.disclosure,
         line,
         details,
     };
+    deliver(state, review).await
+}
+
+async fn deliver(state: &AppState, review: Review) -> Result<Json<Entry>, Failure> {
+    let ledger = Ledger::new(state);
+    let op = review.op.clone();
+    let operation_b64 = review.encoded.clone();
+    let derived = review.step.is_some();
+    if let Some(child) = &review.step {
+        ledger
+            .approve_step(&op, child)
+            .await
+            .map_err(|_| denied())?;
+    }
     if let Ok(token) = state.requests.reviews.insert(review)
-        && state.requests.ring_operation(token.as_str()).await
+        && (derived || state.requests.ring_operation(token.as_str()).await)
     {
         return Ok(Json(Entry {
             operation_b64,
-            status: launch::Status::Pending,
+            status: if derived {
+                launch::Status::Approved
+            } else {
+                launch::Status::Pending
+            },
         }));
     }
     ledger.cancel(&op).await.map_err(|_| unavailable())?;
@@ -429,6 +542,14 @@ pub(in crate::api) async fn execute(
         )
         .await
         .map_err(|_| unavailable())?;
+    if reply.status == 200
+        && let Some(workflow) = &review.workflow
+    {
+        workflow.planned(&reply)?;
+    }
+    if let Some(step) = &review.step {
+        step.observe(&reply)?;
+    }
     Ok(Json(Reply {
         status: reply.status,
         headers: reply

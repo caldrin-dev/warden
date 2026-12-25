@@ -130,6 +130,7 @@ def stage(source, target):
     target.execute((BROKER / "postgres" / "0003_operations.sql").read_text())
     target.execute((BROKER / "postgres" / "0004_launches.sql").read_text())
     target.execute((BROKER / "postgres" / "0005_review_limits.sql").read_text())
+    target.execute((BROKER / "postgres" / "0006_workflows.sql").read_text())
     target.execute("ALTER TABLE requests DISABLE TRIGGER history_repository_on_request")
     counts = {name: copy_table(source, target, name) for name in tables}
     target.execute("ALTER TABLE requests ENABLE TRIGGER history_repository_on_request")

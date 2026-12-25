@@ -41,6 +41,7 @@ pub(super) async fn page(State(state): State<AppState>, Path(token): Path<String
             .into_response();
     };
     let view = pages::operation::View {
+        deployment_log: review.deployment_log(),
         agent: review.agent(),
         goal: review.goal(),
         origin: review.origin(),
@@ -90,6 +91,9 @@ pub(super) async fn finish(
         .approve(&review.op, &body.ceremony, &body.credential)
         .await
     {
+        Ok(()) if review.deployment() => {
+            done("Deployment approved. Return to this link to revoke remaining steps.")
+        }
         Ok(()) => done("Approved for one operation."),
         Err(e) => failed(e),
     }

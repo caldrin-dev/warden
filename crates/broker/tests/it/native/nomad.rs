@@ -108,6 +108,13 @@ async fn health_rule_saved_from_request_keeps_its_limit_and_detects_policy_chang
     assert_eq!(b.get(&format!("{edit}10m")).await.status, 200);
     assert!(b.get(&format!("{edit}30m")).await.status.is_client_error());
     b.clock.advance(900);
+    let another = TestBroker::api_request(
+        "scheduler",
+        "Check health from another checkout",
+        Window::M15,
+    );
+    assert!(create(&b, &key, &another).await.automatic.is_some());
+    b.clock.advance(900);
     item["fields"][7]["value"] = json!("different");
     crate::policy::replace_single_item(&server, &item).await;
     assert!(b.get(&format!("{edit}30m")).await.status.is_client_error());
