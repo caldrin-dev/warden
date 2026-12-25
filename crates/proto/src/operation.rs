@@ -1,0 +1,299 @@
+//! A commitment to one transparent proxy operation. This is not a grant.
+//!
+//! The trusted broker constructs the scope and the forwarded request before
+//! approval, then reconstructs both before dispatch. Only the commitment goes
+//! into the approval record. The broker must separately authenticate the
+//! caller, bind the owner's decision to the full digest, check revocation and
+//! consume the operation once. See `docs/proxy-operation.md`.
+
+use std::{fmt, str::FromStr};
+
+use http::{HeaderName, HeaderValue, Method, uri::PathAndQuery};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+
+use crate::{
+    AgentName, DelegateName, Id, ParseError, TargetName, is_lower_hex,
+    release::RepoName,
+    signing::{Audience, MAX_TARGET_LEN},
+};
+
+/// A full SHA-256 digest. The short human-readable fingerprint is insufficient.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Digest(String);
+
+impl TryFrom<String> for Digest {
+    type Error = ParseError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if is_lower_hex(&value, 64) {
+            Ok(Self(value))
+        } else {
+            Err(invalid("expected 64 lowercase hex digits"))
+        }
+    }
+}
+string_newtype!(Digest);
+
+const fn invalid(reason: &'static str) -> ParseError {
+    ParseError::new("proxy operation", reason)
+}
+
+/// Identity observed by the broker. A delegate does not inherit agent grants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Principal {
+    Agent(AgentName),
+    Delegate(DelegateName),
+}
+
+/// Effective provider routing, including defaults resolved by the broker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Provider {
+    Nomad { namespace: String, region: String },
+}
+
+/// Inputs from authenticated launch state, the broker clock and policy.
+/// No part of this structure is a caller's claim to authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scope {
+    pub audience: Audience,
+    pub principal: Principal,
+    pub session: Id,
+    pub generation: Id,
+    pub project: Id,
+    pub repository: RepoName,
+    pub target: TargetName,
+    pub provider: Provider,
+    /// Origin, transport trust, provider identity and configuration.
+    pub destination: Digest,
+    /// Effective permissions, workflow constraints and operation effects.
+    pub authority: Digest,
+    /// Permitted disclosures, including headers, errors and stream frames.
+    pub output: Digest,
+    pub operation: Id,
+    pub nonce: Id,
+    /// Inclusive start in Unix seconds.
+    pub issued: i64,
+    /// Exclusive last instant for sending the request.
+    pub dispatch_before: i64,
+    /// Exclusive deadline for an active response or interactive stream.
+    pub end_before: i64,
+}
+
+impl Scope {
+    fn check(&self, now: i64) -> Result<(), ParseError> {
+        let ids = [
+            &self.session,
+            &self.generation,
+            &self.project,
+            &self.operation,
+            &self.nonce,
+        ];
+        if ids
+            .iter()
+            .enumerate()
+            .any(|(i, id)| ids.iter().take(i).any(|other| other == id))
+        {
+            return Err(invalid("identifiers must be distinct"));
+        }
+        if self.issued <= 0
+            || now < self.issued
+            || now >= self.dispatch_before
+            || self.dispatch_before > self.end_before
+        {
+            return Err(invalid("outside dispatch window"));
+        }
+        if self
+            .repository
+            .as_str()
+            .bytes()
+            .any(|b| b.is_ascii_uppercase())
+        {
+            return Err(invalid("expected lowercase repository"));
+        }
+        let Provider::Nomad { namespace, region } = &self.provider;
+        let name = |s: &str| {
+            (1..=128).contains(&s.len())
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        };
+        if !(namespace == "*" || name(namespace)) || !name(region) {
+            return Err(invalid("invalid effective provider scope"));
+        }
+        Ok(())
+    }
+}
+
+/// The broker recreates the WebSocket handshake instead of forwarding
+/// connection-specific header fields.
+#[derive(Clone, Copy)]
+pub enum Transport {
+    Http,
+    WebSocket,
+}
+
+/// The exact application request before adding broker-owned credentials.
+/// Borrow payloads so that hashing neither copies them nor formats them in
+/// diagnostics. The adapter must bound the request before buffering it.
+#[derive(Clone, Copy)]
+pub struct Request<'a> {
+    pub transport: Transport,
+    pub method: &'a Method,
+    pub path_and_query: &'a PathAndQuery,
+    pub headers: &'a [(&'a HeaderName, &'a HeaderValue)],
+    pub body: &'a [u8],
+}
+
+fn frame(hash: &mut Sha256, bytes: &[u8]) -> Result<(), ParseError> {
+    let len = u64::try_from(bytes.len()).map_err(|_| invalid("oversized field"))?;
+    hash.update(len.to_be_bytes());
+    hash.update(bytes);
+    Ok(())
+}
+
+impl Request<'_> {
+    fn digest(self) -> Result<Digest, ParseError> {
+        let target = self.path_and_query.as_str();
+        if self.method == Method::CONNECT
+            || !target.starts_with('/')
+            || target.starts_with("//")
+            || target.contains('\\')
+            || target.len() > MAX_TARGET_LEN
+        {
+            return Err(invalid("invalid request target or method"));
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"warden-proxy-request-v1\0");
+        hash.update(match self.transport {
+            Transport::Http => [0],
+            Transport::WebSocket if self.method == Method::GET && self.body.is_empty() => [1],
+            Transport::WebSocket => return Err(invalid("invalid WebSocket handshake")),
+        });
+        frame(&mut hash, self.method.as_str().as_bytes())?;
+        frame(&mut hash, target.as_bytes())?;
+        for (name, value) in self.headers {
+            if matches!(
+                name.as_str(),
+                "authorization"
+                    | "connection"
+                    | "content-length"
+                    | "cookie"
+                    | "host"
+                    | "keep-alive"
+                    | "proxy-authorization"
+                    | "proxy-connection"
+                    | "te"
+                    | "trailer"
+                    | "transfer-encoding"
+                    | "upgrade"
+                    | "x-nomad-token"
+                    | "sec-websocket-key"
+                    | "sec-websocket-version"
+            ) {
+                return Err(invalid("reserved header"));
+            }
+            frame(&mut hash, name.as_str().as_bytes())?;
+            frame(&mut hash, value.as_bytes())?;
+        }
+        // An empty name cannot occur in HTTP. It terminates the header list.
+        frame(&mut hash, b"")?;
+        frame(&mut hash, self.body)?;
+        Ok(Digest(hex::encode(hash.finalize())))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wire {
+    version: u8,
+    scope: Scope,
+    request: Digest,
+}
+
+/// Immutable commitment. Never accept a caller-supplied operation as proof
+/// that an owner has approved it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Operation(Wire);
+
+impl Operation {
+    /// Build from the broker's effective scope and request.
+    ///
+    /// # Errors
+    /// Rejects inconsistent scopes, expired dispatches and invalid requests.
+    pub fn bind(scope: &Scope, request: Request<'_>, now: i64) -> Result<Self, ParseError> {
+        scope.check(now)?;
+        Ok(Self(Wire {
+            version: 1,
+            scope: scope.clone(),
+            request: request.digest()?,
+        }))
+    }
+
+    /// Read a live, canonical operation. This checks structure, not approval.
+    ///
+    /// # Errors
+    /// Rejects malformed, noncanonical, unknown or expired envelopes.
+    pub fn parse(bytes: &[u8], now: i64) -> Result<Self, ParseError> {
+        if bytes.len() > 4096 {
+            return Err(invalid("oversized envelope"));
+        }
+        let wire: Wire =
+            serde_json::from_slice(bytes).map_err(|_| invalid("malformed envelope"))?;
+        if wire.version != 1 {
+            return Err(invalid("unsupported version"));
+        }
+        wire.scope.check(now)?;
+        let value = Self(wire);
+        if value.encode() != bytes {
+            return Err(invalid("noncanonical envelope"));
+        }
+        Ok(value)
+    }
+
+    /// Canonical bytes used for storage and hashing.
+    ///
+    /// # Panics
+    /// Only if a future wire type introduces a fallible JSON serializer.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        #[expect(
+            clippy::expect_used,
+            reason = "wire fields contain only named structs, enums, strings and integers"
+        )]
+        serde_json::to_vec(&self.0).expect("plain wire types always serialize")
+    }
+
+    /// The complete commitment to bind to the owner's decision.
+    #[must_use]
+    pub fn digest(&self) -> Digest {
+        let mut hash = Sha256::new();
+        hash.update(b"warden-proxy-operation-v1\0");
+        hash.update(self.encode());
+        Digest(hex::encode(hash.finalize()))
+    }
+
+    /// Scope recorded at approval, for comparison with trusted live state.
+    #[must_use]
+    pub fn scope(&self) -> &Scope {
+        &self.0.scope
+    }
+
+    /// Compare the approved commitment with a reconstruction from trusted
+    /// live state and the exact request about to be sent.
+    ///
+    /// # Errors
+    /// Refuses changes to any field or an operation outside its dispatch window.
+    pub fn verify(&self, live: &Scope, actual: Request<'_>, now: i64) -> Result<(), ParseError> {
+        if *self != Self::bind(live, actual, now)? {
+            return Err(invalid("operation changed"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;
