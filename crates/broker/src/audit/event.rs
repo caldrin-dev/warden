@@ -718,6 +718,15 @@ pub enum AuditEvent {
         outcome: String,
         passkey_id: Option<String>,
     },
+    /// Signed launcher registration. Excludes the declared goal and checkout path.
+    ProxyLaunchRegistered {
+        agent: AgentName,
+        generation: Id,
+        project: Id,
+        target: TargetName,
+        revision: i64,
+        end_before: i64,
+    },
     /// A launch was closed, including any operations still in flight.
     ProxyLaunchClosed {
         principal: warden_broker_proto::operation::Principal,

@@ -31,6 +31,7 @@ use crate::signed;
 
 mod commit_signing;
 mod github_token;
+mod launch;
 mod offers;
 mod proxy_call;
 mod release;
@@ -86,6 +87,11 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/info", get(info))
+        .route(
+            "/v1/launch/register",
+            agent(post(launch::register), BODY_LIMIT),
+        )
+        .route("/v1/launch/close", ending(post(launch::close), BODY_LIMIT))
         .route(
             "/v1/requests",
             agent(post(create_request).get(list_requests), BODY_LIMIT),

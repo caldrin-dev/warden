@@ -15,6 +15,11 @@ temporary and scoped to one tool invocation. The broker still determines
 the upstream and must independently authorize the exact request and
 permitted output. An interrupted write may already have taken effect.
 
+**2026-12-25, unreleased.** A separately enrolled launcher key can
+register generations within offline bindings and learn a target origin.
+The launcher must isolate its signer and verify the local checkout.
+The broker requires an independent decision for provider operations.
+
 **2026-12-25, release 0.33.0.** Opt-in Nomad agent targets expose full API
 responses under owner-approved methods, an exact path and a set of
 policies and roles. Query strings and request bodies can change. The

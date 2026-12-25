@@ -238,6 +238,13 @@ defends against it.
 
 ## Approval binding
 
+The broker trusts an [enrolled host launcher](postgres.md#trusted-launchers)
+to verify the process and checkout. The signed registration binds the
+project, repository, target and origin to offline policy. It cannot
+prove the identity of a remote process. A compromised launcher key can
+register launches for those bindings. Keep the key out of the sandbox.
+The lease conveys no authority to approve a provider operation.
+
 The [proxy operation ledger](proxy-operation.md) accepts trusted broker
 inputs only. It exposes no network route. A proxy passkey challenge is
 bound in memory to the full operation digest. No agent grant, automatic
