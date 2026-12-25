@@ -48,7 +48,9 @@ versions. All hashes are SHA-256 in lowercase hex.
   hyphens. The operation identifies one dispatch, even for identical
   requests. A workflow needs separate identities for each step.
 - Bind the lowercase repository, target and resolved provider scope.
-  Nomad's literal `*` namespace must be displayed as all namespaces.
+  Nomad namespace and region names must contain 1 to 128 bytes of ASCII
+  letters, digits, hyphens, underscores or periods. The namespace also
+  accepts the literal `*`, which must be displayed as all namespaces.
 - The broker supplies three mandatory policy digests. `destination` binds
   the upstream origin, TLS trust and credential configuration. `authority`
   binds permissions, effects, workflow step and constraints, including job

@@ -160,8 +160,34 @@ fn rejects_untrusted_or_ambiguous_envelopes() {
 }
 
 #[test]
+fn accepts_only_nomad_names_within_protocol_limits() {
+    let longest = "A9._-xyz".repeat(16);
+    let oversized = "a".repeat(129);
+    for (field, name, accepted) in [
+        ("build", "*", true),
+        ("global", "*", false),
+        ("build", longest.as_str(), true),
+        ("global", longest.as_str(), true),
+        ("build", oversized.as_str(), false),
+        ("global", oversized.as_str(), false),
+    ] {
+        let wire = VECTOR
+            .trim_end()
+            .replacen(&format!("\"{field}\""), &format!("\"{name}\""), 1);
+        assert_eq!(
+            Operation::parse(wire.as_bytes(), NOW).is_ok(),
+            accepted,
+            "{field} {name}"
+        );
+    }
+}
+
+#[test]
 fn dispatch_window_is_half_open_even_after_approval() {
     let approved = approved();
+    let mut shared_deadline = approved.scope().clone();
+    shared_deadline.end_before = shared_deadline.dispatch_before;
+    let shared = Operation::bind(&shared_deadline, request(), NOW).unwrap();
     for (now, live) in [
         (1_699_999_999, false),
         (1_700_000_000, true),
@@ -174,6 +200,10 @@ fn dispatch_window_is_half_open_even_after_approval() {
             live
         );
         assert_eq!(Operation::parse(&approved.encode(), now).is_ok(), live);
+        assert_eq!(
+            shared.verify(&shared_deadline, request(), now).is_ok(),
+            live
+        );
     }
 }
 
