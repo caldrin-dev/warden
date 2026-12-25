@@ -165,7 +165,7 @@ maintainer's signature. Set `version` to the release you picked and `platform` t
 `linux-amd64` or `linux-arm64`; releases up to 0.22.0 need `publisher=pecheriere`:
 
 ```sh
-version=0.30.0
+version=0.31.0
 publisher=caldrin-dev
 platform=linux-amd64
 file="warden-server-$version-$platform.tar.gz"
@@ -321,8 +321,10 @@ sudo tailscale serve --service=svc:warden     --https=443 --bg http://127.0.0.1:
 sudo tailscale serve --service=svc:warden-api --https=443 --bg http://127.0.0.1:8080
 ```
 
-If you are moving from the Docker setup, stop the `warden` container and copy its
-data before the first start, with its owner changed:
+When moving an existing PostgreSQL installation from Docker, stop all writers.
+Keep the same database, deployment marker path within the volume and approved
+revision. Update the unit and administrative commands to match any custom file
+names. Copy the volume before the first start, with its owner changed:
 `sudo rsync -a --chown=warden:warden /srv/warden/data/ /var/lib/warden/`. Keep
 `WARDEN_PUBLIC_URL` the same, or every passkey must be enrolled again.
 
@@ -528,18 +530,21 @@ those checks. What differs from the Docker setup:
 
 ## 8. Backups
 
-Everything warden keeps is in `/var/lib/warden`, with the same files as
-[in the Docker setup](deployment.md#what-to-back-up). The database runs in WAL mode, so
-copy it only while warden is stopped:
+Stop all writers, including the service. Save the approved revision,
+PostgreSQL and the private volume as [one recovery set](deployment.md#what-to-back-up).
+Use a new private destination with the correct database and backup role.
+Check each step before restarting.
 
 ```sh
 sudo systemctl stop warden.service
-sudo install -d -m 0700 /var/backups/warden
-sudo rsync -a /var/lib/warden/ /var/backups/warden/current/
-sudo systemctl start warden.service
+backup=$(mktemp -d)
+sudo rsync -a /var/lib/warden/ "$backup/data/"
+pg_dump --format=custom --file="$backup/warden.pg"
 ```
 
-Copy backups off the host, and ship the audit log somewhere the host cannot modify.
+Preserve the approved revision with this backup. Move the set to protected
+off-host storage before restarting. During migration keep the broker stopped.
+Ship the audit log somewhere the host cannot modify.
 The credentials in `/etc/warden/credentials` can be issued again, and are better kept
 out of data backups. On a new host, the `warden` user can have another uid: restore
 with `rsync -a --chown=warden:warden`, because warden refuses a relay key it does not
@@ -547,10 +552,8 @@ own.
 
 ## 9. Upgrades and rollback
 
-Schema migrations run at the first start of a new version and are **one-way**: an older
-warden cannot open a database that a newer one has migrated. So a rollback needs
-**both the old binary and the data backed up before the upgrade**. No package manager or
-updater should replace the binary, as it would migrate without a backup.
+Disable automatic upgrades. The switch from SQLite requires the
+[offline PostgreSQL procedure](postgres.md), including a verified backup.
 
 1. Read the [changelog](../CHANGELOG.md) for breaking changes and upgrade notes.
 2. Download and verify the new release's binary, or build the new tag
@@ -561,18 +564,10 @@ updater should replace the binary, as it would migrate without a backup.
     sudo install -m 0755 warden-server /usr/local/lib/warden/warden-server-<new version>
     ```
 
-3. While warden still runs, run the new version's `doctor`: the
-   [`warden_doctor` function](#doctor) with its `/usr/local/bin/warden-server` replaced
-   by the new binary's path. It shows the 1Password items that the new version would
-   refuse, as [the upgrade notes](upgrading.md#1password-items-and-signing-keys) explain.
-4. Stop warden and back up its data under the old version's name:
-
-    ```sh
-    sudo systemctl stop warden.service
-    sudo install -d -m 0700 /var/backups/warden
-    sudo rsync -a /var/lib/warden/ /var/backups/warden/before-<new version>/
-    ```
-
+3. Close traffic and stop all writers. For SQLite preserve the entire old volume,
+   including WAL files. For PostgreSQL take the [matching backup](#8-backups).
+4. Complete the offline import and database grants. Verify audit and catalog
+   under the runtime identity. Review offline doctor results as the migration guide describes.
 5. Move the link, take any changes to the unit from the new tag, and start:
 
     ```sh
@@ -582,18 +577,13 @@ updater should replace the binary, as it would migrate without a backup.
     sudo systemctl start warden.service
     ```
 
-To roll back, restore that backup together with the old binary. **Never start the old
-binary on a migrated database.** Everything since the upgrade is lost: requests, grants,
-new agents and passkeys, and audit entries, so ship the audit log first if you can.
+Run [doctor](#doctor) under the runtime identity. Check both listeners
+and health before restoring traffic. The previous SQLite installation is
+a rollback option only before the first normal PostgreSQL start. After that
+point, [restore PostgreSQL and the matching volume](deployment.md#restoring-an-older-backup)
+with the independent revision and reconcile outstanding effects.
 
-```sh
-sudo systemctl stop warden.service
-sudo rsync -a --delete /var/backups/warden/before-<new version>/ /var/lib/warden/
-sudo ln -sfn /usr/local/lib/warden/warden-server-<old version> /usr/local/bin/warden-server
-sudo systemctl start warden.service
-```
-
-Delete the old binary and its backup once you no longer need to go back. Upgrade the
+Retain backups according to your recovery policy. Upgrade the
 broker before the agents' `warden` CLIs when a release says so.
 
 ## 10. What has been tested
@@ -654,6 +644,6 @@ would not be a surprise yet; please report one.
 - [ ] The drop-in allows only the addresses warden needs, and the `IPAddressDeny` check
       fails as it should on this host.
 - [ ] You recorded the commit you built, at a release tag.
-- [ ] `/var/lib/warden` is backed up with warden stopped, before every upgrade, and the
-      previous binary is kept until you no longer need to roll back.
+- [ ] PostgreSQL, the independent catalog revision and `/var/lib/warden` are backed up
+      together with all writers stopped before every upgrade.
 - [ ] The audit log is shipped somewhere the host cannot modify.

@@ -35,7 +35,7 @@ Set `version` to the release to reproduce; releases up to 0.22.0 need
 `publisher=pecheriere`.
 
 ```sh
-version=0.30.0
+version=0.31.0
 publisher=caldrin-dev
 git clone --branch "v$version" --depth 1 https://github.com/caldrin-dev/warden
 cd warden

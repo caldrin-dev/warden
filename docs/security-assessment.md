@@ -1,6 +1,6 @@
 # Security assessment
 
-**2026-12-24, PostgreSQL storage.** Credential values remain with Connect.
+**2026-12-24, release 0.31.0.** Credential values remain with Connect.
 The new catalog stores destinations and bindings. Startup compares the
 approved digest with the catalog and binds it to the broker audience.
 Database access now exposes authorization records and authentication

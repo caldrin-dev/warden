@@ -60,7 +60,7 @@ approve** reviews the exact permission for a key-signed agent or trusted device 
 limit each future grant and set an end date. In **Access**, revoke a grant
 to stop it now, or remove the rule to stop future approvals too.
 
-**Status: early.** The current release is **0.30.0**. warden has a single
+**Status: early.** The current release is **0.31.0**. warden has a single
 maintainer and has not had an independent security review. Before 1.0,
 expect this to change:
 
@@ -240,7 +240,7 @@ it; follow it for a real setup.
    before deployment.
 
    ```sh
-   gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.30.0 --owner caldrin-dev
+   gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.31.0 --owner caldrin-dev
    ```
 
    [The Compose file](docs/deployment.md#5-run-warden),
@@ -472,7 +472,7 @@ Report a vulnerability privately as described in [SECURITY.md](SECURITY.md).
 
 | Component | Crate | What it is |
 |-----------|-------|------------|
-| `warden-server` | `warden-broker` | The broker: agent API, approval UI, SSH CA, SSH relay, HTTP proxy, notifications, audit log, SQLite state. Runs as a container. |
+| `warden-server` | `warden-broker` | The broker: agent API, approval UI, SSH CA, SSH relay, HTTP proxy, notifications, audit log, PostgreSQL state. Runs as a container. |
 | `warden` | `warden-broker-cli` | The agent's CLI: requests access, waits for the decision, keeps the per-grant key in an `ssh-agent`, wraps `ssh` and makes API calls (`warden http`). |
 | | `warden-agent-hook` | The pure detection library behind `warden hook check`: decides whether a shell command goes around warden. No I/O. |
 | | `warden-broker-proto` | The wire types and the request-signing protocol shared by both. |

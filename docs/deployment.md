@@ -545,8 +545,8 @@ original publisher when verifying those images.
 Verify it, and pin the digest you verified:
 
 ```sh
-gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.30.0 --owner caldrin-dev
-docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.30.0
+gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.31.0 --owner caldrin-dev
+docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.31.0
 ```
 
 The second command prints the digest.
@@ -600,7 +600,7 @@ name: warden
 
 services:
   warden:
-    image: ghcr.io/caldrin-dev/warden:0.30.0@sha256:<digest>
+    image: ghcr.io/caldrin-dev/warden:0.31.0@sha256:<digest>
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -935,7 +935,7 @@ those items make it exit 7. On an agent machine,
 
 ### What to back up
 
-Everything warden keeps is in `/data` (`./data` on the host):
+Back up PostgreSQL, the independent catalog revision and `/data` (`./data` on the host) together.
 
 | File | Holds | If lost |
 |------|-------|---------|
@@ -1081,45 +1081,12 @@ longer than an hour, or only alert you.
 
 ### If the database cannot be opened
 
-A full disk, a damaged file, a file that another program keeps locked or wrong permissions can keep
-warden from opening its database. It then does not start and nothing works, revoking included. It
-stays up and tries again every 15 s, notifies you once this has lasted 5 minutes and once a day
-while it lasts, and starts by itself once the database opens. Its own exits would otherwise make
-each restart notify you again. As with a server that waits for its log, `docker ps` shows the
-container as running and then unhealthy.
-
-With a volume that is not mounted or a wrong `WARDEN_DB_PATH`, warden waits in this way if it
-cannot write to the database's directory, or if that directory is missing and is not also that of
-the audience file. **If the directory is there and warden can write to it, a start creates a new,
-empty database in it and serves**, without your agents, passkeys and grants. Then stop warden,
-mount the volume or correct the path, and start it.
-
-1. Read the server's log, which has the reason.
-2. Repair the cause: free some space, stop the program that holds the lock, mount the volume, correct
-   the path, or give the file back to warden's user with mode 0600, with those next to it whose names
-   end in `-wal` and `-shm`.
-3. If the log says `file is not a database` or `database disk image is malformed`, stop warden, keep
-   a copy of `/data` and [restore a backup](#restoring-an-older-backup). Do not put a file in place
-   while warden is up: it could open one that is only half copied.
-
-Only the first try of a start creates a database. If the file is missing or empty later, warden waits
-for it, and the log says `there is no database at`. **Do not restart warden then unless you want a new,
-empty database**, without your agents, passkeys and grants. No other `warden-server` command creates
-one: those that list or change agents, delegates or passkeys, `enroll` and `audit accept` fail with
-`there is no database at`. On a first installation whose disk was full, restart warden once there is
-room.
-
-These end the server at once, without a notification, because waiting does not help:
-
-- a database that a later version of warden has migrated: the log says so. Run that version, or
-  [restore the whole data directory](#restoring-an-older-backup) from the backup made before the
-  upgrade;
-- a database that cannot be migrated: the log says `applying database migrations`;
-- a `WARDEN_DB_PATH` that is a symbolic link, a directory or anything else that is not a file;
-- a directory that others can write to or that belongs to someone else, and a missing directory if it
-  is also that of the audience file, as `/data` is by default. warden checks this before each try.
-  A warning about the data directory that does not stop it is logged once, and again only when it
-  changes.
+Keep traffic closed. Check the PostgreSQL primary, role, client certificate,
+CA bundle, network route and the private deployment marker. Verify the
+expected database and the mounted volume. A missing marker or binding
+mismatch requires investigation. Never run `init-database` to repair it.
+Restore the [matching backup](#restoring-an-older-backup) if needed.
+Require a successful health check before admitting clients.
 
 ### If the server says the database was damaged
 
@@ -1159,11 +1126,11 @@ GitHub tokens of every agent until you remove it.
 
 ### Restoring an older backup
 
-Restore the database and the audit log from the same backup. A database older than the log
-is accepted, because the log still holds the entry it knows. A log older than the database
-is refused, as above. So is the current log if the database is from before the log was last
-archived. `audit accept` then names the last entry known when that backup was made: check
-that the archive holds an entry with that number and hash, then accept it.
+Restore the broker database, its matching private volume and approved
+revision together while isolated from clients. Keep the latest audit trail
+separately. Reconcile later revocations, approvals, keys and external effects.
+Verify the audit chain and credential bindings before restoring service.
+Never roll back an entire shared cluster for one app.
 
 ### Upgrades
 
@@ -1186,45 +1153,23 @@ limits which levels the broker can verify.
 Back up and restore automatic approval rules together with the broker database.
 After a restore, review **Access** before reconnecting agents. An older
 backup can restore rules the owner has since removed.
-After migrating an existing database to migration 0014, the owner can set rules
-from the approval listener using the enrolled passkey. See
-[Automatic approvals](github-app.md#automatic-approvals).
+For 0.31.0, complete the [offline migration](postgres.md) before
+starting the new image. Automatic updates cannot perform this transition.
 
-Schema migrations run at the first start of a new version and are
-**one-way**: an older warden cannot open a database that a newer one has
-migrated. So for every upgrade:
-
-1. Read the [changelog](../CHANGELOG.md) for breaking changes and upgrade
-   notes.
-2. Verify the new image's attestation and note its digest:
+1. Read the [changelog](../CHANGELOG.md) and verify the new digest.
 
     ```sh
     gh attestation verify oci://ghcr.io/caldrin-dev/warden:<version> --owner caldrin-dev
     ```
 
-3. Stop warden, back up `/data` to a directory of its own, and leave warden stopped. A routine
-   backup into the same directory would replace the data that the old version can read:
-
-    ```sh
-    docker compose stop warden
-    sudo install -d -m 0700 /backup/warden-before-<new version>
-    sudo rsync -a --delete ./data/ /backup/warden-before-<new version>/
-    ```
-
-4. Pin the new digest in `compose.yaml`, run the new version's doctor with
-   `docker compose run --rm warden doctor`, and then run `docker compose up -d`.
-   The listener checks fail while warden is stopped.
-   [Upgrading](upgrading.md#1password-items-and-signing-keys) says what else to read.
-5. To roll back, stop warden, copy the current `audit.jsonl` somewhere else, restore the whole of
-   `/data`, pin the previous image and run `docker compose up -d`. Never start the previous image on
-   a migrated database. `--delete` also removes the newer files that are not in the backup:
-
-    ```sh
-    sudo rsync -a --delete /backup/warden-before-<new version>/ ./data/
-    ```
-
-Do not let an automatic image updater upgrade warden: it would migrate the
-database without a backup.
+2. Close traffic and stop all writers. Preserve the entire old SQLite volume
+   including WAL files or take the [complete PostgreSQL backup](#what-to-back-up).
+   Follow the migration procedure, including offline checks under the runtime role.
+3. Pin the image and approved revision in Compose. Start one broker, run
+   `docker compose exec warden /warden-server doctor` and verify health before opening traffic.
+4. Return to the original SQLite installation only before the first normal
+   PostgreSQL start. After that point, use [PostgreSQL recovery](#restoring-an-older-backup).
+   Restoring only the volume can revive access or lose audit evidence.
 
 Upgrade the broker before the agents' `warden` CLIs when a release says so.
 
@@ -1341,7 +1286,7 @@ services:
         ipv4_address: 172.31.251.10
 
   warden:
-    image: ghcr.io/caldrin-dev/warden:0.30.0@sha256:<digest>
+    image: ghcr.io/caldrin-dev/warden:0.31.0@sha256:<digest>
     restart: unless-stopped
     # warden's network is the sidecar's: no networks of its own, and the
     # listeners stay on their loopback defaults (127.0.0.1:8080, :8081,
@@ -1454,5 +1399,5 @@ The status lists the three ports. Then:
 - [ ] No container publishes a port; no listener binds to `0.0.0.0`; a LAN
       machine with a route to the container network cannot reach warden.
 - [ ] The image is pinned by a digest whose attestation you verified.
-- [ ] `/data` is backed up with warden stopped, and before every upgrade.
+- [ ] PostgreSQL, the approved revision and `/data` are backed up together with all writers stopped.
 - [ ] The audit log is shipped somewhere the host cannot modify.

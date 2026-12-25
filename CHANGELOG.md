@@ -6,10 +6,14 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-24
+
 ### Changed
 
 - **Breaking storage change.** The broker now requires PostgreSQL 16 or later.
-  [Migrate state and credential policy](docs/postgres.md) before startup.
+  [Migrate state and credential policy](https://github.com/caldrin-dev/warden/blob/v0.31.0/docs/postgres.md)
+  before startup. Stop all writers and preserve the matching audit volume.
+  Once the new broker starts, restoring SQLite alone can revive stale grants.
   Connect reads exact credential IDs. Vault metadata no longer controls access.
 
 ## [0.30.0] - 2026-12-24
