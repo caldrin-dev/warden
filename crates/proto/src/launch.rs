@@ -93,3 +93,17 @@ pub struct Reply {
     pub headers: Vec<(String, String)>,
     pub body_b64: String,
 }
+
+/// Broker-to-launcher text frames. The signed digest of the opening
+/// request binds the exact first text frame, a serialized [`Execute`].
+/// Between Head and End, binary messages carry projected log bytes or
+/// one complete exec message. Disconnect without End is inconclusive.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Control {
+    Head {
+        status: u16,
+        headers: Vec<(String, String)>,
+    },
+    End,
+}

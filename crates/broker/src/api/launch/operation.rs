@@ -24,6 +24,8 @@ use warden_broker_proto::{
     release::RepoName,
 };
 use zeroize::Zeroizing;
+mod streaming;
+pub(in crate::api) use streaming::stream;
 
 #[derive(PartialEq, Eq)]
 struct Launch {
@@ -206,6 +208,7 @@ impl Reviews {
 }
 
 struct Bytes {
+    transport: Transport,
     method: Method,
     path: PathAndQuery,
     headers: Vec<(HeaderName, HeaderValue)>,
@@ -213,11 +216,10 @@ struct Bytes {
 }
 
 impl Bytes {
-    fn decode(raw: launch::Request) -> Result<Self, Failure> {
+    fn decode(raw: &launch::Request) -> Result<Self, Failure> {
         let path: PathAndQuery = raw.path_and_query.parse().map_err(|_| denied())?;
-        let body = Zeroizing::new(STANDARD.decode(raw.body_b64).map_err(|_| denied())?);
-        if raw.transport != launch::Transport::Http
-            || raw.method.len() > 32
+        let body = Zeroizing::new(STANDARD.decode(&raw.body_b64).map_err(|_| denied())?);
+        if raw.method.len() > 32
             || !raw.headers.iter().any(|(name, _)| name == "accept")
             || !raw.path_and_query.is_ascii()
             || path.as_str() != raw.path_and_query
@@ -228,8 +230,8 @@ impl Bytes {
             return Err(denied());
         }
         let mut headers = Vec::new();
-        for (name, value) in raw.headers {
-            if name == "accept-encoding" {
+        for (name, value) in &raw.headers {
+            if name == "accept-encoding" || name.starts_with("sec-websocket-") {
                 return Err(denied());
             }
             let name = HeaderName::from_lowercase(name.as_bytes()).map_err(|_| denied())?;
@@ -238,6 +240,10 @@ impl Bytes {
             headers.push((name, value));
         }
         Ok(Self {
+            transport: match raw.transport {
+                launch::Transport::Http => Transport::Http,
+                launch::Transport::WebSocket => Transport::WebSocket,
+            },
             method: raw.method.parse().map_err(|_| denied())?,
             path,
             headers,
@@ -251,7 +257,7 @@ impl Bytes {
     ) -> Request<'a> {
         headers.extend(self.headers.iter().map(|(n, v)| (n, v)));
         Request {
-            transport: Transport::Http,
+            transport: self.transport,
             method: &self.method,
             path_and_query: &self.path,
             headers,
@@ -282,15 +288,11 @@ pub(in crate::api) async fn create(
 ) -> Result<Json<Entry>, Failure> {
     let Json(Create {
         generation,
-        request,
+        request: raw,
     }) = body.map_err(|_| denied())?;
-    let bytes = Bytes::decode(request)?;
+    let bytes = Bytes::decode(&raw)?;
     let mut headers = vec![];
     let request = bytes.request(&mut headers);
-    // This launcher has no stream delivery route.
-    if nomad::is_stream(request) {
-        return Err(denied());
-    }
     let policy = nomad::classify(request).map_err(|_| denied())?;
     let (launch, end) = current(
         &state,
@@ -301,7 +303,10 @@ pub(in crate::api) async fn create(
     .await?;
     let issued = state.clock.usable_now().ok_or_else(unavailable)?;
     let deadline = end.min(issued.saturating_add(300));
-    let line = format!("{} {}", bytes.method, bytes.path);
+    let line = match request.transport {
+        Transport::Http => format!("{} {}", bytes.method, bytes.path),
+        Transport::WebSocket => format!("WebSocket {} {}", bytes.method, bytes.path),
+    };
     let details = bytes.details();
     let capacity = state
         .requests
@@ -331,6 +336,9 @@ pub(in crate::api) async fn create(
         dispatch_before: deadline,
         end_before: deadline,
     };
+    if nomad::is_stream(request) {
+        streaming::check_opening(&scope, request, raw)?;
+    }
     let ledger = Ledger::new(&state);
     let op = ledger.create(&scope, request).await.map_err(|_| denied())?;
     let operation_b64 = STANDARD.encode(op.encode());
@@ -410,18 +418,10 @@ pub(in crate::api) async fn execute(
         request,
     }) = body.map_err(|_| denied())?;
     let review = state.requests.reviews.signed(&signer, &operation_b64)?;
-    let bytes = Bytes::decode(request)?;
+    let bytes = Bytes::decode(&request)?;
     let mut headers = vec![];
     let request = bytes.request(&mut headers);
-    let policy = nomad::classify(request).map_err(|_| denied())?;
-    let mut scope = review.live(&state).await.ok_or_else(denied)?;
-    scope.provider = policy.provider;
-    scope.authority = policy.authority;
-    scope.output = policy.output;
-    let dispatch = Ledger::new(&state)
-        .consume(&review.op, &scope, request)
-        .await
-        .map_err(|_| denied())?;
+    let dispatch = consume(&state, &review, request, false).await?;
     let reply = dispatch
         .run(
             || review.live(&state),
@@ -438,4 +438,37 @@ pub(in crate::api) async fn execute(
             .collect(),
         body_b64: STANDARD.encode(reply.body),
     }))
+}
+
+async fn consume<'a>(
+    state: &'a AppState,
+    review: &Review,
+    request: Request<'_>,
+    stream: bool,
+) -> Result<crate::operation::Dispatch<'a>, Failure> {
+    let ledger = Ledger::new(state);
+    if nomad::is_stream(request) != stream
+        || ledger.status(&review.op).await.map_err(|_| unavailable())? != Status::Approved
+    {
+        return Err(denied());
+    }
+    // Reject substitutions before the catalog read. The ledger still
+    // verifies the live scope and spends the decision atomically below.
+    review
+        .op
+        .verify(
+            review.op.scope(),
+            request,
+            state.clock.usable_now().ok_or_else(unavailable)?,
+        )
+        .map_err(|_| denied())?;
+    let policy = nomad::classify(request).map_err(|_| denied())?;
+    let mut scope = review.live(state).await.ok_or_else(denied)?;
+    scope.provider = policy.provider;
+    scope.authority = policy.authority;
+    scope.output = policy.output;
+    ledger
+        .consume(&review.op, &scope, request)
+        .await
+        .map_err(|_| denied())
 }

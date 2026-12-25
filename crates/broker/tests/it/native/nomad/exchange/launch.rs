@@ -7,6 +7,8 @@ use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::testkit::{HttpsUpstream, TEST_START, TestBroker, TestResponse};
 use warden_broker_proto::{Id, operation::Operation};
 
+mod streaming;
+
 struct Fixture {
     catalog: wiremock::MockServer,
     upstream: HttpsUpstream,
@@ -53,10 +55,14 @@ impl Fixture {
     }
 
     async fn propose(&self) -> (Value, String, String) {
+        self.propose_request(&request()).await
+    }
+
+    async fn propose_request(&self, raw: &Value) -> (Value, String, String) {
         let created = self
             .post(
                 "create",
-                &json!({"generation":self.generation,"request":request()}),
+                &json!({"generation":self.generation,"request":raw}),
             )
             .await;
         assert_eq!(created.status, StatusCode::OK, "{}", created.body);
@@ -266,20 +272,11 @@ async fn stale_review_links_cannot_authorize_a_replacement_policy() {
 #[tokio::test]
 async fn signer_and_owner_rejections_never_forward_an_operation() {
     let f = Fixture::new().await;
-    let mut logs = request();
-    logs["path_and_query"] = json!(
-        "/v1/client/fs/logs/11111111-1111-4111-8111-111111111111?namespace=build&region=west&task=app&type=stdout"
-    );
-    assert_eq!(
-        f.post("create", &json!({"generation":f.generation,"request":logs}))
-            .await
-            .status,
-        StatusCode::FORBIDDEN
-    );
     for headers in [
         json!([]),
         json!([["z", ""], ["accept", "Ki8q"]]),
         json!([["accept", "Ki8q"], ["accept-encoding", ""]]),
+        json!([["accept", "Ki8q"], ["sec-websocket-protocol", ""]]),
         json!([["accept", "Ki8q"], ["accept-encoding", "Z3ppcA=="]]),
         json!([["X-Test", ""], ["accept", "Ki8q"]]),
         json!([["accept", "??"]]),

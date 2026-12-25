@@ -7,6 +7,11 @@ and an outstanding audit claim. They do not establish host isolation.
 join the agent and owner listeners with a software passkey, disposable
 PostgreSQL and a local TLS upstream. They check substitutions, policy
 replacement, cancellation, replay and response projection.
+[Stream tests](../crates/broker/tests/it/native/nomad/exchange/launch/streaming.rs)
+exercise the HTTP upgrade through the real listener, the first message
+digest, transport selection and shutdown with an upgraded socket. A
+two-way exec test bridges a launcher input frame to a local TLS WebSocket
+and checks the result and completion signal.
 
 For [native controllers](native-controller.md), separate credentials,
 tables and routes keep authorizations out of the agent grant pool.

@@ -17,6 +17,14 @@ use hyper_util::service::TowerToHyperService;
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
+use tower::Layer as _;
+
+/// Upgraded streams retain their slot and stop with the listener.
+#[derive(Clone)]
+pub(crate) struct Connection {
+    _slot: Arc<tokio::sync::OwnedSemaphorePermit>,
+    pub(crate) stopping: watch::Receiver<bool>,
+}
 
 /// Most connections the agent API listener holds open at once. Behind
 /// Tailscale Serve each request in flight is one connection, and an agent holds
@@ -107,14 +115,15 @@ pub async fn serve(
                     continue;
                 };
                 saturated = false;
-                let service = TowerToHyperService::new(router.clone());
+                let connection=Connection { _slot: Arc::new(slot), stopping: stopping.clone() };
+                let service = TowerToHyperService::new(axum::Extension(connection).layer(router.clone()));
                 let mut stopping = stopping.clone();
                 connections.spawn(async move {
                     let mut builder = hyper::server::conn::http1::Builder::new();
                     builder
                         .timer(TokioTimer::new())
                         .header_read_timeout(limits.header_read_timeout);
-                    let conn = builder.serve_connection(TokioIo::new(stream), service);
+                    let conn = builder.serve_connection(TokioIo::new(stream), service).with_upgrades();
                     let mut conn = std::pin::pin!(conn);
                     // A connection error only ends that connection.
                     tokio::select! {
@@ -124,7 +133,6 @@ pub async fn serve(
                             let _ = conn.await;
                         }
                     }
-                    drop(slot);
                 });
             }
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
