@@ -7,6 +7,7 @@ mod health;
 mod login;
 use crate::delegate::intent::{NomadOperation, NomadRequest};
 pub(crate) use health::read_health;
+pub(crate) use login::management_login;
 
 pub(crate) async fn agent_login(
     state: &crate::AppState,

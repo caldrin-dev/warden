@@ -5,6 +5,35 @@ application request to its effective authority. This format alone grants
 no access. Existing API grants and controller decisions do not authorize
 a proxy operation.
 
+## Nomad management exchange
+
+The broker's [Nomad adapter](../crates/broker/src/operation/nomad.rs)
+reconstructs the operation commitment and its disclosure policy inside
+the supervised dispatch. It requires a distinct management target. It
+checks liveness before login, verifies the returned local management
+token has no roles or policies and a lifetime at most 120 seconds,
+then checks the target and launch again before the application request.
+The dedicated cluster must use the global region and default namespace
+when the request omits them. For job writes the broker also reads the
+request's namespace and region and the nested job's corresponding fields.
+This follows [Nomad's job routing](https://github.com/hashicorp/nomad/blob/v2.1.1/command/agent/job_endpoint.go#L957-L1051)
+for unambiguous inputs. Duplicate routing parameters, conflicting scopes
+and multiregion deployments are refused before approval. A single region
+cannot describe a multiregion job's full deployment scope.
+
+For [raw dispatch](https://github.com/hashicorp/nomad/blob/v2.1.1/command/agent/job_endpoint.go#L822-L860),
+the payload remains part of the operation commitment, but routing uses
+only the query. JSON and binary payloads are treated alike. Ordinary
+dispatch reads the outer write request. Scale, tag, periodic force and job
+parsing use the query. Validation takes the namespace from the nested job
+and the region from the query or outer request.
+
+The initial HTTP response policy returns status only. A bodyless job
+list or single job GET also permits the numeric Nomad index. Error
+bodies, login credentials and other headers stay inside the broker.
+The adapter has no independent network listener. Handlers must still
+verify launch identity and owner approval as described below.
+
 ## Broker obligations
 
 1. Authenticate the agent or delegate. Verify the launch, generation and

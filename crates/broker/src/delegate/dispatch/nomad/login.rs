@@ -20,9 +20,48 @@ struct Login<'a> {
     #[serde(rename = "SecretID")]
     secret: &'a str,
     expiration_time: &'a str,
+    create_time: Option<&'a str>,
     policies: Option<Vec<String>>,
     roles: Option<Vec<Role>>,
     global: bool,
+}
+
+// No agent API or native controller can construct an operation guard.
+pub(crate) async fn management_login(
+    guard: &crate::operation::Guard<'_>,
+    target: &crate::policy::NomadManagement,
+    state: &crate::AppState,
+) -> Option<(Zeroizing<String>, i64)> {
+    let scope = guard.scope();
+    if scope.destination.as_str() != target.destination() {
+        return None;
+    }
+    let now = state.clock.now();
+    let claims = json!({
+        "iss":"warden", "aud":target.0.audience, "authority":"management",
+        "sub":scope.operation, "session":scope.session, "generation":scope.generation,
+        "iat":now, "exp":now.saturating_add(60).min(scope.dispatch_before),
+        "jti":guard.digest()
+    });
+    let request = login_request(&target.0, &claims, state.config.proxy.timeout).ok()?;
+    let body = bounded(request.send().await.ok()?, 65536).await.ok()?;
+    let login: Login<'_> = serde_json::from_slice(&body).ok()?;
+    let issued = login.create_time?.parse::<jiff::Timestamp>().ok()?;
+    let expires = login.expiration_time.parse::<jiff::Timestamp>().ok()?;
+    let now = state.clock.now();
+    let lifetime = expires.as_nanosecond() - issued.as_nanosecond();
+    if login.kind != "management"
+        || login.global
+        || !login.policies.unwrap_or_default().is_empty()
+        || !login.roles.unwrap_or_default().is_empty()
+        || !(1..=120_000_000_000).contains(&lifetime)
+        || issued.as_second() > now
+        || expires.as_second() <= now
+        || !valid_secret(login.secret)
+    {
+        return None;
+    }
+    Some((Zeroizing::new(login.secret.to_owned()), expires.as_second()))
 }
 
 fn assertion(
@@ -126,16 +165,20 @@ pub(super) async fn receive(
         || expiry <= now
         || expiry > now.saturating_add(300)
         || received != rights
-        || login.secret.len() != 36
-        || !login.secret.bytes().enumerate().all(|(i, b)| {
+        || !valid_secret(login.secret)
+    {
+        return Err(Failure::Unavailable);
+    }
+    Ok(Zeroizing::new(login.secret.to_owned()))
+}
+
+fn valid_secret(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(i, b)| {
             if matches!(i, 8 | 13 | 18 | 23) {
                 b == b'-'
             } else {
                 b.is_ascii_hexdigit()
             }
         })
-    {
-        return Err(Failure::Unavailable);
-    }
-    Ok(Zeroizing::new(login.secret.to_owned()))
 }

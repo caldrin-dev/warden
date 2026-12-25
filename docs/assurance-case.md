@@ -19,6 +19,9 @@ rejection of raw controller calls on a health target.
 check agent and controller exclusion, rejection of shared Nomad keys,
 audiences and auth method names, and client lookups after a credential
 rotation reuses a management signer for TLS.
+[Exchange tests](../crates/broker/tests/it/native/nomad/exchange.rs)
+use a software passkey and a mutual TLS server to exercise local management
+token constraints and limited response disclosure.
 The operator remains responsible for the
 template and the scope of its ACL.
 

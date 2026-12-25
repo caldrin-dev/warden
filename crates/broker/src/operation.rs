@@ -18,6 +18,7 @@ use warden_broker_proto::{
 use webauthn_rs::prelude::{PublicKeyCredential, RequestChallengeResponse};
 
 mod dispatch;
+pub mod nomad;
 pub use dispatch::{Dispatch, Guard};
 
 type Tx = Transaction<'static, Postgres>;
