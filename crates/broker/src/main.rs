@@ -54,6 +54,9 @@ enum Command {
         /// Replace an existing deployment's policy only at this approved digest.
         #[arg(long, requires = "from")]
         replace: Option<String>,
+        /// Add one isolated Nomad management target to the pinned deployment.
+        #[arg(long, requires = "from", conflicts_with = "replace")]
+        extend: Option<String>,
         /// Commit the verified catalog. The default rolls the import back.
         #[arg(long)]
         commit: bool,
@@ -225,10 +228,12 @@ async fn catalog_command(
     export: Option<PathBuf>,
     from: Option<PathBuf>,
     replace: Option<String>,
+    extend: Option<String>,
 ) -> Result<u8> {
     use warden_broker::config::{BackendSettings, Config};
     use warden_broker::policy::OnePasswordConnect;
-    let BackendSettings::OnePassword(settings) = Config::from_env()?.backend else {
+    let config = Config::from_env()?;
+    let BackendSettings::OnePassword(settings) = config.backend else {
         bail!("catalog import requires Connect");
     };
     let client = OnePasswordConnect::new(settings.url, settings.token, settings.vault)?;
@@ -241,19 +246,30 @@ async fn catalog_command(
         return Ok(0);
     }
     let (count, digest) = if let Some(file) = from {
-        let marker;
-        let previous = if let Some(pin) = replace {
+        if let Some(pin) = replace.as_ref().or(extend.as_ref()) {
             let path = db_path()?;
             let pool = store::open_existing(&path).await?;
-            marker = std::fs::File::open(path)?;
+            let marker = std::fs::File::open(&path)?;
             marker
                 .try_lock()
                 .context("another broker owns this deployment")?;
-            Some((pool, pin))
+            if extend.is_some() {
+                anyhow::ensure!(
+                    settings.revision.as_ref() == Some(pin),
+                    "extension requires the configured catalog revision"
+                );
+                let audience = audience::read_existing(config.audience_path).await?;
+                client
+                    .extend_catalog(file, &pool, pin, &audience.to_string(), commit)
+                    .await?
+            } else {
+                client
+                    .import_catalog(file, Some((pool, pin.clone())), commit)
+                    .await?
+            }
         } else {
-            None
-        };
-        client.import_catalog(file, previous, commit).await?
+            client.import_catalog(file, None, commit).await?
+        }
     } else {
         client.stage_catalog(commit).await?
     };
@@ -277,8 +293,9 @@ async fn run(command: Command) -> Result<u8> {
             export,
             from,
             replace,
+            extend,
         } => {
-            return catalog_command(commit, verify, export, from, replace).await;
+            return catalog_command(commit, verify, export, from, replace, extend).await;
         }
         Command::Agent(command) => agent(command).await?,
         Command::Delegate(command) => {

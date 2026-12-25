@@ -187,6 +187,29 @@ destinations and bindings. The broker requires that digest in
 `WARDEN_CATALOG_REVISION`. Rotation in place preserves the binding.
 A replacement field or item requires explicit rebinding.
 
+### Adding a Nomad management target
+
+Stop the broker and freeze Connect edits. Keep the original private
+deployment marker, audience and `WARDEN_CATALOG_REVISION`. Add exactly one
+`warden:nomad` entry with `mode` set to `management` to a complete export.
+Use the same vault, a fresh item, name and field IDs, dedicated keys,
+authentication method and audience. Leave all existing entries unchanged.
+
+Preview with `warden-server stage-catalog --from FILE --extend OLD_DIGEST`.
+Review the new digest independently, then repeat with `--commit`.
+The command locks the deployment, checks the old pin and audience, checks
+Connect credentials and Nomad item versions and records the operator,
+item ID and both digests atomically. Existing grants and saved rules keep
+their original scopes and expiration times. This creates no cluster binding.
+
+Check the returned digest against the preview, verify with
+`warden-server stage-catalog --verify NEW_DIGEST`, update the external pin
+and restart. If the result is uncertain, reconcile the ledger and pin before
+restarting. To withdraw access, remove the management binding and retain the
+new catalog and pin. Never restore an old pin over the extended database.
+
+### Replacing policy
+
 To edit policy, compare the export with a complete proposed document.
 Stop writers, retire outstanding authority as for migration and use
 `warden-server stage-catalog --from FILE --replace OLD_DIGEST`.

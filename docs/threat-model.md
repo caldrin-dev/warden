@@ -10,6 +10,12 @@ Only approve task logs if the agent may read their contents.
 PostgreSQL administrators and the offline catalog operator are trusted for
 authorization state. Give the broker read-only access to the credential
 catalog and isolate the database network, local sockets and backups.
+
+The offline [catalog extension](postgres.md#adding-a-nomad-management-target)
+trusts that operator to approve the new destination. It preserves existing
+authority only when every prior entry and credential binding is unchanged.
+Nomad management keys and authentication scope must be dedicated.
+
 Network connections verify the server name. The broker trusts public roots
 as well as the configured CA bundle. The offline importer uses that bundle
 alone. Restrict the managed endpoint at the network boundary.

@@ -49,7 +49,7 @@ struct Legacy {
     urls: Vec<ItemUrl>,
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     vault: String,

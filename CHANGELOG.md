@@ -8,6 +8,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A stopped Connect broker can add one isolated Nomad management target
+  with `stage-catalog --extend` while preserving unrelated grants and rules.
+
 - Save the exact node status lookup used by Nomad before an exec.
   The lookup returns only HTTP status. Each exec still needs approval.
 
