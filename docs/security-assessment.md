@@ -5,6 +5,11 @@ one role-limited operation. The issuer and session stay in the broker.
 Treat the role's upstream privileges as the maximum impact of a compromised
 controller. Revocation does not roll back effects at the service.
 
+**2026-12-24, explicit GitHub operations.** A controller can use an
+unclassified repository endpoint only with an exact launch-bound route
+and launch-bound rights. The operator and controller must assess the
+request and any returned data. Sensitive rights still require a passkey.
+
 **2026-12-24, AWS configuration.** Doctor can now inspect a dedicated
 source key in Connect. Secrets remain in wiped buffers. The broker reads
 policy structure locally and does not test or grant AWS access during

@@ -20,6 +20,11 @@ pub(super) enum Action {
     Nomad {
         request: NomadRequest,
     },
+    GithubRest {
+        method: String,
+        path: String,
+        right: String,
+    },
     Github {
         method: String,
         path: String,
@@ -81,6 +86,20 @@ pub(super) fn level(right: &str) -> Option<warden_broker_proto::github_permissio
         .parse::<warden_broker_proto::github_permissions::Permission>()
         .ok()?;
     (!permission.is_sensitive()).then_some(permission.level())
+}
+
+pub(super) fn github_route(repo: &RepoName, verb: &str, route: &str) -> bool {
+    method(verb) && path(route) && route.starts_with(&format!("/repos/{repo}/"))
+}
+
+fn rest_rights(selection: &str) -> bool {
+    use warden_broker_proto::github_permissions::PermissionSet;
+    let mut last = "";
+    selection.split(',').all(|right| {
+        let valid = last < right && level(right).is_some();
+        last = right;
+        valid
+    }) && PermissionSet::parse(selection).is_ok()
 }
 
 fn rights(r: &str, method: &str, graph: bool) -> bool {
@@ -152,6 +171,11 @@ impl Action {
             Self::Aws { request: r } => {
                 method(&r.method) && path(&r.path) && super::limit::valid_aws(r)
             }
+            Self::GithubRest {
+                method,
+                path,
+                right,
+            } => github_route(repo, method, path) && rest_rights(right),
             Self::Github {
                 method: m,
                 path: p,
@@ -181,6 +205,14 @@ impl Action {
                 request.namespace,
                 request.job,
                 request.operation.label()
+            ),
+            Self::GithubRest {
+                method,
+                path,
+                right,
+            } => format!(
+                "github_rest {method} {} {right}",
+                super::requests::digest(path.as_bytes())
             ),
             Self::Github { right, .. } => format!("github {right}"),
             Self::Api { secret, method, .. } => format!("api {secret} {method}"),

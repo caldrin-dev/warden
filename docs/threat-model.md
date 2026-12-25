@@ -93,6 +93,13 @@ never receive this credential. The controller cannot authorize another
 agent's request or retrieve upstream keys. The target user's effective SSH
 privileges include any elevation granted by the remote host.
 
+An explicit GitHub REST entry delegates the entire method and path to
+one launch. The broker verifies the repository, requested App rights
+and payload digest. It cannot infer side effects or filter structured
+secrets from arbitrary JSON. Authorize only routes whose full request
+and response the controller may handle, including resource creation and
+changes to repository state.
+
 An AWS source key is long lived. Restrict it to assuming explicitly
 trusted roles. A host or vault compromise exposes those roles. Local
 session policy validation checks syntax only. AWS remains authoritative

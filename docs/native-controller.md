@@ -83,9 +83,46 @@ pull requests, checks, actions and statuses reads. Separate writes cover
 selected pull request and issue operations and merging with an expected
 head SHA. Only `contents`, `issues` and `pull_requests` have write rights.
 GitHub App permissions and Warden's sensitive permissions policy still
-apply. No endpoint returns the installation token. The current controllers
-do not support arbitrary GraphQL, user or installation administration,
-release publishing or interactive SSH forwarding.
+apply. No endpoint returns the installation token. Classified operations exclude arbitrary GraphQL,
+user and installation administration, release publishing and interactive
+SSH forwarding.
+
+### Explicit GitHub REST operations
+
+For an operation outside the classifier, add a separate entry for the
+exact endpoint. This authorizes the full semantics of that method and
+path, including any query parameters and JSON fields GitHub accepts.
+Use this only for endpoints you trust the controller to operate. For
+example, to read the timeline of one issue, put the following permission
+in a scope with a repository ID, session and generation.
+
+```json
+{"kind":"github_rest","method":"GET","path":"/repos/example/service/issues/7/timeline","right":"issues:read"}
+```
+
+Repeat the `github_rest` entry for each selectable right on that route,
+including `pull_requests:read` for this example. These entries grant no
+classified operations or rights on other routes.
+Prepare the action directly and hash the exact use body. For example,
+the following action selects two rights. GitHub also requires
+`metadata:read` on every installation token.
+
+```json
+{"kind":"github_rest","method":"GET","path":"/repos/example/service/issues/7/timeline","right":"issues:read,pull_requests:read"}
+```
+
+The body is `{"query":[["per_page","5"]],"body_b64":""}`. Use standard
+base64 for a JSON payload on methods other than GET and HEAD. The
+response has the same filtering as classified calls. Rights must be
+unique, sorted by name and comma-separated. Warden verifies the exact
+minted set. GitHub decides whether that set is sufficient. The operator
+can change the endpoint or mix of ordinary rights without a new binary.
+
+Sensitive, administrative and unknown rights require the owner's passkey
+through [GitHub requests](agent-usage.md). For exact sets on that path,
+set the App's `default_permissions` to `metadata:read` and put selectable
+rights in `extra_permissions`. The CLI adds requested rights to the App
+defaults. A preview alone never grants authority to a controller.
 
 ## Preview a permission set
 
@@ -223,7 +260,7 @@ operation separately.
 
 ### Request an operation
 
-1. Prepare the exact operation bytes. For GitHub, send these to
+1. Prepare the exact operation bytes. For classified GitHub calls, send these to
    `POST /classify` first. It returns the inferred `action`, `repository`
    and lowercase SHA-256 `digest`. Classification makes no upstream call
    and authorizes nothing. Verify the result against the enrollment.

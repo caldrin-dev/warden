@@ -124,7 +124,9 @@ pub(super) async fn run(
                 method,
                 path,
             } => api(&grant, secret, method, path, &bytes).await,
-            Action::Github { .. } => github::execute(&grant, &bytes).await,
+            Action::GithubRest { .. } | Action::Github { .. } => {
+                github::execute(&grant, &bytes).await
+            }
             Action::Fetch {} => return git::execute(&grant, bytes, git::Direction::Fetch).await,
             Action::Push {} => return git::execute(&grant, bytes, git::Direction::Push).await,
         }?;
