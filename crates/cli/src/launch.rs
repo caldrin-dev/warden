@@ -274,11 +274,14 @@ fn observed_peer(
 }
 
 pub(super) async fn check() -> Result<()> {
-    tokio::try_join!(check_route(true), check_route(false))?;
+    tokio::try_join!(
+        check_route(tls::Route::Direct),
+        check_route(tls::Route::Tunnel)
+    )?;
     Ok(())
 }
 
-async fn check_route(direct: bool) -> Result<()> {
+async fn check_route(route: tls::Route) -> Result<()> {
     timeout(Duration::from_secs(5), async {
         let origin = url::Url::parse("https://check.invalid/")?;
         let mut launch = Launch::spawn(Path::new("/usr/bin/curl"), &origin, |local| {
@@ -288,7 +291,7 @@ async fn check_route(direct: bool) -> Result<()> {
                 "--max-time".into(),
                 "4".into(),
             ];
-            if direct {
+            if matches!(route, tls::Route::Direct) {
                 args.extend(["--noproxy".into(), "*".into(), format!("https://{local}/")]);
             } else {
                 args.push(origin.to_string());
@@ -303,7 +306,7 @@ async fn check_route(direct: bool) -> Result<()> {
             other.peer_addr()? == outsider.local_addr()? && !launch.owns(&other).await?,
             "cannot distinguish an unrelated caller"
         );
-        launch.tls.open(client).await?.check().await?;
+        launch.tls.open(client, route).await?.check().await?;
         ensure!(
             launch.child.wait().await?.success(),
             "sandboxed request failed"

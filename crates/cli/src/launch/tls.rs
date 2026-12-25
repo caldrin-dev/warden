@@ -26,6 +26,12 @@ use url::Url;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy)]
+pub(super) enum Route {
+    Direct,
+    Tunnel,
+}
+
 pub(super) struct Endpoint {
     acceptor: TlsAcceptor,
     trust: NamedTempFile,
@@ -81,22 +87,32 @@ impl Endpoint {
         self.trust.path()
     }
 
-    pub(super) async fn open(&self, stream: TcpStream) -> Result<Channel> {
+    pub(super) async fn open(&self, stream: TcpStream, route: Route) -> Result<Channel> {
         let mut prefix = [0];
         ensure!(stream.peek(&mut prefix).await? == 1, "client disconnected");
-        let (stream, expected_host, sni) = if prefix[0] == 22 {
-            // TLS handshake on the direct NOMAD_ADDR route.
-            let local = stream.local_addr()?;
-            (stream, local.to_string(), None)
-        } else {
-            let authority = format!("{}:{}", self.host, self.port);
-            let stream = connect(stream, &authority).await?;
-            let host = if self.port == 443 {
-                self.host.clone()
-            } else {
-                authority
-            };
-            (stream, host, Some(self.host.as_str()))
+        let (stream, expected_host, sni) = match (route, prefix[0]) {
+            (Route::Direct, 22) => {
+                // TLS handshake on the direct NOMAD_ADDR route.
+                let local = stream.local_addr()?;
+                (stream, local.to_string(), None)
+            }
+            (Route::Tunnel, b'C') => {
+                let authority = format!("{}:{}", self.host, self.port);
+                let stream = connect(stream, &authority).await?;
+                let host = if self.port == 443 {
+                    self.host.clone()
+                } else {
+                    authority
+                };
+                (stream, host, Some(self.host.as_str()))
+            }
+            _ => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "unexpected launch route",
+                )
+                .into());
+            }
         };
         let stream = self.acceptor.accept(stream).await?;
         ensure!(
