@@ -159,12 +159,23 @@ impl Requests {
 pub async fn sweep_loop(
     requests: Requests,
     every: Duration,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    sweep_with_clock(requests, every, shutdown, tokio::time::Instant::now).await;
+}
+
+/// Run the same sweeper with an independent monotonic clock for idle-grant
+/// accounting. Advancing this clock must not expire database or network I/O.
+pub async fn sweep_with_clock(
+    requests: Requests,
+    every: Duration,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
+    mut now: impl FnMut() -> tokio::time::Instant,
 ) {
     let mut ticker = tokio::time::interval(every);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut run_time = RunTime::default();
-    let mut last_tick = tokio::time::Instant::now();
+    let mut last_tick = now();
     loop {
         tokio::select! {
             _ = ticker.tick() => {
@@ -180,7 +191,7 @@ pub async fn sweep_loop(
                 if let Err(e) = requests.sweep_nonces().await {
                     tracing::error!(error = %e, "nonce sweep failed");
                 }
-                let this_tick = tokio::time::Instant::now();
+                let this_tick = now();
                 requests.sweep_unused(&mut run_time, this_tick - last_tick).await;
                 last_tick = this_tick;
                 requests.flush_waiting_entries().await;

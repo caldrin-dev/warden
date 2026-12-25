@@ -1,15 +1,15 @@
 //! A grant its agent leaves unused ends by itself, and the agent is told why. Run time is
 //! passed to the check, so days go by without waiting.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::Algorithm;
-use warden_broker::requests::{AuditOutcome, Clock as _, sweep_loop};
+use warden_broker::requests::{AuditOutcome, Clock as _, sweep_with_clock};
 use warden_broker::testkit::github_app::minted_answer;
 use warden_broker::testkit::upstream::Scripted;
-use warden_broker::testkit::wait::{HANG, within_hang};
+use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::github_token::{
     NO_ACTIVE_GRANT, PERMISSIONS_NOT_IN_GRANT, UNUSED_GRANT_ENDED,
@@ -307,16 +307,24 @@ async fn the_sweep_ends_unused_grants() {
     assert_eq!(check(&broker, short).await, 0);
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let requests = broker.state().requests.clone();
-    let sweeper = tokio::spawn(sweep_loop(requests, Duration::from_millis(10), stopped));
-    let began = Instant::now();
-    while ended_by(&broker, grant.as_str()).await.is_none() {
-        assert!(began.elapsed() < HANG, "the sweep never ended the grant");
-        // A minute more between two steps of the sweep, the most that one counts.
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(60)).await;
-        tokio::time::resume();
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    // Model one minute per sweep without jumping past SQLx's acquisition
+    // deadline while a database operation is still in flight.
+    let mut tick = tokio::time::Instant::now();
+    let sweeper = tokio::spawn(sweep_with_clock(
+        requests,
+        Duration::from_millis(10),
+        stopped,
+        move || {
+            tick += Duration::from_secs(60);
+            tick
+        },
+    ));
+    within_hang("the sweep ending the grant", async {
+        while ended_by(&broker, grant.as_str()).await.is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     stop.send(true).unwrap();
     within_hang("the sweep stopping", sweeper).await.unwrap();
     assert_eq!(

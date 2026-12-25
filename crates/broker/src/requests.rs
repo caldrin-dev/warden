@@ -113,6 +113,8 @@ pub(crate) mod history;
 mod insert;
 
 pub use self::expiry::sweep_loop;
+#[cfg(feature = "testkit")]
+pub use self::expiry::sweep_with_clock;
 pub use self::grants::{ActiveGrants, AgentRevoked, UnreadableGrant, revoke_agent};
 
 /// How long a request waits for the owner, in seconds.
