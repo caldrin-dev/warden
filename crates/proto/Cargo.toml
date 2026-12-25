@@ -12,6 +12,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+http.workspace = true
 url.workspace = true
 getrandom.workspace = true
 hex.workspace = true
@@ -26,6 +27,7 @@ thiserror.workspace = true
 unicode-properties.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 # Checks the Ed25519 signing test vectors against an independent SSHSIG
 # implementation: the signature crypto is test-only. The P-256 vector is
 # checked in the broker, which verifies P-256 itself.

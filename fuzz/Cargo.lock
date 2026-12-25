@@ -4256,6 +4256,7 @@ version = "0.33.0"
 dependencies = [
  "getrandom 0.4.4",
  "hex",
+ "http",
  "serde",
  "serde_json",
  "sha2",

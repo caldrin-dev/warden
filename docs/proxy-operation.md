@@ -1,0 +1,89 @@
+# Proxy operation v1
+
+The [shared protocol crate](../crates/proto/src/operation.rs) binds one
+application request to its effective authority. This format alone grants
+no access. Existing API grants and controller decisions do not authorize
+a proxy operation.
+
+## Broker obligations
+
+1. Authenticate the agent or delegate. Verify the launch, generation and
+   enrolled checkout independently of any session label. Resolve the
+   target, effective region and namespace from trusted policy and the
+   request. Reject conflicting interpretations, including repeated routing
+   parameters. Keep the effective defaults fixed through dispatch.
+2. Build the exact request to forward. Reject ambiguous targets, credential
+   input and unsupported encodings before binding. Enforce the provider's
+   limits on header count and bytes, body size and operation duration.
+   Retain query order, escaping, duplicate application headers and body
+   bytes. Pass the final origin-form target to the protocol. No URL
+   normalization, redirects, application header changes or body rewrites
+   may follow approval.
+3. Present the effects and output policy to the owner. Bind the [server-side
+   passkey ceremony](threat-model.md#approval-binding) to the **full**
+   operation digest. Keep the trusted approval record separate from client
+   input. Exclude request bytes from storage, logs and diagnostics. Protect
+   the commitment too, since a digest can identify guessable input.
+4. At dispatch, verify that the stored operation still matches the approved
+   digest. Reconstruct the live scope from authenticated state and the
+   current policies. Call `Operation::verify` with that scope, the exact
+   request about to be sent and broker time. Atomically consume the live
+   operation once before sending. Revocation, liveness, replay protection
+   and output filtering remain broker responsibilities. An uncertain
+   outcome cannot authorize another send.
+
+## Canonical encoding
+
+Use the precise field order and spelling in the [reference
+vector](../fuzz/seeds/proxy_operation/nomad), excluding the file's final
+newline. The envelope is compact UTF-8 JSON up to 4096 bytes. Reject extra,
+duplicate, missing or reordered fields, alternate encodings and unknown
+versions. All hashes are SHA-256 in lowercase hex.
+
+- `audience` identifies the broker. The principal is either
+  `{"agent":"build-agent"}` or `{"delegate":"launcher"}`. Equal names across
+  those types describe different identities.
+- Session, generation, project, operation and nonce are five distinct
+  32-digit lowercase hex identifiers. A UUID can be represented without
+  hyphens. The operation identifies one dispatch, even for identical
+  requests. A workflow needs separate identities for each step.
+- Bind the lowercase repository, target and resolved provider scope.
+  Nomad namespace and region names must contain 1 to 128 bytes of ASCII
+  letters, digits, hyphens, underscores or periods. The namespace also
+  accepts the literal `*`, which must be displayed as all namespaces.
+- The broker supplies three mandatory policy digests. `destination` binds
+  the upstream origin, TLS trust and credential configuration. `authority`
+  binds permissions, effects, workflow step and constraints, including job
+  index and provenance of derived IDs. `output` binds permitted fields,
+  errors, headers and stream disclosures. The adapter must define a stable,
+  unambiguous encoding for each policy and change its digest whenever its
+  meaning changes.
+- Unix seconds satisfy `0 < issued <= now < dispatch_before <= end_before`.
+  The broker sets deadlines within policy limits. Stop a stream on the
+  earliest of revocation, loss of launch, credential expiry and
+  `end_before`. The dispatch window does not extend credential validity.
+
+## Request and operation hashes
+
+A frame is the byte length as an unsigned eight-byte big-endian integer
+followed by exactly those bytes. The request hash covers, in order,
+
+1. ASCII `warden-proxy-request-v1` then a zero byte.
+2. A single byte, zero for HTTP or one for a WebSocket handshake.
+3. One frame each for method and exact path with query.
+4. One frame each for lowercase header name and raw value, for each
+   forwarded application header in order. End with an empty name frame.
+5. One frame for the request body, even when empty.
+
+The broker supplies transport framing, origin and authentication from
+the bound configuration. For WebSockets it generates the handshake key
+and version. Approval of a handshake alone never authorizes arbitrary
+interactive messages. Bind the allowed interaction in the authority and
+output policies.
+
+Hash ASCII `warden-proxy-operation-v1`, a zero byte, then the canonical
+envelope to obtain the full operation digest. The reference vector uses
+HTTP `POST /v1/jobs?region=global&namespace=build`, the sole header
+`content-type` with value `application/json` and the two bytes `{}`.
+Its operation digest is
+`a4bbe401f905182d44755348b6278376691cf8fb6585c201c67ced1927873b15`.
