@@ -287,3 +287,69 @@ async fn changed_policy_after_consumption_refuses_dispatch() {
         .await;
     assert!(matches!(result, Err(Error::Refused)));
 }
+
+// warden-wnic.1: simulate a writer that claimed the event without appending it.
+async fn hold_audit(broker: &TestBroker) {
+    sqlx::query("ALTER TABLE unwritten_audit ALTER COLUMN claim SET DEFAULT 'other', ALTER COLUMN claimed_at SET DEFAULT 1800000000")
+        .execute(&broker.state().pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_claimed_consumption_record_cannot_dispatch() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    hold_audit(&broker).await;
+    let ledger = Ledger::new(broker.state());
+    assert!(matches!(
+        ledger.consume(&op, op.scope(), request()).await,
+        Err(Error::Unavailable)
+    ));
+}
+
+#[tokio::test]
+async fn failed_approval_audit_stays_unusable_after_recovery() {
+    let (broker, op) = pending().await;
+    let ledger = Ledger::new(broker.state());
+    let mut auth = broker.enroll_soft_passkey().await;
+    let (id, options) = ledger.begin(&op).await.unwrap();
+    let credential = auth
+        .do_authentication(TEST_ORIGIN.parse().unwrap(), options)
+        .unwrap();
+    hold_audit(&broker).await;
+    let result = ledger.approve(&op, &id, &credential).await;
+    sqlx::raw_sql("ALTER TABLE unwritten_audit ALTER COLUMN claim DROP DEFAULT, ALTER COLUMN claimed_at DROP DEFAULT; UPDATE unwritten_audit SET claim=NULL, claimed_at=NULL")
+        .execute(&broker.state().pool).await.unwrap();
+    broker.state().requests.flush_waiting_entries().await;
+    assert!(matches!(
+        ledger.consume(&op, op.scope(), request()).await,
+        Err(Error::Refused)
+    ));
+    assert!(matches!(result, Err(Error::Unavailable)));
+}
+
+#[tokio::test]
+async fn lost_launch_during_exchange_blocks_application_send() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    let scope = op.scope();
+    let dispatch = Ledger::new(broker.state())
+        .consume(&op, scope, request())
+        .await
+        .unwrap();
+    let active = std::sync::atomic::AtomicBool::new(true);
+    let result = dispatch
+        .run(
+            || async {
+                active
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    .then(|| scope.clone())
+            },
+            async |guard| {
+                active.store(false, std::sync::atomic::Ordering::SeqCst);
+                assert!(matches!(guard.before_send().await, Err(Error::Refused)));
+                None::<()>
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(Error::Uncertain)));
+}

@@ -112,7 +112,10 @@ impl<'a> Ledger<'a> {
             .await
             .map_err(|_| Error::Unavailable)?;
         // Revocation must never depend on a responsive audit volume. A send must.
-        if granting && self.0.requests.settle_entries(&entries).await != AuditOutcome::Recorded {
+        if granting
+            && (self.0.requests.settle_entries(&entries).await != AuditOutcome::Recorded
+                || self.0.requests.outcome_of(&entries).await != AuditOutcome::Recorded)
+        {
             return Err(Error::Unavailable);
         }
         Ok(())
@@ -164,8 +167,10 @@ impl<'a> Ledger<'a> {
         .await?
         .ok_or(Error::Refused)?;
         match phase.as_str() {
-            "pending" | "approved" if self.now()? >= scope.dispatch_before => Ok(Status::Expired),
-            "pending" => Ok(Status::Pending),
+            "pending" | "approving" | "approved" if self.now()? >= scope.dispatch_before => {
+                Ok(Status::Expired)
+            }
+            "pending" | "approving" => Ok(Status::Pending),
             "approved" => Ok(Status::Approved),
             "consumed" => Ok(Status::Uncertain),
             "completed" => Ok(Status::Completed),
@@ -234,7 +239,11 @@ impl<'a> Ledger<'a> {
             .passkeys
             .finish_operation(id, &op.digest(), credential)
             .await?;
-        self.advance(op, "pending", "approved", Some(passkey)).await
+        // Never publish spendable authority until the passkey decision is
+        // durable in the independent audit log. A crash leaves it inert.
+        self.advance(op, "pending", "approving", Some(passkey))
+            .await?;
+        self.advance(op, "approving", "approved", None).await
     }
 
     async fn advance(
@@ -261,7 +270,12 @@ impl<'a> Ledger<'a> {
         if updated.rows_affected() != 1 {
             return Err(Error::Refused);
         }
-        self.record(tx, event(op, to, key), now, to != "completed")
+        if to == "approved" {
+            tx.commit().await?;
+            return Ok(());
+        }
+        let outcome = if to == "approving" { "approved" } else { to };
+        self.record(tx, event(op, outcome, key), now, to != "completed")
             .await
     }
 
@@ -296,7 +310,7 @@ impl<'a> Ledger<'a> {
             "UPDATE proxy_operations SET stopped=true, changed=$1,
             phase=CASE WHEN phase='consumed' THEN phase ELSE $2 END
             WHERE operation=$3 AND digest=$4 AND envelope=$5 AND NOT stopped
-            AND (phase='pending' OR ($2!='denied' AND phase IN ('approved','consumed')))",
+            AND (phase IN ('pending','approving') OR ($2!='denied' AND phase IN ('approved','consumed')))",
         )
         .bind(now)
         .bind(reason)
@@ -331,7 +345,7 @@ impl<'a> Ledger<'a> {
         }
         sqlx::query("UPDATE proxy_operations SET stopped=true, changed=$1,
             phase=CASE WHEN phase='consumed' THEN phase ELSE 'revoked' END
-            WHERE principal=$2 AND generation=$3 AND NOT stopped AND phase IN ('pending','approved','consumed')")
+            WHERE principal=$2 AND generation=$3 AND NOT stopped AND phase IN ('pending','approving','approved','consumed')")
             .bind(now).bind(actor).bind(generation.as_str()).execute(&mut *tx).await?;
         self.record(
             tx,

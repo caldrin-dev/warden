@@ -379,7 +379,7 @@ impl Requests {
     }
 
     /// Whether `entries`, which were to be written, are on record.
-    pub(super) async fn outcome_of(&self, entries: &StoredEntries) -> AuditOutcome {
+    pub(crate) async fn outcome_of(&self, entries: &StoredEntries) -> AuditOutcome {
         entries.outcome(&self.pool, true).await
     }
 

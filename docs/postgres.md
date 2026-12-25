@@ -71,6 +71,8 @@ and volume. Example grants for an imported installation follow.
 ```sql
 GRANT USAGE ON SCHEMA warden TO run_warden;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA warden TO run_warden;
+REVOKE DELETE ON warden.proxy_operations FROM run_warden;
+REVOKE UPDATE, DELETE ON warden.proxy_closed FROM run_warden;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA warden TO run_warden;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA warden TO run_warden;
 REVOKE INSERT, UPDATE, DELETE ON warden.broker_identity FROM run_warden;

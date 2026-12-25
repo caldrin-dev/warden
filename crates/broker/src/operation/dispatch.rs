@@ -1,6 +1,7 @@
 //! A durable spend followed by at most one in-process send.
 
 use super::{Error, Ledger};
+use futures_util::future::BoxFuture;
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
 use warden_broker_proto::operation::{Digest, Operation, Request, Scope};
@@ -10,6 +11,7 @@ use warden_broker_proto::operation::{Digest, Operation, Request, Scope};
 pub struct Guard<'a> {
     ledger: Ledger<'a>,
     op: &'a Operation,
+    live: &'a (dyn Fn() -> BoxFuture<'a, Option<Scope>> + Sync),
 }
 
 impl Guard<'_> {
@@ -31,7 +33,15 @@ impl Guard<'_> {
     pub async fn before_send(self) -> Result<(), Error> {
         let mut db = self.ledger.0.pool.acquire().await?;
         self.ledger.check(&mut db, self.op, "consumed").await?;
-        if self.ledger.now()? >= self.scope().dispatch_before {
+        drop(db);
+        let current = timeout(Duration::from_secs(1), (self.live)())
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        let now = self.ledger.now()?;
+        if current.as_ref() != Some(self.scope())
+            || now < self.scope().issued
+            || now >= self.scope().dispatch_before
+        {
             return Err(Error::Refused);
         }
         Ok(())
@@ -90,11 +100,11 @@ impl Dispatch<'_> {
     /// result. Reconcile with a separate read, never by repeating the write.
     pub async fn run<T, F>(
         self,
-        live: impl Fn() -> F,
+        live: impl Fn() -> F + Sync,
         send: impl AsyncFnOnce(Guard<'_>) -> Option<T>,
     ) -> Result<T, Error>
     where
-        F: Future<Output = Option<Scope>>,
+        F: Future<Output = Option<Scope>> + Send,
     {
         let scope = self.op.scope();
         timeout(Duration::from_secs(1), self.check(live()))
@@ -119,11 +129,12 @@ impl Dispatch<'_> {
                 }
             }
         };
+        let recheck = || -> BoxFuture<'_, Option<Scope>> { Box::pin(live()) };
         let value = tokio::select! {
             biased;
             () = tokio::time::sleep_until(end) => return Err(Error::Uncertain),
             () = watch => return Err(Error::Uncertain),
-            result = send(Guard { ledger: self.ledger, op: &self.op }) => result.ok_or(Error::Uncertain)?,
+            result = send(Guard { ledger: self.ledger, op: &self.op, live: &recheck }) => result.ok_or(Error::Uncertain)?,
         };
         timeout(Duration::from_secs(1), self.check(live()))
             .await
