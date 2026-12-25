@@ -159,8 +159,13 @@ On a lost connection, inspect the recorded revision before retrying.
    retrying against a clean destination.
 4. Apply restricted grants. Check the independent pin, audience and marker.
    Run `warden-server audit verify`, `warden-server stage-catalog --verify DIGEST`
-   for Connect, and `warden-server doctor` before traffic. Review every
-   incomplete check and resolve failures. Only then start one broker.
+   for Connect, and `warden-server doctor` under the runtime identity.
+   Audit and catalog verification must pass. While stopped, expect doctor
+   to exit nonzero only because the configured API, approval and optional
+   relay listeners refuse connections. Stop on any other failure or an
+   unexpected listener. Review incomplete checks against the host.
+   Start one broker with traffic still closed. Run doctor again inside
+   the serving container and require success before opening traffic.
    Verify agent status, refusal, approval and revocation with test access.
 5. Roll back to the untouched SQLite copy only before the first normal
    start. After writes, restore PostgreSQL and its matching volume together
