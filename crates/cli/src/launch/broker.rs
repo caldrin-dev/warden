@@ -22,6 +22,10 @@ use zeroize::Zeroizing;
 use super::supervisor::controller::Channel;
 use crate::{config::Config, sign::Signer, unix_now};
 pub(super) mod stream;
+#[cfg(test)]
+mod tests;
+
+const USE_PATH: &str = "/v1/launch/use";
 
 pub(super) struct Broker {
     http: Client,
@@ -84,6 +88,11 @@ impl Broker {
             .http
             .post(self.server.join(path)?)
             .header("content-type", "application/json");
+        if path == USE_PATH {
+            // The broker allows up to five minutes from proposal through
+            // delivery. Leave room for a gateway's 305s read deadline.
+            req = req.timeout(Duration::from_secs(310));
+        }
         for (name, value) in signed {
             req = req.header(name, value);
         }
@@ -217,7 +226,7 @@ impl Broker {
     }
 
     pub(super) async fn execute(&self, body: &Execute) -> Result<Reply> {
-        self.exchange("/v1/launch/use", body).await
+        self.exchange(USE_PATH, body).await
     }
 }
 

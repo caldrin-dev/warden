@@ -427,28 +427,72 @@ async fn invalid_preflight_never_contacts_the_broker() {
 
 #[tokio::test]
 async fn termination_closes_the_generation_and_preserves_the_primary_error() {
+    for during_use in [false, true] {
+        terminate_held_request(during_use).await;
+    }
+}
+
+async fn terminate_held_request(during_use: bool) {
     use rustix::process::{Pid, Signal, kill_process};
     use std::process::Stdio;
     let cli = SignedCli::new(&warden_broker::test_keys::random_key(Algorithm::Ed25519));
     let broker = HttpsUpstream::start().await;
     let checkout = setup(&cli, &broker);
     let gate = Gate::new();
-    broker.script_route("/v1/launch/register", Scripted::status(200).held_by(&gate));
-    broker.script_route("/v1/launch/close", Scripted::status(503));
+    let end = now() + 300;
+    broker.script_route(
+        "/v1/launch/register",
+        Scripted::with_body(
+            200,
+            json!({"origin":"https://cluster.invalid","end_before":end}).to_string(),
+        )
+        .held_by(&gate),
+    );
     let child = launch_command(&cli, &checkout, Scenario::OnDemand)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let pid = Pid::from_raw(child.id().unwrap().try_into().unwrap()).unwrap();
-    tokio::time::timeout(HANG, wait_for_registration(&broker))
+    let registration = tokio::time::timeout(HANG, wait_for_registration(&broker))
         .await
         .unwrap();
+    let mut expected = vec!["/v1/launch/register"];
+    let pending = Gate::new();
+    if during_use {
+        // warden-wnic.21: cancellation must interrupt an outstanding use.
+        let op = approved(
+            serde_json::from_slice(&registration.body).unwrap(),
+            end,
+            Scenario::OnDemand,
+        );
+        broker.script_route(
+            "/v1/launch/create",
+            Scripted::with_body(
+                200,
+                json!({"operation_b64":op,"status":"approved"}).to_string(),
+            ),
+        );
+        broker.script_route("/v1/launch/use", Scripted::status(200).held_by(&pending));
+        expected.extend(["/v1/launch/create", "/v1/launch/use"]);
+        gate.open();
+        tokio::time::timeout(HANG, async {
+            let mut poll = tokio::time::interval(std::time::Duration::from_millis(5));
+            while broker.received().len() < expected.len() {
+                poll.tick().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    broker.script_route("/v1/launch/close", Scripted::status(503));
+    expected.push("/v1/launch/close");
     kill_process(pid, Signal::TERM).unwrap();
     let output = tokio::time::timeout(HANG, child.wait_with_output())
         .await
         .unwrap()
         .unwrap();
     let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(error.contains("uncertain"), during_use, "{error}");
     assert!(
         error.contains("terminated") && error.contains("unconfirmed"),
         "{error}"
@@ -459,7 +503,7 @@ async fn termination_closes_the_generation_and_preserves_the_primary_error() {
             .iter()
             .map(|r| r.path_and_query.as_str())
             .collect::<Vec<_>>(),
-        ["/v1/launch/register", "/v1/launch/close"]
+        expected
     );
 }
 

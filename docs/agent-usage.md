@@ -369,6 +369,12 @@ a passkey. [Saved rules](proxy-operation.md#saved-proxy-rules) work
 across launches with or without a controller. Start the tool normally
 and give a fresh goal. Host approvals still apply.
 
+For [blocking reads](proxy-operation.md#nomad-blocking-reads), allow
+time for Nomad to respond before the two-minute token expires. A saved
+polling rule can vary a whole-second wait expressed in the same units
+as reviewed, for example from `10000ms` to `60000ms`. A timeout spends
+the use. The launcher never resubmits the request.
+
 Before an exec, the stock Nomad CLI can list allocations by ID prefix,
 read an allocation and check its node. The owner can save each of those
 reads separately. An identical command can then reuse those reads while

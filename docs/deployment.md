@@ -266,6 +266,11 @@ give agents `https://warden-api.example.ts.net` as the server URL.
 
 Behaviour to know:
 
+- **Blocking requests.** On a reverse proxy in front of the API, allow
+  305 seconds for the upstream response on `POST /v1/launch/use` only.
+  This covers the five-minute operation limit and leaves room for the
+  [launcher deadline](agent-protocol.md#launcher-operations). Preserve
+  the normal authentication checks and disable automatic retries.
 - **Headers.** Serve forwards `Tailscale-User-Login` to warden for user
   devices (a tagged device has no user login, so none is sent). Serve
   removes any `Tailscale-*` identity header that a client sends itself.
