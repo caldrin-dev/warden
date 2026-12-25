@@ -83,9 +83,46 @@ pull requests, checks, actions and statuses reads. Separate writes cover
 selected pull request and issue operations and merging with an expected
 head SHA. Only `contents`, `issues` and `pull_requests` have write rights.
 GitHub App permissions and Warden's sensitive permissions policy still
-apply. No endpoint returns the installation token. The current controllers
-do not support arbitrary GraphQL, user or installation administration,
-release publishing or interactive SSH forwarding.
+apply. No endpoint returns the installation token. Classified operations exclude arbitrary GraphQL,
+user and installation administration, release publishing and interactive
+SSH forwarding.
+
+### Explicit GitHub REST operations
+
+For an operation outside the classifier, add a separate entry for the
+exact endpoint. This authorizes the full semantics of that method and
+path, including any query parameters and JSON fields GitHub accepts.
+Use this only for endpoints you trust the controller to operate. For
+example, to read the timeline of one issue, put the following permission
+in a scope with a repository ID, session and generation.
+
+```json
+{"kind":"github_rest","method":"GET","path":"/repos/example/service/issues/7/timeline","right":"issues:read"}
+```
+
+Repeat the `github_rest` entry for each selectable right on that route,
+including `pull_requests:read` for this example. These entries grant no
+classified operations or rights on other routes.
+Prepare the action directly and hash the exact use body. For example,
+the following action selects two rights. GitHub also requires
+`metadata:read` on every installation token.
+
+```json
+{"kind":"github_rest","method":"GET","path":"/repos/example/service/issues/7/timeline","right":"issues:read,pull_requests:read"}
+```
+
+The body is `{"query":[["per_page","5"]],"body_b64":""}`. Use standard
+base64 for a JSON payload on methods other than GET and HEAD. The
+response has the same filtering as classified calls. Rights must be
+unique, sorted by name and comma-separated. Warden verifies the exact
+minted set. GitHub decides whether that set is sufficient. The operator
+can change the endpoint or mix of ordinary rights without a new binary.
+
+Sensitive, administrative and unknown rights require the owner's passkey
+through [GitHub requests](agent-usage.md). For exact sets on that path,
+set the App's `default_permissions` to `metadata:read` and put selectable
+rights in `extra_permissions`. The CLI adds requested rights to the App
+defaults. A preview alone never grants authority to a controller.
 
 ## Preview a permission set
 
@@ -170,11 +207,31 @@ beyond the lifetime of a Warden operation. Limit the role itself.
 
 ## Nomad
 
-Use the same JSON object for the permission and the envelope's action.
-Use a separate entry for each operation and exact project and repository.
+Authorize each policy and role with a separate launch-bound `nomad_acl`
+entry as in the preview table. The broker signs a JWT valid for at most
+60 seconds and exchanges it via [Nomad login](https://developer.hashicorp.com/nomad/api-docs/acl/login).
+It accepts only a local client token with the exact requested names and
+at most five minutes remaining. It never returns the login response.
+
+In API mode, the action can use any approved combination. For example,
 
 ```json
-{"kind":"nomad","request":{"target":"scheduler","namespace":"build","job":"runner","operation":"status"}}
+{"kind":"nomad_api","target":"cluster","rights":["policy:report","role:runner"],"method":"GET","path":"/v1/jobs"}
+```
+
+Send `{"query":[["namespace","build"]],"body_b64":""}` for a bodyless
+request. Use standard base64 for a JSON body. The path must begin with
+`/v1/`. The adapter accepts HTTP 200 and returns `status`, plus `body_b64`
+only when the operator opts in. The cluster ACL is the authority for
+namespace and resource access. A policy can allow broad access including
+job submission and sensitive reads. Review its contents before delegation.
+
+In job mode, additionally authorize the exact job operation with a
+`nomad` permission containing just the `request` object and `kind`.
+A controller action also supplies the requested rights.
+
+```json
+{"kind":"nomad","rights":["role:runner"],"request":{"target":"scheduler","namespace":"build","job":"runner","operation":"status"}}
 ```
 
 Configure a [Nomad target](1password-items.md#nomad-target) in Connect.
@@ -223,7 +280,7 @@ operation separately.
 
 ### Request an operation
 
-1. Prepare the exact operation bytes. For GitHub, send these to
+1. Prepare the exact operation bytes. For classified GitHub calls, send these to
    `POST /classify` first. It returns the inferred `action`, `repository`
    and lowercase SHA-256 `digest`. Classification makes no upstream call
    and authorizes nothing. Verify the result against the enrollment.
@@ -273,7 +330,7 @@ operation separately.
 
 Each action has a `kind`. Use standard padded base64. Request limits are
 16 KiB for envelopes, 1 KiB for decisions, 256 KiB for commits, 16 MiB for
-Git, two bytes for Nomad and 2 MiB for other operations. A controller may create up to 128 new
+Git, two bytes for Nomad job mode and 2 MiB for other operations. A controller may create up to 128 new
 requests per minute and have up to 128 pending or approved at a time.
 Ordinary agent signature processing, controller decisions and long-running
 operations have separate body budgets. A controller shares the proxy and

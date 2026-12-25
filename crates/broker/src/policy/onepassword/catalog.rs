@@ -83,7 +83,7 @@ fn public_fields(tag: &str) -> Result<&'static [&'static str]> {
             "max_window",
             "list",
         ],
-        nomad::TAG => &["origin", "namespace", "job", "ca_pem"],
+        nomad::TAG => nomad::POLICY_FIELDS,
         super::aws::KEY => &["region"],
         super::aws::TARGET => super::aws::ROLE_FIELDS,
         GITHUB_APP_TAG => &[
@@ -111,7 +111,7 @@ fn is_slot(tag: &str, label: &str) -> bool {
     match tag {
         TARGET_TAG => matches!(label, "private_key" | "password"),
         API_TAG => label == "credential",
-        nomad::TAG => matches!(label, "identity_pem" | "token"),
+        nomad::TAG => nomad::CREDENTIALS.contains(&label),
         super::aws::KEY => matches!(label, "access_key_id" | "secret_access_key"),
         super::aws::TARGET => false,
         _ => label == "private_key",
@@ -182,7 +182,12 @@ impl Entry {
                         && field.id != "notesPlain"
                         && !matches!(
                             field.id.as_str(),
-                            "credential" | "password" | "private_key" | "token" | "identity_pem"
+                            "credential"
+                                | "password"
+                                | "private_key"
+                                | "token"
+                                | "identity_pem"
+                                | "jwt_key"
                         ),
                     "unexpected policy field type"
                 );
@@ -196,7 +201,8 @@ impl Entry {
         }
         let expected = match kind {
             TARGET_TAG if policy.get("mode").is_some_and(|v| v.trim() == "cert") => 0,
-            nomad::TAG | super::aws::KEY => 2,
+            nomad::TAG => nomad::CREDENTIALS.len(),
+            super::aws::KEY => 2,
             super::aws::TARGET => 0,
             _ => 1,
         };

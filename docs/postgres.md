@@ -97,7 +97,8 @@ For new installations pass `--from FILE` to that command. The file is a
 complete versioned JSON document. Each entry key is an item ID. Slots map
 a credential role to its exact field ID and type. A certificate-only SSH
 target or AWS role has no slots and uses a stable alphanumeric record ID.
-Nomad requires both a token and client identity. AWS source keys require
+Nomad binds a JWT signing key and the mutual TLS client identity.
+Short-lived ACL tokens never enter the catalog. AWS source keys require
 both key components. AWS role policy includes the regional service name
 and whether callers may receive response bodies.
 See [legacy fields](1password-items.md) for the policy

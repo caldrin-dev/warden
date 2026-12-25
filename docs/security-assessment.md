@@ -16,15 +16,20 @@ one role-limited operation. The issuer and session stay in the broker.
 Treat the role's upstream privileges as the maximum impact of a compromised
 controller. Revocation does not roll back effects at the service.
 
+**2026-12-24, explicit GitHub operations.** A controller can use an
+unclassified repository endpoint only with an exact launch-bound route
+and launch-bound rights. The operator and controller must assess the
+request and any returned data. Sensitive rights still require a passkey.
+
 **2026-12-24, AWS configuration.** Doctor can now inspect a dedicated
 source key in Connect. Secrets remain in wiped buffers. The broker reads
 policy structure locally and does not test or grant AWS access during
 this check. Restrict the source principal to the intended roles.
 
-**2026-12-24, Nomad.** A native controller can dispatch an existing job
-when explicitly delegated. The trusted template installer can change its
-behavior. Limit the broker ACL to an isolated namespace, restrict egress
-and version template names. No access is enabled on upgrade.
+**2026-12-24, Nomad.** A dedicated JWT key can exercise the rights mapped
+in the cluster. Limit binding rules, isolate templates and restrict egress.
+The broker verifies exact ACL names and expiry. A cluster administrator
+can change their meaning. No access is enabled on upgrade.
 
 **2026-12-24, parallel CLI profiles.** Profiles separate state and require
 independently enrolled key-signed identities. They reduce accidental grant

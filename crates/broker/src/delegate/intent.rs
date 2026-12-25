@@ -19,6 +19,18 @@ pub(super) enum Action {
     },
     Nomad {
         request: NomadRequest,
+        rights: Vec<String>,
+    },
+    NomadApi {
+        target: TargetName,
+        rights: Vec<String>,
+        method: String,
+        path: String,
+    },
+    GithubRest {
+        method: String,
+        path: String,
+        right: String,
     },
     Github {
         method: String,
@@ -81,6 +93,20 @@ pub(super) fn level(right: &str) -> Option<warden_broker_proto::github_permissio
         .parse::<warden_broker_proto::github_permissions::Permission>()
         .ok()?;
     (!permission.is_sensitive()).then_some(permission.level())
+}
+
+pub(super) fn github_route(repo: &RepoName, verb: &str, route: &str) -> bool {
+    method(verb) && path(route) && route.starts_with(&format!("/repos/{repo}/"))
+}
+
+fn rest_rights(selection: &str) -> bool {
+    use warden_broker_proto::github_permissions::PermissionSet;
+    let mut last = "";
+    selection.split(',').all(|right| {
+        let valid = last < right && level(right).is_some();
+        last = right;
+        valid
+    }) && PermissionSet::parse(selection).is_ok()
 }
 
 fn rights(r: &str, method: &str, graph: bool) -> bool {
@@ -152,6 +178,11 @@ impl Action {
             Self::Aws { request: r } => {
                 method(&r.method) && path(&r.path) && super::limit::valid_aws(r)
             }
+            Self::GithubRest {
+                method,
+                path,
+                right,
+            } => github_route(repo, method, path) && rest_rights(right),
             Self::Github {
                 method: m,
                 path: p,
@@ -163,11 +194,19 @@ impl Action {
             Self::Api {
                 method: m, path: p, ..
             } => path(p) && method(m),
-            Self::Nomad { .. }
-            | Self::Fetch {}
-            | Self::Push {}
-            | Self::Ssh { .. }
-            | Self::Commit {} => true,
+            Self::Nomad { request, rights } => super::limit::valid_nomad(&request.target, rights),
+            Self::NomadApi {
+                target,
+                rights,
+                method: m,
+                path: p,
+            } => {
+                super::limit::valid_nomad(target, rights)
+                    && method(m)
+                    && path(p)
+                    && p.starts_with("/v1/")
+            }
+            Self::Fetch {} | Self::Push {} | Self::Ssh { .. } | Self::Commit {} => true,
         }
     }
     pub(super) fn resource(&self) -> String {
@@ -175,12 +214,27 @@ impl Action {
             Self::Aws { request } => {
                 format!("aws {} {}", request.target, request.actions.join(","))
             }
-            Self::Nomad { request } => format!(
-                "nomad {} {}/{} {}",
+            Self::NomadApi {
+                target,
+                rights,
+                method,
+                ..
+            } => format!("nomad_api {target} {method} {}", rights.join(",")),
+            Self::Nomad { request, rights } => format!(
+                "nomad {} {}/{} {} {}",
                 request.target,
                 request.namespace,
                 request.job,
-                request.operation.label()
+                request.operation.label(),
+                rights.join(",")
+            ),
+            Self::GithubRest {
+                method,
+                path,
+                right,
+            } => format!(
+                "github_rest {method} {} {right}",
+                super::requests::digest(path.as_bytes())
             ),
             Self::Github { right, .. } => format!("github {right}"),
             Self::Api { secret, method, .. } => format!("api {secret} {method}"),

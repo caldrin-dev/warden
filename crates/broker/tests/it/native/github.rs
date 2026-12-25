@@ -282,6 +282,131 @@ async fn classifies_only_repository_bound_cli_operations_without_network_access(
 }
 
 #[tokio::test]
+async fn explicit_rest_routes_need_each_right_and_the_exact_method_and_path_for_this_launch() {
+    let s = Setup::new(&[]).await;
+    let b = &s.b;
+    let path = "/repos/example/service/issues/7/timeline";
+    let body = br#"{"query":[["per_page","5"]],"body_b64":""}"#;
+    let action = json!({"kind":"github_rest","method":"GET","path":path,"right":"issues:read,pull_requests:read"});
+    let envelope = intent(b, 1, action.clone(), body);
+    let scope = |permission: Value| json!({"project":PROJECT,"repository":REPO,"repository_id":1001,"permission":permission,"session":envelope["session"],"generation":envelope["generation"]});
+    let policy = json!([
+        scope(json!({"kind":"github_rest","method":"GET","path":path,"right":"issues:read"})),
+        scope(
+            json!({"kind":"github_rest","method":"GET","path":path,"right":"pull_requests:read"})
+        )
+    ]);
+    let name = DelegateName::try_from("controller".to_owned()).unwrap();
+    let apply = async |p: &Value| {
+        delegate::configure(
+            &b.state().pool,
+            &b.state().audit,
+            &name,
+            &serde_json::to_vec(p).unwrap(),
+            b.clock.now(),
+        )
+        .await
+    };
+    let mut shared = policy.clone();
+    shared[0].as_object_mut().unwrap().remove("generation");
+    assert!(apply(&shared).await.is_err());
+    for name in [
+        "administration:write",
+        "new_permission:read",
+        "issues:admin",
+    ] {
+        let mut sensitive = policy.clone();
+        sensitive[0]["permission"]["right"] = json!(name);
+        assert!(apply(&sensitive).await.is_err());
+    }
+    let mut split = policy.clone();
+    split[1]["permission"]["path"] = json!("/repos/example/service/labels");
+    apply(&split).await.unwrap();
+    assert_eq!(b.api_post_json(&s.key, CREATE, &envelope).await.status, 403);
+    apply(&policy).await.unwrap();
+    for (n, k, v) in [
+        (2, "method", "DELETE"),
+        (3, "path", "/repos/example/service/issues/8/timeline"),
+        (4, "path", "/repos/other/service/issues/7/timeline"),
+        (5, "right", "administration:write"),
+        (6, "right", "issues:read,issues:write"),
+        (7, "right", "new_permission:read"),
+    ] {
+        let mut bad = action.clone();
+        bad[k] = json!(v);
+        assert!(
+            b.api_post_json(&s.key, CREATE, &intent(b, n, bad, body))
+                .await
+                .status
+                .is_client_error()
+        );
+    }
+    let other = json!({"kind":"github","method":"GET","path":"/repos/example/service/issues","right":"issues:read"});
+    assert_eq!(
+        b.api_post_json(&s.key, CREATE, &intent(b, 10, other, body))
+            .await
+            .status,
+        403
+    );
+    let get_body = br#"{"query":[],"body_b64":"e30="}"#;
+    let grant = approve(b, &s.key, &intent(b, 11, action.clone(), get_body)).await;
+    assert_eq!(use_once(b, &s.key, &grant, get_body).await.status, 400);
+    let invalid = br#"{"query":[["access_token","disallowed"]],"body_b64":""}"#;
+    let grant = approve(b, &s.key, &intent(b, 8, action.clone(), invalid)).await;
+    assert_eq!(use_once(b, &s.key, &grant, invalid).await.status, 400);
+    assert!(s.upstream.received().is_empty());
+    let grant = approve(b, &s.key, &intent(b, 9, action, body)).await;
+    s.answer(&[("issues", "read"), ("pull_requests", "read")]);
+    s.upstream.script_route(
+        &format!("{path}?per_page=5"),
+        Scripted::with_body(200, "[]"),
+    );
+    let response = use_once(b, &s.key, &grant, body).await;
+    assert_eq!(response.status, 200, "{}", response.body);
+    let calls = s.upstream.received();
+    let requested: Value = serde_json::from_slice(&calls[0].body).unwrap();
+    assert_eq!(
+        requested["permissions"],
+        json!({"issues":"read","pull_requests":"read","metadata":"read"})
+    );
+    assert_eq!(
+        calls[1].path_and_query,
+        "/repos/example/service/issues/7/timeline?per_page=5"
+    );
+}
+
+#[tokio::test]
+async fn a_launch_can_use_an_explicit_json_route_outside_the_classifier() {
+    let s = Setup::new(&[]).await;
+    let path = "/repos/example/service/labels";
+    let payload = br#"{"name":"urgent","color":"ff0000"}"#;
+    let body = json!({"query":[],"body_b64":STANDARD.encode(payload)}).to_string();
+    let action = json!({"kind":"github_rest","method":"POST","path":path,"right":"issues:write"});
+    let e = intent(&s.b, 12, action.clone(), body.as_bytes());
+    let policy = json!([{"project":PROJECT,"repository":REPO,"repository_id":1001,"session":e["session"],"generation":e["generation"],"permission":action}]);
+    delegate::configure(
+        &s.b.state().pool,
+        &s.b.state().audit,
+        &DelegateName::try_from("controller".to_owned()).unwrap(),
+        &serde_json::to_vec(&policy).unwrap(),
+        s.b.clock.now(),
+    )
+    .await
+    .unwrap();
+    let grant = approve(&s.b, &s.key, &e).await;
+    s.answer(&[("issues", "write")]);
+    s.upstream
+        .script_route(path, Scripted::with_body(201, "{}"));
+    assert_eq!(
+        use_once(&s.b, &s.key, &grant, body.as_bytes()).await.status,
+        200
+    );
+    let calls = s.upstream.received();
+    assert_eq!(calls[1].method, "POST");
+    assert_eq!(calls[1].body, payload);
+}
+
+#[tokio::test]
 async fn github_mint_is_exact_and_a_renamed_repository_is_not_contacted() {
     let s = Setup::new(&[right("metadata:read")]).await;
     let wire =

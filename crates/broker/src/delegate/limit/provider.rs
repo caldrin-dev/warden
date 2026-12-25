@@ -75,6 +75,17 @@ enum Selection {
     },
 }
 
+pub(super) fn nomad_rights(
+    target: &TargetName,
+    rights: &[String],
+) -> Result<Vec<Permission>, Failure> {
+    Selection::NomadAcl {
+        target: target.clone(),
+        rights: rights.to_vec(),
+    }
+    .expand()
+}
+
 pub(super) fn aws_rights(r: &intent::AwsRequest) -> Result<Vec<Permission>, Failure> {
     Selection::Aws {
         target: r.target.clone(),

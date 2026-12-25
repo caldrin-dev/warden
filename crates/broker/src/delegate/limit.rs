@@ -33,6 +33,11 @@ enum Permission {
     Nomad {
         request: intent::NomadRequest,
     },
+    GithubRest {
+        right: String,
+        method: String,
+        path: String,
+    },
     Github {
         right: String,
     },
@@ -81,7 +86,10 @@ fn present_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, 
 impl Scope {
     fn valid(&self) -> bool {
         let needs_id = match self.permission {
-            Permission::Github { .. } | Permission::Fetch {} | Permission::Push { .. } => true,
+            Permission::GithubRest { .. }
+            | Permission::Github { .. }
+            | Permission::Fetch {}
+            | Permission::Push { .. } => true,
             Permission::Nomad { .. }
             | Permission::Aws { .. }
             | Permission::NomadAcl { .. }
@@ -108,6 +116,15 @@ impl Scope {
                 .bytes()
                 .any(|b| b.is_ascii_uppercase())
             && match &self.permission {
+                Permission::GithubRest {
+                    method,
+                    path,
+                    right,
+                } => {
+                    self.generation.is_some()
+                        && intent::github_route(&self.repository, method, path)
+                        && intent::level(right).is_some()
+                }
                 Permission::Github { .. }
                 | Permission::Aws { .. }
                 | Permission::NomadAcl { .. } => self
@@ -275,6 +292,10 @@ async fn current(state: &AppState, name: &DelegateName) -> Result<(i64, Vec<Scop
     Ok((revision, parse(raw.as_bytes()).ok_or(Failure::Unavailable)?))
 }
 
+pub(super) fn valid_nomad(target: &TargetName, rights: &[String]) -> bool {
+    provider::nomad_rights(target, rights).is_ok_and(|set| set.iter().all(|p| p.risk().is_some()))
+}
+
 pub(super) fn valid_aws(r: &intent::AwsRequest) -> bool {
     provider::aws_rights(r).is_ok_and(|rights| rights.iter().all(|right| right.risk().is_some()))
         && super::dispatch::aws::policy(r).is_ok()
@@ -308,13 +329,38 @@ pub(super) async fn authorized(
             }
             None
         }
-        Action::Nomad { request } => {
+        Action::Nomad { request, rights } => {
+            for right in provider::nomad_rights(&request.target, rights)? {
+                require(&|p| *p == right)?;
+            }
             require(&|p| matches!(p, Permission::Nomad { request: allowed } if allowed == request))?
+        }
+        Action::NomadApi { target, rights, .. } => {
+            for right in provider::nomad_rights(target, rights)? {
+                require(&|p| *p == right)?;
+            }
+            None
         }
         Action::Github { right, .. } => {
             let mut id = None;
             for required in right.split(',') {
                 id = require(&|p| matches!(p, Permission::Github { right } if right == required))?;
+            }
+            id
+        }
+        Action::GithubRest {
+            method,
+            path,
+            right,
+        } => {
+            let mut id = None;
+            for selected in right.split(',') {
+                let permission = Permission::GithubRest {
+                    method: method.clone(),
+                    path: path.clone(),
+                    right: selected.to_owned(),
+                };
+                id = require(&|p| *p == permission)?;
             }
             id
         }
@@ -377,11 +423,12 @@ pub(super) async fn github_scope(
 
 pub(super) fn github_right(action: &Action) -> Option<&str> {
     match action {
-        Action::Github { right, .. } => Some(right),
+        Action::GithubRest { right, .. } | Action::Github { right, .. } => Some(right),
         Action::Fetch {} => Some("contents:read"),
         Action::Push {} => Some("contents:write"),
         Action::Aws { .. }
         | Action::Nomad { .. }
+        | Action::NomadApi { .. }
         | Action::Api { .. }
         | Action::Ssh { .. }
         | Action::Commit {} => None,
@@ -430,9 +477,20 @@ pub(super) async fn destination(state: &AppState, intent: &Intent) -> Result<Str
             let source = backend.aws_key().await?.ok_or(Failure::Denied)?;
             Ok(source.destination(&target))
         }
-        Action::Nomad { request } => {
+        Action::NomadApi { target, .. } => {
+            let item = backend.nomad_target(target).await?;
+            if item.job.is_some() {
+                return Err(Failure::Denied);
+            }
+            Ok(item.destination)
+        }
+        Action::Nomad { request, .. } => {
             let target = backend.nomad_target(&request.target).await?;
-            if request.namespace != target.namespace || request.job != target.job {
+            if !target
+                .job
+                .as_ref()
+                .is_some_and(|(ns, job)| ns == &request.namespace && job == &request.job)
+            {
                 return Err(Failure::Denied);
             }
             Ok(target.destination)
@@ -463,7 +521,10 @@ pub(super) async fn destination(state: &AppState, intent: &Intent) -> Result<Str
             let key = backend.commit_signing_key_of_its_own().await?;
             Ok(key.policy()?.destination_digest())
         }
-        github @ (Action::Github { .. } | Action::Fetch {} | Action::Push {}) => {
+        github @ (Action::GithubRest { .. }
+        | Action::Github { .. }
+        | Action::Fetch {}
+        | Action::Push {}) => {
             let owner = intent.repository.owner();
             let right = github_right(github).ok_or(Failure::Denied)?;
             let wanted = PermissionSet::parse(right).map_err(|_| Failure::Denied)?;

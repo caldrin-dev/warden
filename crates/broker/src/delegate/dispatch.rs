@@ -116,7 +116,15 @@ pub(super) async fn run(
     let operation = async {
         let data = match &entry.intent.action {
             Action::Aws { request } => aws::execute(&grant, request, &bytes).await,
-            Action::Nomad { request } => nomad::execute(&grant, request, &bytes).await,
+            Action::Nomad { request, rights } => {
+                nomad::execute(&grant, request, rights, &bytes).await
+            }
+            Action::NomadApi {
+                target,
+                rights,
+                method,
+                path,
+            } => nomad::api(&grant, target, rights, method, path, &bytes).await,
             Action::Commit {} => sign(&grant, bytes).await,
             Action::Ssh { target, user } => ssh::execute(&grant, target, user, &bytes).await,
             Action::Api {
@@ -124,7 +132,9 @@ pub(super) async fn run(
                 method,
                 path,
             } => api(&grant, secret, method, path, &bytes).await,
-            Action::Github { .. } => github::execute(&grant, &bytes).await,
+            Action::GithubRest { .. } | Action::Github { .. } => {
+                github::execute(&grant, &bytes).await
+            }
             Action::Fetch {} => return git::execute(&grant, bytes, git::Direction::Fetch).await,
             Action::Push {} => return git::execute(&grant, bytes, git::Direction::Push).await,
         }?;

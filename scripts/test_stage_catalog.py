@@ -20,6 +20,58 @@ VALUE = "synthetic-credential-value"
 NOTE = "synthetic-note-not-policy"
 
 
+def nomad_item():
+    root = Path(__file__).resolve().parents[1] / "crates/broker"
+    key = root / "src/testkit/github_app/throwaway-test-only-rsa2048-pkcs8.pem"
+    ca = root / "tests/fixtures/throwaway-test-only-ca.pem"
+    identity = subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            "-",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=broker.example",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    public = {
+        "origin": "https://scheduler.example.org:4646",
+        "mode": "api",
+        "auth_method": "native",
+        "audience": "scheduler",
+        "ca_pem": ca.read_text(),
+        "return_body": "yes",
+    }
+    fields = [
+        {"id": label, "label": label, "type": "STRING", "value": value}
+        for label, value in public.items()
+    ]
+    for field_id, label, value in [
+        ("client", "identity_pem", identity),
+        ("signer", "jwt_key", key.read_text()),
+    ]:
+        fields.append(
+            {"id": field_id, "label": label, "type": "CONCEALED", "value": value}
+        )
+    return {
+        "id": "item2",
+        "title": "scheduler",
+        "tags": ["warden:nomad"],
+        "version": 1,
+        "vault": {"id": "vault1"},
+        "fields": fields,
+    }
+
+
 class Connect(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -65,6 +117,7 @@ class Connect(BaseHTTPRequestHandler):
             "/v1/vaults": [{"id": "vault1", "name": "Warden"}],
             "/v1/vaults/vault1/items": [
                 summary,
+                {"id": "item2", "title": "scheduler", "tags": ["warden:nomad"]},
                 {
                     "id": "old",
                     "title": "old",
@@ -79,6 +132,7 @@ class Connect(BaseHTTPRequestHandler):
                 },
             ],
             "/v1/vaults/vault1/items/item1": item,
+            "/v1/vaults/vault1/items/item2": self.server.nomad,
         }.get(urlsplit(self.path).path)
         self.send_response(200 if data else 404)
         self.send_header("Content-Type", "application/json")
@@ -89,6 +143,7 @@ class Connect(BaseHTTPRequestHandler):
 class Catalog(unittest.TestCase):
     def test_stage(self):
         with HTTPServer(("127.0.0.1", 0), Connect) as server:
+            server.nomad = nomad_item()
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
             try:
@@ -152,7 +207,9 @@ class Catalog(unittest.TestCase):
                         ).fetchone()[0]
                     )
             self.assertEqual(
-                pg.execute("SELECT * FROM warden_catalog.entries").fetchall(),
+                pg.execute(
+                    "SELECT * FROM warden_catalog.entries ORDER BY item_id"
+                ).fetchall(),
                 [
                     (
                         "item1",
@@ -160,12 +217,35 @@ class Catalog(unittest.TestCase):
                         "warden:api-secret",
                         "example",
                         {"origin": "https://api.example.com", "methods": "POST"},
-                    )
+                    ),
+                    (
+                        "item2",
+                        "vault1",
+                        "warden:nomad",
+                        "scheduler",
+                        {
+                            "origin": "https://scheduler.example.org:4646",
+                            "mode": "api",
+                            "auth_method": "native",
+                            "audience": "scheduler",
+                            "return_body": "yes",
+                            "ca_pem": (
+                                Path(__file__).resolve().parents[1]
+                                / "crates/broker/tests/fixtures/throwaway-test-only-ca.pem"
+                            ).read_text(),
+                        },
+                    ),
                 ],
             )
             self.assertEqual(
-                pg.execute("SELECT * FROM warden_catalog.bindings").fetchall(),
-                [("item1", "credential", "field1", "CONCEALED")],
+                pg.execute(
+                    "SELECT * FROM warden_catalog.bindings ORDER BY item_id, slot"
+                ).fetchall(),
+                [
+                    ("item1", "credential", "field1", "CONCEALED"),
+                    ("item2", "identity_pem", "client", "CONCEALED"),
+                    ("item2", "jwt_key", "signer", "CONCEALED"),
+                ],
             )
             revision = result.stdout.split()[-1]
             with pg.transaction():

@@ -1,0 +1,125 @@
+//! A short JWT proves which native policy and role names the operator
+//! authorized. The cluster maps claims to ACLs and must return exactly that set.
+use super::{Failure, NomadTarget, Use, bounded};
+use aws_lc_rs::{rand::SystemRandom, signature::RSA_PKCS1_SHA256};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::Deserialize;
+use serde_json::json;
+use zeroize::Zeroizing;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Role {
+    name: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Login<'a> {
+    #[serde(rename = "Type")]
+    kind: &'a str,
+    #[serde(rename = "SecretID")]
+    secret: &'a str,
+    expiration_time: &'a str,
+    policies: Option<Vec<String>>,
+    roles: Option<Vec<Role>>,
+    global: bool,
+}
+
+fn assertion(
+    grant: &Use<'_>,
+    target: &NomadTarget,
+    rights: &[String],
+) -> Result<Zeroizing<String>, Failure> {
+    let i = &grant.entry.intent;
+    let now = grant.state.clock.now();
+    let claims = json!({"iss":"warden","aud":target.audience,"sub":grant.delegate.as_str(),
+        "iat":now,"exp":now.saturating_add(60).min(i.expires),"jti":grant.entry.fingerprint,
+        "session":i.session,"generation":i.generation,"repository":i.repository,
+        "project":i.project,"rights":rights});
+    let mut token = Zeroizing::new(format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#),
+        URL_SAFE_NO_PAD.encode(claims.to_string())
+    ));
+    let mut signature = Zeroizing::new(vec![0u8; target.issuer.public_modulus_len()]);
+    target
+        .issuer
+        .sign(
+            &RSA_PKCS1_SHA256,
+            &SystemRandom::new(),
+            token.as_bytes(),
+            &mut signature,
+        )
+        .map_err(|_| Failure::Unavailable)?;
+    token.push('.');
+    URL_SAFE_NO_PAD.encode_string(&*signature, &mut token);
+    Ok(token)
+}
+
+pub(super) async fn exchange(
+    grant: &Use<'_>,
+    target: &NomadTarget,
+    rights: &[String],
+) -> Result<Zeroizing<String>, Failure> {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct LoginRequest<'a> {
+        auth_method_name: &'a str,
+        login_token: &'a str,
+    }
+    let jwt = assertion(grant, target, rights)?;
+    let mut url = target.origin.clone();
+    url.set_path("/v1/acl/login");
+    let request = target
+        .client
+        .post(url)
+        .timeout(grant.state.config.proxy.timeout)
+        .json(&LoginRequest {
+            auth_method_name: target.auth_method.as_str(),
+            login_token: &jwt,
+        });
+    grant.before_send().await?;
+    let body = bounded(
+        request.send().await.map_err(|_| Failure::Unavailable)?,
+        65536,
+    )
+    .await?;
+    let login: Login<'_> = serde_json::from_slice(&body).map_err(|_| Failure::Unavailable)?;
+    let now = grant.state.clock.now();
+    let expiry = login
+        .expiration_time
+        .parse::<jiff::Timestamp>()
+        .map_err(|_| Failure::Unavailable)?
+        .as_second();
+    let mut received: Vec<_> = login
+        .policies
+        .unwrap_or_default()
+        .iter()
+        .map(|s| format!("policy:{s}"))
+        .chain(
+            login
+                .roles
+                .unwrap_or_default()
+                .iter()
+                .map(|r| format!("role:{}", r.name)),
+        )
+        .collect();
+    received.sort_unstable();
+    if login.kind != "client"
+        || login.global
+        || expiry <= now
+        || expiry > now.saturating_add(300)
+        || received != rights
+        || login.secret.len() != 36
+        || !login.secret.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+    {
+        return Err(Failure::Unavailable);
+    }
+    Ok(Zeroizing::new(login.secret.to_owned()))
+}

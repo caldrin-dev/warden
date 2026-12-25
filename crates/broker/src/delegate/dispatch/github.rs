@@ -265,8 +265,68 @@ async fn verify_node(
     Ok(())
 }
 
+/// An explicitly bound endpoint uses the exact approved path and method.
+/// Payload fields cannot override headers, credentials or the URL.
+fn repository_call(
+    grant: &Use<'_>,
+    data: &[u8],
+    method: &str,
+    path: &str,
+) -> Result<Call, Failure> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Body {
+        query: Vec<(String, String)>,
+        body_b64: String,
+    }
+    let body: Body = serde_json::from_slice(data).map_err(|_| Failure::Invalid)?;
+    if body.query.len() > 128
+        || body.query.iter().any(|(k, _)| {
+            ["access_token", "client_secret", "_method"]
+                .iter()
+                .any(|name| k.eq_ignore_ascii_case(name))
+        })
+    {
+        return Err(Failure::Invalid);
+    }
+    let mut resource = path.to_owned();
+    if !body.query.is_empty() {
+        resource.push('?');
+        resource.push_str(
+            &url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(body.query)
+                .finish(),
+        );
+    }
+    let payload = if body.body_b64.is_empty() {
+        Payload::Empty
+    } else {
+        if matches!(method, "GET" | "HEAD") {
+            return Err(Failure::Invalid);
+        }
+        let raw = STANDARD
+            .decode(body.body_b64)
+            .map_err(|_| Failure::Invalid)?;
+        let json = String::from_utf8(raw).map_err(|_| Failure::Invalid)?;
+        serde_json::from_str::<serde::de::IgnoredAny>(&json).map_err(|_| Failure::Invalid)?;
+        Payload::Json(json)
+    };
+    Ok(Call {
+        repo: grant.entry.intent.repository.clone(),
+        action: grant.entry.intent.action.clone(),
+        method: method.parse().map_err(|_| Failure::Invalid)?,
+        resource,
+        accept: github_http::JSON,
+        payload,
+        binding: Binding::Direct,
+    })
+}
+
 pub(super) async fn execute(grant: &Use<'_>, data: &[u8]) -> Result<Value, Failure> {
-    let call = parse(data)?;
+    let call = match &grant.entry.intent.action {
+        Action::GithubRest { method, path, .. } => repository_call(grant, data, method, path)?,
+        _ => parse(data)?,
+    };
     if call.action != grant.entry.intent.action || call.repo != grant.entry.intent.repository {
         return Err(Failure::Denied);
     }

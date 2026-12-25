@@ -17,6 +17,8 @@ All notable changes to this project are recorded here. The format follows
 - Rehearse a [PostgreSQL import](docs/postgres.md) of broker records and
   1Password policy without changing the running broker or editing vault items.
 
+- Operators can authorize a GitHub repository REST method and path for
+  one controller launch. Callers select ordinary App rights individually.
 - Doctor validates AWS source credentials, role targets and session policy
   structure in Connect without making an AWS request.
 - Controllers can use one approved regional AWS request with a scoped STS
@@ -30,6 +32,10 @@ All notable changes to this project are recorded here. The format follows
   specification or dispatch parameters. Disabled until configured.
 - Use `WARDEN_PROFILE` to run separately enrolled signing agents in parallel
   on one host. Each has its own login, grant records and token cache.
+- Native controllers can combine Nomad policy and role names per launch
+  through JWT login over mutual TLS. Use a restricted job target for
+  filtered status and dispatch, or an API target for the full scoped ACL.
+  Static token items from development are no longer accepted.
 
 ## [0.30.0] - 2026-12-24
 

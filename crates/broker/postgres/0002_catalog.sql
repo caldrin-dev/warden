@@ -20,7 +20,7 @@ CREATE TABLE warden_catalog.entries (
 );
 CREATE TABLE warden_catalog.bindings (
     item_id TEXT NOT NULL REFERENCES warden_catalog.entries(item_id),
-    slot TEXT NOT NULL CHECK (slot IN ('access_key_id','secret_access_key','password','private_key','credential','token','identity_pem')),
+    slot TEXT NOT NULL CHECK (slot IN ('access_key_id','secret_access_key','password','private_key','credential','jwt_key','identity_pem')),
     field_id TEXT NOT NULL CHECK (field_id ~ '^[a-zA-Z0-9_-]+$'),
     field_type TEXT NOT NULL,
     PRIMARY KEY (item_id, slot),
