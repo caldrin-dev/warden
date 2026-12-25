@@ -20,7 +20,16 @@ This is what changes from 0.29.0. If you come from an older version, first read
 [Upgrading to 0.29.0](#upgrading-to-0290). The steps are in [Upgrade the server](#upgrade-the-server)
 and [Upgrade the CLI](#upgrade-the-cli).
 
-- **No migration.** 0.29.0 can open the data again, and the server and the CLI can be upgraded in either
+- **New providers are opt-in.** Upgrade the broker before adding
+  [controller scopes](native-controller.md) or AWS and Nomad items. Retire
+  those scopes and finish or cancel pending operations before a downgrade.
+  Older brokers cannot interpret the new fields. A development Nomad target
+  with a static token needs a new [JWT configuration](1password-items.md#nomad-target).
+- **Separate CLI profiles** require a distinct enrolled signing identity
+  and SSH agent socket for each program. Stop profiled clients before
+  downgrading. An older CLI will ignore `WARDEN_PROFILE` and select the
+  shared login.
+- **No SQLite migration.** 0.29.0 can open the data again, and the server and the CLI can be upgraded in either
   order. Before going back on a machine whose Claude Code plugin loads from Homebrew's folder,
   [switch the account back](agent-usage.md#the-plugin-from-homebrew): 0.29.0 has no such folder, and
   the hooks would stop without a word.

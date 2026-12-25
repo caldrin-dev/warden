@@ -35,9 +35,12 @@ can change their meaning. No access is enabled on upgrade.
 independently enrolled key-signed identities. They reduce accidental grant
 reuse. Same-user access to files and sockets still needs OS isolation.
 
-**2026-12-24, release 0.30.0.** This release holds the changes that the entries after that of 0.29.0
-describe: doctor can ask GitHub whether the Apps and the release protection are set up right, and
-Homebrew installs the Claude Code plugin with the CLI. The ratings are those of the table below.
+**2026-12-24, release 0.30.0.** Operators can delegate additional services
+to trusted controllers. Review the scope of every target and response before
+enabling access. Profiles separate enrolled identities on the CLI, while the
+host remains responsible for isolating them. Doctor can inspect GitHub Apps
+and release protection on request. The PostgreSQL import is a rehearsal and
+leaves the running broker on SQLite.
 
 **2026-12-24, doctor asks GitHub on request.** `warden-server doctor --check-github` finds a GitHub App,
 the agents' or the release one, that covers every repository, a missing signers entry and an

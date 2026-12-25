@@ -12,41 +12,34 @@ All notable changes to this project are recorded here. The format follows
   [Migrate state and credential policy](docs/postgres.md) before startup.
   Connect reads exact credential IDs. Vault metadata no longer controls access.
 
-### Added
-
-- Rehearse a [PostgreSQL import](docs/postgres.md) of broker records and
-  1Password policy without changing the running broker or editing vault items.
-
-- Operators can authorize a GitHub repository REST method and path for
-  one controller launch. Callers select ordinary App rights individually.
-- Doctor validates AWS source credentials, role targets and session policy
-  structure in Connect without making an AWS request.
-- Controllers can use one approved regional AWS request with a scoped STS
-  session. The broker keeps both sets of credentials.
-- Native permission entries can be restricted to a specific session or
-  launch within a project and repository. Controllers can preview combined
-  GitHub permissions, AWS actions and Nomad policy or role names against
-  their operator policy without issuing a grant.
-- Native controllers can request status or dispatch for one configured Nomad
-  job over mutual TLS. The broker keeps the ACL token and accepts no job
-  specification or dispatch parameters. Disabled until configured.
-- Use `WARDEN_PROFILE` to run separately enrolled signing agents in parallel
-  on one host. Each has its own login, grant records and token cache.
-- Native controllers can combine Nomad policy and role names per launch
-  through JWT login over mutual TLS. Use a restricted job target for
-  filtered status and dispatch, or an API target for the full scoped ACL.
-  Static token items from development are no longer accepted.
-
 ## [0.30.0] - 2026-12-24
 
-This release has no migration, and 0.29.0 can open its data again. From a version before 0.29.0, first
-read [Upgrading](https://github.com/caldrin-dev/warden/blob/v0.30.0/docs/upgrading.md).
+This release needs no SQLite migration. Before rolling back, retire any new
+controller scopes and finish or cancel their requests. Older brokers cannot
+interpret the new fields. See [Upgrading](https://github.com/caldrin-dev/warden/blob/v0.30.0/docs/upgrading.md).
 
-**If you use the Claude Code plugin from GitHub,** run `warden setup claude` after upgrading the CLI: with a current
-Claude Code, earlier versions of that command failed, and the plugin stayed at an older version.
+**If you use the Claude Code plugin from GitHub,** run `warden setup claude`
+after upgrading the CLI. With a current Claude Code, earlier versions of
+that command failed and the plugin stayed at an older version.
 
 ### Added
 
+- [Native controllers](https://github.com/caldrin-dev/warden/blob/v0.30.0/docs/native-controller.md)
+  can preview permission combinations and bind rights to one session or
+  launch in a project and repository. Access requires explicit operator policy.
+- Nomad targets exchange a signed JWT over mutual TLS for a short-lived ACL
+  token carrying the requested policies and roles. Choose filtered status and dispatch for one job, or API calls
+  scoped by the cluster ACL. Development items with static tokens are rejected.
+- AWS targets use a scoped STS session for one approved regional request.
+  Doctor checks the source, roles and session policies locally. Service
+  output requires explicit operator opt-in.
+- GitHub operators can authorize individual ordinary App rights on an exact
+  repository REST method and path for one launch.
+- Use `WARDEN_PROFILE` to run separately enrolled signing agents in parallel
+  on one host. Each has its own login, grant records and token cache.
+- Rehearse a [PostgreSQL import](https://github.com/caldrin-dev/warden/blob/v0.30.0/docs/postgres.md)
+  of broker records and 1Password policy without changing the running broker
+  or editing vault items.
 - `warden-server doctor --check-github` asks GitHub, with reads only, whether it accepts the Apps,
   what their installations cover, and whether each release repository lists its key and protects its tags.
   Without the flag, `doctor` says in one more line that it did not ask.
