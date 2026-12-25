@@ -114,6 +114,10 @@ The launcher checks both ends of an established loopback connection and
 restricts one child to that listener. A client can disclose any input
 file or output it receives. Never enroll a credential as an input file.
 Host commands approved outside the sandbox remain outside this boundary.
+An interactive exec approval lets the enrolled tool read up to 1 MiB
+from the operator through a pipe. Treat the command as able to transmit
+that input. Never provide credentials through this channel. Independent
+connections share one tool process and each needs its own broker decision.
 
 The managed launcher additionally trusts its enrolled parent to verify
 the caller, confine its network and close the private socket when the

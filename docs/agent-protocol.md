@@ -708,8 +708,11 @@ For approved streaming logs and exec, use the same proposal and polling
 steps. Choose transport `http` for logs and `web_socket` for exec. Omit
 WebSocket handshake headers in the descriptor. Verify the returned
 commitment against the exact request before connecting.
-For interactive exec append the literal `&stdin=true` to the proposed
-query. This [separate input permission](proxy-operation.md) is visible
+Keep the two handshakes independent. Never forward connection headers
+or WebSocket keys. Only when the host enables interactive exec does the
+launcher append the reserved `&stdin=true` marker to the proposed query.
+Include it in the same position for upfront approval.
+This [separate input permission](proxy-operation.md) is visible
 to the owner. The broker removes the marker before forwarding to Nomad.
 
 Serialize the same `Execute` used for ordinary use, once. Sign an empty
@@ -723,7 +726,8 @@ five seconds. A changed first message ends the stream. Ping and pong
 frames do not restart the timeout or the authorization check.
 
 Expect a text message `{"kind":"head","status":200,"headers":[]}` with
-the projected status and base64 headers, then binary data messages.
+the projected status (200 for logs or 101 for exec) and base64 headers,
+then binary data messages.
 Logs are read-only. Exec uses one complete UTF-8 JSON message per binary
 frame in either direction under the reviewed input and output policy.
 Wait for the head before sending data. Each message is limited to 64 KiB,

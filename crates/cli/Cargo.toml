@@ -41,6 +41,10 @@ zeroize.workspace = true
 # WARDEN_AGENT_KEY environment variable is supported.
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store.workspace = true
+futures-util = { workspace = true, features = ["sink"] }
+rustix = { workspace = true, features = ["event"] }
+tokio-tungstenite.workspace = true
+tokio-stream.workspace = true
 keyring-core.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true

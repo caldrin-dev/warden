@@ -4,11 +4,15 @@
 use std::{
     io::Read,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
+use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use serde::Deserialize;
 use tokio::{net::TcpStream, time::timeout};
 use warden_broker_proto::{
@@ -26,6 +30,9 @@ mod http;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Options {
+    /// Allow bounded input to one approved interactive exec session.
+    #[arg(long, conflicts_with = "managed")]
+    stdin: bool,
     /// Require an enrolled controller and its private launch channel on stdin.
     #[arg(long)]
     managed: bool,
@@ -178,14 +185,14 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
     let mut termination =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
-    let sending = AtomicBool::new(false);
+    let sending = AtomicUsize::new(0);
     let result = tokio::select! {
         biased;
         () = broker.disconnected() => Err(anyhow::anyhow!("controller disconnected")),
         _ = termination.recv() => Err(anyhow::anyhow!("launch terminated")),
         _ = hangup.recv() => Err(anyhow::anyhow!("launch disconnected")),
         _ = tokio::signal::ctrl_c() => Err(anyhow::anyhow!("launch interrupted")),
-        result = supervise(&broker, client, input, args, upfront, &sending) => result,
+        result = supervise(&broker, client, input, args, upfront, &sending,options.stdin) => result,
     };
     let closed = timeout(Duration::from_secs(5), broker.close())
         .await
@@ -195,8 +202,10 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
         (Err(primary), Err(_)) => Err(primary.context("generation close unconfirmed")),
         (outcome, close) => outcome.and(close),
     };
-    if sending.load(Ordering::Acquire) {
-        return result.context("dispatch outcome uncertain, reconcile before retrying");
+    if sending.load(Ordering::Acquire) != 0 {
+        return result
+            .and_then(|()| anyhow::bail!("incomplete stream"))
+            .context("dispatch outcome uncertain, reconcile before retrying");
     }
     result
 }
@@ -206,8 +215,9 @@ struct Generation<'a> {
     end: i64,
     upfront: Option<Reference>,
     started: AtomicBool,
-    sending: &'a AtomicBool,
-    failed: AtomicBool,
+    sending: &'a AtomicUsize,
+    pending: AtomicUsize,
+    stdin: Mutex<Option<tokio::process::ChildStdin>>,
 }
 
 async fn supervise(
@@ -216,7 +226,8 @@ async fn supervise(
     input: PathBuf,
     args: &[String],
     upfront: Option<Request>,
-    sending: &AtomicBool,
+    sending: &AtomicUsize,
+    interactive: bool,
 ) -> Result<()> {
     let registration = broker.register().await?;
     let origin = registration.origin.parse()?;
@@ -228,41 +239,38 @@ async fn supervise(
             Some(request) => Some(broker.approve(&request, end).await?),
             None => None,
         };
+        let mut launch =
+            Launch::spawn(&client, &origin, &input, interactive, |_| args.to_vec()).await?;
         let generation = Generation {
             broker,
             end,
             upfront,
             started: AtomicBool::new(false),
             sending,
-            failed: AtomicBool::new(false),
+            pending: AtomicUsize::new(0),
+            stdin: Mutex::new(launch.child.stdin.take()),
         };
-        let mut launch = Launch::spawn(&client, &origin, &input, |_| args.to_vec()).await?;
         let mut out = launch.child.stdout.take().context("missing stdout")?;
         let mut err = launch.child.stderr.take().context("missing stderr")?;
         let mut stdout = tokio::io::stdout();
         let mut stderr = tokio::io::stderr();
         let drive = async {
+            let tls = launch.tls.clone();
+            let mut active = FuturesUnordered::new();
             let status = loop {
                 let socket = tokio::select! {
                     biased;
+                    Some(result)=active.next(),if !active.is_empty()=>{result?;continue;},
                     exit = launch.child.wait() => break exit?,
-                    result = launch.listener.accept() => result?.0,
+                    result = launch.listener.accept(),if active.len()<8 => result?.0,
                 };
                 if !launch.owns(&socket).await? {
                     continue;
                 }
-                tokio::select! {
-                    biased;
-                    exit = launch.child.wait() => break exit?,
-                    result = serve(&launch.tls, &generation, socket) => result?,
-                }
-                ensure!(
-                    !generation.failed.load(Ordering::Acquire),
-                    "launch operation refused or uncertain"
-                );
+                active.push(serve(&tls, &generation, socket));
             };
             ensure!(
-                status.success() && !generation.failed.load(Ordering::Acquire),
+                status.success() && generation.pending.load(Ordering::Acquire) == 0,
                 "tool failed"
             );
             ensure!(

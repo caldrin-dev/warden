@@ -128,7 +128,7 @@ fn check_descriptors() -> Result<()> {
 pub(super) struct Launch {
     listener: TcpListener,
     child: Child,
-    tls: tls::Endpoint,
+    tls: std::sync::Arc<tls::Endpoint>,
 }
 
 impl Launch {
@@ -136,6 +136,7 @@ impl Launch {
         client: &Path,
         origin: &url::Url,
         input: &Path,
+        interactive: bool,
         args: impl FnOnce(SocketAddr) -> Vec<String>,
     ) -> Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -150,7 +151,11 @@ impl Launch {
             .arg(tls.certificate())
             .arg(client)
             .args(args(local))
-            .stdin(Stdio::null())
+            .stdin(if interactive {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -158,7 +163,7 @@ impl Launch {
         Ok(Self {
             listener,
             child,
-            tls,
+            tls: std::sync::Arc::new(tls),
         })
     }
 
@@ -222,12 +227,12 @@ impl Connection {
         query: impl AsyncFn(u32, Option<i32>, SocketAddr) -> Result<std::process::Output>,
     ) -> Result<bool> {
         let child = query(self.client, None, self.listener).await?;
-        let child_peer = observed_peer(&child, self.client, None, self.listener)?;
+        let child_peers = observed_peers(&child, self.client, None, self.listener)?;
         let fd = Some(self.fd);
         let server = query(self.server, fd, self.listener).await?;
-        let server_peer = observed_peer(&server, self.server, fd, self.listener)?;
-        ensure!(server_peer == self.peer, "connection changed");
-        Ok(child_peer == self.peer)
+        let server_peers = observed_peers(&server, self.server, fd, self.listener)?;
+        ensure!(server_peers.as_slice() == [self.peer], "connection changed");
+        Ok(child_peers.contains(&self.peer))
     }
 }
 
@@ -247,42 +252,53 @@ async fn inspect(pid: u32, fd: Option<i32>, listener: SocketAddr) -> Result<std:
     Ok(timeout(Duration::from_secs(2), cmd.output()).await??)
 }
 
-fn observed_peer(
+fn observed_peers(
     output: &std::process::Output,
     pid: u32,
     fd: Option<i32>,
     listener: SocketAddr,
-) -> Result<SocketAddr> {
+) -> Result<Vec<SocketAddr>> {
     ensure!(
         output.status.success() && output.stderr.is_empty(),
         "socket inspection failed"
     );
     let fields = std::str::from_utf8(&output.stdout)?;
     let mut lines = fields.lines();
-    let process = lines.next();
-    let descriptor = lines
-        .next()
-        .and_then(|s| s.strip_prefix('f')?.parse::<i32>().ok());
     ensure!(
-        process == Some(format!("p{pid}").as_str())
-            && descriptor.is_some_and(|n| n >= 0 && fd.is_none_or(|expected| n == expected)),
+        lines.next() == Some(format!("p{pid}").as_str()),
         "unverified socket owner"
     );
-    let (from, to) = lines
-        .next()
-        .and_then(|s| s.strip_prefix('n')?.split_once("->"))
-        .context("missing socket endpoints")?;
-    let (bound, remote) = if fd.is_some() { (from, to) } else { (to, from) };
-    let peer: SocketAddr = remote.parse()?;
-    ensure!(
-        lines.next().is_none()
-            && bound == listener.to_string()
-            && peer.ip() == listener.ip()
-            && peer.port() != 0
-            && peer != listener,
-        "ambiguous socket endpoints"
-    );
-    Ok(peer)
+    let mut descriptors = std::collections::HashSet::new();
+    let mut peers = Vec::new();
+    while let Some(line) = lines.next() {
+        let descriptor = line
+            .strip_prefix('f')
+            .context("missing descriptor")?
+            .parse::<i32>()?;
+        ensure!(
+            descriptor >= 0
+                && descriptors.insert(descriptor)
+                && fd.is_none_or(|expected| descriptor == expected),
+            "unverified socket descriptor"
+        );
+        let (from, to) = lines
+            .next()
+            .and_then(|s| s.strip_prefix('n')?.split_once("->"))
+            .context("missing socket endpoints")?;
+        let (bound, remote) = if fd.is_some() { (from, to) } else { (to, from) };
+        let peer: SocketAddr = remote.parse()?;
+        ensure!(
+            !peers.contains(&peer)
+                && bound == listener.to_string()
+                && peer.ip() == listener.ip()
+                && peer.port() != 0
+                && peer != listener,
+            "ambiguous socket endpoints"
+        );
+        peers.push(peer);
+    }
+    ensure!(!peers.is_empty(), "missing socket observation");
+    Ok(peers)
 }
 
 pub(super) async fn check() -> Result<()> {
@@ -300,6 +316,7 @@ async fn check_route(route: tls::Route) -> Result<()> {
             Path::new("/usr/bin/curl"),
             &origin,
             Path::new("/dev/null"),
+            false,
             |local| {
                 let mut args = vec![
                     "-q".into(),
@@ -355,6 +372,18 @@ mod tests {
             (0, valid, "warning", server),
             (0, "", "", server),
             (0, "p41\nf5\nnmalformed\n", "", server),
+            (
+                0,
+                "p41\nf5\nn127.0.0.1:9001->127.0.0.1:9000\nf5\nn127.0.0.1:9002->127.0.0.1:9000\n",
+                "",
+                server,
+            ),
+            (
+                0,
+                "p41\nf5\nn127.0.0.1:9002->127.0.0.1:9000\nf6\nn127.0.0.1:9002->127.0.0.1:9000\n",
+                "",
+                server,
+            ),
             (
                 0,
                 "p41\nf5\nn127.0.0.1:9001->127.0.0.1:9000\nf6\n",

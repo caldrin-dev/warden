@@ -42,6 +42,9 @@ permitted output. An interrupted write may already have taken effect.
 Managed profiles also trust the pinned host controller to verify and
 monitor its caller. Closing the controller channel cancels pending work
 and requests a generation close. It cannot undo a dispatched operation.
+Standalone interactive exec additionally trusts the enrolled client
+with bounded operator input after approval. The child never inherits
+the host's terminal descriptor.
 
 **2026-12-25, release 0.33.0.** Opt-in Nomad agent targets expose full API
 responses under owner-approved methods, an exact path and a set of

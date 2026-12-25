@@ -12,8 +12,13 @@ use warden_broker_proto::{
 };
 
 mod controller;
+mod stream;
 
 fn setup(cli: &SignedCli, broker: &HttpsUpstream) -> PathBuf {
+    profile(cli, broker.origin().as_str(), broker.ca_pem().as_bytes())
+}
+
+fn profile(cli: &SignedCli, origin: &str, certificate: &[u8]) -> PathBuf {
     let checkout = cli.root.path().join("checkout");
     fs::create_dir(&checkout).unwrap();
     for args in [
@@ -38,15 +43,31 @@ fn setup(cli: &SignedCli, broker: &HttpsUpstream) -> PathBuf {
     let profile = cli.config_path().parent().unwrap().to_owned();
     fs::create_dir_all(&profile).unwrap();
     let ca = profile.join("ca.pem");
-    fs::write(&ca, broker.ca_pem()).unwrap();
+    fs::write(&ca, certificate).unwrap();
     let public = fs::read_to_string(&cli.public_key).unwrap();
     let (public, _) = public.rsplit_once(' ').unwrap();
-    fs::write(cli.config_path(),format!("server = '{}'\nagent = 'build-agent'\n[ssh_key]\npublic_key = '{public}'\naudience = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n",broker.origin())).unwrap();
+    fs::write(cli.config_path(),format!("server = '{origin}'\nagent = 'build-agent'\n[ssh_key]\npublic_key = '{public}'\naudience = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n")).unwrap();
     fs::write(profile.join("launch.toml"),format!("checkout = '{}'\nproject = '33333333333333333333333333333333'\nrepository = 'example/service'\ntarget = 'cluster'\nbroker_ca = '{}'\n[tools]\ncurl = '/usr/bin/curl'\n",checkout.canonicalize().unwrap().display(),ca.display())).unwrap();
     checkout
 }
 
 fn approved(registration: Register, end: i64, scenario: Scenario) -> String {
+    approval(
+        registration,
+        end,
+        scenario,
+        "/v1/jobs",
+        operation::Transport::Http,
+    )
+}
+
+fn approval(
+    registration: Register,
+    end: i64,
+    scenario: Scenario,
+    path: &str,
+    transport: operation::Transport,
+) -> String {
     let mut scope: Scope = serde_json::from_value(
         serde_json::from_str::<serde_json::Value>(include_str!(
             "../../../../../fuzz/seeds/proxy_operation/nomad"
@@ -77,8 +98,8 @@ fn approved(registration: Register, end: i64, scenario: Scenario) -> String {
     let default_headers = [(&accept, &value)];
     let req = operation::Request {
         method: &hyper::Method::GET,
-        transport: operation::Transport::Http,
-        path_and_query: &"/v1/jobs".parse().unwrap(),
+        transport,
+        path_and_query: &path.parse().unwrap(),
         headers: if scenario == Scenario::RepeatedHeaders {
             &repeated
         } else {
