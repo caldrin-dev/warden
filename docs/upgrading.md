@@ -14,6 +14,13 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading to 0.32.0
+
+From 0.31.0 the existing PostgreSQL schema and catalog still work.
+Filtered Nomad health requests require a dedicated [catalog entry](postgres.md)
+and a separate cluster policy. No grant is created during the upgrade.
+For earlier versions, complete the migration below first.
+
 ## Upgrading to 0.31.0
 
 From 0.30.0 or 0.29.0 at SQLite migration 22, use the
@@ -208,7 +215,7 @@ A missing mapping disables releases for that owner. A malformed mapping
 disables releases for all owners.
 
 Releases through 0.30.0 applied SQLite migrations on startup.
-For 0.31.0 follow the [offline migration](postgres.md) before starting
+When upgrading from SQLite follow the [offline migration](postgres.md) before starting
 the broker. Follow the deployment guide for your setup.
 
 - [Docker](deployment.md#upgrades)

@@ -545,8 +545,8 @@ original publisher when verifying those images.
 Verify it, and pin the digest you verified:
 
 ```sh
-gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.31.0 --owner caldrin-dev
-docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.31.0
+gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.32.0 --owner caldrin-dev
+docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.32.0
 ```
 
 The second command prints the digest.
@@ -600,7 +600,7 @@ name: warden
 
 services:
   warden:
-    image: ghcr.io/caldrin-dev/warden:0.31.0@sha256:<digest>
+    image: ghcr.io/caldrin-dev/warden:0.32.0@sha256:<digest>
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -1153,7 +1153,7 @@ limits which levels the broker can verify.
 Back up and restore automatic approval rules together with the broker database.
 After a restore, review **Access** before reconnecting agents. An older
 backup can restore rules the owner has since removed.
-For 0.31.0, complete the [offline migration](postgres.md) before
+When upgrading from SQLite, complete the [offline migration](postgres.md) before
 starting the new image. Automatic updates cannot perform this transition.
 
 1. Read the [changelog](../CHANGELOG.md) and verify the new digest.
@@ -1286,7 +1286,7 @@ services:
         ipv4_address: 172.31.251.10
 
   warden:
-    image: ghcr.io/caldrin-dev/warden:0.31.0@sha256:<digest>
+    image: ghcr.io/caldrin-dev/warden:0.32.0@sha256:<digest>
     restart: unless-stopped
     # warden's network is the sidecar's: no networks of its own, and the
     # listeners stay on their loopback defaults (127.0.0.1:8080, :8081,
