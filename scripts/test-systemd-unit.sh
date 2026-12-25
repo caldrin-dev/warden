@@ -260,7 +260,7 @@ class StandIn(BaseHTTPRequestHandler):
                 "vault": {"id": "vault1"}, "version": 3,
                 "urls": [{"href": "https://api.example.com"}],
                 "fields": [
-                    {"id": "field1", "type": "CONCEALED", "label": "credential", "value": "synthetic"},
+                    {"id": "field1", "type": "CONCEALED", "label": "credential", "value": "synthetic-credential-value"},
                     {"id": "field2", "type": "STRING", "label": "methods", "value": "POST"},
                 ],
             })

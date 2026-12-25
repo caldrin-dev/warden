@@ -93,7 +93,8 @@ fn read(file: PathBuf) -> Result<Catalog> {
         }
         let count = match entry.kind.as_str() {
             TARGET_TAG if entry.policy.get("mode").is_some_and(|v| v.trim() == "cert") => 0,
-            nomad::TAG | super::super::aws::KEY => 2,
+            nomad::TAG => nomad::CREDENTIALS.len(),
+            super::super::aws::KEY => 2,
             super::super::aws::TARGET => 0,
             _ => 1,
         };

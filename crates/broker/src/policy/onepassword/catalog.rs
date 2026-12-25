@@ -498,7 +498,7 @@ impl OnePasswordConnect {
         Ok(())
     }
 
-    /// Stage the catalog on a private local PostgreSQL socket, without activating it.
+    /// Stage the catalog in PostgreSQL without activating it.
     ///
     /// # Errors
     /// Refuses changed inventories, invalid bindings or an existing catalog.
