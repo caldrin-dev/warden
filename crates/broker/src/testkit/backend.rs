@@ -24,6 +24,7 @@ mod secret_backend;
 /// secrets can be changed at any time, the CA key is generated per backend,
 /// and target or CA lookups can be made to fail as if the backend were down.
 pub struct FakeBackend {
+    nomad: Mutex<HashMap<String, Zeroizing<String>>>,
     targets: Mutex<HashMap<String, (SshTarget, Option<RelayCredential>)>>,
     api_secrets: Mutex<HashMap<String, (ApiSecretPolicy, Zeroizing<String>)>>,
     api_swap: Mutex<Option<(ApiSecretPolicy, Zeroizing<String>)>>,
@@ -65,6 +66,10 @@ pub enum CaState {
 }
 
 impl FakeBackend {
+    pub(super) fn set_nomad(&self, fields: HashMap<String, Zeroizing<String>>) {
+        *self.nomad.lock().unwrap() = fields;
+    }
+
     /// A backend holding [`FakeBackend::pi_target`] and a fresh Ed25519 CA.
     ///
     /// # Panics
@@ -73,6 +78,7 @@ impl FakeBackend {
     pub fn new() -> Self {
         let pi = Self::pi_target();
         Self {
+            nomad: Mutex::default(),
             targets: Mutex::new(HashMap::from([(pi.name.as_str().to_owned(), (pi, None))])),
             api_secrets: Mutex::new(HashMap::new()),
             api_swap: Mutex::new(None),

@@ -132,7 +132,7 @@ impl NomadTarget {
         })
     }
 
-    pub(super) fn parse(
+    pub(crate) fn parse(
         name: &TargetName,
         id: &str,
         job: Option<(TargetName, TargetName)>,
