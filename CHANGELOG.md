@@ -51,6 +51,11 @@ All notable changes to this project are recorded here. The format follows
 - On macOS, `warden doctor --proxy` checks isolated direct and tunneled HTTPS
   with disposable, sandboxed curl processes. No broker credentials are needed.
 
+### Fixed
+
+- A successful Nomad exec can now finish when Nomad omits the zero exit
+  code from its terminal result.
+
 ## [0.33.0] - 2026-12-25
 
 ### Added

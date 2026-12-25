@@ -103,9 +103,35 @@ struct Input {
     tty_size: Option<Size>,
 }
 
+// Serde also accepts positional arrays for derived structs. Require
+// JSON maps before applying defaults, retaining duplicate-field checks.
+#[derive(Serialize)]
+#[serde(transparent)]
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+        struct MapOnly<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for MapOnly<T> {
+            type Value = Object<T>;
+            fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                fmt.write_str("a Nomad JSON object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        deserializer.deserialize_map(MapOnly(std::marker::PhantomData))
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Exit {
+    // Nomad's protobuf JSON omits zero. Output still requires an explicit
+    // terminal result object and rejects unknown fields and null codes.
+    #[serde(default)]
     exit_code: i32,
 }
 
@@ -119,7 +145,7 @@ struct Output {
     #[serde(default)]
     exited: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    result: Option<Exit>,
+    result: Option<Object<Exit>>,
 }
 
 fn input_message(bytes: &[u8], stdin: bool, tty: bool) -> Option<Message> {
@@ -144,7 +170,7 @@ fn output(bytes: &[u8]) -> Option<Output> {
     if bytes.len() > FRAME {
         return None;
     }
-    let message: Output = serde_json::from_slice(bytes).ok()?;
+    let Object(message): Object<Output> = serde_json::from_slice(bytes).ok()?;
     if message.exited != message.result.is_some()
         || (message.exited && (message.stdout.is_some() || message.stderr.is_some()))
         || (message.stdout.is_some() && message.stderr.is_some())

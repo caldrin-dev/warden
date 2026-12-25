@@ -155,6 +155,31 @@ async fn exec_requires_explicit_interactive_permission_before_sending_input() {
 }
 
 #[tokio::test]
+async fn stock_nomad_omits_zero_exit_code_but_requires_the_terminal_result() {
+    // warden-wnic.18: stock Nomad 2.1.1 uses the protobuf JSON zero value.
+    let close = r#"{"stdin":{"close":true}}"#;
+    let (ok, frames) = send(
+        EXEC,
+        Scripted::with_body(101, r#"{"exited":true,"result":{}}"#),
+        close,
+    )
+    .await;
+    assert!(ok);
+    let [
+        Frame::Head { status: 101, .. },
+        Frame::Data(data),
+        Frame::End,
+    ] = frames.as_slice()
+    else {
+        panic!("missing terminal sequence")
+    };
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(data).unwrap(),
+        serde_json::json!({"exited":true,"result":{"exit_code":0}})
+    );
+}
+
+#[tokio::test]
 async fn exec_counts_all_upstream_frames_against_one_mib() {
     // Sixteen valid 64 KiB heartbeat messages consume the entire budget.
     // The tiny normalized output must not make room for a final exit.
@@ -182,6 +207,14 @@ async fn exec_refuses_bad_handshake_conflicting_operations_and_oversize_frames()
     let large = format!("{exit}{}", " ".repeat(65536));
     let input = format!("{close}{}", " ".repeat(65536));
     for (output, data) in [
+        (r#"{"exited":true,"result":[]}"#, close),
+        (r#"{"exited":true,"result":[7]}"#, close),
+        ("[null,null,true,{}]", close),
+        (r#"{"exited":true}"#, close),
+        (r#"{"exited":true,"result":null}"#, close),
+        (r#"{"exited":true,"result":{"other":7}}"#, close),
+        (r#"{"exited":true,"result":{"exit_code":null}}"#, close),
+        (r#"{"result":{}}"#, close),
         (
             r#"{"stdout":{"data":"aGk="},"exited":true,"result":{"exit_code":0}}"#,
             close,

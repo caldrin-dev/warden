@@ -751,6 +751,9 @@ the projected status (200 for logs or 101 for exec) and base64 headers,
 then binary data messages.
 Logs are read-only. Exec uses one complete UTF-8 JSON message per binary
 frame in either direction under the reviewed input and output policy.
+Nomad can omit a zero exit code inside a terminal result. The broker
+normalizes `{"exited":true,"result":{}}` to an explicit `exit_code` of
+zero. An absent result or a lost connection cannot confirm success.
 Wait for the head before sending data. Each message is limited to 64 KiB,
 including the opening message. Data is limited to 1 MiB per direction.
 Only a final text message `{"kind":"end"}` confirms completion. If the
