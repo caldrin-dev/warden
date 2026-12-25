@@ -61,7 +61,13 @@ source. The name is lowercase and must match the installation's response.
 All entries require a project UUID and a repository. Supply
 `repository_id` only for GitHub, fetch and push, with the same ID for every
 entry for that repository. The maximum policy is 1,024 entries and 256 KiB.
-Permission objects are independent.
+Permission objects are independent. Add `session` beside `project` to
+limit one entry to a specific controller-attested session. Add
+`generation` alongside `session` to bind it to one launch. Both are
+distinct lowercase v4 UUIDs. Omit both to share the entry across the
+project and repository. An explicit null is invalid. Every right in a
+request must match the same caller context. The project-wide GitHub
+catalogue excludes session-specific entries.
 
 | Example | Limit |
 | --- | --- |
@@ -80,6 +86,47 @@ GitHub App permissions and Warden's sensitive permissions policy still
 apply. No endpoint returns the installation token. The current controllers
 do not support arbitrary GraphQL, user or installation administration,
 release publishing or interactive SSH forwarding.
+
+## Preview a permission set
+
+A controller can check its operator ceiling without asking for a token.
+Send a JSON object to `POST /v1/delegate/permissions/preview` with the
+usual controller authentication and at most 16 KiB.
+
+```json
+{
+  "project":"33333333-3333-4333-8333-333333333333",
+  "repository":"example/service",
+  "session":"11111111-1111-4111-8111-111111111111",
+  "generation":"22222222-2222-4222-8222-222222222222",
+  "selection":{"kind":"github","rights":["checks:read","issues:read"]}
+}
+```
+
+Use one provider per selection and 1 to 64 distinct, sorted entries.
+Configure a separate permission for each entry. Matching is exact,
+including the AWS resource string. Warden does not interpret an IAM
+wildcard as a match for other resource strings.
+
+| Selection | One operator permission |
+| --- | --- |
+| `{"kind":"github","rights":["checks:read","issues:read"]}` | `{"kind":"github","right":"checks:read"}` |
+| `{"kind":"aws","target":"build","resource":"*","actions":["ec2:DescribeInstances","sts:GetCallerIdentity"]}` | `{"kind":"aws","target":"build","resource":"*","action":"ec2:DescribeInstances"}` |
+| `{"kind":"nomad_acl","target":"cluster","rights":["policy:report","role:deploy"]}` | `{"kind":"nomad_acl","target":"cluster","right":"policy:report"}` |
+
+New names use the same syntax. Bind sensitive rights to **both** session
+and generation. These include all named Nomad policies and roles because
+the cluster can change their meaning, unclassified GitHub permissions,
+and AWS actions other than `sts:GetCallerIdentity` and
+`ec2:DescribeInstances`. AWS selections take exact service actions and
+a commercial ARN or `*`. GitHub takes a single level per permission name.
+
+A successful response contains the policy `revision`, the expanded
+`permissions` and a `sensitive` boolean for the whole set. A missing
+permission denies the entire selection. This checks only the local
+ceiling. It does not contact a provider, establish upstream access,
+authorize an operation or change what the execution endpoints support.
+Never treat this response as a credential.
 
 ## Nomad
 

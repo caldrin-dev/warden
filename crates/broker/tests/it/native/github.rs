@@ -116,6 +116,57 @@ async fn prior_github_usage_limits_http_fetch_and_push_until_the_hour_boundary()
     );
 }
 
+#[tokio::test]
+async fn compound_rights_cannot_be_assembled_across_launches() {
+    let s = Setup::new(&[]).await;
+    let b = &s.b;
+    let mut app = warden_broker::policy::GithubPermissionPolicy::legacy();
+    app.allowed_extras =
+        warden_broker_proto::github_permissions::PermissionSet::parse("checks:read").unwrap();
+    b.backend.set_github_app(Some(
+        warden_broker::testkit::github_app::app_with_permissions(app),
+    ));
+    let action = json!({"kind":"github","method":"GET","path":"/repos/example/service","right":"checks:read,pull_requests:read"});
+    let envelope = intent(b, 41, action, b"");
+    let scope = |name: &str| json!({"project":PROJECT,"repository":REPO,"repository_id":1001,"permission":right(name),"session":envelope["session"],"generation":envelope["generation"]});
+    let mut policy = json!([scope("checks:read"), scope("pull_requests:read")]);
+    let name = DelegateName::try_from("controller".to_owned()).unwrap();
+    let replace = async |v: Value| {
+        delegate::configure(
+            &b.state().pool,
+            &b.state().audit,
+            &name,
+            &serde_json::to_vec(&v).unwrap(),
+            b.clock.now(),
+        )
+        .await
+    };
+    let mut detached = policy.clone();
+    detached[1].as_object_mut().unwrap().remove("session");
+    assert!(replace(detached).await.is_err());
+    for field in ["session", "generation"] {
+        let mut bad = policy.clone();
+        bad[1][field] = Value::Null;
+        assert!(replace(bad).await.is_err());
+        let mut separate = policy.clone();
+        separate[1][field] = json!(super::OTHER);
+        replace(separate).await.unwrap();
+        assert_eq!(b.api_post_json(&s.key, CREATE, &envelope).await.status, 403);
+    }
+    policy[0].as_object_mut().unwrap().remove("generation");
+    replace(policy).await.unwrap();
+    super::request(b, &s.key, &envelope).await;
+    let catalogue = b
+        .api_post_json(
+            &s.key,
+            "/v1/delegate/github/permissions",
+            &json!({"project":PROJECT,"repository":REPO}),
+        )
+        .await;
+    assert_eq!(catalogue.status, 403);
+    assert!(s.upstream.received().is_empty());
+}
+
 fn graph(query: &str, variables: Value) -> Value {
     let mut doc = json!({"query":query});
     doc["variables"] = variables;

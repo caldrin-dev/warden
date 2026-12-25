@@ -9,16 +9,27 @@ use warden_broker_proto::{
     release::RepoName,
 };
 
+mod provider;
 use super::Failure;
 use super::intent::{self, Action, Intent};
 use crate::AppState;
 use crate::audit::{AuditEvent, AuditLog};
 use crate::policy::GithubPermissionPolicy;
 use crate::requests::{StoredEntries, begin, revocation::commit_with_entries};
+pub(super) use provider::preview;
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Permission {
+    Aws {
+        target: TargetName,
+        action: String,
+        resource: String,
+    },
+    NomadAcl {
+        target: TargetName,
+        right: String,
+    },
     Nomad {
         request: intent::NomadRequest,
     },
@@ -47,7 +58,24 @@ struct Scope {
     repository: RepoName,
     #[serde(skip_serializing_if = "Option::is_none")]
     repository_id: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_id"
+    )]
+    session: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_id"
+    )]
+    generation: Option<String>,
     permission: Permission,
+}
+
+// An explicit null must never silently turn a narrow scope into a shared one.
+fn present_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
 }
 
 impl Scope {
@@ -55,6 +83,8 @@ impl Scope {
         let needs_id = match self.permission {
             Permission::Github { .. } | Permission::Fetch {} | Permission::Push { .. } => true,
             Permission::Nomad { .. }
+            | Permission::Aws { .. }
+            | Permission::NomadAcl { .. }
             | Permission::Api { .. }
             | Permission::Ssh { .. }
             | Permission::Commit {} => false,
@@ -63,13 +93,27 @@ impl Scope {
             return false;
         }
         intent::uuid(&self.project)
+            && self
+                .session
+                .as_ref()
+                .is_none_or(|s| intent::uuid(s) && s != &self.project)
+            && self.generation.as_ref().is_none_or(|g| {
+                intent::uuid(g)
+                    && g != &self.project
+                    && self.session.as_ref().is_some_and(|s| s != g)
+            })
             && !self
                 .repository
                 .as_str()
                 .bytes()
                 .any(|b| b.is_ascii_uppercase())
             && match &self.permission {
-                Permission::Github { right } => intent::level(right).is_some(),
+                Permission::Github { .. }
+                | Permission::Aws { .. }
+                | Permission::NomadAcl { .. } => self
+                    .permission
+                    .risk()
+                    .is_some_and(|sensitive| !sensitive || self.generation.is_some()),
                 Permission::Api { method, prefix, .. } => {
                     intent::method(method) && intent::path(prefix)
                 }
@@ -89,7 +133,25 @@ impl Scope {
     }
 
     fn applies(&self, request: &Intent) -> bool {
-        self.project == request.project && self.repository == request.repository
+        self.matches(
+            &request.project,
+            &request.repository,
+            &request.session,
+            &request.generation,
+        )
+    }
+
+    fn matches(
+        &self,
+        project: &str,
+        repository: &RepoName,
+        session: &str,
+        generation: &str,
+    ) -> bool {
+        self.project == project
+            && &self.repository == repository
+            && self.session.as_deref().is_none_or(|s| s == session)
+            && self.generation.as_deref().is_none_or(|g| g == generation)
     }
 }
 
@@ -207,14 +269,18 @@ pub(super) async fn check(
     Ok(authorized(state, name, request).await?.0)
 }
 
+async fn current(state: &AppState, name: &DelegateName) -> Result<(i64, Vec<Scope>), Failure> {
+    let (revision,raw):(i64,String)=sqlx::query_as("SELECT revision,policy FROM delegate_limits l JOIN delegates d ON d.name=l.delegate WHERE l.delegate=$1 AND d.revoked IS NULL")
+        .bind(name.as_str()).fetch_optional(&state.pool).await?.ok_or(Failure::Denied)?;
+    Ok((revision, parse(raw.as_bytes()).ok_or(Failure::Unavailable)?))
+}
+
 pub(super) async fn authorized(
     state: &AppState,
     name: &DelegateName,
     request: &Intent,
 ) -> Result<(i64, Option<u64>), Failure> {
-    let (revision,raw):(i64,String)=sqlx::query_as("SELECT revision,policy FROM delegate_limits l JOIN delegates d ON d.name=l.delegate WHERE l.delegate=$1 AND d.revoked IS NULL")
-        .bind(name.as_str()).fetch_optional(&state.pool).await?.ok_or(Failure::Denied)?;
-    let scopes = parse(raw.as_bytes()).ok_or(Failure::Unavailable)?;
+    let (revision, scopes) = current(state, name).await?;
     // parse ensures all scopes for a repository agree on its immutable ID.
     let matching = scopes.iter().filter(|s| s.applies(request));
     let require = |covers: &dyn Fn(&Permission) -> bool| {
@@ -274,7 +340,11 @@ pub(super) async fn github_scope(
     let mut rights = std::collections::BTreeSet::new();
     let mut id = None;
     for entry in parse(raw.as_bytes()).ok_or(Failure::Unavailable)? {
-        if entry.project == project && entry.repository == *repo && entry.repository_id.is_some() {
+        if entry.session.is_none()
+            && entry.project == project
+            && entry.repository == *repo
+            && entry.repository_id.is_some()
+        {
             id = entry.repository_id;
             if let Permission::Github { right } = entry.permission {
                 rights.insert(right);

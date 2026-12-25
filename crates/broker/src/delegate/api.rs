@@ -36,6 +36,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/delegate/requests", get(pending))
         .route("/v1/delegate/native", post(create))
         .route("/v1/delegate/classify", post(classify))
+        .route("/v1/delegate/permissions/preview", post(preview))
         .route("/v1/delegate/github/permissions", post(permissions))
         .route("/v1/delegate/native/{nonce}", get(status))
         .layer(Extension(BodyBudget::new(8 * 1024 * 1024)))
@@ -70,6 +71,16 @@ async fn pending(
     State(s): State<AppState>,
 ) -> Result<Json<Value>, Failure> {
     Ok(Json(json!({"requests":requests::pending(&s,&name).await?})))
+}
+
+async fn preview(
+    AuthedDelegate(name): AuthedDelegate,
+    State(s): State<AppState>,
+    Extension(b): Extension<BodyBudget>,
+    request: Request,
+) -> Result<Json<Value>, Failure> {
+    let (data, _permit) = body(&b, request, 16384).await?;
+    Ok(Json(super::limit::preview(&s, &name, &data).await?))
 }
 
 async fn permissions(

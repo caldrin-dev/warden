@@ -183,6 +183,12 @@ defends against it.
 
 ## Approval binding
 
+The [permission preview](native-controller.md#preview-a-permission-set)
+reveals whether an authenticated controller's own policy covers a set
+for a claimed session. Only the controller can attest that session.
+A preview is advisory. Enforcement checks the current policy at use.
+Sensitive preview entries must name an exact launch.
+
 The design called for a WebAuthn challenge derived from the hash of the exact
 request plus the chosen window. webauthn-rs generates and verifies the
 challenge itself and uses RustCrypto for passkey cryptography. warden binds the
