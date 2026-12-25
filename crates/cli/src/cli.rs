@@ -103,6 +103,10 @@ pub(crate) enum Cmd {
     /// failed, otherwise 0, listing what could not be checked and how to check
     /// it by hand.
     Doctor {
+        /// Test a local sandboxed HTTP client in isolation, without contacting the broker.
+        #[cfg(target_os = "macos")]
+        #[arg(long, conflicts_with = "strict")]
+        proxy: bool,
         /// Exit 7 when nothing failed but some check could not run.
         #[arg(long)]
         strict: bool,

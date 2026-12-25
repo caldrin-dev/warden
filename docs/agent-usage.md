@@ -334,6 +334,15 @@ the agent must run on one of the owner's (untagged) devices.
 `warden doctor` checks this machine's setup and says what to fix: see
 [Checking an agent machine](configuration.md#checking-an-agent-machine).
 
+On macOS, `warden doctor --proxy` runs a separate local isolation check.
+It starts a single sandboxed system curl process and verifies the peer of
+an established loopback connection before replying. It also checks that
+another process with the same user ID cannot use that connection's listener.
+The check requires the ability to start a sandbox and inspect the two
+processes' sockets. A nested sandbox can prevent either operation.
+No broker, grant, provider or model connection is involved. This check
+does not certify a whole session or grant access to a provider.
+
 The server URL must be `https://`, or plain `http://` to a loopback address.
 On a machine other people use, do not combine a loopback `http://` URL with a
 bearer key: the CLI sends the key with every call, and cannot tell the broker
