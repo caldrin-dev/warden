@@ -21,6 +21,11 @@ targets keep their existing permissions. Enroll a dedicated
 [agent-api target](1password-items.md#nomad-target) to enable owner-approved
 Nomad API grants.
 
+Version 0.32.x rejects agent-api items. Before returning to 0.32.x after
+enrollment, retire the associated grants and recurring rules, remove the
+agent-api target and replace the catalog and its pin using the current
+broker tools. Keep a matching backup of the database and private volume.
+
 ## Upgrading to 0.32.0
 
 From 0.31.0 the existing PostgreSQL schema and catalog still work.
