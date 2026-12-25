@@ -45,6 +45,33 @@ async fn management_is_neither_an_agent_offer_nor_a_controller_target() {
 }
 
 #[tokio::test]
+async fn batch_checks_read_each_nomad_identity_once_even_on_conflict() {
+    let item = management().await;
+    let (_, mut health) = health_fixture().await;
+    health["id"] = json!("other");
+    health["title"] = json!("health");
+    let (server, backend) = with_items(&[&item, &health]).await;
+    for expected in [1, 2] {
+        if expected == 1 {
+            assert!(backend.list_api_secrets().await.unwrap().is_empty());
+        } else {
+            assert_eq!(backend.probe_items().await.problems.len(), 2);
+        }
+        let requests = server.received_requests().await.unwrap();
+        for suffix in ["/items/nomad1", "/items/other"] {
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|r| r.url.path().ends_with(suffix))
+                    .count(),
+                expected,
+                "{suffix}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn management_requires_isolated_keys_audience_and_auth_method() {
     let item = management().await;
     let (_, mut health) = health_fixture().await;

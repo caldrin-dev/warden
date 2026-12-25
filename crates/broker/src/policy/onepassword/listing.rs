@@ -82,19 +82,17 @@ impl OnePasswordConnect {
         let api = super::with_tag(&items, API_TAG)?;
         let mut hidden = std::collections::BTreeSet::new();
         let mut seen = std::collections::BTreeSet::new();
+        let mut nomad = self.nomad_batch(&items).await?;
         for summary in super::with_tag(&items, super::nomad::TAG)? {
             if !seen.insert(summary.title.clone()) {
                 hidden.insert(summary.title);
                 continue;
             }
-            let (Ok(name), Ok(target_name)) = (summary.title.parse(), summary.title.parse()) else {
+            let Ok(name) = summary.title.parse() else {
                 continue;
             };
-            let Some(super::nomad::Item::Client(target)) = kept(
-                &summary.title,
-                self.read_nomad_item(&target_name, &summary.id, &items)
-                    .await,
-            )?
+            let Some(super::nomad::Item::Client(target)) =
+                kept(&summary.title, nomad.take(&summary.id))?
             else {
                 hidden.insert(summary.title);
                 continue;

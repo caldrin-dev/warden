@@ -16,10 +16,7 @@ impl OnePasswordConnect {
         let nomad = titled_among(&items, nomad::TAG, name.as_str(), "a Nomad target")?;
         let unknown = || PolicyError::UnknownSecret(name.to_string());
         if let Some(summary) = nomad {
-            let target_name = name.to_string().parse().map_err(|_| unknown())?;
-            let nomad::Item::Client(target) = self
-                .read_nomad_item(&target_name, &summary.id, &items)
-                .await?
+            let nomad::Item::Client(target) = self.nomad_batch(&items).await?.take(&summary.id)?
             else {
                 return Err(unknown());
             };

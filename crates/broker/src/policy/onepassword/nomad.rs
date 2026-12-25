@@ -1,5 +1,6 @@
 use super::{OnePasswordConnect, PolicyError, TargetName, titled_among};
 use crate::policy::{NomadManagement, NomadTarget, digest_parts};
+use std::collections::BTreeMap;
 
 pub(super) const POLICY_FIELDS: &[&str] = &[
     "origin",
@@ -21,42 +22,30 @@ pub(super) enum Item {
     Management(NomadManagement),
 }
 
-impl OnePasswordConnect {
-    pub(super) async fn read_management(
-        &self,
-        name: &TargetName,
-    ) -> Result<NomadManagement, PolicyError> {
-        let items = self.summaries().await?;
-        let summary = titled_among(&items, TAG, name.as_str(), "a Nomad target")?
-            .ok_or_else(|| PolicyError::NotFound(name.to_string()))?;
-        let Item::Management(management) = self.read_nomad_item(name, &summary.id, &items).await?
-        else {
-            return Err(PolicyError::NotFound(name.to_string()));
-        };
-        Ok(management)
+// Each batch owns its parsed credentials and dies with the lookup. Never
+// cache across authorizations, even when catalog metadata has not changed.
+#[derive(Default)]
+pub(super) struct Batch(BTreeMap<String, Result<Item, PolicyError>>);
+
+impl Batch {
+    pub(super) fn take(&mut self, id: &str) -> Result<Item, PolicyError> {
+        self.0
+            .remove(id)
+            .ok_or_else(|| PolicyError::Unavailable("inconsistent Nomad inventory".into()))?
     }
 
-    // Connect can rotate either credential after enrollment. Recheck both
-    // sides whenever returning a target, including legacy client lookups.
-    pub(super) async fn read_nomad_item(
-        &self,
-        name: &TargetName,
-        id: &str,
-        items: &[super::ItemSummary],
-    ) -> Result<Item, PolicyError> {
-        let item = self.parse_nomad_item(name, id).await?;
-        let invalid = || {
-            super::invalid(
-                name.as_str(),
-                "management",
-                "require a dedicated Nomad identity",
-            )
-        };
-        let target = match &item {
+    fn check(&self, name: &str, id: &str, items: &[super::ItemSummary]) -> Result<(), PolicyError> {
+        let item = self
+            .0
+            .get(id)
+            .ok_or_else(|| PolicyError::Unavailable("missing Nomad inventory entry".into()))?
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let invalid = || super::invalid(name, "management", "require a dedicated Nomad identity");
+        let target = match item {
             Item::Management(NomadManagement(target)) => {
                 if target.keys[0] == target.keys[1]
-                    || titled_among(items, super::API_TAG, name.as_str(), "an API secret")?
-                        .is_some()
+                    || titled_among(items, super::API_TAG, name, "an API secret")?.is_some()
                 {
                     return Err(invalid());
                 }
@@ -64,16 +53,12 @@ impl OnePasswordConnect {
             }
             Item::Client(target) => target,
         };
-        for other in super::with_tag(items, TAG)? {
-            if other.id == id {
-                if other.title != name.as_str() {
-                    return Err(invalid());
-                }
+        for (peer_id, peer) in &self.0 {
+            if peer_id == id {
                 continue;
             }
-            let peer = other.title.parse().map_err(|_| invalid())?;
-            let peer = match self.parse_nomad_item(&peer, &other.id).await? {
-                Item::Client(_) if matches!(&item, Item::Client(_)) => continue,
+            let peer = match peer.as_ref().map_err(Clone::clone)? {
+                Item::Client(_) if matches!(item, Item::Client(_)) => continue,
                 Item::Client(t) | Item::Management(NomadManagement(t)) => t,
             };
             if peer.audience == target.audience
@@ -83,14 +68,68 @@ impl OnePasswordConnect {
                 return Err(invalid());
             }
         }
-        Ok(item)
+        Ok(())
+    }
+}
+
+impl OnePasswordConnect {
+    pub(super) async fn read_management(
+        &self,
+        name: &TargetName,
+    ) -> Result<NomadManagement, PolicyError> {
+        let items = self.summaries().await?;
+        let summary = titled_among(&items, TAG, name.as_str(), "a Nomad target")?
+            .ok_or_else(|| PolicyError::NotFound(name.to_string()))?;
+        let Item::Management(management) = self.nomad_batch(&items).await?.take(&summary.id)?
+        else {
+            return Err(PolicyError::NotFound(name.to_string()));
+        };
+        Ok(management)
+    }
+
+    // Connect can rotate either credential after enrollment. Recheck both
+    // sides whenever returning a target, including legacy client lookups.
+    pub(super) async fn nomad_batch(
+        &self,
+        items: &[super::ItemSummary],
+    ) -> Result<Batch, PolicyError> {
+        let summaries = super::with_tag(items, TAG)?;
+        let mut batch = Batch::default();
+        for summary in &summaries {
+            if batch.0.contains_key(&summary.id) {
+                return Err(PolicyError::Unavailable(
+                    "duplicate Nomad inventory ID".into(),
+                ));
+            }
+            let entry = match TargetName::try_from(summary.title.clone()) {
+                Ok(name) => self.parse_nomad_item(&name, &summary.id).await,
+                Err(_) => Err(super::invalid(
+                    &summary.title.escape_debug().to_string(),
+                    "title",
+                    "invalid Nomad target",
+                )),
+            };
+            batch.0.insert(summary.id.clone(), entry);
+        }
+        // Evaluate the whole snapshot before removing any conflicted identity.
+        let conflicts: Vec<_> = summaries
+            .iter()
+            .filter_map(|s| {
+                batch
+                    .check(&s.title, &s.id, items)
+                    .err()
+                    .map(|e| (s.id.clone(), Err(e)))
+            })
+            .collect();
+        batch.0.extend(conflicts);
+        Ok(batch)
     }
 
     pub(super) async fn read_nomad(&self, name: &TargetName) -> Result<NomadTarget, PolicyError> {
         let items = self.summaries().await?;
         let summary = titled_among(&items, TAG, name.as_str(), "a Nomad target")?
             .ok_or_else(|| PolicyError::NotFound(name.to_string()))?;
-        let Item::Client(target) = self.read_nomad_item(name, &summary.id, &items).await? else {
+        let Item::Client(target) = self.nomad_batch(&items).await?.take(&summary.id)? else {
             return Err(PolicyError::NotFound(name.to_string()));
         };
         if target.health_policy.is_some() || target.agent_api {

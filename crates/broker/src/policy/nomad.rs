@@ -18,6 +18,12 @@ pub(super) const API_PREFIX: &str = "/warden/nomad/acl/";
 pub struct NomadManagement(pub(super) NomadTarget);
 
 impl NomadManagement {
+    /// Canonical HTTPS origin without a trailing slash, for the launch policy.
+    #[must_use]
+    pub fn origin(&self) -> String {
+        self.0.origin.origin().ascii_serialization()
+    }
+
     /// Approval commitment including the target's issuer, mTLS identity and mode.
     #[must_use]
     pub fn destination(&self) -> &str {
