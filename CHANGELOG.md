@@ -10,11 +10,11 @@ All notable changes to this project are recorded here. The format follows
 
 - Doctor checks that a reserved Nomad management identity has dedicated
   keys, audience and auth method. Agent and controller grants cannot use it.
-- On macOS, `warden doctor --proxy` checks isolated loopback access with
-  a disposable, sandboxed curl process. The check uses no credentials.
 - Record owner passkey decisions and single-use proxy operations in
   PostgreSQL. Existing installations need the [operation
   tables](docs/postgres.md#proxy-operation-records) before enabling access.
+- On macOS, `warden doctor --proxy` checks isolated direct and tunneled HTTPS
+  with disposable, sandboxed curl processes. No broker credentials are needed.
 
 ## [0.33.0] - 2026-12-25
 

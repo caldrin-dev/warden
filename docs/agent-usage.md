@@ -335,8 +335,10 @@ the agent must run on one of the owner's (untagged) devices.
 [Checking an agent machine](configuration.md#checking-an-agent-machine).
 
 On macOS, `warden doctor --proxy` runs a separate local isolation check.
-It starts a single sandboxed system curl process and verifies the peer of
-an established loopback connection before replying. It also checks that
+It starts two isolated system curl processes, one connecting to an HTTPS
+loopback address and one using the original URL through HTTP CONNECT.
+Each trusts only its own temporary certificate authority for this check.
+Warden verifies socket ownership before accepting TLS. It also checks that
 another process with the same user ID cannot use that connection's listener.
 The check requires the ability to start a sandbox and inspect the two
 processes' sockets. A nested sandbox can prevent either operation.

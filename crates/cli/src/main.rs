@@ -268,7 +268,7 @@ async fn run(cmd: Cmd) -> Result<()> {
         #[cfg(target_os = "macos")]
         Cmd::Doctor { proxy: true, .. } => {
             launch::check().await?;
-            print!("local proxy check passed for a single sandboxed curl process\n");
+            print!("local proxy check passed for direct and tunneled sandboxed HTTPS\n");
             Ok(())
         }
         Cmd::Doctor { strict, .. } => {
