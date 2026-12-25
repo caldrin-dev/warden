@@ -14,7 +14,7 @@ pub struct Guard<'a> {
     live: &'a (dyn Fn() -> BoxFuture<'a, Option<Scope>> + Sync),
 }
 
-impl Guard<'_> {
+impl<'a> Guard<'a> {
     #[must_use]
     pub fn scope(&self) -> &Scope {
         self.op.scope()
@@ -31,6 +31,14 @@ impl Guard<'_> {
     /// A closed generation, revoked principal, expired dispatch window or
     /// unavailable broker state prevents sending.
     pub async fn before_send(self) -> Result<(), Error> {
+        self.check_live().await
+    }
+
+    pub(super) fn state(&self) -> &'a crate::AppState {
+        self.ledger.0
+    }
+
+    pub(super) async fn check_live(&self) -> Result<(), Error> {
         let current = timeout(Duration::from_secs(1), (self.live)())
             .await
             .map_err(|_| Error::Unavailable)?;

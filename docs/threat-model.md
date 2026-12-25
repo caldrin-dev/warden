@@ -153,6 +153,12 @@ also prevent reuse outside that inventory, including withdrawn credentials
 that remain trusted by the cluster. A valid local item does not establish
 the cluster's token lifetime or binding policy.
 
+A management JWT authorizes a local token with cluster-wide privileges.
+The adapter verifies type, locality and an issuance-to-expiration interval
+of at most two minutes. A management operation can execute code, create
+other credentials or replace the broker. Expiry and revocation cannot undo
+those effects. Treat unknown operations as privileged, even for a GET.
+
 Agent API grants authorize repeated calls to an exact Nomad path with the
 selected methods and ACL names. Query parameters, including namespace, and
 payloads can vary. The named ACLs must enforce the resource boundary.

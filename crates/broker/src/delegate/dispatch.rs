@@ -11,7 +11,7 @@ pub(super) mod aws;
 mod git;
 mod github;
 mod nomad;
-pub(crate) use nomad::{agent_login, read_health};
+pub(crate) use nomad::{agent_login, management_login, read_health};
 mod ssh;
 pub(super) use github::classify;
 use serde::Deserialize;

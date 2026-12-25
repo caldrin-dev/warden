@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 pub(super) const API_PREFIX: &str = "/warden/nomad/acl/";
 
 /// An isolated management target. No API grant or controller accepts this type.
-pub struct NomadManagement(pub(super) NomadTarget);
+pub struct NomadManagement(pub(crate) NomadTarget);
 
 impl NomadManagement {
     /// Canonical HTTPS origin without a trailing slash, for the launch policy.

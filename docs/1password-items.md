@@ -223,9 +223,14 @@ may serve either role in another Nomad item. Warden repeats these checks
 when resolving client credentials. An unreadable Nomad peer prevents
 resolution. Doctor reports both sides of a conflict. A matching API secret
 title is ambiguous.
-This check performs no login. Agent grants and controller permissions cannot
+Doctor performs no login. Agent grants and controller permissions cannot
 select this identity. Leave it unenrolled until the owner approval path is
-available. The following client-token setup applies only to the other modes.
+available. For management alone, restrict the JWT method to this signer,
+issuer `warden`, RS256 and the dedicated audience. Map the scalar claim
+`authority` to `authority`. The only binding must select
+`value.authority == "management"` with `BindType` of `management`. Require
+local tokens and a maximum TTL of two minutes. The following client-token
+setup applies only to the other modes.
 
 Give agent-api its own key, audience and auth method. The signed assertion
 includes the list `rights` and one scalar claim per entry at its zero-based

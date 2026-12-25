@@ -13,6 +13,10 @@ All notable changes to this project are recorded here. The format follows
 - A trusted launcher can register and retire a signed, project-bound
   generation. Registration grants no provider access. Existing PostgreSQL
   installations need the [launcher tables](docs/postgres.md#trusted-launchers).
+- A consumed owner approval can authorize a broker-only Nomad management
+  exchange. The adapter limits local tokens to two minutes and withholds
+  credentials and response bodies.
+
 - Record owner passkey decisions and single-use proxy operations in
   PostgreSQL. Existing installations need the [operation
   tables](docs/postgres.md#proxy-operation-records) before enabling access.

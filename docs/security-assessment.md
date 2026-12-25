@@ -6,7 +6,11 @@ keys with the active Nomad peers it can read, including when the requested
 identity is a client. This detects reuse after rotation on the next lookup.
 Connect reads are separate, so a concurrent change can escape that check.
 Client identities are not compared with each other. Management stays outside
-controller and agent grants. Validation grants no new cluster access.
+controller and agent grants. A consumed owner decision lets the broker's
+Nomad adapter exchange a signed assertion for a local management token.
+It checks the token lifetime and revalidates the target before forwarding.
+The cluster can persist changes beyond token expiry. No external launch
+route is enabled by the adapter itself.
 
 **2026-12-25, unreleased.** The standalone launcher trusts an enrolled
 host supervisor and dedicated signing socket. Isolate both from the tool
