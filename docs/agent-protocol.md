@@ -23,8 +23,8 @@ device authentication. It does not follow redirects or retry a dispatch.
 | `/v1/launch/use` | `operation_b64`, `request` | 200 with filtered provider `status`, `headers`, `body_b64` |
 | `/v1/launch/close` | `generation` | 204 |
 
-All IDs are 32 lower-case hexadecimal characters. The launcher creates
-fresh session and generation IDs. `operation_b64` is the canonical
+All IDs are 32 lower-case hexadecimal characters. The standalone launcher
+creates fresh session and generation IDs. `operation_b64` is the canonical
 [operation](proxy-operation.md) in standard padded base64. Only
 `approved` enables use. Poll on `pending`. Stop on `expired`, `denied`,
 `cancelled`, `revoked`, `uncertain`, `completed` or an unknown status.
@@ -76,6 +76,37 @@ Contents:
 8. [A worked client in POSIX shell](#8-a-worked-client-in-posix-shell)
 9. [Where to keep the signing key](#9-where-to-keep-the-signing-key)
 10. [Security notes](#10-security-notes)
+
+## Controller channel
+
+An enrolled macOS controller starts `warden launch --managed` directly.
+Create a private Unix stream socket pair and pass one end as Warden's
+standard input. Close the local duplicate. Within five seconds, write a
+four-byte big-endian unsigned length and that many bytes of UTF-8 JSON,
+at most 2 MiB. Supply exactly one frame. For example,
+
+```json
+{"session":"11111111111111111111111111111111","generation":"22222222222222222222222222222222","project":"33333333333333333333333333333333"}
+```
+
+The controller derives all three distinct IDs from its verified launch
+and trusted configuration. The project must match the Warden enrollment.
+An optional `operation` field contains the same bounded request object
+as `/v1/launch/create` for approval before tool startup. A managed launch
+refuses a separate `--operation` file.
+
+Warden verifies the socket peer's UID and parent PID, checks the parent
+executable path and registers a fresh command generation. The signed
+session ID is the first 16 bytes of SHA-256, encoded as lower-case hex,
+over ASCII `warden.controller.v1`, one NUL byte, then the ASCII project,
+session and generation IDs in that order. This groups commands under one
+controller generation while keeping their approvals independent.
+
+Keep the other socket end open and silent until Warden exits. Close it
+immediately if the caller disconnects, loses its scope or ends its launch.
+EOF, further data or a socket error interrupts the command. Warden still
+attempts to close the broker generation. Reconcile uncertain outcomes
+before requesting another operation.
 
 ## Trusted device authentication
 

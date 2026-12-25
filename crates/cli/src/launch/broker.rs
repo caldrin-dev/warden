@@ -19,6 +19,7 @@ use warden_broker_proto::{
 };
 use zeroize::Zeroizing;
 
+use super::supervisor::controller::Channel;
 use crate::{config::Config, sign::Signer, unix_now};
 
 pub(super) struct Broker {
@@ -26,11 +27,17 @@ pub(super) struct Broker {
     server: Url,
     signer: Signer,
     agent: AgentName,
+    controller: Option<Channel>,
     pub(super) registration: Register,
 }
 
 impl Broker {
-    pub(super) fn new(config: &Config, registration: Register, ca: Option<&[u8]>) -> Result<Self> {
+    pub(super) fn new(
+        config: &Config,
+        registration: Register,
+        ca: Option<&[u8]>,
+        controller: Option<Channel>,
+    ) -> Result<Self> {
         ensure!(
             !config.device && config.server.scheme() == "https",
             "signed launcher over HTTPS required"
@@ -56,8 +63,17 @@ impl Broker {
             server: config.server.clone(),
             signer,
             agent: config.agent.clone(),
+            controller,
             registration,
         })
+    }
+
+    pub(super) async fn disconnected(&self) {
+        if let Some(channel) = &self.controller {
+            channel.disconnected().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
     }
 
     async fn post(&self, path: &str, body: &impl Serialize) -> Result<reqwest::Response> {
@@ -69,6 +85,11 @@ impl Broker {
             .header("content-type", "application/json");
         for (name, value) in signed {
             req = req.header(name, value);
+        }
+        if path != "/v1/launch/close"
+            && let Some(channel) = &self.controller
+        {
+            channel.check()?;
         }
         let response = req
             .body(bytes)

@@ -418,6 +418,27 @@ If a connection fails after dispatch, reconcile against provider state
 before requesting any further change. Closing the launch cannot recall
 an operation the provider already received.
 
+### Managed launcher
+
+An optional host controller can launch the same isolated tool. Use a
+dedicated profile with the standalone settings above and an absolute
+canonical `controller` path before `[tools]` in `launch.toml`. Only this
+mode accepts that profile. Keep the controller executable, configuration
+and signing socket outside the caller's reach.
+
+The controller starts Warden directly from the enrolled checkout with
+`warden launch --managed --goal <goal> [--input <file>] -- <tool> [args...]`
+and the [controller channel](agent-protocol.md#controller-channel) on
+standard input. Use canonical absolute file paths in tool arguments.
+To request approval up front the controller includes the exact request
+in the channel. Without that request, the broker asks on demand.
+The controller cannot approve requests or override the broker's decision.
+
+Enable the integration only for a confined caller whose identity, project,
+input access and connection the controller can verify for the full command.
+The controller must deny direct provider access and stop the launch on
+failure. Installing a command wrapper alone leaves other paths open.
+
 ### Parallel programs on one host
 
 Use a separate **enrolled agent and signing key** per program that needs

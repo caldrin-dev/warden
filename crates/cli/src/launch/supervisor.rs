@@ -21,10 +21,14 @@ use crate::{config, unix_now};
 
 use super::{Launch, broker::Broker, tls::Route};
 
+pub(super) mod controller;
 mod http;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Options {
+    /// Require an enrolled controller and its private launch channel on stdin.
+    #[arg(long)]
+    managed: bool,
     /// The operation's purpose, shown to the owner.
     #[arg(long)]
     goal: Goal,
@@ -44,6 +48,7 @@ struct Profile {
     checkout: PathBuf,
     target: TargetName,
     broker_ca: Option<PathBuf>,
+    controller: Option<PathBuf>,
     tools: std::collections::BTreeMap<String, PathBuf>,
 }
 
@@ -135,15 +140,23 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
     let profile = Profile::load()?;
     let (tool, args) = options.command.split_first().context("missing tool")?;
     let (client, input) = profile.paths(tool, options.input.as_deref())?;
+    let mut control = controller::Channel::connect(&profile, options.managed).await?;
+    ensure!(
+        control.is_none() || operation.is_none(),
+        "managed requests come from the controller"
+    );
     let upfront = operation
         .map(|path| -> Result<Request> {
             let request = serde_json::from_slice(&read(&path, 2 * 1024 * 1024)?)
                 .map_err(|_| anyhow::anyhow!("invalid upfront request"))?;
             super::broker::canonical(request)
         })
-        .transpose()?;
+        .transpose()?
+        .or_else(|| control.as_mut().and_then(|peer| peer.upfront.take()));
     let registration = Register {
-        session: Id::random(),
+        session: control
+            .as_ref()
+            .map_or_else(Id::random, |peer| peer.session.clone()),
         generation: Id::random(),
         project: profile.project,
         repository: profile.repository,
@@ -161,13 +174,14 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
             read(path, 16384)
         })
         .transpose()?;
-    let broker = Broker::new(&config::load()?, registration, ca.as_deref())?;
+    let broker = Broker::new(&config::load()?, registration, ca.as_deref(), control)?;
     let mut termination =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
     let sending = AtomicBool::new(false);
     let result = tokio::select! {
         biased;
+        () = broker.disconnected() => Err(anyhow::anyhow!("controller disconnected")),
         _ = termination.recv() => Err(anyhow::anyhow!("launch terminated")),
         _ = hangup.recv() => Err(anyhow::anyhow!("launch disconnected")),
         _ = tokio::signal::ctrl_c() => Err(anyhow::anyhow!("launch interrupted")),

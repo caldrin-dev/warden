@@ -11,6 +11,8 @@ use warden_broker_proto::{
     operation::{self, Operation, Scope},
 };
 
+mod controller;
+
 fn setup(cli: &SignedCli, broker: &HttpsUpstream) -> PathBuf {
     let checkout = cli.root.path().join("checkout");
     fs::create_dir(&checkout).unwrap();
