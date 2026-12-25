@@ -55,6 +55,8 @@ mod healthcheck;
 #[cfg(test)]
 mod identity;
 #[cfg(test)]
+mod launch;
+#[cfg(test)]
 mod listing_logs;
 #[cfg(test)]
 mod local_backend;

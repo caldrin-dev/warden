@@ -1,5 +1,9 @@
 # Security assurance case
 
+[Launcher integration tests](../crates/broker/tests/it/launch.rs) cover
+signed registration, rejected identity substitutions, expiry, closure
+and an outstanding audit claim. They do not establish host isolation.
+
 For [native controllers](native-controller.md), separate credentials,
 tables and routes keep authorizations out of the agent grant pool.
 [Authentication tests](../crates/broker/tests/it/delegate_auth.rs) cover the

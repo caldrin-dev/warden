@@ -73,7 +73,11 @@ GRANT USAGE ON SCHEMA warden TO run_warden;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA warden TO run_warden;
 REVOKE DELETE ON warden.proxy_operations FROM run_warden;
 REVOKE UPDATE, DELETE ON warden.proxy_closed FROM run_warden;
+REVOKE INSERT, UPDATE, DELETE ON warden.proxy_launcher_policy FROM run_warden;
+REVOKE DELETE, UPDATE ON warden.proxy_launches FROM run_warden;
+GRANT UPDATE (end_before, confirmed_before) ON warden.proxy_launches TO run_warden;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA warden TO run_warden;
+REVOKE USAGE ON SEQUENCE warden.proxy_launcher_policy_revision_seq FROM run_warden;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA warden TO run_warden;
 REVOKE INSERT, UPDATE, DELETE ON warden.broker_identity FROM run_warden;
 GRANT USAGE ON SCHEMA warden_catalog TO run_warden;
@@ -101,6 +105,29 @@ Keep both tables during a rollback. Do not clear closed generations,
 operation IDs or nonce history. After restoring an older backup, keep
 launches offline, retire old generations and reconcile uncertain writes
 against the upstream before authorizing further work.
+
+## Trusted launchers
+
+Existing deployments apply [0004_launches.sql](../crates/broker/postgres/0004_launches.sql)
+after the operation tables, in the same private state schema and stopped
+maintenance window. Grant the service role SELECT on `proxy_launcher_policy`
+and SELECT, INSERT and UPDATE of only the two deadline columns on
+`proxy_launches`. New installations use the grants above.
+
+The offline operator enrolls a dedicated [signing key](agent-protocol.md#2-enrollment)
+for the trusted launcher. Check the public key fingerprint against the
+launcher through an independent channel. Insert a `proxy_launcher_policy`
+row containing the enrolled agent name, pinned SHA-256 key fingerprint,
+project ID, lowercase repository, target name and canonical HTTPS origin
+without a trailing slash. For example, a repository can be `example/service`
+and its origin `https://cluster.example:4646`. Use the same project ID
+and repository in the host launcher's checkout policy.
+
+Policies start empty. To change a binding close the old launch, remove
+the old policy row and insert a fresh row. Never edit the revision,
+restart the identity sequence or update an existing binding in place.
+Keep signing sockets outside the sandbox. Keep credentials and sensitive
+content out of the goal, which the broker stores with the launch.
 
 ## Catalog
 

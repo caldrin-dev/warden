@@ -1137,6 +1137,8 @@ Never roll back an entire shared cluster for one app.
 Existing PostgreSQL installations need the [proxy operation
 tables](postgres.md#proxy-operation-records) before using launch-bound
 operations. Apply the schema change while the broker is stopped.
+In the same window apply the [trusted launcher tables](postgres.md#trusted-launchers)
+before enabling launch registration.
 
 For [file-managed GitHub approvals](github-app.md#file-managed-approvals),
 bind a dedicated directory read-only into the container, for example

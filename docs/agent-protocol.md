@@ -601,6 +601,8 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 |-----------------|---------|
 | `GET /healthz` | Liveness, unauthenticated. |
 | `GET /v1/info` | Protocols and audience, unauthenticated. |
+| `POST /v1/launch/register` | Register or renew a trusted launch using its enrolled key. |
+| `POST /v1/launch/close` | Permanently retire this signer's launch generation. |
 | `POST /v1/requests[?partial=1]` | Ask for access. |
 | `GET /v1/requests` | The agent's own pending requests. |
 | `GET /v1/requests/{id}[?wait=N]` | A request's state; long poll. |
@@ -614,6 +616,26 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 | `POST /v1/commit-signing/sign` | Have a commit signed, under the agent's active commit signing grant. |
 | `POST /v1/github-token` | Mint a GitHub App installation token under the least privileged ordinary grant covering the repository and permissions. |
 | `POST /v1/github-read-token` | Read pull requests and checks, optionally issues, using an exact scheduled rule. |
+
+### Trusted launcher registration
+
+Both launch routes require the [enrolled launcher](postgres.md#trusted-launchers)
+to sign the exact request with the pinned broker audience. Bearer keys
+and device login cannot substitute. Use JSON without query parameters.
+
+`POST /v1/launch/register` takes `session`, `generation` and `project`
+(three distinct 32-digit lowercase hex identifiers), `repository`
+(lowercase owner/name), `target` and `goal`. The broker checks the pinned
+signer, repository, project and target against offline policy. A successful
+response is HTTP 200 with the canonical HTTPS `origin` and exclusive Unix
+deadline `end_before`. A signed renewal of the same live registration
+extends the lease to 900 seconds from the broker's current time. Neither
+registration nor renewal grants or extends provider access.
+
+`POST /v1/launch/close` takes only `generation`. A successful close returns
+204 and ends operations for this generation, including active exchanges.
+Expiry or closure requires a fresh generation. The old signing identity
+can close its own launch after policy removal while its key remains enrolled.
 
 ### `GET /healthz`
 

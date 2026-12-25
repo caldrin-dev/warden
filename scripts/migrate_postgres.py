@@ -128,6 +128,7 @@ def stage(source, target):
     target.execute("SET LOCAL search_path = warden, pg_catalog")
     target.execute(BASELINE.read_text())
     target.execute((BROKER / "postgres" / "0003_operations.sql").read_text())
+    target.execute((BROKER / "postgres" / "0004_launches.sql").read_text())
     target.execute("ALTER TABLE requests DISABLE TRIGGER history_repository_on_request")
     counts = {name: copy_table(source, target, name) for name in tables}
     target.execute("ALTER TABLE requests ENABLE TRIGGER history_repository_on_request")

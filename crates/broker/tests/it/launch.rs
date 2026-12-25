@@ -1,0 +1,222 @@
+//! Launch authentication and lifetime via the signed agent listener.
+use http::StatusCode;
+use serde_json::{Value, json};
+use ssh_key::{Algorithm, PrivateKey};
+use warden_broker::testkit::{TEST_START, TestBroker, TestResponse};
+use warden_broker_proto::{Id, launch::Registered};
+
+const REGISTER: &str = "/v1/launch/register";
+const CLOSE: &str = "/v1/launch/close";
+
+async fn fixture() -> (TestBroker, PrivateKey, Value) {
+    let broker = TestBroker::new().await;
+    let key = broker
+        .add_signing_agent("launcher", Algorithm::Ed25519)
+        .await;
+    let project = Id::random();
+    sqlx::query(
+        "INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+         SELECT name,key_fingerprint,$1,'example/app','cluster','https://cluster.example:4646'
+         FROM agents WHERE name='launcher'",
+    )
+    .bind(project.as_str())
+    .execute(&broker.state().pool)
+    .await
+    .unwrap();
+    let registration = json!({
+        "session":Id::random(), "generation":Id::random(), "project":project,
+        "repository":"example/app", "target":"cluster", "goal":"deploy application"
+    });
+    (broker, key, registration)
+}
+
+async fn post(broker: &TestBroker, key: &PrivateKey, path: &str, body: &Value) -> TestResponse {
+    broker
+        .api_signed(
+            key,
+            "launcher",
+            "POST",
+            path,
+            &serde_json::to_vec(body).unwrap(),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn signed_registration_binds_the_checkout_target_and_key() {
+    let (broker, key, body) = fixture().await;
+    let other = broker.add_signing_agent("other", Algorithm::Ed25519).await;
+    let bearer = broker.add_agent("plain").await;
+    assert_eq!(
+        broker.api_post_json(&bearer, REGISTER, &body).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        broker
+            .api_signed(
+                &other,
+                "other",
+                "POST",
+                REGISTER,
+                &serde_json::to_vec(&body).unwrap()
+            )
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    for (name, value) in [
+        ("repository", json!("example/other")),
+        ("project", json!(Id::random())),
+        ("target", json!("other")),
+        ("generation", body["session"].clone()),
+        ("session", body["project"].clone()),
+        ("generation", body["project"].clone()),
+        ("goal", json!("deploy\u{200b}job")),
+        ("goal", json!("deploy\u{2028}job")),
+    ] {
+        let mut altered = body.clone();
+        altered[name] = value;
+        assert!(
+            post(&broker, &key, REGISTER, &altered)
+                .await
+                .status
+                .is_client_error()
+        );
+    }
+    for bad in [
+        "http://cluster.example",
+        "https://user@cluster.example",
+        "https://cluster.example/path",
+        "https://cluster.example:0",
+    ] {
+        sqlx::query("UPDATE proxy_launcher_policy SET origin=$1")
+            .bind(bad)
+            .execute(&broker.state().pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            post(&broker, &key, REGISTER, &body).await.status,
+            StatusCode::FORBIDDEN
+        );
+    }
+    sqlx::query(
+        "UPDATE proxy_launcher_policy SET origin='https://cluster.example',fingerprint='replaced'",
+    )
+    .execute(&broker.state().pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        post(&broker, &key, REGISTER, &body).await.status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn renewal_cannot_change_identity_extend_expired_leases_or_reopen_closed_generations() {
+    let (broker, key, mut body) = fixture().await;
+    let first = post(&broker, &key, REGISTER, &body).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    let registration: Registered = serde_json::from_str(&first.body).unwrap();
+    assert_eq!(registration.origin, "https://cluster.example:4646");
+    assert_eq!(registration.end_before, TEST_START + 900);
+    let mut altered = body.clone();
+    altered["session"] = json!(Id::random());
+    assert_eq!(
+        post(&broker, &key, REGISTER, &altered).await.status,
+        StatusCode::FORBIDDEN
+    );
+    broker.clock.advance(899);
+    let renewed = post(&broker, &key, REGISTER, &body).await;
+    assert_eq!(renewed.json()["end_before"], TEST_START + 1799);
+    broker.clock.advance(900);
+    assert_eq!(
+        post(&broker, &key, REGISTER, &body).await.status,
+        StatusCode::FORBIDDEN
+    );
+    body["generation"] = json!(Id::random());
+    assert_eq!(
+        post(&broker, &key, REGISTER, &body).await.status,
+        StatusCode::OK
+    );
+    let close = json!({"generation":body["generation"]});
+    let other = broker.add_signing_agent("other", Algorithm::Ed25519).await;
+    assert_eq!(
+        broker
+            .api_signed(
+                &other,
+                "other",
+                "POST",
+                CLOSE,
+                &serde_json::to_vec(&close).unwrap()
+            )
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post(&broker, &key, CLOSE, &close).await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        post(&broker, &key, REGISTER, &body).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(broker.audit_events("proxy_launch_registered").len(), 3);
+}
+
+#[tokio::test]
+async fn replacing_offline_policy_requires_a_new_generation_but_allows_closure() {
+    let (broker, key, body) = fixture().await;
+    assert_eq!(
+        post(&broker, &key, REGISTER, &body).await.status,
+        StatusCode::OK
+    );
+    sqlx::raw_sql(
+        "WITH prior AS (DELETE FROM proxy_launcher_policy RETURNING *)
+         INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+         SELECT agent,fingerprint,project,repository,target,origin FROM prior",
+    )
+    .execute(&broker.state().pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        post(&broker, &key, REGISTER, &body).await.status,
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query("DELETE FROM proxy_launcher_policy")
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+    let close = json!({"generation":body["generation"]});
+    assert_eq!(
+        post(&broker, &key, CLOSE, &close).await.status,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn a_claimed_audit_record_cannot_activate_or_extend_a_generation() {
+    let (broker, key, body) = fixture().await;
+    let mut renewal = body.clone();
+    renewal["generation"] = json!(Id::random());
+    assert_eq!(
+        post(&broker, &key, REGISTER, &renewal).await.status,
+        StatusCode::OK
+    );
+    broker.clock.advance(60);
+    sqlx::query("ALTER TABLE unwritten_audit ALTER COLUMN claim SET DEFAULT 'other', ALTER COLUMN claimed_at SET DEFAULT 1800000000")
+        .execute(&broker.state().pool).await.unwrap();
+    for (registration, expected) in [(&body, 0), (&renewal, TEST_START + 900)] {
+        assert_eq!(
+            post(&broker, &key, REGISTER, registration).await.status,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let deadline: i64 =
+            sqlx::query_scalar("SELECT confirmed_before FROM proxy_launches WHERE generation=$1")
+                .bind(registration["generation"].as_str().unwrap())
+                .fetch_one(&broker.state().pool)
+                .await
+                .unwrap();
+        assert_eq!(deadline, expected);
+    }
+}
