@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-25
+
 ### Added
 
 - Request Nomad API calls with a combination of policies and roles on
