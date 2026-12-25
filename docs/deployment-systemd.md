@@ -235,7 +235,22 @@ WARDEN_OWNER_LOGIN=owner@example.com
 WARDEN_OP_CONNECT_URL=https://warden-connect.example.ts.net
 WARDEN_OP_VAULT=Warden
 WARDEN_NOTIFY=homeassistant,ntfy
+PGHOST=postgres.service.example
+PGPORT=5432
+PGDATABASE=db_warden
+PGUSER=run_warden
+PGSSLMODE=verify-full
+PGSSLROOTCERT=/etc/warden/postgres-ca.pem
+WARDEN_CATALOG_REVISION=replace_with_approved_digest
 ```
+
+Before starting the unit, follow the [PostgreSQL migration guide](postgres.md).
+The unit uses verified TCP because its sandbox blocks Unix sockets. Include
+the database address in the network allowlist. For client authentication
+mount the runtime certificate and key privately for the service account
+and set `PGSSLCERT` and `PGSSLKEY` to those paths. Keep the migration key
+out of the service. The unit's `warden.db` path now names a deployment marker.
+Preserve the old SQLite database separately before creating the marker.
 
 Do not set `WARDEN_API_LISTEN` or `WARDEN_APPROVAL_LISTEN`: their defaults are
 loopback. [Every other setting](configuration.md) that is not secret can go in this

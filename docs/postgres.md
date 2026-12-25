@@ -18,8 +18,10 @@ Create a fresh UTF-8 database with C collation on the managed service.
 Use a direct connection to the primary. Transaction pooling breaks session
 locks and schema selection. Set `PGHOST`, `PGUSER`, `PGDATABASE` and optionally
 `PGPORT` consistently on all commands. Omit `PGSERVICE` and `PGHOSTADDR`.
-Give the operator ownership of this database and revoke public access and
-schema creation. Keep PostgreSQL off the agent network. Never expose
+Keep database ownership with the administrator. Revoke public access and
+schema creation. Give the migration login CREATE on this database only
+while it creates the two schemas, then revoke it. The default application
+schema can remain unused. Keep PostgreSQL off the agent network. Never expose
 database credentials in job files, shell arguments or support logs. Disable
 statement logging, parameter capture and error statement logging for this
 database. Protect backups like the broker volume.
@@ -47,8 +49,10 @@ env {
   PGHOST                  = "postgres.service.example"
   PGSSLROOTCERT           = "/secrets/postgres-ca.pem"
   PGSSLMODE               = "verify-full"
-  PGDATABASE              = "warden"
-  PGUSER                  = "warden_runtime"
+  PGDATABASE              = "db_warden"
+  PGUSER                  = "run_warden"
+  PGSSLCERT               = "/secrets/client.crt"
+  PGSSLKEY                = "/secrets/client.key"
   WARDEN_DB_PATH          = "/data/warden.marker"
   WARDEN_AUDIENCE_PATH    = "/data/audience"
   WARDEN_AUDIT_PATH       = "/data/audit.jsonl"
@@ -65,12 +69,13 @@ marker in place of `warden` below. Give the service access to the marker
 and volume. Example grants for an imported installation follow.
 
 ```sql
-GRANT USAGE ON SCHEMA warden TO warden_runtime;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA warden TO warden_runtime;
-GRANT USAGE ON ALL SEQUENCES IN SCHEMA warden TO warden_runtime;
-REVOKE INSERT, UPDATE, DELETE ON warden.broker_identity FROM warden_runtime;
-GRANT USAGE ON SCHEMA warden_catalog TO warden_runtime;
-GRANT SELECT ON warden_catalog.entries, warden_catalog.bindings TO warden_runtime;
+GRANT USAGE ON SCHEMA warden TO run_warden;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA warden TO run_warden;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA warden TO run_warden;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA warden TO run_warden;
+REVOKE INSERT, UPDATE, DELETE ON warden.broker_identity FROM run_warden;
+GRANT USAGE ON SCHEMA warden_catalog TO run_warden;
+GRANT SELECT ON warden_catalog.entries, warden_catalog.bindings TO run_warden;
 ```
 
 For a fresh installation only, allow UPDATE of the audience and catalog
