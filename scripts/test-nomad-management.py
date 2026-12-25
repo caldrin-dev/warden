@@ -154,9 +154,12 @@ def launch():
             "libresolv.so.2",
         ]
     )
+    container = f"warden-nomad-test-{uuid.uuid4().hex}"
     with subprocess.Popen(
         docker
         + [
+            "--name",
+            container,
             "-i",
             "python@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d",
             "sh",
@@ -180,7 +183,15 @@ def launch():
                 entry.mode = 0o600
                 archive.addfile(entry, io.BytesIO(data))
         runner.stdin.close()
-        if runner.wait(timeout=180):
+        try:
+            result = runner.wait(timeout=180)
+        except subprocess.TimeoutExpired:
+            try:
+                subprocess.run(["docker", "kill", container], check=True, timeout=10)
+            finally:
+                runner.kill()
+            raise
+        if result:
             raise SystemExit("Nomad management proof failed")
 
 
@@ -249,8 +260,13 @@ def verify(server):
         call(
             "GET", "status/leader", context=ssl.create_default_context(cafile="ca.pem")
         )
-    except (ssl.SSLError, ConnectionError):
-        pass
+    except (ssl.SSLError, urllib.error.URLError) as exc:
+        alert = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        if (
+            not isinstance(alert, ssl.SSLError)
+            or alert.reason != "TLSV13_ALERT_CERTIFICATE_REQUIRED"
+        ):
+            raise
     else:
         raise SystemExit("mTLS was not enforced")
     root = call("PUT", "acl/bootstrap")["SecretID"]
