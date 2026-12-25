@@ -90,7 +90,7 @@ impl OnePasswordConnect {
             let (Ok(name), Ok(target_name)) = (summary.title.parse(), summary.title.parse()) else {
                 continue;
             };
-            let Some(target) = kept(
+            let Some(super::nomad::Item::Client(target)) = kept(
                 &summary.title,
                 self.read_nomad_item(&target_name, &summary.id).await,
             )?

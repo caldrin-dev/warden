@@ -146,7 +146,12 @@ impl OnePasswordConnect {
             }
             Kind::Nomad => {
                 let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;
-                return self.read_nomad_item(&name, id).await.map(drop);
+                return match self.read_nomad_item(&name, id).await? {
+                    super::nomad::Item::Client(_) => Ok(()),
+                    super::nomad::Item::Management(_) => {
+                        self.read_management(&name).await.map(drop)
+                    }
+                };
             }
             Kind::Target => {
                 let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;

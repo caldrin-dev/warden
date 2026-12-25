@@ -1,13 +1,29 @@
 //! Nomad accepts a short-lived signed assertion over mutual TLS.
 use super::{PolicyError, github_app::parse_rsa_key};
+use aws_lc_rs::{
+    encoding::{AsDer as _, PublicKeyX509Der},
+    signature::KeyPair as _,
+};
 use http::Method;
 use reqwest::{Certificate, Client, Identity, Url};
+use rustls_pki_types::{CertificateDer, pem::PemObject as _};
 use sha2::{Digest as _, Sha256};
 use std::sync::Arc;
 use warden_broker_proto::TargetName;
 use zeroize::Zeroizing;
 
 pub(super) const API_PREFIX: &str = "/warden/nomad/acl/";
+
+/// An isolated management target. No API grant or controller accepts this type.
+pub struct NomadManagement(pub(super) NomadTarget);
+
+impl NomadManagement {
+    /// Approval commitment including the target's issuer, mTLS identity and mode.
+    #[must_use]
+    pub fn destination(&self) -> &str {
+        &self.0.destination
+    }
+}
 
 impl NomadTarget {
     // The ACL set forms one path segment so a prefix grant cannot be extended
@@ -44,6 +60,9 @@ pub struct NomadTarget {
     pub(crate) auth_method: TargetName,
     pub(crate) return_body: bool,
     pub(crate) destination: String,
+    // Fingerprints of SubjectPublicKeyInfo, independent of PEM wrapping and
+    // certificate renewal. Compare both roles to detect cross-role reuse.
+    pub(super) keys: [[u8; 32]; 2],
 }
 
 impl NomadTarget {
@@ -138,6 +157,13 @@ impl NomadTarget {
             return Err(invalid());
         }
         let identity = field("identity_pem")?;
+        let leaf = CertificateDer::from_pem_slice(identity.as_bytes()).map_err(|_| invalid())?;
+        let cert = webpki::EndEntityCert::try_from(&leaf).map_err(|_| invalid())?;
+        let signer: PublicKeyX509Der<'_> = issuer.public_key().as_der().map_err(|_| invalid())?;
+        let keys = [
+            Sha256::digest(signer.as_ref()).into(),
+            Sha256::digest(cert.subject_public_key_info().as_ref()).into(),
+        ];
         let client = Client::builder()
             .https_only(true)
             .no_proxy()
@@ -165,6 +191,7 @@ impl NomadTarget {
             hash.update(part.as_bytes());
         }
         Ok(Self {
+            keys,
             client,
             origin,
             issuer,

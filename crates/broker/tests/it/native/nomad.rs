@@ -8,6 +8,8 @@ use warden_broker::testkit::{HttpsUpstream, TestBroker, upstream::Scripted};
 
 const TOKEN: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
+mod management;
+
 async fn fixture() -> (HttpsUpstream, Value) {
     let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);

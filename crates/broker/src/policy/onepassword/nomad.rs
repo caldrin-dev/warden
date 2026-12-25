@@ -1,5 +1,5 @@
 use super::{OnePasswordConnect, PolicyError, TargetName, titled_among};
-use crate::policy::NomadTarget;
+use crate::policy::{NomadManagement, NomadTarget, digest_parts};
 
 pub(super) const POLICY_FIELDS: &[&str] = &[
     "origin",
@@ -16,7 +16,56 @@ pub(super) const CREDENTIALS: &[&str] = &["identity_pem", "jwt_key"];
 
 pub(super) const TAG: &str = "warden:nomad";
 
+pub(super) enum Item {
+    Client(NomadTarget),
+    Management(NomadManagement),
+}
+
 impl OnePasswordConnect {
+    pub(super) async fn read_management(
+        &self,
+        name: &TargetName,
+    ) -> Result<NomadManagement, PolicyError> {
+        let items = self.summaries().await?;
+        let summary = titled_among(&items, TAG, name.as_str(), "a Nomad target")?
+            .ok_or_else(|| PolicyError::NotFound(name.to_string()))?;
+        let Item::Management(management) = self.read_nomad_item(name, &summary.id).await? else {
+            return Err(PolicyError::NotFound(name.to_string()));
+        };
+        let invalid = || {
+            super::invalid(
+                name.as_str(),
+                "management",
+                "require a dedicated Nomad identity",
+            )
+        };
+        let target = &management.0;
+        if target.keys[0] == target.keys[1]
+            || titled_among(&items, super::API_TAG, name.as_str(), "an API secret")?.is_some()
+        {
+            return Err(invalid());
+        }
+        for other in super::with_tag(&items, TAG)? {
+            if other.id == summary.id {
+                if other.title != name.as_str() {
+                    return Err(invalid());
+                }
+                continue;
+            }
+            let peer = other.title.parse().map_err(|_| invalid())?;
+            let peer = match self.read_nomad_item(&peer, &other.id).await? {
+                Item::Client(t) | Item::Management(NomadManagement(t)) => t,
+            };
+            if peer.audience == target.audience
+                || peer.auth_method == target.auth_method
+                || peer.keys.iter().any(|key| target.keys.contains(key))
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(management)
+    }
+
     pub(super) async fn read_nomad(&self, name: &TargetName) -> Result<NomadTarget, PolicyError> {
         let summary = titled_among(
             &self.summaries().await?,
@@ -25,7 +74,9 @@ impl OnePasswordConnect {
             "a Nomad target",
         )?
         .ok_or_else(|| PolicyError::NotFound(name.to_string()))?;
-        let target = self.read_nomad_item(name, &summary.id).await?;
+        let Item::Client(target) = self.read_nomad_item(name, &summary.id).await? else {
+            return Err(PolicyError::NotFound(name.to_string()));
+        };
         if target.health_policy.is_some() || target.agent_api {
             return Err(PolicyError::NotFound(name.to_string()));
         }
@@ -36,7 +87,7 @@ impl OnePasswordConnect {
         &self,
         name: &TargetName,
         id: &str,
-    ) -> Result<NomadTarget, PolicyError> {
+    ) -> Result<Item, PolicyError> {
         let mut item = self.provider_item(TAG, name.as_str(), id).await?;
         item.check_labels(&[POLICY_FIELDS, CREDENTIALS].concat())?;
         let invalid =
@@ -64,7 +115,7 @@ impl OnePasswordConnect {
                     .parse()
                     .map_err(|_| invalid())?,
             )),
-            "api" | "health" | "agent-api"
+            "api" | "health" | "agent-api" | "management"
                 if item.optional("namespace")?.is_none() && item.optional("job")?.is_none() =>
             {
                 None
@@ -72,16 +123,22 @@ impl OnePasswordConnect {
             _ => return Err(invalid()),
         };
         let body = match item.optional("return_body")?.as_deref().map(String::as_str) {
+            Some(_) if mode.as_str() == "management" => return Err(invalid()),
             None | Some("no") => false,
             Some("yes") if job.is_none() && health.is_none() => true,
             _ => return Err(invalid()),
         };
         let mut target = NomadTarget::parse(name, id, job, body, |label| item.required(label))?;
+        if mode.as_str() == "management" {
+            target.destination =
+                digest_parts(["nomad-management-v1", name.as_str(), &target.destination]);
+            return Ok(Item::Management(NomadManagement(target)));
+        }
         target.health_policy = health;
         target.agent_api = mode.as_str() == "agent-api";
         if target.agent_api && !body {
             return Err(invalid());
         }
-        Ok(target)
+        Ok(Item::Client(target))
     }
 }

@@ -115,15 +115,22 @@ fn list() -> Value {
 }
 
 pub(super) async fn with_api_item(item: &Value) -> (MockServer, OnePasswordConnect) {
-    let server = connect_mock().await;
     let api = fill(
         include_str!("../fixtures/item-api.json"),
         "{{CREDENTIAL}}",
         "test-credential-0123456789abcdef",
     );
-    let summary = |v: &Value| json!({"id":v["id"],"title":v["title"],"tags":v["tags"]});
-    mount_items(&server, &json!([summary(item), summary(&api)])).await;
-    for v in [item, &api] {
+    with_items(&[item, &api]).await
+}
+
+pub(super) async fn with_items(items: &[&Value]) -> (MockServer, OnePasswordConnect) {
+    let server = connect_mock().await;
+    let summaries: Vec<_> = items
+        .iter()
+        .map(|v| json!({"id":v["id"],"title":v["title"],"tags":v["tags"]}))
+        .collect();
+    mount_items(&server, &json!(summaries)).await;
+    for v in items {
         mount_item(&server, v["id"].as_str().unwrap(), v).await;
     }
     let connect = backend(&server);

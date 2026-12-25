@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Doctor checks that a reserved Nomad management identity has dedicated
+  keys, audience and auth method. Agent and controller grants cannot use it.
+
 ## [0.33.0] - 2026-12-25
 
 ### Added

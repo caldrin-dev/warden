@@ -636,6 +636,13 @@ impl SecretBackend for OnePasswordConnect {
         self.read_nomad(name).await
     }
 
+    async fn nomad_management(
+        &self,
+        name: &TargetName,
+    ) -> Result<super::NomadManagement, PolicyError> {
+        self.read_management(name).await
+    }
+
     async fn ssh_target(&self, name: &TargetName) -> Result<SshTarget, PolicyError> {
         self.target_item(name)
             .await
