@@ -164,9 +164,24 @@ pub async fn sweep_loop(
     sweep_with_clock(requests, every, shutdown, tokio::time::Instant::now).await;
 }
 
-/// Run the same sweeper with an independent monotonic clock for idle-grant
-/// accounting. Advancing this clock must not expire database or network I/O.
-pub async fn sweep_with_clock(
+/// Advance idle accounting by a fixed amount for each sweep, independently
+/// of database and network deadlines.
+#[cfg(feature = "testkit")]
+pub async fn sweep_with_step(
+    requests: Requests,
+    every: Duration,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+    step: Duration,
+) {
+    let mut tick = tokio::time::Instant::now();
+    sweep_with_clock(requests, every, shutdown, move || {
+        tick += step;
+        tick
+    })
+    .await;
+}
+
+async fn sweep_with_clock(
     requests: Requests,
     every: Duration,
     mut shutdown: tokio::sync::watch::Receiver<bool>,

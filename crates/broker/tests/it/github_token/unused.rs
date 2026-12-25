@@ -6,7 +6,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::Algorithm;
-use warden_broker::requests::{AuditOutcome, Clock as _, sweep_with_clock};
+use warden_broker::requests::{AuditOutcome, Clock as _, sweep_with_step};
 use warden_broker::testkit::github_app::minted_answer;
 use warden_broker::testkit::upstream::Scripted;
 use warden_broker::testkit::wait::within_hang;
@@ -309,15 +309,11 @@ async fn the_sweep_ends_unused_grants() {
     let requests = broker.state().requests.clone();
     // Model one minute per sweep without jumping past SQLx's acquisition
     // deadline while a database operation is still in flight.
-    let mut tick = tokio::time::Instant::now();
-    let sweeper = tokio::spawn(sweep_with_clock(
+    let sweeper = tokio::spawn(sweep_with_step(
         requests,
         Duration::from_millis(10),
         stopped,
-        move || {
-            tick += Duration::from_secs(60);
-            tick
-        },
+        Duration::from_secs(60),
     ));
     within_hang("the sweep ending the grant", async {
         while ended_by(&broker, grant.as_str()).await.is_none() {
