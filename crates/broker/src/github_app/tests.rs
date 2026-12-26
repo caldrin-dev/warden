@@ -198,16 +198,11 @@ async fn mint_refuses_gzip() {
 }
 
 #[tokio::test]
-async fn mint_refuses_oversize() {
-    let scripted = Scripted::with_body(201, vec![b' '; 64 * 1024 + 1]);
-    assert_eq!(refused(scripted).await, MintError::TooLarge);
-}
-
-#[tokio::test]
-async fn mint_refuses_oversize_without_a_length() {
-    // No Content-Length: the cap is applied while the chunks come in.
-    let scripted = Scripted::with_body(201, vec![b' '; 64 * 1024 + 1]).chunked();
-    assert_eq!(refused(scripted).await, MintError::TooLarge);
+async fn mint_limits_both_declared_and_streamed_bodies() {
+    let oversized = || Scripted::with_body(201, vec![b' '; 64 * 1024 + 1]);
+    for answer in [oversized(), oversized().chunked()] {
+        assert_eq!(refused(answer).await, MintError::TooLarge);
+    }
     // Exactly the cap, in chunks, is read whole (and then parsed).
     let mut body = json!({
         "token": "ghs_test",
@@ -257,23 +252,25 @@ async fn mint_refuses_bad_expiry() {
 }
 
 #[tokio::test]
-async fn mint_refuses_expired_or_far_future() {
-    for expires_at in [
-        "2026-11-08T12:00:00Z",
-        "2026-11-08T11:00:00Z",
-        "2026-11-08T14:00:01Z",
+async fn installation_token_expiry_is_after_now_and_within_two_hours() {
+    let (upstream, api) = upstream().await;
+    let key = github_app_key().0;
+    let permissions = PermissionSet::legacy();
+    for (expires_at, accepted) in [
+        ("2026-11-08T11:00:00Z", false),
+        ("2026-11-08T12:00:00Z", false),
+        ("2026-11-08T12:00:01Z", true),
+        ("2026-11-08T14:00:00Z", true),
+        ("2026-11-08T14:00:01Z", false),
     ] {
-        assert_eq!(
-            refused(created("ghs_test", expires_at)).await,
-            MintError::Malformed,
-            "{expires_at}"
-        );
+        upstream.script_github_token(created("ghs_test", expires_at));
+        let result = mint(&api, &key, REPO_ID, "example-owner", &permissions, NOW).await;
+        if accepted {
+            assert_eq!(result.unwrap().token.token.expose_secret(), "ghs_test");
+        } else {
+            assert_eq!(result.unwrap_err(), MintError::Malformed, "{expires_at}");
+        }
     }
-    assert!(
-        mint_with(created("ghs_test", "2026-11-08T14:00:00Z"))
-            .await
-            .is_ok()
-    );
 }
 
 #[tokio::test]

@@ -62,11 +62,6 @@ PRODUCTS = {
         binary="warden",
         extra_files=tuple(f"{PLUGIN_DIR}/{file}" for file in PLUGIN_FILES),
     ),
-    "demo": Product(
-        prefix="warden-demo",
-        binary="warden-demo",
-        extra_files=("NOT-FOR-REAL-USE.txt",),
-    ),
     "server": Product(prefix="warden-server", binary="warden-server", platforms=LINUX),
 }
 

@@ -98,7 +98,7 @@ change as a reason to stop.
 A release can hold these archives, and the manifest lists each one it holds. Each
 is built by its own job, and the workflow stops before attesting anything unless each
 job's upload holds exactly its own file. They are attested one product at a time: the
-CLI, its packages and the image first, then the server, then the demo, so a file changed after
+CLI, its packages and the image first, then the server, so a file changed after
 its attestation is refused. That does not cover earlier in the run: see
 [Not covered yet](#not-covered-yet).
 
@@ -107,7 +107,7 @@ its attestation is refused. That does not cover earlier in the run: see
 | `warden-<version>-<platform>.tar.gz` | The `warden` CLI | `linux-amd64`, `linux-arm64`, `macos-arm64` | v0.9.0 onward |
 | `warden_<version>_<arch>.deb`, `warden-<version>-1.<arch>.rpm` | The `warden` CLI as a package, holding the same binary as its archive. Not signed with a package key: these checks are what cover them. | `amd64`, `arm64` (`x86_64`, `aarch64` for `.rpm`) | v0.10.0 onward |
 | `warden-server-<version>-<platform>.tar.gz` | `warden-server`, for [running without Docker](deployment-systemd.md) | `linux-amd64`, `linux-arm64` | v0.10.0 onward |
-| `warden-demo-<version>-<platform>.tar.gz` | [The local demo](demo.md). **Not secure for real use**: verifying it shows where it came from, not that it is safe to rely on. | `linux-amd64`, `linux-arm64`, `macos-arm64` | v0.10.0 onward |
+| `warden-demo-<version>-<platform>.tar.gz` | [The local demo](demo.md). **Not secure for real use**: verifying it shows where it came from, not that it is safe to rely on. | `linux-amd64`, `linux-arm64`, `macos-arm64` | Older releases starting with v0.10.0 only |
 
 Set `version` to the release you picked. `platform` is `linux-amd64`, `linux-arm64` or `macos-arm64`; releases up to 0.22.0
 need `publisher=pecheriere`. `file` can be any
@@ -206,7 +206,7 @@ grep -x "tag $tag" tag.payload
 
 | Version | Tag | Image attestation | Archives | Signed manifest |
 |---|---|---|---|---|
-| v0.10.0 onward | Signed | Yes | CLI with `.deb` and `.rpm`, server and demo, attested | Yes |
+| v0.10.0 onward | Signed | Yes | CLI with `.deb` and `.rpm`, server and, on older tags, demo, attested | Yes |
 | v0.9.0 | Signed | Yes | CLI, attested | Yes |
 | v0.8.1 | Signed | Yes | None | **No** |
 | v0.8.0 | Signed | Never released | Never released | No |
@@ -255,7 +255,7 @@ attestation identity, and the packages are rebuilt in the
 [repeatable build](reproducing-builds.md), which would show a difference only if the bad
 tool were not on both runners.
 
-**The demo archive itself.** Anything in the demo's dependencies can change the demo
+**Demo archives on older tags.** Anything in the demo's dependencies can change the demo
 binary, and the result is attested and signed as the demo. Those checks show which
 workflow produced it, not that its dependencies are honest. It runs on your machine, so
 try it somewhere you would run any other unaudited program.

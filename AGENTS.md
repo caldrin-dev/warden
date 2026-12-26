@@ -67,7 +67,7 @@ The paths that carry a rule:
 | `crates/broker/migrations` | the SQLite migrations of earlier versions, which only tests still apply; never edit one |
 | `crates/broker/src/testkit` | test helpers (throwaway `sshd`, fixtures), behind the `testkit` feature |
 | `crates/hook` | the pure detection library behind `warden hook check`: no I/O |
-| `crates/demo` | the throwaway local demo: never in the image, released only as its own archive (`docs/demo.md`) |
+| `crates/demo` | the source-only local demo, excluded from images and release archives (`docs/demo.md`) |
 | `plugins/warden` | the Claude Code plugin: two hooks that run `warden hook`, no logic of its own; its version equals the workspace's |
 | `site/` | the landing page on GitHub Pages: static HTML and CSS, no scripts, no external resources. It names no version and leaves setup commands to the README, so a release does not touch it |
 | `fuzz` | its own workspace, on its own nightly: `fuzz/AGENTS.md` |
@@ -100,10 +100,8 @@ run in workflows of their own.
   module declared there as `#[cfg(test)] mod name;`, which also lets clippy see its
   helpers as test code. Run one with `-E 'test(/^name::/)'`. Some tests change what
   a process shares, so they need nextest.
-- CI's `coverage` job also measures test coverage with `cargo llvm-cov
-  nextest`, shown in the run's summary with the lcov file as an artifact. It is a
-  report for finding untested code: there is no percentage to reach, and the
-  job is not a required check.
+- Coverage is for investigating a specific gap. A manual dispatch of `coverage.yml`
+  produces the report. There is no percentage target or merge gate.
 - The toolchain is pinned in `rust-toolchain.toml`. Clippy `all` and
   `pedantic` are denied workspace-wide and `unsafe_code` is forbidden. Clippy
   also refuses `unwrap`, `expect` and `panic!` outside tests, `#[allow]`, and an
@@ -174,8 +172,8 @@ fails, or hides a second failure, so:
   open pull request. A break between two changes that merge cleanly shows in
   `main`'s own run.
 - A pull request that changes shipped code, the build, a workflow or a
-  dependency also waits until the previous merge's `ci` run on `main` passed:
-  `main` runs jobs a pull request does not, such as the macOS demo build. One
+  dependency also waits until the previous merge's `ci` run on `main` passed.
+  This catches interactions between changes merged separately. One
   that changes only tests, test helpers (`testkit`, `tests/`) or documentation
   need not wait for that run.
 

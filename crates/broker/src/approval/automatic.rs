@@ -386,6 +386,9 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
     }
     let pending = if let Some(approval) = &input.approval {
         let view = state.requests.pending_for_token(&approval.token).await?;
+        if let Some(reason) = state.requests.rule_eligibility(&view).await?.reason() {
+            return Err(RequestError::Rejected(reason));
+        }
         let expected = rule_from_request(&view, input.rule.cap, input.rule.expires_at);
         if view
             .provider_window()

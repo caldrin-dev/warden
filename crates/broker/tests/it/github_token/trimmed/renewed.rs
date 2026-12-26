@@ -279,6 +279,15 @@ async fn a_row_from_before_leaves_nothing_out() {
 /// so a grant for which it cannot be read allows nothing.
 #[tokio::test]
 async fn an_unreadable_left_out_refuses_the_grant() {
+    // Each case overwrites the entire field. A refusal must leave the grant usable
+    // after the original value is restored.
+    let mut asked = Asked::new().await;
+    let grant = asked.approve(&choice(&[1], &["contents:write"])).await;
+    let pool = &asked.broker.state().pool;
+    let original: Option<String> = sqlx::query_scalar("SELECT left_out FROM github_permissions")
+        .fetch_one(pool)
+        .await
+        .unwrap();
     for planted in [
         "planted",
         "issues:write,",
@@ -288,13 +297,12 @@ async fn an_unreadable_left_out_refuses_the_grant() {
         // The request asked for it, so it was not left out before.
         "contents:write",
     ] {
-        let mut asked = Asked::new().await;
-        let grant = asked.approve(&choice(&[1], &["contents:write"])).await;
-        sqlx::query("UPDATE github_permissions SET left_out = $1")
+        let changed = sqlx::query("UPDATE github_permissions SET left_out = $1")
             .bind(planted)
-            .execute(&asked.broker.state().pool)
+            .execute(pool)
             .await
             .unwrap();
+        assert_eq!(changed.rows_affected(), 1);
         let calls = asked.upstream.received().len();
         for wanted in [None, Some("contents:write")] {
             let minted = asked.mint(REPO_A, wanted).await;
@@ -305,14 +313,24 @@ async fn an_unreadable_left_out_refuses_the_grant() {
                 minted.body
             );
         }
+        let id = grant["grant_id"].as_str().unwrap();
+        let renewed = asked
+            .broker
+            .post_json(&format!("/grants/{id}/renew"), &json!({}))
+            .await;
         assert_eq!(asked.upstream.received().len(), calls, "{planted}");
-        let renewed = renew(&asked, &grant).await;
         assert!(
             renewed.status.is_server_error(),
             "{planted}: {}",
             renewed.body
         );
         assert!(!renewed.body.contains("planted"), "{}", renewed.body);
+        sqlx::query("UPDATE github_permissions SET left_out = $1")
+            .bind(&original)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(asked.status().await, grant, "{planted}");
     }
 }
 

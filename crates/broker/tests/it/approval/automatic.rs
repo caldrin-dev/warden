@@ -9,7 +9,7 @@ use warden_broker::agents::{AgentPublicKey, set_key_audited};
 use warden_broker::audit::AuditEvent;
 use warden_broker::policy::{AllowedMethods, RelayCredential};
 use warden_broker::requests::{Clock as _, FAR_FUTURE};
-use warden_broker::testkit::{FakeBackend, TestBroker};
+use warden_broker::testkit::{CapturingNotifier, FakeBackend, TestBroker};
 use warden_broker_proto::{
     Access, AutomaticApproval, GrantAccess, GrantView, Id, RequestStatus, Window,
 };
@@ -145,6 +145,21 @@ async fn api_rule_limits_method_and_path_and_removal_ends_original_and_new_grant
         assert_eq!(status(&broker, &ended).await, RequestStatus::Revoked);
     }
     assert_eq!(create(&broker, &key, &request).await.automatic, None);
+}
+
+/// A broker with no passkey cannot sign a rule: the page says so, and so does the
+/// route behind the button.
+#[tokio::test]
+async fn without_a_passkey_no_rule_is_offered_or_reviewed() {
+    let (broker, key) = start().await;
+    let request = TestBroker::commit_signing_request("Sign commits", Window::M15);
+    create(&broker, &key, &request).await;
+    let token = CapturingNotifier::token(&broker.capture.next().await);
+    let page = broker.get(&format!("/approve/{token}")).await;
+    assert!(page.body.contains(r#"id="no-rule""#), "{}", page.body);
+    assert!(!page.body.contains("set-up-rule"), "{}", page.body);
+    let review = broker.get(&format!("/approve/{token}/automatic")).await;
+    assert!(review.body.contains("no passkey"), "{}", review.body);
 }
 
 #[tokio::test]

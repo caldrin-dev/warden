@@ -86,18 +86,6 @@ fn left_out(view: &PendingView) -> Option<Withheld> {
     view.github.as_ref()?.left_out.told()
 }
 
-/// Whether the page of `view` is of a part of the request.
-pub(super) fn is_part(view: &PendingView) -> bool {
-    left_out(view).is_some()
-}
-
-/// Whether the request of `view` renews a grant without a part of the default that the
-/// owner left out before.
-pub(super) fn lacks_default(view: &PendingView) -> bool {
-    let github = view.github.as_ref();
-    github.is_some_and(|github| !github.permissions.left_out_before.is_empty())
-}
-
 /// What the script sends back as `keep`: exactly what the page shows, when that is not
 /// all that was asked.
 pub(super) fn keep(view: &PendingView) -> Option<String> {

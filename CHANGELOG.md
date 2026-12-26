@@ -23,6 +23,7 @@ All notable changes to this project are recorded here. The format follows
   log and an open approval page say that the agent stopped waiting. Time in which the broker or
   its database could not answer does not count. A request that no client ever waited for this way
   stays until it expires.
+- Build the [local demo](docs/demo.md) from source. Releases no longer include demo archives.
 - `warden request`, and the `git` and `gh` helpers that ask for a token, wait until the
   request's expiry instead of giving up after 11 minutes, and never give up sooner than that.
   With a broker that sends no expiry they still wait 11 minutes. What they say when they stop,
@@ -33,6 +34,8 @@ All notable changes to this project are recorded here. The format follows
   can pass the broker's own check for that long, but GitHub still refuses the
   token. See the [threat model](docs/threat-model.md#github-tokens).
 - Calls to GitHub reuse open connections.
+- The approval page says why when it does not offer **Always approve…**: the agent uses a plain
+  token, you are approving part of the request, or no passkey is enrolled.
 - **Check your API secrets:** one whose item sets no `methods` now lets an agent ask for any
   HTTP method except `CONNECT` and `TRACE`, and the owner decides. It allowed only `GET`.
   Set `methods` to keep a secret read-only. Grants and rules made before keep their methods,
