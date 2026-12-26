@@ -254,7 +254,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("--commit", action="store_true")
-
     parser.add_argument("--audience", type=Path)
     parser.add_argument(
         "--revision",

@@ -35,20 +35,38 @@ async fn the_key_is_named_by_its_fingerprint() {
 }
 
 #[tokio::test]
-async fn a_key_the_server_refuses_fails_and_one_doctor_cannot_read_was_not_checked() {
+async fn a_key_the_server_refuses_fails() {
     let refused = with_the_relay(|| {
         Err(HostKeyError::Invalid {
             path: PathBuf::from("/run/secrets/relay-key"),
-            reason: "is a symbolic link",
+            reason: "is encrypted",
         })
     })
     .await;
     assert_eq!(refused.status, Status::Fail);
-    assert!(refused.detail.contains("symbolic link"), "{refused:?}");
+    assert!(refused.detail.contains("is encrypted"), "{refused:?}");
     let missing = with_the_relay(|| Err(io_error(io::ErrorKind::NotFound))).await;
     assert_eq!(missing.status, Status::Fail);
+}
+
+/// The server refuses it too, unless it runs as another user: doctor says which one it was.
+#[tokio::test]
+async fn a_key_that_depends_on_the_user_fails_and_names_the_one_doctor_runs_as() {
     let unreadable = with_the_relay(|| Err(io_error(io::ErrorKind::PermissionDenied))).await;
-    assert_eq!(unreadable.status, Status::CouldNotCheck);
+    let of_another = with_the_relay(|| {
+        Err(HostKeyError::Owner {
+            path: PathBuf::from("/run/secrets/relay-key"),
+            owner: 65532,
+        })
+    })
+    .await;
+    assert!(of_another.detail.contains("65532"), "{of_another:?}");
+    let this_user = format!("user {}", rustix::process::geteuid().as_raw());
+    for failed in [unreadable, of_another] {
+        assert_eq!(failed.status, Status::Fail, "{failed:?}");
+        let action = failed.action.as_deref().unwrap();
+        assert!(action.contains(&this_user), "{failed:?}");
+    }
 }
 
 /// The server does not read it then, so a bad one stops nothing.

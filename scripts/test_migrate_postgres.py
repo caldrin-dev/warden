@@ -2,6 +2,8 @@
 
 import hashlib
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -138,6 +140,38 @@ class Migration(unittest.TestCase):
             ).fetchall(),
             [(deployment, "a" * 32, "local")],
         )
+
+    def test_the_command_prints_the_setting_of_a_committed_copy_only(self):
+        audience = self.path.with_name("audience")
+        audience.write_text("a" * 32 + "\n")
+        self.source.execute("UPDATE automatic_rules SET state='needs_review'")
+        self.source.commit()
+        self.addCleanup(
+            lambda: (
+                self.pg.execute("DROP SCHEMA IF EXISTS warden CASCADE"),
+                self.pg.commit(),
+            )
+        )
+
+        def printed(*args):
+            result = subprocess.run(
+                [sys.executable, migration.__file__, self.path, *args],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.splitlines()
+
+        self.assertRegex("\n".join(printed()), r"\Averified and rolled back [^\n]*\Z")
+        lines = printed("--commit", "--audience", audience, "--revision", "local")
+        deployment = self.pg.execute(
+            "SELECT deployment FROM warden.broker_identity"
+        ).fetchone()[0]
+        self.pg.rollback()
+        # As the server reads it: the schema, then the id that the schema holds.
+        self.assertEqual(lines[1:], [f"WARDEN_DEPLOYMENT=warden:{deployment}"])
 
     def test_failed_copy_leaves_no_schema(self):
         self.source.execute("INSERT INTO passkeys VALUES('bad','x',?,1,0)", ("a\0b",))

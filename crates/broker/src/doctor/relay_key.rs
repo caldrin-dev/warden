@@ -8,7 +8,11 @@ use super::Environment;
 use crate::config::Config;
 use crate::relay::host_key::HostKeyError;
 
-const NAME: &str = "relay.host-key";
+pub(super) const NAME: &str = "relay.host-key";
+
+const GIVE_A_KEY: &str = "Give the server an unencrypted OpenSSH Ed25519 key in a file only it \
+                          can read: the one it had, or a new one from `warden-server relay-key` \
+                          if it had none.";
 
 /// The check of the key, which only the relay has.
 pub(super) async fn check(config: &Config, env: &dyn Environment) -> Option<Check> {
@@ -20,21 +24,28 @@ pub(super) async fn check(config: &Config, env: &dyn Environment) -> Option<Chec
             NAME,
             format!("{} holds the key {fingerprint}.", path.display()),
         ),
-        // Doctor may run as another user than the server.
-        Err(HostKeyError::Io { source, .. })
-            if source.kind() == io::ErrorKind::PermissionDenied =>
-        {
-            Check::could_not_check(
-                NAME,
-                format!("Cannot read {}: {source}", path.display()),
-                "Run doctor as the broker's user, inside its container.",
-            )
-        }
+        Err(e) if depends_on_the_user(&e) => Check::fail(
+            NAME,
+            format!("{e}. A server that runs as the same user as doctor refuses to start."),
+            format!(
+                "Doctor ran as user {}. If the server runs as another, run doctor as that user, \
+                 inside its container. Otherwise: {GIVE_A_KEY}",
+                rustix::process::geteuid().as_raw()
+            ),
+        ),
         Err(e) => Check::fail(
             NAME,
             format!("{e}. The server refuses to start."),
-            "Give the server an unencrypted OpenSSH Ed25519 key in a file only it can read: the \
-             one it had, or a new one from `warden-server relay-key`.",
+            GIVE_A_KEY,
         ),
     })
+}
+
+/// Whether the file may be right for another user, such as the server's.
+fn depends_on_the_user(e: &HostKeyError) -> bool {
+    match e {
+        HostKeyError::Owner { .. } => true,
+        HostKeyError::Io { source, .. } => source.kind() == io::ErrorKind::PermissionDenied,
+        _ => false,
+    }
 }

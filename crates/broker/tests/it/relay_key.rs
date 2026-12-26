@@ -2,8 +2,9 @@
 //! `warden-server relay-key` makes one. The server only reads it.
 
 use std::fs::{self, Permissions};
+use std::io::{BufRead as _, BufReader, Read as _};
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -11,6 +12,8 @@ use crate::local_backend_support::Files;
 
 /// What a server that got past every check says here: its port is taken.
 const REACHED_THE_PORT: &str = "binding the agent API";
+/// What a server says that waits for its database, which it does for as long as it takes.
+const WAITS: &str = "It stays up and tries again";
 const FILE: &str = "WARDEN_RELAY_HOST_KEY_FILE";
 const RELAY: (&str, &str) = ("WARDEN_RELAY_PUBLIC_ADDR", "relay.example.ts.net:2222");
 
@@ -60,9 +63,9 @@ impl Setup {
     }
 
     /// Run `serve` or `doctor` with the settings `more`. The API's port is taken, so a
-    /// server that starts stops too.
+    /// server that starts stops too. One that waits for its database is stopped here.
     fn run(&self, name: &str, more: &[(&str, &str)]) -> String {
-        let output = command(&[name])
+        let mut child = command(&[name])
             .current_dir(self.cwd.path())
             .env(
                 "WARDEN_DEPLOYMENT",
@@ -80,17 +83,38 @@ impl Setup {
                 self.taken.local_addr().unwrap().to_string(),
             )
             .envs(more.iter().copied())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
-        assert!(!output.status.success(), "{}", said(&output));
+        let mut said = String::new();
+        for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+            said.push_str(&line.unwrap());
+            said.push('\n');
+            if said.contains(WAITS) {
+                child.kill().unwrap();
+                break;
+            }
+        }
+        let mut stderr = child.stderr.take().unwrap();
+        stderr.read_to_string(&mut said).unwrap();
+        assert!(!child.wait().unwrap().success(), "{said}");
         // Its state is in the database, and it only reads the key.
         assert_eq!(fs::read_dir(self.cwd.path()).unwrap().count(), 0);
-        said(&output)
+        said
     }
 
     fn with_key(&self, name: &str, key: &Path) -> String {
         self.run(name, &[RELAY, (FILE, key.to_str().unwrap())])
     }
+}
+
+/// Whether doctor's report `said` has `check` as failed.
+fn has_failed(said: &str, check: &str) -> bool {
+    said.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words.next() == Some("FAIL") && words.next() == Some(check)
+    })
 }
 
 /// `ssh-keygen` with `args` and then `path`, and what it printed.
@@ -148,23 +172,61 @@ fn a_relay_without_a_usable_key_file_stops_the_server_and_doctor_fails() {
     fs::copy(&key, &shared).unwrap();
     fs::set_permissions(&shared, Permissions::from_mode(0o660)).unwrap();
     let link = setup.path("link");
-    std::os::unix::fs::symlink(&key, &link).unwrap();
+    symlink(&shared, &link).unwrap();
     let missing = setup.path("missing");
+    let stopped = |command: &str, said: &str, check: &str| {
+        if command == "doctor" {
+            assert!(has_failed(said, check), "{said}");
+        } else {
+            assert!(!said.contains(REACHED_THE_PORT), "{said}");
+        }
+    };
     for command in ["serve", "doctor"] {
         let none = setup.run(command, &[RELAY]);
+        stopped(command, &none, "config");
         assert!(none.contains(FILE), "{command}: {none}");
-        assert!(none.contains("relay-key"), "{command}: {none}");
         for (path, reason) in [
             (&missing, "No such file"),
             (&shared, "group can write"),
-            (&link, "symbolic link"),
+            (&link, "group can write"),
         ] {
             let refused = setup.with_key(command, path);
             assert!(refused.contains(reason), "{command} {reason}: {refused}");
-            assert!(!refused.contains(REACHED_THE_PORT), "{refused}");
+            stopped(command, &refused, "relay.host-key");
         }
     }
     assert!(!missing.exists(), "warden made a key");
+}
+
+/// Kubernetes shows each file of a secret as a link.
+#[test]
+fn a_link_to_a_key_is_followed() {
+    let setup = Setup::new();
+    let key = setup.path("key");
+    ssh_keygen(&["-q", "-t", "ed25519", "-N", "", "-f"], &key);
+    let link = setup.path("link");
+    symlink(&key, &link).unwrap();
+    let expected = fingerprint(&key);
+    let served = setup.with_key("serve", &link);
+    assert!(served.contains(REACHED_THE_PORT), "{served}");
+    assert!(served.contains(&expected), "{served}");
+    let doctor = setup.with_key("doctor", &link);
+    assert!(doctor.contains(&expected), "{doctor}");
+    assert!(!has_failed(&doctor, "relay.host-key"), "{doctor}");
+}
+
+/// An installation that never named the file has its key where an earlier version put it. A
+/// new one would end what agents were granted under the old one.
+#[test]
+fn a_relay_without_a_key_file_is_told_of_the_old_key_before_a_new_one() {
+    let setup = Setup::new();
+    for command in ["serve", "doctor"] {
+        let none = setup.run(command, &[RELAY]);
+        let old = none.find("/data/relay_host_ed25519");
+        let new = none.find("relay-key`");
+        assert!(old.is_some() && old < new, "{command}: {none}");
+        assert!(none.contains("ends the grants"), "{command}: {none}");
+    }
 }
 
 /// Waiting for the database, which a server does for as long as it takes, cannot make it right.
@@ -181,8 +243,8 @@ fn a_refused_key_stops_a_server_whose_database_is_missing() {
             ("WARDEN_DEPLOYMENT", &format!("warden_{id}:{id}")),
         ],
     );
+    assert!(!refused.contains(WAITS), "{refused}");
     assert!(refused.contains("No such file"), "{refused}");
-    assert!(!refused.contains("cannot open its database"), "{refused}");
 }
 
 /// The file is a secret of the relay's: without the relay nothing reads it.

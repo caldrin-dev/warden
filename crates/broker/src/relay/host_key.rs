@@ -10,7 +10,6 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{Mode, OFlags};
-use rustix::io::Errno;
 use ssh_key::private::Ed25519Keypair;
 use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
 use zeroize::Zeroizing;
@@ -38,6 +37,18 @@ pub enum HostKeyError {
         path: PathBuf,
         /// What is wrong with it.
         reason: &'static str,
+    },
+    /// The file belongs to a user who could change it.
+    #[error(
+        "relay host key {} belongs to user {owner}, who could change it: it must belong to the \
+         user the server runs as, or to root",
+        path.display()
+    )]
+    Owner {
+        /// The key file.
+        path: PathBuf,
+        /// Whose it is.
+        owner: u32,
     },
     /// The key could not be generated or encoded.
     /// (Not a `#[source]`: `ssh_key::Error` only implements `Error` with the
@@ -115,17 +126,17 @@ pub fn generate() -> Result<RelayHostKey, HostKeyError> {
 
 /// Load the host key at `path`, which holds an unencrypted OpenSSH Ed25519 private key.
 ///
-/// It must be a regular file and not a symbolic link, that belongs to this process's user or
-/// to root, that its group cannot write and others cannot access at all. Its group may read
-/// it: a scheduler can own the file and give it to warden's group, and systemd shows a
-/// credential that it grants through an ACL with group bits. Links in the directories that
-/// lead to it are followed.
+/// It must be a regular file that belongs to this process's user or to root, that its group
+/// cannot write and others cannot access at all. Its group may read it: a scheduler can own
+/// the file and give it to warden's group, and systemd shows a credential that it grants
+/// through an ACL with group bits. Symbolic links are followed, as Kubernetes shows a secret
+/// as one, and the file they lead to is checked.
 ///
 /// This blocks.
 ///
 /// # Errors
-/// [`HostKeyError::Io`] if the file cannot be read, and [`HostKeyError::Invalid`] if it is not
-/// as above.
+/// [`HostKeyError::Io`] if the file cannot be read, and [`HostKeyError::Owner`] or
+/// [`HostKeyError::Invalid`] if it is not as above.
 pub fn load(path: &Path) -> Result<RelayHostKey, HostKeyError> {
     load_as(path, rustix::process::geteuid().as_raw())
 }
@@ -141,21 +152,20 @@ fn load_as(path: &Path, euid: u32) -> Result<RelayHostKey, HostKeyError> {
         reason,
     };
     // Without blocking, as opening a FIFO would wait for a writer.
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = match rustix::fs::open(path, flags, Mode::empty()) {
-        Ok(file) => File::from(file),
-        Err(Errno::LOOP) => return Err(invalid("is a symbolic link; name the file itself")),
-        Err(e) => return Err(io_error(e.into())),
-    };
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = rustix::fs::open(path, flags, Mode::empty())
+        .map(File::from)
+        .map_err(|e| io_error(e.into()))?;
     // Checked on the open file, so the checks and the read see the same one.
     let meta = file.metadata().map_err(io_error)?;
     if !meta.is_file() {
         return Err(invalid("is not a regular file"));
     }
     if meta.uid() != euid && meta.uid() != 0 {
-        return Err(invalid(
-            "belongs to another user than warden's and root, who could change it",
-        ));
+        return Err(HostKeyError::Owner {
+            path: path.to_owned(),
+            owner: meta.uid(),
+        });
     }
     if meta.mode() & 0o007 != 0 {
         return Err(invalid(
@@ -265,8 +275,14 @@ mod tests {
             std::os::unix::fs::chown(&path, Some(owner), None).unwrap();
         }
         load_as(&path, owner).unwrap();
-        let error = load_as(&path, owner + 1).unwrap_err();
-        assert!(error.to_string().contains("another user"), "{error}");
+        let error = load_as(&path, owner + 1).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("belongs to user {owner}")),
+            "{error}"
+        );
+        // A file of root's that every system has: it gets past the check of its owner.
+        let error = load_as(Path::new("/etc/hosts"), 65532).unwrap_err();
+        assert!(error.to_string().contains("other users"), "{error}");
     }
 
     #[test]
@@ -296,10 +312,10 @@ mod tests {
         }
     }
 
-    /// Kubernetes shows a secret as a link into a directory it swaps: the path through that
-    /// directory names the file itself.
+    /// Kubernetes shows a secret as a link into a directory that is a link too, which it
+    /// swaps. What a link leads to is checked like any file.
     #[test]
-    fn a_link_is_refused_and_a_linked_directory_is_not() {
+    fn links_are_followed_to_a_file_that_is_checked() {
         let dir = tempfile::tempdir().unwrap();
         let text = generate().unwrap().private_key_openssh().unwrap();
         let real = dir.path().join("..version");
@@ -308,13 +324,19 @@ mod tests {
         fs::set_permissions(real.join("key"), Permissions::from_mode(0o440)).unwrap();
         symlink("..version", dir.path().join("..data")).unwrap();
         symlink("..data/key", dir.path().join("key")).unwrap();
-        let why = refused(&dir.path().join("key"));
-        assert!(why.contains("symbolic link"), "{why}");
+        load(&dir.path().join("key")).unwrap();
         load(&dir.path().join("..data/key")).unwrap();
+
+        for (mode, reason) in [(0o460, "group can write"), (0o444, "other users")] {
+            fs::set_permissions(real.join("key"), Permissions::from_mode(mode)).unwrap();
+            let why = refused(&dir.path().join("key"));
+            assert!(why.contains(reason), "{mode:o}: {why}");
+        }
 
         let dangling = dir.path().join("dangling");
         symlink(dir.path().join("absent"), &dangling).unwrap();
-        assert!(refused(&dangling).contains("symbolic link"));
+        let error = load(&dangling).unwrap_err();
+        assert!(matches!(error, HostKeyError::Io { .. }), "{error:?}");
         assert!(!dir.path().join("absent").exists());
     }
 
