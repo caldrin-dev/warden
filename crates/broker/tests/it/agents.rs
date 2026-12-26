@@ -621,6 +621,37 @@ async fn set_key_disables_bearer() {
     assert_eq!(audit::verify(&pool).await.unwrap().seq, 1);
 }
 
+/// A commit that the database did not confirm may have been made. The other errors come
+/// from before the commit, or are the database's own refusal.
+#[test]
+fn a_failed_change_is_called_unmade_only_when_that_is_known() {
+    use audit::AuditError;
+    use warden_broker::delegate::DelegateError;
+
+    let unknown = || {
+        [
+            AuditError::Late,
+            AuditError::Database(sqlx::Error::WorkerCrashed),
+        ]
+    };
+    let known = || [AuditError::LockTimeout, AuditError::Clock];
+    let agent = |error| AgentError::Audit(error).to_string();
+    let delegate = |error| DelegateError::Unaudited(error).to_string();
+    for (said, list) in [
+        (unknown().map(agent), "`warden-server agent list`"),
+        (unknown().map(delegate), "`warden-server delegate list`"),
+    ] {
+        for said in said {
+            assert!(said.contains("may have been made"), "{said}");
+            assert!(said.contains(list), "{said}");
+            assert!(!said.contains("not made"), "{said}");
+        }
+    }
+    for said in [known().map(agent), known().map(delegate)].concat() {
+        assert!(said.contains("the change was not made"), "{said}");
+    }
+}
+
 #[tokio::test]
 async fn set_key_is_not_made_when_the_audit_fails() {
     let dir = tempfile::tempdir().unwrap();

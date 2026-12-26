@@ -71,8 +71,9 @@ pub enum DelegateError {
     /// Storing a revocation failed, so it did not happen.
     #[error("the revocation could not be stored: {0}")]
     Revocation(#[source] RequestError),
-    /// Audit must finish before the verifier can be used.
-    #[error("delegate creation could not be audited: {0}")]
+    /// Adding the delegate and recording it, which is one commit, failed. It was not added,
+    /// unless the database did not answer: the text says which.
+    #[error("{}", .0.of_change("warden-server delegate list"))]
     Unaudited(#[source] AuditError),
 }
 
@@ -87,13 +88,12 @@ pub struct DelegateInfo {
     pub revoked: Option<i64>,
 }
 
-/// Record [`AuditEvent::DelegateAdded`] before making the controller's
-/// verifier usable at `now` (unix seconds). Never hold a write lock across
-/// the audit append. Revocations need the database even if the log stalls.
+/// Add the controller's verifier at `now` (unix seconds) and record
+/// [`AuditEvent::DelegateAdded`], in one commit.
 ///
 /// # Errors
 /// [`DelegateError::AlreadyExists`] if the name or verifier is taken, even by a revoked
-/// delegate; [`DelegateError::Unaudited`] if the audit append failed, an
+/// delegate; [`DelegateError::Unaudited`] if the entry or the commit failed; an
 /// invalid digest or a storage failure.
 pub async fn add_audited(
     pool: &PgPool,

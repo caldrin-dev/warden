@@ -173,8 +173,9 @@ pub enum AgentError {
     /// Another agent has registered this public key.
     #[error("this key is already registered to agent {0} (revoked agents keep their key)")]
     KeyInUse(AgentName),
-    /// Recording the key change failed, so the change was not made.
-    #[error("the key change could not be audited, so it was not made: {0}")]
+    /// Making the change and recording it, which is one commit, failed. The change was not
+    /// made, unless the database did not answer: the text says which.
+    #[error("{}", .0.of_change("warden-server agent list"))]
     Audit(#[from] AuditError),
     /// The database failed.
     #[error("database error: {0}")]

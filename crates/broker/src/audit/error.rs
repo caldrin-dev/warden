@@ -160,6 +160,21 @@ impl AuditError {
         }
     }
 
+    /// Says what became of a change that failed with this in
+    /// [`commit_recorded`](crate::requests::commit_recorded). `look` is the command that
+    /// shows it.
+    pub(crate) fn of_change(&self, look: &str) -> String {
+        // A task that broke off, which is `Io` here, can have done so in the commit.
+        if self.is_answer() && !matches!(self, Self::Io(_) | Self::CommitUnknown) {
+            format!("the change was not made, because it could not be put in the audit log: {self}")
+        } else {
+            format!(
+                "the change may have been made, because the database did not confirm that it \
+                 failed ({self}): look with `{look}` before you repeat it"
+            )
+        }
+    }
+
     /// Whether the log is refused because it is not the one warden wrote: it was cut,
     /// replaced or changed. The others say that it could not be read or written, which
     /// says nothing of what it holds.
