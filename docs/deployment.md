@@ -550,8 +550,8 @@ original publisher when verifying those images.
 Verify it, and pin the digest you verified:
 
 ```sh
-gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.34.0 --owner caldrin-dev
-docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.34.0
+gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.35.0 --owner caldrin-dev
+docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.35.0
 ```
 
 The second command prints the digest.
@@ -605,7 +605,7 @@ name: warden
 
 services:
   warden:
-    image: ghcr.io/caldrin-dev/warden:0.34.0@sha256:<digest>
+    image: ghcr.io/caldrin-dev/warden:0.35.0@sha256:<digest>
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -1139,9 +1139,12 @@ Never roll back an entire shared cluster for one app.
 
 ### Upgrades
 
-For [0.34.0](upgrading.md#upgrading-to-0340), stop the broker and apply
-PostgreSQL migrations 0003 through 0007 and their grants before starting
-the new binary. Follow the [operation](postgres.md#proxy-operation-records)
+For [0.35.0](upgrading.md#upgrading-to-0350), upgrade the broker and CLI
+together before enabling device launches. A 0.34.0 database needs no
+changes. When upgrading from [0.33.x](upgrading.md#upgrading-to-0340),
+stop the broker and apply PostgreSQL migrations 0003 through 0007 and
+their grants before starting the new binary. Follow the
+[operation](postgres.md#proxy-operation-records)
 and [launcher](postgres.md#trusted-launchers) instructions in order.
 Launcher enrollment is optional.
 
@@ -1297,7 +1300,7 @@ services:
         ipv4_address: 172.31.251.10
 
   warden:
-    image: ghcr.io/caldrin-dev/warden:0.34.0@sha256:<digest>
+    image: ghcr.io/caldrin-dev/warden:0.35.0@sha256:<digest>
     restart: unless-stopped
     # warden's network is the sidecar's: no networks of its own, and the
     # listeners stay on their loopback defaults (127.0.0.1:8080, :8081,
