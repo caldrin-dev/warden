@@ -431,9 +431,9 @@ the changes it records, so a change and its entries are committed together.
     - The owner sees it. The grants page warns for as long as any entry is waiting,
         whatever the page reloads for. A revocation also sends a notification, with the
         grant id or agent name, because an agent can revoke its own grant with no owner
-        there. The server log has an error with the entries at each attempt.
-        `warden-server agent revoke` always stores its entries first and then writes them to
-        the log. It has no server log, so it prints those that still wait and exits
+        there. The server log gets each entry once, when it is stored to wait, and at each
+        attempt an error that says how many still wait. `warden-server agent revoke` always
+        stores its entries first and then writes them to the log. It has no server log, so it prints those that still wait and exits
         with an error, after revoking. `warden-server doctor` fails while entries wait,
         and `warden-server audit verify` warns.
     - What can still stop a revocation is the database. If it cannot commit, the revocation
@@ -441,7 +441,11 @@ the changes it records, so a change and its entries are committed together.
         is written, the change is made once more without the log. If it is lost during the
         commit, nobody knows whether the change was made: it is not repeated, and the error
         says so. A revocation also waits for other writers, for 5 s at most, and then fails.
-        While another writer hangs, for about 30 s at most, each try fails like that. The relay ends its sessions by
+        While another writer hangs, each try fails like that. The database ends a writer
+        whose statement takes over 10 s (2 s for a statement that adds an entry), or that
+        sends nothing for 10 s. It does not end a commit: one that waits for a standby that
+        does not answer keeps the write lock until the standby does, also after warden gave
+        up on it, and no revocation can be made until then. The relay ends its sessions by
         itself if it cannot read the database for 10 s (see "Fail closed when state cannot be
         read").
     - A session or call that a revocation ends can log its end before a revocation entry that
@@ -454,7 +458,10 @@ the changes it records, so a change and its entries are committed together.
   who is looking at the approval page, sees that nothing changed and no access was given, and
   can approve again, which signs a new certificate. The agent is not told: its
   request is still `pending`, which is true, and ends in a decision or `expired`
-  as usual, also if the log is still failing by then.
+  as usual, also if the log is still failing by then. If the database does not confirm the
+  commit, both entries and the grant can exist, or none of them. The owner is then told
+  that the approval may have been made and where to look, and the agent gets the grant if it
+  was.
 - **A start can overstate, not understate.** A call, session or release step whose start is
   recorded may not have gone out, because the grant ended meanwhile or the server stopped.
 - **How a release step ended does not depend on the log either.** GitHub was changed by then,
@@ -465,12 +472,20 @@ the changes it records, so a change and its entries are committed together.
   `request_limited`, `notified`, `relay_session_ended` and `proxy_calls_refused_held`) give no
   access, so nothing can be refused any more.
     - If the log does not take such an entry and the database works, it waits in the database
-        as above.
-    - If the database does not take it, it waits in the server's memory and is written to the
-        server log at once. The server keeps 1000 of these. It counts the ones after that,
-        and one entry then says how many there were.
+        as above. At most 1000 of these wait there. The ones after that are only counted, and
+        one entry then says how many there were. Entries about access that ended are
+        never counted or left out like this.
+    - If the database does not take it, it waits in the server's memory. It is written to the
+        server log then, or after 1 s if the database has not answered by that time. The server
+        keeps 1000 of these. It counts the ones after that, and one entry then says how many
+        there were.
     - Once the database answers, they are written in order, each followed by a note that it
-        is late. The next entry that is written starts that, and so does each sweep.
+        is late. The next entry that is written starts that, and so does each sweep. New
+        entries do not wait for this, so some can be between them.
+    - One such entry, or the end of a release step, can be in the log twice. If the database
+        stores it to wait, but does not confirm that, the server also keeps it in memory,
+        and both are written later. An entry whose commit to the log itself was not confirmed is
+        looked up first, and is not written again.
     - A server that is stopped tries once more, for 2 s at most. What is still in memory
         then, or at a crash, is only in the server log. A session's end is missing after a
         crash too; its `relay_session_started` is still there.
@@ -541,8 +556,9 @@ the changes it records, so a change and its entries are committed together.
     of their bound every day; the other sources need an enrolled agent with an approved grant.
 - **Reading the log does not hold up the server's appends.** Every append takes the write lock
   of the database, which all its writers share, and gives up after waiting 5 s for it. One
-  statement of an append ends after 30 s. The server stops waiting for a statement or a commit
-  2 s later by itself, also when the connection died without an error, and closes that connection.
+  statement of an append ends after 2 s. The server stops waiting for such a statement 2 s
+  later by itself, and for a commit after 32 s, also when the connection died without an error,
+  and closes that connection.
   Opening the log, the daily check,
   `audit verify`, `audit export` and doctor read all of it in one snapshot without that lock, one
   entry at a time, and refuse a line over 16 MiB. The other side of one lock: a writer that is
