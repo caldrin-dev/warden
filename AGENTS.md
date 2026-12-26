@@ -101,6 +101,9 @@ run in workflows of their own.
   helpers as test code. Run one with `-E 'test(/^name::/)'`. Some tests change what
   a process shares, so they need nextest.
 - In CI, `test-build` compiles one nextest archive and runs doctests once.
+  [PR scope](docs/ci-budgets.md) excludes only known prose from Rust checks
+  and also avoids packaging for integration-test-only edits. Keep compiled
+  documents out of the prose list in `.github/scripts/ci_scope.py`.
   Both partitions verify the digest from that job before running the archive.
   Only a tag with successful push CI for the same commit on main reuses CI.
   Native dependency caches belong to CI alone. Release builds stay clean.
