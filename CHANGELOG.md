@@ -15,6 +15,24 @@ All notable changes to this project are recorded here. The format follows
   `warden-server audit export` writes the log as JSON lines, and `audit verify --from
   FILE` checks such a file.
 
+## [0.35.0] - 2026-12-25
+
+Upgrade the broker and macOS CLI together for device login. No schema
+change is needed from 0.34.0. From 0.33.x, first complete the
+[PostgreSQL migrations](https://github.com/caldrin-dev/warden/blob/v0.35.0/docs/upgrading.md#upgrading-to-0340).
+
+**Device access applies to every process on the machine.** Only enable
+this mode on a dedicated host where all programs can be trusted with
+matching saved approvals. Upgrading alone grants no access.
+
+### Added
+
+- Use the [macOS launcher](https://github.com/caldrin-dev/warden/blob/v0.35.0/docs/agent-usage.md#standalone-launcher)
+  with an existing Warden device login and no extra signing key. The operator
+  must first [bind the device](https://github.com/caldrin-dev/warden/blob/v0.35.0/docs/postgres.md#trusted-launchers)
+  to the project, repository, target and origin. Approval pages and saved
+  rules identify device-wide access.
+
 ### Fixed
 
 - On macOS, the proxy now launches its isolated client even when a hostname

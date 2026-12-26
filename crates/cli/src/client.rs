@@ -1,9 +1,9 @@
 //! Client for the broker's agent API.
 //!
-//! Every call goes through one helper, [`Client::call`], which authenticates
-//! it: with the bearer key, or by signing the exact method, request target
-//! and body bytes it sends (`docs/agent-protocol.md`, section 3), with a
-//! fresh timestamp and nonce for every attempt.
+//! [`Client::call`] authenticates with the device, a bearer key or a signature
+//! over the exact method, request target and body bytes it sends
+//! (`docs/agent-protocol.md`, section 3). Each signature uses a fresh
+//! timestamp and nonce.
 //!
 //! The CLI never sets `Tailscale-User-Login`: in production Tailscale Serve
 //! injects it after authenticating this machine.
@@ -32,6 +32,17 @@ use crate::sign::Signer;
 
 /// Longest the server may hold a status request (`wait`), in seconds.
 pub(crate) const MAX_WAIT_SECS: u64 = 30;
+
+/// Send only the enrolled name. Serve supplies the device capability.
+pub(crate) fn device_request(
+    req: reqwest::RequestBuilder,
+    name: &warden_broker_proto::AgentName,
+) -> reqwest::RequestBuilder {
+    req.header(
+        reqwest::header::AUTHORIZATION,
+        format!("WardenDevice {name}"),
+    )
+}
 
 /// How the client authenticates its calls.
 pub(crate) enum Auth {
@@ -203,12 +214,7 @@ impl Client {
             .request(method.clone(), url.clone())
             .timeout(timeout);
         match &self.auth {
-            Auth::Device(name) => {
-                req = req.header(
-                    reqwest::header::AUTHORIZATION,
-                    format!("WardenDevice {name}"),
-                );
-            }
+            Auth::Device(name) => req = device_request(req, name),
             Auth::Bearer(key) => req = req.bearer_auth(key.as_str()),
             Auth::Signed(signer) => {
                 let headers = signer

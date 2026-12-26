@@ -30,7 +30,7 @@ and checks a privileged read before and after the two-minute token expires.
 This checks Nomad's contract only. It neither contacts a deployed cluster
 nor exercises Warden's approval path.
 
-For the signed launcher rehearsal on macOS arm64, also set `NOMAD_DARWIN`
+For the launcher rehearsals on macOS arm64, also set `NOMAD_DARWIN`
 to the unpacked Darwin arm64 executable from that release. Both executable
 hashes are checked. With the same Docker, uv and PostgreSQL prerequisites,
 run these opt-in tests from the repository root.
@@ -41,8 +41,9 @@ bash scripts/postgres-test.sh cargo nextest run -p warden-broker-cli --locked --
 
 Each test starts a disposable ACL server and worker together with no host
 mounts or network. A loopback relay carries encrypted traffic over Docker
-stdio. A throwaway SSH agent signs the CLI requests, and a software passkey
-approves operations on a local broker. The tests cover denial, interruption
+stdio. A local broker simulates Serve for a device login or verifies
+signatures from a throwaway SSH agent. A software passkey approves operations.
+The tests cover upfront and on-demand approval, denial, interruption
 mid-approval, stock status and curl, plan, registration, evaluation, logs,
 noninteractive exec with separate output streams, and purge. A saved rule
 authorizes a second matching launch. Changing the request target requires a

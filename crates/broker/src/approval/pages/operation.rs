@@ -12,6 +12,7 @@ pub(in crate::approval) struct View<'a> {
     pub deployment_log: Option<&'a warden_broker_proto::launch::Log>,
     pub automatic: Option<bool>,
     pub agent: &'a AgentName,
+    pub device_wide: bool,
     pub goal: &'a Goal,
     pub origin: &'a str,
     pub op: &'a Operation,
@@ -30,6 +31,7 @@ pub(in crate::approval) fn render(view: &View<'_>, status: Status, now: i64) -> 
         main.split #approval data-operation="once" data-target=(view.op.digest()) {
             div.col {
                 span.expiry {
+                    @if view.device_wide { "Device-wide · " }
                     @match status {
                         Status::Pending => {
                             "Request "
@@ -70,10 +72,7 @@ pub(in crate::approval) fn render(view: &View<'_>, status: Status, now: i64) -> 
                     div { (view.effects) }
                     div.detail { "Returns " (view.disclosure) }
                 }
-                div.field.reason {
-                    span { "Reason from " bdi { (view.agent) } }
-                    bdi.said { (view.goal) }
-                }
+                (caller(view))
             }
             div.col {
                 div.field {
@@ -121,6 +120,21 @@ pub(in crate::approval) fn render(view: &View<'_>, status: Status, now: i64) -> 
     super::layout("Review operation", None, true, &content)
 }
 
+fn caller(view: &View<'_>) -> Html {
+    html! {
+        @if view.device_wide {
+            div.field.tight {
+                strong { "Any process on this device can request access and use matching saved rules." }
+                div.detail { "The caller supplies the project and repository labels." }
+            }
+        }
+        div.field.reason {
+            span { "Reason from " bdi { (view.agent) } }
+            bdi.said { (view.goal) }
+        }
+    }
+}
+
 fn automatic(view: &View<'_>) -> Html {
     let scope = view.op.scope();
     html! {
@@ -128,7 +142,11 @@ fn automatic(view: &View<'_>) -> Html {
             details.disclosure {
                 summary { "Approve automatically next time" }
                 div.field {
-                    p { "Approve now and repeat the same Nomad request, effects and output across sessions for this agent key, project, repository and target. Future reasons may differ." }
+                    p {
+                        "Approve now and repeat the same Nomad request, effects and output across sessions for this "
+                        @if view.device_wide { "whole device" } @else { "agent key" }
+                        ", project, repository and target. Future reasons may differ."
+                    }
                     div.rule-form {
                         label { "For " select #rule-duration {
                             option value="900" {"15 minutes"}

@@ -142,10 +142,15 @@ all saved proxy rules before allowing traffic. A backup may omit a
 revocation or restore a spent use. The service's existing access
 to `automatic_checks` covers the new columns. New installations use the grants above.
 
-The offline operator enrolls a dedicated [signing key](agent-protocol.md#2-enrollment)
-for the trusted launcher. Check the public key fingerprint against the
-launcher through an independent channel. Insert a `proxy_launcher_policy`
-row containing the enrolled agent name, pinned SHA-256 key fingerprint,
+The offline operator selects an active identity from `agent_identities`
+with `revoked_at IS NULL`. For a [trusted device](trusted-devices.md),
+verify the Serve capability assignment and use `auth_kind = 'device'`.
+The fingerprint is `device:` followed by the enrolled name. Every process
+on that machine shares the binding and any matching saved rules.
+For a [signing key](agent-protocol.md#2-enrollment), use `auth_kind = 'ssh-key'`
+and check the SHA-256 fingerprint through an independent channel.
+Bearer agents are ineligible. Insert a `proxy_launcher_policy`
+row containing the enrolled agent name, the view's `key_fingerprint`,
 project ID, lowercase repository, target name and canonical HTTPS origin
 without a trailing slash. For example, a repository can be `example/service`
 and its origin `https://cluster.example:4646`. Use the same project ID

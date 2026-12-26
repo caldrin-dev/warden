@@ -122,8 +122,13 @@ pub(super) fn pattern(
     } else {
         ""
     };
+    let identity = if launch.device_wide() {
+        "Device-wide "
+    } else {
+        ""
+    };
     let label = format!(
-        "Nomad {action} · namespace {namespace} · region {region}\n{} · {} · {} · project {}\nReturns {disclosure}{log}{cleanup}",
+        "Nomad {action} · namespace {namespace} · region {region}\n{identity}{} · {} · {} · project {}\nReturns {disclosure}{log}{cleanup}",
         launch.agent, launch.target, launch.repository, launch.project
     );
     Ok(Pattern {

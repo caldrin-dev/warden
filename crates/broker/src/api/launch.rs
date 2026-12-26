@@ -1,14 +1,14 @@
-//! The trusted host launcher signs each request. Neither a bearer nor an
-//! ordinary signed agent can register an unapproved checkout and target.
+//! An enrolled device or signed agent must match explicit launcher policy.
+//! A device authenticates the whole machine, including every local process.
 
 use super::Failure;
 mod operation;
 use crate::{
     AppState,
     audit::AuditEvent,
+    identity::{AuthRejection, AuthedAgent, RuleIdentity},
     operation::Ledger,
     requests::{AuditOutcome, FAR_FUTURE, begin, revocation::commit_with_entries},
-    signed::SignedAgent,
 };
 use axum::{
     Json,
@@ -39,26 +39,44 @@ fn unavailable() -> Failure {
     )
 }
 
-pub(super) struct Launcher(SignedAgent);
+pub(super) struct Launcher(Identity);
+
+struct Identity {
+    name: warden_broker_proto::AgentName,
+    binding: RuleIdentity,
+}
+
+impl Identity {
+    fn agent(&self) -> &warden_broker_proto::AgentName {
+        &self.name
+    }
+
+    fn key_fingerprint(&self) -> &str {
+        &self.binding.0
+    }
+}
 
 impl FromRequestParts<AppState> for Launcher {
     type Rejection = Failure;
 
-    fn from_request_parts(
-        parts: &mut Parts,
-        _: &AppState,
-    ) -> impl Future<Output = Result<Self, Failure>> {
-        if parts.uri.query().is_some() || parts.headers.contains_key("authorization") {
-            return std::future::ready(Err(denied()));
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Failure> {
+        let auth = parts.headers.get("authorization");
+        if parts.uri.query().is_some()
+            || auth.is_some_and(|v| !v.as_bytes().starts_with(b"WardenDevice "))
+        {
+            return Err(denied());
         }
-        std::future::ready(
-            parts
-                .extensions
-                .get::<SignedAgent>()
-                .cloned()
-                .map(Self)
-                .ok_or_else(denied),
-        )
+        let AuthedAgent(name) = AuthedAgent::from_request_parts(parts, state)
+            .await
+            .map_err(|e| match e {
+                AuthRejection::Internal => unavailable(),
+                _ => denied(),
+            })?;
+        let binding = parts
+            .extensions
+            .remove::<RuleIdentity>()
+            .ok_or_else(denied)?;
+        Ok(Self(Identity { name, binding }))
     }
 }
 
@@ -92,8 +110,8 @@ pub(super) async fn register(
     let agent = signer.agent().as_str();
     let policy = sqlx::query(
         "SELECT p.revision,p.origin FROM proxy_launcher_policy p
-        JOIN agents a ON a.name=p.agent AND a.key_fingerprint=p.fingerprint
-        WHERE a.name=$1 AND a.auth_kind='ssh-key' AND a.revoked_at IS NULL
+        JOIN agent_identities a ON a.name=p.agent AND a.key_fingerprint=p.fingerprint
+        WHERE a.name=$1 AND a.auth_kind IN ('ssh-key','device') AND a.revoked_at IS NULL
           AND p.fingerprint=$2 AND p.project=$3 AND p.repository=$4 AND p.target=$5",
     )
     .bind(agent)
@@ -154,7 +172,7 @@ pub(super) async fn register(
     let current = state.clock.usable_now().ok_or_else(unavailable)?;
     let confirmed = sqlx::query(
         "UPDATE proxy_launches l SET confirmed_before=l.end_before
-         FROM proxy_launcher_policy p JOIN agents a ON a.name=p.agent AND a.key_fingerprint=p.fingerprint
+         FROM proxy_launcher_policy p JOIN agent_identities a ON a.name=p.agent AND a.key_fingerprint=p.fingerprint
          WHERE l.agent=$1 AND l.generation=$2 AND l.end_before=$3 AND l.revision=$4
            AND l.started <= $5 AND l.end_before > $5
            AND (l.confirmed_before=0 OR l.confirmed_before > $5)
