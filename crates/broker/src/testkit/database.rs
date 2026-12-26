@@ -30,30 +30,48 @@ pub async fn new_database(path: &Path) -> PgPool {
 /// database `pool`, whose user is an administrator. Returns its name.
 ///
 /// # Panics
-/// If the document no longer has the grants, or they fail.
+/// As for [`grant_documented`].
 pub async fn service_role(pool: &PgPool) -> String {
+    let schema = state_schema(pool).await;
+    let role = format!("run_{schema}");
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN")))
+        .execute(pool)
+        .await
+        .expect("create the service role");
+    grant_documented(pool, &role).await;
+    role
+}
+
+async fn state_schema(pool: &PgPool) -> String {
+    sqlx::query_scalar("SELECT current_schema()::text")
+        .fetch_one(pool)
+        .await
+        .expect("the state schema")
+}
+
+/// Give `role` the grants that `docs/postgres.md` gives the server's role on the database
+/// `pool`, whose user is an administrator.
+///
+/// # Panics
+/// If the document no longer has the grants, or they fail.
+pub async fn grant_documented(pool: &PgPool, role: &str) {
     const FIRST: &str = "GRANT USAGE ON SCHEMA warden TO run_warden;";
     let document = include_str!("../../../../docs/postgres.md");
     let from = document.find(FIRST).expect("the documented grants");
     let (grants, _) = document[from..].split_once("```").expect("their end");
-    let schema: String = sqlx::query_scalar("SELECT current_schema()::text")
-        .fetch_one(pool)
-        .await
-        .expect("the state schema");
-    let role = format!("run_{schema}");
+    let schema = state_schema(pool).await;
     let grants = grants
-        .replace("run_warden", &role)
+        .replace("run_warden", role)
         .replace("SCHEMA warden ", &format!("SCHEMA {schema} "))
         .replace(" warden.", &format!(" {schema}."));
     // Tests share the catalog schema, whose grants cannot change twice at once.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('service_role', 0)); \
-         CREATE ROLE {role} LOGIN; {grants} COMMIT;"
+         {grants} COMMIT;"
     )))
     .execute(pool)
     .await
     .expect("grant what the document says");
-    role
 }
 
 /// Leave a new database at `path` for a program to open, as a server that has

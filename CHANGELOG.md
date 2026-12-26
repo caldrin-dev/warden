@@ -24,8 +24,8 @@ regularly to somewhere those administrators cannot change.
   name [what replaces it](docs/configuration.md#settings-that-are-gone).
 - **Breaking:** the image has no `/data` directory and declares no volume, and its user can
   write nothing in it: `/tmp`, `/var/tmp`, `/var/lock` and `/home/nonroot` are read-only too.
-  CI refuses an image where that is not so, and `scripts/test-image-serving.sh` checks that
-  the image serves with nothing writable.
+  CI refuses an image with a file or directory that its user could write, and
+  `scripts/test-image-serving.sh` checks that the image serves with nothing writable.
 - **Breaking:** the audit log is in PostgreSQL, one row per entry. Apply migration 0008, move
   the old log with `warden-server audit import FILE`, then apply migration 0009, which
   refuses to run on a log that was not imported. Without 0008 or 0009 the broker does not
@@ -94,10 +94,11 @@ regularly to somewhere those administrators cannot change.
 
 - `warden-server doctor` has two new checks. `audit.access` fails when the server's database
   role could change or delete an audit entry, or lacks a documented grant on the audit log's
-  tables, and names the statement that repairs it. A server that logs in as a superuser or as
-  the schema owner fails it: [give it a role of its
-  own](docs/postgres.md#isolation-and-provisioning). `audit.size` shows how much space the log
-  takes and how many entries it has.
+  tables, and names the statements that repair it. It also fails when the role could create
+  something in the schema, or a trigger on one of those tables, because that would run with the
+  rights of the schema's owner. A server that logs in as a superuser or as the schema owner
+  fails it: [give it a role of its own](docs/postgres.md#isolation-and-provisioning).
+  `audit.size` shows how much space the log takes and how many entries it has.
 
 ## [0.35.0] - 2026-12-25
 

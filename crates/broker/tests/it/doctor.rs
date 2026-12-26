@@ -360,6 +360,40 @@ async fn a_role_that_can_change_the_audit_log_fails_until_the_named_statement_is
     assert_eq!(code, Some(0), "{text}");
 }
 
+/// The server's role has every right through a group. The repair leaves it those it needs, or
+/// neither the server nor doctor could use the database afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_repair_of_a_group_leaves_the_server_its_rights() {
+    let deployment = Deployment::new().await;
+    deployment.enroll_a_passkey().await;
+    let pool = store::open(&deployment.dir.path().join("warden.db"))
+        .await
+        .unwrap();
+    let role = &deployment.role;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "ALTER ROLE {role} RENAME TO group_{role}; CREATE ROLE {role} LOGIN; \
+         GRANT group_{role} TO {role}; GRANT UPDATE ON audit_entries TO group_{role}"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let doctor = || {
+        let output = deployment.command().arg("doctor").output().unwrap();
+        (output.status.code(), stdout(&output))
+    };
+    let (code, text) = doctor();
+    assert_eq!(code, Some(1), "{text}");
+    let schema = role.strip_prefix("run_").unwrap();
+    let repair = format!("REVOKE UPDATE ON {schema}.audit_entries FROM group_{role};");
+    assert!(text.contains(&format!("run `{repair}`")), "{text}");
+    sqlx::query(sqlx::AssertSqlSafe(repair))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (code, text) = doctor();
+    assert_eq!(code, Some(0), "{text}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn doctor_changes_no_data_and_sends_nothing_without_the_flag() {
     let deployment = Deployment::new().await;
