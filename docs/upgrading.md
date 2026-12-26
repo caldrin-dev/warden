@@ -15,6 +15,27 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Releases of any commit and tag name
+
+**A release approval can now cover more.** An agent can ask to release a commit that is not on the
+default branch, under any tag name that git accepts. Existing requests, grants and rules stay as they
+are. Read the red warning on such a request: if you relied on warden to refuse unreviewed code, only
+[your approval and your own rulesets](threat-model.md#phone-approved-releases) do that now.
+
+**Upgrade every CLI before an agent releases a tag that is not like `v1.2.3`.** A CLI up to 0.36.0
+refuses such a tag, and cannot read a list of grants that holds one. While an agent has a grant for
+such a tag, an older CLI that uses the same agent identity:
+
+- fails `warden status`, `warden request collect`, `warden doctor` and `warden login`, whatever the
+  grant they are about, also in a session that never releases;
+- still ends a grant with `warden revoke`, but no longer checks that it belongs to another session.
+
+SSH, HTTPS calls, commit signing and GitHub tokens keep working, and so do agents without such a
+grant. The commands work again when the grant ends or the CLI is upgraded.
+
+**To go back to 0.36.0** after an agent asked for such a tag, restore the backup of the database: that
+release cannot read the stored request.
+
 ## API secrets without `methods` take any method
 
 **From the release after 0.36.0, check your API secrets before you upgrade.** An item,

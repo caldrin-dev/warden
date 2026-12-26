@@ -9,6 +9,13 @@ use super::{
 use crate::requests::automatic::Eligibility;
 use crate::requests::{Destination, LinkHosts, PendingView};
 
+/// Whether this is a release of a commit that is not on the default branch.
+fn is_unmerged(view: &PendingView) -> bool {
+    view.release
+        .as_ref()
+        .is_some_and(|facts| !facts.on_default_branch)
+}
+
 fn question(view: &PendingView) -> Html {
     html! {
         h1 {
@@ -20,6 +27,7 @@ fn question(view: &PendingView) -> Html {
                 Access::Api { .. } => " to make API calls",
                 Access::GithubToken(_) => " to get GitHub tokens",
                 Access::CommitSigning {} => " to sign commits",
+                Access::Release { .. } if is_unmerged(view) => " to release unmerged code",
                 Access::Release { .. } => " to publish a release",
             }
             span.prompt { "?" }
@@ -65,6 +73,8 @@ pub(in crate::approval) fn for_identity(
                 div.field.tight {
                     @if let (Destination::Api(policy), Some(part)) = (&view.destination, &view.api) {
                         (super::scope_access(policy, &part.kept))
+                    } @else if let Destination::Release(policy) = &view.destination {
+                        (release::access(&view.request, policy, view.release.as_ref()))
                     } @else {
                         (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
                     }

@@ -259,12 +259,46 @@ async fn on_default_branch_refuses_a_branch_ref_it_does_not_expect() {
 }
 
 #[tokio::test]
-async fn on_default_branch_false_when_behind_or_diverged() {
+async fn on_default_branch_false_when_behind_diverged_or_unrelated() {
+    let (upstream, api, repo) = fixture().await;
+    history(&upstream);
+    let fake = upstream.github_release();
+    fake.add_commit(
+        &repo,
+        &sha('6'),
+        "Sixth",
+        "2026-11-07T10:00:00Z",
+        &[&sha('2')],
+    );
+    let client = connect(&api).await;
+    // `5` shares no history with the branch, for which GitHub answers `404`.
+    for unmerged in ['4', '6', '5'] {
+        assert!(
+            !client.on_default_branch(&id(unmerged)).await.unwrap(),
+            "{unmerged}"
+        );
+    }
+}
+
+/// Only the comparison's `404` says something about the commit.
+#[tokio::test]
+async fn on_default_branch_is_not_known_without_the_branch_or_the_repository() {
     let (upstream, api, _repo) = fixture().await;
     history(&upstream);
     let client = connect(&api).await;
-    assert!(!client.on_default_branch(&id('4')).await.unwrap());
-    assert!(!client.on_default_branch(&id('5')).await.unwrap());
+    let fake = upstream.github_release();
+    for (path, error) in [
+        ("/git/ref/heads/main", GithubError::Unreadable),
+        ("/example-repo", GithubError::NotFound),
+    ] {
+        fake.answer_path_with(path, Scripted::with_body(404, "{}".to_owned()));
+        assert_eq!(
+            client.on_default_branch(&id('3')).await.unwrap_err(),
+            error,
+            "{path}"
+        );
+        fake.answer_normally();
+    }
 }
 
 #[tokio::test]
@@ -444,7 +478,7 @@ async fn a_section_that_ends_in_the_cut_marker_was_not_cut() {
 }
 
 #[tokio::test]
-async fn changelog_of_more_than_a_mebibyte_is_unreadable() {
+async fn changelog_of_more_than_a_mebibyte_is_too_large() {
     let (upstream, api, repo) = fixture().await;
     let big = format!("## [1.2.3]\n{}\n", "x".repeat(1024 * 1024));
     upstream
@@ -456,7 +490,7 @@ async fn changelog_of_more_than_a_mebibyte_is_unreadable() {
             .changelog_section(&id('1'), "1.2.3")
             .await
             .unwrap_err(),
-        GithubError::Unreadable
+        GithubError::TooLarge
     );
 }
 
@@ -484,7 +518,7 @@ async fn answers_that_repeat_a_large_commit_message_are_read_up_to_1_mib() {
     fake.answer_path_with(&compare, with_message(1024 * 1024));
     assert_eq!(
         client.on_default_branch(&id('1')).await.unwrap_err(),
-        GithubError::Unreadable
+        GithubError::TooLarge
     );
 }
 

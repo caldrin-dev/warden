@@ -21,8 +21,9 @@ const READ: usize = 10;
 /// What a ruleset must restrict, by GitHub's names for the rules.
 const RESTRICTED: [&str; 3] = ["creation", "update", "deletion"];
 
-/// Patterns that match every release tag, which is `v` and three numbers with dots
-/// between, maybe followed by `-` and more, and never a slash.
+/// Patterns that match every usual release tag, which is `v` and three numbers with dots
+/// between, maybe followed by `-` and more, and never a slash. The owner can approve a tag
+/// of any name, and no repository says which it uses, so doctor judges only these.
 const EVERY_RELEASE_TAG: [&str; 7] = [
     "~ALL",
     "refs/tags/*",

@@ -10,7 +10,9 @@ use warden_broker::testkit::upstream::Scripted;
 use warden_broker_proto::Id;
 use warden_broker_proto::release::{NO_ACTIVE_GRANT, STEP_NOT_IN_GRANT, STEP_USED, TagResponse};
 
-use super::{HEAD, Harness, NOW, PARENT, REPO, Shape, TAG, approved, harness, repo};
+use super::{
+    HEAD, Harness, NOW, PARENT, REPO, SIDE, Shape, TAG, approved, approved_at, harness, repo,
+};
 
 const PATH: &str = "/v1/release/tag";
 
@@ -248,6 +250,18 @@ async fn tag_step_refuses_a_commit_that_left_the_default_branch() {
     );
     assert!(!claimed(&h, release.grant_id()).await);
     assert_eq!(posts(&h, "/git/tags"), 0);
+}
+
+/// The owner was warned that the commit is not on the default branch, and approved it.
+#[tokio::test]
+async fn tag_step_tags_a_commit_approved_off_the_default_branch() {
+    let h = harness(Shape::Everything).await;
+    let release = approved_at(&h, TAG, SIDE).await;
+    assert!(release.grant().off_default_branch);
+    let response = call(&h).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+    let done: TagResponse = serde_json::from_value(response.json()).unwrap();
+    assert_eq!(done.commit.as_str(), SIDE);
 }
 
 #[tokio::test]

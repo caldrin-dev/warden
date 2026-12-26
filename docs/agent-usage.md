@@ -967,12 +967,38 @@ warden request release example-owner/example-repo v1.2.3 \
 ```
 
 Asks the owner to approve one release: one tag, at one commit, of one repository. Ask for it
-when the commit is on the repository's default branch and you are ready for the owner to read the
-changelog and sign off. The repository, the tag (`v1.2.3`, or `v1.2.3-rc.1`) and the commit (all 40
+when you are ready for the owner to read the
+changelog and sign off. The repository, the tag and the commit (all 40
 lowercase hex characters, not a branch name) are checked on your machine first, and the broker
 checks them against GitHub before the owner is asked, so a refusal comes at once and says what is
-wrong: the commit is not on the default branch, the tag already exists on another commit or under
-another key, there is nothing left to do, or `releases are not configured on this broker`.
+wrong: GitHub cannot be asked, the tag already exists on
+another commit or under another key, git cannot hold the tag beside one that exists, there is
+nothing left to do, or `releases are not configured on this broker`.
+
+The commit may be on any branch, also one that shares no history with the default branch. When it is
+not on the repository's default branch, such as for a maintenance release, the owner's page warns in
+red that this code was not merged: say in the goal why.
+
+The tag may have any name that git and GitHub accept: `v1.2.3`, `v1.2.3-rc.1`, `2026.12.1`,
+`cli/v1.2.0` or `nightly`. It is at most 245 bytes, because GitHub takes 255 with `refs/tags/`. It
+has no hidden or blank character, does not start with a dash or `refs/`, and is not `HEAD` or 40
+hexadecimal digits. Git cannot hold two tags when one's name is a folder in the other's, so
+`cli/v1` is refused while a tag `cli` exists, and the reverse. A tag so long that the name of the
+manifest's signature would pass 255 characters is refused too. A name can hold characters that a shell
+reads, such as `$`, `;` or a quote: quote such a tag in the commands below. What warden takes from the tag:
+
+- **The changelog section** the owner reads is the one in `CHANGELOG.md` headed `## [<version>]`. The
+  version is the tag without a `v` before a digit, and otherwise the whole tag: `1.2.3` for `v1.2.3`,
+  `cli/v1.2.0` for `cli/v1.2.0`.
+- **The version in file names**, in the manifest's name and the names it lists, is that version with
+  each run of characters other than letters, digits, `.`, `_`, `+` and `-` replaced by one dash, and
+  no dash or dot at the start: `cli-v1.2.0` for `cli/v1.2.0`, `example-cli-1.2.0` for
+  `@example/cli@1.2.0`.
+
+Versions up to 0.36.0 of the CLI and of the broker accept only tags like `v1.2.3`, and refuse others
+before the owner is asked. Such a broker also refuses a commit off the default branch. Such a CLI
+[cannot list grants](upgrading.md#releases-of-any-commit-and-tag-name) while the agent has one for another tag.
+
 The request defaults to one day and accepts `--for`. The grant ends at expiry or when
 its last step is done, whichever comes first. The owner
 sees the steps it covers; the signing key and the GitHub App stay on the broker. When the
@@ -1005,7 +1031,13 @@ published v1.2.3
 ```
 
 - **`tag`** signs the tag with the repository's release key and creates it at the approved
-  commit. It refuses when the tag exists, or the commit is no longer on the default branch.
+  commit. It refuses, with the step unused, when the tag exists or git cannot hold it beside one that
+  does, or when the owner approved a commit on the default branch and it is no longer there. GitHub
+  may still refuse to put the signed tag in place, with the step used. That can happen when a ruleset
+  stops the release App, or when the commit is not on the default branch and its workflow files differ
+  from that branch's. The message then gives the id of the signed tag, which is already on GitHub.
+  Give the owner that id and [what to do with it](github-app.md#when-github-refuses-the-tag). Then go
+  on with `sign-manifest` or `publish` under the same grant.
 - **`sign-manifest`** sends the file you built. Its base name must be the file name the owner
   approved. The manifest is lines of `<64 lowercase hex digits>  <name>`, each ending in a line
   feed, at most 64 KiB (a larger file is refused on your machine, and nothing is sent), with no
@@ -1026,6 +1058,12 @@ published v1.2.3
 
 The message of a step that failed says what to do next:
 
+- **It says that GitHub refused to put the signed tag in place:** do not call again or ask for a new
+  release. Give the owner the id of the object it names and the link to
+  [the steps](github-app.md#when-github-refuses-the-tag), and no command of your own: a tag can hold text
+  that a shell runs. Once the tag is in place, take the steps that are left.
+- **It says that a tag of this name appeared:** do not call again, and never delete or move an existing
+  tag. Tell the owner.
 - **It says that the step is used**, or was already used or done: do not call again. Check the
   release on GitHub, and if something is left to do, ask for a new release for the same tag and
   commit.

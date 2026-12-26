@@ -24,6 +24,63 @@ async fn tag_target_none_when_absent() {
 }
 
 #[tokio::test]
+async fn tag_clashes_with_a_name_above_or_below_it_only() {
+    let (upstream, api, repo) = fixture().await;
+    history(&upstream);
+    for held in ["cli", "web/app/v1", "web-v2"] {
+        upstream
+            .github_release()
+            .add_lightweight_tag(&repo, held, &sha('2'));
+    }
+    let client = connect(&api).await;
+    for (asked, clashes) in [
+        ("cli/v1", true),
+        ("cli/v1/linux", true),
+        ("web", true),
+        ("web/app", true),
+        ("web/app/v2", false),
+        ("web/v1", false),
+        ("cli-v1", false),
+        ("cl", false),
+        ("v1.2.3", false),
+    ] {
+        assert_eq!(
+            client.tag_clashes(&tag(asked)).await.unwrap(),
+            clashes,
+            "{asked}"
+        );
+    }
+}
+
+/// The slash at the end keeps GitHub from listing every tag that starts with the name.
+#[tokio::test]
+async fn tag_clashes_asks_for_each_name_above_and_for_what_is_below() {
+    let (upstream, api, _repo) = fixture().await;
+    let client = connect(&api).await;
+    assert!(!client.tag_clashes(&tag("a/b#/v1")).await.unwrap());
+    let base = "GET /repos/example-owner/example-repo/git";
+    assert_eq!(
+        requests(&upstream),
+        [
+            format!("{base}/ref/tags/a"),
+            format!("{base}/ref/tags/a/b%23"),
+            format!("{base}/matching-refs/tags/a/b%23/v1/"),
+        ]
+    );
+    for path in ["/git/ref/tags/a", "/git/matching-refs/tags/a/v1/"] {
+        upstream
+            .github_release()
+            .answer_path_with(path, Scripted::with_body(500, "{}".to_owned()));
+        assert_eq!(
+            client.tag_clashes(&tag("a/v1")).await.unwrap_err(),
+            GithubError::Refused(StatusCode::INTERNAL_SERVER_ERROR),
+            "{path}"
+        );
+        upstream.github_release().answer_normally();
+    }
+}
+
+#[tokio::test]
 async fn tag_target_lightweight_has_no_raw() {
     let (upstream, api, repo) = fixture().await;
     history(&upstream);

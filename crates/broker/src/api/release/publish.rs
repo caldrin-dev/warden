@@ -199,12 +199,10 @@ async fn settle(
 ) -> Outcome {
     let refused = matches!(
         error,
-        GithubError::Refused(
-            StatusCode::UNAUTHORIZED
-                | StatusCode::FORBIDDEN
-                | StatusCode::UNPROCESSABLE_ENTITY
-                | StatusCode::TOO_MANY_REQUESTS
-        )
+        GithubError::RateLimited
+            | GithubError::Refused(
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::UNPROCESSABLE_ENTITY
+            )
     );
     let mut outcome = Outcome::Unknown;
     for wait in state.github.reread_waits() {

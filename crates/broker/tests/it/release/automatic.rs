@@ -10,7 +10,7 @@ use warden_broker::policy::ReleaseSigningKey;
 use warden_broker::testkit::{CapturingNotifier, TestBroker};
 use warden_broker_proto::{AutomaticApproval, Window};
 
-use super::{HEAD, MANIFEST, PARENT, REPO, Shape, TAG, harness, repo};
+use super::{HEAD, MANIFEST, PARENT, REPO, SIDE, Shape, TAG, harness, repo};
 use ceremony::{
     AGENT, begin, change_agent_key, create, enable, review_edit, revoke, sign_reviewed_rule,
 };
@@ -48,6 +48,45 @@ async fn release_rule_rechecks_the_commit_tag_and_steps() {
         let other = TestBroker::release_request("Another release", REPO, tag, commit, Window::M15);
         assert_eq!(create(broker, &key, &other).await.automatic, None);
     }
+}
+
+/// A rule for a commit off the default branch repeats that, and no more once the commit
+/// was merged: the owner approved another page.
+#[tokio::test]
+async fn release_rule_covers_a_commit_off_the_default_branch_as_long_as_it_is() {
+    let h = harness(Shape::Everything).await;
+    let broker = &h.broker;
+    let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+    // The first letter is Cyrillic.
+    let name = "\u{455}table";
+    let request = TestBroker::release_request("Release", REPO, name, SIDE, Window::M15);
+    enable(broker, &key, &request).await;
+    let page = broker.get("/automatic").await;
+    for note in [
+        "This code was not merged into the default branch",
+        "Some look like others",
+    ] {
+        assert!(page.body.contains(note), "{note}: {}", page.body);
+    }
+    let at = |text: &str| page.body.find(text).unwrap();
+    assert!(at("This code was not merged") < at(name), "{}", page.body);
+    let repo_name = repo(REPO);
+    let agent = AGENT.parse().unwrap();
+    let tag = name.to_owned().try_into().unwrap();
+    let requests = &broker.state().requests;
+    let active = || requests.active_release(&agent, &repo_name, &tag);
+    let first = active().await.unwrap().unwrap();
+    revoke(broker, &key, first.grant_id()).await;
+    let next = create(broker, &key, &request).await;
+    assert_eq!(next.automatic, Some(AutomaticApproval::Granted));
+    let again = active().await.unwrap().unwrap();
+    assert!(again.grant().off_default_branch);
+    revoke(broker, &key, again.grant_id()).await;
+
+    h.upstream
+        .github_release()
+        .set_default_branch(&repo_name, "main", SIDE);
+    assert_eq!(create(broker, &key, &request).await.automatic, None);
 }
 
 /// What an edit of the signing key's item changes.
