@@ -39,6 +39,11 @@ the main checkout's database.
   secret in clear. Keep secrets in `secrecy`/`zeroize` types, and redact
   anything an upstream might echo back (see `proxy/redact.rs`).
 - **No dead code.** If something is unused, delete it.
+- **Warden informs and enforces. It does not decide for the owner.** For every kind
+  of access, show what a permission can do, with a warning when it is dangerous,
+  then enforce exactly what the owner chose. Never refuse, hide or cap a choice
+  because it seems unwise. Refuse only what warden cannot identify, show
+  truthfully or enforce, and say so.
 
 ## This is a public repository
 

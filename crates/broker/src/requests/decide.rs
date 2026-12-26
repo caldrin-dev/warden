@@ -29,7 +29,8 @@ const MAX_WAIT: Duration = Duration::from_secs(30);
 
 impl Requests {
     /// The state of `agent`'s request `id`. While it is pending and `wait`
-    /// is non-zero, wait (at most 30 s) for it to change.
+    /// is non-zero, wait (at most 30 s) for it to change. Such a wait counts as somebody
+    /// listening, until this future is dropped: see [`Self::listen`].
     ///
     /// # Errors
     /// [`RequestError::NotFound`] if no such request belongs to `agent`;
@@ -43,10 +44,15 @@ impl Requests {
         // Subscribe before the first read so no change can slip between them.
         let mut rx = self.bus.subscribe();
         let deadline = tokio::time::Instant::now() + wait.min(MAX_WAIT);
+        let mut listening = None;
         loop {
             let status = self.read_status(agent, id).await?;
             if status != RequestStatus::Pending || wait.is_zero() {
                 return Ok(status);
+            }
+            // Only now is it known to be the agent's own request.
+            if listening.is_none() {
+                listening = Some(self.listen(id).await);
             }
             match tokio::time::timeout_at(deadline, next_change(&mut rx, id)).await {
                 Ok(true) => {}
@@ -275,19 +281,22 @@ impl Requests {
         Ok(())
     }
 
-    /// Whether the approval link `token` belongs to a request its agent
-    /// cancelled.
+    /// How the request behind the approval link `token` was cancelled, if it was.
     ///
     /// # Errors
     /// Storage failures.
-    pub async fn is_cancelled(&self, token: &str) -> Result<bool, RequestError> {
-        Ok(sqlx::query(
-            "SELECT 1 FROM requests WHERE approval_token_hash = $1 AND status = 'cancelled'",
+    pub(crate) async fn cancellation(
+        &self,
+        token: &str,
+    ) -> Result<Option<Cancellation>, RequestError> {
+        let row = sqlx::query(
+            "SELECT error FROM requests WHERE approval_token_hash = $1 AND status = 'cancelled'",
         )
         .bind(sha256_hex(token))
         .fetch_optional(&self.pool)
-        .await?
-        .is_some())
+        .await?;
+        row.map(|row| Ok(Cancellation(row.try_get("error")?)))
+            .transpose()
     }
 
     /// Approve the pending request behind `token` with `grant`, atomically:
@@ -524,9 +533,12 @@ impl Requests {
     async fn not_pending(&self, hash: &str) -> RequestError {
         match self.not_pending_reason(hash).await {
             Ok(NotPending::Unknown) => RequestError::NotFound,
-            Ok(NotPending::Expired | NotPending::AgentRevoked | NotPending::Decided) => {
-                RequestError::AlreadyDecided
-            }
+            Ok(
+                NotPending::Expired
+                | NotPending::AgentRevoked
+                | NotPending::Ended(_)
+                | NotPending::Decided,
+            ) => RequestError::AlreadyDecided,
             Err(e) => e,
         }
     }
@@ -536,8 +548,8 @@ impl Requests {
         // Revoking an agent ends its pending requests, which never had a grant; a
         // revoked request that had one was approved first.
         let Some(row) = sqlx::query(
-            "SELECT status, \
-                                (EXISTS (SELECT 1 FROM grants WHERE request_id = requests.id) \
+            "SELECT status, error, \
+                        (EXISTS (SELECT 1 FROM grants WHERE request_id = requests.id) \
                                  OR EXISTS (SELECT 1 FROM automatic_decisions \
                                             WHERE request_id = requests.id)) AS granted, \
                                 EXISTS (SELECT 1 FROM agents WHERE name = requests.agent \
@@ -559,13 +571,20 @@ impl Requests {
             // Still stored as pending and yet not found as such: past its expiry, and
             // not swept yet.
             "pending" | "expired" => NotPending::Expired,
+            "cancelled" => row
+                .try_get::<Option<String>, _>("error")?
+                .map_or(NotPending::Decided, NotPending::Ended),
             _ => NotPending::Decided,
         })
     }
 }
 
+/// How a request was cancelled: by the broker, for the reason in this, or by its agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Cancellation(pub(crate) Option<String>);
+
 /// Why an approval link leads to no pending request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NotPending {
     /// No request holds the link's token: it never existed or was replaced.
     Unknown,
@@ -573,7 +592,9 @@ pub(crate) enum NotPending {
     Expired,
     /// The agent that made the request was revoked before anyone decided it.
     AgentRevoked,
-    /// The request was decided or cancelled, or could not be sent to the owner.
+    /// The broker cancelled the request, for this reason.
+    Ended(String),
+    /// The request was decided, cancelled by its agent, or could not be sent to the owner.
     Decided,
 }
 
@@ -770,7 +791,7 @@ mod tests {
             Poll::Ready(())
         })
         .await;
-        broker.clock.advance(600);
+        broker.clock.advance(1800);
         drop(other);
 
         let refused = approving.await;

@@ -103,11 +103,12 @@ and on the warden server (with the [weaker local backend](docs/local-backend.md)
 on the server alone), and the agent only gets access for a limited window.
 
 warden still needs a person. It frees you from the computer, not from
-deciding. If nobody answers, the request expires after 10 minutes and the
-agent has to ask again. You can approve any grant for 1 minute through 365 days. An agent working
+deciding. If nobody answers, the request expires after 30 minutes by default, or
+soon after the agent stops waiting for it, and the agent has to ask again.
+You can approve any grant for 1 minute through 365 days. An agent working
 through the night has to stop and wait when its grant ends, or when it needs
-something you have not approved, until you wake up. That is the trade: you stay in
-the loop, and the agent holds no lasting credential for your servers or APIs.
+something you have not approved, until you wake up. That is the trade: you stay in the loop,
+and the agent holds no lasting credential for your servers or APIs.
 
 ## How it works
 

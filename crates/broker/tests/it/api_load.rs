@@ -27,6 +27,8 @@ use warden_broker::testkit::wait::HANG;
 use warden_broker::testkit::{FakeBackend, TestBroker};
 use warden_broker_proto::{AgentName, Window};
 
+use crate::common::still::StillClock;
+
 fn agent(name: &str) -> AgentName {
     AgentName::try_from(name.to_owned()).unwrap()
 }
@@ -100,6 +102,36 @@ async fn waiting_long_polls_are_capped_per_agent() {
     let last = waits.try_acquire(&agent("build-agent"));
     assert!(last.is_some());
     assert!(waits.try_acquire(&agent("build-agent")).is_none());
+}
+
+/// The client is there, and tries again.
+#[tokio::test]
+async fn a_refused_long_poll_keeps_a_request_that_was_waited_for() {
+    let broker = broker().await;
+    let key = broker.add_agent("build-agent").await;
+    let request = TestBroker::api_request("github", "triage issue 42", Window::M15);
+    let (created, _) = broker.create_request("build-agent", request).await;
+    let requests = &broker.state().requests;
+    drop(requests.listen(&created.id).await);
+    let waits = &broker.api_load().waits;
+    let _held: Vec<_> = (0..MAX_WAITS_PER_AGENT)
+        .map(|_| waits.try_acquire(&agent("build-agent")).unwrap())
+        .collect();
+    let mut cancelled = Vec::new();
+    let _still = StillClock::new();
+    for sweep in 1..=16 {
+        tokio::time::advance(Duration::from_secs(15)).await;
+        if sweep == 7 {
+            let poll = format!("/v1/requests/{}?wait=30", created.id);
+            let resp = broker.api_get(&key, &poll).await;
+            assert_eq!(resp.status, StatusCode::TOO_MANY_REQUESTS, "{}", resp.body);
+        }
+        if requests.cancel_unheard().await.unwrap() == 1 {
+            cancelled.push(sweep);
+        }
+    }
+    // 120 s after the refused call, not after the wait that ended first.
+    assert_eq!(cancelled, [15]);
 }
 
 #[tokio::test]

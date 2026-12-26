@@ -177,7 +177,10 @@ enabled ones in priority order in `WARDEN_NOTIFY`.
    token. One pending request per (agent, target) for SSH and per (agent, secret,
    resolved scope) for an API at a time; duplicates return the existing pending
    id. Nothing else limits how many requests an agent makes. Pending requests
-   expire after **10 min**.
+   expire after `WARDEN_REQUEST_PENDING_SECS`, **30 min** by default. One that a client
+   waited for with a long poll is cancelled 2 min after the last such wait ended, so
+   that the owner does not approve what nobody waits for
+   ([details](configuration.md#how-long-a-request-waits)).
 3. **Notify.** Doorbell via the first configured channel (for example Home
    Assistant Companion); if it does not accept within a short timeout (≈5 s)
    or errors, the same doorbell goes through the next channel in the
@@ -212,7 +215,9 @@ enabled ones in priority order in `WARDEN_NOTIFY`.
    (`POST /v1/requests/{id}/cancel`, `warden request cancel <id>`, or Ctrl-C
    in the waiting CLI): the request becomes `cancelled`, audited as
    `request_cancelled`, and its approval page says "Cancelled by the agent."
-   and cannot be approved. Another agent's or an unknown request is a 404, a
+   and cannot be approved. One that the broker ends because nobody waits for it is
+   `cancelled` too, audited as `request_unheard`, and its page and the history say
+   "the agent stopped waiting". Another agent's or an unknown request is a 404, a
    request that is no longer pending (decided, cancelled or past its expiry) a
    409.
 6. **Grant.** A grant record with `not_before/not_after` is created. The CLI,

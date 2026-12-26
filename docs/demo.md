@@ -26,8 +26,8 @@ Copy each command from the demo's output, which has the real ports and paths.
 
 1. **Enroll a passkey.** Open the printed `http://localhost:<port>/enroll`, keeping
     `localhost`, then enter the printed code and any name. The code lasts 10
-    minutes: restart the demo if it expires. A request (step 2) also expires after
-    10 minutes.
+    minutes: restart the demo if it expires. A request (step 2) expires
+    after 30 minutes, or about two minutes after its command stops waiting.
 
     To avoid saving a real passkey, first add a virtual authenticator in Chrome's
     DevTools (More tools, WebAuthn). It works only in that tab while DevTools is

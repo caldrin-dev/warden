@@ -53,7 +53,7 @@ async fn approve_page_shows_fingerprint_goal_target() {
         "{html}"
     );
     // Countdown data, external script only.
-    assert!(html.contains(r#"data-remaining="600""#), "{html}");
+    assert!(html.contains(r#"data-remaining="1800""#), "{html}");
     assert!(html.contains(r#"<script src="/static/warden.js" defer></script>"#));
     assert_eq!(html.matches("<script").count(), 1, "{html}");
 
@@ -382,7 +382,7 @@ async fn a_request_expiring_during_its_approval_is_reported_as_expired() {
         broker.finish_approval(&token, &ceremony, &credential),
         async {
             stall.until_holding(1).await;
-            broker.clock.advance(600);
+            broker.clock.advance(1800);
             drop(stall);
         }
     );
@@ -398,7 +398,7 @@ async fn a_request_expiring_during_its_approval_is_reported_as_expired() {
 async fn a_request_decided_before_it_expired_is_still_reported_as_decided() {
     let (broker, _, token) = pending().await;
     let mut auth = broker.enroll_soft_passkey().await;
-    broker.clock.advance(599);
+    broker.clock.advance(1799);
     let begin = broker.begin_approval(&token, Window::M15).await;
     let (ceremony, credential) = TestBroker::sign(&mut auth, &begin);
     let denied = broker.deny(&token).await;
@@ -435,7 +435,7 @@ async fn approving_for_a_revoked_agent_says_so() {
 #[tokio::test]
 async fn denying_an_expired_request_says_it_expired() {
     let (broker, _, token) = pending().await;
-    broker.clock.advance(600);
+    broker.clock.advance(1800);
     let denied = broker.deny(&token).await;
     assert_eq!(denied.status, StatusCode::GONE, "{}", denied.body);
     assert_eq!(
@@ -594,7 +594,7 @@ async fn ceremony_expires_after_120s() {
 async fn finish_after_request_expiry_says_expired() {
     let (broker, created, token) = pending().await;
     let mut auth = broker.enroll_soft_passkey().await;
-    broker.clock.advance(550);
+    broker.clock.advance(1750);
     let begin = broker.begin_approval(&token, Window::M15).await;
     let (ceremony, credential) = TestBroker::sign(&mut auth, &begin);
     broker.clock.advance(50);

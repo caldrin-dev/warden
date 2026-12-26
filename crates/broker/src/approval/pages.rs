@@ -37,10 +37,9 @@ mod unreadable;
 #[cfg(test)]
 use self::approve::approve;
 pub(super) use self::approve::for_identity;
+pub(super) use self::end_states::cancelled;
 use self::end_states::{Chip, empty_icon, end_state_parts};
-pub use self::end_states::{
-    cancelled, internal_error, not_found, not_pending, unavailable, unreadable_grant,
-};
+pub use self::end_states::{internal_error, not_found, not_pending, unavailable, unreadable_grant};
 pub use self::enroll::enroll;
 use self::format::{clock, ends, utc_parts, window_words};
 pub(super) use self::grants::access_page;

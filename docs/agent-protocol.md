@@ -862,13 +862,14 @@ Example:
 
 Responses:
 
-- `201`: `{"id":"0b8f4c1e9d2a47f3a5c6e7d8f9a0b1c2","fingerprint":"42d5-403c-c2f0","created":true}`.
+- `201`: `{"id":"0b8f4c1e9d2a47f3a5c6e7d8f9a0b1c2","fingerprint":"42d5-403c-c2f0","created":true,"expires_at":1793093412}`.
   The owner is notified. Show the id and fingerprint to whoever supervises
   the agent: the approval page shows the same fingerprint, as five words with
   this hex form under them. This field is always hex. `created` is `true` when
   this call made the request and `false` when the broker answered with one
-  already pending (below). Brokers older than the field leave it out; ignore any
-  field you do not know.
+  already pending (below). `expires_at` is when the pending request expires, in Unix
+  seconds, and is left out when the request is already decided. Brokers older than either
+  field leave it out; ignore any field you do not know.
 - `400`: the body is not valid JSON or a field is invalid (the message says
   which), or the policy refuses the request (the user, window, method or
   path is not allowed; the message names the rule). Not retried, not
@@ -980,13 +981,19 @@ Errors: section 5.
 
 ### What happens when a client dies
 
-A request does not depend on the client that made it. The broker does not know
-whether anyone is polling, and does not need to: a request stays `pending` and
-approvable until the owner decides, the agent cancels it, or it expires, whether or
-not a client is still waiting. To take over from a client that died:
+A request does not depend on the client that made it, but it does need someone to wait
+for it. Once a client has called `GET /v1/requests/{id}` with a non-zero `wait`, the broker
+cancels the request two minutes after the last such call ended, unless another begins. Any
+client of the agent keeps it pending this way. A call with `wait=0` does not. One refused
+with `429` because too many calls wait already begins the two minutes again. So does a
+restart of the broker, and a time in which it could not answer, such as an outage of its
+database: keep retrying through both. A request that no client ever waited for
+with a non-zero `wait` stays `pending` until the owner decides, the agent cancels it, or it
+expires. To take over from a client that died:
 
 1. `GET /v1/requests` finds the requests still pending.
-2. `GET /v1/requests/{id}?wait=30` waits for the decision as usual. Withdraw a request
+2. `GET /v1/requests/{id}?wait=30` waits for the decision as usual, and keeps the request
+   pending if you begin within the two minutes. Withdraw a request
    nobody wants with `POST /v1/requests/{id}/cancel`.
 3. If the owner already approved it, it is no longer listed. `GET /v1/grants` has the
    grant, in full, for as long as it is live. With the ID, so does
@@ -1014,8 +1021,10 @@ request is pending, the broker holds the call until the state changes or
 `wait` seconds pass, then answers with the current state, which may still
 be `pending`. Poll in a loop with `wait=30` and a fresh signature each time,
 with an HTTP timeout above 30 seconds (the CLI uses 50). A pending request
-expires 10 minutes after it was made, so a loop of about 11 minutes always
-sees the outcome.
+expires at the `expires_at` of the answer that created it, 30 minutes after it was made by
+default, so a loop that lasts a minute longer always sees the outcome. Do not stop in
+between: a request that you waited for ends
+[two minutes after you stop](#what-happens-when-a-client-dies).
 
 `200`, one of:
 
@@ -1034,9 +1043,9 @@ sees the outcome.
   `access` and, if the owner left something out, `withheld`, described in section 7). `not_after` reflects the window the
   owner approved, which may differ from the one asked for.
 - `denied`: do not retry the same request; ask the owner what to change.
-- `expired`: the request went unanswered for 10 minutes, or the grant
+- `expired`: the request went unanswered until its `expires_at`, or the grant
   reused by an automatic decision reached its expiry. Retry later if needed.
-- `cancelled`: the agent withdrew it.
+- `cancelled`: the agent withdrew it, or stopped waiting for it.
 - `revoked`: it was approved, then the grant was revoked.
 - `error`: it failed, for example no notification could be delivered;
   `message` says why.
