@@ -13,6 +13,9 @@ use super::{Deployment, open_existing};
 /// # Errors
 /// The database cannot be initialized, or the file cannot be written.
 pub async fn initialize(path: &Path) -> Result<PgPool> {
+    // No broker ran on a new database, so what a test does to it waits for none to end.
+    #[cfg(feature = "testkit")]
+    std::mem::forget(crate::lease::SETTLE_MS.lower(0));
     let (pool, deployment) = super::initialize().await?;
     tokio::fs::write(path, deployment.to_string()).await?;
     Ok(pool)

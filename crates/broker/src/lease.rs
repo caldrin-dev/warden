@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use sqlx::{Connection as _, PgConnection, PgPool};
 use tokio::time::Instant;
 
@@ -76,12 +76,26 @@ impl BrokerLease {
 /// replace one that broke.
 async fn take_lock(pool: &PgPool) -> Result<PgConnection> {
     let mut session = pool.acquire().await?.detach();
-    let held: bool =
-        sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended(current_schema(), 1))")
-            .fetch_one(&mut session)
-            .await?;
+    // The lock is named after the schema. A new connection that does not find the deployment
+    // has none of warden's, so it would take a lock that no other broker looks at.
+    let held: Option<bool> = sqlx::query_scalar(
+        "SELECT CASE WHEN to_regclass('broker_identity') IS NOT NULL \
+         THEN pg_try_advisory_lock(hashtextextended(current_schema(), 1)) END",
+    )
+    .fetch_one(&mut session)
+    .await?;
+    let held = held.context(
+        "a new connection no longer finds this deployment in the database that PGHOST and \
+         PGDATABASE name",
+    )?;
     ensure!(held, "another broker owns this deployment");
     Ok(session)
+}
+
+/// How long whoever takes the lock waits for an earlier broker that lost it to end: see
+/// [`settle`].
+pub(crate) fn settle_wait() -> Duration {
+    Duration::from_millis(SETTLE_MS.get())
 }
 
 /// Wait until an earlier broker that lost the lock has ended, then check that `session` still
@@ -91,7 +105,7 @@ async fn take_lock(pool: &PgPool) -> Result<PgConnection> {
 /// [`PING_EVERY`] and [`PING_LIMIT`] together: see [`watch`]. It leaves a second to end the
 /// process in.
 async fn settle(session: &mut impl Session) -> Result<Instant> {
-    let wait = Duration::from_millis(SETTLE_MS.get());
+    let wait = settle_wait();
     tracing::info!(
         seconds = wait.as_secs_f64(),
         "this broker owns the deployment; it waits for an earlier one to end"
@@ -245,6 +259,31 @@ mod tests {
         terminate(&pool, holder).await;
         within_hang("the end of the broker", told).await.unwrap();
         drop(lease);
+
+        // A server's pool, whose first connection found the deployment. A new one finds
+        // another, so it sees no schema of warden's, and would take a lock that no broker
+        // looks at.
+        let named = crate::store::fixture::deployment(dir.path().join("warden.db"));
+        let opened = crate::store::open_existing(&named).await.unwrap();
+        sqlx::query("UPDATE broker_identity SET deployment = repeat('0', 32)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut checked = Vec::new();
+        loop {
+            let mut connection = opened.acquire().await.unwrap();
+            let schema: String = sqlx::query_scalar("SELECT current_schema()::text")
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap();
+            if schema == "pg_catalog" {
+                break;
+            }
+            checked.push(connection);
+        }
+        let refused = take_lock(&opened).await.unwrap_err();
+        assert!(refused.to_string().contains("no longer finds"), "{refused}");
+        drop(checked);
 
         // The lock is free again. This session is lost before the check.
         let mut session = take_lock(&pool).await.unwrap();

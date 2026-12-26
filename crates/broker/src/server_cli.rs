@@ -145,6 +145,25 @@ pub async fn init_database() -> Result<()> {
     })
 }
 
+/// Open the database of `deployment` for a command that may come before there is one, as a
+/// first catalog does. Without it, `None` and a note.
+///
+/// # Errors
+/// The database holds another deployment under that name, or cannot be read.
+pub async fn open_if_there(deployment: &Deployment) -> Result<Option<PgPool>> {
+    match store::open_existing(deployment).await {
+        Ok(pool) => Ok(Some(pool)),
+        Err(e) if store::is_missing(&e) => {
+            eprintln!(
+                "note: the database that PGHOST and PGDATABASE name has no deployment \
+                 {deployment} yet, so this does not check that it is the right one"
+            );
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// `warden-server relay-key`: print a new host key for the relay, and its fingerprint apart
 /// from it, so that the key can be piped into a secret store.
 ///
@@ -230,7 +249,6 @@ pub async fn open_database_or_tell(
 ) -> Result<PgPool> {
     let title = "warden: not started, database unavailable";
     let mut not_started = NotStarted::new(teller, title, DATABASE_UNAVAILABLE);
-
     loop {
         let opened = store::open_migrated(&config.deployment).await;
         let e = match opened {

@@ -14,6 +14,16 @@ const REACHED_THE_PORT: &str = "binding the agent API";
 
 const REVISION: &str = "e682e5223ea2742426dea11f6e19522476d2140e19cdcce14c8caaf30dc559da";
 
+const MISSING: &str = "missing required environment variable WARDEN_DEPLOYMENT";
+
+/// The settings of an earlier version.
+const OLD: [&str; 4] = [
+    "WARDEN_DB_PATH",
+    "WARDEN_AUDIT_PATH",
+    "WARDEN_AUDIENCE_PATH",
+    "WARDEN_RELAY_HOST_KEY_PATH",
+];
+
 fn command(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_warden-server"));
     command
@@ -176,16 +186,43 @@ async fn a_database_without_an_audience_is_refused_and_gets_none() {
         .await;
     let server = Local::new();
     let refused = server.serve(&database.setting());
-    assert!(refused.contains("has no audience"), "{refused}");
-    assert_eq!(database.identity().await, (None, None));
     let doctor = server
         .command(&["doctor"], &database.setting())
         .output()
         .unwrap();
-    assert!(
-        said(&doctor).contains("has no audience"),
-        "{}",
-        said(&doctor)
+    for said in [refused, said(&doctor)] {
+        assert!(said.contains("has no audience"), "{said}");
+        // Most never set the variable, so their file is where it was by default.
+        assert!(said.contains("/data/audience"), "{said}");
+    }
+    assert_eq!(database.identity().await, (None, None));
+}
+
+/// Only an edit by hand past the table's own check can leave one.
+#[tokio::test]
+async fn an_audience_that_is_not_one_is_refused_and_stays() {
+    let database = Database::new().await;
+    database
+        .change(
+            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_audience_check;
+             UPDATE $SCHEMA.broker_identity SET audience='not one'",
+        )
+        .await;
+    let server = Local::new();
+    let refused = server.serve(&database.setting());
+    let doctor = server
+        .command(&["doctor"], &database.setting())
+        .output()
+        .unwrap();
+    for said in [refused, said(&doctor)] {
+        assert!(
+            said.contains("the audience in the database is not one"),
+            "{said}"
+        );
+    }
+    assert_eq!(
+        database.identity().await,
+        (Some("not one".to_owned()), None)
     );
 }
 
@@ -278,15 +315,149 @@ async fn a_setting_of_an_earlier_version_stops_the_server_and_doctor() {
     assert_eq!(database.identity().await.1, None, "a server started");
 }
 
+/// Revoking access is one of them, and no setting that is left over may prevent it.
+#[tokio::test]
+async fn a_setting_of_an_earlier_version_does_not_stop_a_command() {
+    let database = Database::new().await;
+    let output = Local::new()
+        .command(&["agent", "list"], &database.setting())
+        .envs(OLD.map(|old| (old, "/data/old")))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", said(&output));
+}
+
 /// Whoever upgrades sees what the new setting is, from a command that reads no other one.
 #[test]
 fn a_missing_setting_names_what_it_replaces() {
-    let output = command(&["agent", "list"])
-        .env("WARDEN_DB_PATH", "/data/warden.marker")
-        .output()
-        .unwrap();
-    let said = said(&output);
-    assert_eq!(output.status.code(), Some(1), "{said}");
-    assert!(said.contains("WARDEN_DEPLOYMENT"), "{said}");
-    assert!(said.contains("WARDEN_DB_PATH"), "{said}");
+    for blank in [None, Some(""), Some(" \n")] {
+        let output = command(&["agent", "list"])
+            .env("WARDEN_DB_PATH", "/data/warden.marker")
+            .envs(blank.map(|blank| ("WARDEN_DEPLOYMENT", blank)))
+            .output()
+            .unwrap();
+        let said = said(&output);
+        assert_eq!(output.status.code(), Some(1), "{blank:?}: {said}");
+        assert!(said.contains(MISSING), "{blank:?}: {said}");
+        assert!(said.contains("WARDEN_DB_PATH"), "{blank:?}: {said}");
+    }
+}
+
+/// Compose passes a variable that is unset on the host as a blank one.
+#[test]
+fn the_server_and_doctor_take_a_blank_setting_for_a_missing_one() {
+    let server = Local::new();
+    for command in ["serve", "doctor"] {
+        for blank in [None, Some(""), Some(" \n")] {
+            let output = server
+                .command(&[command], blank.unwrap_or_default())
+                .env_remove("WARDEN_DEPLOYMENT")
+                .envs(blank.map(|blank| ("WARDEN_DEPLOYMENT", blank)))
+                .output()
+                .unwrap();
+            let said = said(&output);
+            assert_eq!(output.status.code(), Some(1), "{command} {blank:?}: {said}");
+            assert!(said.contains(MISSING), "{command} {blank:?}: {said}");
+        }
+    }
+}
+
+/// `stage-catalog` with only the settings of Connect, which does not answer. The test
+/// cluster has a catalog, whose revision is [`REVISION`].
+fn stage_catalog(args: &[&str]) -> Command {
+    let mut command = command(&["stage-catalog"]);
+    command
+        .args(args)
+        .env("WARDEN_OP_CONNECT_URL", "http://127.0.0.1:9")
+        .env("WARDEN_OP_CONNECT_TOKEN", "unused");
+    command
+}
+
+/// What `stage-catalog` says here once it asked the database what it had to, for each way to
+/// call it that needs no deployment.
+const FIRST_CATALOG: [(&[&str], &str); 3] = [
+    (&["--verify", REVISION], "catalog credentials unavailable"),
+    (&[], "source policy validation failed"),
+    (&["--commit"], "source policy validation failed"),
+];
+
+/// Both ways to install make the catalog first. The SQLite import wants its revision, and
+/// only then prints the deployment, while the old settings are still there.
+#[test]
+fn a_first_catalog_needs_no_deployment() {
+    for (args, reached) in FIRST_CATALOG {
+        for blank in [None, Some(" ")] {
+            let output = stage_catalog(args)
+                .envs(OLD.map(|old| (old, "/data/old")))
+                .envs(blank.map(|blank| ("WARDEN_DEPLOYMENT", blank)))
+                .output()
+                .unwrap();
+            let said = said(&output);
+            assert!(said.contains(reached), "{args:?} {blank:?}: {said}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_catalog_is_not_staged_or_verified_beside_another_deployment() {
+    let database = Database::new().await;
+    let named = database.setting();
+    for (args, reached) in FIRST_CATALOG {
+        let output = stage_catalog(args)
+            .env("WARDEN_DEPLOYMENT", &named)
+            .output()
+            .unwrap();
+        let said = said(&output);
+        assert!(said.contains(reached), "{args:?}: {said}");
+        assert!(!said.contains("note:"), "{args:?}: {said}");
+    }
+    database
+        .change("UPDATE $SCHEMA.broker_identity SET deployment=repeat('0',32)")
+        .await;
+    let first = FIRST_CATALOG.map(|(args, _)| args);
+    let from: [&[&str]; 3] = [
+        &["--from", "missing.json", "--commit"],
+        &["--from", "missing.json", "--replace", REVISION],
+        &["--from", "missing.json", "--extend", REVISION],
+    ];
+    for args in first.into_iter().chain(from) {
+        let output = stage_catalog(args)
+            .env("WARDEN_DEPLOYMENT", &named)
+            .output()
+            .unwrap();
+        let said = said(&output);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {said}");
+        assert!(
+            said.contains("belongs to another deployment"),
+            "{args:?}: {said}"
+        );
+    }
+}
+
+/// The value may be known before the schema is there, as when both are restored.
+#[tokio::test]
+async fn a_first_catalog_says_that_the_deployment_is_not_there_yet() {
+    let database = Database::new().await;
+    database.change("DROP SCHEMA $SCHEMA CASCADE").await;
+    let named = database.setting();
+    for (args, reached) in FIRST_CATALOG {
+        let output = stage_catalog(args)
+            .env("WARDEN_DEPLOYMENT", &named)
+            .output()
+            .unwrap();
+        let said = said(&output);
+        assert!(said.contains(reached), "{args:?}: {said}");
+        assert!(said.contains("note:"), "{args:?}: {said}");
+        assert!(said.contains(&named), "{args:?}: {said}");
+    }
+    // A change of the catalog of a deployment needs that deployment.
+    for (deployment, reason) in [(&*named, "has no deployment"), ("", MISSING)] {
+        let output = stage_catalog(&["--from", "missing.json", "--replace", REVISION])
+            .env("WARDEN_DEPLOYMENT", deployment)
+            .output()
+            .unwrap();
+        let said = said(&output);
+        assert_eq!(output.status.code(), Some(1), "{said}");
+        assert!(said.contains(reason), "{said}");
+    }
 }

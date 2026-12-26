@@ -238,6 +238,7 @@ fn nothing_else_checked(failed: Check, first: &[&str], why: &str, action: &str) 
         "passkey",
         "audit",
         "listener",
+        relay_key::NAME,
     ]);
     for name in names {
         checks.push(Check::could_not_check(name, why, action));

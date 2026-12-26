@@ -224,8 +224,11 @@ the import. Withdrawn items are excluded. Review any untagged or unrelated
 items separately. Free-form notes are never interpreted or copied.
 
 The first import does not need `WARDEN_DEPLOYMENT`, because the deployment is
-made after it. When it is set, every form of `stage-catalog` checks that the
-database holds that deployment, and refuses another. Set it for every later use.
+made after it. `stage-catalog` reads only the Connect settings,
+`WARDEN_CATALOG_REVISION`, `WARDEN_ALLOW_PLAIN_HTTP`, `WARDEN_DEPLOYMENT` and the `PG*`
+variables, so it runs before the rest of the server is configured. When
+`WARDEN_DEPLOYMENT` is set, every form of `stage-catalog` checks that the database holds
+that deployment, and refuses another. Set it for every later use.
 
 For new installations pass `--from FILE` to that command. The file is a
 complete versioned JSON document. Each entry key is an item ID. Slots map

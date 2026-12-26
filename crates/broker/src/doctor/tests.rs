@@ -347,7 +347,7 @@ fn an_invalid_configuration_names_the_setting_and_its_documentation() {
 }
 
 /// Each check that a valid configuration runs is listed as not run, by its own name
-/// or by the first part of it (`data` for `data.relay-host-key`).
+/// or by the first part of it (`listener` for `listener.relay`).
 #[tokio::test]
 async fn an_invalid_configuration_lists_every_check_that_did_not_run() {
     let invalid = invalid_config_report(&ConfigError::Missing("WARDEN_OWNER_LOGIN"));
@@ -357,7 +357,7 @@ async fn an_invalid_configuration_lists_every_check_that_did_not_run() {
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
         })
     };
-    let onepassword = config(&[("WARDEN_RELAY_LISTEN", "127.0.0.1:2222")]);
+    let onepassword = config(&RELAY);
     let local = config(&[
         ("WARDEN_SECRET_BACKEND", "local"),
         ("WARDEN_LOCAL_POLICY_FILE", "/etc/warden/policy.toml"),

@@ -13,6 +13,8 @@ mod deployment;
 pub mod fixture;
 #[cfg(test)]
 mod legacy;
+#[cfg(test)]
+mod tests;
 
 pub use deployment::{DEPLOYMENT, Deployment, WrongDatabase};
 #[cfg(any(test, feature = "testkit"))]
@@ -197,9 +199,9 @@ pub async fn audience(pool: &PgPool) -> Result<Audience> {
             .context("reading the broker's audience")?;
     let stored = stored.context(
         "the database has no audience, as an earlier version initialized it and never started \
-         on it. If there is an audience file, which WARDEN_AUDIENCE_PATH named, store its content \
-         in broker_identity.audience as the owner of the schema. Otherwise start over with \
-         `warden-server init-database`",
+         on it. If there is an audience file, which WARDEN_AUDIENCE_PATH named and which was \
+         /data/audience by default, store its content in broker_identity.audience as the owner of \
+         the schema. Otherwise start over with `warden-server init-database`",
     )?;
     Audience::try_from(stored)
         .ok()
@@ -330,11 +332,24 @@ pub async fn open_audit_log(deployment: &Deployment, read_only: bool) -> Result<
 }
 
 /// Take, until the transaction on `conn` ends, the lock that a broker holds for as long as
-/// it runs. `false` if one is running.
+/// it runs, and wait as a new broker does until an earlier one that lost it has ended.
+/// `false`, at once, if one is running.
+///
+/// The transaction may then be idle for any time. If it was cut meanwhile, and the lock with
+/// it, its next statement fails.
 pub(crate) async fn claim_stopped(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema(),1))")
-        .fetch_one(conn)
-        .await
+    let is_stopped: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema(),1))",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if is_stopped {
+        sqlx::raw_sql("SET LOCAL idle_in_transaction_session_timeout = 0")
+            .execute(conn)
+            .await?;
+        tokio::time::sleep(crate::lease::settle_wait()).await;
+    }
+    Ok(is_stopped)
 }
 
 pub(crate) async fn has_table(pool: &PgPool, name: &str) -> Result<bool, sqlx::Error> {

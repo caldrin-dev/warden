@@ -49,6 +49,26 @@ fn link_hosts(extra: &[(&str, &str)]) -> Result<LinkHosts, ConfigError> {
     Config::from_lookup(lookup(&vars)).map(|config| config.link_hosts)
 }
 
+/// Compose passes a variable that is unset on the host as a blank one.
+#[test]
+fn a_removed_setting_stops_the_server_unless_it_is_blank() {
+    for var in [
+        "WARDEN_DB_PATH",
+        "WARDEN_AUDIT_PATH",
+        "WARDEN_AUDIENCE_PATH",
+        "WARDEN_RELAY_HOST_KEY_PATH",
+    ] {
+        let read = |value| {
+            Config::from_lookup(lookup(&[("WARDEN_OP_CONNECT_TOKEN", SECRET), (var, value)]))
+        };
+        for blank in ["", " \n"] {
+            assert!(read(blank).is_ok(), "{var} {blank:?}");
+        }
+        let refused = read("/data/old").unwrap_err();
+        assert!(refused.to_string().contains(var), "{refused}");
+    }
+}
+
 #[test]
 fn link_hosts_are_off_unless_listed_and_refused_if_malformed() {
     assert_eq!(link_hosts(&[]).unwrap(), LinkHosts::default());
