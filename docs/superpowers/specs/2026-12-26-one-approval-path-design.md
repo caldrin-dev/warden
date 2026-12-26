@@ -16,7 +16,8 @@ all of warden: **warden informs and enforces, and is never opinionated about per
 2. One rule engine, one "Always approve…" flow, with the same options for each kind.
 3. Any request can be always approved, Nomad writes, deletes, exec and streams included.
 4. Where warden refused or withheld because something seemed unwise, it warns instead.
-5. A saved rule does not use up the agent's allowance of new requests.
+5. A request waits 30 minutes by default, and ends early when nobody is waiting for it (owner's decision).
+6. A saved rule does not use up the agent's allowance of new requests.
 
 Non-goals: Tailscale as a provider (`warden-ripo`), the controller path in `native_requests`
 (`warden-s9a5`), time-based Nomad access.
@@ -54,7 +55,7 @@ still takes one of the agent's 10 new requests per 10 minutes.
   namespace, region, repository, project, method, path **without its query**, effects, operation
   digest and launch generation. No query values, headers or bodies.
 - Only the launcher routes create one. `POST /v1/requests` refuses the kind by name.
-- Its deadline stays the operation's own, at most five minutes. The page and Pending show it.
+- It waits as long as any other request. See "How long a request waits".
 - `dedupe_key` contains the operation ID, so two calls never join.
 - Creating it goes through the ordinary insert, notification, limits and audit entries. The
   notification's text comes from the same function as the others.
@@ -69,6 +70,29 @@ still takes one of the agent's 10 new requests per 10 minutes.
   their number under the deployment.
 - No `grants` row is made. A grant is a period; this is one call. `automatic_decisions.grant_id`
   becomes nullable, with a check that exactly one of a grant and an operation is set. **[call]**
+
+### How long a request waits
+
+- `WARDEN_REQUEST_PENDING_SECS` replaces the fixed 10 minutes. Default 1800, from 60 to 86400. (owner's
+  decision: 30 minutes; the setting and its range: **[call]**)
+- **Withdrawing** exists: `warden request cancel <id>`, and Ctrl-C on the command that made the
+  request. Both now cover operations, and ending `warden launch` withdraws its requests.
+- **Nobody listening.** Once a client has waited on a request with a long poll, the broker cancels it after
+  two minutes with no wait on it. Two minutes covers the CLI's retries and a short network loss. **[call]**
+  - Any client waiting on the same request keeps it alive. A plain status read does not.
+  - Time when the broker itself was down does not count: at startup the two minutes begin again.
+  - A request that no client ever waited on, such as an owner's renewal or one filed by the `git` or `gh`
+    helper, stays until its deadline.
+  - It ends as `cancelled`. History, the audit log and an open approval page say that the agent stopped waiting.
+  - Approval and this cancellation compete in one transaction, like approval and expiry.
+- The CLI waits until the expiry that the broker gives it, not a fixed 11 minutes. Creating a request
+  returns that expiry.
+- **Operations.** The envelope's times are fixed before approval, so `dispatch_before` becomes the end of the wait plus five
+  minutes. The ledger row also stores its own limit: the call must be sent within five minutes of approval.
+  A deployment's five minutes also start at approval.
+- A launch lease lasts 15 minutes. The new CLI renews it while it runs, through the existing register route, and an
+  operation is live only while its lease is. A lost launcher therefore also counts as nobody listening.
+  For an older CLI, which does not renew, the wait ends with the lease, as today.
 
 ### What is reviewed
 
@@ -85,7 +109,7 @@ still takes one of the agent's 10 new requests per 10 minutes.
 
 - One page, `/approve/{token}`. For an operation it shows the call, its effects, what the agent gets
   back, and the escaped bytes under Technical details. Where others have a duration, it says "One
-  call", or "One deployment, up to 5 minutes".
+  call", or "One deployment, up to 5 minutes from approval".
 - Approve, deny and rule setup use the ordinary routes. The passkey still commits to the full
   operation digest, plus the owner's output choice below.
 - **Access** lists approved and running operations, with Revoke. History shows outcome: sent,
@@ -152,7 +176,8 @@ send.
 
 ### Compatibility
 
-- A 0.35 CLI keeps working against the new broker for all it can do today. The deployment changes need
+- A 0.35 CLI keeps working against the new broker for all it can do today. It gives up after 11 minutes,
+  and the broker then cancels the request two minutes later. The deployment changes need
   the new CLI, which has the same limits built in: namespace, region, periodic jobs, and separate
   calls during a deployment. The new CLI says that it knows separate calls. For an older one the
   broker refuses such a call before the owner is notified, as today.
@@ -165,21 +190,22 @@ send.
 
 - Unchanged: exact-byte binding, single use, live launch checks, short-lived token, audit before
   dispatch, revocation, no request bytes at rest.
-- Riskier, by the owner's decision: a forgotten rule can repeat a write, delete or command without end,
+- Riskier, by the owner's decision: a request can be approved 30 minutes after it was made; a forgotten rule can repeat a write, delete or command without end,
   and a full response can give the agent secrets. The controls are the warnings, end dates, pause,
   History and the daily limit. `docs/threat-model.md` and `docs/security-assessment.md` say so.
 
 ## Work
 
-Each is one pull request, in order. There is no release until all are merged: after the first,
-Nomad calls ask every time until the second lands.
+Each is one pull request, in order. There is no release until all are merged: after the second,
+Nomad calls ask every time until the third lands.
 
-1. `warden-49bn.1` Requests, Pending, page, History, Access, the pending limit and the migration. Delete the
+1. `warden-49bn.6` How long a request waits, for the existing kinds.
+2. `warden-49bn.1` Requests, Pending, page, History, Access, the wait and lease for operations, the pending limit and the migration. Delete the
    operation page and the old rule engine.
-2. `warden-49bn.2` Operations in the ordinary rules, Review and enable, no one-hour cap.
-3. `warden-49bn.3` The daily number per rule, and releasing finished reviews.
-4. `warden-49bn.4` Say why "Always approve…" is missing.
-5. `warden-49bn.5` From refusing to informing, broker and CLI.
+3. `warden-49bn.2` Operations in the ordinary rules, Review and enable, no one-hour cap.
+4. `warden-49bn.3` The daily number per rule, and releasing finished reviews.
+5. `warden-49bn.4` Say why "Always approve…" is missing.
+6. `warden-49bn.5` From refusing to informing, broker and CLI.
 
 Then one release and the broker upgrade, after 0.36.0.
 
@@ -188,6 +214,7 @@ Then one release and the broker upgrade, after 0.36.0.
 - Contract tests that run over every kind of request: it appears in Pending and History, its link can be
   replaced, it can be denied, expired and cancelled, and a rule can be saved, paused and removed.
 - Races: approve against close, deny, expiry and restart; two dispatches of one approval.
+- A request survives a short network loss and a broker restart, and ends two minutes after its client is killed.
 - A rule-approved call takes no place among new requests.
 - Nothing from a query, header or body is in the database, logs or audit log.
 - Screenshots at the usual sizes, light and dark. The stock Nomad client against a disposable cluster.

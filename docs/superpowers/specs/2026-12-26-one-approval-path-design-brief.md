@@ -17,10 +17,12 @@ Nomad calls become ordinary warden requests, with the same notification, Pending
 What you already decided:
 
 - Every Nomad action can be always approved, with a red warning on the dangerous ones (owner's decision).
+- Requests wait 30 minutes instead of 10. An agent can withdraw one, and warden cancels it when the agent stops listening (owner's decision).
 - Warden informs and enforces, and never decides for you. This is now a rule in the repository (owner's decision).
 
 My calls, which you can override:
 
+- **[call]** "Stopped listening" means two minutes without the agent waiting. You can change the 30 minutes in the settings.
 - **[call]** On each Nomad approval you choose what the agent gets back: **Filtered**, the default, or **Full response**, with a warning that it can contain secrets.
 - **[call]** Nomad rules have no use counter. Like other rules, they last until you remove them or until an end date.
 - **[call]** Rules of every kind lose the one-hour limit per grant. Fifteen minutes stays the default, and the page warns above an hour.
@@ -31,7 +33,8 @@ Two cases still can't be always approved, because warden can't enforce a rule th
 
 ## What it costs
 
-- Five pull requests, then one release and one broker upgrade with a short stop. Nothing is released halfway.
+- Six pull requests, then one release and one broker upgrade with a short stop. Nothing is released halfway.
+- If an agent's command is killed, its request now disappears, even if you were about to approve it. The agent asks again.
 - Nomad rules you saved are dropped at the upgrade. They last at most 24 hours anyway.
 - A forgotten rule can repeat a delete or a command for as long as it exists. Warnings, end dates, pause and History are the protection.
 
