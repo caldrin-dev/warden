@@ -119,7 +119,8 @@ CREATE TABLE audit_entries (
   `unwritten_audit`, so nothing new is added to a tampered history. Today such a
   broker does not start. **[call]**
 - Recovery is offline and needs the schema owner: `warden-server audit accept --last-entry N`
-  exports the damaged table, renames it, and starts a new chain whose first entry,
+  copies the damaged rows to an archive table, empties `audit_entries` (which keeps its
+  grants), and starts a new chain whose first entry,
   `audit_log_accepted`, names the old last entry. Restoring a whole old database, which could revive
   revoked grants, is not required.
 - `warden-server audit export` writes the chain as JSON lines, and `audit verify --from FILE`
@@ -171,7 +172,9 @@ read-only until the rollback window closes.
 
 ## Delivery
 
-One pull request each, in this order. Only the last one enables a release.
+In this order, as split in the plan
+(`docs/superpowers/plans/2026-12-25-no-local-state.md`). A release is possible only after
+the last one.
 
 1. Audit table, transactional appends, import, export and verification.
 2. Deployment, audience and relay key settings; lease wait; removal of file handling.
