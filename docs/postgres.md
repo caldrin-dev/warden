@@ -111,7 +111,8 @@ REVOKE UPDATE, DELETE, TRUNCATE ON warden.audit_entries FROM run_warden;
 
 A grant on all tables in the schema also covers this one. Always follow it with the
 `REVOKE`: [`warden-server doctor`](configuration.md#checking-a-setup) fails if the
-service role could still change an entry. Then [import the old log](upgrading.md#the-audit-log-moves-to-postgresql), which
+service role could still change an entry.
+Then [import the old log](upgrading.md#the-audit-log-moves-to-postgresql), which
 has the whole upgrade in order. `audit import` and `audit accept` run as the schema owner:
 `audit accept` makes a table and empties the log, and `audit import` ends with an `ANALYZE`
 of the table, without which [a large log can be slow to
