@@ -175,7 +175,7 @@ async fn a_rule_that_cannot_be_cut_does_not_keep_the_next_one() {
         std::fs::write(&path, file).unwrap();
         let page = broker.get("/automatic").await;
         assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{entry}");
-        let cut = broker.audit_events(entry);
+        let cut = broker.audit_events(entry).await;
         assert_eq!(cut.len(), 1, "{entry}");
         assert_eq!(cut[0]["rule_id"], rule_of(&broker, "other-agent").await);
     }
@@ -202,7 +202,7 @@ async fn the_owner_is_not_told_of_a_stop_that_is_recorded() {
     std::fs::write(&path, "github = []").unwrap();
     let page = broker.get("/automatic").await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    let recorded = broker.audit_events("automatic_rule_stopped");
+    let recorded = broker.audit_events("automatic_rule_stopped").await;
     assert_eq!(recorded.len(), 1);
     let bell = broker.capture.next().await;
     let (first, second) = (
@@ -257,7 +257,7 @@ async fn a_rule_cut_before_a_failure_is_recorded_at_once() {
         std::fs::write(&path, file).unwrap();
         let page = broker.get("/automatic").await;
         assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{entry}");
-        assert_eq!(broker.audit_events(entry).len(), 1, "{entry}");
+        assert_eq!(broker.audit_events(entry).await.len(), 1, "{entry}");
     }
 }
 
@@ -306,7 +306,7 @@ async fn a_stalled_log_does_not_delay_the_next_rule_the_file_stops() {
         drop(stall);
     });
     assert_eq!(page.status, StatusCode::OK);
-    assert_eq!(broker.audit_events("automatic_rule_stopped").len(), 2);
+    assert_eq!(broker.audit_events("automatic_rule_stopped").await.len(), 2);
 }
 
 #[tokio::test]
@@ -336,7 +336,7 @@ async fn file_reduction_revokes_and_rollback_requires_a_new_passkey_after_restar
     let page = broker.get("/automatic").await;
     assert_eq!(page.status, StatusCode::OK);
     assert_eq!(status(&broker, &first.id).await, RequestStatus::Revoked);
-    assert_eq!(broker.audit_events("github_rule_reduced").len(), 1);
+    assert_eq!(broker.audit_events("github_rule_reduced").await.len(), 1);
     std::fs::write(&path, ALL).unwrap();
     let broker = broker.restart().await;
     broker
@@ -396,7 +396,7 @@ async fn a_rule_stopped_while_the_file_is_reconciled_needs_no_reduction() {
         std::fs::write(&path, both(SELECTED)).unwrap();
         let page = broker.get("/automatic").await;
         assert_eq!(page.status, StatusCode::OK, "{state}: {}", page.body);
-        assert_eq!(broker.audit_events("github_rule_reduced").len(), 1);
+        assert_eq!(broker.audit_events("github_rule_reduced").await.len(), 1);
     }
 }
 
@@ -425,7 +425,7 @@ async fn a_damaged_rule_keeps_neither_the_file_from_the_others_nor_the_page_from
     for absent in ["planted", "rule-form", "Edit rule", "Review and enable"] {
         assert!(!page.body.contains(absent), "{absent}: {}", page.body);
     }
-    let stopped = broker.audit_events("automatic_rule_stopped");
+    let stopped = broker.audit_events("automatic_rule_stopped").await;
     assert_eq!(stopped.len(), 1, "{stopped:?}");
     assert_ne!(stopped[0]["rule_id"], json!(rule));
 

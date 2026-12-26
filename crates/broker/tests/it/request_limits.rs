@@ -75,9 +75,10 @@ fn limit_notices(broker: &TestBroker) -> Vec<Doorbell> {
 }
 
 /// The `request_limited` entries of the audit log, as (agent, pending, rate).
-fn limited_entries(broker: &TestBroker) -> Vec<(String, u64, u64)> {
+async fn limited_entries(broker: &TestBroker) -> Vec<(String, u64, u64)> {
     broker
         .audit_events("request_limited")
+        .await
         .iter()
         .map(|event| {
             (
@@ -125,7 +126,10 @@ async fn pending_limit_refuses_clearly_stores_nothing_and_audits() {
         "too many pending requests: at most 2 per agent. Cancel one or wait for the owner; a slot frees within 500 s"
     );
     assert_eq!(request_count(&broker).await, 2);
-    assert_eq!(limited_entries(&broker), [("build-agent".to_owned(), 1, 0)]);
+    assert_eq!(
+        limited_entries(&broker).await,
+        [("build-agent".to_owned(), 1, 0)]
+    );
 }
 
 #[tokio::test]
@@ -146,7 +150,10 @@ async fn cancelling_frees_a_pending_slot_but_still_counts_as_a_new_request() {
         refused.json()["error"],
         "too many new requests: at most 3 every 300 s, cancelled, refused and failed ones included. Try again in 200 s"
     );
-    assert_eq!(limited_entries(&broker), [("build-agent".to_owned(), 0, 1)]);
+    assert_eq!(
+        limited_entries(&broker).await,
+        [("build-agent".to_owned(), 0, 1)]
+    );
 
     // The limit ends with the window, exactly when the agent was told.
     broker.clock.advance(199);
@@ -261,7 +268,7 @@ async fn a_request_over_the_limit_is_refused_without_reading_the_backend() {
     // Each refusal is counted once.
     broker.state().requests.flush_refusals(true).await;
     assert_eq!(
-        limited_entries(&broker),
+        limited_entries(&broker).await,
         [
             ("build-agent".to_owned(), 1, 0),
             ("build-agent".to_owned(), 4, 0)
@@ -325,7 +332,10 @@ async fn requests_the_policy_refuses_count_and_survive_a_restart() {
     let refused = create(&broker, &key, 0).await;
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(refused.header("retry-after"), "300");
-    assert_eq!(limited_entries(&broker), [("build-agent".to_owned(), 0, 1)]);
+    assert_eq!(
+        limited_entries(&broker).await,
+        [("build-agent".to_owned(), 0, 1)]
+    );
 
     let broker = broker.restart().await;
     broker.backend.set_api_secret(
@@ -460,7 +470,7 @@ async fn a_renewal_refused_by_the_limit_is_not_put_on_the_agent() {
         renewed.body
     );
     broker.state().requests.flush_refusals(true).await;
-    assert_eq!(limited_entries(&broker), []);
+    assert_eq!(limited_entries(&broker).await, []);
     assert_eq!(limit_notices(&broker).len(), 0);
 }
 
@@ -601,7 +611,10 @@ async fn the_owner_is_told_once_and_refusals_cannot_fill_the_audit_log() {
     assert_eq!(rung.len(), 1, "{rung:?}");
     assert!(!rung[0].message.contains("triage"), "{rung:?}");
     assert_eq!(rung[0].url.path(), "/history");
-    assert_eq!(limited_entries(&broker), [("build-agent".to_owned(), 1, 0)]);
+    assert_eq!(
+        limited_entries(&broker).await,
+        [("build-agent".to_owned(), 1, 0)]
+    );
     // The `limit_notified` entry follows the doorbell, so wait for it; a second
     // one would come from the same refusals, which have all been answered.
     let notified = broker.wait_for_audit_kind("limit_notified", 1).await;
@@ -614,14 +627,16 @@ async fn the_owner_is_told_once_and_refusals_cannot_fill_the_audit_log() {
         StatusCode::TOO_MANY_REQUESTS
     );
     assert_eq!(
-        limited_entries(&broker),
+        limited_entries(&broker).await,
         [
             ("build-agent".to_owned(), 1, 0),
             ("build-agent".to_owned(), 5, 0)
         ]
     );
     assert_eq!(limit_notices(&broker).len(), 1);
-    warden_broker::audit::verify(broker.audit_path()).unwrap();
+    warden_broker::audit::verify(&broker.state().pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -637,11 +652,11 @@ async fn refusals_held_back_are_written_by_the_sweep_even_if_the_agent_stops() {
         );
     }
     broker.state().requests.flush_refusals(false).await;
-    assert_eq!(limited_entries(&broker).len(), 1);
+    assert_eq!(limited_entries(&broker).await.len(), 1);
     broker.clock.advance(60);
     broker.state().requests.flush_refusals(false).await;
     assert_eq!(
-        limited_entries(&broker),
+        limited_entries(&broker).await,
         [
             ("build-agent".to_owned(), 1, 0),
             ("build-agent".to_owned(), 1, 0)
@@ -662,7 +677,7 @@ async fn the_last_flush_writes_what_was_held_within_the_minute() {
         );
     }
     broker.state().requests.flush_refusals(false).await;
-    assert_eq!(limited_entries(&broker).len(), 1);
+    assert_eq!(limited_entries(&broker).await.len(), 1);
     // More are refused after that, and a minute has not passed.
     for _ in 0..2 {
         assert_eq!(
@@ -671,7 +686,7 @@ async fn the_last_flush_writes_what_was_held_within_the_minute() {
         );
     }
     broker.state().requests.flush_held_at_shutdown().await;
-    assert_eq!(limited_entries(&broker).len(), 2);
+    assert_eq!(limited_entries(&broker).await.len(), 2);
 }
 
 #[tokio::test]
@@ -684,10 +699,8 @@ async fn a_failed_audit_write_still_refuses_and_the_count_is_written_later() {
     // audit log stays as it is saved here.
     wait_for_audit_entries(&broker, "notified", 2).await;
 
-    let good = std::fs::read(broker.audit_path()).unwrap();
-    let mut corrupt = good.clone();
-    corrupt.extend_from_slice(b"not an audit line\n");
-    std::fs::write(broker.audit_path(), &corrupt).unwrap();
+    warden_broker::testkit::break_audit_log(&broker.state().pool).await;
+
     assert_eq!(
         create(&broker, &key, 2).await.status,
         StatusCode::TOO_MANY_REQUESTS
@@ -699,15 +712,18 @@ async fn a_failed_audit_write_still_refuses_and_the_count_is_written_later() {
         create(&broker, &key, 2).await.status,
         StatusCode::TOO_MANY_REQUESTS
     );
-    std::fs::write(broker.audit_path(), &good).unwrap();
-    assert_eq!(limited_entries(&broker), []);
+    warden_broker::testkit::repair_audit_log(&broker.state().pool).await;
+    assert_eq!(limited_entries(&broker).await, []);
 
     broker.clock.advance(60);
     assert_eq!(
         create(&broker, &key, 2).await.status,
         StatusCode::TOO_MANY_REQUESTS
     );
-    assert_eq!(limited_entries(&broker), [("build-agent".to_owned(), 3, 0)]);
+    assert_eq!(
+        limited_entries(&broker).await,
+        [("build-agent".to_owned(), 3, 0)]
+    );
 }
 
 /// Wait until the audit log holds `count` entries of `kind`.

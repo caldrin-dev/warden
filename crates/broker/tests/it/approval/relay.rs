@@ -61,7 +61,7 @@ async fn relay_request_approves_without_certificate() {
     let json = serde_json::to_string(&view).unwrap();
     assert!(!json.contains("cert"), "{json}");
 
-    let types = broker.audit_types();
+    let types = broker.audit_types().await;
     assert!(types.contains(&"approved".to_owned()), "{types:?}");
     assert!(!types.contains(&"cert_issued".to_owned()), "{types:?}");
 

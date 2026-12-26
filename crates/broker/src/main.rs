@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use sqlx::PgPool;
 use tokio::runtime::Runtime;
@@ -69,7 +69,7 @@ enum Command {
     /// Manage delegate approvers, apps that may decide some requests.
     #[command(subcommand)]
     Delegate(DelegateCommand),
-    /// Verify the audit log, or accept another one.
+    /// Verify, import or export the audit log, or start another one.
     #[command(subcommand)]
     Audit(AuditCommand),
     /// Check the configuration and say what to fix. Read-only unless
@@ -121,16 +121,28 @@ enum PasskeyCommand {
 
 #[derive(Subcommand)]
 enum AuditCommand {
-    /// Verify the audit log's hash chain and, with `WARDEN_DB_PATH`, that it
-    /// holds the last entry the database knows. Fails if that database cannot be
-    /// read.
-    Verify,
-    /// Accept a log without the last entry the database knows: a new one after
-    /// archiving the old, or what is left after a loss. Stop warden first. Without
-    /// --last-entry it changes nothing and says what is missing.
+    /// Verify the audit log's hash chain, and that it ends with the last entry
+    /// warden recorded. Prints how many entries it has and the hash of the last.
+    Verify {
+        /// Verify this file, an export or the log of an earlier version, and not
+        /// the database.
+        #[arg(long, value_name = "FILE")]
+        from: Option<PathBuf>,
+    },
+    /// Move the log that an earlier version kept in a file into the database,
+    /// which must have none. Stop warden first. The file is not changed.
+    Import {
+        /// The log: what `WARDEN_AUDIT_PATH` named.
+        file: PathBuf,
+    },
+    /// Write the log to standard output as JSON lines, verifying it on the way.
+    Export,
+    /// Start a new log in place of one that does not verify, which is kept in a
+    /// table of its own. Stop warden first. Without --last-entry it changes nothing
+    /// and says what is wrong.
     Accept {
-        /// The number of that entry, as this command shows it without this
-        /// option: confirms that you know what is missing.
+        /// The number of the last entry recorded, as this command shows it without
+        /// this option: confirms that you know what is missing.
         #[arg(long, value_name = "NUMBER")]
         last_entry: Option<u64>,
     },
@@ -180,13 +192,6 @@ fn db_path() -> Result<PathBuf> {
     }
 }
 
-fn audit_path() -> Result<PathBuf> {
-    match std::env::var_os("WARDEN_AUDIT_PATH") {
-        Some(path) if !path.is_empty() => Ok(path.into()),
-        _ => bail!("missing required environment variable WARDEN_AUDIT_PATH"),
-    }
-}
-
 fn audience_path() -> PathBuf {
     std::env::var_os("WARDEN_AUDIENCE_PATH")
         .filter(|path| !path.is_empty())
@@ -201,7 +206,7 @@ fn public_url() -> Result<Url> {
 }
 
 async fn open_audit(pool: &PgPool) -> Result<AuditLog> {
-    server_cli::open_audit(&audit_path()?, pool).await
+    server_cli::open_audit(pool).await
 }
 
 fn main() -> Result<ExitCode> {
@@ -300,13 +305,9 @@ async fn run(command: Command) -> Result<u8> {
         Command::Agent(command) => agent(command).await?,
         Command::Delegate(command) => {
             let pool = store::open_existing(&db_path()?).await?;
-            delegate::cli::run(command, &pool, audit_path()).await?;
+            delegate::cli::run(command, &pool).await?;
         }
-        Command::Audit(AuditCommand::Verify) => verify_audit().await?,
-        Command::Audit(AuditCommand::Accept { last_entry }) => {
-            let pool = store::open_existing(&db_path()?).await?;
-            server_cli::accept_audit(&audit_path()?, &pool, last_entry).await?;
-        }
+        Command::Audit(command) => audit_command(command).await?,
         Command::Doctor {
             send_test_notification,
             check_github,
@@ -446,57 +447,26 @@ async fn agent(command: AgentCommand) -> Result<()> {
                 "agent {name} revoked; {} request(s) ended",
                 revoked.affected.len()
             );
-            server_cli::record_revocation(
-                &pool,
-                audit_path(),
-                &revoked.entries,
-                &format!("agent {name}"),
-            )
-            .await;
+            server_cli::record_revocation(&pool, &revoked.entries, &format!("agent {name}")).await;
         }
     }
     Ok(())
 }
 
-/// Verify the log and, if the database is configured, that it holds the last entry
-/// the database knows, and say if entries are waiting there to be written. A
-/// configured database that cannot be read fails the check. The database is not
-/// changed.
-async fn verify_audit() -> Result<()> {
-    let path = audit_path()?;
-    let verifying = || format!("verifying {}", path.display());
-    let Ok(db) = db_path() else {
-        let count = audit::verify_holding(&path, None).with_context(verifying)?;
-        println!("audit log ok: {count} entries");
-        return Ok(());
-    };
-    // Read before the log, which a running server may add to meanwhile.
-    let known = audit::known_entry_read_only(&db).await;
-    // A damaged log is reported even when the database cannot be read.
-    let wanted = known.as_ref().ok().and_then(Option::as_ref);
-    let count = audit::verify_holding(&path, wanted).with_context(verifying)?;
-    let unchecked = |reason| {
-        anyhow!(
-            "the chain of {count} entries is intact, but it could not be checked against the \
-             database {}: {reason}",
-            db.display()
-        )
-    };
-    let known = known.map_err(unchecked)?;
-    let waiting = requests::revocation::count_waiting_read_only(&db)
-        .await
-        .map_err(unchecked)?;
-    println!("audit log ok: {count} entries");
-    if known.is_none() {
-        println!("the database knows no entry yet, so a log cut at the end of an entry would pass");
+async fn audit_command(command: AuditCommand) -> Result<()> {
+    match command {
+        AuditCommand::Verify { from: Some(file) } => server_cli::verify_audit_file(&file),
+        AuditCommand::Verify { from: None } => server_cli::verify_audit(&db_path()?).await,
+        AuditCommand::Export => server_cli::export_audit(&db_path()?).await,
+        AuditCommand::Import { file } => {
+            let pool = store::open_existing(&db_path()?).await?;
+            server_cli::import_audit(&pool, &file).await
+        }
+        AuditCommand::Accept { last_entry } => {
+            let pool = store::open_existing(&db_path()?).await?;
+            server_cli::accept_audit(&pool, last_entry).await
+        }
     }
-    if waiting > 0 {
-        eprintln!(
-            "warning: {waiting} entries are waiting in the database and are not in this log yet: \
-             a running server writes them once the log works"
-        );
-    }
-    Ok(())
 }
 
 async fn enroll() -> Result<()> {

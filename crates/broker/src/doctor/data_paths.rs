@@ -33,7 +33,6 @@ pub(super) async fn data_checks(config: &Config, env: &dyn Environment, checks: 
     }];
     let files = [
         ("data.database", config.db_path.as_path()),
-        ("data.audit-log", config.audit_path.as_path()),
         ("data.audience", config.audience_path.as_path()),
     ];
     for (name, path) in files {

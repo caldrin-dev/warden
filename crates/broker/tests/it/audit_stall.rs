@@ -44,7 +44,7 @@ async fn until_row(broker: &TestBroker, query: &'static str, what: &str) {
 
 async fn until_recorded(broker: &TestBroker, kind: &str) {
     tokio::time::timeout(HANG, async {
-        while !broker.audit_types().iter().any(|t| t == kind) {
+        while !broker.audit_types().await.iter().any(|t| t == kind) {
             tokio::task::yield_now().await;
         }
     })

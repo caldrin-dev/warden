@@ -1,7 +1,5 @@
 //! Operator commands to add, configure, list and revoke controllers.
 
-use std::path::PathBuf;
-
 use anyhow::{Context as _, Result};
 use clap::Subcommand;
 use sqlx::PgPool;
@@ -35,16 +33,11 @@ pub enum DelegateCommand {
     },
 }
 
-/// Run `command` against the database `pool` and the audit log at
-/// `audit_path`.
+/// Run `command` against the database `pool`.
 ///
 /// # Errors
 /// The command failed; nothing changed, except as its message says.
-pub async fn run(
-    command: DelegateCommand,
-    pool: &PgPool,
-    audit_path: Result<PathBuf>,
-) -> Result<()> {
+pub async fn run(command: DelegateCommand, pool: &PgPool) -> Result<()> {
     let now = SystemClock.now();
     match command {
         DelegateCommand::Add { name } => {
@@ -53,7 +46,7 @@ pub async fn run(
             std::io::stdin().lock().take(66).read_to_end(&mut input)?;
             let digest = std::str::from_utf8(input.strip_suffix(b"\n").unwrap_or(&input))
                 .map_err(|_| super::DelegateError::InvalidDigest)?;
-            let audit = open_audit(&audit_path?, pool).await?;
+            let audit = open_audit(pool).await?;
             super::add_audited(pool, &audit, &name, digest, now)
                 .await
                 .with_context(|| format!("adding delegate {name}"))?;
@@ -66,7 +59,7 @@ pub async fn run(
                 .lock()
                 .take(256 * 1024 + 1)
                 .read_to_end(&mut input)?;
-            super::limit::configure_local(pool, audit_path, &name, &input, now).await?;
+            super::limit::configure_local(pool, &name, &input, now).await?;
             eprintln!("delegate {name} configured");
         }
         DelegateCommand::List => {
@@ -83,7 +76,7 @@ pub async fn run(
                 .await
                 .with_context(|| format!("revoking delegate {name}"))?;
             eprintln!("delegate {name} revoked");
-            record_revocation(pool, audit_path, &entries, &format!("delegate {name}")).await;
+            record_revocation(pool, &entries, &format!("delegate {name}")).await;
         }
     }
     Ok(())

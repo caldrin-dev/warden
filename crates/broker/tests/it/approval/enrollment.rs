@@ -87,6 +87,7 @@ async fn enroll_with_code_then_code_is_spent() {
     assert!(
         broker
             .audit_types()
+            .await
             .contains(&"passkey_enrolled".to_owned())
     );
 
@@ -260,7 +261,12 @@ async fn removed_passkey_can_no_longer_approve() {
     passkeys::remove(&broker.state().pool, &broker.state().audit, &id)
         .await
         .unwrap();
-    assert!(broker.audit_types().contains(&"passkey_removed".to_owned()));
+    assert!(
+        broker
+            .audit_types()
+            .await
+            .contains(&"passkey_removed".to_owned())
+    );
     assert!(matches!(
         passkeys::remove(&broker.state().pool, &broker.state().audit, &id).await,
         Err(passkeys::PasskeyError::NotFound)

@@ -2,13 +2,25 @@
 
 use super::KnownEntry;
 
+/// `SQLSTATE` of a statement that waited for a lock longer than `lock_timeout`.
+const LOCK_NOT_AVAILABLE: &str = "55P03";
+
 /// Audit log failures.
 #[derive(Debug, thiserror::Error)]
 pub enum AuditError {
-    /// The file could not be read or written.
+    /// A file with the log could not be read or written.
     #[error("audit log I/O error: {0}")]
     Io(#[from] std::io::Error),
-    /// A line is not a valid audit record.
+    /// The database could not be read or written.
+    #[error("the audit log's database failed: {0}")]
+    Database(#[source] sqlx::Error),
+    /// The database did not send the next entry in time.
+    #[error("the audit log's database did not answer in time")]
+    Late,
+    /// The database may lose what it said it stored, so no entry in it is on record.
+    #[error("the database server runs with fsync off, so it can lose audit entries; turn it on")]
+    NoFsync,
+    /// An entry is not a valid audit record.
     #[error("audit log line {line} is malformed: {reason}")]
     Malformed {
         /// 1-based line number.
@@ -16,10 +28,10 @@ pub enum AuditError {
         /// What is wrong.
         reason: String,
     },
-    /// A line's `prev` or `hash` does not match the chain.
+    /// An entry's `prev` or `hash` does not match the chain.
     #[error("audit chain broken at seq {seq}")]
     BrokenChain {
-        /// Sequence number of the offending line.
+        /// Sequence number of the offending entry.
         seq: u64,
     },
     /// Sequence numbers are not consecutive from 1.
@@ -30,33 +42,34 @@ pub enum AuditError {
         /// The one that did.
         found: u64,
     },
+    /// The chain was refused when it was last verified, for this reason, and takes no
+    /// entry until it verifies.
+    #[error("the audit log was refused and takes no entry: {0}")]
+    Refused(String),
+    /// The log does not end with the last entry warden recorded, even if what is there
+    /// verifies on its own.
+    #[error(
+        "the audit log ends at entry {last}, not with entry {} (hash {}), the last one warden \
+         recorded: entries were removed, added or restored from another copy. Import the log's \
+         file if this database had none yet, or run `warden-server audit accept` to see what is \
+         missing",
+        .known.seq, .known.hash
+    )]
+    KnownEntryMissing {
+        /// The entry it should end with.
+        known: KnownEntry,
+        /// Number of its last entry, 0 if it is empty.
+        last: u64,
+    },
     /// An event could not be serialised.
     #[error("audit event serialisation failed: {0}")]
     Serialize(#[from] serde_json::Error),
-    /// The log ends with a partial line (torn write); opening it repairs it.
-    #[error("audit log ends with an unterminated line of {bytes} bytes")]
+    /// A file ends with a partial line.
+    #[error("the audit log's file ends with an unterminated line of {bytes} bytes")]
     UnterminatedTail {
         /// Length of the unterminated tail.
         bytes: usize,
     },
-    /// An earlier append failed or was cancelled; restart to repair the log.
-    #[error("audit log poisoned by an earlier failed append; restart to repair")]
-    Poisoned,
-    /// The log is shorter than the part this process already verified or wrote,
-    /// or the last line of that part changed. Only a torn tail past the last
-    /// complete line is ever cut, so something other than warden changed the log
-    /// while it was open or being opened; it is refused, not repaired.
-    #[error(
-        "audit log's first {verified} bytes were cut or changed by something other than warden"
-    )]
-    PrefixChanged {
-        /// Length of the part that was verified or written.
-        verified: u64,
-    },
-    /// The open file is no longer the one at the log's path: it was moved,
-    /// deleted or replaced, and entries written to it would go unseen.
-    #[error("audit log was moved, deleted or replaced while it was open")]
-    Replaced,
     /// An entry's line would be longer than any line the log reads back. It
     /// was not written, and the log stays usable.
     #[error(
@@ -65,46 +78,65 @@ pub enum AuditError {
     EntryTooLarge {
         /// The event's type, as on its line.
         kind: String,
-        /// Length of its line, newline excluded.
+        /// Length of its line.
         bytes: usize,
         /// The longest line the log takes.
         limit: usize,
     },
-    /// The log does not hold the last entry the database knows: it was cut, replaced
-    /// or restored from an older copy, even if what is there verifies on its own.
-    #[error(
-        "the audit log ends at entry {last} and does not hold entry {} (hash {}), the last one \
-         warden's database knows: it was cut, replaced or restored from an older copy. Put the \
-         whole log back, or run `warden-server audit accept` to see what is missing",
-        .known.seq, .known.hash
-    )]
-    KnownEntryMissing {
-        /// The entry it should hold.
-        known: KnownEntry,
-        /// Number of its last entry, 0 if it is empty or there is no file.
-        last: u64,
-    },
-    /// The database could not say which entry the log must hold.
-    #[error("cannot read the last known audit entry from the database: {0}")]
-    KnownEntryUnreadable(String),
-    /// The entry is in the log, but the database does not know it, so a cut that
-    /// removes it could go unnoticed until a later entry is stored.
-    #[error("cannot store the last known audit entry in the database: {0}")]
-    KnownEntryNotStored(String),
-    /// Another writer held the file lock for too long.
+    /// Another writer held a lock for too long.
     #[error("timed out waiting for the audit log lock")]
     LockTimeout,
-    /// The last complete line, read to resume after another writer, is not
-    /// a valid audit record.
-    #[error("audit log's last line is unreadable: {reason}")]
-    UnreadableLastLine {
-        /// What is wrong.
-        reason: String,
-    },
     /// The system clock is before 1970 or out of range.
     #[error("the server's clock is wrong, so the audit log cannot date an entry")]
     Clock,
-    /// The log could not be kept private to warden's user.
-    #[error(transparent)]
-    Private(#[from] crate::private_files::PrivateFileError),
+    /// An import was refused because the database has a log.
+    #[error("the database already has audit entries, so none was imported")]
+    NotEmpty,
+    /// An import was refused because these entries come after the file's.
+    #[error(
+        "{0} audit entries are waiting in the database for the file; start the version of warden \
+         that wrote it until they are written, then import it"
+    )]
+    EntriesWaiting(i64),
+    /// The log verifies, so there is no other one to accept.
+    #[error("the audit log verifies: nothing to accept")]
+    NothingToAccept,
+    /// Another last entry was named than the one warden recorded.
+    #[error("the last entry warden recorded is {recorded}, not {named}")]
+    OtherLastEntry {
+        /// The one recorded.
+        recorded: u64,
+        /// The one named.
+        named: u64,
+    },
+}
+
+impl From<sqlx::Error> for AuditError {
+    fn from(e: sqlx::Error) -> Self {
+        let code = e
+            .as_database_error()
+            .and_then(sqlx::error::DatabaseError::code);
+        if code.as_deref() == Some(LOCK_NOT_AVAILABLE) {
+            Self::LockTimeout
+        } else {
+            Self::Database(e)
+        }
+    }
+}
+
+impl AuditError {
+    /// Whether the log is refused because it is not the one warden wrote: it was cut,
+    /// replaced or changed. The others say that it could not be read or written, which
+    /// says nothing of what it holds.
+    #[must_use]
+    pub const fn is_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::Malformed { .. }
+                | Self::BrokenChain { .. }
+                | Self::SeqGap { .. }
+                | Self::Refused(_)
+                | Self::KnownEntryMissing { .. }
+        )
+    }
 }

@@ -65,7 +65,7 @@ fn needles(credential: &RelayCredential) -> Vec<String> {
     }
 }
 
-fn assert_nowhere(credential: &RelayCredential, broker: &TestBroker, outputs: &[&Output]) {
+async fn assert_nowhere(credential: &RelayCredential, broker: &TestBroker, outputs: &[&Output]) {
     let logs = text(&captured_logs().lock().unwrap());
     assert!(
         logs.contains("relay: session"),
@@ -73,7 +73,7 @@ fn assert_nowhere(credential: &RelayCredential, broker: &TestBroker, outputs: &[
     );
     // And the SSH library's own debug output, through the `log` bridge.
     assert!(logs.contains("russh"), "the capture saw russh's logs");
-    let audit = warden_broker::testkit::audit_text(broker.audit_path());
+    let audit = warden_broker::testkit::audit_text(&broker.state().pool).await;
     for needle in needles(credential) {
         assert!(!logs.contains(&needle), "credential in the logs");
         assert!(!audit.contains(&needle), "credential in the audit log");
@@ -113,8 +113,8 @@ async fn credential_never_logged_or_audited() {
     await_events(&s.broker, "relay_session_ended", 3).await;
     let right = RelayCredential::Key(openssh_private(&s.onward));
     let wrong = RelayCredential::Key(openssh_private(&wrong_key));
-    assert_nowhere(&right, &s.broker, &[&ok, &refused, &mismatch]);
-    assert_nowhere(&wrong, &s.broker, &[&ok, &refused, &mismatch]);
+    assert_nowhere(&right, &s.broker, &[&ok, &refused, &mismatch]).await;
+    assert_nowhere(&wrong, &s.broker, &[&ok, &refused, &mismatch]).await;
     // Debug output of the credential is redacted.
     assert!(!format!("{right:?}").contains(&needles(&right)[0]));
 }
@@ -129,5 +129,5 @@ async fn password_credential_never_logged_or_audited() {
     let ok = ssh.run(&["echo", "ok"]).await;
     assert_eq!(text(&ok.stdout), "ok\n", "{}", text(&ok.stderr));
     await_events(&broker, "relay_session_ended", 1).await;
-    assert_nowhere(&RelayCredential::Password(password), &broker, &[&ok]);
+    assert_nowhere(&RelayCredential::Password(password), &broker, &[&ok]).await;
 }

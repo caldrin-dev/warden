@@ -228,19 +228,23 @@ async fn session_audited_start_before_bytes_and_end() {
     let agent = approved_agent(&s.broker, "bot").await;
     let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
 
-    // The target reads the audit log itself: the start entry is already
-    // there, durably, when the command runs; the end entry is not.
-    let audit = s.broker.audit_path().display().to_string();
-    let out = ssh
-        .run_as(
-            TARGET,
-            &[],
-            &[&format!("cat >/dev/null; cat '{audit}'")],
-            b"12345",
-        )
-        .await;
+    // The log is read while the command runs on the target: the start entry is already
+    // there, the end entry is not.
+    let dir = tempfile::tempdir().unwrap();
+    let (running, go) = (dir.path().join("running"), dir.path().join("go"));
+    let command = format!(
+        "cat >/dev/null; touch '{}'; until [ -e '{}' ]; do sleep 0.05; done; echo done",
+        running.display(),
+        go.display()
+    );
+    let arguments = [command.as_str()];
+    let (out, seen) = tokio::join!(ssh.run_as(TARGET, &[], &arguments, b"12345"), async {
+        wait::until("the command running", || running.exists()).await;
+        let seen = warden_broker::testkit::audit_text(&s.broker.state().pool).await;
+        std::fs::write(&go, "").unwrap();
+        seen
+    });
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    let seen = text(&out.stdout);
     let started: Vec<Value> = seen
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).unwrap()["event"].clone())
@@ -250,10 +254,7 @@ async fn session_audited_start_before_bytes_and_end() {
     assert_eq!(started[0]["grant_id"], agent.grant_id.as_str());
     assert_eq!(started[0]["target"], TARGET);
     assert_eq!(started[0]["user"], current_user());
-    assert_eq!(
-        started[0]["command"],
-        format!("cat >/dev/null; cat '{audit}'")
-    );
+    assert_eq!(started[0]["command"], command);
     assert!(!seen.contains("relay_session_ended"), "{seen}");
 
     let ended = await_events(&s.broker, "relay_session_ended", 1).await;
@@ -279,18 +280,14 @@ async fn session_audited_start_before_bytes_and_end() {
     assert_eq!(cut.chars().count(), 201);
     assert!(cut.ends_with('…'));
 
-    // If the start cannot be recorded, nothing reaches the target. The append
-    // gives up on the held lock sooner than the real 5 s, the same way.
+    // If the start cannot be recorded, as another writer holds the write lock for longer
+    // than an append waits, nothing reaches the target.
     let before = sshd_connections(&s.sshd);
-    s.broker
-        .state()
-        .audit
-        .set_lock_wait(std::time::Duration::from_millis(100))
-        .await;
-    let holder = std::fs::File::open(s.broker.audit_path()).unwrap();
-    holder.lock().unwrap();
+
+    let holder = warden_broker::testkit::hold_write_lock(&s.broker.state().pool).await;
+
     let out = ssh.run(&["echo", "unrecorded"]).await;
-    holder.unlock().unwrap();
+    holder.rollback().await.unwrap();
     assert_ne!(out.status.code(), Some(0));
     assert_eq!(out.stdout, [] as [u8; 0]);
     assert!(

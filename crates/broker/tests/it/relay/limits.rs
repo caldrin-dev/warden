@@ -293,8 +293,8 @@ async fn a_relay_grant_stops_at_its_daily_session_limit_and_the_owner_hears_once
     assert_eq!(reached[0]["grant_id"], agent.grant_id.as_str());
     assert_eq!(reached[0]["limit"], 2);
     // Refused sessions are in the log, and none of them started.
-    assert_eq!(events_of(&s.broker, "relay_session_started").len(), 2);
-    let refused = events_of(&s.broker, "relay_session_refused");
+    assert_eq!(events_of(&s.broker, "relay_session_started").await.len(), 2);
+    let refused = events_of(&s.broker, "relay_session_refused").await;
     assert_eq!(refused.len(), 2);
     assert_eq!(refused[0]["reason"], "daily_limit");
 
@@ -336,8 +336,8 @@ async fn concurrent_sessions_at_the_daily_limit_pass_exactly_the_limit() {
     let outs = [outs.0, outs.1, outs.2, outs.3, outs.4];
     let ok = outs.iter().filter(|o| text(&o.stdout) == "ok\n").count();
     assert_eq!(ok, 3);
-    assert_eq!(events_of(&s.broker, "relay_session_started").len(), 3);
-    let refused = events_of(&s.broker, "relay_session_refused");
+    assert_eq!(events_of(&s.broker, "relay_session_started").await.len(), 3);
+    let refused = events_of(&s.broker, "relay_session_refused").await;
     assert_eq!(refused.len(), 2);
     assert!(refused.iter().all(|e| e["reason"] == "daily_limit"));
 }
@@ -352,13 +352,16 @@ async fn refused_sessions_beyond_the_allowance_are_counted() {
     for _ in 0..35 {
         assert_ne!(ssh.run(&["echo", "ok"]).await.status.code(), Some(0));
     }
-    assert_eq!(events_of(&s.broker, "relay_session_refused").len(), 30);
     assert_eq!(
-        events_of(&s.broker, "relay_sessions_refused_held"),
+        events_of(&s.broker, "relay_session_refused").await.len(),
+        30
+    );
+    assert_eq!(
+        events_of(&s.broker, "relay_sessions_refused_held").await,
         [] as [serde_json::Value; 0]
     );
     s.broker.state().requests.flush_refusals(true).await;
-    let held = events_of(&s.broker, "relay_sessions_refused_held");
+    let held = events_of(&s.broker, "relay_sessions_refused_held").await;
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(held[0]["grant_id"], agent.grant_id.as_str());
     assert_eq!(held[0]["count"], 5);
@@ -383,13 +386,13 @@ async fn refused_logins_from_one_address_are_counted_beyond_five_a_minute() {
     // Stopping the relay returns once every connection has ended and is
     // recorded or held.
     wait::within_hang("the relay stopping", s.broker.stop_relay()).await;
-    assert_eq!(events_of(&s.broker, "relay_login_refused").len(), 5);
+    assert_eq!(events_of(&s.broker, "relay_login_refused").await.len(), 5);
     assert_eq!(
-        events_of(&s.broker, "relay_logins_refused_held"),
+        events_of(&s.broker, "relay_logins_refused_held").await,
         [] as [serde_json::Value; 0]
     );
     s.broker.state().requests.flush_refusals(true).await;
-    let held = events_of(&s.broker, "relay_logins_refused_held");
+    let held = events_of(&s.broker, "relay_logins_refused_held").await;
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(held[0]["peers"], 1);
     assert_eq!(held[0]["connections"], 2);

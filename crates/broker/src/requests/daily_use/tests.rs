@@ -18,13 +18,13 @@ struct Fixture {
     requests: Requests,
     clock: Arc<ManualClock>,
     notifier: Arc<CapturingNotifier>,
-    audit_path: std::path::PathBuf,
+
     _dir: tempfile::TempDir,
 }
 
 async fn fixture(limit: u32) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let audit_path = dir.path().join("audit.jsonl");
+
     let clock = Arc::new(ManualClock::new(10 * DAY + 5));
     let notifier = Arc::new(CapturingNotifier::new());
     let requests = open(dir.path(), clock.clone(), notifier.clone())
@@ -34,14 +34,14 @@ async fn fixture(limit: u32) -> Fixture {
         requests,
         clock,
         notifier,
-        audit_path,
+
         _dir: dir,
     }
 }
 
 async fn open(dir: &Path, clock: Arc<ManualClock>, notifier: Arc<dyn Notifier>) -> Requests {
     let pool = store::open(&dir.join("warden.db")).await.unwrap();
-    let audit = Arc::new(AuditLog::open(&dir.join("audit.jsonl")).await.unwrap());
+    let audit = Arc::new(AuditLog::open(&pool).await.unwrap());
     Requests::new(
         pool,
         audit,
@@ -141,14 +141,14 @@ async fn the_limit_is_recorded_and_told_once_a_day() {
     );
     assert_eq!(bell.url.as_str(), "https://warden.example.ts.net/grants");
     assert_eq!(f.notifier.rung().len(), 1, "told once for the day");
-    let log = std::fs::read_to_string(&f.audit_path).unwrap();
+    let log = crate::testkit::audit_text(&f.requests.pool).await;
     assert_eq!(log.matches("proxy_call_limit_reached").count(), 1, "{log}");
 
     f.clock.advance(DAY);
     f.requests
         .daily_limit_reached(&agent, &grant, &call())
         .await;
-    let log = std::fs::read_to_string(&f.audit_path).unwrap();
+    let log = crate::testkit::audit_text(&f.requests.pool).await;
     assert_eq!(log.matches("proxy_call_limit_reached").count(), 2, "{log}");
 }
 
@@ -159,7 +159,7 @@ async fn the_budget_survives_a_restart() {
     assert!(f.requests.take_daily_use(&grant, &call()).await.unwrap());
     assert!(f.requests.take_daily_use(&grant, &call()).await.unwrap());
     // A new `Requests` on the same database, as after a restart.
-    let audit = Arc::new(AuditLog::open(&f.audit_path).await.unwrap());
+    let audit = Arc::new(AuditLog::open(&f.requests.pool).await.unwrap());
     let restarted = Requests::new(
         f.requests.pool.clone(),
         audit,
@@ -192,7 +192,7 @@ async fn a_long_notice_error_is_cut_in_its_entry() {
     let grant = grant(&requests, "11111111111111111111111111111111").await;
     let agent = AgentName::try_from("build-agent".to_owned()).unwrap();
     requests.notify_daily_limit(&agent, &grant, &call()).await;
-    let log = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
+    let log = crate::testkit::audit_text(&requests.pool).await;
     let entry = log
         .lines()
         .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["event"].clone())

@@ -126,7 +126,12 @@ async fn revoke_grant_via_api_then_listed_inactive() {
     assert_eq!(listed.json(), json!([]));
     let again = broker.api_post(&key, &path).await;
     assert_eq!(again.status, StatusCode::NO_CONTENT, "{}", again.body);
-    assert!(broker.audit_types().contains(&"grant_revoked".to_owned()));
+    assert!(
+        broker
+            .audit_types()
+            .await
+            .contains(&"grant_revoked".to_owned())
+    );
 }
 
 #[tokio::test]
@@ -523,9 +528,10 @@ async fn agent_cancels_pending_request() {
     assert!(
         broker
             .audit_types()
+            .await
             .contains(&"request_cancelled".to_owned())
     );
-    let audit = warden_broker::testkit::audit_text(broker.audit_path());
+    let audit = warden_broker::testkit::audit_text(&broker.state().pool).await;
     assert!(
         audit.contains(&format!(
             r#""type":"request_cancelled","id":"{}","agent":"bot""#,
@@ -606,6 +612,7 @@ async fn cancel_refused_for_other_agent_and_decided() {
     );
     let cancelled = broker
         .audit_types()
+        .await
         .iter()
         .filter(|t| *t == "request_cancelled")
         .count();

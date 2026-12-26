@@ -524,10 +524,10 @@ async fn no_secret_in_response() {
 #[tokio::test]
 async fn listing_writes_no_audit_entry() {
     let (broker, key) = broker().await;
-    let before = broker.audit_types();
+    let before = broker.audit_types().await;
     offers(&broker, &key).await;
     offers(&broker, &key).await;
-    assert_eq!(broker.audit_types(), before);
+    assert_eq!(broker.audit_types().await, before);
 }
 
 #[tokio::test]

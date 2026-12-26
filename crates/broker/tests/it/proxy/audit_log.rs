@@ -1,8 +1,6 @@
 //! Every call in the audit log, never with the secret, and calls refused when
 //! the log cannot record them.
 
-use std::time::Duration;
-
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::audit::{self, AuditEvent};
@@ -39,7 +37,7 @@ async fn every_call_audited_without_secret() {
     let changed = get(&s, "/v1/hello").await;
     assert_eq!(changed.status, StatusCode::CONFLICT);
 
-    let calls = proxy_calls(&s.broker);
+    let calls = proxy_calls(&s.broker).await;
     let origin = s.upstream.origin();
     let grant = s.grant.as_str();
     let expected = [
@@ -71,7 +69,7 @@ async fn every_call_audited_without_secret() {
 
     // Each call that went out was recorded as started before it was sent;
     // refused calls never started.
-    let events = audit_events(&s.broker, &["proxy_call_started", "proxy_call"]);
+    let events = audit_events(&s.broker, &["proxy_call_started", "proxy_call"]).await;
     let types: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
     assert_eq!(
         types,
@@ -94,28 +92,21 @@ async fn every_call_audited_without_secret() {
                "url": format!("{origin}/v1/hello")})
     );
 
-    let log = warden_broker::testkit::audit_text(s.broker.audit_path());
+    let log = warden_broker::testkit::audit_text(&s.broker.state().pool).await;
     assert!(!log.contains("agent-query-value"));
     assert_clean(&log, SECRET, "audit log");
     assert_clean(&log, ROTATED, "audit log");
-    audit::verify(s.broker.audit_path()).unwrap();
+    audit::verify(&s.broker.state().pool).await.unwrap();
 }
 
 #[tokio::test]
 async fn proxy_refused_when_audit_unwritable() {
     let s = setup().await;
-    // Another writer holds the audit log's lock: the pre-flight entry
-    // cannot be written, so nothing may be sent. The append gives up sooner
-    // than the real 5 s, the same way.
-    s.broker
-        .state()
-        .audit
-        .set_lock_wait(Duration::from_millis(100))
-        .await;
-    let holder = std::fs::File::open(s.broker.audit_path()).unwrap();
-    holder.lock().unwrap();
+    // Another writer holds the write lock for longer than an append waits: the
+    // pre-flight entry cannot be written, so nothing may be sent.
+    let holder = warden_broker::testkit::hold_write_lock(&s.broker.state().pool).await;
     let resp = get(&s, "/v1/hello").await;
-    holder.unlock().unwrap();
+    holder.rollback().await.unwrap();
     assert_eq!(
         resp.status,
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -125,7 +116,7 @@ async fn proxy_refused_when_audit_unwritable() {
     assert_eq!(resp.body, r#"{"error":"internal error"}"#);
     assert!(s.upstream.received().is_empty());
     assert_eq!(
-        audit_events(&s.broker, &["proxy_call_started", "proxy_call"]),
+        audit_events(&s.broker, &["proxy_call_started", "proxy_call"]).await,
         [] as [serde_json::Value; 0]
     );
 
@@ -139,21 +130,16 @@ async fn proxy_refused_when_audit_unwritable() {
 #[tokio::test]
 async fn an_answer_withheld_for_the_log_says_the_call_may_have_taken_effect() {
     let s = setup().await;
-    s.broker
-        .state()
-        .audit
-        .set_lock_wait(Duration::from_millis(100))
-        .await;
-    let holder = std::fs::File::open(s.broker.audit_path()).unwrap();
-    let (resp, ()) = tokio::join!(get(&s, "/held"), async {
+    let (resp, holder) = tokio::join!(get(&s, "/held"), async {
         wait::until("the upstream receiving the call", || {
             !s.upstream.received().is_empty()
         })
         .await;
-        holder.lock().unwrap();
+        let holder = warden_broker::testkit::hold_write_lock(&s.broker.state().pool).await;
         s.upstream.release_held();
+        holder
     });
-    holder.unlock().unwrap();
+    holder.rollback().await.unwrap();
     assert_eq!(
         resp.status,
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -171,8 +157,7 @@ async fn an_answer_withheld_for_the_log_says_the_call_may_have_taken_effect() {
 #[tokio::test]
 async fn revoked_while_a_call_waits_to_record_its_start_sends_nothing() {
     let s = setup().await;
-    let holder = std::fs::File::open(s.broker.audit_path()).unwrap();
-    holder.lock().unwrap();
+    let holder = s.broker.state().audit.stall_appends(|_| true);
     let call = get(&s, "/v1/hello");
     let revoke = async {
         while s
@@ -228,7 +213,7 @@ async fn overlong_path_is_listed_as_invalid() {
     // More than the 32 random hex digits of the grant's id could be.
     assert!(!live.body.contains(&"a".repeat(33)), "{}", live.body);
     assert!(live.body.len() < 512, "{}", live.body.len());
-    assert_eq!(proxy_calls(&s.broker)[0]["url"], "invalid");
+    assert_eq!(proxy_calls(&s.broker).await[0]["url"], "invalid");
 }
 
 #[tokio::test]
@@ -239,13 +224,13 @@ async fn refused_calls_beyond_the_allowance_are_counted() {
         let refused = call_as(&s.broker, &s.key, &s.grant, "DELETE", &url, None).await;
         assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
     }
-    assert_eq!(proxy_calls(&s.broker).len(), ALLOWANCE);
+    assert_eq!(proxy_calls(&s.broker).await.len(), ALLOWANCE);
     assert_eq!(
-        audit_events(&s.broker, &["proxy_calls_refused_held"]),
+        audit_events(&s.broker, &["proxy_calls_refused_held"]).await,
         [] as [serde_json::Value; 0]
     );
     s.broker.state().requests.flush_refusals(true).await;
-    let held = audit_events(&s.broker, &["proxy_calls_refused_held"]);
+    let held = audit_events(&s.broker, &["proxy_calls_refused_held"]).await;
     assert_eq!(held.len(), 1);
     assert_eq!(held[0]["agent"], "bot");
     assert_eq!(held[0]["count"], 5);
@@ -276,7 +261,7 @@ async fn an_overlong_header_name_does_not_make_an_overlong_entry() {
         )
         .await;
     assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{}", resp.body);
-    let calls = proxy_calls(&s.broker);
+    let calls = proxy_calls(&s.broker).await;
     assert_eq!(calls.len(), 1);
     let outcome = calls[0]["outcome"].as_str().unwrap();
     assert!(outcome.ends_with(" (truncated)"), "{outcome}");
@@ -284,7 +269,8 @@ async fn an_overlong_header_name_does_not_make_an_overlong_entry() {
         outcome.starts_with("header refused: \"x-forwarded-aaa"),
         "{outcome}"
     );
-    let line = warden_broker::testkit::audit_text(s.broker.audit_path())
+    let line = warden_broker::testkit::audit_text(&s.broker.state().pool)
+        .await
         .lines()
         .find(|line| line.contains("\"proxy_call\""))
         .unwrap()
@@ -321,9 +307,12 @@ async fn a_call_refused_after_its_start_still_has_its_result() {
     let (resp, ()) = tokio::join!(call, revoke);
     assert_eq!(resp.status, StatusCode::CONFLICT, "{}", resp.body);
     assert!(s.upstream.received().is_empty());
-    assert_eq!(audit_events(&s.broker, &["proxy_call_started"]).len(), 1);
     assert_eq!(
-        proxy_calls(&s.broker).len(),
+        audit_events(&s.broker, &["proxy_call_started"]).await.len(),
+        1
+    );
+    assert_eq!(
+        proxy_calls(&s.broker).await.len(),
         ALLOWANCE + 1,
         "the result is written past the allowance"
     );

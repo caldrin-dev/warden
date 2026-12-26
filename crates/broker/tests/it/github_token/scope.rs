@@ -91,7 +91,7 @@ async fn page_resolves_once() {
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);
         assert!(page.body.contains("id=\"approve\""), "{}", page.body);
     }
-    let resolved = entries(&broker, "github_repositories_resolved");
+    let resolved = entries(&broker, "github_repositories_resolved").await;
     assert_eq!(resolved.len(), 1, "{resolved:?}");
     assert_eq!(resolved[0]["repository_ids"], json!([1001]));
     assert_eq!(resolved[0]["accessible"], json!(true));
@@ -114,7 +114,7 @@ async fn page_shows_not_installed_and_no_approve() {
     assert!(!page.body.contains("id=\"approve\""), "{}", page.body);
     assert!(!page.body.contains("echoed"), "{}", page.body);
     assert_eq!(
-        entries(&broker, "github_repositories_resolved")[0]["accessible"],
+        entries(&broker, "github_repositories_resolved").await[0]["accessible"],
         json!(false)
     );
 }
@@ -142,7 +142,10 @@ async fn page_cannot_be_approved_when_github_answers_another_owner() {
     // Opened again, it is not asked of GitHub again.
     let again = broker.get(&format!("/approve/{token}")).await;
     assert_eq!(again.status, StatusCode::OK, "{}", again.body);
-    assert_eq!(entries(&broker, "github_repositories_resolved").len(), 1);
+    assert_eq!(
+        entries(&broker, "github_repositories_resolved").await.len(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -176,7 +179,7 @@ async fn page_unavailable_when_github_down_and_stores_nothing() {
         .unwrap();
     assert_eq!(stored, 0);
     assert_eq!(
-        entries(&broker, "github_repositories_resolved"),
+        entries(&broker, "github_repositories_resolved").await,
         [] as [Value; 0]
     );
 

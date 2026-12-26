@@ -161,7 +161,10 @@ async fn renewal_cannot_change_identity_extend_expired_leases_or_reopen_closed_g
         post(&broker, &key, REGISTER, &body).await.status,
         StatusCode::FORBIDDEN
     );
-    assert_eq!(broker.audit_events("proxy_launch_registered").len(), 3);
+    assert_eq!(
+        broker.audit_events("proxy_launch_registered").await.len(),
+        3
+    );
 }
 
 #[tokio::test]

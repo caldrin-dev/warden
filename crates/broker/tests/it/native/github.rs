@@ -449,7 +449,7 @@ async fn github_mint_is_exact_and_a_renamed_repository_is_not_contacted() {
     }
     assert_eq!(s.upstream.received().len(), 4);
     assert!(
-        !serde_json::to_string(&s.b.audit_entries())
+        !serde_json::to_string(&s.b.audit_entries().await)
             .unwrap()
             .contains(TOKEN)
     );

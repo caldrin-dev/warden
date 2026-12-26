@@ -78,7 +78,7 @@ mod trimmed;
 mod unused;
 
 pub use self::audit_notices::Teller;
-pub(crate) use self::audit_notices::{NotStarted, TRY_AGAIN, Trouble, trouble_read_only};
+pub(crate) use self::audit_notices::{Trouble, trouble_read_only};
 pub use self::bus::StatusBus;
 pub use self::choice::{ALL_REPOSITORIES, Choice, LEAVE_ONE, LeftOut, NOT_ASKED};
 pub(crate) use self::choice::{LEAVE_A_METHOD, NOT_IN_PART, NOT_RESOLVED};

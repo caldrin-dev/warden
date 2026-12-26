@@ -74,7 +74,6 @@ fn demo_config(
     let path = |file: &str| dir.join(file).display().to_string();
     let mut config = Config::from_lookup(|var| match var {
         "WARDEN_DB_PATH" => Some(path("warden.db")),
-        "WARDEN_AUDIT_PATH" => Some(path("audit.jsonl")),
         "WARDEN_AUDIENCE_PATH" => Some(path("audience")),
         "WARDEN_RELAY_HOST_KEY_PATH" => Some(path("relay_host_ed25519")),
         "WARDEN_API_LISTEN" => Some(api_listen.to_string()),
@@ -250,7 +249,7 @@ impl Prepared {
         )?);
 
         let pool = store::initialize(&config.db_path).await?;
-        let audit = Arc::new(AuditLog::open_with_database(&config.audit_path, &pool).await?);
+        let audit = Arc::new(AuditLog::open(&pool).await?);
         let clock = Arc::new(SystemClock);
         let passkeys = Arc::new(
             Passkeys::new(
@@ -320,8 +319,7 @@ impl Prepared {
              \x20  The demo API received the secret. The agent sees [REDACTED].\n\
              \n\
              4. Read what happened:\n\
-             \x20    cat \"$WARDEN_DEMO_DIR/audit.jsonl\"\n\
-             \x20  Or open {history}\n\
+             \x20  Open {history}\n\
              \n\
              Press Ctrl-C here to stop and delete everything.\n",
             dir = self.dir.path().display(),
@@ -470,10 +468,10 @@ impl Demo {
         &self.agent_env
     }
 
-    /// The hash-chained audit log.
+    /// The database, which holds the hash-chained audit log.
     #[must_use]
-    pub fn audit_path(&self) -> PathBuf {
-        self.dir.path().join("audit.jsonl")
+    pub const fn pool(&self) -> &PgPool {
+        &self.pool
     }
 
     /// The temporary directory holding everything.
@@ -505,6 +503,10 @@ impl Demo {
     /// If the audit log does not verify or the directory cannot be deleted.
     pub async fn finish(mut self) -> Result<u64> {
         self.servers.shutdown().await;
+        let entries = audit::verify(&self.pool)
+            .await
+            .context("verifying the audit log")?
+            .seq;
         // Only the randomly named schema initialized in this private run is disposable.
         let deployment: String = sqlx::query_scalar(
             "SELECT deployment FROM broker_identity WHERE version=1 AND audience IS NULL
@@ -524,10 +526,6 @@ impl Demo {
         .execute(&self.pool)
         .await?;
         self.pool.close().await;
-        let audit_path = self.audit_path();
-        let entries = tokio::task::spawn_blocking(move || audit::verify(&audit_path))
-            .await?
-            .context("verifying the audit log")?;
         let dir = self.dir;
         tokio::task::spawn_blocking(move || dir.close())
             .await?
@@ -581,7 +579,6 @@ mod tests {
         assert_eq!(config.api_listen, addr("127.0.0.1:1"));
         assert_eq!(config.approval_listen, addr("127.0.0.1:2"));
         assert!(config.db_path.starts_with(dir.path()));
-        assert!(config.audit_path.starts_with(dir.path()));
         assert!(config.audience_path.starts_with(dir.path()));
         assert!(config.relay.public_addr.is_none(), "the relay stays off");
     }

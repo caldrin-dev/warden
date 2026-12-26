@@ -130,15 +130,15 @@ async fn item_deleted_after_approval_is_refused() {
     assert_eq!(resp.status, StatusCode::CONFLICT, "{}", resp.body);
     assert_eq!(resp.body, POLICY_CHANGED);
     assert!(s.upstream.received().is_empty());
-    let calls = proxy_calls(&s.broker);
+    let calls = proxy_calls(&s.broker).await;
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0]["status"], Value::Null);
     assert_eq!(calls[0]["outcome"], "policy changed; request access again");
     assert_eq!(
-        audit_events(&s.broker, &["proxy_call_started"]),
+        audit_events(&s.broker, &["proxy_call_started"]).await,
         [] as [Value; 0]
     );
-    audit::verify(s.broker.audit_path()).unwrap();
+    audit::verify(&s.broker.state().pool).await.unwrap();
 
     // Nothing is left half done: with the item back, the grant works.
     s.broker
@@ -183,16 +183,16 @@ async fn backend_unavailable_at_call_time_is_a_fixed_503() {
     assert_eq!(resp.body, r#"{"error":"secret backend unavailable"}"#);
     assert!(!resp.body.contains("10.9.8.7"));
     assert!(s.upstream.received().is_empty());
-    let calls = proxy_calls(&s.broker);
+    let calls = proxy_calls(&s.broker).await;
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0]["outcome"], "secret backend unavailable");
-    let log = warden_broker::testkit::audit_text(s.broker.audit_path());
+    let log = warden_broker::testkit::audit_text(&s.broker.state().pool).await;
     assert!(!log.contains("10.9.8.7"));
     assert_eq!(
-        audit_events(&s.broker, &["proxy_call_started"]),
+        audit_events(&s.broker, &["proxy_call_started"]).await,
         [] as [Value; 0]
     );
-    audit::verify(s.broker.audit_path()).unwrap();
+    audit::verify(&s.broker.state().pool).await.unwrap();
 
     // The outage leaves no state behind: the next call succeeds.
     s.broker.backend.set_api_outage(None);

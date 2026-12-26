@@ -105,7 +105,12 @@ async fn scope_violations_are_rejected_without_notifying() {
         [] as [warden_broker::notify::Doorbell; 0]
     );
     assert_eq!(dedupe_keys(&broker).await, [] as [String; 0]);
-    assert!(!broker.audit_types().contains(&"request_created".to_owned()));
+    assert!(
+        !broker
+            .audit_types()
+            .await
+            .contains(&"request_created".to_owned())
+    );
 }
 
 #[tokio::test]
@@ -175,10 +180,10 @@ async fn api_request_notifies_and_approves() {
 
     // Approved and audited, with no certificate involved; the secret value
     // is nowhere: not in the grant, the database or the audit log.
-    let types = broker.audit_types();
+    let types = broker.audit_types().await;
     assert!(types.contains(&"approved".to_owned()), "{types:?}");
     assert!(!types.contains(&"cert_issued".to_owned()), "{types:?}");
-    let audit = warden_broker::testkit::audit_text(broker.audit_path());
+    let audit = warden_broker::testkit::audit_text(&broker.state().pool).await;
     assert!(!audit.contains(API_CREDENTIAL));
     let stored: Vec<String> = sqlx::query("SELECT view FROM grants")
         .fetch_all(&broker.state().pool)
@@ -500,7 +505,7 @@ async fn audit_summary_includes_scope() {
         .await
         .unwrap();
     assert_eq!(
-        broker.audit_summaries(),
+        broker.audit_summaries().await,
         [
             "api github (CAN MODIFY: POST) for 15m: list the open pull requests",
             "api github (read-only) for 15m: list the open pull requests",

@@ -80,7 +80,7 @@ async fn relay_refuses_unbound_key_and_inactive_grant() {
 
     // Only the one accepted session ever reached the target.
     assert_eq!(sshd_connections(&s.sshd), 1, "{}", s.sshd.log());
-    assert_eq!(events_of(&s.broker, "relay_session_started").len(), 1);
+    assert_eq!(events_of(&s.broker, "relay_session_started").await.len(), 1);
     // Refused logins are audited, without key material: the first five of
     // this address in the minute one by one, the rest counted.
     let refusals = await_events(&s.broker, "relay_login_refused", 5).await;
@@ -91,7 +91,7 @@ async fn relay_refuses_unbound_key_and_inactive_grant() {
     for user in [TARGET, "nosuch", "pi", "<invalid>"] {
         assert!(users.contains(&user), "{users:?}");
     }
-    let log = warden_broker::testkit::audit_text(s.broker.audit_path());
+    let log = warden_broker::testkit::audit_text(&s.broker.state().pool).await;
     for key in [&stranger, &agent.key, &late.key] {
         let public = key.public_key().to_openssh().unwrap();
         let base64 = public.split(' ').nth(1).unwrap();
@@ -282,7 +282,7 @@ async fn session_refused_when_target_policy_changed() {
     assert_eq!(refused[1]["reason"], "target is no longer a relay target");
     assert_eq!(sshd_connections(&s.sshd), 0, "{}", s.sshd.log());
     assert_eq!(
-        events_of(&s.broker, "relay_session_started"),
+        events_of(&s.broker, "relay_session_started").await,
         [] as [serde_json::Value; 0]
     );
 }
@@ -307,7 +307,7 @@ async fn assert_refused_after_destination_change(s: &Setup, agent: &Agent, chang
     assert_eq!(refused[0]["reason"], "target policy changed");
     assert_eq!(refused[0]["grant_id"], agent.grant_id.as_str());
     assert_eq!(
-        events_of(&s.broker, "relay_session_started"),
+        events_of(&s.broker, "relay_session_started").await,
         [] as [serde_json::Value; 0]
     );
     assert_eq!(sshd_connections(&s.sshd), 0, "{}", s.sshd.log());
@@ -351,7 +351,7 @@ async fn rotated_credential_alone_still_works() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "rotated\n");
     assert_eq!(
-        events_of(&s.broker, "relay_session_refused"),
+        events_of(&s.broker, "relay_session_refused").await,
         [] as [serde_json::Value; 0]
     );
     await_events(&s.broker, "relay_session_ended", 1).await;

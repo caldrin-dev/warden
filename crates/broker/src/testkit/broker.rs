@@ -137,7 +137,7 @@ pub struct TestBroker {
     /// [`TestBroker::with_secret_backend`].
     policy_source: Arc<dyn SecretBackend>,
     db_path: PathBuf,
-    audit_path: PathBuf,
+
     default_passkey: tokio::sync::Mutex<Option<SoftAuthenticator>>,
     servers: Mutex<Vec<JoinHandle<()>>>,
     /// Every port the broker has served on, held across restarts.
@@ -172,7 +172,6 @@ struct Files {
     dir: Option<TempDir>,
     pool: PgPool,
     db_path: PathBuf,
-    audit_path: PathBuf,
 }
 
 impl Files {
@@ -182,7 +181,7 @@ impl Files {
         let db_path = dir.path().join("warden.db");
         Self {
             pool: new_database(&db_path).await,
-            audit_path: dir.path().join("audit.jsonl"),
+
             db_path,
             dir: Some(dir),
         }
@@ -469,7 +468,6 @@ impl TestBroker {
             pool: store::open(&self.db_path).await.expect("open database"),
             dir: self.dir.take(),
             db_path: self.db_path.clone(),
-            audit_path: self.audit_path.clone(),
         };
         let mut next = Self::build(
             files,
@@ -488,12 +486,7 @@ impl TestBroker {
     }
 
     async fn build(
-        Files {
-            dir,
-            pool,
-            db_path,
-            audit_path,
-        }: Files,
+        Files { dir, pool, db_path }: Files,
         clock: Arc<ManualClock>,
         sources: PolicySources,
         limits: Limits,
@@ -503,7 +496,7 @@ impl TestBroker {
             fake: backend,
             asked: policy_source,
         } = sources;
-        let audit = AuditLog::open_with_database(&audit_path, &pool);
+        let audit = AuditLog::open(&pool);
         let audit = Arc::new(audit.await.expect("open audit log"));
         let host_key_path = db_path.with_file_name("relay_host_ed25519");
         let audience_path = db_path.with_file_name("audience");
@@ -584,7 +577,7 @@ impl TestBroker {
             backend,
             policy_source,
             db_path,
-            audit_path,
+
             default_passkey: tokio::sync::Mutex::new(None),
             servers: Mutex::new(Vec::new()),
             ports: ports::Ports::default(),
@@ -599,7 +592,7 @@ impl TestBroker {
 fn test_env(var: &str) -> Option<String> {
     let value = match var {
         "WARDEN_DB_PATH" => "/nonexistent/warden.db",
-        "WARDEN_AUDIT_PATH" => "/nonexistent/audit.jsonl",
+
         "WARDEN_PUBLIC_URL" => TEST_ORIGIN,
         "WARDEN_OWNER_LOGIN" => TEST_OWNER,
         "WARDEN_OP_CONNECT_URL" => "https://connect.invalid:8080",

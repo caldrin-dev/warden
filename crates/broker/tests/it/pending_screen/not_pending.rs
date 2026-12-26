@@ -15,7 +15,7 @@ use super::{
 /// list, and neither action can touch it.
 async fn cannot_be_acted_on(broker: &TestBroker, id: &Id, what: &str) {
     let hash = stored_hash(broker, id).await;
-    let replaced = replacements(broker);
+    let replaced = replacements(broker).await;
     let grants = grant_count(broker).await;
     let list = broker.get("/pending").await;
     assert_eq!(list.status, StatusCode::OK, "{what}");
@@ -29,7 +29,7 @@ async fn cannot_be_acted_on(broker: &TestBroker, id: &Id, what: &str) {
         assert_eq!(resp.json()["error"], "this request is no longer pending");
     }
     assert_eq!(stored_hash(broker, id).await, hash, "{what}");
-    assert_eq!(replacements(broker), replaced, "{what}");
+    assert_eq!(replacements(broker).await, replaced, "{what}");
     assert_eq!(grant_count(broker).await, grants, "{what}");
 }
 
@@ -85,7 +85,7 @@ async fn an_expired_request_cannot_be_acted_on_even_before_a_sweep() {
     assert!(finish.status.is_client_error(), "{}", finish.body);
     assert_eq!(grant_count(&broker).await, 0);
     assert_eq!(status(&broker, &created.id).await, RequestStatus::Expired);
-    assert!(!audit_text(&broker).contains(r#""type":"approved""#));
+    assert!(!audit_text(&broker).await.contains(r#""type":"approved""#));
 }
 
 #[tokio::test]

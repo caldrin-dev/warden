@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
+use sqlx::PgPool;
 use tempfile::TempDir;
 use warden_broker_proto::AgentName;
 
 use super::{Allowance, AuditThrottles, FlushHeld, Summary, Throttle};
 use crate::audit::{AuditEvent, AuditLog};
+use crate::store;
 
 fn agent(name: &str) -> AgentName {
     name.parse().unwrap()
@@ -38,31 +40,36 @@ fn per_key(per_key: u32, overall: Option<u32>) -> Arc<Throttle<AgentName, u64>> 
     )
 }
 
-async fn open() -> (TempDir, AuditLog) {
+async fn open() -> (Database, AuditLog) {
     let dir = TempDir::new().unwrap();
-    let log = AuditLog::open(&dir.path().join("audit.jsonl"))
-        .await
-        .unwrap();
-    (dir, log)
+    let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
+    let log = AuditLog::open(&pool).await.unwrap();
+    (Database { _dir: dir, pool }, log)
+}
+
+/// A log whose database is gone.
+async fn broken() -> AuditLog {
+    let (database, log) = open().await;
+    database.pool.close().await;
+    log
+}
+
+struct Database {
+    _dir: TempDir,
+    pool: PgPool,
 }
 
 /// The `event` of every line written so far.
-fn entries(dir: &TempDir) -> Vec<serde_json::Value> {
-    std::fs::read_to_string(dir.path().join("audit.jsonl"))
-        .unwrap()
-        .lines()
-        .map(|line| {
-            let mut line: serde_json::Value = serde_json::from_str(line).unwrap();
-            line["event"].take()
-        })
+async fn entries(database: &Database) -> Vec<serde_json::Value> {
+    crate::testkit::audit_entries(&database.pool)
+        .await
+        .into_iter()
+        .map(|mut line| line["event"].take())
         .collect()
 }
 
-fn of_type(dir: &TempDir, kind: &str) -> Vec<serde_json::Value> {
-    entries(dir)
-        .into_iter()
-        .filter(|event| event["type"] == kind)
-        .collect()
+async fn of_type(database: &Database, kind: &str) -> Vec<serde_json::Value> {
+    crate::testkit::audit_events(&database.pool, kind).await
 }
 
 async fn record(t: &Throttle<AgentName, u64>, log: &AuditLog, key: &AgentName, now: i64) {
@@ -77,15 +84,15 @@ async fn per_key_allowance_writes_then_counts() {
     for _ in 0..32 {
         record(&t, &log, &bot, 1000).await;
     }
-    assert_eq!(of_type(&dir, "commit_signing_refused").len(), 30);
+    assert_eq!(of_type(&dir, "commit_signing_refused").await.len(), 30);
     t.flush(&log, 1030, false).await;
-    assert_eq!(of_type(&dir, "commit_signing_refusals_held").len(), 0);
+    assert_eq!(of_type(&dir, "commit_signing_refusals_held").await.len(), 0);
     t.flush(&log, 1060, false).await;
-    let summaries = of_type(&dir, "commit_signing_refusals_held");
+    let summaries = of_type(&dir, "commit_signing_refusals_held").await;
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0]["count"], 2);
     t.flush(&log, 1120, false).await;
-    assert_eq!(of_type(&dir, "commit_signing_refusals_held").len(), 1);
+    assert_eq!(of_type(&dir, "commit_signing_refusals_held").await.len(), 1);
 }
 
 #[tokio::test]
@@ -97,7 +104,7 @@ async fn another_key_has_its_own_allowance() {
         record(&t, &log, &bot, 1000).await;
     }
     record(&t, &log, &other, 1000).await;
-    assert_eq!(of_type(&dir, "commit_signing_refused").len(), 2);
+    assert_eq!(of_type(&dir, "commit_signing_refused").await.len(), 2);
     assert!(t.note(&bot, 1060, 1));
     assert!(!t.note(&other, 1059, 1));
 }
@@ -112,9 +119,10 @@ async fn overall_allowance_binds_across_keys() {
             record(&t, &log, &key, 1000).await;
         }
     }
-    assert_eq!(of_type(&dir, "commit_signing_refused").len(), 10);
+    assert_eq!(of_type(&dir, "commit_signing_refused").await.len(), 10);
     t.flush(&log, 1060, false).await;
     let total: u64 = of_type(&dir, "commit_signing_refusals_held")
+        .await
         .iter()
         .map(|event| event["count"].as_u64().unwrap())
         .sum();
@@ -143,54 +151,54 @@ async fn aggregate_writes_one_summary_for_all_keys() {
     for key in 0..100 {
         t.record(&log, &key, 1000, 1, aggregate(0, 0)).await;
     }
-    assert_eq!(entries(&dir).len(), 2);
+    assert_eq!(entries(&dir).await.len(), 2);
     t.flush(&log, 1030, false).await;
-    assert_eq!(entries(&dir).len(), 2);
+    assert_eq!(entries(&dir).await.len(), 2);
     t.flush(&log, 1060, false).await;
-    let events = entries(&dir);
+    let events = entries(&dir).await;
     assert_eq!(events.len(), 3);
     assert_eq!(events[2]["message"], "5 98");
     t.flush(&log, 1120, false).await;
-    assert_eq!(entries(&dir).len(), 3);
+    assert_eq!(entries(&dir).await.len(), 3);
 }
 
 #[tokio::test]
 async fn a_failed_flush_keeps_the_count() {
     let (dir, log) = open().await;
-    let broken_dir = TempDir::new().unwrap();
-    let broken = AuditLog::unwritable(&broken_dir.path().join("audit.jsonl"));
+
+    let broken = broken().await;
     let t = per_key(1, None);
     let bot = agent("bot");
     for _ in 0..4 {
         record(&t, &log, &bot, 1000).await;
     }
     t.flush(&broken, 1060, false).await;
-    assert_eq!(of_type(&dir, "commit_signing_refusals_held").len(), 0);
+    assert_eq!(of_type(&dir, "commit_signing_refusals_held").await.len(), 0);
     t.flush(&log, 1061, false).await;
-    let summaries = of_type(&dir, "commit_signing_refusals_held");
+    let summaries = of_type(&dir, "commit_signing_refusals_held").await;
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0]["count"], 3);
     t.flush(&log, 1062, true).await;
-    assert_eq!(of_type(&dir, "commit_signing_refusals_held").len(), 1);
+    assert_eq!(of_type(&dir, "commit_signing_refusals_held").await.len(), 1);
 }
 
 #[tokio::test]
 async fn a_failed_aggregate_flush_keeps_the_tally() {
     let (dir, log) = open().await;
-    let broken_dir = TempDir::new().unwrap();
-    let broken = AuditLog::unwritable(&broken_dir.path().join("audit.jsonl"));
+
+    let broken = broken().await;
     let t = aggregate_throttle(4, 1, Some(2));
     for key in 0..100 {
         t.record(&log, &key, 1000, 1, aggregate(0, 0)).await;
     }
     t.flush(&broken, 1060, false).await;
-    assert_eq!(entries(&dir).len(), 2);
+    assert_eq!(entries(&dir).await.len(), 2);
     t.flush(&log, 1061, false).await;
-    let events = entries(&dir);
+    let events = entries(&dir).await;
     assert_eq!(events.len(), 3);
     assert_eq!(events[2]["message"], "5 98");
     t.flush(&log, 1062, true).await;
-    assert_eq!(entries(&dir).len(), 3);
+    assert_eq!(entries(&dir).await.len(), 3);
 }
 
 #[tokio::test]
@@ -202,7 +210,7 @@ async fn a_sustained_flood_writes_each_minutes_count_once_it_is_over() {
         record(&t, &log, &bot, now).await;
         if now == 1090 {
             t.flush(&log, now, false).await;
-            let summaries = of_type(&dir, "commit_signing_refusals_held");
+            let summaries = of_type(&dir, "commit_signing_refusals_held").await;
             assert_eq!(summaries.len(), 1);
             assert_eq!(summaries[0]["count"], 59);
         }
@@ -211,12 +219,13 @@ async fn a_sustained_flood_writes_each_minutes_count_once_it_is_over() {
     // 201 records, and one written in each of the minutes from 1000, 1060, 1120
     // and 1180.
     let total: u64 = of_type(&dir, "commit_signing_refusals_held")
+        .await
         .iter()
         .map(|event| event["count"].as_u64().unwrap())
         .sum();
     assert_eq!(total, 197);
     t.flush(&log, 1300, true).await;
-    assert_eq!(of_type(&dir, "commit_signing_refusals_held").len(), 2);
+    assert_eq!(of_type(&dir, "commit_signing_refusals_held").await.len(), 2);
 }
 
 #[tokio::test]
@@ -229,7 +238,7 @@ async fn a_sustained_aggregate_flood_writes_each_minutes_summary_once_it_is_over
         assert!(t.lock().keys.len() <= 3);
         if now == 1090 {
             t.flush(&log, now, false).await;
-            let events = entries(&dir);
+            let events = entries(&dir).await;
             // Two written in each of two minutes, then the summary of the first
             // minute's other 58, for the three keys held and one more for the rest.
             assert_eq!(events.len(), 5);
@@ -238,6 +247,7 @@ async fn a_sustained_aggregate_flood_writes_each_minutes_summary_once_it_is_over
     }
     t.flush(&log, 1201, true).await;
     let tally: u64 = entries(&dir)
+        .await
         .iter()
         .filter_map(|event| event["message"].as_str())
         .filter(|message| *message != "0 0")
@@ -256,7 +266,7 @@ async fn flush_all_writes_counts_before_their_minute_is_over() {
         record(&t, &log, &bot, 1000).await;
     }
     t.flush(&log, 1001, true).await;
-    let summaries = of_type(&dir, "commit_signing_refusals_held");
+    let summaries = of_type(&dir, "commit_signing_refusals_held").await;
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0]["count"], 2);
 }
@@ -295,5 +305,5 @@ async fn registry_flushes_every_registered_throttle() {
         }
     }
     registry.flush(&log, 1060, false).await;
-    assert_eq!(of_type(&dir, "commit_signing_refusals_held").len(), 2);
+    assert_eq!(of_type(&dir, "commit_signing_refusals_held").await.len(), 2);
 }

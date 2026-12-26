@@ -339,7 +339,7 @@ async fn approved_entry_records_permissions() {
     set_default(&broker, WITH_CHECKS);
     let (_, token) = broker.create_request("bot", request()).await;
     approve_and_read(&broker, &upstream, &token).await;
-    let approved = entries(&broker, "approved");
+    let approved = entries(&broker, "approved").await;
     assert_eq!(approved.last().unwrap()["permissions"], WITH_CHECKS);
 }
 

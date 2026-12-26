@@ -20,7 +20,6 @@ const SECRET: &str = "ops_not-a-real-token";
 fn lookup(extra: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
     let base = [
         ("WARDEN_DB_PATH", "/tmp/warden.db"),
-        ("WARDEN_AUDIT_PATH", "/tmp/audit"),
         ("WARDEN_PUBLIC_URL", "https://warden.example.ts.net"),
         ("WARDEN_OWNER_LOGIN", "owner@example.com"),
         ("WARDEN_OP_CONNECT_URL", "http://172.31.251.11:8080"),

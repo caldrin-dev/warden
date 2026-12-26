@@ -534,6 +534,7 @@ async fn stored_credentials_refuse_counter_rollback() {
             assert!(
                 broker
                     .audit_types()
+                    .await
                     .contains(&"passkey_counter_regressed".to_owned()),
                 "{}: {counter}",
                 stored.shape

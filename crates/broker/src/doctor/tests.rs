@@ -46,7 +46,6 @@ fn config(extra: &[(&str, &str)]) -> Config {
     let webhook = format!("https://ha.example/api/webhook/{WEBHOOK_ID}");
     let mut vars: HashMap<String, String> = [
         ("WARDEN_DB_PATH", "/data/warden.db"),
-        ("WARDEN_AUDIT_PATH", "/data/audit.jsonl"),
         ("WARDEN_PUBLIC_URL", "https://warden.example.ts.net"),
         ("WARDEN_OWNER_LOGIN", "owner@example.com"),
         ("WARDEN_OP_CONNECT_URL", "http://172.31.251.11:8080"),
@@ -179,7 +178,7 @@ impl Environment for Fake {
         self.waiting.clone()
     }
 
-    async fn audit_log(&self, _db: &Path, _audit: &Path) -> AuditLogProbe {
+    async fn audit_log(&self, _db: &Path) -> AuditLogProbe {
         AuditLogProbe::Whole
     }
 
@@ -619,7 +618,7 @@ async fn data_paths_with_the_wrong_owner_or_mode_fail() {
                 mode: 0o666,
                 ..base
             },
-            "data.audit-log",
+            "data.audience",
         ),
         (
             PathFacts {
@@ -662,8 +661,8 @@ async fn data_paths_with_the_wrong_owner_or_mode_fail() {
 
 #[tokio::test]
 async fn a_separate_directory_fails_only_if_someone_else_can_replace_its_files() {
-    const NAME: &str = "data.audit-log-directory";
-    let apart = config(&[("WARDEN_AUDIT_PATH", "/var/log/warden/audit.jsonl")]);
+    const NAME: &str = "data.audience-directory";
+    let apart = config(&[("WARDEN_AUDIENCE_PATH", "/var/lib/warden/audience")]);
     for (uid, mode, expected) in [
         (EUID, 0o700, Status::Pass),
         (0, 0o755, Status::Pass),
@@ -688,17 +687,9 @@ async fn a_separate_directory_fails_only_if_someone_else_can_replace_its_files()
 
 #[tokio::test]
 async fn the_item_and_directory_checks_are_each_reported_once() {
-    let apart = config(&[
-        ("WARDEN_AUDIT_PATH", "/var/log/warden/audit.jsonl"),
-        ("WARDEN_AUDIENCE_PATH", "/var/lib/warden/audience"),
-    ]);
+    let apart = config(&[("WARDEN_AUDIENCE_PATH", "/var/lib/warden/audience")]);
     let report = examine(&apart, &Fake::healthy(), Asked::default()).await;
-    for name in [
-        "connect.items",
-        "data.directory",
-        "data.audit-log-directory",
-        "data.audience-directory",
-    ] {
+    for name in ["connect.items", "data.directory", "data.audience-directory"] {
         let reported = report.checks.iter().filter(|c| c.name == name).count();
         assert_eq!(reported, 1, "{name}");
     }

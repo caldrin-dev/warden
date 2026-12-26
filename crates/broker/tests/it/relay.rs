@@ -289,16 +289,18 @@ fn text(bytes: &[u8]) -> String {
 }
 
 /// Audit entries (their `event` objects), oldest first.
-fn audit_events(broker: &TestBroker) -> Vec<Value> {
+async fn audit_events(broker: &TestBroker) -> Vec<Value> {
     broker
         .audit_entries()
+        .await
         .iter()
         .map(|entry| entry["event"].clone())
         .collect()
 }
 
-fn events_of(broker: &TestBroker, kind: &str) -> Vec<Value> {
+async fn events_of(broker: &TestBroker, kind: &str) -> Vec<Value> {
     audit_events(broker)
+        .await
         .into_iter()
         .filter(|e| e["type"] == kind)
         .collect()
@@ -463,9 +465,9 @@ fn too_many(out: &Output, what: &str) {
 /// for its grant (sessions of one grant end in any order), waiting for
 /// ends still being written.
 async fn assert_each_start_ended(broker: &TestBroker) {
-    let tally = |kind| {
+    let tally = async |kind| {
         let mut per_grant = std::collections::BTreeMap::<String, usize>::new();
-        for event in events_of(broker, kind) {
+        for event in events_of(broker, kind).await {
             *per_grant
                 .entry(event["grant_id"].as_str().unwrap().to_owned())
                 .or_default() += 1;
@@ -474,12 +476,15 @@ async fn assert_each_start_ended(broker: &TestBroker) {
     };
     let deadline = Instant::now() + HANG;
     loop {
-        let (started, ended) = (tally("relay_session_started"), tally("relay_session_ended"));
+        let (started, ended) = (
+            tally("relay_session_started").await,
+            tally("relay_session_ended").await,
+        );
         for (grant, n) in &ended {
             assert!(
                 started.get(grant).is_some_and(|s| n <= s),
                 "more ends than starts for {grant}: {:?}",
-                audit_events(broker)
+                audit_events(broker).await
             );
         }
         if started == ended {

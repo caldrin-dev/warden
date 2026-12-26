@@ -137,8 +137,8 @@ pub trait Environment: Send + Sync {
     /// How many audit entries are waiting in the database for the log, or why
     /// that could not be read.
     async fn waiting_entries(&self, db: &Path) -> Result<i64, String>;
-    /// Verify the log `audit` and compare it with the database `db`, changing neither.
-    async fn audit_log(&self, db: &Path, audit: &Path) -> AuditLogProbe;
+    /// Verify the audit log in the database `db`, changing nothing.
+    async fn audit_log(&self, db: &Path) -> AuditLogProbe;
     /// Try a TCP connection to a listener.
     async fn listener(&self, addr: SocketAddr) -> ListenerProbe;
     /// The facts about `path`.
@@ -374,9 +374,7 @@ pub async fn examine(config: &Config, env: &dyn Environment, asked: Asked) -> Re
     checks.push(waiting_entries_check(
         env.waiting_entries(&config.db_path).await,
     ));
-    checks.push(audit_log::check(
-        env.audit_log(&config.db_path, &config.audit_path).await,
-    ));
+    checks.push(audit_log::check(env.audit_log(&config.db_path).await));
     listener_checks(config, env, &mut checks).await;
     data_checks(config, env, &mut checks).await;
     checks.extend(by_hand_checks());

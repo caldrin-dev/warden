@@ -317,10 +317,10 @@ async fn no_token_in_response() {
 #[tokio::test]
 async fn asking_writes_no_audit_entry() {
     let (broker, key, upstream) = on_fake().await;
-    let before = broker.audit_types();
+    let before = broker.audit_types().await;
     upstream.script_github_token(resolved(&broker, REPO));
     ask(&broker, &key).await;
-    assert_eq!(broker.audit_types(), before);
+    assert_eq!(broker.audit_types().await, before);
 }
 
 #[tokio::test]

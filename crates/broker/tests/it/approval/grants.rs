@@ -43,7 +43,7 @@ async fn deny_marks_denied_and_wakes_cli() {
         .expect("long-poll not woken")
         .unwrap();
     assert_eq!(woke.unwrap(), RequestStatus::Denied);
-    assert!(broker.audit_types().contains(&"denied".to_owned()));
+    assert!(broker.audit_types().await.contains(&"denied".to_owned()));
 
     let again = broker.deny(&token).await;
     assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
@@ -113,7 +113,12 @@ async fn grants_page_lists_and_revokes() {
     assert_eq!(status(&broker, &created.id).await, RequestStatus::Revoked);
     let page = broker.get("/grants").await;
     assert!(!page.body.contains(view.grant_id.as_str()), "{}", page.body);
-    assert!(broker.audit_types().contains(&"grant_revoked".to_owned()));
+    assert!(
+        broker
+            .audit_types()
+            .await
+            .contains(&"grant_revoked".to_owned())
+    );
 
     let unknown = broker
         .post_json(

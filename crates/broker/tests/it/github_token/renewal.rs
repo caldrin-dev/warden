@@ -70,7 +70,7 @@ async fn renewing_takes_one_passkey_approval_and_replaces_the_grant() {
     broker.clock.advance(28 * 86_400);
     let rung_before = broker.capture.rung().len();
     let token = renew(&broker, &upstream, &old).await;
-    let created = entries(&broker, "request_created");
+    let created = entries(&broker, "request_created").await;
     assert_eq!(created.len(), 2);
     assert_eq!(created[0].get("by"), None);
     assert_eq!(created[1]["by"], "owner");
@@ -95,12 +95,12 @@ async fn renewing_takes_one_passkey_approval_and_replaces_the_grant() {
     assert_eq!(list.len(), 1, "one grant at a time: {list:?}");
     let new = list[0]["grant_id"].as_str().unwrap().to_owned();
     assert_ne!(new, old);
-    let ended = entries(&broker, "grant_revoked");
+    let ended = entries(&broker, "grant_revoked").await;
     assert_eq!(ended.len(), 1);
     assert_eq!(ended[0]["grant_id"], old.as_str());
     // Renewing replaces the grant that shares its repository, as any approval does.
     assert_eq!(ended[0]["by"], "replaced");
-    let replaced = entries(&broker, "github_token_grant_replaced");
+    let replaced = entries(&broker, "github_token_grant_replaced").await;
     assert_eq!(replaced.len(), 1, "{replaced:?}");
     assert_eq!(replaced[0]["grant_id"], old.as_str());
     assert_eq!(replaced[0]["by_grant"], new.as_str());
@@ -206,10 +206,15 @@ async fn ending_soon_notice_names_repositories() {
         "{}",
         notices[0].message
     );
-    let told = entries(&broker, "github_token_renewal_notified");
+    let told = entries(&broker, "github_token_renewal_notified").await;
     assert_eq!(told.len(), 1);
     assert_eq!(told[0]["grant_id"], grant.as_str());
-    assert_eq!(entries(&broker, "commit_signing_renewal_notified").len(), 0);
+    assert_eq!(
+        entries(&broker, "commit_signing_renewal_notified")
+            .await
+            .len(),
+        0
+    );
 
     broker.clock.advance(86_400);
     requests.notify_ending_grants().await;
@@ -307,7 +312,10 @@ async fn renewal_copies_names_and_ids() {
     assert_eq!(github_calls(&upstream).len(), asked);
     // One for the grant's own request, resolved when its owner opened the page, and
     // one for this renewal, recorded when it was started.
-    assert_eq!(entries(&broker, "github_repositories_resolved").len(), 2);
+    assert_eq!(
+        entries(&broker, "github_repositories_resolved").await.len(),
+        2
+    );
 }
 
 #[tokio::test]
@@ -369,14 +377,14 @@ async fn renewing_pins_the_ids_of_a_request_already_waiting() {
             TestBroker::github_token_request("again", Window::D7, &["example-owner/example-repo"]),
         )
         .await;
-    let before = entries(&broker, "github_repositories_resolved").len();
+    let before = entries(&broker, "github_repositories_resolved").await.len();
     let token = renew(&broker, &upstream, &old).await;
     assert_eq!(
         stored_resolution(&broker).await,
         Resolution::Resolved(vec![scoped(1001, "example-owner/example-repo", None)])
     );
     assert_eq!(
-        entries(&broker, "github_repositories_resolved").len(),
+        entries(&broker, "github_repositories_resolved").await.len(),
         before + 1
     );
 
@@ -390,7 +398,7 @@ async fn renewing_pins_the_ids_of_a_request_already_waiting() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(github_calls(&upstream).len(), asked);
     assert_eq!(
-        entries(&broker, "github_repositories_resolved").len(),
+        entries(&broker, "github_repositories_resolved").await.len(),
         before + 1
     );
 }

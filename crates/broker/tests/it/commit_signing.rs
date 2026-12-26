@@ -75,17 +75,17 @@ async fn approve(broker: &TestBroker, agent: &str) -> String {
 }
 
 /// Every audit entry of type `kind`, oldest first.
-fn entries(broker: &TestBroker, kind: &str) -> Vec<Value> {
-    broker.audit_events(kind)
+async fn entries(broker: &TestBroker, kind: &str) -> Vec<Value> {
+    broker.audit_events(kind).await
 }
 
 /// Assert `resp` was refused with `status`, carries no signature, and was recorded
 /// with its reason.
-fn assert_refused(broker: &TestBroker, resp: &TestResponse, status: StatusCode, says: &str) {
+async fn assert_refused(broker: &TestBroker, resp: &TestResponse, status: StatusCode, says: &str) {
     assert_eq!(resp.status, status, "{}", resp.body);
     assert!(resp.body.contains(says), "{}", resp.body);
     assert!(!resp.body.contains("SSH SIGNATURE"), "{}", resp.body);
-    let refused = entries(broker, "commit_signing_refused");
+    let refused = entries(broker, "commit_signing_refused").await;
     let last = refused.last().expect("a refusal entry");
     assert!(
         last["reason"].as_str().unwrap().contains(says),

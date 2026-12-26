@@ -1,6 +1,5 @@
 //! The probe, and the audit of refused opens and requests.
 
-use std::fs;
 use std::sync::Arc;
 
 use super::{API_ENTRY, Setup, ca_policy, cert_entry, chmod, ed25519_pem, secret};
@@ -76,14 +75,16 @@ async fn the_probe_tells_a_needed_ca_from_an_unneeded_one() {
 async fn open_refuses_and_audits_anything_invalid_and_never_a_secret() {
     let setup = Setup::new(API_ENTRY);
     chmod(&setup.secret_path("home-api"), 0o644);
-    let audit_path = setup.root.join("audit.jsonl");
-    let audit = Arc::new(AuditLog::open(&audit_path).await.unwrap());
+    let pool = crate::store::open(&setup.root.join("warden.db"))
+        .await
+        .unwrap();
+    let audit = Arc::new(AuditLog::open(&pool).await.unwrap());
     let error = LocalBackend::open(&setup.settings, audit.clone())
         .await
         .err()
         .unwrap();
     assert!(error.to_string().contains("home-api"), "{error}");
-    let log = fs::read_to_string(&audit_path).unwrap();
+    let log = crate::testkit::audit_text(&pool).await;
     assert!(log.contains("local secret backend"), "{log}");
     assert!(log.contains("home-api"), "{log}");
     Setup::assert_no_secret(&log);
@@ -95,8 +96,10 @@ async fn open_refuses_and_audits_anything_invalid_and_never_a_secret() {
 #[tokio::test]
 async fn a_refused_request_is_audited_but_an_unknown_name_is_not() {
     let setup = Setup::new(API_ENTRY);
-    let audit_path = setup.root.join("audit.jsonl");
-    let audit = Arc::new(AuditLog::open(&audit_path).await.unwrap());
+    let pool = crate::store::open(&setup.root.join("warden.db"))
+        .await
+        .unwrap();
+    let audit = Arc::new(AuditLog::open(&pool).await.unwrap());
     let backend = LocalBackend::open(&setup.settings, audit).await.unwrap();
 
     // Only the error is printed: an `Ok` would hold the secret.
@@ -107,14 +110,14 @@ async fn a_refused_request_is_audited_but_an_unknown_name_is_not() {
         matches!(unknown, PolicyError::UnknownSecret(_)),
         "{unknown}"
     );
-    assert_eq!(fs::read_to_string(&audit_path).unwrap(), "");
+    assert_eq!(crate::testkit::audit_text(&pool).await, "");
 
     chmod(&setup.secret_path("home-api"), 0o644);
     let Err(refused) = backend.api_secret(&secret("home-api")).await else {
         panic!("a secret readable by others was served");
     };
     assert!(matches!(refused, PolicyError::Invalid { .. }), "{refused}");
-    let log = fs::read_to_string(&audit_path).unwrap();
+    let log = crate::testkit::audit_text(&pool).await;
     assert_eq!(log.lines().count(), 1, "{log}");
     assert!(log.contains("group or others"), "{log}");
     Setup::assert_no_secret(&log);

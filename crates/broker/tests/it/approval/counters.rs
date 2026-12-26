@@ -46,7 +46,7 @@ async fn counter_regression_refused() {
     assert_eq!(status(&broker, &first.id).await, RequestStatus::Pending);
     assert_eq!(stored_counters(&broker).await, [2]);
     assert_eq!(stored_credentials(&broker).await, credential);
-    let types = broker.audit_types();
+    let types = broker.audit_types().await;
     assert!(
         types.contains(&"passkey_counter_regressed".to_owned()),
         "{types:?}"
@@ -110,7 +110,7 @@ async fn counter_regression_against_snapshot_refused() {
     assert_ne!(status(&broker, &first.id).await, RequestStatus::Pending);
     assert_eq!(stored_counters(&broker).await, [100]);
     assert_eq!(stored_credentials(&broker).await, credential);
-    let types = broker.audit_types();
+    let types = broker.audit_types().await;
     assert!(
         types.contains(&"passkey_counter_regressed".to_owned()),
         "{types:?}"

@@ -91,8 +91,8 @@ fn is_draft(h: &Harness, id: u64) -> bool {
         .draft
 }
 
-fn types(h: &Harness) -> Vec<String> {
-    h.broker.audit_types()
+async fn types(h: &Harness) -> Vec<String> {
+    h.broker.audit_types().await
 }
 
 #[tokio::test]
@@ -112,7 +112,7 @@ async fn publish_step_publishes() {
     assert_eq!(done.tag.as_str(), TAG);
     assert!(!is_draft(&h, id));
     assert!(claimed(&h, release.grant_id()).await);
-    assert!(types(&h).contains(&"release_published".to_owned()));
+    assert!(types(&h).await.contains(&"release_published".to_owned()));
 }
 
 #[tokio::test]
@@ -140,7 +140,7 @@ async fn publish_refuses_without_draft_and_keeps_step() {
     assert_eq!(error(&response), "the tag has no draft release");
     assert!(!claimed(&h, release.grant_id()).await);
     assert_eq!(patches(&h), 0);
-    assert!(types(&h).contains(&"release_refused".to_owned()));
+    assert!(types(&h).await.contains(&"release_refused".to_owned()));
 }
 
 #[tokio::test]
@@ -335,7 +335,7 @@ async fn publish_refuses_without_grant() {
     let response = call(&h).await;
     assert_eq!(response.status, StatusCode::FORBIDDEN);
     assert_eq!(error(&response), NO_ACTIVE_GRANT);
-    assert!(types(&h).contains(&"release_refused".to_owned()));
+    assert!(types(&h).await.contains(&"release_refused".to_owned()));
 }
 
 #[tokio::test]
@@ -374,7 +374,11 @@ async fn publish_that_fails_at_github_after_the_claim_stays_used() {
     assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
     assert!(error(&response).contains("may have been published"));
     assert!(claimed(&h, release.grant_id()).await);
-    assert!(types(&h).contains(&"release_publish_unconfirmed".to_owned()));
+    assert!(
+        types(&h)
+            .await
+            .contains(&"release_publish_unconfirmed".to_owned())
+    );
     github.answer_normally();
     let again = call(&h).await;
     assert_eq!(again.status, StatusCode::CONFLICT);
@@ -433,7 +437,7 @@ async fn assert_tag_refused(h: &Harness, grant: &Id, id: u64) {
     assert!(!claimed(h, grant).await);
     assert_eq!(patches(h), 0);
     assert!(is_draft(h, id));
-    assert!(types(h).contains(&"release_refused".to_owned()));
+    assert!(types(h).await.contains(&"release_refused".to_owned()));
 }
 
 #[tokio::test]

@@ -26,7 +26,7 @@ fn limited(max_calls_per_agent: usize, max_calls: usize) -> ProxyLimits {
 /// Assert that exactly `refused` of `responses` were refused for too many
 /// calls and the rest succeeded, and that each refusal was audited without
 /// reaching the upstream.
-fn assert_refusals(s: &Setup, responses: &[TestResponse], refused: usize) {
+async fn assert_refusals(s: &Setup, responses: &[TestResponse], refused: usize) {
     let (slow, others): (Vec<_>, Vec<_>) =
         responses.iter().partition(|r| r.status == StatusCode::OK);
     assert_eq!(others.len(), refused, "{responses:?}");
@@ -35,7 +35,7 @@ fn assert_refusals(s: &Setup, responses: &[TestResponse], refused: usize) {
         assert_eq!(r.body, TOO_MANY);
     }
     assert_eq!(s.upstream.received().len(), slow.len());
-    let calls = proxy_calls(&s.broker);
+    let calls = proxy_calls(&s.broker).await;
     let audited = calls
         .iter()
         .filter(|c| c["outcome"] == "too many concurrent calls")
@@ -91,7 +91,7 @@ async fn per_agent_limit_refuses_excess() {
         excess.body
     );
     assert_eq!(theirs.status, StatusCode::OK, "{}", theirs.body);
-    assert_refusals(&s, &[held, excess, theirs], 1);
+    assert_refusals(&s, &[held, excess, theirs], 1).await;
 }
 
 #[tokio::test]
@@ -129,7 +129,7 @@ async fn overall_limit_refuses_excess() {
     };
     let (a, b) = (a.await, b.await);
     assert_eq!(c.status, StatusCode::TOO_MANY_REQUESTS, "{}", c.body);
-    assert_refusals(s, &[a, b, c], 1);
+    assert_refusals(s, &[a, b, c], 1).await;
 }
 
 #[tokio::test]
@@ -201,13 +201,16 @@ async fn a_grant_stops_at_its_daily_call_limit_and_the_owner_hears_once() {
          expect this many, revoke its grant."
     );
     assert_eq!(call().await.status, StatusCode::TOO_MANY_REQUESTS);
-    let reached = audit_events(&s.broker, &["proxy_call_limit_reached"]);
+    let reached = audit_events(&s.broker, &["proxy_call_limit_reached"]).await;
     assert_eq!(reached.len(), 1, "once a day");
     assert_eq!(reached[0]["grant_id"], grant.as_str());
     assert_eq!(reached[0]["limit"], 2);
     // The refused calls are in the log, and none of them started.
-    assert_eq!(audit_events(&s.broker, &["proxy_call_started"]).len(), 2);
-    assert_eq!(proxy_calls(&s.broker).len(), 4);
+    assert_eq!(
+        audit_events(&s.broker, &["proxy_call_started"]).await.len(),
+        2
+    );
+    assert_eq!(proxy_calls(&s.broker).await.len(), 4);
 
     // Per grant: another agent's calls go on.
     let theirs = call_as(&s.broker, &other_key, &other_grant, "GET", &url, None).await;
@@ -218,7 +221,7 @@ async fn a_grant_stops_at_its_daily_call_limit_and_the_owner_hears_once() {
     proxied(&call().await);
     proxied(&call().await);
     assert_eq!(call().await.status, StatusCode::TOO_MANY_REQUESTS);
-    let reached = audit_events(&s.broker, &["proxy_call_limit_reached"]);
+    let reached = audit_events(&s.broker, &["proxy_call_limit_reached"]).await;
     assert_eq!(reached.len(), 2);
 }
 

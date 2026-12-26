@@ -101,8 +101,8 @@ async fn reached(s: &Setup, count: usize) {
     .await;
 }
 
-fn audit_events(broker: &TestBroker, kind: &str) -> Vec<Value> {
-    broker.audit_events(kind)
+async fn audit_events(broker: &TestBroker, kind: &str) -> Vec<Value> {
+    broker.audit_events(kind).await
 }
 
 /// The one `proxy_call` entry, waiting for it: a call's entry is written as it
@@ -150,7 +150,10 @@ async fn revoke_stops_a_call_waiting_for_its_answer() {
     assert_eq!(audited["status"], Value::Null);
     assert_eq!(audited["response_bytes"], 0);
     assert_eq!(audited["redactions"], 0);
-    assert_eq!(audit_events(&s.broker, "grant_revoked")[0]["by"], "owner");
+    assert_eq!(
+        audit_events(&s.broker, "grant_revoked").await[0]["by"],
+        "owner"
+    );
     assert_eq!(
         s.broker.state().requests.proxy_calls().snapshot(),
         [] as [CallInfo; 0]
@@ -243,7 +246,7 @@ async fn revoke_cuts_a_response_still_streaming_and_nothing_of_it_gets_out() {
     );
     assert_eq!(audited["redactions"], 0);
     assert_clean(
-        &warden_broker::testkit::audit_text(s.broker.audit_path()),
+        &warden_broker::testkit::audit_text(&s.broker.state().pool).await,
         "the audit log",
     );
 }
@@ -405,8 +408,7 @@ async fn a_stalled_log_cannot_delay_telling_the_calls() {
     let other_grant = approve(&s.broker, "other").await;
     let by_grant = hold("bot", &s.grant);
     let by_agent = hold("other", &other_grant);
-    let holder = std::fs::File::open(s.broker.audit_path()).unwrap();
-    holder.lock().unwrap();
+    let holder = s.broker.state().audit.stall_appends(|_| true);
 
     let revoking = requests.revoke_grant(&s.grant, "owner");
     tokio::pin!(revoking);
@@ -442,8 +444,7 @@ async fn a_stalled_log_does_not_keep_a_call_going_or_lose_its_end() {
         .await;
     let (resp, holder) = tokio::join!(within("the call ending", get(&s, "/hang")), async {
         reached(&s, 1).await;
-        let holder = std::fs::File::open(s.broker.audit_path()).unwrap();
-        holder.lock().unwrap();
+        let holder = s.broker.state().audit.stall_appends(|_| true);
         let revoked = s
             .broker
             .state()
@@ -459,7 +460,10 @@ async fn a_stalled_log_does_not_keep_a_call_going_or_lose_its_end() {
     assert_eq!(resp.body, r#"{"error":"grant revoked during the call"}"#);
 
     // The log has not moved: the agent's answer did not wait for it.
-    assert_eq!(audit_events(&s.broker, "proxy_call"), [] as [Value; 0]);
+    assert_eq!(
+        audit_events(&s.broker, "proxy_call").await,
+        [] as [Value; 0]
+    );
     let waiting = unwritten_entries(&s.broker.state().pool).await.unwrap();
     assert!(
         waiting.iter().any(|entry| matches!(
@@ -520,15 +524,11 @@ async fn a_call_that_finishes_has_no_abort_in_its_entry() {
 #[tokio::test]
 async fn an_answer_is_withheld_when_its_entry_cannot_be_written() {
     let s = setup().await;
-    let log = s.broker.audit_path().to_owned();
-    let (resp, good) = tokio::join!(within("the call ending", get(&s, "/held")), async {
+    let pool = &s.broker.state().pool;
+    let (resp, ()) = tokio::join!(within("the call ending", get(&s, "/held")), async {
         reached(&s, 1).await;
-        let good = std::fs::read(&log).unwrap();
-        let mut corrupt = good.clone();
-        corrupt.extend_from_slice(b"not an audit line\n");
-        std::fs::write(&log, corrupt).unwrap();
+        warden_broker::testkit::break_audit_log(pool).await;
         s.upstream.release_held();
-        good
     });
     assert_eq!(
         resp.status,
@@ -537,9 +537,9 @@ async fn an_answer_is_withheld_when_its_entry_cannot_be_written() {
         resp.body
     );
     assert!(!resp.body.contains("late answer"), "{}", resp.body);
-    std::fs::write(&log, good).unwrap();
-    assert_eq!(audit_events(&s.broker, "proxy_call_started").len(), 1);
-    assert_eq!(audit_events(&s.broker, "proxy_call").len(), 0);
+    warden_broker::testkit::repair_audit_log(pool).await;
+    assert_eq!(audit_events(&s.broker, "proxy_call_started").await.len(), 1);
+    assert_eq!(audit_events(&s.broker, "proxy_call").await.len(), 0);
 }
 
 /// The scope of a call comes from the stored grant. One that can no longer be read

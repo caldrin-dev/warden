@@ -39,7 +39,7 @@ impl Deployment {
             .unwrap()
             .close()
             .await;
-        for file in ["audit.jsonl", "audience"] {
+        for file in ["audience"] {
             let path = dir.path().join(file);
             fs::write(&path, "").unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -98,7 +98,6 @@ impl Deployment {
             .envs(warden_broker::testkit::postgres_env())
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
             .env("WARDEN_DB_PATH", self.path("warden.db"))
-            .env("WARDEN_AUDIT_PATH", self.path("audit.jsonl"))
             .env("WARDEN_AUDIENCE_PATH", self.path("audience"))
             .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
             .env("WARDEN_OWNER_LOGIN", "owner@example.com")
@@ -286,34 +285,35 @@ async fn a_failure_exits_1_with_or_without_strict() {
 async fn a_cut_audit_log_fails_and_the_output_says_the_way_out() {
     let deployment = Deployment::new().await;
     deployment.enroll_a_passkey().await;
-    let (dir, log) = (deployment.dir.path(), deployment.path("audit.jsonl"));
-    let pool = store::open(&dir.join("warden.db")).await.unwrap();
-    let audit = AuditLog::open_with_database(Path::new(&log), &pool)
+    let pool = store::open(&deployment.dir.path().join("warden.db"))
         .await
         .unwrap();
+    let audit = AuditLog::open(&pool).await.unwrap();
     let entry = AuditEvent::Denied { id: Id::random() };
     audit.append(entry).await.unwrap();
-    pool.close().await;
     let output = deployment.command().arg("doctor").output().unwrap();
     let text = stdout(&output);
     assert_eq!(output.status.code(), Some(0), "{text}");
     assert!(line_of(&text, "audit.log").starts_with("pass"), "{text}");
 
-    fs::write(&log, "").unwrap();
+    sqlx::query("DELETE FROM audit_entries")
+        .execute(&pool)
+        .await
+        .unwrap();
     let output = deployment.command().arg("doctor").output().unwrap();
     let text = stdout(&output);
     assert_eq!(output.status.code(), Some(1), "{text}");
     assert!(line_of(&text, "audit.log").starts_with("FAIL"), "{text}");
-    assert!(text.contains("does not hold entry 1"), "{text}");
+    assert!(text.contains("not with entry 1"), "{text}");
     assert!(text.contains("warden-server audit accept"), "{text}");
-    assert_eq!(content(dir, "audit.jsonl"), b"");
+    assert_eq!(warden_broker::testkit::audit_text(&pool).await, "");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn doctor_changes_no_data_and_sends_nothing_without_the_flag() {
     let deployment = Deployment::new().await;
     let dir = deployment.dir.path();
-    let files = ["warden.db", "audit.jsonl", "audience"];
+    let files = ["warden.db", "audience"];
     let before = files.map(|name| content(dir, name));
     let output = deployment.command().arg("doctor").output().unwrap();
     let text = stdout(&output);
@@ -336,7 +336,8 @@ async fn the_flag_sends_one_notification_and_the_output_says_so() {
         .mount(&deployment.connect)
         .await;
     let dir = deployment.dir.path();
-    let audit_before = content(dir, "audit.jsonl");
+    let pool = store::open(&dir.join("warden.db")).await.unwrap();
+    let audit_before = warden_broker::testkit::audit_text(&pool).await;
     let output = deployment
         .command()
         .args(["doctor", "--send-test-notification"])
@@ -354,7 +355,10 @@ async fn the_flag_sends_one_notification_and_the_output_says_so() {
         .filter(|r| r.method.as_str() == "POST")
         .count();
     assert_eq!(posts, 1);
-    assert_eq!(content(dir, "audit.jsonl"), audit_before);
+    assert_eq!(
+        warden_broker::testkit::audit_text(&pool).await,
+        audit_before
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

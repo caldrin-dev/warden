@@ -174,7 +174,7 @@ async fn a_controller_signature_reads_the_item_list_once_for_each_check() {
     // The approved key is checked as the use is spent, read again to sign, and checked
     // once more before the signature leaves: one item list each.
     assert_eq!(item_lists(&server).await - before, 3);
-    let signed = controller.broker.audit_events("native_commit_signed");
+    let signed = controller.broker.audit_events("native_commit_signed").await;
     assert_eq!(signed.len(), 1);
 }
 

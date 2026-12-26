@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use sha2::{Digest as _, Sha256};
 use sqlx::{PgPool, Row as _};
 use warden_broker::agents::{self, AgentError, AgentPublicKey, AuthKind, PublicKeyError};
@@ -21,7 +19,7 @@ fn name(s: &str) -> AgentName {
 fn env(var: &str) -> Option<String> {
     let value = match var {
         "WARDEN_DB_PATH" => "/tmp/w.db",
-        "WARDEN_AUDIT_PATH" => "/tmp/w.audit",
+
         "WARDEN_PUBLIC_URL" => "https://warden.example.ts.net",
         "WARDEN_OWNER_LOGIN" => "owner@example.com",
         "WARDEN_OP_CONNECT_URL" => "http://connect:8080",
@@ -356,8 +354,8 @@ fn config_audience_path_defaults_next_to_the_data() {
 async fn add_audited_records_agent_added() {
     let dir = tempfile::tempdir().unwrap();
     let pool = pool(&dir).await;
-    let path = dir.path().join("audit.jsonl");
-    let audit = AuditLog::open(&path).await.unwrap();
+
+    let audit = AuditLog::open(&pool).await.unwrap();
     let key = agents::add_audited(&pool, &audit, &name("bot"))
         .await
         .unwrap();
@@ -365,28 +363,22 @@ async fn add_audited_records_agent_added() {
         agents::authenticate(&pool, key.expose()).await.unwrap(),
         name("bot")
     );
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = warden_broker::testkit::audit_text(&pool).await;
     assert!(
         text.contains(r#""event":{"type":"agent_added","agent":"bot"}"#),
         "{text}"
     );
-    assert_eq!(audit::verify(&path).unwrap(), 1);
+    assert_eq!(audit::verify(&pool).await.unwrap().seq, 1);
 }
-
-/// How long an append waits for a held audit lock in these tests: shorter than
-/// the real 5 s, so that they do not wait it out. It times out the same way.
-const SHORT_LOCK_WAIT: Duration = Duration::from_millis(100);
 
 #[tokio::test]
 async fn add_audited_revokes_agent_when_audit_fails() {
     let dir = tempfile::tempdir().unwrap();
     let pool = pool(&dir).await;
-    let path = dir.path().join("audit.jsonl");
-    let audit = AuditLog::open(&path).await.unwrap();
-    audit.set_lock_wait(SHORT_LOCK_WAIT).await;
-    // Another writer holds the audit lock, so the append times out.
-    let holder = std::fs::File::open(&path).unwrap();
-    holder.lock().unwrap();
+
+    let audit = AuditLog::open(&pool).await.unwrap();
+
+    warden_broker::testkit::break_audit_log(&pool).await;
 
     let err = agents::add_audited(&pool, &audit, &name("bot"))
         .await
@@ -511,8 +503,8 @@ fn published_test_keys_are_refused() {
 async fn add_key_agent_stores_the_key_and_audits_it() {
     let dir = tempfile::tempdir().unwrap();
     let pool = pool(&dir).await;
-    let path = dir.path().join("audit.jsonl");
-    let audit = AuditLog::open(&path).await.unwrap();
+
+    let audit = AuditLog::open(&pool).await.unwrap();
     let key = parse(ED25519).unwrap();
     agents::add_key_audited(&pool, &audit, &name("bot"), &key)
         .await
@@ -534,7 +526,7 @@ async fn add_key_agent_stores_the_key_and_audits_it() {
     assert_eq!(listed[0].auth, AuthKind::SshKey);
     assert_eq!(listed[0].fingerprint.as_deref(), Some(ED25519_FINGERPRINT));
 
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = warden_broker::testkit::audit_text(&pool).await;
     assert!(
         text.contains(r#""event":{"type":"agent_added","agent":"bot"}"#),
         "{text}"
@@ -546,16 +538,14 @@ async fn add_key_agent_stores_the_key_and_audits_it() {
         "{text}"
     );
     assert!(!text.contains(key.openssh()));
-    assert_eq!(audit::verify(&path).unwrap(), 2);
+    assert_eq!(audit::verify(&pool).await.unwrap().seq, 2);
 }
 
 #[tokio::test]
 async fn add_key_agent_refuses_a_taken_name_or_key() {
     let dir = tempfile::tempdir().unwrap();
     let pool = pool(&dir).await;
-    let audit = AuditLog::open(&dir.path().join("audit.jsonl"))
-        .await
-        .unwrap();
+    let audit = AuditLog::open(&pool).await.unwrap();
     let key = parse(ED25519).unwrap();
     agents::add_key_audited(&pool, &audit, &name("bot"), &key)
         .await
@@ -588,8 +578,8 @@ async fn add_key_agent_refuses_a_taken_name_or_key() {
 async fn set_key_disables_bearer() {
     let dir = tempfile::tempdir().unwrap();
     let pool = pool(&dir).await;
-    let path = dir.path().join("audit.jsonl");
-    let audit = AuditLog::open(&path).await.unwrap();
+
+    let audit = AuditLog::open(&pool).await.unwrap();
     let bearer = agents::add(&pool, &name("bot")).await.unwrap();
     assert_eq!(
         agents::authenticate(&pool, bearer.expose()).await.unwrap(),
@@ -615,7 +605,7 @@ async fn set_key_disables_bearer() {
     let listed = agents::list(&pool).await.unwrap();
     assert_eq!(listed[0].auth, AuthKind::SshKey);
     assert_eq!(listed[0].fingerprint.as_deref(), Some(key.fingerprint()));
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = warden_broker::testkit::audit_text(&pool).await;
     assert!(
         text.contains(r#""type":"agent_key_set","agent":"bot""#),
         "{text}"
@@ -632,20 +622,18 @@ async fn set_key_disables_bearer() {
         agents::set_key_audited(&pool, &audit, &name("bot"), &parse(OTHER_ED25519).unwrap()).await,
         Err(AgentError::Revoked)
     ));
-    assert_eq!(audit::verify(&path).unwrap(), 1);
+    assert_eq!(audit::verify(&pool).await.unwrap().seq, 1);
 }
 
 #[tokio::test]
 async fn set_key_is_not_made_when_the_audit_fails() {
     let dir = tempfile::tempdir().unwrap();
     let pool = pool(&dir).await;
-    let path = dir.path().join("audit.jsonl");
-    let audit = AuditLog::open(&path).await.unwrap();
+
+    let audit = AuditLog::open(&pool).await.unwrap();
     let bearer = agents::add(&pool, &name("bot")).await.unwrap();
-    audit.set_lock_wait(SHORT_LOCK_WAIT).await;
-    // Another writer holds the audit lock, so the append times out.
-    let holder = std::fs::File::open(&path).unwrap();
-    holder.lock().unwrap();
+
+    warden_broker::testkit::break_audit_log(&pool).await;
 
     let key = parse(ED25519).unwrap();
     assert!(matches!(
@@ -656,7 +644,7 @@ async fn set_key_is_not_made_when_the_audit_fails() {
         agents::add_key_audited(&pool, &audit, &name("new"), &key).await,
         Err(AgentError::Audit(_))
     ));
-    drop(holder);
+
     // The bearer key still works and no agent was created.
     assert_eq!(
         agents::authenticate(&pool, bearer.expose()).await.unwrap(),
@@ -669,9 +657,7 @@ async fn set_key_is_not_made_when_the_audit_fails() {
 async fn a_reused_key_names_its_owner_even_when_revoked() {
     let dir = tempfile::tempdir().unwrap();
     let pool = pool(&dir).await;
-    let audit = AuditLog::open(&dir.path().join("audit.jsonl"))
-        .await
-        .unwrap();
+    let audit = AuditLog::open(&pool).await.unwrap();
     let key = parse(ED25519).unwrap();
     agents::add_key_audited(&pool, &audit, &name("old"), &key)
         .await

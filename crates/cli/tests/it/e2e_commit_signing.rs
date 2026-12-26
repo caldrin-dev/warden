@@ -165,8 +165,8 @@ async fn get_grant(s: &Setup) -> Output {
     out
 }
 
-fn audit_entries(s: &Setup, kind: &str) -> Vec<serde_json::Value> {
-    s.broker.audit_events(kind)
+async fn audit_entries(s: &Setup, kind: &str) -> Vec<serde_json::Value> {
+    s.broker.audit_events(kind).await
 }
 
 /// A file naming the broker's key as allowed to sign for the test's email.
@@ -242,7 +242,7 @@ async fn a_real_git_commit_is_signed_through_the_broker_and_verifies() {
     assert_eq!(unknown, "U");
 
     // The audit log names the very commit git made, with its fields.
-    let signed = audit_entries(&s, "commit_signed");
+    let signed = audit_entries(&s, "commit_signed").await;
     assert_eq!(signed.len(), 1);
     assert_eq!(signed[0]["commit"], head.as_str());
     // What was signed can be told from the commit itself, whatever its id.
@@ -260,7 +260,7 @@ async fn a_real_git_commit_is_signed_through_the_broker_and_verifies() {
 
     // A second commit has a parent, on record too.
     assert!(s.machine.commit("second").status.success());
-    let signed = audit_entries(&s, "commit_signed");
+    let signed = audit_entries(&s, "commit_signed").await;
     assert_eq!(signed[1]["parents"], serde_json::json!([head]));
     assert_eq!(
         signed[1]["commit"],
@@ -289,7 +289,7 @@ async fn a_sha256_repository_gets_the_right_header_and_id() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     let object = s.machine.git_ok(&["cat-file", "commit", "HEAD"]);
     assert!(object.contains("gpgsig-sha256 -----BEGIN"), "{object}");
-    let signed = audit_entries(&s, "commit_signed");
+    let signed = audit_entries(&s, "commit_signed").await;
     assert_eq!(
         signed[0]["commit"],
         s.machine.git_ok(&["rev-parse", "HEAD"]).as_str()
@@ -320,7 +320,7 @@ async fn no_grant_fails_the_commit_and_says_how_to_ask() {
     s.broker.clock.advance(30 * 86_400);
     let out = s.machine.commit("not signed");
     assert_commit_failed(&s, &out, "warden request signing");
-    assert_eq!(audit_entries(&s, "commit_signing_refused").len(), 1);
+    assert_eq!(audit_entries(&s, "commit_signing_refused").await.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -418,8 +418,8 @@ async fn the_signing_program_refuses_a_tag_object_and_another_namespace() {
         "{}",
         text(&other.stderr)
     );
-    assert_eq!(audit_entries(&s, "commit_signing_refused").len(), 2);
-    assert_eq!(audit_entries(&s, "commit_signed").len(), 0);
+    assert_eq!(audit_entries(&s, "commit_signing_refused").await.len(), 2);
+    assert_eq!(audit_entries(&s, "commit_signed").await.len(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

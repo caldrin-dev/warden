@@ -79,7 +79,7 @@ async fn a_grant_that_is_not_what_was_approved_is_never_stored() {
     let (broker, id, token) = pending(true).await;
     let requests = &broker.state().requests;
     let contents = &["contents:write"][..];
-    let audited = broker.audit_events("approved").len();
+    let audited = broker.audit_events("approved").await.len();
     for (what, ids, permissions, extent) in [
         ("all for a part", &[1, 2][..], FULL, part(&[1], contents)),
         (
@@ -152,7 +152,7 @@ async fn a_grant_that_is_not_what_was_approved_is_never_stored() {
         .await
         .unwrap();
     assert_eq!(grants, 0);
-    assert_eq!(broker.audit_events("approved").len(), audited);
+    assert_eq!(broker.audit_events("approved").await.len(), audited);
 
     // The same call goes through for what was kept.
     let grant = grant(&broker, &[1], "contents:write");

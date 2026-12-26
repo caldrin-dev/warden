@@ -128,7 +128,7 @@ async fn access_lists_a_damaged_grant_and_can_end_it() {
         assert_eq!(listed, both, "{sql}");
 
         done(&broker, &format!("/grants/{damaged}/revoke")).await;
-        let revoked = broker.audit_events("grant_revoked");
+        let revoked = broker.audit_events("grant_revoked").await;
         assert_eq!(revoked.len(), 1, "{sql}: {revoked:?}");
         assert_eq!(revoked[0]["grant_id"], json!(damaged), "{sql}");
         assert_eq!(revoked[0]["by"], "owner", "{sql}");
@@ -163,7 +163,7 @@ async fn a_grant_with_a_damaged_id_ends_with_its_agent() {
         let access = page(&broker, "/grants").await;
         assert!(!access.contains("Unreadable"), "{sql}: {access}");
         assert!(access.contains(&revoke_button(&good)), "{sql}: {access}");
-        let noted = broker.audit_events("error");
+        let noted = broker.audit_events("error").await;
         assert_eq!(noted.len(), 1, "{sql}: {noted:?}");
         let noted = noted[0]["message"].as_str().unwrap();
         assert!(noted.contains("a grant of bot"), "{sql}: {noted}");
@@ -227,7 +227,7 @@ async fn pending_lists_a_damaged_request_and_can_deny_it() {
 
         done(&broker, &format!("/pending/{damaged}/deny")).await;
         assert_eq!(
-            broker.audit_events("denied")[0]["id"],
+            broker.audit_events("denied").await[0]["id"],
             json!(damaged),
             "{sql}"
         );
@@ -364,10 +364,10 @@ async fn removing_a_damaged_rule_ends_its_grant() {
         let access = page(&broker, "/grants").await;
         assert!(!access.contains("Unreadable"), "{sql}: {access}");
         assert!(!access.contains(&grant), "{sql}: {access}");
-        let stopped = broker.audit_events("automatic_rule_stopped");
+        let stopped = broker.audit_events("automatic_rule_stopped").await;
         assert_eq!(stopped.len(), 1, "{sql}: {stopped:?}");
         assert_eq!(stopped[0]["revision"], revision, "{sql}");
-        let revoked = broker.audit_events("grant_revoked");
+        let revoked = broker.audit_events("grant_revoked").await;
         assert_eq!(revoked.len(), 1, "{sql}: {revoked:?}");
         assert_eq!(revoked[0]["grant_id"], json!(grant), "{sql}");
     }
@@ -393,8 +393,8 @@ async fn removing_a_rule_ends_its_grant_with_a_damaged_id() {
         done(&broker, &format!("/automatic/{rule}/delete")).await;
         let access = page(&broker, "/grants").await;
         assert!(!access.contains("Unreadable"), "{sql}: {access}");
-        assert_eq!(broker.audit_events("automatic_rule_stopped").len(), 1);
-        let noted = broker.audit_events("error");
+        assert_eq!(broker.audit_events("automatic_rule_stopped").await.len(), 1);
+        let noted = broker.audit_events("error").await;
         assert_eq!(noted.len(), 1, "{sql}: {noted:?}");
         let noted = noted[0]["message"].as_str().unwrap();
         assert!(noted.contains(rule.as_str()), "{sql}: {noted}");

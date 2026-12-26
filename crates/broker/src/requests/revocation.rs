@@ -190,7 +190,7 @@ pub async fn count_waiting_read_only(db: &Path) -> Result<i64, String> {
 }
 
 /// Write the waiting entries in order, each claimed first and removed once it is
-/// in the log and known to be. The time is read after each write, which may take
+/// in the log. The time is read after each write, which may take
 /// long.
 ///
 /// An entry that cannot be written whatever the state of the log is left waiting,
@@ -258,8 +258,7 @@ const MAX_QUOTED_BYTES: usize = 64 * 1024;
 /// Write `event`, followed by a note when it is late: its own time is when it was
 /// written, not when the change took effect. The note holds the entry, or the
 /// length and SHA-256 of one over [`MAX_QUOTED_BYTES`], as another writer's entry
-/// can come between the two. The caller then deletes the entry, so the database must
-/// know by then that the log has to hold it.
+/// can come between the two.
 async fn write_one(
     audit: &AuditLog,
     event: AuditEvent,
@@ -267,7 +266,7 @@ async fn write_one(
     clock: &dyn Clock,
 ) -> Result<(), AuditError> {
     let mut written = serde_json::to_string(&event)?;
-    audit.append_known(event).await?;
+    audit.append(event).await?;
     // A change made by an unusable clock has no date of its own.
     let when = if took_effect_at >= FAR_FUTURE {
         Some("while the server's clock was wrong".to_owned())
@@ -285,7 +284,7 @@ async fn write_one(
             context: "audit".to_owned(),
             message: format!("this entry was written late, it took effect {when}: {written}"),
         };
-        audit.append_known(note).await?;
+        audit.append(note).await?;
     }
     Ok(())
 }
@@ -481,7 +480,7 @@ impl Requests {
                 title: "warden: revoked, but the audit log failed".to_owned(),
                 message: format!(
                     "{what} took effect, but is not in the audit log yet. Check the server's log \
-                     and the disk that holds the audit log."
+                     and the database that holds the audit log."
                 ),
                 url,
             };

@@ -54,6 +54,11 @@ async fn connect(schema: &str, read_only: bool, expected: Option<String>) -> Res
             Box::pin(async move {
                 sqlx::query("SELECT pg_catalog.set_config('search_path',$1,false), pg_catalog.set_config('default_transaction_read_only',$2,false), pg_catalog.set_config('default_transaction_isolation','read committed',false)")
                     .bind(path).bind(if read_only {"on"} else {"off"}).execute(&mut *conn).await?;
+                // What a commit allows happens after it, so it has to be on disk by then.
+                // A stricter setting of the server stays.
+                sqlx::query("SELECT pg_catalog.set_config('synchronous_commit','on',false)
+                    WHERE pg_catalog.current_setting('synchronous_commit') <> 'remote_apply'")
+                    .execute(&mut *conn).await?;
                 if let Some(id) = deployment {
                     // An unrecognized connection must never resolve a broker table, even
                     // when the pool reconnects after startup. Refuse through lookup errors
@@ -135,6 +140,9 @@ pub async fn initialize(path: &Path) -> Result<PgPool> {
         .execute(&mut *tx)
         .await?;
     sqlx::raw_sql(include_str!("../postgres/0007_proxy_rules.sql"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::raw_sql(include_str!("../postgres/0008_audit_entries.sql"))
         .execute(&mut *tx)
         .await?;
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")

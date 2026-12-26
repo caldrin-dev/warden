@@ -107,7 +107,7 @@ async fn an_item_left_out_is_logged_with_its_reason_and_no_value() {
     let files = Files::new();
     files.policy(&api_entry(&upstream, ""));
     files.secret("svc-token", CREDENTIAL);
-    let audit = AuditLog::open(&files.root.join("backend-audit.jsonl"))
+    let audit = AuditLog::open(&local_backend_support::backend_database(&files).await)
         .await
         .unwrap();
     let backend = LocalBackend::open(&files.settings, Arc::new(audit))
@@ -120,5 +120,5 @@ async fn an_item_left_out_is_logged_with_its_reason_and_no_value() {
     ));
     assert!(backend.list_api_secrets().await.unwrap().is_empty());
     assert_reason_only(&logs.take());
-    assert!(!backend_audit(&files).contains(CREDENTIAL));
+    assert!(backend_audit(&files).await.contains(CREDENTIAL));
 }

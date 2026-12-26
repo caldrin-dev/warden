@@ -31,7 +31,7 @@ async fn replayed_nonce_refused() {
     assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
     assert_eq!(resp.body, UNAUTHORIZED);
     assert_eq!(
-        broker.audit_summaries().len(),
+        broker.audit_summaries().await.len(),
         1,
         "the replay created nothing"
     );

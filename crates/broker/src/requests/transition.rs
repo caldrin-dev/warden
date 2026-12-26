@@ -78,12 +78,16 @@ where
 }
 
 /// Start a write transaction that takes the write lock up front, so
-/// concurrent writers queue on the busy timeout instead of failing.
+/// concurrent writers queue. Waiting over 5 s for any lock is an error, so that a
+/// writer that is stuck does not hang the others.
 pub(crate) async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), 0))")
-        .execute(&mut *tx)
-        .await?;
+    sqlx::raw_sql(
+        "SET LOCAL lock_timeout = '5s'; \
+         SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), 0))",
+    )
+    .execute(&mut *tx)
+    .await?;
     Ok(tx)
 }
 
@@ -100,8 +104,10 @@ mod tests {
     #[tokio::test]
     async fn a_recorded_change_that_cannot_apply_says_so() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("audit.jsonl");
-        let audit = AuditLog::open(&path).await.unwrap();
+        let pool = crate::store::open(&dir.path().join("warden.db"))
+            .await
+            .unwrap();
+        let audit = AuditLog::open(&pool).await.unwrap();
         let id = Id::random();
         let transition = format!("denial of request {id}");
         record(&audit, vec![denied(&id)], &transition)
@@ -110,7 +116,7 @@ mod tests {
         let applied: Result<(), &str> = Err("the database refused it");
         note_if_not_applied(&audit, &applied, &transition).await;
 
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = crate::testkit::audit_text(&pool).await;
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text}");
         assert!(lines[0].contains(r#""type":"denied""#));
@@ -119,29 +125,33 @@ mod tests {
             lines[1].contains(&format!("denial of request {id} did not take effect")),
             "{text}"
         );
-        assert_eq!(crate::audit::verify(&path).unwrap(), 2);
+        assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 2);
     }
 
     #[tokio::test]
     async fn a_change_that_applied_adds_nothing_to_the_record() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("audit.jsonl");
-        let audit = AuditLog::open(&path).await.unwrap();
+        let pool = crate::store::open(&dir.path().join("warden.db"))
+            .await
+            .unwrap();
+        let audit = AuditLog::open(&pool).await.unwrap();
         let applied: Result<(), &str> = Ok(());
         note_if_not_applied(&audit, &applied, "a change").await;
-        assert_eq!(crate::audit::verify(&path).unwrap(), 0);
+        assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 0);
     }
 
     #[tokio::test]
     async fn an_entry_that_cannot_be_written_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("audit.jsonl");
-        let audit = AuditLog::open(&path).await.unwrap();
-        // An unreadable last line refuses every append.
-        std::fs::write(&path, b"not an audit line\n").unwrap();
+        let pool = crate::store::open(&dir.path().join("warden.db"))
+            .await
+            .unwrap();
+        let audit = AuditLog::open(&pool).await.unwrap();
+        // A log that lacks its last entry refuses every append.
+        crate::testkit::break_audit_log(&pool).await;
         let got = record(&audit, vec![denied(&Id::random())], "a change").await;
         assert!(
-            matches!(got, Err(AuditError::UnreadableLastLine { .. })),
+            matches!(got, Err(AuditError::KnownEntryMissing { .. })),
             "{got:?}"
         );
     }

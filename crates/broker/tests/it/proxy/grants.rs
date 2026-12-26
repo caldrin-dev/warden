@@ -60,7 +60,7 @@ async fn other_agents_grant_not_found() {
         .await;
     assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{}", resp.body);
     assert!(s.upstream.received().is_empty());
-    assert_eq!(proxy_calls(&s.broker), [] as [Value; 0]);
+    assert_eq!(proxy_calls(&s.broker).await, [] as [Value; 0]);
 }
 
 #[tokio::test]
@@ -152,7 +152,7 @@ async fn call_outside_narrowed_scope_refused() {
     );
     assert!(s.upstream.received().is_empty());
 
-    let calls = proxy_calls(&s.broker);
+    let calls = proxy_calls(&s.broker).await;
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert_eq!(calls[0]["method"], "POST");
     assert_eq!(calls[0]["status"], Value::Null);

@@ -24,7 +24,7 @@ async fn renewing_takes_one_passkey_approval_and_replaces_the_grant() {
     assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
     let link = renewed.json()["link"].as_str().unwrap().to_owned();
     // The log tells the owner's renewal from the agent's own request.
-    let created = entries(&broker, "request_created");
+    let created = entries(&broker, "request_created").await;
     assert_eq!(created.len(), 2);
     assert_eq!(created[0].get("by"), None);
     assert_eq!(created[1]["by"], "owner");
@@ -49,11 +49,11 @@ async fn renewing_takes_one_passkey_approval_and_replaces_the_grant() {
     assert_eq!(list.len(), 1, "one grant at a time: {list:?}");
     assert_ne!(list[0]["grant_id"], old.as_str());
     let new = list[0]["grant_id"].as_str().unwrap().to_owned();
-    let ended = entries(&broker, "grant_revoked");
+    let ended = entries(&broker, "grant_revoked").await;
     assert_eq!(ended.len(), 1);
     assert_eq!(ended[0]["grant_id"], old.as_str());
     assert_eq!(ended[0]["by"], "renewed");
-    let approvals = entries(&broker, "approved");
+    let approvals = entries(&broker, "approved").await;
     assert_eq!(approvals.len(), 2);
     assert_eq!(approvals[1]["grant_id"], new.as_str());
 
@@ -193,7 +193,7 @@ async fn the_owner_hears_once_a_few_days_before_a_grant_ends() {
         notices[0].message
     );
     assert!(notices[0].url.path().ends_with("/grants"));
-    let told = entries(&broker, "commit_signing_renewal_notified");
+    let told = entries(&broker, "commit_signing_renewal_notified").await;
     assert_eq!(told.len(), 1);
     assert_eq!(told[0]["grant_id"], grant);
 
@@ -224,7 +224,7 @@ async fn a_damaged_grant_stops_only_its_own_agent() {
 
     broker.clock.advance(27 * 86_400);
     broker.state().requests.notify_ending_grants().await;
-    let told = entries(&broker, "commit_signing_renewal_notified");
+    let told = entries(&broker, "commit_signing_renewal_notified").await;
     let mut told: Vec<_> = told
         .iter()
         .map(|entry| entry["grant_id"].as_str().unwrap())
@@ -253,7 +253,7 @@ async fn a_damaged_grant_stops_only_its_own_agent() {
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
     assert!(!refused.body.contains("planted"), "{}", refused.body);
     assert!(refused.body.contains(&damaged), "{}", refused.body);
-    let ended = entries(&broker, "grant_revoked");
+    let ended = entries(&broker, "grant_revoked").await;
     assert_eq!(ended.len(), 1, "{ended:?}");
     assert_eq!(ended[0]["grant_id"], other);
 
@@ -363,7 +363,7 @@ async fn an_approval_never_ends_a_grant_it_did_not_record() {
 
     let approved = broker.approve(&token, Window::D30).await;
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
-    let ended = entries(&broker, "grant_revoked");
+    let ended = entries(&broker, "grant_revoked").await;
     let last = ended.last().unwrap();
     assert_eq!(last["grant_id"], old.as_str());
     assert_eq!(last["by"], "renewed");

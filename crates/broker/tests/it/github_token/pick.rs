@@ -248,7 +248,7 @@ async fn named_sensitive_uses_the_sensitive_grant() {
         json!({"contents": "write", "metadata": "read", "pull_requests": "write"})
     );
 
-    let minted = entries(&broker, "github_token_minted");
+    let minted = entries(&broker, "github_token_minted").await;
     let from: Vec<&Value> = minted.iter().map(|entry| &entry["grant_id"]).collect();
     assert_eq!(
         from,
@@ -294,7 +294,7 @@ async fn sensitive_grant_revoked_during_mint_gives_nothing() {
     assert!(!resp.body.contains("ghs_"), "{}", resp.body);
     // The everyday grant still holds `contents:write`, but the mint named
     // `workflows:write`, so the recheck finds no grant holding it: nothing is given.
-    let refused = entries(&broker, "github_token_refused");
+    let refused = entries(&broker, "github_token_refused").await;
     let last = refused.last().expect("a refusal entry");
     assert_eq!(last["grant_id"], sensitive.as_str());
     assert!(
@@ -350,7 +350,7 @@ async fn less_privileged_grant_approved_during_mint_withholds_the_token() {
     assert_eq!(resp.status, StatusCode::CONFLICT, "{}", resp.body);
     assert!(resp.body.contains(OTHER_GRANT_APPLIES), "{}", resp.body);
     assert!(!resp.body.contains("ghs_"), "{}", resp.body);
-    let refused = entries(&broker, "github_token_refused");
+    let refused = entries(&broker, "github_token_refused").await;
     let last = refused.last().expect("a refusal entry");
     assert_eq!(last["grant_id"], held.as_str());
     assert_eq!(last["reason"], OTHER_GRANT_APPLIES, "{last}");
@@ -470,7 +470,10 @@ async fn unreadable_grant_permissions_refuse() {
     );
     assert!(!resp.body.contains("new_thing"), "{}", resp.body);
     assert_eq!(upstream.received().len(), before, "GitHub was not asked");
-    assert_eq!(entries(&broker, "github_token_minted"), [] as [Value; 0]);
+    assert_eq!(
+        entries(&broker, "github_token_minted").await,
+        [] as [Value; 0]
+    );
 }
 
 #[tokio::test]
@@ -499,7 +502,10 @@ async fn unreadable_grant_extras_refuse() {
     );
     assert!(!resp.body.contains("new_thing"), "{}", resp.body);
     assert_eq!(upstream.received().len(), before, "GitHub was not asked");
-    assert_eq!(entries(&broker, "github_token_minted"), [] as [Value; 0]);
+    assert_eq!(
+        entries(&broker, "github_token_minted").await,
+        [] as [Value; 0]
+    );
 }
 
 /// Nothing says what the everyday grant gives, or even that it is a GitHub grant, so the
@@ -572,5 +578,8 @@ async fn unreadable_default_refuses_a_plain_mint() {
     let resp = mint(&broker, &key, None).await;
     assert!(resp.status.is_server_error(), "{}", resp.body);
     assert_eq!(upstream.received().len(), before, "GitHub was not asked");
-    assert_eq!(entries(&broker, "github_token_minted"), [] as [Value; 0]);
+    assert_eq!(
+        entries(&broker, "github_token_minted").await,
+        [] as [Value; 0]
+    );
 }

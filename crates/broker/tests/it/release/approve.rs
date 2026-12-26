@@ -311,9 +311,10 @@ async fn is_active(h: &Harness, id: &str) -> bool {
         && row.get::<String, _>("status") == "approved"
 }
 
-fn revocations(h: &Harness) -> usize {
+async fn revocations(h: &Harness) -> usize {
     h.broker
         .audit_types()
+        .await
         .iter()
         .filter(|t| *t == "grant_revoked")
         .count()
@@ -335,7 +336,7 @@ async fn approving_a_rerun_ends_the_earlier_grant() {
         TAG,
         &signed_tag_object(&h.key, "git", TAG, HEAD, 1_794_000_000),
     );
-    assert_eq!(revocations(&h), 0);
+    assert_eq!(revocations(&h).await, 0);
     let first_request: String = sqlx::query("SELECT request_id FROM grants WHERE id = $1")
         .bind(first.grant_id().as_str())
         .fetch_one(&h.broker.state().pool)
@@ -353,7 +354,7 @@ async fn approving_a_rerun_ends_the_earlier_grant() {
     .await
     .expect("the ended grant's request was not published on the bus");
     assert!(!is_active(&h, first.grant_id().as_str()).await);
-    assert_eq!(revocations(&h), 1, "the ended grant is audited");
+    assert_eq!(revocations(&h).await, 1, "the ended grant is audited");
     assert_eq!(count(&h, "grants").await, 2);
     let agent: warden_broker_proto::AgentName = "build-agent".parse().unwrap();
     let second = requests
@@ -400,7 +401,7 @@ async fn approving_does_not_end_a_grant_for_another_tag_or_agent() {
     for id in &ids {
         assert!(is_active(&h, id).await, "{id}");
     }
-    assert_eq!(revocations(&h), 0);
+    assert_eq!(revocations(&h).await, 0);
 }
 
 /// Every grant an approval ends has its entry: one that appears once the entries are
@@ -447,7 +448,7 @@ async fn an_approval_never_ends_a_release_grant_it_did_not_record() {
 
     let approved = h.broker.approve(&token, Window::MIN).await;
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
-    let ended = h.broker.audit_events("grant_revoked");
+    let ended = h.broker.audit_events("grant_revoked").await;
     let last = ended.last().unwrap();
     assert_eq!(last["grant_id"], old.as_str());
     assert_eq!(last["by"], "replaced by a new release grant");

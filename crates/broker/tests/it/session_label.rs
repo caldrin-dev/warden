@@ -35,9 +35,10 @@ async fn broker() -> (TestBroker, String) {
 }
 
 /// The `session` of every `request_created` audit entry, oldest first.
-fn audit_session(broker: &TestBroker) -> Vec<Option<String>> {
+async fn audit_session(broker: &TestBroker) -> Vec<Option<String>> {
     broker
         .audit_events("request_created")
+        .await
         .iter()
         .map(|event| event["session"].as_str().map(ToOwned::to_owned))
         .collect()
@@ -101,8 +102,11 @@ async fn the_audit_log_has_the_label_and_not_the_link() {
     );
     let response = broker.api_post_json(&key, "/v1/requests", &sent).await;
     assert_eq!(response.status, StatusCode::CREATED, "{}", response.body);
-    assert_eq!(audit_session(&broker), [Some("release-work".to_owned())]);
-    let log = warden_broker::testkit::audit_text(broker.audit_path());
+    assert_eq!(
+        audit_session(&broker).await,
+        [Some("release-work".to_owned())]
+    );
+    let log = warden_broker::testkit::audit_text(&broker.state().pool).await;
     assert!(log.contains(r#""session":"release-work""#), "{log}");
     assert!(!log.contains("git.example.com"), "{log}");
 }
@@ -117,8 +121,8 @@ async fn a_request_without_them_looks_as_it_did() {
     assert_eq!(response.status, StatusCode::CREATED, "{}", response.body);
     let bell = broker.capture.next().await;
     assert_eq!(bell.message, "restart the job");
-    assert_eq!(audit_session(&broker), [None]);
-    let log = warden_broker::testkit::audit_text(broker.audit_path());
+    assert_eq!(audit_session(&broker).await, [None]);
+    let log = warden_broker::testkit::audit_text(&broker.state().pool).await;
     assert!(!log.contains("session"), "{log}");
     assert!(
         !broker
@@ -144,7 +148,7 @@ async fn a_link_to_a_host_off_the_list_refuses_the_request() {
         assert!(response.body.contains("link refused"), "{}", response.body);
     }
     assert_eq!(broker.capture.rung().len(), 0, "the owner was not asked");
-    assert_eq!(audit_session(&broker).len(), 0);
+    assert_eq!(audit_session(&broker).await.len(), 0);
     assert!(!broker.get("/history").await.body.contains("evil.example"));
 }
 

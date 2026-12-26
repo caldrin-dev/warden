@@ -47,8 +47,8 @@ fn posts(h: &Harness, suffix: &str) -> usize {
         .count()
 }
 
-fn types(h: &Harness) -> Vec<String> {
-    h.broker.audit_types()
+async fn types(h: &Harness) -> Vec<String> {
+    h.broker.audit_types().await
 }
 
 #[tokio::test]
@@ -73,7 +73,7 @@ async fn tag_step_creates_signed_tag() {
     assert!(text.starts_with(&format!(
         "object {HEAD}\ntype commit\ntag {TAG}\ntagger Release Bot <release@example.com> {NOW} +0000\n\nexample-repo 1.2.3\n"
     )));
-    assert!(types(&h).contains(&"release_tag_created".to_owned()));
+    assert!(types(&h).await.contains(&"release_tag_created".to_owned()));
     // The manifest and publish steps are still to do, so the grant stays.
     assert!(claimed(&h, release.grant_id()).await);
     assert!(
@@ -129,7 +129,7 @@ async fn tag_step_refuses_on_id_mismatch() {
     );
     assert_eq!(posts(&h, "/git/refs"), 0, "no ref was created");
     assert!(claimed(&h, release.grant_id()).await, "the step is used");
-    assert!(types(&h).contains(&"release_step_failed".to_owned()));
+    assert!(types(&h).await.contains(&"release_step_failed".to_owned()));
     github.answer_normally();
     let again = call(&h).await;
     assert_eq!(again.status, StatusCode::CONFLICT);
@@ -166,7 +166,7 @@ async fn tag_step_refuses_without_grant() {
     let response = call(&h).await;
     assert_eq!(response.status, StatusCode::FORBIDDEN);
     assert_eq!(error(&response), NO_ACTIVE_GRANT);
-    assert!(types(&h).contains(&"release_refused".to_owned()));
+    assert!(types(&h).await.contains(&"release_refused".to_owned()));
     assert_eq!(posts(&h, "/git/tags"), 0);
 }
 
@@ -278,7 +278,7 @@ async fn tag_step_that_fails_at_github_after_the_claim_stays_used() {
     assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
     assert!(error(&response).contains("the step is used; do not call again"));
     assert!(claimed(&h, release.grant_id()).await, "the step is used");
-    assert!(types(&h).contains(&"release_step_failed".to_owned()));
+    assert!(types(&h).await.contains(&"release_step_failed".to_owned()));
     github.answer_normally();
     let again = call(&h).await;
     assert_eq!(again.status, StatusCode::CONFLICT);

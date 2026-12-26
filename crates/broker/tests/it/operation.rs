@@ -142,7 +142,7 @@ async fn only_one_consumer_can_dispatch_the_approved_bytes() {
     assert_eq!(ledger.status(&op).await.unwrap(), Status::Completed);
     assert!(consume().await.is_err());
     broker.state().requests.flush_waiting_entries().await;
-    let events = broker.audit_events("proxy_operation");
+    let events = broker.audit_events("proxy_operation").await;
     assert_eq!(
         events
             .iter()

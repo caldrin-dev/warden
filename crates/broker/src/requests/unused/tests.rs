@@ -74,7 +74,7 @@ async fn a_grant_ends_when_its_unused_time_reaches_the_limit() {
     let last = Duration::from_secs(1);
     assert_eq!(requests.end_unused_after(last).await.unwrap(), 1);
     assert_eq!(ended_by(&requests, &grant).await.as_deref(), Some("unused"));
-    let entries = broker.audit_events("github_grant_unused_ended");
+    let entries = broker.audit_events("github_grant_unused_ended").await;
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert_eq!(entries[0]["grant_id"], grant.as_str());
     assert_eq!(entries[0]["agent"], "bot");

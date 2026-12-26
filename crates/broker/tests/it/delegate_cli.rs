@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 use tempfile::TempDir;
-use warden_broker::testkit::create_database;
+use warden_broker::testkit::{audit_text, break_audit_log, create_database, with_database};
 
 // Public, inert test vector. The broker receives only the verifier.
 const TOKEN: &str = "wdd_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -43,7 +43,6 @@ impl Server {
         let mut child = Command::new(env!("CARGO_BIN_EXE_warden-server"))
             .args(args)
             .env("WARDEN_DB_PATH", self.path("db.sqlite"))
-            .env("WARDEN_AUDIT_PATH", self.path("audit.log"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -65,7 +64,7 @@ impl Server {
     }
 
     fn audit(&self) -> String {
-        std::fs::read_to_string(self.path("audit.log")).unwrap_or_default()
+        with_database(&self.path("db.sqlite"), async |pool| audit_text(pool).await)
     }
 }
 
@@ -74,16 +73,15 @@ fn text(bytes: &[u8]) -> String {
 }
 
 // warden-4pk: clearing the last permission is a revocation even when the
-// audit mount is unavailable. A new permission still needs a working log.
+// audit log takes no entry. A new permission still needs a working log.
 #[tokio::test]
 async fn clearing_the_ceiling_survives_an_unavailable_audit_log() {
     let server = Server::new();
     server.succeeds(&["delegate", "add", "controller"]);
-    let configure = |input: &str, path: &str| {
+    let configure = |input: &str| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_warden-server"))
             .args(["delegate", "configure", "controller"])
             .env("WARDEN_DB_PATH", server.path("db.sqlite"))
-            .env("WARDEN_AUDIT_PATH", server.path(path))
             .stdin(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -97,12 +95,13 @@ async fn clearing_the_ceiling_survives_an_unavailable_audit_log() {
         child.wait_with_output().unwrap()
     };
     let policy = r#"[{"project":"33333333-3333-4333-8333-333333333333","repository":"example/service","permission":{"kind":"commit"}}]"#;
-    assert!(configure(policy, "audit.log").status.success());
-    assert!(!configure("[]", ".").status.success());
-    assert!(!configure(policy, ".").status.success());
+    assert!(configure(policy).status.success());
     let db = warden_broker::store::open_existing(&server.path("db.sqlite"))
         .await
         .unwrap();
+    break_audit_log(&db).await;
+    assert!(!configure("[]").status.success());
+    assert!(!configure(policy).status.success());
     let (current, revision): (String, i64) =
         sqlx::query_as("SELECT policy,revision FROM delegate_limits WHERE delegate='controller'")
             .fetch_one(&db)
@@ -120,18 +119,17 @@ async fn clearing_the_ceiling_survives_an_unavailable_audit_log() {
 }
 
 #[test]
-fn revoking_with_missing_or_empty_audit_settings_still_stops_access() {
-    for setting in [None, Some("")] {
+fn revoking_with_a_refused_or_missing_audit_log_still_stops_access() {
+    for damage in [
+        "DELETE FROM audit_entries",
+        "ALTER TABLE audit_entries RENAME TO audit_entries_away",
+    ] {
         let server = Server::new();
         server.succeeds(&["delegate", "add", "controller"]);
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_warden-server"));
-        cmd.args(["delegate", "revoke", "controller"])
-            .env("WARDEN_DB_PATH", server.path("db.sqlite"))
-            .env_remove("WARDEN_AUDIT_PATH");
-        if let Some(value) = setting {
-            cmd.env("WARDEN_AUDIT_PATH", value);
-        }
-        let output = cmd.output().unwrap();
+        with_database(&server.path("db.sqlite"), async |pool| {
+            sqlx::raw_sql(damage).execute(pool).await.unwrap();
+        });
+        let output = server.run(&["delegate", "revoke", "controller"]);
         assert!(!output.status.success());
         let listing = server.succeeds(&["delegate", "list"]);
         assert!(text(&listing.stdout).contains("revoked@"));

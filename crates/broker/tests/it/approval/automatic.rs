@@ -54,7 +54,7 @@ async fn certificate_rule_survives_agent_revoke_but_never_shares_a_live_key_or_a
     let view = grant(&broker, &next.id).await;
     assert_eq!(view.not_after - view.not_before, 900);
     assert!(matches!(view.access, GrantAccess::Ssh(_)));
-    assert_eq!(broker.audit_events("cert_issued").len(), 2);
+    assert_eq!(broker.audit_events("cert_issued").await.len(), 2);
     let mut other = TestBroker::pi_request("Check disk space", Window::M15);
     if let Access::Ssh { user, .. } = &mut other.access {
         *user = "admin".parse().unwrap();
@@ -192,9 +192,9 @@ async fn unreadable_rule_refuses_and_audits_instead_of_issuing() {
         submit(&broker, &key, &next).await.status,
         StatusCode::INTERNAL_SERVER_ERROR
     );
-    assert_eq!(broker.audit_events("cert_issued").len(), 1);
+    assert_eq!(broker.audit_events("cert_issued").await.len(), 1);
     assert_eq!(
-        broker.audit_events("error").last().unwrap()["context"],
+        broker.audit_events("error").await.last().unwrap()["context"],
         "automatic approval"
     );
 }

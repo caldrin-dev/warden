@@ -23,7 +23,6 @@ async fn every_data_file_readable_by_others_fails() {
         "data.database",
         "data.database-wal",
         "data.database-shm",
-        "data.audit-log",
         "data.audience",
         "data.relay-host-key",
     ] {
@@ -51,10 +50,10 @@ async fn a_missing_path_fails_and_an_unreadable_one_could_not_be_checked() {
     fake.paths
         .insert("/data/audience".into(), io::ErrorKind::NotFound);
     fake.paths
-        .insert("/data/audit.jsonl".into(), io::ErrorKind::PermissionDenied);
+        .insert("/data/warden.db".into(), io::ErrorKind::PermissionDenied);
     let report = run(&fake).await;
     assert_eq!(status(&report, "data.audience"), Status::Fail);
-    assert_eq!(status(&report, "data.audit-log"), Status::CouldNotCheck);
+    assert_eq!(status(&report, "data.database"), Status::CouldNotCheck);
 }
 
 #[tokio::test]

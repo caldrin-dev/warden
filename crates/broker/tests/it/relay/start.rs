@@ -49,8 +49,8 @@ async fn shutdown_during_onward_setup_records_end() {
     )
     .await;
     // The stop returns only once the session's end is on record.
-    let ended = events_of(&s.broker, "relay_session_ended");
-    assert_eq!(ended.len(), 1, "{:?}", audit_events(&s.broker));
+    let ended = events_of(&s.broker, "relay_session_ended").await;
+    assert_eq!(ended.len(), 1, "{:?}", audit_events(&s.broker).await);
     assert_eq!(ended[0]["reason"], "relay shutting down");
     assert_eq!(ended[0]["grant_id"], agent.grant_id.as_str());
     let out = client.await.unwrap();
@@ -88,20 +88,20 @@ async fn exec_in_background(
 async fn assert_refused_once(s: &Setup, reason: &str) {
     let refused = await_events(&s.broker, "relay_session_refused", 1).await;
     wait::within_hang("the relay stopping", s.broker.stop_relay()).await;
-    let refused_now = events_of(&s.broker, "relay_session_refused");
-    assert_eq!(refused_now.len(), 1, "{:?}", audit_events(&s.broker));
+    let refused_now = events_of(&s.broker, "relay_session_refused").await;
+    assert_eq!(refused_now.len(), 1, "{:?}", audit_events(&s.broker).await);
     assert_eq!(
         refused[0]["reason"],
         reason,
         "{:?}",
-        audit_events(&s.broker)
+        audit_events(&s.broker).await
     );
     assert_eq!(
-        events_of(&s.broker, "relay_session_started"),
+        events_of(&s.broker, "relay_session_started").await,
         [] as [serde_json::Value; 0]
     );
     assert_eq!(
-        events_of(&s.broker, "relay_session_ended"),
+        events_of(&s.broker, "relay_session_ended").await,
         [] as [serde_json::Value; 0]
     );
     assert_eq!(sshd_connections(&s.sshd), 0, "{}", s.sshd.log());
@@ -239,7 +239,7 @@ async fn login_grant_lookup_is_bounded() {
     let refused = await_events(&s.broker, "relay_login_refused", 1).await;
     assert_eq!(refused[0]["user"], TARGET, "{refused:?}");
     assert_eq!(refused[0]["attempts"], 1, "{refused:?}");
-    let log = warden_broker::testkit::audit_text(s.broker.audit_path());
+    let log = warden_broker::testkit::audit_text(&s.broker.state().pool).await;
     let public = agent.key.public_key().to_openssh().unwrap();
     assert!(!log.contains(public.split(' ').nth(1).unwrap()));
     assert!(

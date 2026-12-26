@@ -60,7 +60,7 @@ async fn a_signature_verifies_with_ssh_keygen_and_is_recorded() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let recorded = entries(&broker, "commit_signed");
+    let recorded = entries(&broker, "commit_signed").await;
     assert_eq!(recorded.len(), 1);
     let entry = &recorded[0];
     assert_eq!(entry["grant_id"], grant);
@@ -78,7 +78,10 @@ async fn a_signature_verifies_with_ssh_keygen_and_is_recorded() {
         entry["key_fingerprint"],
         public.fingerprint(ssh_key::HashAlg::Sha256).to_string()
     );
-    assert_eq!(entries(&broker, "commit_signing_refused"), [] as [Value; 0]);
+    assert_eq!(
+        entries(&broker, "commit_signing_refused").await,
+        [] as [Value; 0]
+    );
 }
 
 #[tokio::test]
@@ -86,8 +89,8 @@ async fn no_grant_is_refused_and_recorded() {
     let broker = TestBroker::new().await;
     let key = broker.add_agent("bot").await;
     let resp = sign(&broker, &key).await;
-    assert_refused(&broker, &resp, StatusCode::FORBIDDEN, NO_ACTIVE_GRANT);
-    let refused = entries(&broker, "commit_signing_refused");
+    assert_refused(&broker, &resp, StatusCode::FORBIDDEN, NO_ACTIVE_GRANT).await;
+    let refused = entries(&broker, "commit_signing_refused").await;
     assert_eq!(refused[0]["agent"], "bot");
     assert_eq!(refused[0]["grant_id"], Value::Null);
     assert_eq!(refused[0]["payload_sha256"].as_str().unwrap().len(), 64);
@@ -100,7 +103,7 @@ async fn the_window_ends_signing_to_the_second() {
     assert_eq!(sign(&broker, &key).await.status, StatusCode::OK);
     broker.clock.advance(1);
     let resp = sign(&broker, &key).await;
-    assert_refused(&broker, &resp, StatusCode::FORBIDDEN, NO_ACTIVE_GRANT);
+    assert_refused(&broker, &resp, StatusCode::FORBIDDEN, NO_ACTIVE_GRANT).await;
 }
 
 #[tokio::test]
@@ -112,9 +115,9 @@ async fn revoking_stops_the_next_signature() {
         .await;
     assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
     let resp = sign(&broker, &key).await;
-    assert_refused(&broker, &resp, StatusCode::FORBIDDEN, NO_ACTIVE_GRANT);
+    assert_refused(&broker, &resp, StatusCode::FORBIDDEN, NO_ACTIVE_GRANT).await;
     // Revoking stops new ones; what was signed stays on record.
-    assert_eq!(entries(&broker, "commit_signed").len(), 1);
+    assert_eq!(entries(&broker, "commit_signed").await.len(), 1);
 }
 
 #[tokio::test]
@@ -132,8 +135,8 @@ async fn another_agents_grant_does_not_work() {
     let (broker, _, _) = granted().await;
     let other = broker.add_agent("other").await;
     let resp = sign(&broker, &other).await;
-    assert_refused(&broker, &resp, StatusCode::FORBIDDEN, NO_ACTIVE_GRANT);
-    let refused = entries(&broker, "commit_signing_refused");
+    assert_refused(&broker, &resp, StatusCode::FORBIDDEN, NO_ACTIVE_GRANT).await;
+    let refused = entries(&broker, "commit_signing_refused").await;
     assert_eq!(refused[0]["agent"], "other");
 }
 
@@ -142,12 +145,12 @@ async fn a_tag_object_is_refused_and_recorded_under_an_active_grant() {
     let (broker, key, grant) = granted().await;
     let tag = format!("object {PARENT}\ntype commit\ntag v1.0.0\ntagger {AUTHOR}\n\nrelease\n");
     let resp = sign_as(&broker, &key, "git", tag.as_bytes()).await;
-    assert_refused(&broker, &resp, StatusCode::BAD_REQUEST, "tag object");
-    let refused = entries(&broker, "commit_signing_refused");
+    assert_refused(&broker, &resp, StatusCode::BAD_REQUEST, "tag object").await;
+    let refused = entries(&broker, "commit_signing_refused").await;
     assert_eq!(refused[0]["grant_id"], grant);
     // The tag's name is the agent's text, and only its digest is kept.
     assert!(!refused[0].to_string().contains("v1.0.0"));
-    assert_eq!(entries(&broker, "commit_signed"), [] as [Value; 0]);
+    assert_eq!(entries(&broker, "commit_signed").await, [] as [Value; 0]);
 }
 
 #[tokio::test]
@@ -160,9 +163,10 @@ async fn another_namespace_is_refused_and_recorded() {
             &resp,
             StatusCode::BAD_REQUEST,
             "namespace is signed",
-        );
+        )
+        .await;
     }
-    assert_eq!(entries(&broker, "commit_signed"), [] as [Value; 0]);
+    assert_eq!(entries(&broker, "commit_signed").await, [] as [Value; 0]);
 }
 
 #[tokio::test]
@@ -184,8 +188,8 @@ async fn malformed_and_ambiguous_payloads_are_refused_and_recorded() {
         assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{}", resp.body);
         assert!(!resp.body.contains("SSH SIGNATURE"));
     }
-    assert_eq!(entries(&broker, "commit_signing_refused").len(), 7);
-    assert_eq!(entries(&broker, "commit_signed"), [] as [Value; 0]);
+    assert_eq!(entries(&broker, "commit_signing_refused").await.len(), 7);
+    assert_eq!(entries(&broker, "commit_signed").await, [] as [Value; 0]);
 }
 
 #[tokio::test]
@@ -204,8 +208,8 @@ async fn a_body_that_does_not_parse_is_refused_and_recorded() {
     let resp = broker
         .api_post_json(&key, "/v1/commit-signing/sign", &not_base64)
         .await;
-    assert_refused(&broker, &resp, StatusCode::BAD_REQUEST, "not base64");
-    assert_eq!(entries(&broker, "commit_signing_refused").len(), 3);
+    assert_refused(&broker, &resp, StatusCode::BAD_REQUEST, "not base64").await;
+    assert_eq!(entries(&broker, "commit_signing_refused").await.len(), 3);
 }
 
 #[tokio::test]
@@ -217,7 +221,7 @@ async fn too_large_a_commit_is_refused_and_recorded() {
         b'x',
     );
     let resp = sign_as(&broker, &key, "git", &huge).await;
-    assert_refused(&broker, &resp, StatusCode::PAYLOAD_TOO_LARGE, "too large");
+    assert_refused(&broker, &resp, StatusCode::PAYLOAD_TOO_LARGE, "too large").await;
 }
 
 #[tokio::test]
@@ -228,10 +232,10 @@ async fn refused_calls_cannot_fill_the_audit_log() {
         let resp = sign(&broker, &key).await;
         assert_eq!(resp.status, StatusCode::FORBIDDEN, "{}", resp.body);
     }
-    assert_eq!(entries(&broker, "commit_signing_refused").len(), 30);
+    assert_eq!(entries(&broker, "commit_signing_refused").await.len(), 30);
     broker.clock.advance(60);
     broker.state().requests.flush_refusals(false).await;
-    let held = entries(&broker, "commit_signing_refusals_held");
+    let held = entries(&broker, "commit_signing_refusals_held").await;
     assert_eq!(held.len(), 1);
     assert_eq!(held[0]["agent"], "bot");
     assert_eq!(held[0]["count"], 5);
@@ -247,10 +251,13 @@ async fn a_held_refusal_count_is_written_once_a_minute() {
     }
     broker.clock.advance(15);
     broker.state().requests.flush_refusals(false).await;
-    assert_eq!(entries(&broker, "commit_signing_refusals_held").len(), 0);
+    assert_eq!(
+        entries(&broker, "commit_signing_refusals_held").await.len(),
+        0
+    );
     broker.clock.advance(45);
     broker.state().requests.flush_refusals(false).await;
-    let held = entries(&broker, "commit_signing_refusals_held");
+    let held = entries(&broker, "commit_signing_refusals_held").await;
     assert_eq!(held.len(), 1);
     assert_eq!(held[0]["agent"], "bot");
     assert_eq!(held[0]["count"], 1);
@@ -288,16 +295,14 @@ async fn an_entry_that_cannot_be_written_keeps_the_signature_back() {
 #[tokio::test]
 async fn no_signature_leaves_the_broker_without_its_audit_entry() {
     let (broker, key, _) = granted().await;
-    let good = fs::read(broker.audit_path()).unwrap();
-    let mut corrupt = good.clone();
-    corrupt.extend_from_slice(b"not an audit line\n");
-    fs::write(broker.audit_path(), &corrupt).unwrap();
+    warden_broker::testkit::break_audit_log(&broker.state().pool).await;
+
     let resp = sign(&broker, &key).await;
     assert!(resp.status.is_server_error(), "{}", resp.body);
     assert!(!resp.body.contains("SSH SIGNATURE"), "{}", resp.body);
     assert!(resp.body.contains("internal error"), "{}", resp.body);
-    fs::write(broker.audit_path(), &good).unwrap();
+    warden_broker::testkit::repair_audit_log(&broker.state().pool).await;
     let resp = sign(&broker, &key).await;
     assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
-    assert_eq!(entries(&broker, "commit_signed").len(), 1);
+    assert_eq!(entries(&broker, "commit_signed").await.len(), 1);
 }

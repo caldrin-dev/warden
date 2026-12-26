@@ -183,12 +183,13 @@ async fn a_live_grant_stops_signing_once_its_key_is_also_a_release_key() {
         &resp,
         StatusCode::BAD_REQUEST,
         "also a release signing key",
-    );
+    )
+    .await;
     assert_eq!(
-        entries(&broker, "commit_signing_refused")[0]["grant_id"],
+        entries(&broker, "commit_signing_refused").await[0]["grant_id"],
         grant
     );
-    assert_eq!(entries(&broker, "commit_signed"), [] as [Value; 0]);
+    assert_eq!(entries(&broker, "commit_signed").await, [] as [Value; 0]);
 }
 
 #[tokio::test]
@@ -201,7 +202,8 @@ async fn release_keys_that_cannot_be_read_stop_signing() {
         &resp,
         StatusCode::SERVICE_UNAVAILABLE,
         "secret backend unavailable",
-    );
+    )
+    .await;
     broker.backend.set_release_signing_outage(None);
     assert_eq!(sign(&broker, &key).await.status, StatusCode::OK);
 }
@@ -218,12 +220,13 @@ async fn a_malformed_release_key_stops_signing_and_is_not_named() {
         &resp,
         StatusCode::BAD_REQUEST,
         "a release signing key cannot be read",
-    );
+    )
+    .await;
     assert!(!resp.body.contains("private-title"), "{}", resp.body);
-    let refused = entries(&broker, "commit_signing_refused");
+    let refused = entries(&broker, "commit_signing_refused").await;
     assert_eq!(refused[0]["grant_id"], grant);
     assert!(!refused[0].to_string().contains("private-title"));
-    assert_eq!(entries(&broker, "commit_signed"), [] as [Value; 0]);
+    assert_eq!(entries(&broker, "commit_signed").await, [] as [Value; 0]);
     broker.backend.set_release_key_problem(None);
     assert_eq!(sign(&broker, &key).await.status, StatusCode::OK);
 }
@@ -240,9 +243,10 @@ async fn an_unreadable_key_refuses_with_nothing_about_why() {
         &resp,
         StatusCode::SERVICE_UNAVAILABLE,
         "secret backend unavailable",
-    );
+    )
+    .await;
     assert!(!resp.body.contains("192.0.2.7"));
-    let refused = entries(&broker, "commit_signing_refused");
+    let refused = entries(&broker, "commit_signing_refused").await;
     assert_eq!(refused[0]["grant_id"], grant);
     assert!(!refused[0].to_string().contains("192.0.2.7"));
     broker.backend.set_commit_signing_outage(None);
@@ -256,8 +260,8 @@ async fn a_new_key_ends_what_was_approved_for_the_old_one() {
         ssh_key::PrivateKey::random(&mut UnwrapErr(SysRng), ssh_key::Algorithm::Ed25519).unwrap(),
     ));
     let resp = sign(&broker, &key).await;
-    assert_refused(&broker, &resp, StatusCode::CONFLICT, "key changed");
-    assert_eq!(entries(&broker, "commit_signed"), [] as [Value; 0]);
+    assert_refused(&broker, &resp, StatusCode::CONFLICT, "key changed").await;
+    assert_eq!(entries(&broker, "commit_signed").await, [] as [Value; 0]);
 }
 
 #[tokio::test]
@@ -277,7 +281,7 @@ async fn the_key_stays_out_of_every_answer_and_the_audit_log() {
     ];
     let tag = format!("object {PARENT}\ntype commit\ntag v1\ntagger {AUTHOR}\n\nm\n");
     seen.push(sign_as(&broker, &key, "git", tag.as_bytes()).await.body);
-    seen.push(warden_broker::testkit::audit_text(broker.audit_path()));
+    seen.push(warden_broker::testkit::audit_text(&broker.state().pool).await);
     seen.push(format!(
         "{:?}",
         broker.state().backend.commit_signing_key().await.unwrap()

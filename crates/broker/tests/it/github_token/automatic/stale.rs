@@ -20,7 +20,7 @@ async fn automatic_rule_refuses_to_follow_a_recreated_repository() {
     let response = parsed(&create(&broker, &key, &request).await);
     assert_eq!(status(&broker, &response.id).await, RequestStatus::Pending);
     assert!(super::active_for(&broker, AGENT, REPO).await.is_none());
-    let events = broker.audit_events("automatic_rule_stopped");
+    let events = broker.audit_events("automatic_rule_stopped").await;
     assert_eq!(events[0]["rule_id"], rule.as_str());
     assert_eq!(events[0]["needs_review"], true);
     let refused = TestBroker::github_token_request_with_extras(
@@ -73,7 +73,7 @@ async fn a_rule_gives_nothing_beside_a_damaged_live_grant() {
             "{sql}: {}",
             refused.body
         );
-        let approved = broker.audit_events("automatically_approved");
+        let approved = broker.audit_events("automatically_approved").await;
         assert_eq!(approved.len(), 1, "{sql}: {approved:?}");
 
         let revoked = broker
@@ -112,7 +112,7 @@ async fn automatic_rule_assertion_cannot_enable_changed_settings() {
         assert!(!response.status.is_success(), "{}", response.body);
     }
     assert_eq!(
-        broker.audit_events("automatic_rule_enabled"),
+        broker.audit_events("automatic_rule_enabled").await,
         [] as [Value; 0]
     );
 }

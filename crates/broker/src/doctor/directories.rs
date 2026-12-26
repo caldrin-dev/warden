@@ -12,10 +12,7 @@ use crate::private_files::{directory_of, others_can_replace_files, owner_can_rep
 
 /// Check each directory that is not the database's, once.
 pub(super) async fn checks(config: &Config, env: &dyn Environment, checks: &mut Vec<Check>) {
-    let mut files = vec![
-        ("data.audit-log-directory", config.audit_path.as_path()),
-        ("data.audience-directory", config.audience_path.as_path()),
-    ];
+    let mut files = vec![("data.audience-directory", config.audience_path.as_path())];
     if config.relay.public_addr.is_some() {
         files.push((
             "data.relay-host-key-directory",

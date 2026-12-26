@@ -108,8 +108,8 @@ fn assert_no_secret_on_disk(cli: &Cli, secrets: &[&str]) {
 }
 
 /// The broker's audit events of type `kind`, oldest first.
-fn audit_events(broker: &TestBroker, kind: &str) -> Vec<Value> {
-    broker.audit_events(kind)
+async fn audit_events(broker: &TestBroker, kind: &str) -> Vec<Value> {
+    broker.audit_events(kind).await
 }
 
 /// Wait until the audit log holds an event of type `kind`.
@@ -149,7 +149,7 @@ async fn e2e_relay_request_approve_ssh_runs_command() {
     let onward_body = onward_private.lines().nth(1).unwrap();
     assert_no_secret_on_disk(&s.cli, &[onward_body]);
 
-    let started = audit_events(&s.broker, "relay_session_started");
+    let started = audit_events(&s.broker, "relay_session_started").await;
     assert_eq!(started.len(), 1, "{started:?}");
     assert_eq!(started[0]["grant_id"], grant.as_str());
 
@@ -255,6 +255,9 @@ async fn e2e_relay_revoke_ends_access() {
     assert_eq!(after.stdout, [] as [u8; 0]);
     let stderr = String::from_utf8(after.stderr).unwrap();
     assert!(stderr.contains("no active grant for nas"), "{stderr}");
-    assert_eq!(audit_events(&s.broker, "relay_session_started").len(), 1);
+    assert_eq!(
+        audit_events(&s.broker, "relay_session_started").await.len(),
+        1
+    );
     drop(s.sshd);
 }

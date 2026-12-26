@@ -525,13 +525,8 @@ mod tests {
         assert!(conn.close().is_none());
     }
 
-    fn events(path: &std::path::Path, kind: &str) -> Vec<serde_json::Value> {
-        std::fs::read_to_string(path)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["event"].clone())
-            .filter(|event| event["type"] == kind)
-            .collect()
+    async fn events(pool: &sqlx::PgPool, kind: &str) -> Vec<serde_json::Value> {
+        crate::testkit::audit_events(pool, kind).await
     }
 
     /// Drives the limiter as the relay builds it: [`login_refusal_throttle`]
@@ -540,8 +535,10 @@ mod tests {
     #[tokio::test]
     async fn refused_logins_from_many_addresses_write_one_summary_a_minute() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("audit.jsonl");
-        let audit = AuditLog::open(&path).await.unwrap();
+        let pool = crate::store::open(&dir.path().join("warden.db"))
+            .await
+            .unwrap();
+        let audit = AuditLog::open(&pool).await.unwrap();
         let throttles = AuditThrottles::default();
         let throttle = login_refusal_throttle(&throttles);
         let now = 1_000_000;
@@ -550,26 +547,28 @@ mod tests {
             let peer = std::net::IpAddr::from([198, 51, a, b]);
             write_refused_login(&throttle, &audit, now, peer, "web".to_owned(), 3).await;
         }
-        assert_eq!(events(&path, "relay_login_refused").len(), 10);
+        assert_eq!(events(&pool, "relay_login_refused").await.len(), 10);
         assert_eq!(
-            events(&path, "relay_logins_refused_held"),
+            events(&pool, "relay_logins_refused_held").await,
             [] as [serde_json::Value; 0]
         );
 
         throttles.flush(&audit, now + 61, true).await;
-        let held = events(&path, "relay_logins_refused_held");
+        let held = events(&pool, "relay_logins_refused_held").await;
         assert_eq!(held.len(), 1, "{held:?}");
         assert_eq!(held[0]["peers"], 1025);
         assert_eq!(held[0]["connections"], 1990);
         assert_eq!(held[0]["attempts"], 5970);
-        assert_eq!(events(&path, "relay_login_refused").len(), 10);
+        assert_eq!(events(&pool, "relay_login_refused").await.len(), 10);
     }
 
     #[tokio::test]
     async fn an_address_mapped_into_ipv6_is_the_same_address() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("audit.jsonl");
-        let audit = AuditLog::open(&path).await.unwrap();
+        let pool = crate::store::open(&dir.path().join("warden.db"))
+            .await
+            .unwrap();
+        let audit = AuditLog::open(&pool).await.unwrap();
         let throttle = login_refusal_throttle(&AuditThrottles::default());
         let v4 = std::net::IpAddr::from([198, 51, 100, 7]);
         let mapped =
@@ -577,14 +576,16 @@ mod tests {
         for peer in [v4, mapped, v4, mapped, v4, mapped, v4] {
             write_refused_login(&throttle, &audit, 1_000_000, peer, "web".to_owned(), 1).await;
         }
-        assert_eq!(events(&path, "relay_login_refused").len(), 5);
+        assert_eq!(events(&pool, "relay_login_refused").await.len(), 5);
     }
 
     #[tokio::test]
     async fn ipv6_addresses_in_one_64_network_share_an_allowance() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("audit.jsonl");
-        let audit = AuditLog::open(&path).await.unwrap();
+        let pool = crate::store::open(&dir.path().join("warden.db"))
+            .await
+            .unwrap();
+        let audit = AuditLog::open(&pool).await.unwrap();
         let throttle = login_refusal_throttle(&AuditThrottles::default());
         let in_network = |network: u16, host: u16| {
             std::net::IpAddr::V6(std::net::Ipv6Addr::new(
@@ -596,15 +597,15 @@ mod tests {
             let peer = in_network(1, host);
             write_refused_login(&throttle, &audit, 1_000_000, peer, "web".to_owned(), 1).await;
         }
-        assert_eq!(events(&path, "relay_login_refused").len(), 5);
+        assert_eq!(events(&pool, "relay_login_refused").await.len(), 5);
         // Another /64 network has an allowance of its own.
         for host in 1..=7 {
             let peer = in_network(2, host);
             write_refused_login(&throttle, &audit, 1_000_000, peer, "web".to_owned(), 1).await;
         }
-        assert_eq!(events(&path, "relay_login_refused").len(), 10);
+        assert_eq!(events(&pool, "relay_login_refused").await.len(), 10);
         // The entry names the address itself.
-        let written = events(&path, "relay_login_refused");
+        let written = events(&pool, "relay_login_refused").await;
         assert_eq!(written[0]["peer"], "2001:db8:0:1::1");
     }
 }

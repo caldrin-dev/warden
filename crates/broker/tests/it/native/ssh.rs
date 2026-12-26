@@ -96,7 +96,7 @@ async fn broker_logs_in_to_pinned_relay_and_certificate_hosts_without_exporting_
         );
         let out = use_once(&b, &key, &approved, command).await;
         assert_eq!(out.status, 200, "{mode:?} {}", out.body);
-        super::assert_outcome(&b, &approved, "ssh_exit_9");
+        super::assert_outcome(&b, &approved, "ssh_exit_9").await;
         assert_eq!(
             out.json(),
             json!({"status":9,"stdout_b64":STANDARD.encode("input"),"stderr_b64":STANDARD.encode("diagnostic")})
@@ -128,7 +128,7 @@ async fn broker_logs_in_to_pinned_relay_and_certificate_hosts_without_exporting_
         assert_eq!(use_once(&b, &key, &moved, command).await.status, 403);
         let mismatch = approve(&b, &key, &intent(&b, 4, action, command)).await;
         assert_eq!(use_once(&b, &key, &mismatch, command).await.status, 503);
-        let audit = serde_json::to_string(&b.audit_entries()).unwrap();
+        let audit = serde_json::to_string(&b.audit_entries().await).unwrap();
         assert!(!audit.contains("printf diagnostic") && !audit.contains("PRIVATE KEY"));
         assert!(audit.contains("ssh build "));
     }

@@ -122,7 +122,7 @@ async fn disconnected_git_client_releases_its_slot_and_records_the_interruption(
         assert_eq!(response.status(), 200);
         streams.push(response);
         if n == 2 {
-            let count = s.b.audit_events("native_operation").len();
+            let count = s.b.audit_events("native_operation").await.len();
             drop(streams.pop());
             let entries = tokio::time::timeout(
                 std::time::Duration::from_secs(10),
@@ -248,7 +248,7 @@ async fn fetch_forwards_only_upload_pack_v2_and_streams_a_large_result() {
         }
         let resp = use_once(&s.b, &s.key, &e, wire.as_bytes()).await;
         assert_eq!(resp.status, 200, "{}", resp.body);
-        super::assert_outcome(&s.b, &e, "stream_started");
+        super::assert_outcome(&s.b, &e, "stream_started").await;
         assert_eq!(resp.body, answer);
         let seen = s.upstream.received();
         let request = seen.last().unwrap();

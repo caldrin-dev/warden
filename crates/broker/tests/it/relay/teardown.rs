@@ -115,15 +115,15 @@ async fn assert_both_sides_closed(s: &Setup, c: &Connected, still_open: usize) {
 async fn assert_ended_once_then_stop(s: &Setup, sessions: usize, reason: &str) {
     let ended = await_events(&s.broker, "relay_session_ended", sessions).await;
     for end in &ended {
-        assert_eq!(end["reason"], reason, "{:?}", audit_events(&s.broker));
+        assert_eq!(end["reason"], reason, "{:?}", audit_events(&s.broker).await);
         assert_eq!(end["exit_status"], Value::Null);
     }
     wait::within_hang("the relay stopping", s.broker.stop_relay()).await;
     assert_eq!(
-        events_of(&s.broker, "relay_session_ended").len(),
+        events_of(&s.broker, "relay_session_ended").await.len(),
         sessions,
         "{:?}",
-        audit_events(&s.broker)
+        audit_events(&s.broker).await
     );
     assert_each_start_ended(&s.broker).await;
 }
@@ -149,10 +149,8 @@ async fn revoke_closes_live_session() {
 }
 
 /// Make every append to the broker's audit log fail from now on.
-fn break_audit_log(broker: &TestBroker) {
-    let mut log = std::fs::read(broker.audit_path()).unwrap();
-    log.extend_from_slice(b"not an audit line\n");
-    std::fs::write(broker.audit_path(), &log).unwrap();
+async fn break_audit_log(broker: &TestBroker) {
+    warden_broker::testkit::break_audit_log(&broker.state().pool).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -160,7 +158,7 @@ async fn revoke_closes_live_session_when_the_audit_log_cannot_be_written() {
     let s = key_target().await;
     let agent = approved_agent(&s.broker, "bot").await;
     let (c, mut channel) = hold_session(&s, &agent.key).await;
-    break_audit_log(&s.broker);
+    break_audit_log(&s.broker).await;
     let outcome = s
         .broker
         .state()
@@ -185,8 +183,8 @@ async fn revoked_while_a_session_waits_to_record_its_start_opens_nothing() {
     let agent = approved_agent(&s.broker, "bot").await;
     let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
     let mut channel = c.handle.channel_open_session().await.unwrap();
-    let holder = std::fs::File::open(s.broker.audit_path()).unwrap();
-    holder.lock().unwrap();
+    let holder = s.broker.state().audit.stall_appends(|_| true);
+
     channel.exec(true, "echo reached-the-target").await.unwrap();
     while s.broker.live_relay_bytes().is_empty() {
         tokio::task::yield_now().await;
@@ -236,7 +234,7 @@ async fn agent_revoke_closes_sessions_when_the_audit_log_cannot_be_written() {
     let s = key_target().await;
     let agent = approved_agent(&s.broker, "bot").await;
     let (c, mut channel) = hold_session(&s, &agent.key).await;
-    break_audit_log(&s.broker);
+    break_audit_log(&s.broker).await;
     let outcome = s
         .broker
         .state()
@@ -262,7 +260,7 @@ async fn db_revoke_with_no_audit_log_closes_session_from_another_process() {
     .await;
     let agent = approved_agent(&s.broker, "bot").await;
     let (c, mut channel) = hold_session(&s, &agent.key).await;
-    break_audit_log(&s.broker);
+    break_audit_log(&s.broker).await;
     // `warden-server agent revoke`, which never needs the log to revoke.
     let state = s.broker.state();
     warden_broker::requests::revoke_agent(
@@ -319,10 +317,10 @@ async fn agent_revoke_closes_sessions() {
     // The other agent's session goes on.
     assert!(!kept.handle.is_closed());
     kept_channel.data(&b"x"[..]).await.unwrap();
-    assert_eq!(events_of(&s.broker, "relay_session_ended").len(), 2);
+    assert_eq!(events_of(&s.broker, "relay_session_ended").await.len(), 2);
     wait::within_hang("the relay stopping", s.broker.stop_relay()).await;
-    let ended = events_of(&s.broker, "relay_session_ended");
-    assert_eq!(ended.len(), 3, "{:?}", audit_events(&s.broker));
+    let ended = events_of(&s.broker, "relay_session_ended").await;
+    assert_eq!(ended.len(), 3, "{:?}", audit_events(&s.broker).await);
     assert_eq!(ended[2]["grant_id"], other.grant_id.as_str());
     assert_eq!(ended[2]["reason"], "relay shutting down");
     assert_each_start_ended(&s.broker).await;
@@ -422,7 +420,7 @@ async fn idle_session_times_out() {
     let ended = await_events(&s.broker, "relay_session_ended", 2).await;
     assert_eq!(ended[1]["reason"], "idle timeout");
     wait::within_hang("the relay stopping", s.broker.stop_relay()).await;
-    assert_eq!(events_of(&s.broker, "relay_session_ended").len(), 2);
+    assert_eq!(events_of(&s.broker, "relay_session_ended").await.len(), 2);
     assert_each_start_ended(&s.broker).await;
 }
 
@@ -447,11 +445,11 @@ async fn unstarted_authenticated_connection_is_closed() {
     assert!(logging_in.elapsed() >= Duration::from_secs(2));
     // Nothing started, so nothing is recorded; its place is free again.
     assert_eq!(
-        events_of(&s.broker, "relay_session_started"),
+        events_of(&s.broker, "relay_session_started").await,
         [] as [Value; 0]
     );
     assert_eq!(
-        events_of(&s.broker, "relay_session_ended"),
+        events_of(&s.broker, "relay_session_ended").await,
         [] as [Value; 0]
     );
     let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
@@ -516,7 +514,7 @@ async fn db_unreadable_fails_closed() {
         text(&stderr)
     );
     let refused = await_events(&s.broker, "relay_session_refused", 1).await;
-    assert_eq!(refused.len(), 1, "{:?}", audit_events(&s.broker));
+    assert_eq!(refused.len(), 1, "{:?}", audit_events(&s.broker).await);
     assert_eq!(refused[0]["reason"], "grant state unavailable");
 
     assert_ended_once_then_stop(&s, 1, "grant state unavailable").await;
@@ -566,7 +564,7 @@ async fn hung_grant_query_still_fails_closed_and_expires() {
 
     drop(held);
     wait::within_hang("the relay stopping", s.broker.stop_relay()).await;
-    assert_eq!(events_of(&s.broker, "relay_session_ended").len(), 2);
+    assert_eq!(events_of(&s.broker, "relay_session_ended").await.len(), 2);
     assert_each_start_ended(&s.broker).await;
 }
 
@@ -605,9 +603,9 @@ async fn connection_closed_once_its_session_is_over() {
         "{:?}",
         asked.elapsed()
     );
-    assert_eq!(events_of(&s.broker, "relay_session_refused").len(), 1);
+    assert_eq!(events_of(&s.broker, "relay_session_refused").await.len(), 1);
     assert_eq!(
-        events_of(&s.broker, "relay_session_started"),
+        events_of(&s.broker, "relay_session_started").await,
         [] as [Value; 0]
     );
     wait::within_hang("the relay stopping", s.broker.stop_relay()).await;
