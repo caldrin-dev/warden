@@ -9,6 +9,7 @@ use serde_json::Value;
 use sqlx::{PgPool, Row as _};
 use ssh_key::{Algorithm, PrivateKey};
 use url::Url;
+use warden_broker::approval::passkeys::Assertion;
 use warden_broker::audit::AuditLog;
 use warden_broker::notify::Notifier;
 use warden_broker::policy::OnePasswordConnect;
@@ -49,6 +50,11 @@ struct Harness {
     bot_key: String,
     _connect: MockServer,
     _dir: tempfile::TempDir,
+}
+
+/// What the owner's passkey authorises, without a ceremony.
+async fn assertion(h: &Harness) -> Assertion {
+    Assertion::by_test_passkey(&h.pool, "pk1").await
 }
 
 fn agent(name: &str) -> AgentName {

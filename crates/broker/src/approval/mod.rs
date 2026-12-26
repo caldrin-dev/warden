@@ -402,6 +402,7 @@ fn request_error(e: &RequestError) -> Response {
             json_error(StatusCode::CONFLICT, "this request was already decided")
         }
         RequestError::ReplacedChanged => json_error(StatusCode::CONFLICT, DESTINATION_CHANGED),
+        RequestError::PasskeyRemoved => json_error(StatusCode::FORBIDDEN, e.to_string()),
         RequestError::AgentRevoked => json_error(StatusCode::CONFLICT, RULE_AGENT_CHANGED),
         RequestError::Rejected(_) => json_error(StatusCode::BAD_REQUEST, e.to_string()),
         RequestError::UnreadableGrant(what) => {

@@ -451,12 +451,12 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
     {
         return refusal;
     }
-    let passkey = match state
+    let assertion = match state
         .passkeys
         .finish_automatic_rule(&body.ceremony, &reviewed.digest, &body.credential)
         .await
     {
-        Ok(passkey) => passkey,
+        Ok(assertion) => assertion,
         // The passkey prompt was for a review that no longer holds.
         Err(PasskeyError::WrongCeremony) => {
             return json_error(StatusCode::CONFLICT, REVIEWED_RULE_CHANGED);
@@ -482,7 +482,7 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
                 &approval.token,
                 approval.window,
                 grant,
-                &passkey,
+                assertion,
                 &replaces,
                 Extent::WholeWithRules(Box::new(reviewed.plan)),
             )
@@ -494,7 +494,7 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
     } else {
         state
             .requests
-            .enable_automatic_rules(reviewed.plan, passkey)
+            .enable_automatic_rules(reviewed.plan, assertion)
             .await
     };
     match result {

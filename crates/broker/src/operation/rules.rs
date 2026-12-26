@@ -2,6 +2,7 @@
 //! spends a use, including interrupted deliveries and failed dispatches.
 use super::{Error, Id, Ledger, Operation, begin, event};
 use crate::{
+    approval::passkeys::Assertion,
     audit::{AuditEvent, Log},
     requests::{
         RequestError,
@@ -58,11 +59,12 @@ impl Ledger<'_> {
         op: &Operation,
         pattern: &Pattern,
         choice: &Choice,
-        key: String,
+        assertion: Assertion,
     ) -> Result<bool, Error> {
         let signature = pattern.signature(choice)?;
         let id = Id::random();
         let mut tx = begin(&self.0.pool).await?;
+        let passkey = assertion.still_enrolled(&mut tx).await?;
         self.check(&mut tx, op, "pending").await?;
         let now = self.now()?;
         let ends = now.checked_add(choice.duration).ok_or(Error::Refused)?;
@@ -105,9 +107,10 @@ impl Ledger<'_> {
             .execute(&mut *tx)
             .await?;
         sqlx::query("UPDATE proxy_operations SET phase='approved',changed=$1,passkey_id=$2,rule_id=$3 WHERE operation=$4")
-            .bind(now).bind(&key).bind(id.as_str()).bind(op.scope().operation.as_str())
+            .bind(now).bind(passkey.id()).bind(id.as_str()).bind(op.scope().operation.as_str())
             .execute(&mut *tx).await?;
-        self.record(tx, event(op, &outcome, Some(key))).await?;
+        let authorized = event(op, &outcome, Some(passkey.id().to_owned()));
+        self.record(tx, authorized).await?;
         Ok(true)
     }
 

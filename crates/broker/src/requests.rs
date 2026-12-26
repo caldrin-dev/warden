@@ -186,6 +186,12 @@ pub enum RequestError {
     /// The request is no longer pending.
     #[error("request already decided")]
     AlreadyDecided,
+    /// The passkey that authorised the change was removed before it was recorded.
+    #[error(
+        "this passkey was removed before what it approved was recorded, so nothing was \
+         changed; use a passkey that is still enrolled"
+    )]
+    PasskeyRemoved,
     /// The requesting agent is revoked (or does not exist).
     #[error("agent revoked")]
     AgentRevoked,

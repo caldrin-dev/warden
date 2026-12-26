@@ -87,7 +87,7 @@ impl<'a> Ledger<'a> {
     ) -> Result<Dispatch<'a>, Error> {
         op.verify(live, request, self.now()?)
             .map_err(|_| Error::Refused)?;
-        self.advance(op, "approved", "consumed", None).await?;
+        self.advance(op, "approved", "consumed").await?;
         Ok(Dispatch {
             ledger: self,
             op: op.clone(),

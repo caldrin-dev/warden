@@ -184,12 +184,12 @@ pub(super) async fn approve_finish(
     if let Some(refusal) = release::recheck(&state, &view).await {
         return refusal;
     }
-    let passkey_id = match state
+    let assertion = match state
         .passkeys
         .finish_approval(ceremony, &body.credential)
         .await
     {
-        Ok(passkey_id) => passkey_id,
+        Ok(assertion) => assertion,
         Err(e) => return passkey_error(&e),
     };
     let grant = match grant::build_grant(&state, &view, binding.window, now).await {
@@ -208,14 +208,7 @@ pub(super) async fn approve_finish(
     let extent = Extent::of(&view, binding.choice);
     if let Err(e) = state
         .requests
-        .mark_approved_to(
-            &token,
-            binding.window,
-            grant,
-            &passkey_id,
-            &replaces,
-            extent,
-        )
+        .mark_approved_to(&token, binding.window, grant, assertion, &replaces, extent)
         .await
     {
         return not_approved(&state, &token, binding.request_expires_at, e).await;

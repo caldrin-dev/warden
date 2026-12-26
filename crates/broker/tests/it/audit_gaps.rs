@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use ssh_key::Certificate;
 use warden_broker::agents;
-use warden_broker::approval::passkeys::{self, PasskeyError};
+use warden_broker::approval::passkeys::{self, Assertion, PasskeyError};
 use warden_broker::requests::{AuditOutcome, Clock as _, RequestError, RequestLimits, sha256_hex};
 use warden_broker::testkit::wait::{HANG, within_hang};
 use warden_broker::testkit::{
@@ -657,8 +657,9 @@ async fn approving_gives_the_write_lock_back_when_the_log_hangs() {
         }),
     };
     let requests = broker.state().requests.clone();
+    let assertion = Assertion::by_test_passkey(&broker.state().pool, "passkey").await;
     assert_lock_given_back(&broker, async move {
-        Box::pin(requests.mark_approved(&token, Window::M15, grant, "passkey", &[])).await
+        Box::pin(requests.mark_approved(&token, Window::M15, grant, assertion, &[])).await
     })
     .await;
     assert_eq!(row_count(&broker, "grants").await, 0);

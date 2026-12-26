@@ -7,7 +7,9 @@ use sqlx::Row as _;
 use warden_broker::requests::RequestError;
 use warden_broker_proto::{Id, RequestStatus, Window};
 
-use super::{agent, create_notified, grant_for, harness, pi_request, row_count, wait_for_waiter};
+use super::{
+    agent, assertion, create_notified, grant_for, harness, pi_request, row_count, wait_for_waiter,
+};
 
 // --- status -----------------------------------------------------------------
 
@@ -87,9 +89,9 @@ async fn mark_approved_is_single_use_and_returns_grant() {
 
     let (a, b) = tokio::join!(
         h.requests
-            .mark_approved(&token, Window::M15, grant.clone(), "pk1", &[]),
+            .mark_approved(&token, Window::M15, grant.clone(), assertion(&h).await, &[]),
         h.requests
-            .mark_approved(&token, Window::M15, other.clone(), "pk1", &[]),
+            .mark_approved(&token, Window::M15, other.clone(), assertion(&h).await, &[]),
     );
     let oks = [&a, &b].iter().filter(|r| r.is_ok()).count();
     assert_eq!(oks, 1, "{a:?} {b:?}");
@@ -121,7 +123,7 @@ async fn mark_approved_is_single_use_and_returns_grant() {
                 "unknown-token",
                 Window::M15,
                 grant_for(&h, Window::M15),
-                "pk1",
+                assertion(&h).await,
                 &[]
             )
             .await,
@@ -139,7 +141,7 @@ async fn mark_approved_rejects_grant_not_spanning_the_window() {
     for grant in [longer, shifted] {
         assert!(matches!(
             h.requests
-                .mark_approved(&token, Window::M15, grant, "pk1", &[])
+                .mark_approved(&token, Window::M15, grant, assertion(&h).await, &[])
                 .await,
             Err(RequestError::Internal(_))
         ));
@@ -161,7 +163,13 @@ async fn mark_approved_after_expiry_leaves_no_grant() {
     h.clock.advance(600);
     assert!(matches!(
         h.requests
-            .mark_approved(&token, Window::M30, grant_for(&h, Window::M30), "pk1", &[])
+            .mark_approved(
+                &token,
+                Window::M30,
+                grant_for(&h, Window::M30),
+                assertion(&h).await,
+                &[]
+            )
             .await,
         Err(RequestError::AlreadyDecided)
     ));
@@ -174,7 +182,7 @@ async fn revoke_grant_marks_request_revoked() {
     let (created, token) = create_notified(&h, "bot", pi_request()).await;
     let grant = grant_for(&h, Window::M30);
     h.requests
-        .mark_approved(&token, Window::M30, grant.clone(), "pk1", &[])
+        .mark_approved(&token, Window::M30, grant.clone(), assertion(&h).await, &[])
         .await
         .unwrap();
     h.requests

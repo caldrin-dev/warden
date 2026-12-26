@@ -4,6 +4,7 @@ use super::{CeremonyStarted, FinishApproval, done, json_error, pages, passkey_er
 use crate::{
     AppState,
     operation::{Error, Ledger, rules::Choice},
+    requests::RequestError,
 };
 use axum::{
     Json,
@@ -24,6 +25,7 @@ fn refused() -> Response {
 fn failed(error: Error) -> Response {
     match error {
         Error::Authentication(e) => passkey_error(&e),
+        Error::PasskeyRemoved => super::request_error(&RequestError::PasskeyRemoved),
         Error::Unavailable => super::backend_unavailable(&error),
         Error::Unconfirmed => super::unconfirmed(&error, "Reload this page to see whether it was."),
         _ => refused(),
@@ -154,19 +156,19 @@ pub(super) async fn finish_rule(
     let Ok(digest) = pattern.challenge(&review.op, &body.choice) else {
         return refused();
     };
-    let key = match state
+    let assertion = match state
         .passkeys
         .finish_automatic_rule(&body.ceremony, &digest, &body.credential)
         .await
     {
-        Ok(key) => key,
+        Ok(assertion) => assertion,
         Err(e) => return passkey_error(&e),
     };
     if review.live(&state).await.is_none() {
         return refused();
     }
     match Ledger::new(&state)
-        .save(&review.op, pattern, &body.choice, key)
+        .save(&review.op, pattern, &body.choice, assertion)
         .await
     {
         Ok(true) => done("Approved this operation and saved the rule."),

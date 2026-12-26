@@ -15,9 +15,9 @@ use super::grants::revoke_request_of;
 use super::revocation::{StoredEntries, commit_ending, end_access};
 use super::transition::detached;
 use super::{
-    AuditOutcome, RequestError, Requests, begin, begin_recorded, commit_recorded, over_by, parse,
-    sha256_hex,
+    AuditOutcome, RequestError, Requests, begin, commit_recorded, over_by, parse, sha256_hex,
 };
+use crate::approval::passkeys::{Assertion, Enrolled};
 use crate::audit::AuditEvent;
 use crate::audit::Log;
 
@@ -247,11 +247,11 @@ impl Requests {
     pub(crate) async fn enable_automatic_rules(
         &self,
         plan: RulePlan,
-        passkey_id: String,
+        assertion: Assertion,
     ) -> Result<(), RequestError> {
         let this = self.clone();
         detached(&self.background, async move {
-            this.enable_rules_now(&plan, &passkey_id).await
+            this.enable_rules_now(&plan, assertion).await
         })
         .await
     }
@@ -259,22 +259,23 @@ impl Requests {
     async fn enable_rules_now(
         &self,
         plan: &RulePlan,
-        passkey_id: &str,
+        assertion: Assertion,
     ) -> Result<(), RequestError> {
         let _change = self.recorded_change.lock().await;
-        let prepared = PreparedRules::new(plan, passkey_id)?;
+        let prepared = PreparedRules::new(plan)?;
 
-        let mut events: Vec<AuditEvent> = prepared.events().collect();
         // Reads the secret backend, so before the transaction, which checks the plan again.
         self.check_file_plan(plan).await?;
-        let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
+        let (mut tx, passkey, mut events) = assertion
+            .begin_recorded(&self.audit, &self.pool, |id| prepared.events(id).collect())
+            .await?;
         let now = self.clock.now();
         check_plan(&mut tx, plan, now).await?;
         let affected = match &plan.replacement {
             Some(previous) => end_rule_grants(&mut tx, &previous.id, now, &mut events).await?,
             None => Vec::new(),
         };
-        prepared.store(&mut tx, now).await?;
+        prepared.store(&mut tx, &passkey, now).await?;
         commit_recorded(&self.audit, tx, events).await?;
         self.end_rule_activity(affected);
         Ok(())
@@ -452,7 +453,6 @@ async fn check_plan(
 }
 
 struct RuleWrite {
-    event: AuditEvent,
     id: Id,
     revision: i64,
     scope: String,
@@ -461,15 +461,13 @@ struct RuleWrite {
 pub(super) struct PreparedRules<'a> {
     plan: &'a RulePlan,
     writes: Vec<RuleWrite>,
-    passkey_id: &'a str,
 }
 
 impl<'a> PreparedRules<'a> {
-    pub(super) fn new(plan: &'a RulePlan, passkey_id: &'a str) -> Result<Self, RequestError> {
+    pub(super) fn new(plan: &'a RulePlan) -> Result<Self, RequestError> {
         Ok(Self {
             plan,
-            writes: prepare_writes(plan, passkey_id)?,
-            passkey_id,
+            writes: prepare_writes(plan)?,
         })
     }
 
@@ -497,21 +495,30 @@ impl<'a> PreparedRules<'a> {
         Ok(())
     }
 
-    pub(super) fn events(&self) -> impl Iterator<Item = AuditEvent> + '_ {
-        self.writes.iter().map(|write| write.event.clone())
+    /// The entries for enabling the rules with passkey `passkey_id`.
+    pub(super) fn events(&self, passkey_id: &str) -> impl Iterator<Item = AuditEvent> {
+        self.writes
+            .iter()
+            .map(move |write| AuditEvent::AutomaticRuleEnabled {
+                rule_id: write.id.clone(),
+                revision: write.revision,
+                passkey_id: passkey_id.to_owned(),
+                scope: write.scope.clone(),
+            })
     }
 
     pub(super) async fn store(
         &self,
         conn: &mut PgConnection,
+        passkey: &Enrolled,
         now: i64,
     ) -> Result<(), RequestError> {
         check_plan(conn, self.plan, now).await?;
-        store_versions(conn, self.plan, &self.writes, self.passkey_id, now).await
+        store_versions(conn, self.plan, &self.writes, passkey, now).await
     }
 }
 
-fn prepare_writes(plan: &RulePlan, passkey_id: &str) -> Result<Vec<RuleWrite>, RequestError> {
+fn prepare_writes(plan: &RulePlan) -> Result<Vec<RuleWrite>, RequestError> {
     plan.scopes
         .iter()
         .map(|scope| {
@@ -526,14 +533,7 @@ fn prepare_writes(plan: &RulePlan, passkey_id: &str) -> Result<Vec<RuleWrite>, R
                 None => (Id::random(), 1),
             };
             let scope = serde_json::to_string(scope)?;
-            let event = AuditEvent::AutomaticRuleEnabled {
-                rule_id: id.clone(),
-                revision,
-                passkey_id: passkey_id.to_owned(),
-                scope: scope.clone(),
-            };
             Ok(RuleWrite {
-                event,
                 id,
                 revision,
                 scope,
@@ -546,7 +546,7 @@ async fn store_versions(
     conn: &mut PgConnection,
     plan: &RulePlan,
     prepared: &[RuleWrite],
-    passkey_id: &str,
+    passkey: &Enrolled,
     now: i64,
 ) -> Result<(), RequestError> {
     for (scope, write) in plan.scopes.iter().zip(prepared) {
@@ -574,7 +574,7 @@ async fn store_versions(
         .bind(write.id.as_str())
         .bind(write.revision)
         .bind(&write.scope)
-        .bind(passkey_id)
+        .bind(passkey.id())
         .bind(now)
         .execute(&mut *conn)
         .await?;

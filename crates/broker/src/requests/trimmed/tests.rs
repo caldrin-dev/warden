@@ -5,6 +5,7 @@ use warden_broker_proto::Window;
 use warden_broker_proto::github_permissions::GrantedPermissions;
 
 use super::*;
+use crate::approval::passkeys::Assertion;
 use crate::requests::github_overlap::end_overlapping;
 use crate::requests::{Clock as _, ScopedRepository, begin};
 use crate::testkit::{TestBroker, github_app_key};
@@ -73,6 +74,10 @@ fn part(repositories: &[u64], permissions: &[&str]) -> Extent {
     })
 }
 
+async fn assertion(broker: &TestBroker) -> Assertion {
+    Assertion::by_test_passkey(&broker.state().pool, "passkey").await
+}
+
 #[tokio::test]
 async fn a_grant_that_is_not_what_was_approved_is_never_stored() {
     const FULL: &str = "contents:write,issues:write,metadata:read,pull_requests:write";
@@ -134,7 +139,14 @@ async fn a_grant_that_is_not_what_was_approved_is_never_stored() {
     ] {
         let grant = grant(&broker, ids, permissions);
         let got = requests
-            .mark_approved_to(&token, Window::H1, grant, "passkey", &[], extent)
+            .mark_approved_to(
+                &token,
+                Window::H1,
+                grant,
+                assertion(&broker).await,
+                &[],
+                extent,
+            )
             .await;
         assert!(
             matches!(got, Err(RequestError::Corrupt(_))),
@@ -161,7 +173,7 @@ async fn a_grant_that_is_not_what_was_approved_is_never_stored() {
             &token,
             Window::H1,
             grant,
-            "passkey",
+            assertion(&broker).await,
             &[],
             part(&[1], contents),
         )
@@ -182,7 +194,14 @@ async fn a_grant_damaged_before_the_approval_commits_is_not_ended() {
     let kept = part(&[1], &["contents:write"]);
     let expected = [held.grant_id.clone()];
     requests
-        .mark_approved_to(&token, Window::H1, held, "passkey", &[], kept)
+        .mark_approved_to(
+            &token,
+            Window::H1,
+            held,
+            assertion(&broker).await,
+            &[],
+            kept,
+        )
         .await
         .unwrap();
     let agent = "bot".parse().unwrap();
@@ -226,7 +245,7 @@ async fn a_repository_is_never_left_out_for_a_client_that_does_not_accept_it() {
             &token,
             Window::H1,
             grant(&broker, &[1], "contents:write"),
-            "passkey",
+            assertion(&broker).await,
             &[],
             part(&[1], &["contents:write"]),
         )

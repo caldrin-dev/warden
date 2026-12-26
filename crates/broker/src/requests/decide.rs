@@ -16,10 +16,10 @@ use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::trimmed::{self, Checked, Extent};
 use super::{
-    AuditOutcome, PendingView, RequestError, Requests, Scope, begin, begin_recorded,
-    commit_recorded, github_extras_of, github_overlap, over_by, parse, release_approval, renewal,
-    sha256_hex,
+    AuditOutcome, PendingView, RequestError, Requests, Scope, begin, commit_recorded,
+    github_extras_of, github_overlap, over_by, parse, release_approval, renewal, sha256_hex,
 };
+use crate::approval::passkeys::Assertion;
 use crate::audit::AuditEvent;
 use crate::audit::Log;
 use crate::ssh_ca;
@@ -300,7 +300,8 @@ impl Requests {
     /// # Errors
     /// [`RequestError::NotFound`] for an unknown token;
     /// [`RequestError::AlreadyDecided`] if the request is no longer pending,
-    /// has expired or its agent was revoked; [`RequestError::Audit`] if an
+    /// has expired or its agent was revoked; [`RequestError::PasskeyRemoved`] if the
+    /// passkey of `assertion` is not enrolled any more; [`RequestError::Audit`] if an
     /// entry could not be written; [`RequestError::ReplacedChanged`] if the GitHub
     /// token grants this approval ends are not exactly `replaces`, the ones the
     /// owner's page showed and the passkey was bound to, or [`RequestError::Rejected`]
@@ -311,10 +312,10 @@ impl Requests {
         token: &str,
         window: Window,
         grant: GrantView,
-        passkey_id: &str,
+        assertion: Assertion,
         replaces: &[Id],
     ) -> Result<(), RequestError> {
-        self.mark_approved_to(token, window, grant, passkey_id, replaces, Extent::Whole)
+        self.mark_approved_to(token, window, grant, assertion, replaces, Extent::Whole)
             .await
     }
 
@@ -326,15 +327,15 @@ impl Requests {
         token: &str,
         window: Window,
         grant: GrantView,
-        passkey_id: &str,
+        assertion: Assertion,
         replaces: &[Id],
         extent: Extent,
     ) -> Result<(), RequestError> {
         let this = self.clone();
-        let (token, passkey_id) = (token.to_owned(), passkey_id.to_owned());
+        let token = token.to_owned();
         let replaces = replaces.to_vec();
         detached(&self.background, async move {
-            this.mark_approved_now(&token, window, grant, &passkey_id, &replaces, &extent)
+            this.mark_approved_now(&token, window, grant, assertion, &replaces, &extent)
                 .await
         })
         .await
@@ -345,7 +346,7 @@ impl Requests {
         token: &str,
         window: Window,
         grant: GrantView,
-        passkey_id: &str,
+        assertion: Assertion,
         replaces: &[Id],
         extent: &Extent,
     ) -> Result<(), RequestError> {
@@ -380,27 +381,28 @@ impl Requests {
         let agent: AgentName = parse(&row, "agent")?;
         let view = serde_json::to_string(&grant)?;
         let checked = self.check_extent(&id, &grant, extent).await?;
-        let approved = approved_event(&id, &grant, passkey_id, window_secs, checked.as_ref());
         let renews = renewal::replaced_kind(&grant.access);
-        let mut events = self
-            .approval_events(&agent, &grant, renews, approved)
-            .await?;
-        let ending = ended_by(&events);
+        let effects = self.approval_effects(&agent, &grant, renews).await?;
+        let ending = ended_by(&effects);
         // What the owner saw must be what ends: the digest bound `replaces`, and a
         // grant approved since then changes the answer. Only the page of a GitHub
         // token request lists them.
         if matches!(grant.access, GrantAccess::GithubToken(_)) && !same_ids(&ending, replaces) {
             return Err(RequestError::ReplacedChanged);
         }
-        let prepared = extent
-            .rules()
-            .map(|plan| PreparedRules::new(plan, passkey_id))
-            .transpose()?;
-        if let Some(prepared) = &prepared {
-            events.extend(prepared.events());
-        }
+        let prepared = extent.rules().map(PreparedRules::new).transpose()?;
+        let entries = |passkey_id: &str| {
+            let approved = approved_event(&id, &grant, passkey_id, window_secs, checked.as_ref());
+            let rules = prepared.iter().flat_map(|rules| rules.events(passkey_id));
+            std::iter::once(approved)
+                .chain(effects)
+                .chain(rules)
+                .collect()
+        };
 
-        let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
+        let (mut tx, passkey, events) = assertion
+            .begin_recorded(&self.audit, &self.pool, entries)
+            .await?;
         // The time again: waiting for the lock may have taken long. The token again
         // too: a link that was replaced approves nothing.
         let approved = sqlx::query(
@@ -437,7 +439,7 @@ impl Requests {
             .end_replaced(&mut tx, &agent, &grant, renews, &ending)
             .await?;
         if let Some(prepared) = &prepared {
-            prepared.store(&mut tx, self.clock.now()).await?;
+            prepared.store(&mut tx, &passkey, self.clock.now()).await?;
             // Removing this rule should also end the grant the owner
             // approved alongside it. The original approval token hash
             // distinguishes this passkey decision from later matches.
@@ -489,16 +491,15 @@ impl Requests {
         }
     }
 
-    /// The entries written with an approval, `approved` first, one `grant_revoked` for
+    /// The entries written after the `approved` one of an approval, one `grant_revoked` for
     /// each grant it ends among them.
-    async fn approval_events(
+    async fn approval_effects(
         &self,
         agent: &AgentName,
         grant: &GrantView,
         renews: Option<&'static str>,
-        approved: AuditEvent,
     ) -> Result<Vec<AuditEvent>, RequestError> {
-        let mut events = vec![approved];
+        let mut events = Vec::new();
         if matches!(grant.access, GrantAccess::Ssh(_)) {
             events.push(AuditEvent::CertIssued {
                 key_id: ssh_ca::key_id(agent, &grant.grant_id),
@@ -726,6 +727,7 @@ mod tests {
 
     use warden_broker_proto::{GrantAccess, GrantView, Id, SshGrant, Window};
 
+    use crate::approval::passkeys::Assertion;
     use crate::requests::{Clock as _, Extent, RequestError};
     use crate::testkit::TestBroker;
 
@@ -758,7 +760,7 @@ mod tests {
             &token,
             Window::M15,
             grant,
-            "passkey",
+            Assertion::by_test_passkey(&broker.state().pool, "passkey").await,
             &[],
             &Extent::Whole
         ));

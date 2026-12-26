@@ -15,6 +15,7 @@ mod device;
     reason = "a change is prepared, then refused something, and only then made"
 )]
 mod recorded;
+mod removed_passkey;
 mod streaming;
 mod unconfirmed;
 
