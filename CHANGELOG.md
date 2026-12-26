@@ -22,6 +22,10 @@ regularly to somewhere those administrators cannot change.
 - **Breaking:** the server and `doctor` refuse to run while `WARDEN_DB_PATH`,
   `WARDEN_AUDIT_PATH`, `WARDEN_AUDIENCE_PATH` or `WARDEN_RELAY_HOST_KEY_PATH` is set, and
   name [what replaces it](docs/configuration.md#settings-that-are-gone).
+- **Breaking:** the image has no `/data` directory and declares no volume, and its user can
+  write nothing in it: `/tmp`, `/var/tmp`, `/var/lock` and `/home/nonroot` are read-only too.
+  CI refuses an image with a file or directory that its user could write, and
+  `scripts/test-image-serving.sh` checks that the image serves with nothing writable.
 - **Breaking:** the audit log is in PostgreSQL, one row per entry. Apply migration 0008, move
   the old log with `warden-server audit import FILE`, then apply migration 0009, which
   refuses to run on a log that was not imported. Without 0008 or 0009 the broker does not
@@ -85,6 +89,16 @@ regularly to somewhere those administrators cannot change.
   connection to the database died silently. Before, that lasted until a restart by hand.
   Run warden under a [supervisor that starts it again](docs/deployment.md#what-restarts-warden),
   as the Compose file and the systemd unit do.
+
+### Added
+
+- `warden-server doctor` has two new checks. `audit.access` fails when the server's database
+  role could change or delete an audit entry, or lacks a documented grant on the audit log's
+  tables, and names the statements that repair it. It also fails when the role could create
+  something in the state schema, or a trigger on any table of the state or catalog schema, or
+  owns one of these, because that would run with the rights of the schema's owner. A server that logs in as a superuser or as the schema owner
+  fails it: [give it a role of its own](docs/postgres.md#isolation-and-provisioning).
+  `audit.size` shows how much space the log takes and how many entries it has.
 
 ## [0.35.0] - 2026-12-25
 

@@ -27,6 +27,54 @@ pub async fn new_database(path: &Path) -> PgPool {
     pool
 }
 
+/// Create a role for the server, with the grants that `docs/postgres.md` gives it on the
+/// database `pool`, whose user is an administrator. Returns its name.
+///
+/// # Panics
+/// As for [`grant_documented`].
+pub async fn service_role(pool: &PgPool) -> String {
+    let schema = state_schema(pool).await;
+    let role = format!("run_{schema}");
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN")))
+        .execute(pool)
+        .await
+        .expect("create the service role");
+    grant_documented(pool, &role).await;
+    role
+}
+
+async fn state_schema(pool: &PgPool) -> String {
+    sqlx::query_scalar("SELECT current_schema()::text")
+        .fetch_one(pool)
+        .await
+        .expect("the state schema")
+}
+
+/// Give `role` the grants that `docs/postgres.md` gives the server's role on the database
+/// `pool`, whose user is an administrator.
+///
+/// # Panics
+/// If the document no longer has the grants, or they fail.
+pub async fn grant_documented(pool: &PgPool, role: &str) {
+    const FIRST: &str = "GRANT USAGE ON SCHEMA warden TO run_warden;";
+    let document = include_str!("../../../../docs/postgres.md");
+    let from = document.find(FIRST).expect("the documented grants");
+    let (grants, _) = document[from..].split_once("```").expect("their end");
+    let schema = state_schema(pool).await;
+    let grants = grants
+        .replace("run_warden", role)
+        .replace("SCHEMA warden ", &format!("SCHEMA {schema} "))
+        .replace(" warden.", &format!(" {schema}."));
+    // Tests share the catalog schema, whose grants cannot change twice at once.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('service_role', 0)); \
+         {grants} COMMIT;"
+    )))
+    .execute(pool)
+    .await
+    .expect("grant what the document says");
+}
+
 /// Take every connection that `pool` has made, so that the next one it gives is new. It
 /// takes back a connection that was in use only some time after that was dropped, and would
 /// otherwise make another one here.

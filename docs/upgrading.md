@@ -147,7 +147,7 @@ not the database of this volume.
 psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -c "SET search_path TO $schema" -f 0008_audit_entries.sql \
   -c "GRANT SELECT, INSERT ON audit_entries TO $runtime" \
-  -c "REVOKE UPDATE, DELETE, TRUNCATE ON audit_entries FROM $runtime"
+  -c "REVOKE UPDATE, DELETE, TRUNCATE, TRIGGER ON audit_entries FROM $runtime"
 ```
 
 **5. Import the audit log**, as the schema owner, with the **new** release:

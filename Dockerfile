@@ -30,19 +30,18 @@ COPY crates ./crates
 RUN cargo clean --release -p warden-broker -p warden-broker-proto \
     && cargo build --release --locked -p warden-broker \
     && install -D target/release/warden-server /out/warden-server
-# Data directory for the database and audit log, owned by the runtime user.
-RUN install -d -o 65532 -g 65532 -m 0700 /out/data
+# The base image has four directories that warden's user could write. warden writes no
+# file, so these take their place, read-only (.github/scripts/image_files.py checks).
+RUN install -d -m 0555 /out/root/tmp /out/root/var/tmp /out/root/var/lock /out/root/home/nonroot
 
 # Runtime: distroless, no shell, non-root (uid 65532), pinned by digest.
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 COPY --from=builder /out/warden-server /warden-server
 # The attribution the wordlist's licence asks for travels with the binary.
 COPY NOTICE /NOTICE
-# COPY of a directory copies what is in it, and makes the destination with the
-# default mode 0755 whatever the source's: only --chmod sets /data's own mode.
-# A new named or anonymous volume takes this mode and owner from the image.
-COPY --from=builder --chown=65532:65532 --chmod=0700 /out/data /data
-VOLUME ["/data"]
+# COPY gives a directory below the one it copies that directory's owner and mode, also
+# over one that is there. It would not for the directory it copies itself.
+COPY --from=builder /out/root /
 USER nonroot
 # There is no shell or curl in this image, so there is no HEALTHCHECK here:
 # configure the orchestrator to run `/warden-server healthcheck` instead.
