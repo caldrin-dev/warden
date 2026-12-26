@@ -9,20 +9,43 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::sync::{Mutex, OwnedMutexGuard, TryLockError, watch};
+use tokio::task::JoinHandle;
 
 use super::Requests;
+use super::expiry::sweep_loop;
 use crate::limit::Limit;
 
-/// Longest watched work may go without moving, in milliseconds. More than any one step takes
-/// on a database that still answers. The longest is a change that ends access: 15 s to
-/// begin, 10 s for a statement, 2 s for each audit entry and 32 s for the commit, and all of
-/// that once more without the log. A change under the lock is one transaction like that
-/// and some short reads. Neither the secret backend nor GitHub is asked under it.
-pub(crate) static STUCK_AFTER_MS: Limit = Limit::new(180_000);
+/// Longest watched work may go without moving, in milliseconds.
+///
+/// Far above any work on a database that answers, and not a sum of its limits. A statement
+/// waits 30 s at most for a connection, and `PostgreSQL` ends it after 30 s, or after 10 s
+/// of waiting for a lock (`store::open_serving`). A transaction begins within 15 s, and its
+/// last statement and commit take 42 s at most. Work makes a few of these without a sign of
+/// progress, or many that take milliseconds each, so nearly all of them would have to take
+/// all of their time, and still succeed. Neither the secret backend nor GitHub is asked
+/// under the lock.
+///
+/// One case can exceed it: `PostgreSQL` does not end a commit that waits for a synchronous
+/// standby. While none answers, nothing can be written, and a restart does not help.
+pub(crate) static STUCK_AFTER_MS: Limit = Limit::new(600_000);
 
 /// How many checks in a row must find the same step under way. Checks are counted, and not
 /// the time, so that a process that was frozen or a computer that slept counts as one.
-const CHECKS: u32 = 36;
+const CHECKS: u32 = 60;
+
+/// Longest the exit waits for what is held in memory to be written, which gives up by
+/// itself a little earlier: after [`super::revocation::WRITE_WAIT`].
+const FLUSH_WAIT: Duration = Duration::from_secs(3);
+
+/// Have `flush` run for [`FLUSH_WAIT`] at most. It cannot keep the process from ending, not
+/// even by a panic.
+async fn before_exit(flush: impl Future<Output = ()> + Send + 'static) {
+    match tokio::time::timeout(FLUSH_WAIT, tokio::spawn(flush)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::error!(%error, "writing what was held in memory broke off"),
+        Err(_) => tracing::error!("what was held in memory was not written in time"),
+    }
+}
 
 /// Work that one task at a time does.
 pub(super) struct Work {
@@ -42,7 +65,18 @@ impl Work {
     /// The work is under way until the result is dropped.
     pub(super) fn begin(self: &Arc<Self>) -> UnderWay {
         self.step.fetch_add(1, Ordering::Relaxed);
-        UnderWay(Arc::clone(self))
+        UnderWay {
+            work: Arc::clone(self),
+            stays_after_panic: false,
+        }
+    }
+
+    /// As [`Work::begin`], for work that nobody takes up again after a panic: it then stays
+    /// under way, and never moves.
+    pub(super) fn begin_or_break_off(self: &Arc<Self>) -> UnderWay {
+        let mut under_way = self.begin();
+        under_way.stays_after_panic = true;
+        under_way
     }
 
     /// Whoever does the work, if anyone, got further.
@@ -56,17 +90,40 @@ impl Work {
     }
 }
 
-pub(super) struct UnderWay(Arc<Work>);
+pub(super) struct UnderWay {
+    work: Arc<Work>,
+    stays_after_panic: bool,
+}
 
 impl UnderWay {
     pub(super) fn moved(&self) {
-        self.0.moved();
+        self.work.moved();
+    }
+
+    /// Wait for `turn`, which others have before this work. Each of them has limits of its
+    /// own, but there can be many, so the work does not count as under way meanwhile.
+    pub(super) async fn wait_for<T>(&self, turn: impl Future<Output = T>) -> T {
+        self.work.step.fetch_add(1, Ordering::Relaxed);
+        let _waiting = Waiting(&self.work);
+        turn.await
     }
 }
 
 impl Drop for UnderWay {
     fn drop(&mut self) {
-        self.0.step.fetch_add(1, Ordering::Relaxed);
+        if self.stays_after_panic && std::thread::panicking() {
+            return;
+        }
+        self.work.step.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The work is under way again, at the step where it was, once this is dropped.
+struct Waiting<'a>(&'a Work);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.step.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -102,6 +159,7 @@ impl WatchedLock {
 
     fn held(&self, lock: OwnedMutexGuard<()>) -> Held {
         Held {
+            // It ends after a panic too: the lock is free again then.
             work: self.work.begin(),
             _lock: lock,
         }
@@ -135,26 +193,42 @@ impl Requests {
         self.recorded_change.work.moved();
     }
 
+    /// Sweep every `every` until `stop` changes, on the task that this returns. `exit`,
+    /// which ends the process, is called once the sweep, a change that gives access or the
+    /// writing of the waiting entries is stuck.
+    pub fn start_sweeping(
+        &self,
+        every: Duration,
+        stop: &watch::Receiver<bool>,
+        exit: impl FnOnce() + Send + 'static,
+    ) -> JoinHandle<()> {
+        let (watched, stop_watching) = (self.clone(), stop.clone());
+        tokio::spawn(async move { watched.watch(stop_watching, exit).await });
+        tokio::spawn(sweep_loop(self.clone(), every, stop.clone()))
+    }
+
     /// Call `give_up`, which ends the process, once the sweep, a change that gives access or
-    /// the writing of the waiting entries is stuck. Returns when `stop` changes: a stop has
-    /// a time limit of its own.
-    pub async fn watch(&self, mut stop: watch::Receiver<bool>, give_up: impl FnOnce()) {
+    /// the writing of the waiting entries is stuck. What is held in memory is written first,
+    /// if that works within [`FLUSH_WAIT`]. Returns when `stop` changes: a stop has a time
+    /// limit of its own.
+    async fn watch(&self, mut stop: watch::Receiver<bool>, give_up: impl FnOnce()) {
         let works = [
             &*self.sweeping,
             &*self.recorded_change.work,
             &*self.entry_writer.work,
         ];
-        tokio::select! {
-            what = stuck(works) => {
-                tracing::error!(
-                    stuck = what,
-                    "no progress for {} s: a connection to the database may have died; exiting, to be started again",
-                    Duration::from_millis(STUCK_AFTER_MS.get()).as_secs()
-                );
-                give_up();
-            }
-            _ = stop.changed() => {}
-        }
+        let what = tokio::select! {
+            what = stuck(works) => what,
+            _ = stop.changed() => return,
+        };
+        tracing::error!(
+            stuck = what,
+            "no progress for {} s: a connection to the database may have died; exiting, to be started again",
+            Duration::from_millis(STUCK_AFTER_MS.get()).as_secs()
+        );
+        let this = self.clone();
+        before_exit(async move { this.flush_held_at_shutdown().await }).await;
+        give_up();
     }
 }
 

@@ -189,7 +189,7 @@ pub async fn sweep_with_step(
     .await;
 }
 
-async fn sweep_with_clock(
+pub(super) async fn sweep_with_clock(
     requests: Requests,
     every: Duration,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
@@ -203,7 +203,7 @@ async fn sweep_with_clock(
         tokio::select! {
             _ = ticker.tick() => {
                 // Say after each step that it is over: see `Requests::watch`.
-                let sweep = requests.sweeping.begin();
+                let sweep = requests.sweeping.begin_or_break_off();
                 requests.device_tokens.sweep(requests.clock.now()).await;
                 if let Err(e) = requests.sync_github_file().await {
                     tracing::error!(error = %e, "GitHub file reconciliation failed");

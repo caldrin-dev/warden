@@ -287,7 +287,8 @@ async fn write_waiting(
             };
             // An unusable clock can date no entry.
             clock.usable_now().ok_or(AuditError::Clock)?;
-            let moved = audit.move_waiting(id, event, took_effect_at, Arc::clone(clock));
+            let turn = writing.wait_for(audit.turn_for(&event)).await;
+            let moved = audit.move_waiting(turn, id, event, took_effect_at, Arc::clone(clock));
             match moved.await {
                 Ok(()) => {}
                 Err(e @ AuditError::EntryTooLarge { .. }) => {

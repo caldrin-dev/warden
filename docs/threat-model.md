@@ -405,9 +405,9 @@ the changes it records, so a change and its entries are committed together.
   nothing is changed and the caller gets an error. If the database does not confirm the
   commit, the change and its entries are both there or both absent, and the caller is told
   to look. If one connection to the database dies silently in the middle of an approval, warden
-  can wait on it, as it sets no limit of its own on most statements. Further requests and
-  approvals then wait too, for about 3 minutes: the server then writes an error that says what
-  is stuck and exits, which cuts the calls and relay sessions under way, and its
+  can wait on it: the limits on its statements are PostgreSQL's, whose answer is lost too.
+  Further requests and approvals then wait too, for about 10 minutes: the server then writes an
+  error that says what is stuck and exits, which cuts the calls and relay sessions under way, and its
   [supervisor](deployment.md#what-restarts-warden) starts it again. Without one, warden stays
   down. Revocations do not take that lock, and the database lets go of its own after 10 s. The
   same limit covers each step of the periodic sweep and the writing of the entries that wait.
@@ -506,7 +506,8 @@ the changes it records, so a change and its entries are committed together.
         stores it to wait, but does not confirm that, the server also keeps it in memory,
         and both are written later. An entry whose commit to the log itself was not confirmed is
         looked up first, and is not written again.
-    - A server that is stopped tries once more, for 2 s at most. What is still in memory
+    - A server that is stopped tries once more, for 2 s at most, and so does one that exits
+        because its work is stuck. What is still in memory
         then, or at a crash, is only in the server log. A session's end is missing after a
         crash too; its `relay_session_started` is still there.
     - The answer of a proxied call is withheld if its end is neither in the log nor in the
