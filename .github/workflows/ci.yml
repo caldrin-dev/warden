@@ -48,11 +48,22 @@ jobs:
       # action saves nothing, so a stale entry would stay until Cargo.lock changes:
       # `key` adds what the build depends on and the action does not see (it hashes
       # each workspace member's parsed manifest, never the root virtual manifest,
-      # where `[profile.*]` and `[workspace.dependencies]` live).
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # where `[profile.*]` and `[workspace.dependencies]` live). Warden's own version
+      # is left out: its crates are never cached, and each release would cost every
+      # job its cache.
+      - &cache-hash
+        name: Hash what the cache depends on
+        id: manifest
+        shell: bash
+        run: |
+          hash=$(sed -E 's/^(version = |warden-.*version = )"[^"]*"/\1/' Cargo.toml \
+            | cat - rust-toolchain.toml | sha256sum | cut -d ' ' -f 1)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+      - &cargo-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: ${{ hashFiles('Cargo.toml', 'rust-toolchain.toml') }}
+          key: ${{ steps.manifest.outputs.hash }}
       # The checks themselves are listed in the script, for CI and local runs alike.
       - name: Run the lint checks
         run: scripts/gate.sh lint
@@ -62,6 +73,11 @@ jobs:
     # The budgets are listed in docs/ci-budgets.md: a change that needs more raises
     # them there, with the owner's agreement. This job and lint run in parallel.
     timeout-minutes: 8
+    env:
+      # No test reads debug info, nor does the place of a panic come from it, and
+      # building without it is faster. A run with no cache has to fit the limit too:
+      # one that is stopped saves no cache for the next.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,16 +87,8 @@ jobs:
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
           scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
           rustup default 1.100.1
-      # Only main writes the cache, so pull requests cannot evict main's entries
-      # or plant one that main would read; they restore main's. On an exact hit the
-      # action saves nothing, so a stale entry would stay until Cargo.lock changes:
-      # `key` adds what the build depends on and the action does not see (it hashes
-      # each workspace member's parsed manifest, never the root virtual manifest,
-      # where `[profile.*]` and `[workspace.dependencies]` live).
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: ${{ hashFiles('Cargo.toml', 'rust-toolchain.toml') }}
+      - *cache-hash
+      - *cargo-cache
       # A prebuilt binary, checked against the hash in the action's manifest at this
       # commit, and nothing else: no fallback to building or another source.
       - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
@@ -151,24 +159,8 @@ jobs:
         run: |
           scripts/rustup-retry.sh toolchain install
           scripts/rustup-retry.sh component add llvm-tools
-      # Only main writes the cache, so pull requests cannot evict main's entries
-      # or plant one that main would read; they restore main's. `key` adds what the
-      # build depends on and the action does not hash (it sees only the dependencies
-      # of each Cargo.toml, not its profiles), so that a stale entry is replaced
-      # rather than kept until Cargo.lock changes. Warden's own version is left out:
-      # its crates are never cached, and a release would cost this job, the slowest to
-      # build, its cache.
-      - name: Hash what the cache depends on
-        id: manifest
-        shell: bash
-        run: |
-          hash=$(sed -E 's/^(version = |warden-.*version = )"[^"]*"/\1/' Cargo.toml \
-            | cat - rust-toolchain.toml | sha256sum | cut -d ' ' -f 1)
-          echo "hash=$hash" >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: ${{ steps.manifest.outputs.hash }}
+      - *cache-hash
+      - *cargo-cache
       # Prebuilt binaries, checked against the hashes in the action's manifest at this
       # commit, and nothing else: no fallback to building or another source. Dependabot
       # does not see these versions: raise them by hand, to releases at least 7 days old.
