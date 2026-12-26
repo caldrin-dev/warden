@@ -1,5 +1,6 @@
 //! Use the same PostgreSQL initialization as a new broker.
-use sqlx::PgPool;
+use sqlx::pool::PoolConnection;
+use sqlx::{PgPool, Postgres};
 use std::path::Path;
 
 /// Create a private test schema, and the file at `path` that names its deployment.
@@ -72,6 +73,22 @@ pub async fn grant_documented(pool: &PgPool, role: &str) {
     .execute(pool)
     .await
     .expect("grant what the document says");
+}
+
+/// Take every connection that `pool` has made, so that the next one it gives is new. It
+/// takes back a connection that was in use only some time after that was dropped, and would
+/// otherwise make another one here.
+///
+/// # Panics
+/// If a connection stays in use, or none can be taken.
+pub async fn hold_all(pool: &PgPool) -> Vec<PoolConnection<Postgres>> {
+    let made = || usize::try_from(pool.size()).expect("a small number");
+    crate::test_wait::until("no connection is in use", || pool.num_idle() == made()).await;
+    let mut held = Vec::new();
+    for _ in 0..made() {
+        held.push(pool.acquire().await.expect("take a connection"));
+    }
+    held
 }
 
 /// Leave a new database at `path` for a program to open, as a server that has
