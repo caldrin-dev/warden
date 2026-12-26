@@ -645,6 +645,20 @@ async fn set_key_is_not_made_when_the_audit_fails() {
         Err(AgentError::Audit(_))
     ));
 
+    // Nor beside a writer that holds the database.
+    warden_broker::testkit::repair_audit_log(&pool).await;
+    let writing = warden_broker::testkit::hold_write_lock(&pool).await;
+    for late in [
+        agents::set_key_audited(&pool, &audit, &name("bot"), &key).await,
+        agents::add_key_audited(&pool, &audit, &name("new"), &key).await,
+    ] {
+        assert!(
+            matches!(late, Err(AgentError::Audit(audit::AuditError::LockTimeout))),
+            "{late:?}"
+        );
+    }
+    writing.rollback().await.unwrap();
+
     // The bearer key still works and no agent was created.
     assert_eq!(
         agents::authenticate(&pool, bearer.expose()).await.unwrap(),

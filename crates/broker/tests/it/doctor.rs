@@ -313,12 +313,28 @@ async fn doctor_changes_no_data_and_sends_nothing_without_the_flag() {
     let dir = deployment.dir.path();
     let files = ["warden.db", "audience"];
     let before = files.map(|name| content(dir, name));
+    let pool = store::open(&dir.join("warden.db")).await.unwrap();
+    let audit = AuditLog::open(&pool).await.unwrap();
+    let entry = AuditEvent::Denied { id: Id::random() };
+    audit.append(entry).await.unwrap();
+    // Also what a doctor that repairs would change: the last entry is not the one recorded.
+    warden_broker::testkit::break_audit_log(&pool).await;
+    let log = async || {
+        let head: (i64, String) = sqlx::query_as("SELECT seq, hash FROM audit_head")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        (warden_broker::testkit::audit_text(&pool).await, head)
+    };
+    let log_before = log().await;
     let output = deployment.command().arg("doctor").output().unwrap();
     let text = stdout(&output);
     assert_eq!(output.status.code(), Some(1), "{text}");
     assert!(line_of(&text, "passkey").starts_with("FAIL"), "{text}");
+    assert!(line_of(&text, "audit.log").starts_with("FAIL"), "{text}");
     assert!(text.contains("sent no notification"), "{text}");
     assert_eq!(files.map(|name| content(dir, name)), before);
+    assert_eq!(log().await, log_before);
     let requests = deployment.connect.received_requests().await.unwrap();
     assert!(
         requests.iter().all(|r| r.method.as_str() == "GET"),
