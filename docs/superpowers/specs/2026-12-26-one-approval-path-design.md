@@ -158,6 +158,31 @@ still takes one of the agent's 10 new requests per 10 minutes.
   the page warns above an hour. A limit that the operator set on a secret still applies: that is the
   owner's own choice.
 
+### Asking ahead
+
+An agent that knows what its task needs can check and ask before it starts, while the owner is there
+(owner's idea). It then does not stop in the middle of the night.
+
+- **Permissions, not calls.** What is asked ahead is a type of permission, in the same terms as a rule: push to a
+  repository, deploy a job in a namespace, SSH as a user on a target, methods under an API path.
+  `Access` gains `Permission` for operations. The other kinds can already be requested ahead.
+- **Check.** `POST /v1/permissions/check` takes a list and how long each is needed. For each it answers
+  allowed until a time, waiting for the owner, needs approval, or impossible with the reason. A permission that ends
+  before the asked time counts as needing approval. It only reads: no notification, no place in the
+  limits, no reserved access. An agent learns only about itself.
+- **Request.** `POST /v1/permissions/request` takes the same list and requests what is missing. Each is an ordinary
+  request with its own row, decision and History entry. They share a set ID, ring the owner once, and take one place in the limits.
+  At most 20 in a set. **[call]**
+- **The owner's page** lists the set. Each entry has its own warning, duration, and approve, always approve or leave out. One
+  passkey approves the chosen ones, and commits to exactly those. What is left out is denied. **[call]**
+- Approving a permission for operations for a time makes an ordinary rule with that end date. "Always" makes one without. A live
+  operation gets the same three choices: once, for a time, always.
+- **CLI.** `warden check` and `warden request` take the same words, or a JSON file with the list. `check` exits 0 only if all
+  is allowed for the asked time. `warden prime` tells agents to do this at the start of long work.
+- A set waits like any request and also ends when nobody listens.
+- A permission can still end or be revoked before it is used. The check is a snapshot, and says so.
+- `docs/design/advance-approval.md` proposed something narrower with fixed caps. It is removed.
+
 ### Limits
 
 - The order is: find the rule's slot (database only), charge the rule's daily number, then read the
@@ -222,6 +247,9 @@ Nomad calls ask every time until the third lands.
 4. `warden-49bn.3` The daily number per rule, and releasing finished reviews.
 5. `warden-49bn.4` Say why "Always approve…" is missing.
 6. `warden-49bn.5` From refusing to informing, broker and CLI.
+7. `warden-49bn.17` Asking ahead.
+
+The removal of other opinionated limits (owner's decision) is in the epic's other beads, from an inventory of the code.
 
 Then one release and the broker upgrade, after 0.36.0.
 
