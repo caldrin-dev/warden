@@ -27,7 +27,37 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Only a tag can reuse a completed main check. No files, caches or
+  # attestations cross runs. The release builds every artifact from scratch.
+  main-ci:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      checked: ${{ steps.main.outputs.checked }}
+    steps:
+      - id: main
+        name: Check whether main already tested this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if result=$(gh run list --workflow ci.yml --branch main --event push \
+              --commit "$GITHUB_SHA" --limit 1 --json headSha,conclusion \
+              --jq '.[0] | [.headSha, .conclusion] | join(" ")') &&
+              [[ "$result" == "$GITHUB_SHA success" ]]; then
+            echo "checked=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No successful main run confirmed. Running the complete CI suite."
+          fi
+
   lint:
+    needs: main-ci
+    if: &run-checks >-
+      !cancelled() && (github.ref_type != 'tag' ||
+      needs.main-ci.outputs.checked != 'true')
     runs-on: ubuntu-latest
     # The budgets are listed in docs/ci-budgets.md: a change that needs more raises
     # them there, with the owner's agreement. This job and test run in parallel.
@@ -68,8 +98,59 @@ jobs:
       - name: Run the lint checks
         run: scripts/gate.sh lint
 
+  test-build:
+    needs: main-ci
+    if: *run-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.digest.outputs.sha256 }}
+    env:
+      # No test reads debug info, nor does the place of a panic come from it, and
+      # building without it is faster. A run with no cache has to fit the limit too:
+      # one that is stopped saves no cache for the next.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - &test-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &test-toolchain
+        name: Install the Rust toolchain
+        run: |
+          command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
+          scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
+      - *cache-hash
+      - *cargo-cache
+      # A prebuilt binary, checked against the hash in the action's manifest at this
+      # commit, and nothing else: no fallback to building or another source.
+      - &nextest
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-nextest@0.9.151
+          fallback: none
+      - name: Build test binaries once
+        run: |
+          cargo nextest archive --workspace --all-features --locked --zstd-level 1 --archive-file "$RUNNER_TEMP/tests.tar.zst"
+      - name: Run doctests
+        run: scripts/gate.sh doctest
+      - id: digest
+        run: echo "sha256=$(sha256sum "$RUNNER_TEMP/tests.tar.zst" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tests.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   test-part:
-    # Half of the tests each: a run with no cache on a slow runner has to fit too.
+    needs: test-build
+    if: >-
+      !cancelled() && needs.test-build.result == 'success'
     name: test part (${{ matrix.part }})
     runs-on: ubuntu-latest
     # The budgets are listed in docs/ci-budgets.md: a change that needs more raises
@@ -79,28 +160,22 @@ jobs:
       fail-fast: false
       matrix:
         part: ["1/2", "2/2"]
-    env:
-      # No test reads debug info, nor does the place of a panic come from it, and
-      # building without it is faster. A run with no cache has to fit the limit too:
-      # one that is stopped saves no cache for the next.
-      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *test-checkout
+      - *test-toolchain
+      - *nextest
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          persist-credentials: false
-      - name: Install the Rust toolchain
+          artifact-ids: ${{ needs.test-build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/tests
+      - name: Verify the test build before extraction
+        working-directory: ${{ runner.temp }}/tests
+        env:
+          EXPECTED: ${{ needs.test-build.outputs.digest }}
         run: |
-          command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
-          scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
-          rustup default 1.100.1
-      - *cache-hash
-      - *cargo-cache
-      # A prebuilt binary, checked against the hash in the action's manifest at this
-      # commit, and nothing else: no fallback to building or another source.
-      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
-        with:
-          tool: cargo-nextest@0.9.151
-          fallback: none
+          [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
+          echo "$EXPECTED  tests.tar.zst" | sha256sum --check -
       # Only the tests' own unprivileged sshd may accept logins: the system
       # one is stopped before the runner account gets a password below.
       - name: Install OpenSSH
@@ -136,12 +211,13 @@ jobs:
         env:
           NEXTEST_TEST_THREADS: "10"
           WARDEN_TEST_PART: "slice:${{ matrix.part }}"
-        run: scripts/gate.sh test
+          WARDEN_TEST_ARCHIVE: ${{ runner.temp }}/tests/tests.tar.zst
+        run: scripts/gate.sh nextest
 
   # The required check for all the parts. It has to run when a part fails: a job that is
   # skipped counts as passed.
   test:
-    needs: test-part
+    needs: [main-ci, test-build, test-part]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -149,11 +225,19 @@ jobs:
       - name: Require every part
         env:
           RESULT: ${{ needs.test-part.result }}
+          BUILD: ${{ needs.test-build.result }}
+          REUSED: ${{ github.ref_type == 'tag' && needs.main-ci.outputs.checked == 'true' }}
         run: |
-          echo "the parts together: $RESULT"
+          if [[ "$REUSED" == true ]]; then
+            echo "Using successful main CI for $GITHUB_SHA"
+            exit 0
+          fi
+          [[ "$BUILD" == success ]]
           [[ "$RESULT" == success ]]
 
   deny:
+    needs: main-ci
+    if: *run-checks
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -199,39 +283,9 @@ jobs:
       - name: Refuse crate versions published less than 3 days ago
         run: scripts/gate.sh --base HEAD^1 crate-age
 
-  # Only a tag can reuse a completed main check. No files, caches or
-  # attestations cross runs. The release builds every artifact from scratch.
-  archive-check:
-    if: github.ref_type == 'tag'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-    outputs:
-      checked: ${{ steps.main.outputs.checked }}
-    steps:
-      - id: main
-        name: Check whether main already tested these exact archives
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          if result=$(gh run list --workflow ci.yml --branch main --event push \
-              --commit "$GITHUB_SHA" --limit 1 --json headSha,conclusion \
-              --jq '.[0] | [.headSha, .conclusion] | join(" ")') &&
-              [[ "$result" == "$GITHUB_SHA success" ]]; then
-            echo "checked=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No successful main run confirmed. Building the check archives here."
-          fi
-
   binaries:
-    needs: archive-check
-    # The tag-only lookup is skipped on every PR and main push. Run the
-    # complete native matrix unless it confirmed the exact commit on main.
-    if: >-
-      !cancelled() && (github.ref_type != 'tag' ||
-      needs.archive-check.outputs.checked != 'true')
+    needs: main-ci
+    if: *run-checks
     name: ${{ matrix.product }} (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 11
@@ -280,8 +334,17 @@ jobs:
           scripts/rustup-retry.sh target add "$TARGET"
       - *public-docker
       - *docker-mirror
+      # Immutable, exact dependency inputs. Never restore this in a tag build.
+      - name: Restore native dependencies
+        if: github.ref_type != 'tag'
+        id: native
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ format('native-v1-{0}-{1}-{2}', matrix.product, matrix.platform, hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', 'Dockerfile', 'scripts/package-binary.sh')) }}
+          path: &native-paths dist/.ci-deps
       - name: Build and pack the binary
         env:
+          WARDEN_CI_DEPS: ${{ github.ref_type != 'tag' }}
           PRODUCT: ${{ matrix.product }}
           TARGET: ${{ matrix.target }}
           PLATFORM: ${{ matrix.platform }}
@@ -312,7 +375,16 @@ jobs:
           tar -xzf "dist/$file" -C "$RUNNER_TEMP"
           scripts/test-systemd-unit-docker.sh "$RUNNER_TEMP/${file%.tar.gz}/warden-server"
 
+      - name: Save native dependencies after verification
+        if: github.ref == 'refs/heads/main' && steps.native.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.native.outputs.cache-primary-key }}
+          path: *native-paths
+
   image:
+    needs: main-ci
+    if: *run-checks
     name: image (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 9
@@ -375,7 +447,7 @@ jobs:
   # only wait for jobs of its own workflow.
   critical-path:
     needs: [lint, test, deny, crate-age, binaries, image]
-    # The tag-only archive lookup is a skipped ancestor on pull requests.
+    # The tag-only main lookup is a skipped ancestor on pull requests.
     # Check for failures explicitly so that skip does not suppress the report.
     if: >-
       github.event_name == 'pull_request' && !cancelled() && !failure()
@@ -403,7 +475,7 @@ jobs:
           python3 -I .github/scripts/ci_time.py --budget-minutes 10 \
             --run "$RUNNER_TEMP/run.json" --jobs "$RUNNER_TEMP/jobs.jsonl" \
             --summary "$GITHUB_STEP_SUMMARY" \
-            --require lint --require "test part (1/2)" --require "test part (2/2)" \
+            --require lint --require test-build --require "test part (1/2)" --require "test part (2/2)" \
             --require test --require deny --require crate-age \
             --require "cli (linux-amd64)" --require "cli (linux-arm64)" \
             --require "cli (macos-arm64)" \

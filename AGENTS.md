@@ -100,6 +100,10 @@ run in workflows of their own.
   module declared there as `#[cfg(test)] mod name;`, which also lets clippy see its
   helpers as test code. Run one with `-E 'test(/^name::/)'`. Some tests change what
   a process shares, so they need nextest.
+- In CI, `test-build` compiles one nextest archive and runs doctests once.
+  Both partitions verify the digest from that job before running the archive.
+  Only a tag with successful push CI for the same commit on main reuses CI.
+  Native dependency caches belong to CI alone. Release builds stay clean.
 - Coverage is for investigating a specific gap. A manual dispatch of `coverage.yml`
   produces the report. There is no percentage target or merge gate.
 - The toolchain is pinned in `rust-toolchain.toml`. Clippy `all` and
