@@ -24,7 +24,7 @@ async fn listed(f: &Fixture) -> Vec<(String, bool)> {
         .collect()
 }
 
-async fn assert_none_listed(f: &Fixture) {
+pub(super) async fn assert_none_listed(f: &Fixture) {
     assert_eq!(listed(f).await, Vec::new());
 }
 
@@ -243,9 +243,9 @@ async fn finished_calls_hide_no_live_one_while_the_clock_is_wrong() {
          WHERE id = (SELECT request_id FROM proxy_operations WHERE phase = 'completed');
          INSERT INTO proxy_operations (operation,nonce,principal,generation,revision,envelope,
                                        digest,phase,changed,passkey_id,request_id,live_until,
-                                       deployment,answered)
+                                       deployment,http_status)
          SELECT md5(n::text),md5(n::text),principal,generation,revision,envelope,
-                digest,phase,changed,passkey_id,md5(n::text),live_until+1,deployment,answered
+                digest,phase,changed,passkey_id,md5(n::text),live_until+1,deployment,http_status
          FROM proxy_operations, generate_series(1,100) n WHERE phase = 'completed';",
     )
     .execute(&f.broker.state().pool)

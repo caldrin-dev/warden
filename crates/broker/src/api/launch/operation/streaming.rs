@@ -153,16 +153,16 @@ async fn control(socket: &mut WebSocket, msg: &Control) -> Option<()> {
         .ok()
 }
 
-async fn exchange(guard: Guard<'_>, request: Request<'_>, socket: &mut WebSocket) -> Option<()> {
+async fn exchange(guard: Guard<'_>, request: Request<'_>, socket: &mut WebSocket) -> Option<u16> {
     let (input, rx) = mpsc::channel(2);
     let (tx, output) = mpsc::channel(2);
     let exec = matches!(request.transport, Transport::WebSocket);
-    tokio::try_join!(
+    let (status, ()) = tokio::try_join!(
         async { nomad::stream(guard, request, rx, tx).await.ok_or(()) },
         async { relay(socket, exec, input, output).await.ok_or(()) },
     )
     .ok()?;
-    Some(())
+    Some(status)
 }
 
 async fn relay(

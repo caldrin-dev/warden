@@ -239,14 +239,14 @@ impl Session<'_, '_> {
     }
 }
 
-/// Deliver one explicitly approved stream within the dispatch supervisor.
-/// Missing End or a dropped channel means the outcome is uncertain.
+/// Deliver one explicitly approved stream within the dispatch supervisor, and return the
+/// HTTP status it began with. Missing End or a dropped channel means the outcome is uncertain.
 pub async fn stream(
     guard: Guard<'_>,
     request: Request<'_>,
     input: Receiver<Vec<u8>>,
     output: Sender<Frame>,
-) -> Option<()> {
+) -> Option<u16> {
     let (mode, _) = inspect(request)?;
     let mut ready = prepare(&guard, request).await?;
     let key = generate_key();
@@ -293,7 +293,8 @@ pub async fn stream(
             _ if status >= 300 => session.emit(head).await?,
             _ => return None,
         }
-        session.emit(Frame::End).await
+        session.emit(Frame::End).await?;
+        Some(status)
     };
     tokio::select! {
         biased;

@@ -1,5 +1,5 @@
 //! A broker-derived Nomad policy bound to one owner decision.
-use super::{Error, Guard};
+use super::{Answer, Error, Guard};
 use http::{HeaderValue, Method};
 use sha2::{Digest as _, Sha256};
 use std::time::Duration;
@@ -32,6 +32,12 @@ pub struct Reply {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl Answer for Reply {
+    fn http_status(&self) -> u16 {
+        self.status
+    }
 }
 
 const CHECK_NODE: &str = "Check one Nomad node's HTTP status with management access.";

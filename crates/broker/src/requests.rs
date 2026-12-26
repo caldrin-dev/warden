@@ -57,6 +57,7 @@ pub(crate) mod active_operations;
 mod audit_notices;
 pub(crate) mod automatic;
 mod bus;
+pub(crate) mod call_outcome;
 mod choice;
 mod clock;
 mod commit_signing;

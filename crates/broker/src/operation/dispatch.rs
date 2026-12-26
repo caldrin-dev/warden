@@ -72,6 +72,19 @@ impl<'a> Guard<'a> {
     }
 }
 
+/// What an adapter returns once the provider answered.
+pub trait Answer {
+    /// The HTTP status of the provider's answer, which the ledger keeps.
+    fn http_status(&self) -> u16;
+}
+
+/// The answer of a stream, whose content was passed on already.
+impl Answer for u16 {
+    fn http_status(&self) -> u16 {
+        *self
+    }
+}
+
 /// A single use. Dropping it cannot make another dispatch possible.
 #[must_use]
 pub struct Dispatch<'a> {
@@ -124,7 +137,7 @@ impl Dispatch<'_> {
     /// Refuses stale authorization before send. Once a send may have begun,
     /// cancellation, lost replies and storage errors all leave an uncertain
     /// result. Reconcile with a separate read, never by repeating the write.
-    pub async fn run<T, F>(
+    pub async fn run<T: Answer, F>(
         self,
         live: impl Fn() -> F + Sync,
         send: impl AsyncFnOnce(Guard<'_>) -> Option<T>,
@@ -167,7 +180,7 @@ impl Dispatch<'_> {
             .map_err(|_| Error::Uncertain)?
             .map_err(|_| Error::Uncertain)?;
         self.ledger
-            .complete(&self.op)
+            .complete(&self.op, value.http_status())
             .await
             .map_err(|_| Error::Uncertain)?;
         Ok(value)

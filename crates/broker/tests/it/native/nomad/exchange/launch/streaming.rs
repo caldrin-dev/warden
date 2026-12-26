@@ -232,6 +232,29 @@ async fn signed_upgrade_requires_exact_first_frame_and_confirms_completion() {
 }
 
 #[tokio::test]
+async fn history_says_that_nomad_refused_a_stream() {
+    let f = Fixture::new().await;
+    let (addr, listener) = listener(&f).await;
+    let (_, execute) = approved(&f, "http", LOGS).await;
+    f.upstream.script_route(
+        "/v1/acl/login",
+        Scripted::with_body(200, token().to_string()),
+    );
+    f.upstream.script_route(LOGS, Scripted::status(403));
+    let exact = execute.to_string();
+    let mut ws = open(&f, addr, &exact).await;
+    ws.send(Message::Text(exact.into())).await.unwrap();
+    assert_eq!(control(&mut ws).await["status"], 403);
+    assert_eq!(control(&mut ws).await["kind"], "end");
+    let page = super::access::history(&f).await;
+    assert!(
+        page.contains("<span>Nomad refused it (403)</span>"),
+        "{page}"
+    );
+    listener.shutdown().await;
+}
+
+#[tokio::test]
 async fn exec_bridges_one_binary_input_to_a_tls_websocket() {
     const EXEC: &str = "/v1/client/allocation/11111111-1111-4111-8111-111111111111/exec?namespace=build&region=west&task=app&tty=false&command=%5B%22pwd%22%5D";
     let f = Fixture::new().await;

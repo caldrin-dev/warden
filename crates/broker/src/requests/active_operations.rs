@@ -137,8 +137,7 @@ impl Requests {
          FROM proxy_operations o JOIN requests r ON r.id = o.request_id
          WHERE NOT ",
             is_over!("$1"),
-            " AND (o.phase <> 'completed' OR o.deployment)
-                     ORDER BY o.live_until DESC, r.id DESC LIMIT $2",
+            " ORDER BY o.live_until DESC, r.id DESC LIMIT $2",
         ))
         .bind(over_by(now))
         .bind(limit)

@@ -14,7 +14,8 @@ use super::{
     goal, id, idle, long_goal,
 };
 use crate::api::launch::{Extent, Review, Texts};
-use crate::requests::history::{CallOutcome, Details, Sent};
+use crate::requests::call_outcome::{CallOutcome, Sent};
+use crate::requests::history::Details;
 use crate::requests::{
     ActiveGrants, ActiveOperation, ActiveOperations, FAR_FUTURE, OperationState, PendingView,
     UnreadableOperation,
@@ -260,8 +261,9 @@ pub(super) fn past(
 
 /// An answered call that is over, and that registered nothing.
 pub(super) const ANSWERED: CallOutcome = CallOutcome {
-    sent: Sent::Answered,
+    sent: Sent::Answered(200),
     over: true,
+    restarted: false,
     registration: Sent::No,
     reads: 0,
 };
@@ -272,8 +274,16 @@ const READ_WHY: &str = "Check the build queue";
 
 fn history_page() -> Html {
     let deployed = CallOutcome {
-        registration: Sent::Answered,
+        registration: Sent::Answered(200),
         reads: 7,
+        ..ANSWERED
+    };
+    let refused = CallOutcome {
+        registration: Sent::Answered(409),
+        ..ANSWERED
+    };
+    let failed = CallOutcome {
+        sent: Sent::Answered(500),
         ..ANSWERED
     };
     let unanswered = CallOutcome {
@@ -302,6 +312,13 @@ fn history_page() -> Html {
     expired.details.grant_expired = true;
     let entries = [
         past(stored(&DEPLOY), DEPLOY_WHY, "approved", Some(deployed)),
+        past(stored(&DEPLOY), DEPLOY_WHY, "approved", Some(refused)),
+        past(
+            stored(&STOP),
+            "Stop the old worker",
+            "approved",
+            Some(failed),
+        ),
         past(stored(&EXEC), EXEC_WHY, "approved", Some(unanswered)),
         revoked,
         planned,

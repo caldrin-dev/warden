@@ -278,7 +278,7 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
             span.detail { (reason) }
         }
         @if let (Access::Operation(access), Some(call)) = (&entry.request.access, &details.call) {
-            (super::operation_details::outcome(call, access.deployment))
+            span { (call.words(access)) }
         }
         @if let Some(ended) = details.revoked_at
             && details.revoked_by.as_deref() == Some(UNUSED) {

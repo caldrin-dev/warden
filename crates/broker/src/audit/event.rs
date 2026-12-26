@@ -736,6 +736,11 @@ pub enum AuditEvent {
         /// otherwise, and by brokers from before operations were requests.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
+        /// The HTTP status that the provider answered, for the outcome `completed`: from 400
+        /// on the provider refused the call or failed. Left out otherwise, and by brokers from
+        /// before operations were requests.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        http_status: Option<u16>,
     },
     /// Owner removed a saved proxy decision. No longer written: kept to read the logs of
     /// earlier brokers.

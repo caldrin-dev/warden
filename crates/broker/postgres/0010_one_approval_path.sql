@@ -18,14 +18,14 @@ ALTER TABLE proxy_operations
     ADD COLUMN live_until BIGINT NOT NULL,
     -- Whether it is the plan of a deployment, whose approval covers the steps after it.
     ADD COLUMN deployment BOOLEAN NOT NULL,
-    -- Whether the provider answered the call. The plan of a deployment stays answered when the
-    -- deployment is ended after it.
-    ADD COLUMN answered BOOLEAN NOT NULL DEFAULT false,
+    -- The HTTP status that the provider answered, if it did. The plan of a deployment keeps it
+    -- when the deployment is ended after it.
+    ADD COLUMN http_status BIGINT CHECK (http_status BETWEEN 100 AND 999),
     ADD CONSTRAINT proxy_operations_answered CHECK (CASE phase
-        WHEN 'completed' THEN answered
-        WHEN 'revoked' THEN NOT answered
+        WHEN 'completed' THEN http_status IS NOT NULL
+        WHEN 'revoked' THEN http_status IS NULL
             OR (deployment AND ended_by IN ('owner','agent revoked','broker restarted'))
-        ELSE NOT answered END),
+        ELSE http_status IS NULL END),
     -- Who or what stopped it. Nothing changes it after that, so `changed` is then the time.
     ADD COLUMN ended_by TEXT
         CHECK (ended_by IN ('owner','agent','launch closed','launch not renewed',

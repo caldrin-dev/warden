@@ -55,6 +55,16 @@ pub enum Provider {
     Nomad { namespace: String, region: String },
 }
 
+impl Provider {
+    /// The name that people know it by.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Nomad { .. } => "Nomad",
+        }
+    }
+}
+
 /// Inputs from authenticated launch state, the broker clock and policy.
 /// No part of this structure is a caller's claim to authority.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

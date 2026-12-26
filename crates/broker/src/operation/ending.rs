@@ -8,7 +8,7 @@ use warden_broker_proto::{
     operation::{Operation, Principal},
 };
 
-use super::{Error, Ledger, Tx, entry, lease_over, principal};
+use super::{Error, Ledger, Tx, entry, lease_over, principal, steps_left};
 use crate::audit::{AuditEvent, Log};
 use crate::requests::launches::Ending;
 use crate::requests::revocation::{commit_ending, end_access};
@@ -51,8 +51,9 @@ macro_rules! stop_those {
             "UPDATE proxy_operations o SET stopped=true, changed=$1, ended_by=$3,
                 phase=CASE WHEN phase='consumed' THEN phase ELSE 'revoked' END
              WHERE NOT stopped
-               AND (phase IN ('approved','consumed') OR (phase='completed' AND deployment
-                    AND $3 IN ('owner','agent revoked','broker restarted')
+               AND (phase IN ('approved','consumed') OR (phase='completed' AND ",
+            steps_left!(),
+            "       AND $3 IN ('owner','agent revoked','broker restarted')
                     AND NOT EXISTS (SELECT 1 FROM proxy_closed c
                                     WHERE (c.principal,c.generation)=(o.principal,o.generation))
                     AND NOT ",

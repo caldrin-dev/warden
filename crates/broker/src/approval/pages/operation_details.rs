@@ -8,7 +8,6 @@ use warden_broker_proto::operation::{OperationAccess, Provider, Transport};
 use super::{icon, read_only_badge, warning_icon};
 use crate::api::launch::Review;
 use crate::operation::nomad::{only_plans, only_reads};
-use crate::requests::history::{CallOutcome, Sent};
 
 /// The worst a call can do, in one line. `None` for one that only reads or plans.
 fn danger(call: &OperationAccess) -> Option<&'static str> {
@@ -76,37 +75,6 @@ pub(super) fn extent(call: &OperationAccess) -> &'static str {
     } else {
         "One call"
     }
-}
-
-/// What became of an approved call, for History. Unanswered means that nobody knows whether
-/// it took effect once nothing more can happen to it.
-pub(super) fn outcome(call: &CallOutcome, deployment: bool) -> Html {
-    let unanswered = if call.over {
-        "outcome unknown: it may have been carried out"
-    } else {
-        "started, no answer yet"
-    };
-    let said = match (call.sent, call.registration) {
-        (_, Sent::Unanswered) => format!("Registration {unanswered}"),
-        (_, Sent::Answered) => {
-            let unit = if call.reads == 1 { "read" } else { "reads" };
-            format!("Registration completed, then {} {unit}", call.reads)
-        }
-        (Sent::No, _) if call.over => "Never sent".to_owned(),
-        (Sent::No, _) => "Not sent yet".to_owned(),
-        // Only an answered plan allows the registration. A plan itself changes nothing.
-        (Sent::Unanswered, _) if deployment && call.over => {
-            "Plan outcome unknown, job never registered".to_owned()
-        }
-        (Sent::Unanswered, _) if deployment => format!("Plan {unanswered}"),
-        (Sent::Unanswered, _) => format!("Call {unanswered}"),
-        (Sent::Answered, _) if deployment && call.over => {
-            "Planned, job never registered".to_owned()
-        }
-        (Sent::Answered, _) if deployment => "Planned, not registered yet".to_owned(),
-        (Sent::Answered, _) => "Completed".to_owned(),
-    };
-    html! { span { (said) } }
 }
 
 /// The call as it will be sent, what it does and what the agent gets back.

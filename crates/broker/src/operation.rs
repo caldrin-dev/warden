@@ -22,7 +22,7 @@ use warden_broker_proto::{
 mod dispatch;
 mod ending;
 pub mod nomad;
-pub use dispatch::{Dispatch, Guard};
+pub use dispatch::{Answer, Dispatch, Guard};
 pub(crate) use ending::{EndedBy, stop_agent, stop_launch};
 
 type Tx = crate::requests::WriteTx;
@@ -119,13 +119,27 @@ macro_rules! lease_over {
 }
 pub(crate) use lease_over;
 
+/// SQL for whether the answered row `o` of `proxy_operations` is a deployment that can still
+/// take steps. The provider accepted its plan, and did not refuse its registration: no other
+/// step follows a registration that was refused, so that one is then the only step.
+macro_rules! steps_left {
+    () => {
+        "(o.deployment AND o.http_status = 200 AND NOT
+           (SELECT count(*) = 1 AND count(*) FILTER (WHERE c.http_status <> 200) = 1
+            FROM proxy_operations c WHERE c.parent = o.operation))"
+    };
+}
+pub(crate) use steps_left;
+
 /// SQL for whether nothing more can happen at `$now` by the approval in the row `o` of
-/// `proxy_operations`: it was ended, its time is over, or its launch or its agent is. The
-/// ledger, Access and History all go by this.
+/// `proxy_operations`: it was answered and has no steps left, it was ended, its time is over,
+/// or its launch or its agent is. The ledger, Access and History all go by this.
 macro_rules! is_over {
     ($now:literal) => {
         concat!(
-            "(o.stopped OR o.live_until <= ",
+            "(o.stopped OR (o.phase = 'completed' AND NOT ",
+            $crate::operation::steps_left!(),
+            ") OR o.live_until <= ",
             $now,
             " OR EXISTS (SELECT 1 FROM proxy_closed c
                          WHERE (c.principal, c.generation) = (o.principal, o.generation))
@@ -163,6 +177,15 @@ fn event(op: &Operation, outcome: &str, passkey_id: Option<String>) -> AuditEven
     entry(op, outcome, passkey_id, None, None)
 }
 
+/// The entry for the provider's answer to `op`, with the HTTP status `answered`.
+fn answered_event(op: &Operation, answered: u16) -> AuditEvent {
+    let mut event = event(op, "completed", None);
+    if let AuditEvent::ProxyOperation { http_status, .. } = &mut event {
+        *http_status = Some(answered);
+    }
+    event
+}
+
 /// The entry for the owner's approval of `request`, which asks for `op`.
 pub(crate) fn approved_event(op: &Operation, request: &Id, passkey_id: &str) -> AuditEvent {
     let passkey = Some(passkey_id.to_owned());
@@ -186,6 +209,7 @@ fn entry(
         passkey_id,
         request_id,
         by: by.map(|by| by.as_str().to_owned()),
+        http_status: None,
     }
 }
 
@@ -429,26 +453,31 @@ impl<'a> Ledger<'a> {
     /// Spend the approval of `op`. Returns when its time is over.
     async fn spend(self, op: &Operation) -> Result<i64, Error> {
         let mut tx = begin(&self.0.pool).await?;
-        let live_until = self.step_to(&mut tx, op, "approved", "consumed").await?;
+        let live_until = self.advance(&mut tx, op, None).await?;
         self.record(tx, event(op, "consumed", None)).await?;
         Ok(live_until)
     }
 
-    /// Move `op` from phase `from` to phase `to` in `tx`. Returns when its time is over.
-    async fn step_to(
+    /// Move `op` on in `tx`: from approved to consumed, or from consumed to completed if the
+    /// provider `answered` it with this HTTP status. Returns when its time is over.
+    async fn advance(
         self,
         tx: &mut Tx,
         op: &Operation,
-        from: &str,
-        to: &str,
+        answered: Option<u16>,
     ) -> Result<i64, Error> {
+        let (from, to) = match answered {
+            None => ("approved", "consumed"),
+            Some(_) => ("consumed", "completed"),
+        };
         let live_until = self.check(tx, op, from).await?;
         let updated = sqlx::query(
-            "UPDATE proxy_operations SET phase=$1, changed=$2, answered=($1='completed')
-                WHERE operation=$3 AND phase=$4 AND NOT stopped",
+            "UPDATE proxy_operations SET phase=$1, changed=$2, http_status=$3
+                WHERE operation=$4 AND phase=$5 AND NOT stopped",
         )
         .bind(to)
         .bind(self.now()?)
+        .bind(answered.map(i64::from))
         .bind(op.scope().operation.as_str())
         .bind(from)
         .execute(&mut **tx)
@@ -459,10 +488,10 @@ impl<'a> Ledger<'a> {
         Ok(live_until)
     }
 
-    /// Record that `op`, which was sent, is over. It gives nothing more, so this does not
-    /// depend on the audit log.
-    async fn complete(self, op: &Operation) -> Result<(), Error> {
-        end_access(&self.0.audit, |log| self.complete_once(log, op))
+    /// Record that `op`, which was sent, is over, and the HTTP status that the provider
+    /// `answered`. It gives nothing more, so this does not depend on the audit log.
+    async fn complete(self, op: &Operation, answered: u16) -> Result<(), Error> {
+        end_access(&self.0.audit, |log| self.complete_once(log, op, answered))
             .await
             .unwrap_or(Err(Error::Unavailable))
     }
@@ -471,13 +500,14 @@ impl<'a> Ledger<'a> {
         self,
         log: Log,
         op: &Operation,
+        answered: u16,
     ) -> Result<Result<(), Error>, RequestError> {
         let mut tx = begin(&self.0.pool).await?;
-        if let Err(refused) = self.step_to(&mut tx, op, "consumed", "completed").await {
+        if let Err(refused) = self.advance(&mut tx, op, Some(answered)).await {
             return Ok(Err(refused));
         }
         let now = self.0.clock.now();
-        commit_ending(&log, tx, vec![event(op, "completed", None)], now).await?;
+        commit_ending(&log, tx, vec![answered_event(op, answered)], now).await?;
         Ok(Ok(()))
     }
 }

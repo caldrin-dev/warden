@@ -40,13 +40,9 @@ const APPROVED: &str = "the owner approved this call, which gives no grant: only
                         `warden launch` that asked for it can use the approval";
 
 /// What an agent is told of a call whose approval was used, which comes just before it is
-/// sent, and that has no answer: it is under way, never left the broker or lost its reply.
-const UNKNOWN: &str = "the owner approved this call and `warden launch` used the approval, but \
-                       its outcome is not known: it may have been carried out. It gave no grant";
-
-/// What an agent is told of a call that the provider answered.
-const ANSWERED: &str = "the owner approved this call, it was sent and the provider answered the \
-                        `warden launch` that asked for it. It gave no grant";
+/// sent. What became of it follows, in the words of History.
+const USED: &str = "the owner approved this call, which gives no grant, and `warden launch` used \
+                    the approval.";
 
 /// SQL for whether a row of `requests` is for a call: whether [`slot`] made its slot.
 macro_rules! is_operation {
@@ -272,19 +268,21 @@ impl Requests {
     /// # Errors
     /// Storage failures, and [`RequestError::Corrupt`] if the approval has no record.
     pub(super) async fn approved_call(&self, id: &Id) -> Result<RequestStatus, RequestError> {
-        let says = |message: &str| RequestStatus::Error {
-            message: message.to_owned(),
-        };
-        match status_of_request(&self.pool, &*self.clock, id).await? {
-            Some(Status::Approved) => Ok(says(APPROVED)),
-            Some(Status::Uncertain) => Ok(says(UNKNOWN)),
-            Some(Status::Completed) => Ok(says(ANSWERED)),
-            Some(Status::Expired) => Ok(RequestStatus::Expired),
-            Some(Status::Revoked) => Ok(RequestStatus::Revoked),
-            None => Err(RequestError::Corrupt(
-                "an approved call has no record".to_owned(),
-            )),
-        }
+        let no_record = || RequestError::Corrupt("an approved call has no record".to_owned());
+        let status = status_of_request(&self.pool, &*self.clock, id).await?;
+        Ok(match status.ok_or_else(no_record)? {
+            Status::Approved => RequestStatus::Error {
+                message: APPROVED.to_owned(),
+            },
+            Status::Uncertain | Status::Completed => {
+                let became = self.call_words(id).await?.ok_or_else(no_record)?;
+                RequestStatus::Error {
+                    message: format!("{USED} {became}"),
+                }
+            }
+            Status::Expired => RequestStatus::Expired,
+            Status::Revoked => RequestStatus::Revoked,
+        })
     }
 
     /// Cancel, as the broker starts, every request for a call: its bytes are gone, so nobody

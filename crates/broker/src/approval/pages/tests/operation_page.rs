@@ -10,7 +10,7 @@ use super::operation_fixtures::{
 };
 use super::{LinkHosts, NOW, goal, id};
 use crate::api::launch::Texts;
-use crate::requests::history::{CallOutcome, Sent};
+use crate::requests::call_outcome::{CallOutcome, Sent};
 use crate::requests::{ActiveOperations, OperationState};
 
 fn approval(call: &Call, log: Option<Log>) -> String {
@@ -179,6 +179,14 @@ fn history_says_what_became_of_a_call() {
         reads,
         ..ANSWERED
     };
+    let answered = |status| CallOutcome {
+        sent: Sent::Answered(status),
+        ..ANSWERED
+    };
+    let restarted = |call| CallOutcome {
+        restarted: true,
+        ..call
+    };
     let live = |call| CallOutcome {
         over: false,
         ..call
@@ -213,13 +221,26 @@ fn history_says_what_became_of_a_call() {
         ),
         (
             DEPLOY,
-            registered(Sent::Answered, 1),
+            registered(Sent::Answered(200), 1),
             "Registration completed, then 1 read<",
         ),
         (
             DEPLOY,
-            registered(Sent::Answered, 7),
+            registered(Sent::Answered(200), 7),
             "Registration completed, then 7 reads<",
+        ),
+        (
+            DEPLOY,
+            restarted(unanswered),
+            "Plan outcome unknown, the broker restarted, job never registered",
+        ),
+        (READ, answered(399), "Completed"),
+        (READ, answered(400), "<span>Nomad refused it (400)<"),
+        (READ, answered(499), "<span>Nomad refused it (499)<"),
+        (
+            READ,
+            answered(500),
+            "<span>Nomad answered with an error (500): it may have been carried out<",
         ),
     ] {
         let entry = past(stored(&call), "why", "approved", Some(outcome));

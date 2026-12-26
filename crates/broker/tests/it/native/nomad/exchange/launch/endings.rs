@@ -5,8 +5,8 @@ use futures_util::future::join_all;
 use warden_broker::testkit::upstream::Gate;
 use warden_broker::testkit::wait::until;
 
-use super::access::{close, found_by, history};
-use super::deploy::{EVAL, child, execute, planned, step};
+use super::access::{assert_none_listed, close, found_by, history};
+use super::deploy::{EVAL, answered_with, child, execute, get, planned, step, unplanned};
 use super::requests::{PATH, answer};
 use super::{Fixture, STANDARD, Scripted, StatusCode, Value, json, request, token};
 
@@ -52,12 +52,24 @@ enum Then {
     PlanThenAgentRevoked,
     /// The broker restarted when the plan of a deployment was answered.
     PlanThenRestarted,
+    /// Nomad answered with 409.
+    Refused,
+    /// Nomad answered with 500.
+    Failed,
+    /// Nomad answered the plan of a deployment with 409, and then the broker restarted.
+    PlanRefused,
+    /// The same, with 500.
+    PlanFailed,
+    /// Nomad answered the registration of a deployment with 409, and then the broker restarted.
+    RegistrationRefused,
+    /// The same, with 500.
+    RegistrationFailed,
 }
 
 /// What is said of a call.
 struct Said {
-    /// The status that the agent reads of its request, and a part of the message. `None` for a
-    /// revoked agent, which reads nothing.
+    /// The status that the agent reads of its request, and a part of the message, which is
+    /// followed by what History says. `None` for a revoked agent, which reads nothing.
     agent: Option<(&'static str, &'static str)>,
     /// The status that the launcher reads of the operation.
     launcher: &'static str,
@@ -74,11 +86,7 @@ struct Said {
 }
 
 const USABLE: (&str, &str) = ("error", "can use the approval");
-const UNKNOWN: (&str, &str) = (
-    "error",
-    "its outcome is not known: it may have been carried out",
-);
-const ANSWERED: (&str, &str) = ("error", "provider answered");
+const USED: (&str, &str) = ("error", "used the approval. ");
 
 const NEVER_SENT: Said = Said {
     agent: Some(("revoked", "")),
@@ -99,7 +107,7 @@ const EXPIRED: Said = Said {
     ..NEVER_SENT
 };
 const LOST: Said = Said {
-    agent: Some(UNKNOWN),
+    agent: Some(USED),
     launcher: "uncertain",
     history: "Call outcome unknown: it may have been carried out",
     revoked_by: None,
@@ -111,6 +119,12 @@ const PLANNED: Said = Said {
     history: "Planned, job never registered",
     audit: &["approved", "consumed", "completed", "revoked by owner"],
     ..NEVER_SENT
+};
+
+/// A deployment is over once Nomad refused a step of it, so nothing ends it later.
+const REFUSED_STEP: Said = Said {
+    launcher: "completed",
+    ..LOST
 };
 
 const fn said(then: Then) -> Said {
@@ -152,7 +166,7 @@ const fn said(then: Then) -> Said {
             ..NEVER_SENT
         },
         Then::AnsweredThenClosed => Said {
-            agent: Some(ANSWERED),
+            agent: Some(USED),
             launcher: "completed",
             history: "Completed",
             audit: &["approved", "consumed", "completed"],
@@ -167,7 +181,20 @@ const fn said(then: Then) -> Said {
             audit: &["approved", "consumed", "stopped by owner"],
             ..LOST
         },
+        Then::Refused => Said {
+            launcher: "completed",
+            history: "Nomad refused it (409)",
+            audit: &["approved", "consumed", "completed with 409"],
+            ..LOST
+        },
+        Then::Failed => Said {
+            launcher: "completed",
+            history: "Nomad answered with an error (500): it may have been carried out",
+            audit: &["approved", "consumed", "completed with 500"],
+            ..LOST
+        },
         Then::LostThenRestarted => Said {
+            history: "Call outcome unknown, and the broker restarted: it may have been carried out",
             audit: &["approved", "consumed", "stopped by broker restarted"],
             ..LOST
         },
@@ -215,7 +242,7 @@ const fn said_of_deployment(then: Then) -> Said {
             ..PLANNED
         },
         Then::PlanThenClosed | Then::PlanThenClosedThenRestarted => Said {
-            agent: Some(ANSWERED),
+            agent: Some(USED),
             launcher: "completed",
             revoked_by: None,
             found_by: &["approved"],
@@ -243,7 +270,52 @@ const fn said_of_deployment(then: Then) -> Said {
             ],
             ..PLANNED
         },
+        Then::PlanRefused
+        | Then::PlanFailed
+        | Then::RegistrationRefused
+        | Then::RegistrationFailed => said_of_refused_step(then),
         _ => PLANNED,
+    }
+}
+
+const fn said_of_refused_step(then: Then) -> Said {
+    match then {
+        Then::PlanRefused => Said {
+            history: "Plan: Nomad refused it (409), job never registered",
+            audit: &["approved", "consumed", "completed with 409"],
+            ..REFUSED_STEP
+        },
+        Then::PlanFailed => Said {
+            history: "Plan: Nomad answered with an error (500), job never registered",
+            audit: &["approved", "consumed", "completed with 500"],
+            ..REFUSED_STEP
+        },
+        Then::RegistrationRefused => Said {
+            history: "Registration: Nomad refused it (409)",
+            audit: &[
+                "approved",
+                "consumed",
+                "completed",
+                "deployment-approved",
+                "consumed",
+                "completed with 409",
+            ],
+            ..REFUSED_STEP
+        },
+        Then::RegistrationFailed => Said {
+            history: "Registration: Nomad answered with an error (500): it may have been carried \
+                      out",
+            audit: &[
+                "approved",
+                "consumed",
+                "completed",
+                "deployment-approved",
+                "consumed",
+                "completed with 500",
+            ],
+            ..REFUSED_STEP
+        },
+        _ => REFUSED_STEP,
     }
 }
 
@@ -302,6 +374,28 @@ async fn close_in_flight(f: &Fixture, send: &Value) {
 
 /// Approve a deployment, carry out its plan and go on as `then` says.
 async fn deploy(mut f: Fixture, then: Then) -> Fixture {
+    if matches!(
+        then,
+        Then::PlanRefused | Then::PlanFailed | Then::RegistrationRefused | Then::RegistrationFailed
+    ) {
+        match then {
+            Then::PlanRefused => unplanned(&f, 409).await,
+            Then::PlanFailed => unplanned(&f, 500).await,
+            _ => {
+                let run = planned(&f).await;
+                let registration = child(&f, &run).await;
+                let status = if then == Then::RegistrationRefused {
+                    409
+                } else {
+                    500
+                };
+                answered_with(&f, &registration, &run, status).await;
+            }
+        }
+        assert_none_listed(&f).await;
+        f.broker = f.broker.restart().await;
+        return f;
+    }
     let run = planned(&f).await;
     match then {
         Then::UnsentRegistrationRevoked => drop(child(&f, &run).await),
@@ -343,6 +437,10 @@ async fn after(then: Then) -> Fixture {
             | Then::PlanThenClosedThenRestarted
             | Then::PlanThenAgentRevoked
             | Then::PlanThenRestarted
+            | Then::PlanRefused
+            | Then::PlanFailed
+            | Then::RegistrationRefused
+            | Then::RegistrationFailed
     ) {
         return Box::pin(deploy(f, then)).await;
     }
@@ -370,6 +468,12 @@ async fn after(then: Then) -> Fixture {
         Then::AnsweredThenClosed => {
             answer(&f);
             assert_eq!(f.post("use", &send).await.status, StatusCode::OK);
+        }
+        Then::Refused => {
+            answered_with(&f, &send["operation_b64"], &send["request"], 409).await;
+        }
+        Then::Failed => {
+            answered_with(&f, &send["operation_b64"], &send["request"], 500).await;
         }
         Then::ClosedInFlight => close_in_flight(&f, &send).await,
         Then::LostThenClosed => lose(&f, &send).await,
@@ -400,7 +504,8 @@ async fn after(then: Then) -> Fixture {
     f
 }
 
-/// The outcome of each entry about an operation, and who or what ended it.
+/// The outcome of each entry about an operation, with who or what ended it, or the HTTP
+/// status that Nomad answered unless it is 200.
 async fn audited(f: &Fixture) -> Vec<String> {
     f.broker.state().requests.flush_waiting_entries().await;
     let entries = f.broker.audit_events("proxy_operation").await;
@@ -408,9 +513,13 @@ async fn audited(f: &Fixture) -> Vec<String> {
         let outcome = entry["outcome"].as_str().unwrap();
         // The digest of the deployment follows.
         let outcome = outcome.split('/').next().unwrap();
-        entry["by"]
-            .as_str()
-            .map_or_else(|| outcome.to_owned(), |by| format!("{outcome} by {by}"))
+        let status = &entry["http_status"];
+        assert_eq!(status.is_u64(), outcome == "completed", "{entry}");
+        match entry["by"].as_str() {
+            Some(by) => format!("{outcome} by {by}"),
+            None if status.is_null() || status == 200 => outcome.to_owned(),
+            None => format!("{outcome} with {status}"),
+        }
     });
     outcomes.collect()
 }
@@ -426,6 +535,8 @@ async fn assert_all_say_the_same(then: Then) {
         assert_eq!(read.status, StatusCode::OK, "{then:?}: {}", read.body);
         assert_eq!(read.json()["status"], status, "{then:?}: {}", read.body);
         assert!(read.body.contains(message), "{then:?}: {}", read.body);
+        let repeats = read.body.contains(&format!("{}{}", USED.1, said.history));
+        assert_eq!(repeats, message == USED.1, "{then:?}: {}", read.body);
         let launcher = f.status(&json!({"operation_b64":operation})).await;
         assert_eq!(launcher, said.launcher, "{then:?}");
     } else {
@@ -460,6 +571,23 @@ async fn assert_all_say_the_same(then: Then) {
     assert_eq!(audited(&f).await, said.audit, "{then:?}");
 }
 
+/// A read whose answer was lost is not one that the agent has.
+#[tokio::test]
+async fn history_counts_the_reads_that_were_answered() {
+    let f = Fixture::new().await;
+    let run = planned(&f).await;
+    let registered = json!({"JobModifyIndex":9,"EvalID":EVAL});
+    assert_eq!(step(&f, &run, registered).await, StatusCode::OK);
+    let read = get(&format!("/v1/evaluation/{EVAL}"));
+    let evaluation = json!({"ID":EVAL,"JobID":"demo","Namespace":"default","JobModifyIndex":9});
+    assert_eq!(step(&f, &read, evaluation).await, StatusCode::OK);
+    // Not an evaluation, so no answer.
+    assert!(!step(&f, &read, json!([])).await.is_success());
+    let page = history(&f).await;
+    let said = "<span>Registration completed, then 1 read</span>";
+    assert!(page.contains(said), "{page}");
+}
+
 #[tokio::test]
 async fn the_agent_history_and_the_audit_log_say_the_same_of_each_ending() {
     let endings = [
@@ -486,6 +614,12 @@ async fn the_agent_history_and_the_audit_log_say_the_same_of_each_ending() {
         Then::PlanThenClosedThenRestarted,
         Then::PlanThenAgentRevoked,
         Then::PlanThenRestarted,
+        Then::Refused,
+        Then::Failed,
+        Then::PlanRefused,
+        Then::PlanFailed,
+        Then::RegistrationRefused,
+        Then::RegistrationFailed,
     ];
     join_all(endings.map(|then| Box::pin(assert_all_say_the_same(then)))).await;
 }

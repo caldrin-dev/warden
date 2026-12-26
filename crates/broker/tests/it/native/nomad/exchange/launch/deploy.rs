@@ -94,6 +94,21 @@ pub(super) async fn planned(f: &Fixture) -> Value {
     body["run"].clone()
 }
 
+/// Send `raw`, which Nomad answers with the HTTP status `status`.
+pub(super) async fn answered_with(f: &Fixture, encoded: &Value, raw: &Value, status: u16) {
+    let reply = scripted(f, encoded, raw, Scripted::status(status)).await;
+    assert_eq!(reply.json()["status"], status, "{}", reply.body);
+}
+
+/// Approve a deployment, whose plan Nomad answers with the HTTP status `status`.
+pub(super) async fn unplanned(f: &Fixture, status: u16) {
+    let body = deploy(f);
+    let encoded = approve(f, &body).await;
+    answered_with(f, &encoded, &body["plan"], status).await;
+    let next = propose(f, &body["run"]).await;
+    assert_eq!(next.status, StatusCode::FORBIDDEN, "{}", next.body);
+}
+
 #[tokio::test]
 async fn revoking_the_deployment_after_planning_blocks_registration() {
     let f = Fixture::new().await;
@@ -154,7 +169,7 @@ async fn revocation_after_launch_check_stops_the_registration_before_send() {
             async |guard| {
                 ledger.revoke(&root).await.unwrap();
                 assert!(matches!(guard.before_send().await, Err(Error::Refused)));
-                None::<()>
+                None::<u16>
             },
         )
         .await;
