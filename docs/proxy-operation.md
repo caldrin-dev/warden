@@ -155,10 +155,9 @@ ended. In the audit log, the `outcome` and `by` of its `proxy_operation` entries
 `by` is `owner`, `agent`, `launch closed`, `broker restarted` or `automatic approval rule
 stopped`. The `approved` entry of a call that a rule approved has `rule_id` and `revision`, and no
 `passkey_id`. So has the `deployment-approved` entry of each step of a deployment that a rule
-approved. A call whose approval was used
-reads as revoked, whatever stopped it. One that expired stays expired when its launch
-ends. When the owner revokes a deployment, each step that was under way or allowed has an entry
-of its own.
+approved. A call whose approval was used never reads as revoked, whatever stopped it. One that
+expired stays expired when its launch ends. When the owner revokes a deployment, each step that
+was under way or allowed has an entry of its own.
 
 ### Nomad blocking reads
 

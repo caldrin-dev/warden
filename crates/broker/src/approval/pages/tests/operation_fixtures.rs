@@ -466,6 +466,10 @@ pub(super) fn operation_pages() -> Vec<(&'static str, Html)> {
             show(&EXEC, goal(EXEC_WHY), true, None),
         ),
         (
+            "approve-operation-search",
+            show(&SEARCH, goal(READ_WHY), false, None),
+        ),
+        (
             "approve-operation-unknown",
             show(&UNKNOWN, long_goal(), false, None),
         ),
