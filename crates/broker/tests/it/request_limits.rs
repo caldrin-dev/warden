@@ -119,11 +119,11 @@ async fn pending_limit_refuses_clearly_stores_nothing_and_audits() {
     broker.clock.advance(100);
     let refused = create(&broker, &key, 2).await;
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
-    // The first of the two still at the limit expires 500 s from now.
-    assert_eq!(refused.header("retry-after"), "500");
+    // The first of the two still at the limit expires 1700 s from now.
+    assert_eq!(refused.header("retry-after"), "1700");
     assert_eq!(
         refused.json()["error"],
-        "too many pending requests: at most 2 per agent. Cancel one or wait for the owner; a slot frees within 500 s"
+        "too many pending requests: at most 2 per agent. Cancel one or wait for the owner; a slot frees within 1700 s"
     );
     assert_eq!(request_count(&broker).await, 2);
     assert_eq!(
@@ -193,7 +193,7 @@ async fn expiry_frees_pending_slots_even_before_any_sweep() {
     );
     let key = broker.add_agent("build-agent").await;
     created_id(&broker, &key, 0).await;
-    broker.clock.advance(599);
+    broker.clock.advance(1799);
     let refused = create(&broker, &key, 1).await;
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(refused.header("retry-after"), "1");
@@ -722,6 +722,8 @@ async fn a_failed_audit_write_still_refuses_and_the_count_is_written_later() {
     );
     // The first waited in the database, and the two after it were counted together.
     broker.state().requests.flush_waiting_entries().await;
+    // warden-8v6h: the bounded flush can return while its writer finishes.
+    wait_for_audit_entries(&broker, "request_limited", 2).await;
     assert_eq!(
         limited_entries(&broker).await,
         [
@@ -775,8 +777,8 @@ async fn after_a_clock_set_back_the_pending_wait_is_stated_as_it_is() {
     broker.clock.advance(-1000);
     let refused = create(&broker, &key, 2).await;
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
-    // They expire 600 s after they were made, 1600 s from this clock's now.
-    assert_eq!(refused.header("retry-after"), "1600");
+    // They expire 1800 s after they were made, 2800 s from this clock's now.
+    assert_eq!(refused.header("retry-after"), "2800");
     // Cancelling frees a slot at once, whatever the clock says.
     cancel(&broker, &key, &first).await;
     created_id(&broker, &key, 2).await;

@@ -105,7 +105,7 @@ impl Requests {
                 continue;
             };
             if !backend_out {
-                match self.destination(&entry.request).await {
+                match self.destination(&entry.request.access).await {
                     Ok(destination) => entry.destination = Some(destination),
                     Err(e) => {
                         backend_out = matches!(e, RequestError::Unavailable(_));
@@ -186,12 +186,9 @@ impl Requests {
         })
     }
 
-    /// The current policy of what `request` asks for.
-    pub(super) async fn destination(
-        &self,
-        request: &CreateRequest,
-    ) -> Result<Destination, RequestError> {
-        Ok(match &request.access {
+    /// The current policy of what `access` names.
+    pub(super) async fn destination(&self, access: &Access) -> Result<Destination, RequestError> {
+        Ok(match access {
             Access::Ssh { target, .. } => Destination::Ssh(self.backend.ssh_target(target).await?),
             Access::Api { secret, .. } => Destination::Api(
                 self.backend

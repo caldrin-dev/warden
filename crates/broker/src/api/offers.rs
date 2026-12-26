@@ -168,6 +168,10 @@ fn github_permission_offer(
     }
 }
 
+/// The per-target and per-secret `max_window` of an offer. It limits nothing, but a CLI of
+/// an earlier release cannot read the offers without it.
+const OLD_CLIENT_WINDOW: warden_broker_proto::Window = warden_broker_proto::Window::H4;
+
 fn ssh_offers(targets: &[SshTarget]) -> Vec<SshTargetOffer> {
     targets
         .iter()
@@ -175,7 +179,7 @@ fn ssh_offers(targets: &[SshTarget]) -> Vec<SshTargetOffer> {
         .map(|t| SshTargetOffer {
             name: t.name.clone(),
             users: t.users.clone(),
-            max_window: t.max_window,
+            max_window: OLD_CLIENT_WINDOW,
             mode: match t.mode {
                 SshMode::Cert => SshModeName::Cert,
                 SshMode::Relay => SshModeName::Relay,
@@ -198,9 +202,9 @@ fn api_offers(secrets: &[ApiSecretPolicy]) -> Vec<ApiSecretOffer> {
                 .listing
                 .shows_destination()
                 .then(|| s.origin.ascii_serialization()),
-            methods: s.methods.iter().map(|m| m.as_str().to_owned()).collect(),
+            methods: s.methods.offered(),
             path_prefix: s.path_prefix.clone(),
-            max_window: s.max_window,
+            max_window: OLD_CLIENT_WINDOW,
         })
         .collect()
 }

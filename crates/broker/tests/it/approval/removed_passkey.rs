@@ -13,6 +13,9 @@ use crate::common::removal::{assert_made_without_another, assert_refused_once_re
 /// A signed approval of a pending request: the path and the body that finish it.
 async fn signed_approval() -> (TestBroker, String, Value) {
     let (broker, _, token) = pending().await;
+    // warden-8v6h: delivery returns before its audit entry. Settle that write
+    // before comparing the log on either side of the passkey decision.
+    broker.wait_for_audit_kind("notified", 1).await;
     let mut auth = broker.enroll_soft_passkey().await;
     let begin = broker.begin_approval(&token, Window::M15).await;
     let (ceremony, credential) = TestBroker::sign(&mut auth, &begin);
@@ -26,6 +29,7 @@ async fn signed_approval_with_rule() -> (TestBroker, String, Value) {
     let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
     let request = TestBroker::pi_request("Check backups", Window::M15);
     let (_, finish) = sign_approval_with_rule(&broker, &key, &request).await;
+    broker.wait_for_audit_kind("notified", 1).await;
     (broker, "/automatic/finish".to_owned(), finish)
 }
 
@@ -35,6 +39,7 @@ async fn signed_rule() -> (TestBroker, String, Value) {
     let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
     let request = TestBroker::pi_request("Check backups", Window::M15);
     let (_, rule) = crate::common::automatic::enable(&broker, &key, &request).await;
+    broker.wait_for_audit_kind("notified", 1).await;
     // Only the passkey that signs the change stays.
     sqlx::query("DELETE FROM passkeys")
         .execute(&broker.state().pool)

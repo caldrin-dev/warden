@@ -175,6 +175,10 @@ pub enum Access {
     },
 }
 
+/// In an offered secret's methods: any method except `CONNECT` and `TRACE` can be asked
+/// for. A CLI that does not know it prints it as it is.
+pub const ANY_METHOD: &str = "*";
+
 /// The methods that cannot modify anything on the server.
 pub const READ_ONLY_METHODS: [&str; 2] = ["GET", "HEAD"];
 
@@ -349,6 +353,10 @@ pub struct CreatedResponse {
     /// The rule answered immediately, when present. Status returns the grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic: Option<AutomaticApproval>,
+    /// When the request expires if the owner does not answer, Unix seconds. `None` when a
+    /// rule answered it, and from brokers older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
 }
 
 /// How a matching automatic approval rule answered a request.

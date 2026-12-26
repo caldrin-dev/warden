@@ -14,7 +14,8 @@ The broker’s rendered pages are the visual reference. Generate them with the
 - **The decision comes first.** Ask a plain-language question naming the
   agent and permission. Keep the scope, effects and agent’s reason visible.
   Use disclosures for addresses, identifiers and extra context. Give Deny and
-  Approve once equal space. Always approve… opens a separate review.
+  Approve once equal space. Always approve… opens a separate review. Where warden cannot make a
+  rule of the request, a muted line (`.detail`) in its place says why.
 - **Colourful but calm.** One colour family (cobalt) with one accent
   (sunflower) used sparingly: the mascot's plume and keyhole, live indicators.
   The accent never carries text.
@@ -125,7 +126,10 @@ WCAG AA contrast in both modes.
   keeps 4.5:1, with both buttons disabled.
 - **Automatic approval**. Use a secondary `--soft` button under the immediate
   decisions. The review shows the exact permission, current grant, future
-  cap and rule lifetime before the passkey confirmation.
+  cap and rule lifetime before the passkey confirmation. The cap has the presets of
+  Grant duration, and a `.warning` when it is above one hour. A new version of a saved
+  rule lists each old and new value that differs in a card of its own. Where the old
+  value was not kept, the card says so and shows the current one under "… now".
 - **Server clock warning** (`.warning`). While the server's clock is wrong, the first
   thing under the title of Pending, Access, History and Automatic approvals (above
   the mascot on an empty page). A bold line says what is wrong, then one sentence says

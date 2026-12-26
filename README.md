@@ -26,17 +26,14 @@ Docker or phone. **It is a demo and is not secure for real use**: everyone on th
 machine counts as the owner. You need a browser on that machine that can create a
 passkey.
 
-The quickest way needs no Rust:
-[download the release binaries](docs/demo.md#with-the-release-binaries) and follow
-the steps there.
-
-To build from source instead, you need [Rust](https://rustup.rs) and a C
-toolchain (`build-essential` on Debian or Ubuntu):
+Build the [demo from source](docs/demo.md) with [Rust](https://rustup.rs), a C
+toolchain and PostgreSQL 16 or newer. The script creates a private database
+cluster for this run and removes it on exit.
 
 ```sh
 git clone https://github.com/caldrin-dev/warden && cd warden
 cargo build --locked -p warden-demo -p warden-broker-cli
-target/debug/warden-demo
+bash scripts/postgres-test.sh target/debug/warden-demo
 ```
 
 It covers API calls only.
@@ -106,11 +103,12 @@ and on the warden server (with the [weaker local backend](docs/local-backend.md)
 on the server alone), and the agent only gets access for a limited window.
 
 warden still needs a person. It frees you from the computer, not from
-deciding. If nobody answers, the request expires after 10 minutes and the
-agent has to ask again. You can approve any grant for 1 minute through 365 days. An agent working
+deciding. If nobody answers, the request expires after 30 minutes by default, or
+soon after the agent stops waiting for it, and the agent has to ask again.
+You can approve any grant for 1 minute through 365 days. An agent working
 through the night has to stop and wait when its grant ends, or when it needs
-something you have not approved, until you wake up. That is the trade: you stay in
-the loop, and the agent holds no lasting credential for your servers or APIs.
+something you have not approved, until you wake up. That is the trade: you stay in the loop,
+and the agent holds no lasting credential for your servers or APIs.
 
 ## How it works
 

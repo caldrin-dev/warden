@@ -60,6 +60,10 @@ pub(crate) enum Cmd {
         audience: Option<Audience>,
     },
     /// Ask the owner for access and wait for the decision.
+    ///
+    /// Waits as long as the broker keeps the request pending: up to 30 minutes by
+    /// default, set by the server. Killing the command ends the request about two
+    /// minutes later, if nothing else waits for it.
     Request {
         #[command(subcommand)]
         kind: RequestKind,
@@ -350,8 +354,9 @@ pub(crate) enum RequestKind {
     Api {
         /// Secret name.
         secret: SecretName,
-        /// Methods to allow, comma separated (default: read-only, GET and
-        /// HEAD); the broker refuses any the secret does not allow.
+        /// Methods to allow, comma separated; the broker refuses any the secret does
+        /// not allow (default: the read-only ones of those it lists, or GET for a
+        /// secret that lists none).
         #[arg(long, value_delimiter = ',')]
         methods: Option<Vec<String>>,
         /// Limit the grant to this path prefix (default: the secret's).

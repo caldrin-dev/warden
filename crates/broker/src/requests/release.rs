@@ -13,7 +13,7 @@ use warden_broker_proto::{Access, AgentName};
 
 use super::{RequestError, Requests, release_version};
 use crate::github_release::{GithubError, ReleaseClient, is_asset_name};
-use crate::policy::{PolicyError, ReleaseAppKey, ReleaseSigningKey};
+use crate::policy::{ManifestSpec, PolicyError, ReleaseAppKey, ReleaseSigningKey};
 
 /// What the broker says about a tag that already exists but is not its own.
 const TAG_NOT_OURS: &str = "the tag exists on another commit or under another key";
@@ -74,6 +74,22 @@ pub struct ReleasePolicy {
     pub key_digest: String,
     /// [`ReleaseAppKey::digest`].
     pub app_digest: String,
+    /// What the two digests cover beyond the fields above.
+    pub settings: ReleaseSettings,
+}
+
+/// What the release key's item and the App set, which a rule keeps only in its digest.
+/// The review of a stopped rule shows them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReleaseSettings {
+    /// The name on the tags.
+    pub tagger_name: String,
+    /// The email on the tags.
+    pub tagger_email: String,
+    /// The manifest's file name pattern and namespace, if the repository signs one.
+    pub manifest: Option<ManifestSpec>,
+    /// The release App's ID.
+    pub app_id: String,
 }
 
 impl ReleasePolicy {
@@ -89,6 +105,12 @@ impl ReleasePolicy {
             publish: key.publish(),
             key_digest: key.destination_digest(),
             app_digest: app.digest(),
+            settings: ReleaseSettings {
+                tagger_name: key.tagger_name().to_owned(),
+                tagger_email: key.tagger_email().to_owned(),
+                manifest: key.manifest().cloned(),
+                app_id: app.app_id().to_owned(),
+            },
         }
     }
 

@@ -6,10 +6,13 @@ use warden_broker_proto::Window;
 use super::super::{access, automatic, history};
 use super::{NOW, active_grants, github_fixtures, history_entries, id, pending, ssh_destination};
 use crate::policy::SshMode;
+use crate::requests::automatic::{Rule, RulePlan};
 use crate::requests::{HistoryEntry, LinkHosts};
 
 pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
-    use crate::requests::automatic::{ExactDetails, ExactScope, RuleTarget, page_fixture};
+    use crate::requests::automatic::{
+        CurrentSettings, ExactDetails, ExactScope, RuleTarget, page_fixture,
+    };
     let (mut rule, mut plan) = page_fixture();
     let mut grant = active_grants().pop().unwrap();
     grant.auto_approved = true;
@@ -32,8 +35,63 @@ pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
         },
     });
     plan.scopes = vec![rule.scope.clone()];
-    let saved = automatic::saved(&[rule], NOW);
-    vec![
+    let saved = automatic::saved(std::slice::from_ref(&rule), NOW);
+    let mut stopped = rule;
+    stopped.state = "needs_review".to_owned();
+    let mut current = plan.clone();
+    current.scopes[0].cap = Window::H4;
+    if let RuleTarget::Exact(exact) = &mut current.scopes[0].target {
+        exact.destination_digest = "2".repeat(64);
+        exact.details = ExactDetails::Ssh {
+            relay: true,
+            host: "switch-02.lan".to_owned(),
+            port: 2222,
+        };
+    }
+    let current = current.replacing(
+        stopped.clone(),
+        CurrentSettings::Ssh {
+            host_keys: vec![format!("SHA256:{}", "Ab3".repeat(14) + "x")],
+        },
+    );
+    let mut release = stopped.clone();
+    if let RuleTarget::Exact(exact) = &mut release.scope.target {
+        exact.access = warden_broker_proto::Access::Release {
+            repository: "example-owner/example-repo".parse().unwrap(),
+            tag: "v1.2.3".parse().unwrap(),
+            commit: "1".repeat(40).parse().unwrap(),
+        };
+        exact.details = ExactDetails::Release {
+            facts_digest: "3".repeat(64),
+            manifest: Some("SHA256SUMS".to_owned()),
+            publish: true,
+            tag_in_place: false,
+            off_default_branch: false,
+        };
+    }
+    let mut pages = changed_reviews(&plan, &stopped, &release);
+    pages.extend([
+        (
+            "automatic-changed",
+            automatic::review(&current, "reviewed", "{}", None),
+        ),
+        (
+            "automatic-changed-request",
+            automatic::review(
+                &current,
+                "reviewed",
+                "{}",
+                Some((Window::M15, &view, "fixture")),
+            ),
+        ),
+        (
+            "automatic-edit-stopped",
+            automatic::page(&[], &[], Some(&stopped), NOW, None),
+        ),
+        (
+            "automatic-stopped",
+            automatic::page(&[release, stopped], &[], None, NOW, None),
+        ),
         (
             "automatic-ssh",
             automatic::review(
@@ -47,7 +105,148 @@ pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
             "access-ssh",
             access(&[grant], &[], &LinkHosts::default(), NOW, 0, &saved),
         ),
+    ]);
+    pages
+}
+
+/// The reviews of rules that stopped, one for each way the page tells what changed.
+fn changed_reviews(plan: &RulePlan, stopped: &Rule, release: &Rule) -> Vec<(&'static str, Html)> {
+    vec![
+        ("automatic-changed-release", changed_release(plan, release)),
+        ("automatic-changed-nomad", changed_nomad(plan, stopped)),
+        ("automatic-changed-api", changed_api(plan, stopped)),
+        ("automatic-changed-key", changed_key(plan, release)),
     ]
+}
+
+/// The review of a rule for a release that stopped as the agent's key changed.
+fn changed_key(plan: &RulePlan, release: &Rule) -> Html {
+    let mut new = plan.clone();
+    new.scopes = vec![release.scope.clone()];
+    new.scopes[0].key_fingerprint = format!("SHA256:{}", "Cd4".repeat(14) + "y");
+    let current = crate::requests::automatic::CurrentSettings::NotRead;
+    let new = new.replacing(release.clone(), current);
+    automatic::review(&new, "reviewed", "{}", None)
+}
+
+/// The replacement of a release rule of which only the key's item or the App changed.
+fn changed_release(plan: &RulePlan, release: &Rule) -> Html {
+    use crate::requests::automatic::{CurrentSettings, ExactDetails, RuleTarget};
+
+    let mut old = release.clone();
+    if let RuleTarget::Exact(exact) = &mut old.scope.target
+        && let ExactDetails::Release { manifest, .. } = &mut exact.details
+    {
+        *manifest = None;
+    }
+    let mut new = plan.clone();
+    new.scopes = vec![old.scope.clone()];
+    if let RuleTarget::Exact(exact) = &mut new.scopes[0].target {
+        exact.destination_digest = "6".repeat(64);
+    }
+    let policy = super::release_fixtures::release_policy();
+    let current = CurrentSettings::Release {
+        signing_key: policy.key_fingerprint,
+        settings: policy.settings,
+    };
+    automatic::review(&new.replacing(old, current), "reviewed", "{}", None)
+}
+
+/// The same release can leave the default branch, when that branch is rewritten.
+#[test]
+fn a_review_says_that_the_code_is_no_longer_merged() {
+    use crate::requests::automatic::{ExactDetails, ExactScope, RuleTarget, page_fixture};
+    use warden_broker_proto::Access;
+
+    let release = |off_default_branch| {
+        let mut scope = page_fixture().0.scope;
+        scope.target = RuleTarget::Exact(ExactScope {
+            access: Access::Release {
+                repository: "example-owner/example-repo".parse().unwrap(),
+                tag: "v1.2.3".parse().unwrap(),
+                commit: "1".repeat(40).parse().unwrap(),
+            },
+            destination_digest: "2".repeat(64),
+            details: ExactDetails::Release {
+                facts_digest: "3".repeat(64),
+                manifest: None,
+                publish: true,
+                tag_in_place: false,
+                off_default_branch,
+            },
+            provider_limit: None,
+        });
+        scope
+    };
+    let changes = |old, new| {
+        crate::approval::pages::rule_changes::section(&release(old), &release(new), None)
+            .into_string()
+    };
+    let row = "Merged into the default branch";
+    assert!(changes(false, true).contains(row));
+    assert!(!changes(true, true).contains(row));
+}
+
+/// The review of a Nomad rule, of whose settings the page can show none.
+fn changed_nomad(plan: &RulePlan, stopped: &Rule) -> Html {
+    use crate::requests::automatic::{ExactDetails, ExactScope, RuleTarget};
+    use warden_broker_proto::ApiGrant;
+
+    let digest = "7".repeat(64);
+    let mut old = stopped.clone();
+    old.scope.target = RuleTarget::Exact(ExactScope {
+        provider_limit: Some(Window::M15),
+        access: super::api_request(super::goal("Check health"), &["GET"]).access,
+        destination_digest: digest.clone(),
+        details: ExactDetails::Api(ApiGrant {
+            secret: "scheduler".parse().unwrap(),
+            origin: "https://nomad.example.com".to_owned(),
+            methods: vec!["GET".to_owned()],
+            path_prefix: "/warden/nomad/health".to_owned(),
+            header: "x-nomad-token".to_owned(),
+            digest,
+        }),
+    });
+    let mut new = plan.clone();
+    new.scopes = vec![old.scope.clone()];
+    if let RuleTarget::Exact(exact) = &mut new.scopes[0].target {
+        exact.destination_digest = "8".repeat(64);
+    }
+    // A provider's settings cannot be shown.
+    automatic::review(&new.replacing(old, None), "reviewed", "{}", None)
+}
+
+/// The review of an API rule of which only settings that the rule does not store changed.
+fn changed_api(plan: &RulePlan, stopped: &Rule) -> Html {
+    use crate::requests::automatic::{CurrentSettings, ExactDetails, ExactScope, RuleTarget};
+
+    let digest = "4".repeat(64);
+    let mut old = stopped.clone();
+    old.scope.target = RuleTarget::Exact(ExactScope {
+        provider_limit: None,
+        access: super::api_request(super::goal("Read devices"), &["GET"]).access,
+        destination_digest: digest.clone(),
+        details: ExactDetails::Api(warden_broker_proto::ApiGrant {
+            secret: "home-api".parse().unwrap(),
+            origin: "https://api.example.com".to_owned(),
+            methods: vec!["GET".to_owned()],
+            path_prefix: "/v1/devices/".to_owned(),
+            header: "authorization".to_owned(),
+            digest,
+        }),
+    });
+    let mut new = plan.clone();
+    new.scopes = vec![old.scope.clone()];
+    if let RuleTarget::Exact(exact) = &mut new.scopes[0].target {
+        exact.destination_digest = "5".repeat(64);
+    }
+    let current = CurrentSettings::Api {
+        header: "authorization: Token {{secret}}".to_owned(),
+        methods: "GET, POST".to_owned(),
+        path_prefix: "/v1/".to_owned(),
+        pinned_ca: vec![["A1"; 32].join(":")],
+    };
+    automatic::review(&new.replacing(old, current), "reviewed", "{}", None)
 }
 
 fn installation_review() -> Html {
@@ -71,7 +270,7 @@ fn file_settings() -> Html {
     automatic::page(&[], &[], None, NOW, Some(&[entry]))
 }
 
-fn picked_review(mut picked: crate::requests::automatic::RulePlan) -> Html {
+fn picked_review(mut picked: RulePlan) -> Html {
     if let crate::requests::automatic::RuleTarget::Github(target) = &mut picked.scopes[0].target {
         use warden_broker_proto::github_permissions::PermissionSet;
 

@@ -438,26 +438,6 @@ async fn all_stored_credentials_work_side_by_side() {
     }
 }
 
-/// `how` must not approve anything, and must leave the stored passkey alone.
-async fn refused(stored: &StoredPasskey, why: &str, how: Assertion<'_>) {
-    let broker = broker_holding(std::slice::from_ref(stored)).await;
-    let (id, token) = request(&broker).await;
-    let done = approve(&broker, &token, stored, how).await;
-    assert_ne!(done.status, StatusCode::OK, "{}: {why}", stored.shape);
-    assert!(
-        matches!(status(&broker, &id).await, RequestStatus::Pending),
-        "{}: {why}",
-        stored.shape
-    );
-    assert_eq!(grant_count(&broker).await, 0, "{}: {why}", stored.shape);
-    assert_eq!(
-        row(&broker, &stored.id).await,
-        (stored.credential.clone(), stored.counter),
-        "{}: {why}",
-        stored.shape
-    );
-}
-
 /// The checks must still hold for stored credentials, for each kind of key.
 #[tokio::test]
 async fn stored_credentials_refuse_bad_assertions() {
@@ -466,6 +446,26 @@ async fn stored_credentials_refuse_bad_assertions() {
     let other = by_shape("es256-synced-used");
     let no_uv = FLAG_UP;
     for stored in [&es256, &rs256] {
+        // Keep the same pending request. Each approval attempt starts a
+        // fresh ceremony and each refusal must leave the stored row intact.
+        let broker = broker_holding(std::slice::from_ref(stored)).await;
+        let (id, token) = request(&broker).await;
+        let refused = async |stored: &StoredPasskey, why: &str, how: Assertion<'_>| {
+            let done = approve(&broker, &token, stored, how).await;
+            assert_ne!(done.status, StatusCode::OK, "{}: {why}", stored.shape);
+            assert!(
+                matches!(status(&broker, &id).await, RequestStatus::Pending),
+                "{}: {why}",
+                stored.shape
+            );
+            assert_eq!(grant_count(&broker).await, 0, "{}: {why}", stored.shape);
+            assert_eq!(
+                row(&broker, &stored.id).await,
+                (stored.credential.clone(), stored.counter),
+                "{}: {why}",
+                stored.shape
+            );
+        };
         let flipped = Assertion {
             flip_signature_bit: true,
             ..Assertion::default()
@@ -506,6 +506,9 @@ async fn stored_credentials_refuse_bad_assertions() {
             ..Assertion::default()
         };
         refused(stored, "no user verification", unverified).await;
+        // A throttle or invalidated request must not make later cases pass.
+        let valid = approve(&broker, &token, stored, Assertion::default()).await;
+        assert_eq!(valid.status, StatusCode::OK, "{}", valid.body);
     }
 }
 

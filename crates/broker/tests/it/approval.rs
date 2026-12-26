@@ -14,6 +14,7 @@ mod grants;
 mod hardening;
 mod relay;
 mod removed_passkey;
+mod rule_review;
 mod stored_text;
 
 use std::time::Duration;

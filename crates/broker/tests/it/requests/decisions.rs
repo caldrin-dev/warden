@@ -160,7 +160,7 @@ async fn mark_approved_rejects_grant_not_spanning_the_window() {
 async fn mark_approved_after_expiry_leaves_no_grant() {
     let h = harness().await;
     let (_, token) = create_notified(&h, "bot", pi_request()).await;
-    h.clock.advance(600);
+    h.clock.advance(1800);
     assert!(matches!(
         h.requests
             .mark_approved(

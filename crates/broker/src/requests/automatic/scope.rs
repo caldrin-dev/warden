@@ -7,7 +7,7 @@ use warden_broker_proto::github_token::GrantRepository;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{Access, AgentName, ApiGrant, CommitSigningGrant, Window};
 
-use super::{Rule, RuleScope, extras_slot, refused};
+use super::{ENABLED, NEEDS_REVIEW, Rule, RuleScope, extras_slot, refused};
 use crate::policy::SshMode;
 use crate::requests::{Destination, ReleaseFacts, RequestError, Requests, sha256_hex};
 
@@ -139,7 +139,7 @@ impl ExactScope {
             access: normalized(access),
             destination_digest: destination.digest(),
             provider_limit: match destination {
-                Destination::Api(policy) if policy.is_provider() => Some(policy.max_window),
+                Destination::Api(policy) => policy.provider_max,
                 _ => None,
             },
             details,
@@ -313,23 +313,40 @@ impl Requests {
         agent: &AgentName,
         index: (String, String),
     ) -> Result<Option<Rule>, RequestError> {
-        let row = sqlx::query(
-            "SELECT * FROM current_automatic_rules
-                         WHERE agent = $1 AND repository = $2 AND extras = $3 AND state = 'enabled'",
-        )
+        self.rule_in_state(agent, index, ENABLED).await
+    }
+
+    /// The rule of `agent` that needs review in the slot of `target`, which a new version
+    /// for `target` replaces.
+    pub(super) async fn rule_to_review(
+        &self,
+        agent: &AgentName,
+        target: &RuleTarget,
+    ) -> Result<Option<Rule>, RequestError> {
+        self.rule_in_state(agent, target.slot()?, NEEDS_REVIEW)
+            .await
+    }
+
+    async fn rule_in_state(
+        &self,
+        agent: &AgentName,
+        index: (String, String),
+        state: &'static str,
+    ) -> Result<Option<Rule>, RequestError> {
+        let row = sqlx::query(rules_where!(
+            "agent = $1 AND repository = $2 AND extras = $3 AND state = $4"
+        ))
         .bind(agent.as_str())
         .bind(&index.0)
         .bind(&index.1)
+        .bind(state)
         .fetch_optional(&self.pool)
         .await?;
         let Some(row) = row else { return Ok(None) };
         let rule = Rule::from_row(&row)?;
-        if &rule.scope.agent != agent
-            || rule.scope.target.slot()? != index
-            || rule.scope.cap > Window::H1
-        {
+        if &rule.scope.agent != agent || rule.scope.target.slot()? != index {
             return Err(RequestError::Corrupt(
-                "automatic rule does not match its index or limits".to_owned(),
+                "automatic rule does not match its index".to_owned(),
             ));
         }
         Ok(Some(rule))
@@ -468,6 +485,12 @@ mod tests {
             publish: true,
             key_digest: "a".repeat(64),
             app_digest: "b".repeat(64),
+            settings: crate::requests::ReleaseSettings {
+                tagger_name: "Release Bot".into(),
+                tagger_email: "release@example.com".into(),
+                manifest: None,
+                app_id: "987654".into(),
+            },
         };
         let dest = Destination::Release(policy.clone());
         let mut facts = ReleaseFacts {

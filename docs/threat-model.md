@@ -130,9 +130,7 @@ warden does **not** protect against:
 This page is about a real deployment. The [local demo](demo.md) is a separate
 binary that is not secure for real use: on it, everyone on the machine counts as
 the owner. It is not in `warden-server` or the image, and a CI guard keeps it
-out. A release attaches it as a separate archive named as a demo, so a person
-would have to choose to run it, and its attestation and signature say where it came
-from, not that it is safe for real use.
+out. The demo is available only from source.
 
 ## Actors and trust
 
@@ -972,13 +970,26 @@ These were recorded during implementation and are accepted for this release.
   neither the approval link, which only the owner is sent, nor its token's hash. It
   only reads: no notification, no audit entry and no use of the request limits, so
   polling it cannot pester the owner or fill the log.
-- **A client dies with a request pending.** The request stays approvable until it
-    expires, 10 minutes after it was made. The broker has no way to tell a dead client
-    from a slow one, and ending requests when polling stops would make a network blip
-    cost the owner's decision. An owner can therefore approve a request nobody is waiting
-    on. The harm is limited: the grant goes only to the same agent, within the window the
-    owner chose, and shows on the owner's Grants page like any other, where it can be
-    revoked.
+- **A client dies with a request pending.** Once a client has waited for a request with a
+    long poll, the broker cancels the request two minutes after the last such wait ended,
+    and the approval page, the history and the audit log say that the agent stopped
+    waiting. Two minutes covers the retries of the CLI and a short network loss. A longer
+    loss costs the agent its request, and it has to ask again. Time in which the broker
+    could not hear a client does not count: the two minutes begin again when it starts, and
+    after its database did not answer, its clock was unusable, or it was suspended or stuck
+    for over 45 seconds. It checks this every 15 seconds, before it cancels anything. While
+    such trouble keeps coming back, a request nobody waits for stays until it expires. A
+    cancellation that fails is logged and tried again at the next check. An approval and this
+    cancellation cannot both happen.
+
+    An owner can still approve a request nobody waits for: in those two minutes, or when no
+    client ever waited with a long poll, such as a renewal the owner started or a client that
+    only reads the status now and then. Such a request stays approvable until it expires, 30
+    minutes after it was made by default and at most a day
+    ([configuration](configuration.md#how-long-a-request-waits)). An agent can also keep
+    waiting for a request it has no use for any more. The harm is limited: the
+    grant goes only to the same agent, within the window the owner chose, and shows
+    on the owner's Grants page like any other, where it can be revoked.
     - **An api grant can be collected later**, with `warden request collect`. This gives
         the agent nothing new, as the grant answers to its login from any machine anyway,
         and the broker checks every call. The CLI only records it, and has no scope it
@@ -1012,8 +1023,9 @@ These were recorded during implementation and are accepted for this release.
     - **The limits cannot block anyone else for long.** The counts are per agent,
         and there is no shared limit, so one agent cannot use up another's allowance
         or stop the owner from deciding. An agent that uses up its own waits at most
-        the window (an hour at the highest setting) for a new request, or 10 minutes
-        for a pending slot. A key that is stolen can only block its own agent.
+        the window (an hour at the highest setting) for a new request, or for a
+        pending slot until one of its requests expires (30 minutes by default, a day at the
+        highest setting). A key that is stolen can only block its own agent.
     - **A clock set back is not a long block.** Requests dated ahead of the clock
         do not count towards the window, so a step back gives an agent one fresh
         allowance rather than holding the limit until the clock catches up. Pending
@@ -1260,15 +1272,27 @@ These were recorded during implementation and are accepted for this release.
   until it expires or is revoked, including state-changing calls if the owner
   approved `POST`, `PUT` or `DELETE`. Choose methods and window accordingly,
   and revoke when done if the grant allows more than `GET` or `HEAD`.
-- **The agent cannot widen a request.** The 1Password item is the ceiling. A
+- **An item without `methods` leaves the methods to the approval.** An agent,
+  also a prompt-injected one, can ask for `POST`, `DELETE` or any other method on
+  such a secret, and the owner is notified. Before, warden refused the request.
+  The page's **Can modify** warning, which names the methods, is then what stands
+  between the request and a write. A method that warden does not know is listed last
+  and called unknown, so that an invented name cannot pass for warden's own words.
+  A [native controller](native-controller.md) has no page and no prompt: there, its
+  ceiling is the only limit, and an entry that names a write method on such a secret,
+  which was refused before, now works. Set `methods` on an item that must never write.
+- **The agent cannot widen a request.** What the item sets is the ceiling. A
   request without `--methods` is read-only; requested methods or a path
-  prefix outside the item's (including `CONNECT`, `TRACE`, `/apiary` for
-  `/api`, dot segments, encoded separators and malformed, control or non-UTF-8 escapes)
-  are refused when the request
+  prefix outside the item's (`/apiary` for `/api`, dot segments, encoded
+  separators and malformed, control or non-UTF-8 escapes), and `CONNECT` and
+  `TRACE` on every item, are refused when the request
   is made, and nothing is notified. The broker stores the approved scope and
   checks it on every call; the agent never supplies it again, so a call
   outside the grant is refused even if the item allows it. Editing the item
-  after approval invalidates the grant through the destination digest.
+  after approval invalidates the grant through the destination digest. The digest
+  counts an item without `methods` as one that lists only `GET`, so each call also
+  checks the grant's methods against what the item allows now. Removing the field
+  from such a list gives no grant or rule a method that it did not have.
 - **The owner can leave methods out of an API request, never add or change one.** The path stays as
   asked, at least one method stays, and `GET` does not bring `HEAD`. The choice names what to keep;
   an item that was not asked for, or is named twice, refuses it. The page of what is left, its
@@ -1891,7 +1915,10 @@ recall signed objects, issued SSH certificates or issued GitHub tokens.
 A grant cap bounds one grant. Reapplying can also refresh per-grant daily
 budgets. Request rate limits and rule end dates limit repeated issuance.
 A standing rule for shell access, signing or sensitive GitHub permissions
-can have lasting consequences even when each grant is short.
+can have lasting consequences even when each grant is short. The owner can
+choose any cap up to 365 days, or up to the operator's limit on a secret. The
+default is 15 minutes and the review page warns above one hour. A stolen grant,
+or an SSH certificate that warden cannot recall, then works for that long.
 
 An enabled rule authorizes repeated access for its bound agent key or enrolled device. The
 maximum grant duration limits each grant, and the rule's lifetime limits how
@@ -1905,7 +1932,21 @@ and window limits in a one-use passkey ceremony on the approval listener.
 The broker verifies the requesting key and destination policy. For GitHub
 it checks the App installation, repository names and IDs and permission levels.
 The agent's goal and session label supply context for History. Scope changes
-detected by the broker can stop a rule and require review.
+detected by the broker can stop a rule and require review. That review reads the
+destination again and lists what changed. The passkey covers the old and the new
+values, and a destination that changes again before the passkey is refused. A rule
+stores a digest of settings such as SSH host keys, not the settings, so the page
+cannot show the old ones. It shows the current host key fingerprints, or an API's
+header format, allowed methods and path and pinned CA fingerprints, never the
+secret. For a release it shows the signing key fingerprint, tagger name and email,
+manifest file pattern and namespace and release App ID, and for GitHub access the
+App ID and installation ID. The owner has to compare them with the real server, API,
+item or App before accepting: someone who can edit the item chooses what the page
+shows. For a Nomad secret the page only names the settings that can have changed.
+A release rule that stopped with the agent's key can be enabled for the new key
+without reading GitHub again, and an installation rule without reading its App
+again. The page says so. Issuance still compares the exact release facts or the
+App, so a rule that no longer matches gives no grant.
 
 The grant, rule version and history entry are recorded together. The broker
 refuses the grant if it cannot record the authorization in the audit log.

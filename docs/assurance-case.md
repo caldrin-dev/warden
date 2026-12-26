@@ -190,7 +190,8 @@ falls short.
   question is size: the relay and its dependencies are the largest part of the
   attack surface, and it can be left off (`WARDEN_RELAY_PUBLIC_ADDR` unset).
 - **Fail-safe defaults.** Access is denied unless a grant says otherwise, and:
-    - a request without `methods` is read-only (`scope` in
+    - a request without `methods` is read-only, whether or not the item limits
+        the methods (`scope` in
         [`policy/api.rs`](../crates/broker/src/policy/api.rs));
     - listeners default to loopback ([`config.rs`](../crates/broker/src/config.rs));
     - an item with a missing or invalid field is unusable
@@ -584,7 +585,7 @@ It too applies to new logins only.
   once the checks pass. A release also needs the owner's approval, within the limits of R11
   [above](#1-security-requirements). A change to a workflow, a script or a test's
   configuration needs the closest reading.
-- **Releases**: the image, the CLI's packages and the CLI, server and demo binaries have build-provenance attestations
+- **Releases**: the image, the CLI's packages and the CLI and server binaries have build-provenance attestations
   ([`release.yml`](../.github/workflows/release.yml)). The Homebrew tap's formula
   is bumped from the release's signed manifest, and the tap's required checks verify
   it against that manifest before it merges

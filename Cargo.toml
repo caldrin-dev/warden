@@ -47,6 +47,17 @@ unused_workspace_dependencies = "warn"
 [profile.dev]
 debug = "line-tables-only"
 
+# Test brokers and their clients sign and verify on nearly every request.
+# Optimize the shared arithmetic while keeping workspace assertions and checks.
+[profile.test.package.curve25519-dalek]
+opt-level = 2
+
+[profile.test.package.crypto-bigint]
+opt-level = 2
+
+[profile.test.package.p256]
+opt-level = 2
+
 # An integer overflow panics, as in the dev profile, instead of wrapping: a limit
 # or an expiry computed from a wrapped number could allow what it should refuse.
 [profile.release]

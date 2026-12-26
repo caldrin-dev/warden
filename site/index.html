@@ -115,7 +115,7 @@
       </article>
       <article class="answer">
         <h3>warden moves the approval to your phone</h3>
-        <p>The agent asks for one piece of access, with a stated goal and a proposed duration. You can edit it, approve it, or deny it from wherever you are. Secrets stay in your vault and on your warden server (on the server alone with the weaker local backend). It still needs a person: if nobody answers, the request expires after 10 minutes and the agent has to ask again, and you can approve a grant for 1 minute to 365 days. If you are asleep, the agent waits.</p>
+        <p>The agent asks for one piece of access, with a stated goal and a proposed duration. You can edit it, approve it, or deny it from wherever you are. Secrets stay in your vault and on your warden server (on the server alone with the weaker local backend). It still needs a person: if nobody answers, the request ends, after 30 minutes by default, or about two minutes after nothing waits for it any more, and the agent has to ask again. You can approve a grant for 1 minute to 365 days. If you are asleep, the agent waits.</p>
       </article>
     </div>
   </div>
@@ -296,7 +296,7 @@
         <p>Everyone on the machine counts as the owner, so keep real secrets away from it. It does not cover SSH or the phone-only separation that makes warden safe.</p>
         <p class="label">You need</p>
         <ul class="plain tight">
-          <li><a href="https://rustup.rs">Rust</a>, to build the demo as shown here. New releases also attach <a href="https://github.com/caldrin-dev/warden/blob/main/docs/demo.md#with-the-release-binaries">a demo binary</a>, which needs neither Rust nor the C toolchain</li>
+          <li><a href="https://rustup.rs">Rust</a> and PostgreSQL 16 or newer with <code>pg_config</code> on your path</li>
           <li>A C toolchain. On Debian or Ubuntu, install <code>build-essential</code>.</li>
           <li>A browser that can create a passkey</li>
         </ul>
@@ -307,7 +307,7 @@
           <figcaption>First terminal</figcaption>
 <pre><code>git clone https://github.com/caldrin-dev/warden && cd warden
 cargo build --locked -p warden-demo -p warden-broker-cli
-target/debug/warden-demo</code></pre>
+bash scripts/postgres-test.sh target/debug/warden-demo</code></pre>
         </figure>
         <p>It prints the next steps with the real ports, paths and enrollment code. Open the printed <code>/enroll</code> link in your browser, enter the code and create a passkey. Then be the agent:</p>
         <figure class="cmd">

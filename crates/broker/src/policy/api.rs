@@ -6,7 +6,9 @@ use std::fmt;
 
 use http::{HeaderName, Method};
 use url::Origin;
-use warden_broker_proto::{ApiGrant, READ_ONLY_METHODS, SecretName, Window, under_prefix};
+use warden_broker_proto::{
+    ANY_METHOD, ApiGrant, READ_ONLY_METHODS, SecretName, Window, under_prefix,
+};
 use zeroize::Zeroizing;
 
 use super::{Listing, digest_parts};
@@ -14,14 +16,55 @@ use super::{Listing, digest_parts};
 /// Most methods one request may name.
 const MAX_REQUESTED_METHODS: usize = 8;
 
+/// Longest method name one request may name, in bytes: it is shown to the owner.
+const MAX_METHOD_BYTES: usize = 32;
+
 /// Longest path prefix one request may ask for, in bytes.
 const MAX_REQUESTED_PATH_PREFIX: usize = 512;
 
-/// One uppercase method token (`GET`, `PATCH`, ...).
+/// The methods warden knows. Any other name is the agent's own text.
+const KNOWN_METHODS: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+
+/// Whether `method` is one of [`KNOWN_METHODS`].
+pub(crate) fn is_known_method(method: &str) -> bool {
+    KNOWN_METHODS.contains(&method)
+}
+
+/// `methods` as the owner reads them: the ones warden knows first, then the others,
+/// quoted and called unknown, so that a name an agent made up cannot pass for warden's
+/// own words. None is left out.
+pub(crate) fn methods_label<S: AsRef<str>>(methods: &[S]) -> String {
+    let (mut parts, unknown): (Vec<String>, Vec<String>) = (
+        methods
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|m| is_known_method(m))
+            .map(str::to_owned)
+            .collect(),
+        methods
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|m| !is_known_method(m))
+            .map(|m| format!("\"{m}\""))
+            .collect(),
+    );
+    if !unknown.is_empty() {
+        let noun = if unknown.len() == 1 {
+            "method"
+        } else {
+            "methods"
+        };
+        parts.push(format!("unknown {noun} {}", unknown.join(", ")));
+    }
+    parts.join(", ")
+}
+
+/// One uppercase method token (`GET`, `PATCH`, `M-SEARCH`, ...).
 pub(crate) fn parse_method(token: &str) -> Option<Method> {
-    // Uppercase ASCII letters are always a valid method token.
+    // Uppercase ASCII letters and `-` are always a valid method token.
     Some(token)
-        .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_uppercase()))
+        .filter(|t| t.starts_with(|c: char| c.is_ascii_uppercase()))
+        .filter(|t| t.bytes().all(|b| b.is_ascii_uppercase() || b == b'-'))
         .and_then(|t| Method::from_bytes(t.as_bytes()).ok())
 }
 
@@ -154,6 +197,11 @@ impl ValueFormat {
         &self.suffix
     }
 
+    /// The template, with [`Self::PLACEHOLDER`] where the secret goes.
+    pub(crate) fn template(&self) -> String {
+        format!("{}{}{}", self.prefix, Self::PLACEHOLDER, self.suffix)
+    }
+
     /// The header value for `secret`, in memory that is wiped on drop. The
     /// buffer is sized up front so no partial copy is left behind by a
     /// reallocation.
@@ -221,6 +269,73 @@ pub(crate) fn folded_header_name(name: &str) -> String {
         .collect()
 }
 
+/// The methods an API secret lets an agent ask for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AllowedMethods {
+    /// The item sets no `methods`: any method except `CONNECT` and `TRACE`, for the
+    /// owner to decide.
+    Any,
+    /// The owner's limit: these, in policy order, without duplicates.
+    Listed(Vec<Method>),
+}
+
+impl AllowedMethods {
+    /// Whether a grant may hold `method` and a call may use it. `CONNECT` and `TRACE`
+    /// never: warden cannot see the calls inside the one, and the other echoes the
+    /// request, secret header included.
+    #[must_use]
+    pub fn allows(&self, method: &Method) -> bool {
+        !matches!(*method, Method::CONNECT | Method::TRACE)
+            && match self {
+                Self::Any => true,
+                Self::Listed(methods) => methods.contains(method),
+            }
+    }
+
+    /// What a request that names no methods gets: the read-only ones the item lists,
+    /// and `GET` for an item that lists none. Anything more is asked for by name.
+    fn unnamed(&self) -> Vec<Method> {
+        match self {
+            Self::Any => vec![Method::GET],
+            Self::Listed(methods) => methods
+                .iter()
+                .filter(|m| READ_ONLY_METHODS.contains(&m.as_str()))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// The names [`ApiSecretPolicy::destination_digest`] covers. [`Self::Any`] counts as
+    /// `GET`, as it did when an item without the field allowed only that, so the grants
+    /// and rules of such an item stay. The digest then does not tell the two apart, so
+    /// every use of a grant also checks its methods with [`Self::allows`].
+    fn digest_names(&self) -> Vec<&str> {
+        match self {
+            Self::Any => vec![Method::GET.as_str()],
+            Self::Listed(methods) => {
+                let mut names: Vec<&str> = methods.iter().map(Method::as_str).collect();
+                names.sort_unstable();
+                names.dedup();
+                names
+            }
+        }
+    }
+
+    /// What an offer says can be asked for: [`ANY_METHOD`], or the listed methods that
+    /// can be.
+    #[must_use]
+    pub fn offered(&self) -> Vec<String> {
+        match self {
+            Self::Any => vec![ANY_METHOD.to_owned()],
+            Self::Listed(methods) => methods
+                .iter()
+                .filter(|m| self.allows(m))
+                .map(|m| m.as_str().to_owned())
+                .collect(),
+        }
+    }
+}
+
 /// An API secret as defined by its 1Password item: where the broker may send
 /// it and how. The secret value itself is not part of it; see
 /// [`SecretBackend::api_secret_with_value`](super::SecretBackend::api_secret_with_value).
@@ -234,14 +349,14 @@ pub struct ApiSecretPolicy {
     pub header: HeaderName,
     /// How the secret is written into the header.
     pub format: ValueFormat,
-    /// Allowed methods, in policy order, without duplicates.
-    pub methods: Vec<Method>,
+    /// The methods that can be asked for.
+    pub methods: AllowedMethods,
     /// Allowed path prefix, starting with `/`.
     pub path_prefix: String,
     /// PEM CA certificate(s) to trust instead of the system roots.
     pub ca_pem: Option<String>,
-    /// Legacy duration metadata for older agents reading offers.
-    pub max_window: Window,
+    /// The longest access to a provider API; `None` for an API secret.
+    pub provider_max: Option<Window>,
     /// Whether `warden list` shows this secret. Never part of the digest.
     pub listing: Listing,
 }
@@ -258,9 +373,7 @@ impl ApiSecretPolicy {
     #[must_use]
     pub fn destination_digest(&self) -> String {
         let origin = self.origin.ascii_serialization();
-        let mut methods: Vec<&str> = self.methods.iter().map(Method::as_str).collect();
-        methods.sort_unstable();
-        methods.dedup();
+        let methods = self.methods.digest_names();
         let count = methods.len().to_string();
         let (ca_flag, ca_text) = match &self.ca_pem {
             Some(pem) => ("ca", pem.as_str()),
@@ -307,8 +420,8 @@ impl ApiSecretPolicy {
 
     /// The scope an API request asks for, resolved against this policy.
     ///
-    /// Without `methods` it is the policy's read-only methods; with them,
-    /// exactly those, each of which the policy must allow. Without
+    /// Without `methods` it is the reading ones [`AllowedMethods`] gives by
+    /// default; with them, exactly those, each of which the policy must allow. Without
     /// `path_prefix` it is the policy's prefix; with one, it must be under
     /// the policy's. `CONNECT` and `TRACE` are never in a scope.
     ///
@@ -331,12 +444,7 @@ impl ApiSecretPolicy {
         }
         let name = &self.name;
         let mut chosen: Vec<Method> = match methods {
-            None => self
-                .methods
-                .iter()
-                .filter(|m| READ_ONLY_METHODS.contains(&m.as_str()))
-                .cloned()
-                .collect(),
+            None => self.methods.unnamed(),
             Some(list) => self.requested_methods(list)?,
         };
         chosen.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
@@ -381,19 +489,28 @@ impl ApiSecretPolicy {
         }
         let mut parsed: Vec<Method> = Vec::with_capacity(list.len());
         for token in list {
-            let method = parse_method(token).ok_or_else(|| {
-                format!("secret {name}: methods must be uppercase method names, such as GET")
-            })?;
+            let method = parse_method(token)
+                .filter(|_| token.len() <= MAX_METHOD_BYTES)
+                .ok_or_else(|| {
+                    format!("secret {name}: methods must be uppercase method names, such as GET")
+                })?;
             if parsed.contains(&method) {
                 return Err(format!("secret {name}: methods must not repeat {method}"));
             }
             parsed.push(method);
         }
         for method in &parsed {
-            if method == Method::CONNECT
-                || method == Method::TRACE
-                || !self.methods.contains(method)
-            {
+            if *method == Method::CONNECT {
+                return Err(format!(
+                    "secret {name}: CONNECT is never allowed, as warden cannot see the calls inside it"
+                ));
+            }
+            if *method == Method::TRACE {
+                return Err(format!(
+                    "secret {name}: TRACE is never allowed, as it echoes the secret back"
+                ));
+            }
+            if !self.methods.allows(method) {
                 return Err(format!("secret {name} does not allow {method}"));
             }
         }
@@ -406,7 +523,7 @@ impl ApiSecretPolicy {
     #[must_use]
     pub fn narrowed(&self, scope: &ApiScope) -> Self {
         Self {
-            methods: scope.methods.clone(),
+            methods: AllowedMethods::Listed(scope.methods.clone()),
             path_prefix: scope.path_prefix.clone(),
             ..self.clone()
         }
@@ -501,18 +618,27 @@ impl ApiScope {
             .collect()
     }
 
+    /// The words of the warning of a scope that is not read-only: its
+    /// [`Self::modifying_methods`], the ones warden knows first and any other called
+    /// unknown. `None` when it is read-only.
+    #[must_use]
+    pub fn modify_warning(&self) -> Option<String> {
+        if self.methods.is_empty() {
+            // Not a method name, so it is not labelled as one.
+            return Some(self.modifying_methods().concat());
+        }
+        let modifying = self.modifying_methods();
+        (!modifying.is_empty()).then(|| methods_label(&modifying))
+    }
+
     /// How the owner is told what an API request is for: `api <secret>
     /// (read-only)` or `api <secret> (CAN MODIFY: POST, PUT)`. The
     /// notification, the audit summary and the approval page share it.
     #[must_use]
     pub fn subject(&self, secret: impl fmt::Display) -> String {
-        if self.is_read_only() {
-            format!("api {secret} (read-only)")
-        } else {
-            format!(
-                "api {secret} (CAN MODIFY: {})",
-                self.modifying_methods().join(", ")
-            )
+        match self.modify_warning() {
+            None => format!("api {secret} (read-only)"),
+            Some(warning) => format!("api {secret} (CAN MODIFY: {warning})"),
         }
     }
 }

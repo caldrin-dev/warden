@@ -48,7 +48,7 @@ const MAX_NAMESPACE_CHARS: usize = 64;
 
 /// The manifest a repository signs: the name of the file and the `ssh-keygen -Y`
 /// namespace.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ManifestSpec {
     pattern: String,
     namespace: String,
@@ -224,6 +224,13 @@ impl ReleaseSigningKey {
             manifest,
             publish,
         }
+    }
+
+    /// The same key with another tagger email, as after an edit of its item.
+    #[must_use]
+    pub fn with_tagger_email(mut self, email: &str) -> Self {
+        email.clone_into(&mut self.tagger_email);
+        self
     }
 }
 

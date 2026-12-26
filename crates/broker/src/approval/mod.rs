@@ -30,7 +30,7 @@ use crate::requests::{
 
 pub(crate) use self::decision::api_scope;
 use self::decision::{
-    approve_begin, approve_finish, check_policy, deny, not_approved, revoke_grant,
+    approve_begin, approve_finish, check_policy, deny, not_approved, not_reviewable, revoke_grant,
 };
 use self::passkeys::PasskeyError;
 
@@ -499,7 +499,7 @@ async fn approve_page(
     if let Err(why) = read {
         return choose::refused(&token, None, why);
     }
-    let can_remember = match state.requests.can_remember(&view.agent).await {
+    let eligibility = match state.requests.rule_eligibility(&view).await {
         Ok(value) => value,
         Err(e) => return internal_page("rule eligibility", &e),
     };
@@ -508,7 +508,7 @@ async fn approve_page(
         &token,
         state.requests.link_hosts(),
         state.clock.now(),
-        can_remember,
+        eligibility,
     )
     .into_response()
 }
@@ -516,9 +516,9 @@ async fn approve_page(
 /// The page behind an approval link whose request could not be read, because of `error`.
 async fn no_page(state: &AppState, token: &str, error: RequestError) -> Response {
     match error {
-        RequestError::NotFound => match state.requests.is_cancelled(token).await {
-            Ok(true) => (StatusCode::NOT_FOUND, pages::cancelled()).into_response(),
-            Ok(false) => (StatusCode::NOT_FOUND, pages::not_pending()).into_response(),
+        RequestError::NotFound => match state.requests.cancellation(token).await {
+            Ok(Some(how)) => (StatusCode::NOT_FOUND, pages::cancelled(&how)).into_response(),
+            Ok(None) => (StatusCode::NOT_FOUND, pages::not_pending()).into_response(),
             Err(e) => internal_page("approve page", &e),
         },
         RequestError::Unavailable(detail) => {

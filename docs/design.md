@@ -65,6 +65,8 @@ and secure by construction.
 
 - Standing credentials. Optional [automatic approvals](github-app.md#automatic-approvals)
   issue ordinary expiring grants under a rule the owner reviewed with a passkey.
+  The owner chooses how long each lasts. A changed destination stops the rule until the
+  owner reviews the new one.
 - Multiple approvers, quorum, teams, RBAC.
 - Keystroke/session recording for SSH (session start/end and bytes only).
 - Revocation of already-issued certificates on target hosts (KRL
@@ -157,8 +159,7 @@ Components, all in one Rust workspace:
 - **`warden-demo`** ([local demo](demo.md)): the broker's code with the Tailscale
   identity, 1Password and notifiers replaced, for trying the flow on one machine.
   Not secure for real use, never on a registry and never in the image, which
-  `scripts/check-demo-not-shipped.sh` enforces in CI. A release attaches it only as
-  its own attested archive, named as a demo.
+  `scripts/check-demo-not-shipped.sh` enforces in CI. Build the demo from source.
 - A shared crate for the protocol types and request signing.
 
 Backends/notifiers are traits (`SecretBackend`, `Notifier`) with the v1
@@ -178,7 +179,10 @@ enabled ones in priority order in `WARDEN_NOTIFY`.
    token. One pending request per (agent, target) for SSH and per (agent, secret,
    resolved scope) for an API at a time; duplicates return the existing pending
    id. Nothing else limits how many requests an agent makes. Pending requests
-   expire after **10 min**.
+   expire after `WARDEN_REQUEST_PENDING_SECS`, **30 min** by default. One that a client
+   waited for with a long poll is cancelled 2 min after the last such wait ended, so
+   that the owner does not approve what nobody waits for
+   ([details](configuration.md#how-long-a-request-waits)).
 3. **Notify.** Doorbell via the first configured channel (for example Home
    Assistant Companion); if it does not accept within a short timeout (≈5 s)
    or errors, the same doorbell goes through the next channel in the
@@ -213,7 +217,9 @@ enabled ones in priority order in `WARDEN_NOTIFY`.
    (`POST /v1/requests/{id}/cancel`, `warden request cancel <id>`, or Ctrl-C
    in the waiting CLI): the request becomes `cancelled`, audited as
    `request_cancelled`, and its approval page says "Cancelled by the agent."
-   and cannot be approved. Another agent's or an unknown request is a 404, a
+   and cannot be approved. One that the broker ends because nobody waits for it is
+   `cancelled` too, audited as `request_unheard`, and its page and the history say
+   "the agent stopped waiting". Another agent's or an unknown request is a 404, a
    request that is no longer pending (decided, cancelled or past its expiry) a
    409.
 6. **Grant.** A grant record with `not_before/not_after` is created. The CLI,
@@ -462,7 +468,8 @@ narrow it. `Access::Api` carries two optional fields, `methods` and
 `path_prefix`. Without `methods`, the grant is **read-only**: the item's
 methods intersected with `GET` and `HEAD`, and a request is refused if that is
 empty (`secret <name> allows no read-only method; ask for methods
-explicitly`). With `methods` (1 to 8 uppercase tokens, no duplicates, never
+explicitly`). An item without `methods` allows any method but `CONNECT` and
+`TRACE`, and a request that names none on it gets `GET`. With `methods` (1 to 8 uppercase tokens, no duplicates, never
 `CONNECT` or `TRACE`), every entry must be one the item allows, or the request
 is refused (`secret <name> does not allow <METHOD>`); nothing is dropped
 silently. A requested `path_prefix` follows the item field's syntax rules and
@@ -498,8 +505,8 @@ stands now (see "Changes during approval and use" below):
   decode to an ASCII control character or not to UTF-8 (overlong forms included). A path the URL parser would rewrite
   is refused too, so the path that was checked is the path that is sent. The
   query string is not restricted.
-- *Method:* one of the item's `methods` (default `GET`) and one of the
-  methods of the grant. `CONNECT` and `TRACE` are always refused, even
+- *Method:* one the item allows now (one of its `methods`, or any if it has
+  none) and one of the methods of the grant. `CONNECT` and `TRACE` are always refused, even
   if listed.
 - *Request headers:* the agent may not set hop-by-hop or framing headers
   (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`,
@@ -592,7 +599,10 @@ services that echo input. The destination rules are the real control.
 destination: origin, path prefix, header name, value format, pinned CA and the
 set of methods. The digest is the item's, not the narrowed scope's, so it
 still detects item edits: if the owner removes a method from the item after
-approval, calls are refused as below. If the item changes between the request
+approval, calls are refused as below. One edit leaves the digest as it was: an
+item without `methods` digests as one that lists only `GET`. So the approval also
+resolves the request's scope against the item as it is, and each call checks the
+grant's methods against what the item allows now. If the item changes between the request
 and the approval, the approval is refused with a 409 and the owner reloads and
 reviews. The approval page shows the value format with the secret as `…` (for
 example `Bearer …`) and whether a CA is pinned. At call time warden re-reads
@@ -730,7 +740,8 @@ agent, in one of two ways:
 The approval page, the notification (Home Assistant and ntfy) and the
 `request_created` audit summary say whether an API request can modify
 anything. The page shows **Read-only**, or **Can modify:** followed by the
-non-read-only methods (for example `Can modify: POST, PUT`), styled as a
+non-read-only methods (for example `Can modify: POST, PUT`; a method warden does
+not know comes last, called unknown), styled as a
 warning, together with the methods and the path prefix of the narrowed scope.
 The notification and the audit summary show `api github (read-only)` or `api
 github (CAN MODIFY: POST, PUT)`.

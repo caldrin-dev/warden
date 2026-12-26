@@ -69,6 +69,7 @@ mod github_scope;
 mod github_token;
 mod limits;
 mod link_hosts;
+mod listening;
 mod methods;
 mod pending;
 mod pending_view;
@@ -94,18 +95,19 @@ pub use self::clock::{Clock, FAR_FUTURE, SystemClock};
 pub use self::commit_signing::{ActiveCommitSigning, SIGNATURES_PER_DAY};
 pub(crate) use self::daily_use::DailyUse;
 pub use self::daily_use::{CALLS_PER_DAY, SESSIONS_PER_DAY};
-pub(crate) use self::decide::NotPending;
+pub(crate) use self::decide::{Cancellation, NotPending};
 pub use self::github_permissions::{InstallationCheck, StoredPermissions};
 pub use self::github_scope::{GithubPending, ReplacedGrant, Resolution, ScopedRepository};
 pub use self::github_token::{ActiveGithubToken, GithubLookup, MINTS_PER_HOUR};
 use self::limits::Refusals;
 pub use self::limits::{LimitRefusal, RequestLimits};
 pub use self::link_hosts::LinkHosts;
+pub use self::listening::{DEFAULT_PENDING_SECS, ListenGuard, MAX_PENDING_SECS, UNHEARD_AFTER};
 pub use self::methods::ApiPart;
 pub use self::pending::{PendingEntry, PendingList, UnreadableRequest};
 pub use self::pending_view::PendingView;
 pub(crate) use self::release::TAG_CLASHES;
-pub use self::release::{ReleaseFacts, ReleasePolicy};
+pub use self::release::{ReleaseFacts, ReleasePolicy, ReleaseSettings};
 pub use self::release_approval::ReleaseProgress;
 pub(crate) use self::release_outcome::PublishChange;
 pub use self::release_steps::{ActiveRelease, RecordedManifest, ReleaseStep, RunningRelease};
@@ -124,9 +126,6 @@ pub use self::expiry::sweep_loop;
 #[cfg(feature = "testkit")]
 pub use self::expiry::sweep_with_step;
 pub use self::grants::{ActiveGrants, AgentRevoked, UnreadableGrant, revoke_agent};
-
-/// How long a request waits for the owner, in seconds.
-const PENDING_TTL_SECS: i64 = 600;
 
 /// Why a relay target cannot be requested or approved on a broker without
 /// `WARDEN_RELAY_PUBLIC_ADDR`.
@@ -453,6 +452,10 @@ pub struct Requests {
     /// Held while the rules are cut to what the GitHub permission file allows, so that
     /// each pass sees what the one before it did. Never held while the log is written.
     file_pass: Arc<tokio::sync::Mutex<()>>,
+    /// How long a new request waits for the owner, in seconds.
+    pending_secs: u32,
+    /// Who waits on which request.
+    listening: listening::Listening,
     /// How many requests each agent may make.
     limits: RequestLimits,
     /// What has been recorded and told about refusals under `limits`.
@@ -619,6 +622,8 @@ impl Requests {
             write_wait: Arc::new(tokio::sync::RwLock::new(revocation::WRITE_WAIT)),
             recorded_change: WatchedLock::new("a change that gives access"),
             file_pass: Arc::default(),
+            pending_secs: DEFAULT_PENDING_SECS,
+            listening: listening::Listening::default(),
             limits: RequestLimits::default(),
             refusals: Arc::default(),
             commit_signing_per_day: SIGNATURES_PER_DAY,

@@ -174,7 +174,7 @@ impl Requests {
                 (grant, Some(resolution))
             }
             (RuleTarget::Exact(scope), _, None) => {
-                let destination = self.destination(request).await?;
+                let destination = self.destination(&request.access).await?;
                 if ExactScope::new(&request.access, &destination, checked.release.as_ref())?
                     != *scope
                 {
@@ -190,7 +190,7 @@ impl Requests {
                     release: checked.release.clone(),
                     github: None,
                     api: None,
-                    expires_at: now.saturating_add(crate::requests::PENDING_TTL_SECS),
+                    expires_at: self.pending_until(now),
                 };
                 if view.release.is_some() {
                     self.recheck_release(&view).await?;
@@ -415,6 +415,7 @@ impl Requests {
                 } else {
                     AutomaticApproval::Granted
                 }),
+                expires_at: None,
             },
             grant,
             window: granted,
