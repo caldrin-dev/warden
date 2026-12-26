@@ -73,6 +73,7 @@ pub(super) struct Job {
 pub(super) async fn open(
     generation: &Generation<'_>,
     body: &Execute,
+    opening: stream::Opening,
     upgrade: Option<Upgrade>,
     input: Option<ChildStdin>,
     sender: JobSender,
@@ -83,7 +84,7 @@ pub(super) async fn open(
     let end = operation.scope().end_before.min(now + LIVE_SECS);
     let deadline = Instant::now() + Duration::from_secs(u64::try_from(end - now)?);
     let (socket, status, headers) = timeout_at(deadline, async {
-        let mut socket = generation.broker.stream(body).await?;
+        let mut socket = generation.broker.stream(opening).await?;
         let Message::Text(text) = next(&mut socket).await? else {
             bail!("missing stream head")
         };

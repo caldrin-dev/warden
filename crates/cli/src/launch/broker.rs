@@ -11,7 +11,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use tokio::time::timeout;
 use url::Url;
 use warden_broker_proto::{
-    AgentName, InfoResponse,
+    AgentName, Ended, InfoResponse,
     doctor::sanitize,
     launch::{
         Close, Create, Deploy, Entry, Execute, LAUNCH_PROTOCOL, Reference, Register, Registered,
@@ -29,6 +29,10 @@ pub(super) mod stream;
 mod tests;
 
 const USE_PATH: &str = "/v1/launch/use";
+
+/// How long the outcome of an operation that was sent is waited for. The broker allows up to five
+/// minutes from approval through delivery. Leave room for a gateway's 305s read deadline.
+pub(super) const USE: Duration = Duration::from_secs(310);
 
 /// How long the broker has to confirm that an operation was abandoned. It ends one that nobody
 /// waits for by itself, only later.
@@ -73,6 +77,9 @@ pub(super) struct Proposal {
     operation: Operation,
     status: Status,
 }
+
+/// The signed request that has the broker send one operation.
+pub(super) struct Use(reqwest::RequestBuilder);
 
 pub(super) struct Broker {
     http: Client,
@@ -155,28 +162,34 @@ impl Broker {
         }
     }
 
-    async fn post(&self, path: &str, body: &impl Serialize) -> Result<reqwest::Response> {
+    /// The signed request that posts `body` to `path`.
+    async fn sign(&self, path: &str, body: &impl Serialize) -> Result<reqwest::RequestBuilder> {
         let bytes = serde_json::to_vec(body)?;
         let mut req = self
             .http
             .post(self.server.join(path)?)
             .header("content-type", "application/json");
         if path == USE_PATH {
-            // The broker allows up to five minutes from approval through
-            // delivery. Leave room for a gateway's 305s read deadline.
-            req = req.timeout(Duration::from_secs(310));
+            req = req.timeout(USE);
         }
         let req = self.authenticate(req, "POST", path, &bytes).await?;
-        if path != "/v1/launch/close"
-            && let Some(channel) = &self.controller
-        {
-            channel.check()?;
+        Ok(req.body(bytes))
+    }
+
+    async fn post(&self, path: &str, body: &impl Serialize) -> Result<reqwest::Response> {
+        let req = self.sign(path, body).await?;
+        if path != "/v1/launch/close" {
+            self.check_controller()?;
         }
-        let response = req
-            .body(bytes)
-            .send()
-            .await
-            .context("launcher exchange failed")?;
+        Self::send(req).await
+    }
+
+    fn check_controller(&self) -> Result<()> {
+        self.controller.as_ref().map_or(Ok(()), Channel::check)
+    }
+
+    async fn send(req: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        let response = req.send().await.context("launcher exchange failed")?;
         ensure!(
             !response.headers().contains_key("content-encoding"),
             "encoded broker response"
@@ -352,10 +365,7 @@ impl Broker {
             status = updated.status;
             ended = updated.ended;
         }
-        ensure!(
-            status == Status::Approved,
-            unsent(status, ended.map(|ended| sanitize(&ended.reason)))
-        );
+        ensure!(status == Status::Approved, unsent(status, ended.as_ref()));
         Ok(())
     }
 
@@ -368,14 +378,21 @@ impl Broker {
         })
     }
 
-    pub(super) async fn execute(&self, body: &Execute) -> Result<Reply> {
-        self.exchange(USE_PATH, body).await
+    /// Sign the request that has the broker send the operation of `body`. A signature can take
+    /// long, when a person confirms it.
+    pub(super) async fn sign_use(&self, body: &Execute) -> Result<Use> {
+        Ok(Use(self.sign(USE_PATH, body).await?))
+    }
+
+    pub(super) async fn execute(&self, signed: Use) -> Result<Reply> {
+        self.check_controller()?;
+        Self::decode(Self::send(signed.0).await?).await
     }
 }
 
-/// Why an operation in `status` is not sent, and what to do next. `reason` is what the broker
+/// Why an operation in `status` is not sent, and what to do next. `ended` is what the broker
 /// says ended it. An older broker does not say, and then every possible cause is named.
-fn unsent(status: Status, reason: Option<String>) -> String {
+fn unsent(status: Status, ended: Option<&Ended>) -> String {
     let (what, causes, next) = match status {
         Status::Expired => (
             "operation expired",
@@ -392,7 +409,11 @@ fn unsent(status: Status, reason: Option<String>) -> String {
         Status::Revoked => (
             "the approval ended before the operation was sent",
             "the owner revoked it, its launch ended or the broker restarted",
-            "Run the command again, which asks the owner again",
+            if ended.is_some_and(|ended| ended.by == "owner") {
+                "Ask the owner before you run the command again"
+            } else {
+                "Run the command again, which asks the owner again"
+            },
         ),
         Status::Denied => {
             return "the owner denied this operation. Ask the owner before you try again, in this \
@@ -405,7 +426,7 @@ fn unsent(status: Status, reason: Option<String>) -> String {
                 .to_owned();
         }
     };
-    let cause = reason.unwrap_or_else(|| causes.to_owned());
+    let cause = ended.map_or_else(|| causes.to_owned(), |ended| sanitize(&ended.reason));
     format!("{what}: {cause}. {next}")
 }
 

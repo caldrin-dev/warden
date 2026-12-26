@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitStatus,
     sync::{
-        Mutex, PoisonError,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -15,7 +15,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use serde::Deserialize;
-use tokio::{net::TcpStream, time::timeout};
+use tokio::{net::TcpStream, sync::watch, time::timeout};
 use warden_broker_proto::{
     Goal, Id, TargetName,
     launch::{LAUNCH_PROTOCOL, Reference, Register, Request},
@@ -26,8 +26,8 @@ use crate::{config, unix_now};
 
 use super::{
     Launch,
-    broker::Broker,
-    caller::Caller,
+    broker::{Broker, USE},
+    caller::{Caller, Gone, Sent},
     lease::{self, Periods},
     tls::Route,
 };
@@ -35,6 +35,11 @@ use super::{
 pub(super) mod controller;
 mod deploy;
 mod http;
+#[cfg(test)]
+mod tests;
+
+/// How long the calls of a tool that ended may take before the launcher says what it waits for.
+const QUIET: Duration = Duration::from_secs(2);
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Options {
@@ -199,14 +204,14 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
     let mut termination =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
-    let sending = AtomicUsize::new(0);
+    let sent = Sent::default();
     let result = tokio::select! {
         biased;
         () = broker.disconnected() => Err(anyhow::anyhow!("controller disconnected")),
         _ = termination.recv() => Err(anyhow::anyhow!("launch terminated")),
         _ = hangup.recv() => Err(anyhow::anyhow!("launch disconnected")),
         _ = tokio::signal::ctrl_c() => Err(anyhow::anyhow!("launch interrupted")),
-        result = supervise(&broker, Tool { client,input,args,interactive:options.stdin,nomad:tool=="nomad" }, upfront, &sending,deployment) => result,
+        result = supervise(&broker, Tool { client,input,args,interactive:options.stdin,nomad:tool=="nomad" }, upfront, &sent,deployment) => result,
     };
     let closed = timeout(Duration::from_secs(5), broker.close())
         .await
@@ -216,7 +221,7 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
         (Err(primary), Err(_)) => Err(primary.context("generation close unconfirmed")),
         (outcome, close) => outcome.and(close),
     };
-    if sending.load(Ordering::Acquire) != 0 {
+    if sent.is_open() {
         return result
             .and_then(|()| anyhow::bail!("incomplete stream"))
             .context("dispatch outcome uncertain, reconcile before retrying");
@@ -228,7 +233,7 @@ struct Generation<'a> {
     broker: &'a Broker,
     step: Step<'a>,
     started: AtomicBool,
-    sending: &'a AtomicUsize,
+    sent: &'a Sent,
     /// Calls that the tool made and that did not end well, or not yet.
     pending: AtomicUsize,
     /// Why the first call that the tool left unanswered was.
@@ -246,10 +251,31 @@ impl Generation<'_> {
         slot.get_or_insert(why);
     }
 
-    /// How the launch ended with a tool that ended with `status`.
-    fn outcome(&self, status: ExitStatus) -> Result<()> {
-        let done =
-            status.success() || (matches!(self.step, Step::Plan(_)) && status.code() == Some(1));
+    /// How the launch ended with a tool that ended with `status`, or that is stopped because it
+    /// left a call that was sent.
+    fn outcome(&self, status: Option<ExitStatus>) -> Result<()> {
+        let done = status.is_some_and(|status| {
+            status.success() || (matches!(self.step, Step::Plan(_)) && status.code() == Some(1))
+        });
+        let why = self
+            .unanswered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let failed = match status {
+            Some(status) if !done => format!("tool failed ({status})"),
+            Some(_) => "tool ended without an answer to one of its calls".to_owned(),
+            None => "tool stopped".to_owned(),
+        };
+        // First of all, whatever the tool made of it: its call may have taken effect.
+        if let Some(left) = self.sent.left_behind() {
+            // Why another call was not sent would read as if this one was not.
+            let error = match why.filter(|why| !why.is::<Gone>()) {
+                Some(why) => why.context(left),
+                None => anyhow::anyhow!(left),
+            };
+            return Err(error.context(failed));
+        }
         if done && self.pending.load(Ordering::Acquire) == 0 {
             ensure!(
                 self.started.load(Ordering::Acquire),
@@ -257,16 +283,7 @@ impl Generation<'_> {
             );
             return Ok(());
         }
-        let failed = if done {
-            "tool ended without an answer to one of its calls".to_owned()
-        } else {
-            format!("tool failed ({status})")
-        };
-        let mut slot = self
-            .unanswered
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        Err(match slot.take() {
+        Err(match why {
             Some(why) => why.context(failed),
             None => anyhow::anyhow!(failed),
         })
@@ -293,14 +310,14 @@ struct Session<'a> {
     broker: &'a Broker,
     tool: Tool<'a>,
     origin: url::Url,
-    sending: &'a AtomicUsize,
+    sent: &'a Sent,
 }
 
 async fn supervise(
     broker: &Broker,
     tool: Tool<'_>,
     upfront: Option<Request>,
-    sending: &AtomicUsize,
+    sent: &Sent,
     deployment: Option<deploy::Workflow>,
 ) -> Result<()> {
     let registration = broker.register().await?;
@@ -313,7 +330,7 @@ async fn supervise(
             broker,
             tool,
             origin,
-            sending,
+            sent,
         };
         if let Some(workflow) = deployment {
             return workflow.run(&session).await;
@@ -376,7 +393,7 @@ impl Session<'_> {
             broker: self.broker,
             step,
             started: AtomicBool::new(false),
-            sending: self.sending,
+            sent: self.sent,
             pending: AtomicUsize::new(0),
             unanswered: Mutex::default(),
             stdin: Mutex::new(launch.child.stdin.take()),
@@ -387,33 +404,33 @@ impl Session<'_> {
         let mut stderr = tokio::io::stderr();
         let drive = async {
             let tls = launch.tls.clone();
+            let (exit, exited) = watch::channel(false);
             let mut active = FuturesUnordered::new();
-            let mut exited = None;
-            // The calls outlive the tool: one that was not sent is ended, and the outcome of
-            // one that was is recorded.
-            while exited.is_none() || !active.is_empty() {
+            let mut status = None;
+            // A tool that left a call that was sent may only finish its other calls.
+            while !(self.sent.has_left_any() && active.is_empty()) {
+                let is_over = self.sent.has_left_any() && !self.sent.is_open();
                 let socket = tokio::select! {
                     biased;
                     Some(result) = active.next(), if !active.is_empty() => {
                         match result {
-                            Err(why) if exited.is_some() => generation.leave(why),
+                            // The outcome of the call that the tool left is still waited for.
+                            Err(why) if self.sent.has_left_any() => generation.leave(why),
                             result => result?,
                         }
                         continue;
                     }
-                    exit = launch.child.wait(), if exited.is_none() => {
-                        exited = Some(exit?);
-                        continue;
+                    ended = launch.child.wait() => {
+                        status = Some(ended?);
+                        break;
                     }
-                    result = launch.listener.accept(), if exited.is_none() && active.len() < 8 => {
-                        result?.0
-                    }
+                    result = launch.listener.accept(), if !is_over && active.len() < 8 => result?.0,
                 };
                 match launch.owns(&socket).await {
                     Ok(true) => {
                         let pid = launch.child.id().context("client ended")?;
-                        let caller = Caller::new(&socket, pid)?;
-                        active.push(serve(&tls, &generation, socket, caller));
+                        let caller = Caller::new(&socket, pid, exited.clone())?;
+                        active.push(serve(&tls, &generation, socket, caller.into()));
                     }
                     Ok(false) => {}
                     // It cannot be inspected once it exited, which is seen next.
@@ -421,7 +438,28 @@ impl Session<'_> {
                     Err(why) => return Err(why),
                 }
             }
-            generation.outcome(exited.context("missing exit status")?)
+            // The calls outlive the tool: one that was not sent is ended, and the outcome of
+            // one that was is recorded.
+            exit.send_replace(true);
+            let rest = async {
+                while let Some(result) = active.next().await {
+                    if let Err(why) = result {
+                        generation.leave(why);
+                    }
+                }
+            };
+            let notice = || {
+                if self.sent.is_open() {
+                    crate::tell(&format!(
+                        "warden: the command ended, but its call was sent and has no answer yet. \
+                         Waiting for the outcome, for at most {} seconds. If you stop this \
+                         before, the outcome stays unknown",
+                        USE.as_secs()
+                    ));
+                }
+            };
+            patiently(rest, notice).await;
+            generation.outcome(status)
         };
         tokio::try_join!(
             drive,
@@ -432,11 +470,21 @@ impl Session<'_> {
     }
 }
 
+/// Finish `rest`, and call `notice` once if that takes longer than [`QUIET`].
+async fn patiently<T>(rest: impl Future<Output = T>, notice: impl FnOnce()) -> T {
+    tokio::pin!(rest);
+    if let Ok(done) = timeout(QUIET, &mut rest).await {
+        return done;
+    }
+    notice();
+    rest.await
+}
+
 async fn serve(
     endpoint: &super::tls::Endpoint,
     generation: &Generation<'_>,
     socket: TcpStream,
-    caller: Caller,
+    caller: Arc<Caller>,
 ) -> Result<()> {
     let channel = timeout(Duration::from_secs(5), async {
         let mut first = [0];

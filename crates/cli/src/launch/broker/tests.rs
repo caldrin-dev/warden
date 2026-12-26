@@ -82,11 +82,11 @@ async fn polled(polls: Vec<Scripted>) -> (Result<(), String>, usize) {
             && !poll.cut
         {
             let mut entry = created.clone();
-            // What follows a bar is what ended it.
-            let (status, reason) = status.split_once('|').unwrap_or((&status, ""));
-            entry["status"] = status.into();
-            if !reason.is_empty() {
-                entry["ended"] = serde_json::json!({"by":"cause","reason":reason});
+            // What follows a bar is what ended it, and why.
+            let mut parts = status.split('|');
+            entry["status"] = parts.next().unwrap().into();
+            if let (Some(by), Some(reason)) = (parts.next(), parts.next()) {
+                entry["ended"] = serde_json::json!({"by":by,"reason":reason});
             }
             poll.body = entry.to_string().into_bytes();
         }
@@ -166,13 +166,17 @@ async fn an_operation_that_ended_says_why_and_what_to_do_next() {
         if cause.is_empty() {
             continue;
         }
-        let told = format!("{status}|this\u{1b}happened");
+        let told = format!("{status}|cause|this\u{1b}happened");
         let (decided, _) = polled(vec![Scripted::with_body(200, told)]).await;
         let said = decided.unwrap_err();
         assert!(said.contains(next), "{status}: {said}");
         assert!(said.contains("this?happened"), "{status}: {said}");
         assert!(!said.contains(cause), "{status}: {said}");
     }
+    let told = "revoked|owner|the owner revoked it";
+    let (decided, _) = polled(vec![Scripted::with_body(200, told)]).await;
+    let said = decided.unwrap_err();
+    assert!(said.contains("Ask the owner"), "{said}");
 }
 
 /// The command must not hang on a broker that is gone, and an older one has no such route.
@@ -238,7 +242,8 @@ async fn signed_use_waits_for_one_delayed_reply() {
             if path == "/v1/launch/register" {
                 broker.register().await.map(|_| ())
             } else {
-                broker.execute(&request).await.map(|_| ())
+                let signed = broker.sign_use(&request).await.unwrap();
+                broker.execute(signed).await.map(|_| ())
             }
         };
         tokio::pin!(response);
