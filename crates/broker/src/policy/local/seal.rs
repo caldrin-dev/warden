@@ -164,7 +164,10 @@ fn access_lines(policy: &PolicyFile) -> Vec<String> {
             "API {}: origin {origin}, methods {}, path prefix {}, header {}, format {}, \
              own CA {}, secret file {}",
             whole(name),
-            list(entry.methods.as_ref()),
+            entry.methods.as_ref().map_or_else(
+                || "any except CONNECT and TRACE".to_owned(),
+                |methods| list(Some(methods))
+            ),
             or_default(entry.path_prefix.as_deref()),
             or_default(entry.header.as_deref()),
             if entry.format.is_some() {

@@ -339,8 +339,7 @@ impl HttpsUpstream {
     }
 
     /// API secret `name` for this server: its origin, pinned CA, header
-    /// `Authorization: Bearer {{secret}}`, `GET` and `POST`, prefix `/`,
-    /// max window 1h.
+    /// `Authorization: Bearer {{secret}}`, `GET` and `POST`, prefix `/`.
     ///
     /// # Panics
     /// If `name` is not a valid secret name.

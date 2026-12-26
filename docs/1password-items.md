@@ -114,7 +114,7 @@ without a website is unusable. Only someone who can edit the item in
 | `credential`  | yes      | The secret, at least 12 printable ASCII characters. Leading and trailing whitespace is ignored. |
 | `header`      | no       | Header that carries the secret. Default `Authorization`. Connection and framing headers (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`) are refused, whatever punctuation they are spelled with (`Proxy_Token`). |
 | `format`      | no       | Header value, with `{{secret}}` exactly once where the secret goes. Default `Bearer {{secret}}`. The rest must be printable ASCII. |
-| `methods`     | no       | Comma-separated HTTP methods, uppercase (`GET, POST`): your limit, the most any request can be granted. Without it, a request can ask for any method except `CONNECT` and `TRACE`, and you decide on the approval page. |
+| `methods`     | no       | Comma-separated HTTP methods, uppercase (`GET, POST`): your limit, the most any request can be granted. Without it, a request can ask for any method except `CONNECT` and `TRACE`, and you decide on the approval page. A [native controller](native-controller.md) asks no one: its ceiling decides. |
 | `path_prefix` | no       | Only paths under this prefix may be called. The widest any request can be granted. Must start with `/`; no `?`, `#`, `\`, spaces, `//`, `.` or `..` segments, encoded dots, slashes, backslashes, `;` or `%`; other `%XX` escapes must decode to UTF-8 without control characters. Default `/`. |
 | `ca_pem`      | no       | One or more PEM CA certificates (`-----BEGIN CERTIFICATE-----`). When set, the server certificate must chain to one of them and the system roots are not used. |
 | `list`        | no       | `full` (the default), `name` or `hidden`. `list` decides what `warden list` shows and nothing else: an item with any value, `hidden` included, can still be requested. `full` shows the item, what may be requested (methods and path prefix) and where it points (the origin), `name` shows the same without where it points, `hidden` shows nothing. Absent or blank means `full`. Values are lower case; anything else is listed as `hidden`. |
@@ -149,8 +149,10 @@ request without `--methods` gets the item's methods that are `GET` or `HEAD` (he
 (`--methods POST`), which must be in the item's list when it has one, and may name
 a narrower `--path` under the item's prefix. Set `methods` to keep a secret from
 ever being used to write; without it, the approval page, which warns when a request
-can modify, is the only barrier. `CONNECT` is refused because warden cannot see the
-calls inside it, and `TRACE` because it echoes the secret back.
+can modify, is the only barrier. A [native controller](native-controller.md) shows no
+page and prompts no one: a ceiling entry that names a write method on such an item is
+used as written, so the ceiling is the only barrier. `CONNECT` is refused because warden
+cannot see the calls inside it, and `TRACE` because it echoes the secret back.
 
 A `max_window` field, which earlier versions read, is ignored on SSH targets and
 API secrets.

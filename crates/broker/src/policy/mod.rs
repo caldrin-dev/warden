@@ -33,7 +33,10 @@ mod release_app;
 mod release_signing;
 
 pub use api::{AllowedMethods, ApiScope, ApiSecretPolicy, ValueFormat, is_reserved_header};
-pub(crate) use api::{check_path_prefix, folded_header_name, is_header_text, parse_method};
+pub(crate) use api::{
+    check_path_prefix, folded_header_name, is_header_text, is_known_method, methods_label,
+    parse_method,
+};
 pub(crate) use commit_signing_key::compare_with_release_keys;
 pub use commit_signing_key::{
     CA_UNREADABLE, CommitSigningKey, CommitSigningPolicy, CommitSigningProbe, RELEASE_UNREADABLE,

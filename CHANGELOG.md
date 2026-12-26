@@ -108,7 +108,10 @@ regularly to somewhere those administrators cannot change.
   note](docs/upgrading.md#api-secrets-without-methods-take-any-method).
 - `warden list` shows such a secret as `any method except CONNECT and TRACE`; an earlier
   CLI shows `*`.
-- A method name may hold `-`, as in `M-SEARCH`.
+  A [native controller](docs/native-controller.md) prompts no one: check ceiling entries
+  that name a method other than `GET` on such a secret before you upgrade.
+- A method name may hold `-`, as in `M-SEARCH`. The pages and the notification list the
+  methods warden knows first, and call any other one unknown.
 - `max_window` on SSH targets and API secrets, which had no effect, is ignored: another value
   no longer makes the item unusable.
 

@@ -1264,7 +1264,11 @@ These were recorded during implementation and are accepted for this release.
   also a prompt-injected one, can ask for `POST`, `DELETE` or any other method on
   such a secret, and the owner is notified. Before, warden refused the request.
   The page's **Can modify** warning, which names the methods, is then what stands
-  between the request and a write. Set `methods` on an item that must never write.
+  between the request and a write. A method that warden does not know is listed last
+  and called unknown, so that an invented name cannot pass for warden's own words.
+  A [native controller](native-controller.md) has no page and no prompt: there, its
+  ceiling is the only limit, and an entry that names a write method on such a secret,
+  which was refused before, now works. Set `methods` on an item that must never write.
 - **The agent cannot widen a request.** What the item sets is the ceiling. A
   request without `--methods` is read-only; requested methods or a path
   prefix outside the item's (`/apiary` for `/api`, dot segments, encoded

@@ -22,6 +22,43 @@ const MAX_METHOD_BYTES: usize = 32;
 /// Longest path prefix one request may ask for, in bytes.
 const MAX_REQUESTED_PATH_PREFIX: usize = 512;
 
+/// The methods warden knows. Any other name is the agent's own text.
+const KNOWN_METHODS: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+
+/// Whether `method` is one of [`KNOWN_METHODS`].
+pub(crate) fn is_known_method(method: &str) -> bool {
+    KNOWN_METHODS.contains(&method)
+}
+
+/// `methods` as the owner reads them: the ones warden knows first, then the others,
+/// quoted and called unknown, so that a name an agent made up cannot pass for warden's
+/// own words. None is left out.
+pub(crate) fn methods_label<S: AsRef<str>>(methods: &[S]) -> String {
+    let (mut parts, unknown): (Vec<String>, Vec<String>) = (
+        methods
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|m| is_known_method(m))
+            .map(str::to_owned)
+            .collect(),
+        methods
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|m| !is_known_method(m))
+            .map(|m| format!("\"{m}\""))
+            .collect(),
+    );
+    if !unknown.is_empty() {
+        let noun = if unknown.len() == 1 {
+            "method"
+        } else {
+            "methods"
+        };
+        parts.push(format!("unknown {noun} {}", unknown.join(", ")));
+    }
+    parts.join(", ")
+}
+
 /// One uppercase method token (`GET`, `PATCH`, `M-SEARCH`, ...).
 pub(crate) fn parse_method(token: &str) -> Option<Method> {
     // Uppercase ASCII letters and `-` are always a valid method token.
@@ -576,18 +613,27 @@ impl ApiScope {
             .collect()
     }
 
+    /// The words of the warning of a scope that is not read-only: its
+    /// [`Self::modifying_methods`], the ones warden knows first and any other called
+    /// unknown. `None` when it is read-only.
+    #[must_use]
+    pub fn modify_warning(&self) -> Option<String> {
+        if self.methods.is_empty() {
+            // Not a method name, so it is not labelled as one.
+            return Some(self.modifying_methods().concat());
+        }
+        let modifying = self.modifying_methods();
+        (!modifying.is_empty()).then(|| methods_label(&modifying))
+    }
+
     /// How the owner is told what an API request is for: `api <secret>
     /// (read-only)` or `api <secret> (CAN MODIFY: POST, PUT)`. The
     /// notification, the audit summary and the approval page share it.
     #[must_use]
     pub fn subject(&self, secret: impl fmt::Display) -> String {
-        if self.is_read_only() {
-            format!("api {secret} (read-only)")
-        } else {
-            format!(
-                "api {secret} (CAN MODIFY: {})",
-                self.modifying_methods().join(", ")
-            )
+        match self.modify_warning() {
+            None => format!("api {secret} (read-only)"),
+            Some(warning) => format!("api {secret} (CAN MODIFY: {warning})"),
         }
     }
 }

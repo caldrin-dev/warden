@@ -113,7 +113,7 @@ impl FakeBackend {
         }
     }
 
-    /// Target `pi`: cert mode, users `alice` and `admin`, max window 1h,
+    /// Target `pi`: cert mode, users `alice` and `admin`,
     /// `192.0.2.10:22`, one random host key.
     ///
     /// # Panics
@@ -138,7 +138,7 @@ impl FakeBackend {
         }
     }
 
-    /// Target `nas`: relay mode, user `backup`, max window 1h,
+    /// Target `nas`: relay mode, user `backup`,
     /// `192.0.2.20:22`, one random host key. Not added to any backend by
     /// itself; see [`FakeBackend::set_relay_target`].
     ///
@@ -200,7 +200,7 @@ impl FakeBackend {
 
     /// API secret `github`: origin `https://api.example.com`, header
     /// `Authorization: Bearer {{secret}}`, `GET` only, path prefix `/`, no
-    /// pinned CA, max window 1h. Not added to any backend by itself.
+    /// pinned CA. Not added to any backend by itself.
     ///
     /// # Panics
     /// Never: every part is a valid constant.

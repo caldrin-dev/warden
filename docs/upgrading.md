@@ -22,6 +22,15 @@ or a local entry, without `methods` allowed only `GET`. It now allows a request 
 method except `CONNECT` and `TRACE`, and you decide on the approval page. To keep a
 secret from ever writing, set `methods` to `GET`.
 
+**If you run [native controllers](native-controller.md), also check their ceilings.** A
+controller approves its own requests inside its ceiling: there is no approval page, no
+passkey and no prompt. In your copy of each controller's policy, look for entries of
+`"kind":"api"` whose `method` is not `GET` and whose secret's item sets no `methods`.
+Before, warden refused what such an entry asked for. After the upgrade it sends those
+calls. For each one, either remove the entry, or keep it if the controller should make
+that call unprompted. To refuse it for every requester, set `methods` on the item; you can
+do that before the upgrade.
+
 Live grants and saved rules keep the methods you approved, and none of them needs a new
 review. A request that names no methods still gets only `GET` on such a secret.
 
