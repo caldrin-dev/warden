@@ -96,6 +96,7 @@ pub(in crate::approval) fn filtered(
                                     (stated_lines(&entry.request, hosts))
                                     div { "Fingerprint " (fingerprint_forms(&entry.fingerprint)) }
                                     @if let Access::Operation(call) = &entry.request.access {
+                                        (super::operation_details::whole_path(call))
                                         div { (super::operation_details::extent(call)) }
                                     } @else {
                                         div { "Asked " (entry.request.window) }
@@ -194,7 +195,14 @@ fn access(access: &Access) -> Html {
                 code { "release " (tag) " of " (repository) }
                 code { (commit) }
             }
-            Access::Operation(call) => { (super::operation_details::access(call)) }
+            Access::Operation(call) => {
+                span {
+                    (call.provider.name())
+                    @if call.deployment { " deployment on " } @else { " call on " }
+                    bdi { (call.target) }
+                }
+                (super::operation_details::access(call))
+            }
         }
     }
 }

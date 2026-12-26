@@ -71,6 +71,14 @@ pub(in crate::approval) fn for_identity(
             bdi.said { (view.request.goal) }
         }
     };
+    let technical_details = html! {
+        details.disclosure {
+            summary { "Technical details" }
+            (super::connection_details(&view.request, &view.destination))
+            @if let Some((_, review)) = call { (operation_details::details(review)) }
+            span.fp-hex { "In hex " code { (view.fingerprint) } }
+        }
+    };
     // The script sends data-target back when approval begins, binding
     // the decision to the destination shown here, and data-keep with it when
     // the page shows a part of the request. A single call is over before the owner could
@@ -87,10 +95,15 @@ pub(in crate::approval) fn for_identity(
                 }
                 (question(view))
                 @if let Some((access, review)) = call {
-                    // Before the reason, so that a long one does not push it off a phone.
+                    // Both before the reason, which the agent writes: a long one would push
+                    // them off a phone's screen.
                     (operation_details::warning(access, review.deployment_log().is_some()))
+                    (operation_details::call(review))
                     (reason)
-                    (operation_details::call(access, review))
+                    (operation_details::consequences(access, review))
+                    p.receipt-row { "Approves" strong { (operation_details::extent(access)) } }
+                    // Not in the decision panel, which would then cover the call on a small phone.
+                    (technical_details)
                 } @else {
                     div.field.tight {
                         @if let (Destination::Api(policy), Some(part)) = (&view.destination, &view.api) {
@@ -117,10 +130,9 @@ pub(in crate::approval) fn for_identity(
             div.col {
                 @if let Some(message) = &not_approvable {
                     (message)
-                } @else if let Some((access, _)) = call {
+                } @else if call.is_some() {
                     // The script sends the window of the request, which says nothing here.
                     input #grant-window type="hidden" value=(view.request.window);
-                    p.receipt-row { "Approves" strong { (operation_details::extent(access)) } }
                 } @else {
                     (window_picker(view))
                 }
@@ -128,12 +140,7 @@ pub(in crate::approval) fn for_identity(
                     span { "Fingerprint · match with the agent" }
                     code.fingerprint { (view.fingerprint.words()) }
                 }
-                details.disclosure {
-                    summary { "Technical details" }
-                    (super::connection_details(&view.request, &view.destination))
-                    @if let Some((_, review)) = call { (operation_details::details(review)) }
-                    span.fp-hex { "In hex " code { (view.fingerprint) } }
-                }
+                @if call.is_none() { (technical_details) }
                 div.actions {
                     div.btns {
                         button.btn.deny #deny type="button" { "Deny" }

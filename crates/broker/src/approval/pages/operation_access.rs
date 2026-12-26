@@ -60,6 +60,7 @@ pub(super) fn card(call: &ActiveOperation, now: i64) -> Html {
             div.grant-actions {
                 details.disclosure {
                     summary { "Details" }
+                    (operation_details::whole_path(&call.access))
                     div { "Fingerprint " (fingerprint_forms(&call.fingerprint)) }
                     span #(named) { "Request " code { (id) } }
                 }

@@ -59,12 +59,42 @@ fn scope(call: &OperationAccess) -> Html {
     }
 }
 
-/// What is stored of the call.
-pub(super) fn access(call: &OperationAccess) -> Html {
+/// The calls that approving allows, one line each: `line`, and the registration that follows
+/// the plan of a deployment. Its reads are in the effects.
+fn lines(line: &Html, deployment: bool) -> Html {
     html! {
-        code { bdi.said { (call.summary()) } }
+        code { (line) }
+        @if deployment { code { "PUT /v1/jobs" } }
+    }
+}
+
+/// What is stored of the call. A long path is shortened, and [`whole_path`] has the rest.
+pub(super) fn access(call: &OperationAccess) -> Html {
+    let kind = match call.transport {
+        Transport::Http => "",
+        Transport::WebSocket => "WebSocket ",
+    };
+    let shortened = call.shortened_path();
+    let line = html! {
+        bdi.said { (kind) (call.method) " " (shortened.unwrap_or(&call.path)) }
+        @if shortened.is_some() { "…" }
+    };
+    html! {
+        (lines(&line, call.deployment))
+        @if shortened.is_some() {
+            span.detail { "This path is shortened. The details have all of it." }
+        }
         span { bdi { (call.effects) } }
         (scope(call))
+    }
+}
+
+/// The whole path, for the details of a list whose [`access`] shows the start of it.
+pub(super) fn whole_path(call: &OperationAccess) -> Html {
+    html! {
+        @if call.shortened_path().is_some() {
+            div { "Whole path " code { bdi.said { (call.path) } } }
+        }
     }
 }
 
@@ -77,12 +107,18 @@ pub(super) fn extent(call: &OperationAccess) -> &'static str {
     }
 }
 
-/// The call as it will be sent, what it does and what the agent gets back.
-pub(super) fn call(access: &OperationAccess, review: &Review) -> Html {
+/// The call as it will be sent, with its query.
+pub(super) fn call(review: &Review) -> Html {
+    let line = html! { bdi.said { (review.line) } };
+    html! {
+        div.field.tight { (lines(&line, review.deployment())) }
+    }
+}
+
+/// What the call does and what the agent gets back.
+pub(super) fn consequences(access: &OperationAccess, review: &Review) -> Html {
     html! {
         div.field.tight {
-            code { bdi.said { (review.line) } }
-            @if review.deployment() { code { "PUT /v1/jobs" } }
             span { bdi { (review.effects) } }
             (scope(access))
         }
@@ -106,7 +142,7 @@ pub(super) fn call(access: &OperationAccess, review: &Review) -> Html {
     }
 }
 
-/// Every byte that is not in [`call`], and the identities the approval is bound to.
+/// Every byte that is not in [`call()`], and the identities the approval is bound to.
 pub(super) fn details(review: &Review) -> Html {
     let scope = review.op.scope();
     html! {

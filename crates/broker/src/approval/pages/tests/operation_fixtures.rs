@@ -90,6 +90,16 @@ pub(super) const STOP: Call = Call {
     deployment: false,
 };
 
+/// The job name that makes the longest path, with the part that tells it from others at its end.
+pub(super) const LONG: Call = Call {
+    path: "/v1/job/nightly-build-cache-warmer-for-the-continuous-integration-runners-of-the-example-service-in-the-staging-environment-worker-number-04",
+    texts: Texts {
+        line: "DELETE /v1/job/nightly-build-cache-warmer-for-the-continuous-integration-runners-of-the-example-service-in-the-staging-environment-worker-number-04",
+        ..STOP.texts
+    },
+    ..STOP
+};
+
 const UNKNOWN_EFFECTS: &str = "Unclassified management operation. May create credentials, grant lasting access, execute code or change the broker.";
 
 pub(super) const UNKNOWN: Call = Call {
@@ -342,6 +352,7 @@ pub(super) fn operation_pages() -> Vec<(&'static str, Html)> {
         waiting(2, stored(&DEPLOY), DEPLOY_WHY),
         waiting(5, stored(&EXEC), EXEC_WHY),
         waiting(8, stored(&READ), READ_WHY),
+        waiting(9, stored(&LONG), "Stop the old worker"),
     ];
     let damaged = |request, state| UnreadableOperation {
         request,
@@ -371,6 +382,10 @@ pub(super) fn operation_pages() -> Vec<(&'static str, Html)> {
         (
             "approve-operation-unknown",
             show(&UNKNOWN, long_goal(), false, None),
+        ),
+        (
+            "approve-operation-long-path",
+            show(&LONG, long_goal(), false, None),
         ),
         (
             "approve-deployment",

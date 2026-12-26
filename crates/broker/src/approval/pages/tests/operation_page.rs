@@ -5,8 +5,8 @@ use warden_broker_proto::operation::{OperationAccess, Provider};
 
 use super::super::{approve, history, pending as pending_page};
 use super::operation_fixtures::{
-    ANSWERED, Call, DEPLOY, EXEC, LOGS, READ, STOP, UNKNOWN, access, active, operation_pages, past,
-    stored, view, waiting,
+    ANSWERED, Call, DEPLOY, EXEC, LOGS, LONG, READ, STOP, UNKNOWN, access, active, operation_pages,
+    past, stored, view, waiting,
 };
 use super::{LinkHosts, NOW, goal, id};
 use crate::api::launch::Texts;
@@ -44,8 +44,8 @@ fn a_call_shows_everything_once_and_in_order() {
         &page,
         &[
             "Read-only",
-            "the reason",
             READ.texts.line,
+            "the reason",
             READ.texts.effects,
             "The agent gets back",
             READ.texts.disclosure,
@@ -87,15 +87,74 @@ fn a_deployment_says_that_it_registers_and_for_how_long() {
         &[
             "Can run code",
             "It also returns a log",
-            "the reason",
             DEPLOY.texts.line,
             "PUT /v1/jobs",
+            "the reason",
             "modify index 8",
             "<bdi>stderr</bdi> log of task <bdi>app</bdi>",
             "One deployment, up to 5 minutes from approval",
         ],
     );
     assert!(!approval(&DEPLOY, None).contains("returns a log"));
+}
+
+/// The pages that list calls, each with one that stores `kept`.
+fn lists(kept: &OperationAccess) -> [String; 3] {
+    let hosts = LinkHosts::default();
+    [
+        pending_page(&[waiting(2, kept.clone(), "why")], &hosts, NOW).into_string(),
+        access_with(kept.clone(), OperationState::Ready),
+        history(
+            &[past(kept.clone(), "why", "approved", Some(ANSWERED))],
+            &hosts,
+        )
+        .into_string(),
+    ]
+}
+
+/// Two jobs with the same start of a long name must not look the same everywhere.
+#[test]
+fn a_list_says_that_a_path_is_shortened_and_has_all_of_it_in_the_details() {
+    let mut kept = stored(&LONG);
+    for page in lists(&kept) {
+        in_order(
+            &page,
+            &[
+                "DELETE /v1/job/nightly-build",
+                "</bdi>…</code>",
+                "This path is shortened.",
+                "etails</summary>",
+                "Whole path",
+                &format!("{}</bdi>", LONG.path),
+            ],
+        );
+        assert_eq!(page.matches(LONG.path).count(), 1, "{page}");
+    }
+    kept.path.truncate(120);
+    for page in lists(&kept) {
+        assert!(page.contains(&format!("{}</bdi></code>", kept.path)));
+        assert!(!page.contains("hortened"), "{page}");
+        assert!(!page.contains("Whole path"), "{page}");
+    }
+}
+
+/// A list names the calls that approving allows as the approval page does.
+#[test]
+fn the_lists_show_both_calls_of_a_deployment() {
+    for page in lists(&stored(&DEPLOY)) {
+        in_order(
+            &page,
+            &[
+                "PUT /v1/job/worker/plan</bdi></code>",
+                "<code>PUT /v1/jobs</code>",
+            ],
+        );
+        assert!(page.contains("<bdi>cluster</bdi>"), "{page}");
+    }
+    for page in lists(&stored(&EXEC)) {
+        assert!(page.contains("WebSocket GET /v1/client/"), "{page}");
+        assert!(!page.contains("PUT /v1/jobs"), "{page}");
+    }
 }
 
 /// The worst a call can do is in red on every page that offers to allow or end it.

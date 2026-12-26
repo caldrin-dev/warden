@@ -92,6 +92,9 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
             }
             details.disclosure {
                 summary { "Request details" }
+                @if let Access::Operation(call) = &entry.request.access {
+                    (operation_details::whole_path(call))
+                }
                 (stated_fields(&entry.request, hosts))
                 @if let Some(destination) = &entry.destination {
                     (super::connection_details(&entry.request, destination))

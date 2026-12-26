@@ -22,7 +22,8 @@ Usage: scripts/playwright-run.sh scripts/check-grants-live.py <out-dir>
   And the "grants-operations" fixture: an approved call follows the answer, loses its card
   when it is over, brings a reload when it is new, and is revoked by its own route.
 
-  Also check Duo layouts and the receipt after a simulated approval or denial, and that
+  Also check that a small phone shows the whole call of an operation without scrolling,
+  and check Duo layouts and the receipt after a simulated approval or denial, and that
   approving part of a GitHub token request sends what the page keeps.
 
   And the "pending" and "pending-empty" fixtures, with a mocked GET /pending/live
@@ -491,8 +492,20 @@ def check_decisions(browser, origin, check):
     page.locator(".receipt-status").wait_for()
     check("the receipt of a call leads to History and promises no grant",
           page.locator('a[href="/history"].btn').count() == 1
-          and not page.locator('a[href="/grants"].btn').count(),
+          and not page.locator('a[href="/grants"].btn').count()
+          and "One call" not in page.locator("main").inner_text()
+          and page.locator(".disclosure").count() == 1,
           page.locator("main").inner_text())
+    # The agent writes the reason and the path: neither may push the call off a small phone.
+    page.set_viewport_size({"width": 320, "height": 568})
+    for name in ["approve-operation", "approve-operation-exec", "approve-operation-unknown",
+                 "approve-operation-long-path", "approve-deployment", "approve-deployment-log"]:
+        page.goto(f"{origin}/{name}.html")
+        call = page.locator("#approval > .col").first.locator(":scope > .field.tight").first
+        shown, panel = call.bounding_box(), page.locator("#approval > .col").last.bounding_box()
+        check(f"{name} shows the whole call above the decision at 320x568",
+              call.locator("code").count() >= 1 and shown["y"] >= 0
+              and shown["y"] + shown["height"] <= panel["y"], f"{shown} {panel}")
     page.goto(origin + "/approve-deployment.html")
     page.locator("#approve").click()
     page.locator(".receipt-status").wait_for()

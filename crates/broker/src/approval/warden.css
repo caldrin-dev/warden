@@ -358,7 +358,7 @@ main.split>.col:last-child{position:sticky;bottom:0;margin:auto -20px -28px;
 .split .btn{min-height:52px}
 }
 @media (max-height:700px){
-.split .fp{margin:8px 0}
+.split .fp{margin:4px 0}
 .split .disclosure{padding:0}
 .split .duration>summary,.split .disclosure>summary,.split .btn{min-height:44px}
 .split .btn{padding:8px 4px;font-size:15px}

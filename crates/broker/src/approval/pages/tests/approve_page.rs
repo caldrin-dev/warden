@@ -10,9 +10,9 @@ use super::choose_page::{part, part_of_api};
 use super::github_fixtures::{REPO, access, github_view, replaces_view_with, resolved, scoped};
 use super::operation_fixtures::{self, READ};
 use super::release_fixtures::{release_facts, release_view};
+use super::signing_fixtures::{signing_destination, signing_request};
 use super::{
-    NOW, agent, api_destination, api_request, goal, pending, signing_destination, signing_request,
-    ssh_destination, ssh_request,
+    NOW, agent, api_destination, api_request, goal, pending, ssh_destination, ssh_request,
 };
 use crate::policy::SshMode;
 use crate::requests::automatic::Eligibility;
