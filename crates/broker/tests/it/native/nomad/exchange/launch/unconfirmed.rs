@@ -1,7 +1,7 @@
 //! What a launcher and the owner are told of a change to an operation whose commit the
 //! database did not confirm: that it may have been made, and where that can be seen.
 
-use super::{Fixture, TestResponse, json, recorded::signed, request};
+use super::{Fixture, TestResponse, json, recorded::signed, request, within_hang};
 use crate::unconfirmed::{assert_unknown, confirm_no_commit, error};
 
 #[tokio::test]
@@ -30,6 +30,30 @@ async fn a_launcher_is_told_that_its_change_may_have_been_made() {
     let said = error(&f.post("cancel", &reference).await);
     assert_unknown(&said);
     assert!(said.contains("whether it was cancelled"), "{said}");
+}
+
+#[tokio::test]
+async fn an_approval_that_was_not_confirmed_holds_its_call_no_longer_than_another() {
+    let f = Fixture::new().await;
+    let (reference, url, digest) = f.propose().await;
+    let finish = signed(&f, &url, &digest).await;
+    confirm_no_commit(&f.broker).await;
+    let answer = f.broker.post_json(&format!("{url}/finish"), &finish).await;
+    assert_unknown(&error(&answer));
+    within_hang("the approval to be made", async {
+        while f.status(&reference).await != "approved" {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let requests = &f.broker.state().requests;
+    f.broker.clock.advance(299);
+    requests.sweep_launches().await.unwrap();
+    requests.sweep_expired().await.unwrap();
+    assert!(f.broker.holds_calls());
+    f.broker.clock.advance(1);
+    requests.sweep_expired().await.unwrap();
+    assert!(!f.broker.holds_calls());
 }
 
 /// What the owner decides on the page of an operation.

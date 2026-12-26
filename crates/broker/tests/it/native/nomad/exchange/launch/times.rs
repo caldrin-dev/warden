@@ -3,9 +3,10 @@
 use std::time::Duration;
 
 use warden_broker::agents;
+use warden_broker::testkit::{HungCommits, wait_for_audit_kind};
 
 use super::requests::answer;
-use super::{Fixture, StatusCode, TEST_START, Value, json, operation, request};
+use super::{Fixture, StatusCode, TEST_START, Value, json, operation, request, within_hang};
 
 /// Ask for a call and have the owner approve it after 25 minutes. Returns how to send it.
 async fn approved_late(f: &Fixture) -> Value {
@@ -102,6 +103,76 @@ async fn a_lapsed_lease_ends_waiting_and_approved_operations() {
     assert_eq!(f.broker.audit_events("request_unheard").await.len(), 1);
     assert_eq!(f.broker.audit_events("proxy_launch_closed").await.len(), 1);
     assert_eq!(requests.sweep_launches().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_damaged_launch_holds_up_the_end_of_no_other() {
+    let f = Fixture::new().await;
+    let (damaged, url, _) = f.propose().await;
+    f.approve(&url).await;
+    let pool = &f.broker.state().pool;
+    for table in ["proxy_launches", "proxy_operations"] {
+        let sql = format!("UPDATE {table} SET generation = 'damaged'");
+        let changed = sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await;
+        assert_eq!(changed.unwrap().rows_affected(), 1, "{table}");
+    }
+    // Another launch, made by registering what the damaged record no longer says.
+    f.renew().await;
+    let (waiting, _, _) = f.propose().await;
+    f.broker.clock.advance(900);
+    let requests = &f.broker.state().requests;
+    assert_eq!(requests.sweep_launches().await.unwrap(), 1);
+    assert_eq!(f.status(&waiting).await, "cancelled");
+    answer(&f);
+    let send = json!({"operation_b64":damaged["operation_b64"],"request":request()});
+    let answered = f.post("use", &send).await;
+    assert!(!answered.status.is_success(), "{}", answered.body);
+    assert!(f.upstream.received().is_empty());
+}
+
+/// Wait until a change waits for the broker's write lock.
+async fn until_a_change_waits(f: &Fixture) {
+    within_hang("a change waiting for the write lock", async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks,
+                 (SELECT hashtextextended(current_schema(), 0) AS key) AS k
+             WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
+             AND ((classid::bigint << 32) | objid::bigint) = k.key)",
+        )
+        .fetch_one(&f.broker.state().pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_lease_renewed_in_its_last_second_is_not_ended() {
+    let f = Fixture::new().await;
+    f.broker.clock.advance(899);
+    let (waiting, _, _) = f.propose().await;
+    let state = f.broker.state();
+    wait_for_audit_kind(&state.pool, "notified", 1).await;
+    let hung = HungCommits::new(&state.pool, "audit_entries").await;
+    let ((), ended, ()) = tokio::join!(
+        f.renew(),
+        async {
+            // The sweep still reads the lease that the renewal replaces.
+            hung.until_hung(1).await;
+            f.broker.clock.advance(1);
+            state.requests.sweep_launches().await
+        },
+        async {
+            until_a_change_waits(&f).await;
+            hung.let_go(i64::MAX).await;
+        }
+    );
+    assert_eq!(ended.unwrap(), 0);
+    assert_eq!(f.status(&waiting).await, "pending");
+    assert!(f.broker.holds_calls());
 }
 
 #[tokio::test]

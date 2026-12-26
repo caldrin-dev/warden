@@ -221,6 +221,7 @@ async fn signed_upgrade_requires_exact_first_frame_and_confirms_completion() {
                     f.post("status", &reference).await.json()["status"],
                     "completed"
                 );
+                assert!(!f.broker.holds_calls());
                 listener.shutdown().await;
                 return;
             }

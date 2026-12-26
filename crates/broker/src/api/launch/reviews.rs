@@ -300,6 +300,16 @@ impl Reviews {
             .retain(|_, review| &review.op.scope().operation != id);
     }
 
+    /// The calls whose time is still that of their envelope, by the id they are held under:
+    /// no approval is known.
+    pub(crate) fn with_whole_time(&self) -> HashMap<Id, Arc<Review>> {
+        self.lock()
+            .iter()
+            .filter(|(_, review)| review.over_at() == review.op.scope().end_before)
+            .map(|(id, review)| (id.clone(), review.clone()))
+            .collect()
+    }
+
     /// The agents whose calls are held.
     pub(crate) fn agents(&self) -> HashSet<AgentName> {
         let held = self.lock();
@@ -373,5 +383,19 @@ mod tests {
             held.pop();
             assert!(reviews.reserve(&greedy, 0, size).is_ok(), "{size}");
         }
+    }
+
+    #[test]
+    fn many_agents_can_use_up_the_room() {
+        let reviews = Reviews::default();
+        // Within the share of each, and 16 MiB together.
+        let held = ["first", "second"].map(|agent| {
+            let agent = agent.parse().unwrap();
+            reviews.reserve(&agent, 0, BYTES / 2).ok().unwrap()
+        });
+        let other = "other".parse().unwrap();
+        assert_eq!(reviews.reserve(&other, 0, 1).err(), Some(Full::Broker));
+        drop(held);
+        assert!(reviews.reserve(&other, 0, 1).is_ok());
     }
 }

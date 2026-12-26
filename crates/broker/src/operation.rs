@@ -116,6 +116,7 @@ macro_rules! lease_over {
         )
     };
 }
+pub(crate) use lease_over;
 
 /// How the tables of operations name `who`.
 pub(crate) fn principal(who: &Principal) -> String {
@@ -539,7 +540,8 @@ impl<'a> Ledger<'a> {
     /// A storage failure prevents confirmation of closure.
     pub async fn close(self, who: &Principal, generation: &Id) -> Result<(), Error> {
         let requests = &self.0.requests;
-        Ok(requests.end_launch(who, generation, Ending::Closed).await?)
+        requests.end_launch(who, generation, Ending::Closed).await?;
+        Ok(())
     }
 
     /// End, as the broker starts, the calls that waited or were approved when its last run

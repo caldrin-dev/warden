@@ -2,6 +2,7 @@
 //! cancelled and its approved calls revoked, in the transaction that retires its generation.
 //! Its launcher ends it, or the sweep does once its lease is over.
 
+use sqlx::Row as _;
 use warden_broker_proto::operation::Principal;
 use warden_broker_proto::{AgentName, Id};
 
@@ -10,7 +11,7 @@ use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{RequestError, Requests, WriteTx, begin, parse};
 use crate::audit::{AuditEvent, Log};
-use crate::operation::principal;
+use crate::operation::{lease_over, principal};
 
 /// Why the requests of an ended launch are cancelled.
 const LAUNCH_ENDED: &str = "the launch ended";
@@ -40,6 +41,8 @@ impl Ending {
 impl Requests {
     /// Retire `who`'s launch `generation` permanently: cancel its waiting requests, revoke
     /// what was approved, and refuse whatever races this. Does nothing to one that ended.
+    /// Returns whether it is over: one said to have [`Ending::Lapsed`] is not if its launcher
+    /// renewed it in the meantime.
     ///
     /// # Errors
     /// Storage failures.
@@ -48,27 +51,32 @@ impl Requests {
         who: &Principal,
         generation: &Id,
         ending: Ending,
-    ) -> Result<(), RequestError> {
+    ) -> Result<bool, RequestError> {
         let change = |log| self.end_launch_once(log, who, generation, ending);
-        let cancelled = end_access(&self.audit, change).await?;
+        let Some(cancelled) = end_access(&self.audit, change).await? else {
+            return Ok(false);
+        };
         self.reviews.end_launch(who, generation);
         for request in &cancelled {
             self.bus.publish(request);
         }
-        Ok(())
+        Ok(true)
     }
 
-    /// Returns the requests that this cancelled.
+    /// Returns the requests that this cancelled, or `None` if the launch goes on.
     async fn end_launch_once(
         &self,
         log: Log,
         who: &Principal,
         generation: &Id,
         ending: Ending,
-    ) -> Result<Vec<Id>, RequestError> {
+    ) -> Result<Option<Vec<Id>>, RequestError> {
         let mut tx = begin(&self.pool).await?;
         let now = self.clock.now();
         let actor = principal(who);
+        if matches!(ending, Ending::Lapsed) && !self.is_lapsed(&mut tx, &actor, generation).await? {
+            return Ok(None);
+        }
         let inserted = sqlx::query(
             "INSERT INTO proxy_closed (principal,generation) VALUES ($1,$2) ON CONFLICT DO NOTHING",
         )
@@ -77,7 +85,7 @@ impl Requests {
         .execute(&mut *tx)
         .await?;
         if inserted.rows_affected() == 0 {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         }
         let mut events = Vec::new();
         let mut cancelled = Vec::new();
@@ -102,7 +110,27 @@ impl Requests {
         });
         let entries = commit_ending(&log, tx, events, now).await?;
         self.settle_entries(&entries).await;
-        Ok(cancelled)
+        Ok(Some(cancelled))
+    }
+
+    /// Whether the lease of `actor`'s launch `generation` is over in `tx`, whose write lock
+    /// keeps it from being renewed. It is not while the clock is unusable.
+    async fn is_lapsed(
+        &self,
+        tx: &mut WriteTx,
+        actor: &str,
+        generation: &Id,
+    ) -> Result<bool, RequestError> {
+        let Some(now) = self.clock.usable_now() else {
+            return Ok(false);
+        };
+        let is_over = sqlx::query_scalar(concat!("SELECT ", lease_over!("$1", "$2", "$3")))
+            .bind(actor)
+            .bind(generation.as_str())
+            .bind(now)
+            .fetch_one(&mut **tx)
+            .await?;
+        Ok(is_over)
     }
 
     /// End the launches whose lease is over while something of theirs waits, may be sent or
@@ -111,13 +139,14 @@ impl Requests {
     /// would review for nothing, and gives up the bytes. Does nothing while the clock is
     /// unusable, as every lease would be over.
     ///
-    /// A launch that cannot be ended is logged and holds up no other. The next call tries it
-    /// again.
+    /// A launch that cannot be ended, or whose record is damaged, is logged and holds up no
+    /// other. The next call tries it again. Nothing of it can be sent meanwhile.
     ///
     /// # Errors
     /// Storage failures.
     pub async fn sweep_launches(&self) -> Result<usize, RequestError> {
         self.forget_revoked_agents().await?;
+        self.note_approvals().await?;
         let Some(now) = self.clock.usable_now() else {
             return Ok(0);
         };
@@ -129,7 +158,7 @@ impl Requests {
                 this.end_launch(&who, &id, Ending::Lapsed).await
             });
             match ending.await {
-                Ok(()) => ended += 1,
+                Ok(is_over) => ended += usize::from(is_over),
                 Err(e) => {
                     tracing::error!(generation = %generation, error = %e, "a launch whose lease is over was not ended");
                 }
@@ -138,7 +167,7 @@ impl Requests {
         Ok(ended)
     }
 
-    /// The launches to end at `now`. A lease that is over is never renewed.
+    /// The launches to end at `now`, without those whose record is damaged.
     async fn lapsed_launches(&self, now: i64) -> Result<Vec<(AgentName, Id)>, RequestError> {
         let rows = sqlx::query(concat!(
             "SELECT l.agent, l.generation FROM proxy_launches l \
@@ -153,9 +182,39 @@ impl Requests {
         .bind(now)
         .fetch_all(&self.pool)
         .await?;
-        rows.iter()
-            .map(|row| Ok((parse(row, "agent")?, parse(row, "generation")?)))
-            .collect()
+        let launch = |row| Ok::<_, RequestError>((parse(row, "agent")?, parse(row, "generation")?));
+        Ok(rows
+            .iter()
+            .filter_map(|row| {
+                launch(row)
+                    .inspect_err(|e| {
+                        tracing::error!(error = %e, "a launch whose lease is over has a damaged record, so it was not ended");
+                    })
+                    .ok()
+            })
+            .collect())
+    }
+
+    /// Have the calls held for approved requests end when their approval does. The approval
+    /// says so itself, unless the database did not confirm it.
+    async fn note_approvals(&self) -> Result<(), RequestError> {
+        let held = self.reviews.with_whole_time();
+        if held.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<&str> = held.keys().map(Id::as_str).collect();
+        let approved = sqlx::query(
+            "SELECT request_id, live_until FROM proxy_operations WHERE request_id = ANY($1)",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await?;
+        for row in &approved {
+            if let Some(review) = held.get(&parse(row, "request_id")?) {
+                review.approved_until(row.try_get("live_until")?);
+            }
+        }
+        Ok(())
     }
 
     async fn forget_revoked_agents(&self) -> Result<(), RequestError> {
