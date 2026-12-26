@@ -50,6 +50,25 @@ class ImageFilesTest(unittest.TestCase):
                 (problem,) = problems(image(SERVER, (name, mode, uid, gid)))
                 self.assertIn(name.removeprefix("./").strip("/"), problem)
 
+    def test_an_access_list(self) -> None:
+        """It can give warden's user rights that the mode does not show."""
+        for header in (
+            "SCHILY.xattr.system.posix_acl_access",
+            "SCHILY.xattr.system.posix_acl_default",
+            "SCHILY.acl.access",
+        ):
+            with self.subTest(header=header):
+                file = io.BytesIO()
+                with tarfile.open(fileobj=file, mode="w", format=tarfile.PAX_FORMAT) as tar:
+                    for name, headers in (("warden-server", {}), ("srv", {header: "user:x:rwx"})):
+                        entry = tarfile.TarInfo(name)
+                        entry.mode, entry.pax_headers = 0o755, headers
+                        tar.addfile(entry)
+                file.seek(0)
+                with tarfile.open(fileobj=file) as archive:
+                    (problem,) = problems(archive)
+                self.assertIn("/srv", problem)
+
     def test_another_image(self) -> None:
         """An empty archive does not pass by holding nothing."""
         self.assertEqual(len(problems(image())), 1)

@@ -31,6 +31,11 @@ def writable(entry: tarfile.TarInfo) -> bool:
     )
 
 
+def access_list(entry: tarfile.TarInfo) -> bool:
+    """Whether the entry has an access list, which can allow more than its mode shows."""
+    return any("posix_acl" in key or key.startswith("SCHILY.acl.") for key in entry.pax_headers)
+
+
 def problems(image: tarfile.TarFile) -> list[str]:
     """Return what the image holds that it must not, or lacks."""
     found = []
@@ -43,6 +48,8 @@ def problems(image: tarfile.TarFile) -> list[str]:
         if writable(entry):
             owner = f"{entry.uid}:{entry.gid}"
             found.append(f"/{name}: warden's user can write it ({entry.mode:04o} {owner})")
+        if access_list(entry):
+            found.append(f"/{name}: it has an access list, which this does not read")
     if BINARY not in names:
         found.append(f"/{BINARY}: not there, so this is not warden's image")
     return found
