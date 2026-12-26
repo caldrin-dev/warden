@@ -116,8 +116,9 @@ REVOKE UPDATE, DELETE, TRUNCATE, TRIGGER ON warden.audit_entries FROM run_warden
 A grant on all tables in the schema also covers this one. Always follow it with the
 `REVOKE`: [`warden-server doctor`](configuration.md#checking-a-setup) fails if the
 service role could still change an entry. It also fails if the role may create something in the
-schema, or a trigger on `audit_entries`, `audit_head` or `unwritten_audit`: that would run with
-the rights of the schema owner.
+state schema, or a trigger on any table of the state or catalog schema: that would run with the
+rights of the schema owner, who writes to these tables with `stage-catalog` and the migrations.
+So grant the four privileges above, never `ALL`, which includes TRIGGER.
 Then [import the old log](upgrading.md#the-audit-log-moves-to-postgresql), which
 has the whole upgrade in order. `audit import` and `audit accept` run as the schema owner:
 `audit accept` makes a table and empties the log, and `audit import` ends with an `ANALYZE`

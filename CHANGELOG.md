@@ -95,8 +95,8 @@ regularly to somewhere those administrators cannot change.
 - `warden-server doctor` has two new checks. `audit.access` fails when the server's database
   role could change or delete an audit entry, or lacks a documented grant on the audit log's
   tables, and names the statements that repair it. It also fails when the role could create
-  something in the schema, or a trigger on one of those tables, because that would run with the
-  rights of the schema's owner. A server that logs in as a superuser or as the schema owner
+  something in the state schema, or a trigger on any table of the state or catalog schema, or
+  owns one of these, because that would run with the rights of the schema's owner. A server that logs in as a superuser or as the schema owner
   fails it: [give it a role of its own](docs/postgres.md#isolation-and-provisioning).
   `audit.size` shows how much space the log takes and how many entries it has.
 

@@ -66,6 +66,11 @@ impl Installation {
             .replace("{s}", &self.schema)
             .replace("{r}", &self.role)
             .replace("{g}", &group);
+        // Tests share the catalog schema: see `grant_documented`.
+        let sql = format!(
+            "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('service_role', 0)); \
+             {sql}; COMMIT"
+        );
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone()))
             .execute(&self.admin)
             .await
@@ -99,10 +104,14 @@ impl Installation {
         checks(Ok(Some(table)))
     }
 
-    /// Run the statements that `failed` names, then judge again, and add an entry to the log as
-    /// the server does. What is still wrong, if anything.
+    /// Run the statements that `failed` names. What is still wrong, if anything.
     async fn repair(&self, case: usize, failed: &Check) -> Option<String> {
         self.run(case, repair(failed)).await;
+        self.still_wrong(failed).await
+    }
+
+    /// Judge again after the repair of `failed`, and add an entry to the log as the server does.
+    async fn still_wrong(&self, failed: &Check) -> Option<String> {
         let [access, _] = self.judge().await;
         if access.status != Status::Pass {
             return Some(format!("{failed:?}, repaired: {access:?}"));
@@ -179,7 +188,7 @@ async fn each_way_to_change_the_log_fails_and_its_repair_works() {
         ("GRANT UPDATE (line) ON {t} TO {r}", "it has UPDATE"),
         ("GRANT DELETE ON {t} TO PUBLIC", "PUBLIC has DELETE"),
         ("GRANT UPDATE (hash) ON {t} TO PUBLIC", "PUBLIC has UPDATE"),
-        ("ALTER TABLE {t} OWNER TO {r}", "it owns the table"),
+        ("ALTER TABLE {t} OWNER TO {r}", "it owns audit_entries"),
         // Inherited.
         (
             "GRANT UPDATE ON {t} TO {g}; GRANT {g} TO {r} WITH INHERIT TRUE, SET FALSE",
@@ -208,7 +217,7 @@ async fn each_way_to_change_the_log_fails_and_its_repair_works() {
         ),
         (
             "ALTER TABLE {t} OWNER TO {g}; GRANT {g} TO {r}",
-            "through its membership in {g} it owns the table",
+            "through its membership in {g} it owns audit_entries",
         ),
         (
             "ALTER SCHEMA {s} OWNER TO {g}; GRANT {g} TO {r}",
@@ -218,6 +227,14 @@ async fn each_way_to_change_the_log_fails_and_its_repair_works() {
             "ALTER ROLE {g} SUPERUSER; GRANT {g} TO {r} WITH INHERIT FALSE, SET TRUE",
             "through its membership in {g} it is a superuser",
         ),
+    ];
+    repair_each(&cases).await;
+}
+
+/// So does each way to leave something that runs with the rights of the schema's owner.
+#[tokio::test]
+async fn each_way_to_run_something_as_the_owner_fails_and_its_repair_works() {
+    let cases = [
         // What the role creates in the schema can replace a function that the owner calls.
         (
             "GRANT CREATE ON SCHEMA {s} TO {r}",
@@ -248,6 +265,23 @@ async fn each_way_to_change_the_log_fails_and_its_repair_works() {
             "ALTER TABLE {s}.audit_head OWNER TO {r}",
             "it owns audit_head",
         ),
+        // The owner also writes other tables, such as with `stage-catalog`.
+        (
+            "GRANT TRIGGER ON {s}.broker_identity TO {r}",
+            "it has TRIGGER on broker_identity",
+        ),
+        (
+            "GRANT TRIGGER ON {s}.grants, {s}.agents TO PUBLIC",
+            "PUBLIC has TRIGGER on agents, grants",
+        ),
+        (
+            "GRANT TRIGGER ON warden_catalog.entries TO {g}; GRANT {g} TO {r}",
+            "through its membership in {g} it has TRIGGER on warden_catalog.entries",
+        ),
+        (
+            "ALTER TABLE {s}.broker_identity OWNER TO {g}; GRANT {g} TO {r}",
+            "through its membership in {g} it owns broker_identity",
+        ),
     ];
     repair_each(&cases).await;
 }
@@ -259,7 +293,7 @@ async fn what_another_role_granted_is_taken_back_too() {
         (
             "ALTER TABLE {t} OWNER TO {g}; CREATE ROLE {g}_admin; \
              GRANT {g} TO {g}_admin WITH ADMIN TRUE; GRANT {g} TO {r} GRANTED BY {g}_admin",
-            "through its membership in {g} it owns the table",
+            "through its membership in {g} it owns audit_entries",
         ),
         // Granted by the role to itself, and to another role.
         (
@@ -267,7 +301,7 @@ async fn what_another_role_granted_is_taken_back_too() {
              GRANT {g} TO {r} WITH INHERIT FALSE, SET FALSE, ADMIN TRUE; \
              GRANT {g} TO {r} WITH SET TRUE GRANTED BY {r}; \
              GRANT {g} TO {g}_other GRANTED BY {r}",
-            "through its membership in {g} it owns the table",
+            "through its membership in {g} it owns audit_entries",
         ),
         (
             "GRANT USAGE ON SCHEMA {s} TO {g}; GRANT UPDATE ON {t} TO {g} WITH GRANT OPTION; \
@@ -290,6 +324,21 @@ async fn what_another_role_granted_is_taken_back_too() {
             "GRANT CREATE ON SCHEMA {s} TO {r} WITH GRANT OPTION; \
              SET ROLE {r}; GRANT CREATE ON SCHEMA {s} TO {g}; RESET ROLE",
             "it has CREATE on the schema",
+        ),
+        // The one who granted it can no longer look into the schema.
+        (
+            "GRANT USAGE ON SCHEMA {s} TO {g}; GRANT DELETE ON {t} TO {g} WITH GRANT OPTION; \
+             SET ROLE {g}; GRANT DELETE ON {t} TO {r}; RESET ROLE; \
+             REVOKE USAGE ON SCHEMA {s} FROM {g}",
+            "it has DELETE",
+        ),
+        // Two roles granted the same, one of them on some tables only.
+        (
+            "GRANT USAGE ON SCHEMA {s} TO {g}; \
+             GRANT TRIGGER ON {s}.grants, {s}.agents TO {g} WITH GRANT OPTION; \
+             SET ROLE {g}; GRANT TRIGGER ON {s}.grants, {s}.agents TO {r}; RESET ROLE; \
+             GRANT TRIGGER ON ALL TABLES IN SCHEMA {s} TO {r}",
+            "it has TRIGGER on agents, grants",
         ),
     ])
     .await;
@@ -332,8 +381,166 @@ async fn a_role_with_all_its_rights_through_a_group_works_after_the_repair() {
         assert_eq!(access.status, Status::Fail, "{setup}: {access:?}");
         let action = access.action.as_deref().unwrap();
         assert!(!action.contains("is lost"), "{setup}: {action}");
+        assert!(action.contains("Other roles"), "{setup}: {action}");
         assert_eq!(installation.repair(0, &access).await, None, "{setup}");
     }
+}
+
+/// A trigger runs with the rights of whoever writes to the table, and `stage-catalog` writes
+/// to this one as the owner of the schema.
+#[tokio::test]
+async fn a_trigger_of_the_server_cannot_empty_the_log_as_the_owner() {
+    const PLANT: &str = "CREATE TRIGGER take_over BEFORE UPDATE ON broker_identity
+        FOR EACH ROW EXECUTE FUNCTION pg_temp.take_over()";
+    let installation = Installation::new().await;
+    let audit = AuditLog::open(&installation.admin).await.unwrap();
+    let entry = AuditEvent::Denied { id: Id::random() };
+    audit.append(entry).await.unwrap();
+    installation
+        .run(0, "GRANT TRIGGER ON {s}.broker_identity TO {r}")
+        .await;
+    let [access, _] = installation.judge().await;
+    assert_eq!(access.status, Status::Fail, "{access:?}");
+
+    // The role needs no right to create anything in a schema of warden's.
+    let server = installation.connect().await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION pg_temp.take_over() RETURNS trigger LANGUAGE plpgsql
+         AS 'BEGIN DELETE FROM audit_entries; RETURN NEW; END'",
+    )
+    .execute(&server)
+    .await
+    .unwrap();
+    let itself = sqlx::query("DELETE FROM audit_entries")
+        .execute(&server)
+        .await;
+    assert!(itself.is_err(), "the role itself may delete entries");
+    sqlx::query(PLANT).execute(&server).await.unwrap();
+    let mut owner = installation.admin.begin().await.unwrap();
+    sqlx::query("UPDATE broker_identity SET catalog = catalog")
+        .execute(&mut *owner)
+        .await
+        .unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_entries")
+        .fetch_one(&mut *owner)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "the attack failed, so this test shows nothing");
+    owner.rollback().await.unwrap();
+
+    installation
+        .run(0, "DROP TRIGGER take_over ON {s}.broker_identity")
+        .await;
+    assert_eq!(installation.repair(0, &access).await, None);
+    let refused = sqlx::query(PLANT).execute(&server).await.unwrap_err();
+    let code = refused
+        .as_database_error()
+        .and_then(sqlx::error::DatabaseError::code);
+    assert_eq!(code.as_deref(), Some("42501"), "{refused}");
+    server.close().await;
+}
+
+/// `GRANT ALL ON ALL TABLES` gives TRIGGER on every one, which the documented `REVOKE`s leave.
+#[tokio::test]
+async fn a_grant_on_all_tables_has_a_short_repair() {
+    let installation = Installation::new().await;
+    let role = &installation.role;
+    installation
+        .run(
+            0,
+            "GRANT ALL ON ALL TABLES IN SCHEMA {s} TO {r}; \
+             GRANT ALL ON ALL TABLES IN SCHEMA warden_catalog TO {r}",
+        )
+        .await;
+    grant_documented(&installation.admin, role).await;
+    let [access, _] = installation.judge().await;
+    assert_eq!(access.status, Status::Fail, "{access:?}");
+    assert!(access.detail.len() < 500, "{access:?}");
+    let schema = &installation.schema;
+    let expected = format!(
+        "REVOKE TRIGGER ON ALL TABLES IN SCHEMA {schema} FROM {role}; \
+         REVOKE TRIGGER ON ALL TABLES IN SCHEMA warden_catalog FROM {role};"
+    );
+    assert_eq!(repair(&access), expected);
+    assert_eq!(installation.repair(0, &access).await, None);
+    let left: Vec<String> = sqlx::query_scalar(
+        "SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname IN ($1, 'warden_catalog') AND c.relkind IN ('r', 'v')
+             AND has_table_privilege($2, c.oid, 'TRIGGER')",
+    )
+    .bind(schema)
+    .bind(role)
+    .fetch_all(&installation.admin)
+    .await
+    .unwrap();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// What the role may do with another table is only in the documented grants, so the repair sends
+/// the administrator there, and gives nothing by itself.
+#[tokio::test]
+async fn the_owner_of_another_table_gets_the_documented_grants_again() {
+    let installation = Installation::new().await;
+    for (setup, reason) in [
+        (
+            "ALTER TABLE {s}.broker_identity OWNER TO {r}",
+            "it owns broker_identity",
+        ),
+        (
+            "ALTER VIEW {s}.agent_identities OWNER TO {r}",
+            "it owns agent_identities",
+        ),
+        (
+            "ALTER TABLE warden_catalog.changes OWNER TO {r}",
+            "it owns warden_catalog.changes",
+        ),
+        (
+            "ALTER SCHEMA warden_catalog OWNER TO {r}",
+            "it owns the schema warden_catalog",
+        ),
+    ] {
+        installation.run(0, setup).await;
+        let [access, _] = installation.judge().await;
+        // Before anything can stop the test, as others use the catalog too.
+        installation.run(0, repair(&access)).await;
+        assert_eq!(access.status, Status::Fail, "{setup}: {access:?}");
+        assert!(access.detail.contains(reason), "{setup}: {access:?}");
+        let action = access.action.as_deref().unwrap();
+        assert!(!action.contains("GRANT "), "{setup}: {action}");
+        let again = format!("then give {} the grants under", installation.role);
+        assert!(action.contains(&again), "{setup}: {action}");
+        grant_documented(&installation.admin, &installation.role).await;
+        assert_eq!(installation.still_wrong(&access).await, None, "{setup}");
+    }
+}
+
+/// 0.35.0 has no `audit_entries`: an upgrade makes it after the grants on all tables.
+#[tokio::test]
+async fn an_upgraded_installation_passes() {
+    let installation = Installation::new().await;
+    installation.run(0, "DROP TABLE {t}").await;
+    let migration = include_str!("../../../postgres/0008_audit_entries.sql");
+    installation
+        .run(
+            0,
+            &format!(
+                "SET LOCAL search_path TO {{s}}; {migration}; \
+                 GRANT SELECT, INSERT ON audit_entries TO {{r}}; \
+                 REVOKE UPDATE, DELETE, TRUNCATE, TRIGGER ON audit_entries FROM {{r}}"
+            ),
+        )
+        .await;
+    let [access, _] = installation.judge().await;
+    assert_eq!(access.status, Status::Pass, "{access:?}");
+    // Also as a member of a group that has nothing to do with the log.
+    installation
+        .run(
+            1,
+            "CREATE ROLE {g}; GRANT SELECT ON {s}.grants TO {g}; GRANT {g} TO {r}",
+        )
+        .await;
+    let [access, _] = installation.judge().await;
+    assert_eq!(access.status, Status::Pass, "{access:?}");
 }
 
 /// Only the end of the membership helps here, and it takes every right along.
@@ -405,6 +612,8 @@ async fn a_harmless_membership_passes() {
         "GRANT SELECT, INSERT ON {t} TO {g}; GRANT {g} TO {r}",
         // Only a superuser can make a role a member of a superuser.
         "ALTER ROLE {g} SUPERUSER; GRANT {g} TO {r} WITH INHERIT FALSE, SET FALSE, ADMIN TRUE",
+        // Nobody has this schema on the search path, so nothing new in it is found by mistake.
+        "GRANT CREATE ON SCHEMA warden_catalog TO {r}",
     ]
     .into_iter()
     .enumerate()
