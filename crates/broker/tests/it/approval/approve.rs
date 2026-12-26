@@ -34,6 +34,9 @@ async fn approve_page_shows_fingerprint_goal_target() {
     let html = &page.body;
     // Bearer agents can receive a one-time grant but cannot hold a rule.
     assert!(!html.contains("set-up-rule"));
+    assert!(html.contains(r#"id="no-rule""#), "{html}");
+    let rule = broker.get(&format!("/approve/{token}/automatic")).await;
+    assert!(rule.body.contains("plain token"), "{}", rule.body);
     assert!(html.contains(created.fingerprint.as_str()), "{html}");
     assert!(html.contains("<bdi>bot</bdi>"), "{html}");
     assert!(

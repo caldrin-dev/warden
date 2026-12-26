@@ -499,7 +499,7 @@ async fn approve_page(
     if let Err(why) = read {
         return choose::refused(&token, None, why);
     }
-    let can_remember = match state.requests.can_remember(&view.agent).await {
+    let eligibility = match state.requests.rule_eligibility(&view).await {
         Ok(value) => value,
         Err(e) => return internal_page("rule eligibility", &e),
     };
@@ -508,7 +508,7 @@ async fn approve_page(
         &token,
         state.requests.link_hosts(),
         state.clock.now(),
-        can_remember,
+        eligibility,
     )
     .into_response()
 }

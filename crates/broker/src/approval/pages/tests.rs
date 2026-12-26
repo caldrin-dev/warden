@@ -536,6 +536,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(longest_fingerprint_pages())
         .chain(automatic_pages())
         .chain(remembered_ssh_pages())
+        .chain(approve_page::no_rule_pages())
         .chain(wrong_clock_page::wrong_clock_pages())
         .chain([history_page::damaged_page()])
         .chain(damaged_page::damaged_pages())

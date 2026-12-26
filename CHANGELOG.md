@@ -19,6 +19,8 @@ regularly to somewhere those administrators cannot change.
 
 ### Changed
 
+- The approval page says why when it does not offer **Always approve…**: the agent uses a plain
+  token, you are approving part of the request, or no passkey is enrolled.
 - **Breaking:** the server and `doctor` refuse to run while `WARDEN_DB_PATH`,
   `WARDEN_AUDIT_PATH`, `WARDEN_AUDIENCE_PATH` or `WARDEN_RELAY_HOST_KEY_PATH` is set, and
   name [what replaces it](docs/configuration.md#settings-that-are-gone).
