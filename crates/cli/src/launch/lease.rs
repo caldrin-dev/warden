@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 use warden_broker_proto::launch::Registered;
 
 /// How often the lease is renewed.
@@ -13,6 +13,8 @@ pub(super) struct Periods {
     pub(super) renew: Duration,
     /// After a renewal that failed.
     pub(super) retry: Duration,
+    /// How often the clock is read, so that a computer that slept renews soon after it wakes.
+    pub(super) look: Duration,
 }
 
 impl Default for Periods {
@@ -20,9 +22,15 @@ impl Default for Periods {
         Self {
             renew: Duration::from_mins(5),
             retry: Duration::from_secs(15),
+            look: Duration::from_secs(5),
         }
     }
 }
+
+/// Said when the lease is over. The cause follows it, if one is known.
+const LOST: &str = "the launch ended because its lease could not be renewed. A call that was sent \
+                    may have taken effect, and nothing else that it asked for can be sent. Check \
+                    that the broker answers, then run the command again";
 
 /// Do `work`, renewing meanwhile the lease that ends at `end` by the clock `now`.
 ///
@@ -49,17 +57,26 @@ async fn keep(
     now: impl Fn() -> i64,
     renew: impl AsyncFn() -> Result<Registered>,
 ) -> anyhow::Error {
-    let left = |end: i64| {
-        let seconds = u64::try_from(end.saturating_sub(now())).unwrap_or(0);
-        (seconds > 0).then(|| Duration::from_secs(seconds))
-    };
+    let until = |at: i64| Duration::from_secs(u64::try_from(at.saturating_sub(now())).unwrap_or(0));
     let mut wait = periods.renew;
+    let mut asked = (now(), Instant::now());
     let mut failure = None;
-    while let Some(rest) = left(end) {
-        sleep(wait.min(rest)).await;
-        // The computer may have slept too.
-        let Some(rest) = left(end) else { break };
-        match timeout(rest, renew()).await {
+    loop {
+        let rest = until(end);
+        if rest.is_zero() {
+            break;
+        }
+        // Timers stop while a computer sleeps, and its clock can be set back. Whichever says
+        // that more time has passed is right.
+        let slept = Duration::from_secs(u64::try_from(now().saturating_sub(asked.0)).unwrap_or(0));
+        let due = wait.saturating_sub(asked.1.elapsed().max(slept));
+        if !due.is_zero() {
+            sleep(due.min(rest).min(periods.look)).await;
+            continue;
+        }
+        let answer = timeout(rest, renew()).await;
+        asked = (now(), Instant::now());
+        match answer {
             Ok(Ok(renewed)) => {
                 end = renewed.end_before;
                 wait = periods.renew;
@@ -72,15 +89,12 @@ async fn keep(
             Err(_) => break,
         }
     }
-    let lost = "launch expired: its lease could not be renewed";
-    failure.map_or_else(|| anyhow!(lost), |e| e.context(lost))
+    failure.map_or_else(|| anyhow!(LOST), |e| e.context(LOST))
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-
-    use tokio::time::Instant;
 
     use super::*;
 
@@ -90,8 +104,21 @@ mod tests {
     /// the broker confirms, by their number. Returns how many were sent, how long all took
     /// and the outcome.
     async fn held(minutes: u64, renews: fn(u32) -> bool) -> (u32, Duration, Result<()>) {
+        held_across(0, minutes, renews).await
+    }
+
+    /// As [`held`], with a clock that jumps by `jump` seconds after the first minute, while
+    /// no timer runs.
+    async fn held_across(
+        jump: i64,
+        minutes: u64,
+        renews: fn(u32) -> bool,
+    ) -> (u32, Duration, Result<()>) {
         let start = Instant::now();
-        let now = || i64::try_from(start.elapsed().as_secs()).unwrap();
+        let now = || {
+            let awake = i64::try_from(start.elapsed().as_secs()).unwrap();
+            awake + if awake >= 60 { jump } else { 0 }
+        };
         let sent = Cell::new(0);
         let renew = async || {
             sent.set(sent.get() + 1);
@@ -122,6 +149,17 @@ mod tests {
         done.unwrap();
         // At 300, 315, 330 and 345 seconds, then at 645 and 945.
         assert_eq!(sent, 6);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_launch_outlives_the_sleep_of_its_computer_and_a_clock_set_back() {
+        // Eleven minutes of sleep leave three of the lease: it renews at once, and then as
+        // usual. An hour back does not put the next renewal off by an hour.
+        for (jump, renewals) in [(660, 4), (-3600, 3)] {
+            let (sent, _, done) = held_across(jump, 17, |_| true).await;
+            done.unwrap();
+            assert_eq!(sent, renewals, "{jump}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

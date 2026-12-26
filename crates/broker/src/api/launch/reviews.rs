@@ -76,7 +76,8 @@ pub(super) enum Full {
 pub(crate) struct Review {
     /// The latest its request can wait for the owner.
     pub(crate) waits_until: i64,
-    /// When it is over: with its envelope, until its approval says sooner.
+    /// When it is over: with its envelope, until its approval says sooner. If the database did
+    /// not confirm the approval, the next sweep finds out.
     pub(super) over_at: AtomicI64,
     pub(super) workflow: Option<Workflow>,
     pub(super) step: Option<Step>,

@@ -25,8 +25,15 @@ pub(crate) fn request_ended(status: &RequestStatus) -> String {
                                    sent within five minutes. Tell the owner you need the \
                                    access, and try again later, not in a loop"
             .to_owned(),
-        RequestStatus::Revoked => "request revoked: its grant was ended, or this agent was \
-                                   disabled. Ask the owner before requesting access again"
+        RequestStatus::Cancelled => "request cancelled before the owner decided: it was \
+                                     withdrawn, nobody waited for it any more, or the `warden \
+                                     launch` that made it ended. If the task still needs it, \
+                                     run the command again"
+            .to_owned(),
+        RequestStatus::Revoked => "request revoked: its grant was ended, this agent was \
+                                   disabled, or the approval of a call of `warden launch` ended \
+                                   before it was sent. Ask the owner before requesting access \
+                                   again"
             .to_owned(),
         other => format!("request {}", status_word(other)),
     }
@@ -275,11 +282,10 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_stays_plain() {
-        assert_eq!(
-            request_ended(&RequestStatus::Cancelled),
-            "request cancelled"
-        );
+    fn cancelled_request_can_be_made_again() {
+        let message = request_ended(&RequestStatus::Cancelled);
+        assert!(message.contains("cancelled"), "{message}");
+        assert!(message.contains("run the command again"), "{message}");
     }
 
     /// The command a message suggests, with its placeholders filled in as an

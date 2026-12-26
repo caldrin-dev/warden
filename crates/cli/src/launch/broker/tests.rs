@@ -1,5 +1,9 @@
-use super::{Broker, Config, Duration, Execute, LAUNCH_PROTOCOL, Register, Request, Transport};
+use super::{
+    Broker, Config, Duration, Execute, HeaderValue, LAUNCH_PROTOCOL, Operation, Register, Request,
+    STANDARD, Transport, operation, unix_now,
+};
 use crate::{config::SshKeyConfig, sign::testing::TestAgent};
+use base64::Engine as _;
 use warden_broker::testkit::{
     HttpsUpstream,
     upstream::{Gate, Scripted},
@@ -57,6 +61,101 @@ async fn a_broker_that_is_too_old_is_to_be_upgraded_first() {
         let refused = format!("{:#}", broker.register().await.err().unwrap());
         assert_eq!(refused.contains("upgrade the broker"), too_old, "{refused}");
         assert!(refused.contains("403"), "{refused}");
+    }
+}
+
+/// What the launcher makes of a broker that answers its status polls with `polls`, in turn,
+/// and how many it sent.
+async fn polled(polls: Vec<Scripted>) -> (Result<(), String>, usize) {
+    let server = HttpsUpstream::start().await;
+    let (mut broker, _agent) = client(&server).await;
+    broker.poll = Duration::from_millis(1);
+    let created = serde_json::json!({"operation_b64":proposed(&broker),"status":"pending"});
+    server.script_route(
+        "/v1/launch/create",
+        Scripted::with_body(200, created.to_string()),
+    );
+    for mut poll in polls {
+        // One that answers with a status answers about this operation.
+        if let Ok(status) = String::from_utf8(poll.body.clone())
+            && poll.status == 200
+            && !poll.cut
+        {
+            let mut entry = created.clone();
+            entry["status"] = status.into();
+            poll.body = entry.to_string().into_bytes();
+        }
+        server.script_route("/v1/launch/status", poll);
+    }
+    let request = Request {
+        transport: Transport::Http,
+        method: "GET".into(),
+        path_and_query: "/v1/jobs".into(),
+        headers: vec![("accept".into(), STANDARD.encode("*/*"))],
+        body_b64: String::new(),
+    };
+    let decided = broker.approve(&request, None).await;
+    let sent = server.received().len() - 1;
+    (decided.map(|_| ()).map_err(|e| format!("{e:#}")), sent)
+}
+
+/// The operation that a broker makes of `GET /v1/jobs` for the launch of `broker`.
+fn proposed(broker: &Broker) -> String {
+    let seed = include_str!("../../../../../fuzz/seeds/proxy_operation/nomad");
+    let seed: serde_json::Value = serde_json::from_str(seed).unwrap();
+    let mut scope: operation::Scope = serde_json::from_value(seed["scope"].clone()).unwrap();
+    let launch = &broker.registration;
+    scope.audience = broker.login.audience().clone();
+    scope.session = launch.session.clone();
+    scope.generation = launch.generation.clone();
+    scope.project = launch.project.clone();
+    scope.issued = unix_now() - 1;
+    scope.dispatch_before = unix_now() + 2100;
+    scope.end_before = scope.dispatch_before;
+    let accept = (&hyper::header::ACCEPT, &HeaderValue::from_static("*/*"));
+    let request = operation::Request {
+        transport: operation::Transport::Http,
+        method: &hyper::Method::GET,
+        path_and_query: &"/v1/jobs".parse().unwrap(),
+        headers: &[accept],
+        body: b"",
+    };
+    let op = Operation::bind(&scope, request, unix_now()).unwrap();
+    STANDARD.encode(op.encode())
+}
+
+#[tokio::test]
+async fn a_poll_that_got_no_answer_is_repeated_and_a_refused_one_is_not() {
+    let (decided, sent) = polled(vec![
+        Scripted::status(503),
+        Scripted::status(429),
+        Scripted::with_body(200, "{").cut(),
+        Scripted::with_body(200, "approved"),
+    ])
+    .await;
+    assert_eq!((decided, sent), (Ok(()), 4));
+
+    let (decided, sent) = polled(vec![
+        Scripted::status(403),
+        Scripted::with_body(200, "approved"),
+    ])
+    .await;
+    assert!(decided.unwrap_err().contains("403"));
+    assert_eq!(sent, 1);
+}
+
+#[tokio::test]
+async fn an_operation_that_ended_says_what_to_do_next() {
+    for (status, next) in [
+        ("denied", "Ask the owner"),
+        ("expired", "when the owner is there"),
+        ("cancelled", "Run the command again"),
+        ("revoked", "Run the command again"),
+        ("uncertain", "Find out what it did"),
+    ] {
+        let (decided, _) = polled(vec![Scripted::with_body(200, status)]).await;
+        let said = decided.unwrap_err();
+        assert!(said.contains(next), "{status}: {said}");
     }
 }
 

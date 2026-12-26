@@ -29,7 +29,11 @@ mod tests;
 const USE_PATH: &str = "/v1/launch/use";
 
 const NOT_IN_TIME: &str = "operation expired: the owner did not decide in time, or approved it \
-                           and it was not sent within five minutes";
+                           and it was not sent within five minutes. Run the command again when \
+                           the owner is there";
+
+/// How often the broker is asked whether the owner has decided.
+const POLL: Duration = Duration::from_secs(1);
 
 /// An answer of the broker other than the one asked for.
 #[derive(Debug, thiserror::Error)]
@@ -67,6 +71,7 @@ pub(super) struct Broker {
     login: Login,
     agent: AgentName,
     controller: Option<Channel>,
+    poll: Duration,
     pub(super) registration: Register,
 }
 
@@ -110,6 +115,7 @@ impl Broker {
             login,
             agent: config.agent.clone(),
             controller,
+            poll: POLL,
             registration,
         })
     }
@@ -278,7 +284,7 @@ impl Broker {
         );
         check(request, Some(&op))?;
         let mut status = created.status;
-        let mut poll = tokio::time::interval(Duration::from_secs(1));
+        let mut poll = tokio::time::interval(self.poll);
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         while status == Status::Pending {
             poll.tick().await;
@@ -297,12 +303,25 @@ impl Broker {
         match status {
             Status::Approved => Ok((reference, op.digest())),
             Status::Expired => bail!(NOT_IN_TIME),
-            Status::Denied => bail!("the owner denied this operation"),
-            Status::Cancelled => bail!("the operation was cancelled before a decision"),
-            Status::Revoked => bail!("the approval was revoked before the operation was sent"),
-            Status::Pending | Status::Uncertain | Status::Completed => {
-                bail!("the operation cannot be sent")
-            }
+            Status::Denied => bail!(
+                "the owner denied this operation. Ask the owner before you try again, in this way \
+                 or another"
+            ),
+            // The broker does not say which.
+            Status::Cancelled => bail!(
+                "the operation was cancelled before the owner decided: it was withdrawn, its \
+                 launch ended, the broker restarted or the owner could not be notified. Run the \
+                 command again"
+            ),
+            Status::Revoked => bail!(
+                "the approval ended before the operation was sent: the owner revoked it, its \
+                 launch ended or the broker restarted. Run the command again, which asks the \
+                 owner again"
+            ),
+            Status::Pending | Status::Uncertain | Status::Completed => bail!(
+                "the operation was sent already, so it is not sent again. Find out what it did \
+                 before you run the command again"
+            ),
         }
     }
 
