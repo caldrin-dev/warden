@@ -1053,6 +1053,20 @@ between: a request that you waited for ends
 - `error`: it failed, for example no notification could be delivered;
   `message` says why.
 
+An [operation of `warden launch`](#launcher-operations) gives no grant, so it is never
+`approved` here. Once the owner approved it, the state is:
+
+- `error` while the launch can still use the approval, and once the operation was sent.
+  Nothing failed: `message` says that the owner approved it, and whether it was sent and
+  answered. If it was sent and its outcome is not known, it may have been carried out.
+- `revoked`: the approval ended before the operation was sent, because it was cancelled or
+  revoked, its launch ended or the broker restarted. A deployment is also `revoked` when that
+  happens after its plan was sent.
+- `expired`: its time ran out before it was sent.
+
+These add no status value, so an earlier client can read them. The launcher reads
+`POST /v1/launch/status`, which has a word for each.
+
 Errors: `400` for a malformed id or `wait` (`wait must be a whole number of
 seconds from 0 to 30`, `wait must be at most 30 seconds`), `404`
 `{"error":"not found"}` for an unknown id or another agent's request, `429`

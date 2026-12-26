@@ -244,6 +244,42 @@ async fn a_started_server_tells_the_owner_of_a_publish_that_was_cut() {
     tells_of_the_cut_publish(&broker, &grant, &ntfy, Server::spawn(dir, &url)).await;
 }
 
+/// The calls of `warden launch` are in the memory of the server that took them: the next one
+/// ends those that waited or were approved.
+#[tokio::test]
+async fn a_started_server_ends_the_calls_of_the_last_run() {
+    let f = crate::native::nomad::exchange::launch::Fixture::new().await;
+    let (_, url, _) = f.propose().await;
+    let token = url.strip_prefix("/approve/").unwrap();
+    let approved = f.broker.approve(token, Window::M15).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    drop(f.propose().await);
+    let pool = &f.broker.state().pool;
+    // The server's clock is the real one, by which the request would have expired.
+    let later = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + HANG;
+    sqlx::query("UPDATE requests SET expires_at = $1 WHERE status = 'pending'")
+        .bind(i64::try_from(later.as_secs()).unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let mut server = Server::spawn(f.broker.directory(), "http://127.0.0.1:9/warden");
+    let log = server.log_to("listening").await;
+    let requests: Vec<String> = sqlx::query_scalar("SELECT status FROM requests ORDER BY rowid")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    assert_eq!(requests, ["approved", "cancelled"], "{log}");
+    let calls: Vec<String> = sqlx::query_scalar("SELECT phase FROM proxy_operations")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    assert_eq!(calls, ["revoked"], "{log}");
+    server.terminate();
+    let status = within_hang("the server's exit", server.child.wait()).await;
+    assert!(status.unwrap().success(), "{log}");
+}
+
 /// A server that cannot start is started over and over: it leaves the cut publish to the
 /// start that succeeds, so that the owner is not told each time.
 #[tokio::test]

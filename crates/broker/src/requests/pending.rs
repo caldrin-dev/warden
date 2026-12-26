@@ -153,13 +153,12 @@ impl Requests {
         agent: &AgentName,
         operations: bool,
     ) -> Result<Vec<PendingRequest>, RequestError> {
-        let rows = sqlx::query(
+        let rows = sqlx::query(concat!(
             "SELECT id, fingerprint, body, created_at, expires_at FROM requests \
-                         WHERE agent = $1 AND status = 'pending' AND expires_at > $2 \
-                         AND ($3 OR substr(dedupe_key, length($1) + 1, 11) \
-                                    IS DISTINCT FROM '|operation|') \
-                         ORDER BY expires_at, rowid",
-        )
+             WHERE agent = $1 AND status = 'pending' AND expires_at > $2 AND ($3 OR NOT ",
+            super::operation::is_operation!(),
+            ") ORDER BY expires_at, rowid"
+        ))
         .bind(agent.as_str())
         .bind(self.clock.now())
         .bind(operations)

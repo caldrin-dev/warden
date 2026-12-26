@@ -347,8 +347,10 @@ The [proxy operation ledger](proxy-operation.md) accepts trusted broker
 inputs only. [Authenticated launcher routes](agent-protocol.md#launcher-operations)
 create an [ordinary request](proxy-operation.md#a-call-is-a-request). Only the owner listener
 can approve it, on the same page and through the same checks as any other request.
-The broker holds the query, headers and body in memory until the request ends or the
-operation is over, and sends them to the owner page. They are never in the database, the logs,
+The broker holds the query, headers and body in memory, and sends them to the owner page. It
+forgets them when the request ends without an approval, when the launch closes, or when the
+operation's time is over, at most 5 minutes after it was asked for: one that was carried out,
+or cancelled after its approval, is held until then. They are never in the database, the logs,
 the audit log or a notification. Keep secrets out of requests.
 What became riskier: the method, the path without its query, the namespace, the region and
 broker text about the effects are now stored with the request, in the database and its

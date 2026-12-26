@@ -62,12 +62,15 @@ impl Requests {
     }
 
     async fn read_status(&self, agent: &AgentName, id: &Id) -> Result<RequestStatus, RequestError> {
-        let row = self.status_row(agent, id).await?;
+        let mut row = self.status_row(agent, id).await?;
         let status: String = row.try_get("status")?;
         let expires_at: i64 = row.try_get("expires_at")?;
         if status == "pending" && expires_at <= self.clock.now() {
             self.expire_due(Scope::Request(id.clone())).await?;
-            return to_status(&self.status_row(agent, id).await?);
+            row = self.status_row(agent, id).await?;
+        }
+        if is_approved_call(&row)? {
+            return self.approved_call(id).await;
         }
         to_status(&row)
     }
@@ -739,9 +742,17 @@ pub(super) async fn end_grants(
     Ok(requests)
 }
 
-/// What an agent is told of an approved call, which gives no grant.
-const APPROVED_CALL: &str = "the owner approved this call; the `warden launch` that asked for it \
-                             uses the approval, and there is no grant";
+/// Whether the request in `row` is for a call through `warden launch` that the owner approved.
+/// It has no grant: the ledger of the calls says what became of it.
+fn is_approved_call(row: &PgRow) -> Result<bool, RequestError> {
+    if row.try_get::<&str, _>("status")? != "approved"
+        || row.try_get::<Option<&str>, _>("view")?.is_some()
+    {
+        return Ok(false);
+    }
+    let request: CreateRequest = serde_json::from_str(row.try_get("body")?)?;
+    Ok(matches!(request.access, Access::Operation(_)))
+}
 
 fn to_status(row: &PgRow) -> Result<RequestStatus, RequestError> {
     let status: String = row.try_get("status")?;
@@ -749,11 +760,9 @@ fn to_status(row: &PgRow) -> Result<RequestStatus, RequestError> {
         "pending" => RequestStatus::Pending,
         "approved" => {
             let Some(view) = row.try_get::<Option<String>, _>("view")? else {
-                let request: CreateRequest = serde_json::from_str(row.try_get("body")?)?;
-                return Err(match request.access {
-                    Access::Operation(_) => RequestError::Rejected(APPROVED_CALL.to_owned()),
-                    _ => RequestError::Corrupt("approved request has no grant".to_owned()),
-                });
+                return Err(RequestError::Corrupt(
+                    "approved request has no grant".to_owned(),
+                ));
             };
             RequestStatus::Approved(trimmed::grant_told(row, &view)?)
         }

@@ -212,24 +212,6 @@ async fn check_binding<'a>(
     Ok((audience, (!pinned).then_some(catalog)))
 }
 
-/// End the calls through `warden launch` that waited or were approved when the last run of
-/// the broker ended: their bytes were in its memory.
-async fn end_lost_calls(state: &AppState) -> Result<()> {
-    let cancelled = state
-        .requests
-        .cancel_lost_operations()
-        .await
-        .context("cancelling the launch requests of the last run")?;
-    let revoked = Ledger::new(state)
-        .revoke_unsent()
-        .await
-        .context("revoking the approved calls of the last run")?;
-    if cancelled + revoked > 0 {
-        tracing::info!(target: TARGET, cancelled, revoked, "ended the calls of the last run");
-    }
-    Ok(())
-}
-
 async fn build_app(config: &Arc<Config>) -> Result<App> {
     // First, as neither the database nor waiting for it can make a refused key right.
     let (relay, relay_key) = relay_endpoint(config).await?.unzip();
@@ -317,7 +299,8 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
         github,
         repository_offers: Arc::new(RepositoryOfferCache::new()),
     };
-    end_lost_calls(&state).await?;
+    let ended = Ledger::new(&state).end_lost_calls().await;
+    ended.context("ending the `warden launch` calls of the last run")?;
     let (api, approval) = build_routers(state);
     Ok(App {
         lease,

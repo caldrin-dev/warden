@@ -372,8 +372,9 @@ or existing API grant cannot authorize a launch. If authentication fails,
 the launcher stops.
 
 Each operation is a [request](proxy-operation.md#a-call-is-a-request) like any other: the
-owner finds it in **Pending** if the notification was missed, and `warden request cancel` withdraws
-it. The operations that still wait are cancelled when the launch ends or the broker restarts.
+owner finds it in **Pending** if the notification was missed. `warden status` shows its ID while
+it waits, and `warden request cancel <id>` withdraws it. The operations that still wait are
+cancelled when the launch ends or the broker restarts.
 
 For [blocking reads](proxy-operation.md#nomad-blocking-reads), allow
 time for Nomad to respond before the two-minute token expires. A timeout spends
@@ -749,7 +750,8 @@ the request.
 
 `warden status` shows your pending requests, under `pending requests:`, with the ID,
 the access, the window, the fingerprint, the goal, any session label and link, and
-when each was made and expires. Looking is safe: it does not notify the owner, is not written to the audit log, and
+when each was made and expires. An operation of `warden launch` is listed too, without a
+window. Looking is safe: it does not notify the owner, is not written to the audit log, and
 does not count against your request limits. It never shows the approval link, which goes
 only to the owner.
 

@@ -103,6 +103,8 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
         "Read workload metadata with management access."
     } else if projection == Projection::Plan {
         "Plan a job with management access. Planning can disclose cluster capacity."
+    } else if request.method == Method::DELETE && path.starts_with("/v1/job/") {
+        "Management access. A job change can execute code, persist access or replace the broker. Nomad cannot compare the job index on stop. A concurrent replacement can be deleted."
     } else if path.starts_with("/v1/job") {
         "Management access. A job change can execute code, persist access or replace the broker."
     } else {

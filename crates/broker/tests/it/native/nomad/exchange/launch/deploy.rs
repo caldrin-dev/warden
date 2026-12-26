@@ -96,7 +96,6 @@ pub(super) async fn planned(f: &Fixture) -> Value {
 
 #[tokio::test]
 async fn revoking_the_deployment_after_planning_blocks_registration() {
-    // warden-wnic.17: retain the recorded plan result after authority ends.
     let f = Fixture::new().await;
     let body = deploy(&f);
     let encoded = approve(&f, &body).await;
@@ -104,7 +103,10 @@ async fn revoking_the_deployment_after_planning_blocks_registration() {
         execute(&f, &encoded, &body["plan"], plan(8)).await,
         StatusCode::OK
     );
+    let reference = json!({"operation_b64":encoded});
+    assert_eq!(f.status(&reference).await, "completed");
     f.revoke(&encoded).await;
+    assert_eq!(f.status(&reference).await, "revoked");
     assert_eq!(
         propose(&f, &body["run"]).await.status,
         StatusCode::FORBIDDEN

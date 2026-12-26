@@ -4,17 +4,8 @@ use warden_broker_proto::operation::{Operation, OperationAccess, Principal, Tran
 use warden_broker_proto::{Access, Id, Window};
 
 use super::TestBroker;
-use crate::AppState;
 use crate::operation::{Error, Ledger, Origin, approved_event};
 use crate::requests::{Clock as _, begin, commit_recorded};
-
-/// End the calls of the last run, as the server does before it serves.
-pub(super) async fn end_lost(state: &AppState) {
-    let cancelled = state.requests.cancel_lost_operations().await;
-    cancelled.expect("cancel the requests for calls of the last run");
-    let revoked = Ledger::new(state).revoke_unsent().await;
-    revoked.expect("revoke the approved calls of the last run");
-}
 
 impl TestBroker {
     /// Approve `op` as the owner does on the page of its request: the request, its row in the
