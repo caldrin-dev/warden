@@ -264,6 +264,7 @@ fn installation_review() -> Html {
             warden_broker_proto::github_permissions::PermissionSet::parse("pull_requests:write")
                 .unwrap(),
         ),
+        full_reach: true,
     };
     automatic::review(&plan, "reviewed", "{}", None)
 }

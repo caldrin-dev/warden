@@ -114,7 +114,9 @@ impl Requests {
 
     /// What `rule` covers once `input` changed its limits, and for a rule in review the
     /// settings to show beside it. A rule that does not need review keeps its destination:
-    /// issuance checks it and marks a change for review.
+    /// issuance checks it and marks a change for review. An installation rule gets its full
+    /// reach, as a rule cannot be saved again in another way: the review says so when it
+    /// had less.
     async fn edited_target(
         &self,
         rule: &Rule,
@@ -136,7 +138,7 @@ impl Requests {
         if rule.needs_review() {
             self.current_target(&rule.scope, now).await
         } else {
-            Ok((target.clone(), None))
+            Ok((target.clone().reviewed(), None))
         }
     }
 
@@ -186,7 +188,9 @@ impl Requests {
             // Stopped by a new agent key, or by a permission file that has gone since. The
             // rule does not name the account that finds its App, so the App cannot be read
             // again. If another App replaced it, the rule matches no request.
-            RuleTarget::Installation { .. } => (target.clone(), Some(CurrentSettings::NotRead)),
+            RuleTarget::Installation { .. } => {
+                (target.clone().reviewed(), Some(CurrentSettings::NotRead))
+            }
         })
     }
 
@@ -211,12 +215,7 @@ impl Requests {
             let reads = profile
                 .permissions()
                 .map_err(|_| refused("unknown scheduled permissions"))?;
-            if !app
-                .permissions()
-                .default
-                .union(&app.permissions().allowed_extras)
-                .covers_all(&reads)
-            {
+            if !app.permissions().permits_all(&reads) {
                 return Err(refused(
                     "GitHub policy does not cover these scheduled reads",
                 ));

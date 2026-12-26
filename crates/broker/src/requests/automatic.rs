@@ -118,6 +118,11 @@ impl RuleScope {
         }
     }
 
+    /// Whether the rule can still give the agent with `key` a grant.
+    fn is_usable(&self, key: &str, now: i64) -> bool {
+        self.key_fingerprint == key && self.window_at(Window::M15, now).is_some()
+    }
+
     fn window_at(&self, asked: Window, now: i64) -> Option<Window> {
         let requested = i64::try_from(asked.min(self.cap).secs()).ok()?;
         let remaining = self

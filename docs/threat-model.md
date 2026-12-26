@@ -1623,30 +1623,24 @@ Allow all inherits future rights, including rights that can change code,
 workflows and repository settings. The holder of the agent key can request
 them without a second prompt. Selected mode checks the whole requested set.
 Each grant still binds resolved repository IDs, the App and the agent key.
-With `WARDEN_GITHUB_REQUEST_ALL=1`, operators opt into read and write
-levels held by both the App and its installation, including future names.
-Admin requires an explicit item entry. Public GitHub documentation can
+When the App's item sets no `extra_permissions`, Allow all covers every level
+that the App and its installation hold, admin and future names included. Set
+that field to bound it. A rule saved by 0.36.0 or earlier does not grow by
+itself: it keeps to the default permissions that are not sensitive and the
+extras that the item lists, until a passkey approves a review that shows the
+wider reach. Loading a permission file is no such approval. Public GitHub documentation can
 affect which levels appear, but cannot increase either live ceiling.
 The broker fetches public data from fixed paths without credentials.
 Partial data can delay approval. Pausing a rule cannot recall tokens
 already issued.
 
-**A native operation can rely on a minute-old answer from GitHub.** With
-`WARDEN_GITHUB_REQUEST_ALL=1`, the broker keeps what GitHub said the App and
-its installation hold in memory, for at most 60 seconds from before it asked.
-Only the checks of a native controller's operation use it: at the request, the
-approval, the use, the mint and each send. A permission removed, or an
-installation suspended, at GitHub can pass those checks for that long. It gives
-no new token that right: each operation still mints its own token, GitHub
-refuses one the installation no longer covers, and the broker refuses one with
-less than the operation needs. Either refusal ends the kept answer, so the next
-check asks GitHub again. A token minted before the change is GitHub's to
-stop, and the broker may no longer notice the change before it sends with it.
-A kept answer never refuses: the broker asks GitHub again first. Failed lookups
-are not kept, and another App, installation, key or account is asked for
-separately. The item, the operator's scopes and revocations are still read each
-time. Agents' requests, approval pages, renewals and permission discovery ask
-GitHub every time.
+**For a native controller's operation, only GitHub says what the App holds.** The
+broker checks the operator's scopes and the App's item at each step, and does not
+ask GitHub before it mints. Each operation mints its own token. GitHub refuses one
+with a permission that the installation lacks, and the broker refuses one with less
+than the operation needs, before anything is sent to the repository. A permission
+that you take from the App therefore stops the next token. A token minted before
+the change is GitHub's to stop.
 
 **Multiple accounts share one broker and vault.** Every enrolled agent can
 ask about any configured repository. A compromise of the host or vault
@@ -1727,53 +1721,58 @@ What an attacker gets, and what stops it:
   mints only for a repository an active grant of that agent covers, by name ignoring case,
   and refuses with a 403 otherwise, or a 409 when two grants with the same extra
   permissions cover it.
-- **The permissions are the owner's configuration, never the agent's**: the item's
-  `default_permissions`, which is `contents`, `pull_requests` and `issues` write and `metadata`
-  read when unset. The set is stored with the request when it is made, shown on the approval
-  page, bound into the passkey's digest and held by the grant, so a later change to the item
-  never widens an existing grant or a pending request. The broker asks GitHub for at most
-  the grant's set, whatever the App is allowed: the set the mint names, or the current
-  default limited to the grant, so a narrowed default narrows existing grants' plain tokens
-  (see below). The token and the audit entry carry what GitHub granted.
-  What moves: an owner can now configure a default wider than the four (for example `checks`
-  or `actions`), and every agent's token then holds it from the next request on. The sensitive
-  permissions (including `administration`, `workflows`, `secrets`,
-  `organization_*`, new names and admin levels) are excluded from the
-  default. A sensitive default makes the App unusable. No default-only
-  grant holds one, and GitHub still refuses a push that changes a workflow file, a token cannot read or
-  write repository secrets, and it cannot create a webhook that would keep sending events after the grant
-  ends. The risk moves to the owner's `extra_permissions`: a name listed there is a permission an agent
-  may ask for with `--extra-permissions`, and then only for a grant the owner approves on the
-  phone, which shows each extra and marks a sensitive one in red. The broker refuses a name
-  outside the list, or above its listed level, before the owner is asked and again at each
-  view, begin and finish of the page. An explicit request with a sensitive extra defaults to
-  15 minutes and the owner chooses the duration. A renewal starts with the previous approved
-  duration and keeps the extras. A mint may ask for fewer permissions than the grant
-  holds and is refused (403) for one it does not hold, so an agent can only narrow a
-  token. What an agent can hold is therefore the default set, plus extras the owner
-  listed and approved for that grant. **An extra permission reaches a token only when the
-  request names it**: a mint that names nothing gets the owner's current default set,
-  limited to what the grant holds, so an extra granted to one session does not reach the
-  tokens of every other session of the agent by accident. Naming is not a boundary between
-  those sessions: all of them share one agent, so any of them can name an extra while a
-  grant holds it. When several grants cover the repository, the broker mints from the least
-  privileged one that holds what the request names (no sensitive permission first, then the
-  fewest permissions, then the soonest end), which decides only which grant the audit log
-  names and which revoke stops it. The check after GitHub answers repeats that choice for the
+- **The owner decides the permissions, on the phone or in the App's item.** Every request
+  has the item's `default_permissions`: `contents`, `pull_requests` and `issues` write and
+  `metadata` read when unset. The set is stored with the request when it is made, shown on the
+  approval page, bound into the passkey's digest and held by the grant, so a later change to
+  the item never widens an existing grant, a pending request or a saved rule for exact
+  permissions. The broker asks GitHub for at most the grant's set, whatever the App is
+  allowed. The token and the audit entry carry what GitHub granted.
+- **Without `extra_permissions`, an agent can ask for anything the App holds.** That includes
+  sensitive permissions such as `administration`, `workflows`, `secrets` and `organization_*`.
+  **The controls are then the App's own permissions on GitHub and the owner's reading of the
+  approval page**, which marks each sensitive permission in red and says what it can do, or that
+  this version does not know the name. The names stand directly under the heading, and first in the
+  notification's message, so that an agent cannot push them out of view with many repositories,
+  extras or replaced grants. What each can do comes further down, and may need scrolling. An agent with a prompt-injected goal can ask for the most harmful one and give a good reason. To
+  bound that, give the App only what agents may need, or set `extra_permissions`: the broker
+  refuses anything outside it before the owner is asked, and again at each view, begin and
+  finish of the page. Narrowing it does not end a live grant.
+- **A sensitive permission in the default is in every new request**, also in the ones that
+  `git` and `gh` make by themselves, which ask for 30 days. The page marks it in red each time,
+  and an owner who sees that on every request stops reading it. With `workflows`, a push can
+  change what runs with the repository's secrets. With `repository_hooks`, a webhook goes on
+  sending events after the grant ended. `doctor` warns of such a default.
+- **An approved extra is in every token of every session of that agent.** A mint that names
+  nothing, such as a plain `git push`, gets everything its grant holds. So a session that never
+  asked for `workflows:write` can push a workflow change, by accident or because of an injected
+  prompt, while the grant of another session holds it. Before, such a session had to name the
+  extra. That was never a boundary, because sessions share the agent's identity, but it stopped
+  accidents. The approval page says it. Give an extra a short window, revoke it when the work is
+  done, and use separate agents for work that must not share access.
+- **A narrower default no longer narrows live grants.** Revoke a grant to take a permission
+  back. A mint may name fewer permissions than the grant holds, and is refused (403) for one
+  that it does not hold. A request with a sensitive extra defaults to 15 minutes, and the owner
+  chooses the duration. A renewal starts with the previous approved duration and keeps the
+  extras.
+- **Which grant a token comes from** decides what a plain token can do, and which revoke stops
+  it. A mint that names permissions uses the least privileged grant that holds them (no
+  sensitive permission first, then the fewest permissions, then the soonest end). One that
+  names none passes over a grant when another holds all of its permissions and more, then prefers
+  one with `contents:write`, then one from which the owner left nothing out, then the newest. If
+  the installation no longer holds all of that grant, such a mint gets what is left, never more
+  than was approved, the audit entry lists it and the answer names what was lost. The audit log names the grant. The check after GitHub answers repeats that choice for the
   same request and withholds the token unless it finds the same grant still active, so
-  revoking a sensitive grant during a mint that named its permission gives that mint
-  nothing. While any live grant of the agent cannot be read, whatever its kind, the mint is
+  revoking the grant during a mint gives that mint nothing.
+- While any live grant of the agent cannot be read, whatever its kind, the mint is
   refused rather than that grant passed over for another, and no rule gives the agent a new
   one: nothing says what the damaged grant covers. Revoking it on Access ends that. A grant whose
   agent name is damaged counts as no agent's: it gives nothing, holds up nobody, and Access
-  lists it as unreadable. An agent with a prompt-injected goal can ask for
-  a listed sensitive extra, so the owner's allowlist and the goal on the phone are the
-  controls: list only what an agent may need. Narrowing the allowlist does not end a grant
-  that is live. It can mint under the approved permissions until expiry or revocation.
-  A token minted near expiry can remain usable for up to another hour. At each mint
+  lists it as unreadable. A token minted near expiry can remain usable for up to another hour. At each mint
   the broker checks the stored duration and timestamp bounds and refuses, with an
   audit entry, if those bounds put the grant outside the supported range.
-  Refusals for an extra outside the allowlist are recorded as `github_token_refused`.
+  Refusals for an extra outside `extra_permissions`, or that the installation lacks, are
+  recorded as `github_token_refused`.
   Approval is
   refused when the installation does not hold the set, which the broker reads at each view,
   begin and finish of the page; a read it cannot make refuses too.
@@ -1851,7 +1850,9 @@ What holds:
 - **A grant that its agent leaves unused ends**, after 14 days, or 3 with a sensitive
   permission ([how it is counted](github-app.md#grants-that-nobody-uses)). This removes
   forgotten access, not hostile access: whoever holds the agent's key keeps a grant open with one
-  call now and then, until the end you approved. Whatever is unclear, such as a damaged count, a
+  call now and then, until the end you approved. Ordinary pushes do so too: a plain token comes
+  from the widest grant, so one with a sensitive extra stays in use although nobody needs the
+  extra. Only its window ends it then. Whatever is unclear, such as a damaged count, a
   damaged grant of the agent or a time when the check cannot run, makes a grant end later, never
   earlier. That gives no access by itself, as each use is still checked. The exception is a call
   refused before a grant is chosen and checked, as when the server's clock or the agent's is wrong by

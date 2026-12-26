@@ -94,6 +94,29 @@ fn sensitive_names_parse() {
 }
 
 #[test]
+fn the_strongest_sensitive_names_come_first() {
+    let parsed = set(
+        "actions_variables:read,contents:write,workflows:write,secrets:read,\
+         environments:write,repository_hooks:admin",
+    );
+    let names: Vec<_> = parsed
+        .sensitive_strongest_first()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "repository_hooks:admin",
+            "environments:write",
+            "workflows:write",
+            "actions_variables:read",
+            "secrets:read",
+        ]
+    );
+}
+
+#[test]
 fn actions_variables_is_known_and_sensitive() {
     for level in ["read", "write"] {
         let permission = permission(&format!("actions_variables:{level}"));
@@ -294,30 +317,51 @@ fn granted_permissions_refuse_malformed_entries() {
 fn every_sensitive_name_has_its_own_meaning() {
     let names: Vec<_> = MEANINGS.iter().map(|(name, _, _)| *name).collect();
     assert_eq!(names, SENSITIVE);
-    let checks: Permission = "checks:read".parse().unwrap();
     for (name, read, write) in MEANINGS {
         assert!(is_sensitive(name));
         for (level, explanation) in [("read", read), ("write", write)] {
             let permission = permission(&format!("{name}:{level}"));
-            let meaning = sensitive_meaning(&permission);
-            assert!(!meaning.is_empty(), "{permission}");
-            assert_eq!(
-                meaning != sensitive_meaning(&checks),
-                explanation.is_some(),
-                "{permission}"
-            );
+            assert_eq!(sensitive_meaning(&permission), *explanation, "{permission}");
         }
     }
-    let workflows: Permission = "workflows:write".parse().unwrap();
     assert_eq!(
-        sensitive_meaning(&workflows),
-        "create and change GitHub Actions workflow files, which run with the repository's secrets"
+        sensitive_meaning(&permission("workflows:write")),
+        Some(
+            "create and change GitHub Actions workflow files, which run with the repository's secrets"
+        )
+    );
+}
+
+#[test]
+fn an_unknown_name_has_no_meaning_at_any_level() {
+    for level in ["read", "write", "admin"] {
+        let unknown = permission(&format!("new_repository_feature:{level}"));
+        assert!(unknown.is_sensitive());
+        assert_eq!(sensitive_meaning(&unknown), None, "{unknown}");
+    }
+    for known in ["repository_projects:admin", "organization_projects:admin"] {
+        assert!(sensitive_meaning(&permission(known)).is_some(), "{known}");
+    }
+}
+
+#[test]
+fn a_capped_set_never_gains() {
+    let held = |name: &str| match name {
+        "contents" => Some(Level::Read),
+        "issues" => Some(Level::Admin),
+        "secrets" => Some(Level::Write),
+        _ => None,
+    };
+    let approved = set("contents:write,issues:write,workflows:write");
+    assert_eq!(
+        approved.capped(held).to_string(),
+        "contents:read,issues:write,metadata:read"
     );
 }
 
 #[test]
 fn meanings_follow_the_level() {
-    let meaning = |text: &str| sensitive_meaning(&text.parse::<Permission>().unwrap());
+    let meaning = |text: &str| sensitive_meaning(&permission(text)).unwrap();
     // Secret values are never readable through the API, so read only lists names.
     for name in ["secrets", "dependabot_secrets", "organization_secrets"] {
         let read = meaning(&format!("{name}:read"));

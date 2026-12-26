@@ -9,7 +9,6 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use ssh_key::PrivateKey;
 use url::Url;
-use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{SecretName, TargetName};
 use zeroize::Zeroizing;
@@ -191,17 +190,6 @@ fn select_app(apps: Vec<GithubAppKey>, owner: Option<&str>) -> Result<GithubAppK
         .ok_or(PolicyError::NoGithubApp)
 }
 
-/// `app`, offering `extras` in place of the extras its item allows.
-fn with_extras(app: GithubAppKey, extras: PermissionSet) -> GithubAppKey {
-    let mut policy = app.permissions().clone();
-    policy.allowed_extras = extras;
-    app.with_permissions(policy)
-}
-
-fn unverified() -> PolicyError {
-    PolicyError::GithubApp("cannot verify the GitHub installation permissions".into())
-}
-
 /// The permissions the item for `owner` configures, once those of every item parse.
 /// Does not look at the Apps' keys.
 fn permissions_among(
@@ -244,20 +232,15 @@ fn titled_among(
     }
 }
 
-#[derive(Default)]
-struct Upstreams {
-    request_all: Option<crate::github_app::GithubApi>,
-    #[cfg(feature = "testkit")]
-    aws_fixture: Option<(String, String)>,
-}
-
 /// Reads policy from a 1Password Connect server. Items are fetched on every
 /// call; only the vault id is cached, for a minute (five while Connect cannot look it
 /// up), and it is resolved again sooner when Connect stops knowing it (the vault was
 /// recreated).
 pub struct OnePasswordConnect {
     catalog: Option<Box<catalog::Catalog>>,
-    upstreams: Box<Upstreams>,
+    /// The origin and CA of the server that stands in for AWS.
+    #[cfg(feature = "testkit")]
+    aws_fixture: Option<Box<(String, String)>>,
     client: reqwest::Client,
     base: Url,
     token: SecretString,
@@ -270,7 +253,7 @@ impl OnePasswordConnect {
     #[cfg(feature = "testkit")]
     #[must_use]
     pub fn with_aws_fixture(mut self, server: &crate::testkit::HttpsUpstream) -> Self {
-        self.upstreams.aws_fixture = Some((server.origin(), server.ca_pem().to_owned()));
+        self.aws_fixture = Some(Box::new((server.origin(), server.ca_pem().to_owned())));
         self
     }
     /// Create a client for `vault` on the Connect server at `url`.
@@ -289,7 +272,8 @@ impl OnePasswordConnect {
             .build()?;
         Ok(Self {
             catalog: None,
-            upstreams: Box::default(),
+            #[cfg(feature = "testkit")]
+            aws_fixture: None,
             client,
             base: url,
             token,
@@ -438,18 +422,6 @@ impl OnePasswordConnect {
         Ok(items)
     }
 
-    /// Opt in to installation-backed requests. Contact just the selected App.
-    /// Agents' requests and approvals check the current installation each time. A native
-    /// operation may go by an answer less than a minute old.
-    #[must_use]
-    pub fn with_requestable_permissions(
-        mut self,
-        api: Option<crate::github_app::GithubApi>,
-    ) -> Self {
-        self.upstreams.request_all = api;
-        self
-    }
-
     /// Every agents' App, all of them checked.
     pub(crate) async fn github_apps(&self) -> Result<Vec<GithubAppKey>, PolicyError> {
         apps_among(self.github_items().await?)
@@ -463,17 +435,7 @@ impl OnePasswordConnect {
     }
 
     async fn selected_app(&self, owner: Option<&str>) -> Result<GithubAppKey, PolicyError> {
-        let app = select_app(self.github_apps().await?, owner)?;
-        let Some(api) = &self.upstreams.request_all else {
-            return Ok(app);
-        };
-        let now = crate::requests::Clock::now(&crate::requests::SystemClock);
-        let extras = api
-            .live_permissions(&app, app.owner.as_deref(), now)
-            .await
-            .and_then(|held| held.requestable(&app.permissions().allowed_extras))
-            .map_err(|_| unverified())?;
-        Ok(with_extras(app, extras))
+        select_app(self.github_apps().await?, owner)
     }
 
     /// The title and decoded body of the one item of `items` tagged `tag`; `what` names
@@ -694,14 +656,7 @@ impl SecretBackend for OnePasswordConnect {
         &self,
         owner: Option<&str>,
     ) -> Result<GithubPermissionPolicy, PolicyError> {
-        if self.upstreams.request_all.is_some() {
-            return Ok(self.selected_app(owner).await?.permissions().clone());
-        }
         self.configured_permissions(owner).await
-    }
-
-    async fn github_default(&self, owner: &str) -> Result<PermissionSet, PolicyError> {
-        Ok(self.configured_permissions(Some(owner)).await?.default)
     }
 
     async fn has_github_app(&self) -> Result<bool, PolicyError> {

@@ -627,6 +627,7 @@ fn github_token_response_debug_redacts() {
         repository: RepoName::try_from("example-owner/example-repo".to_owned()).unwrap(),
         repository_id: 1001,
         permissions: None,
+        lost: Vec::new(),
     };
     let debug = format!("{response:?}");
     assert!(!debug.contains("ghs_supersecretvalue"), "{debug}");

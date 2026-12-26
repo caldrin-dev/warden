@@ -60,37 +60,27 @@ fn answer_with(broker: &TestBroker, permissions: &[(&str, &str)]) -> Scripted {
 }
 
 #[tokio::test]
-async fn plain_mint_follows_the_current_default_named_mint_the_grant() {
+async fn plain_and_named_mints_follow_the_grant_not_the_current_default() {
     let (broker, upstream, key) = granted_with_checks().await;
-    // The owner narrows the default after the approval: a mint that names nothing
-    // gets the default as it is now, limited to what the grant holds.
+    // The owner narrows the default after the approval: the grant stays as approved.
     set_default(&broker, "contents:write,metadata:read");
-    upstream.script_github_token(answer_with(
-        &broker,
-        &[("contents", "write"), ("metadata", "read")],
-    ));
+    let whole = [
+        ("checks", "read"),
+        ("contents", "write"),
+        ("issues", "write"),
+        ("metadata", "read"),
+        ("pull_requests", "write"),
+    ];
+    upstream.script_github_token(answer_with(&broker, &whole));
     let resp = mint(&broker, &key).await;
     assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
     let calls = mint_calls(&upstream);
     assert_eq!(calls.len(), 1);
-    assert_eq!(
-        asked_permissions(&calls[0]).join(","),
-        "contents:write,metadata:read",
-        "the narrowed default, not the grant's set"
-    );
-    assert_eq!(resp.json()["permissions"], "contents:write,metadata:read");
+    assert_eq!(asked_permissions(&calls[0]).join(","), WITH_CHECKS);
+    assert_eq!(resp.json()["permissions"], WITH_CHECKS);
 
-    // A mint that names the grant's whole set still gets it.
-    upstream.script_github_token(answer_with(
-        &broker,
-        &[
-            ("checks", "read"),
-            ("contents", "write"),
-            ("issues", "write"),
-            ("metadata", "read"),
-            ("pull_requests", "write"),
-        ],
-    ));
+    // A mint that names the grant's whole set gets the same.
+    upstream.script_github_token(answer_with(&broker, &whole));
     let resp = broker
         .api_post_json(
             &key,

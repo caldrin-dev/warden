@@ -136,10 +136,14 @@ fn settings(current: &CurrentSettings) -> Vec<(&'static str, Vec<String>)> {
     }
 }
 
-fn between(old: &RuleScope, new: &RuleScope) -> Changes {
+fn between(old_scope: &RuleScope, new_scope: &RuleScope) -> Changes {
     let mut changes = Changes::default();
-    changes.compare("Identity", &old.key_fingerprint, &new.key_fingerprint);
-    match (&old.target, &new.target) {
+    changes.compare(
+        "Identity",
+        &old_scope.key_fingerprint,
+        &new_scope.key_fingerprint,
+    );
+    match (&old_scope.target, &new_scope.target) {
         (RuleTarget::Exact(old), RuleTarget::Exact(new)) => exact(&mut changes, old, new),
         (RuleTarget::Github(old), RuleTarget::Github(new)) => github(&mut changes, old, new),
         (RuleTarget::Operation(old), RuleTarget::Operation(new)) => {
@@ -181,16 +185,17 @@ fn between(old: &RuleScope, new: &RuleScope) -> Changes {
                 changes.note_hidden(before, "The GitHub App");
             }
             changes.compare("Permissions", permissions(old), permissions(new));
+            changes.compare("Reach", reach(&old_scope.target), reach(&new_scope.target));
         }
         // A new version keeps the slot of the old one, which names its kind.
         _ => changes.notes.push("The kind of access changed.".to_owned()),
     }
     changes.compare(
         "Longest approval each time",
-        window_words(old.cap),
-        window_words(new.cap),
+        window_words(old_scope.cap),
+        window_words(new_scope.cap),
     );
-    changes.compare("End", end(old), end(new));
+    changes.compare("End", end(old_scope), end(new_scope));
     changes
 }
 
@@ -318,6 +323,16 @@ fn permissions(permissions: &InstallationPermissions) -> String {
     match permissions {
         InstallationPermissions::All => "all, now and later".to_owned(),
         InstallationPermissions::Selected(set) => set.to_string(),
+    }
+}
+
+/// How much of its permissions an installation rule gives, in short: the warning at the top
+/// of the review says it in full.
+fn reach(target: &RuleTarget) -> &'static str {
+    if target.has_earlier_reach() {
+        "the default and the listed extras"
+    } else {
+        "all of its permissions"
     }
 }
 

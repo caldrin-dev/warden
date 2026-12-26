@@ -23,8 +23,8 @@ set it up.
 - **The permissions you configure**: by default `contents` write, `pull_requests` write,
   `issues` write and `metadata` read. You can set a different default (see
   [Permissions](#permissions)). warden asks GitHub for at most the grant's set, and nothing
-  else, whatever the App itself may do: the permissions the request names, or your default
-  limited to the grant. Keep `workflows` and `administration` out of it: see [Sensitive permissions](#sensitive-permissions).
+  else, whatever the App itself may do: the permissions the request names, or all of the
+  grant's. Think twice before putting `workflows` or `administration` in the default: see [Sensitive permissions](#sensitive-permissions).
 - **One hour.** The token lasts as long as GitHub lets it, and the CLI gets a new one when
   less than 5 minutes of the old one remain.
 - **A grant from 1 minute to 365 days.** The CLI asks for 30 days by default,
@@ -94,7 +94,7 @@ request the access. Use **Approve once** when the reason matters each time.
 | SSH | Target, account and destination policy, including relay or certificate mode. Each new grant uses its own SSH key. |
 | API | Secret name, methods, path prefix and destination policy. A [Nomad health operation](agent-usage.md#nomad-workload-counts) binds the target and policy name and limits grants to 15 minutes. |
 | Commit signing | The signing key. The agent can sign arbitrary commits under a grant. |
-| GitHub | The complete repository selection, names and IDs, App installation and exact permissions. Policy still limits extras, including sensitive permissions. |
+| GitHub | The complete repository selection, names and IDs, App installation and exact permissions. After you change `default_permissions`, the rule stops until you review it. The item's `extra_permissions` still limits extras. |
 | Release | Repository, tag, commit, release policy and facts, including the remaining steps. A different version or commit requires a separate approval. |
 | Call of `warden launch` | The [type of call](proxy-operation.md#always-approve-a-type-of-call): target, project, repository, region, namespace, action and the job, node or variable it names. Any query values, headers and body. |
 
@@ -211,13 +211,15 @@ Check the owner and repository before saving. A refresh can remove an
 unavailable selection. A change between review and either passkey step
 requires another review. A failed lookup cannot approve a selection.
 
-By default the App item's limits still apply. With 1Password Connect,
-`WARDEN_GITHUB_REQUEST_ALL=1` lets agents request the supported read and
-write levels held by both the App and the installation, including new
-permissions. An admin level still requires an explicit `extra_permissions`
-entry. This setting leaves defaults, installations, automatic rules and
-the release App alone. A native controller's operations use what GitHub said for
-up to [a minute](threat-model.md#github-tokens). A permission you add works at once.
+A limit in the App item's `extra_permissions` applies to these rules too.
+**Without that field, Allow all gives whatever the App and its installation
+hold**, administration and admin levels included.
+
+A rule saved by 0.36.0 or earlier keeps the reach it had: the default
+permissions that are not sensitive, and the extras that the item lists. Other
+requests wait for you. Its card says so, and **Review wider access** opens the
+review, which shows what the rule will cover from then on. Any new version of
+the rule, also one that changes only its limits, has the wider reach.
 
 ## File-managed approvals
 
@@ -295,11 +297,17 @@ fields of the `warden:github-app` item set the limits
 - `default_permissions`: the set every request gets. Missing means `contents:write`,
   `issues:write`, `metadata:read` and `pull_requests:write`, which is what warden granted
   before this setting existed.
-- `extra_permissions`: the permissions an agent may ask for on top of the default, with
-  `warden request github --extra-permissions <set>`. A request that names one outside this
-  list, or at a higher level than listed, is refused before you are asked. The approval page
-  marks each extra, and a sensitive one in red. `warden list` shows the agent
-  the default set and the extras it may ask for.
+- `extra_permissions`: your limit on what an agent may ask for on top of the default, with
+  `warden request github --extra-permissions <set>`. **Missing means no limit**: an agent may
+  ask for any permission that the installation holds, and you decide on each request. When it
+  is set, a request that names a permission outside this list, or at a higher level than
+  listed, is refused before you are asked. To allow no extras at all, set it to
+  `metadata:read`.
+
+The approval page marks each extra, and names each sensitive permission in red directly under its
+heading. A permission that
+the installation lacks is refused by name, because GitHub would not give it. `warden list`
+shows the agent the default set and the extras it may ask for.
 
 A set is written as `name:level` pairs separated by commas, such as
 `checks:read,contents:write,metadata:read`. The approval page lists the set, so you see it
@@ -336,7 +344,7 @@ list, and the audit log holds what was asked and what was granted.
 **Leaving something out is not a ban.** Another grant of the agent or an automatic approval rule can
 still give it, and the agent can ask again. `git` or `gh` in a repository that you left out
 sends you a new request for that repository. To rule something out, limit the App's installation
-or permissions on GitHub, and your list of extras.
+or permissions on GitHub, or set `extra_permissions`.
 
 ### Sensitive permissions
 
@@ -353,10 +361,13 @@ workflow expands as `${{ vars.* }}` in a `run:` step (which runs with the reposi
 after the grant ends. Reading variables needs collaborator access to the repository. On GitHub the
 App holds it as the repository permission Variables, which GitHub's API names `actions_variables`.
 
-Sensitive permissions, every admin level and names new to warden are
-allowed only as explicit extras. They cannot join the default set or be
-delegated to a controller. Check the warning and scope before approving
-one. The CLI asks for 15 minutes by default. A token minted near the end
+Every admin level and every name new to warden counts as sensitive too. You can allow all
+of them, as extras or in `default_permissions`, but not delegate them to a controller. The
+approval page shows them in red and says what each can do, or that this version of warden does
+not know the name. Check that before approving one.
+**In the default, a sensitive permission is part of every new request**, and
+`warden-server doctor` warns of it. The CLI asks for 15 minutes by default when an extra is
+sensitive, and for 30 days otherwise, also when the default is. A token minted near the end
 of the grant can last up to an hour past expiry.
 
 The picker combines the live registration and installation with GitHub's
@@ -370,30 +381,43 @@ reported by GitHub. If a lower level cannot be verified during an outage,
 retry later. A higher rank alone never proves a lower rank is offered.
 For example, `workflows:write` does not create a `workflows:read` option.
 
-A token carries an extra permission only when the request names it: the mint endpoint takes
-a `permissions` field, which `warden github token --permissions <set>` and, for git,
-`WARDEN_GITHUB_PERMISSIONS` send. A mint that names nothing, such as a plain `git push` or `gh`
-call, gets your current default set, limited to what the grant holds, so narrowing the default
-narrows the plain tokens of grants already approved. When an agent holds several grants on a
-repository, the broker mints from the least privileged one holding what is named. Nothing can
-mint more than the grant.
+**An extra you approve reaches every session of that agent.** A token request that names no
+permissions, such as a plain `git push` or `gh` call, gets everything its grant holds, the
+extras too. An agent can ask for less, with `warden github token --permissions <set>` or, for
+git, `WARDEN_GITHUB_PERMISSIONS`. Nothing can mint more than the grant.
+
+When an agent holds several grants on a repository, a request that names permissions uses the
+least privileged grant that holds them. One that names none never uses a grant whose
+permissions another grant holds too, with more. Among the others it takes one that can push
+(`contents:write`) first, then one from which you left nothing out, then the newest. So a plain
+`git push` has the extra you just approved, except when another grant comes first in that order:
+you left out part of the request, or the new grant lacks `contents:write` and another has it. The
+agent then names what it needs, as in
+`WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push`. The audit log names the
+grant that was used.
+
+If you take a permission from the App, a request that names none gets what is left of its grant,
+and the answer lists what is lost. When that is `contents:write`, `git` and `gh` print a warning that
+a push will fail. After you give the permission back, an agent can hold the reduced token for up to
+an hour: `warden github token --repo <owner/name> --fresh` replaces it at once.
 
 **The App and installation must both hold what you set.** The approval
 page checks both on display and at the beginning and end of approval.
 Give the App those permissions on GitHub first
 (step 4 below) and accept the change on the installation. A grant keeps the set it was
-approved with, so its tokens never hold more than that set. Narrowing the default narrows
-the plain tokens of grants that exist at once; widening it never widens them, and reaches a
-grant only at the next request or renewal. If you remove a permission from the App after a grant was approved with
+approved with, so its tokens never hold more than that set. A changed default reaches only new
+requests and renewals: **to take a permission back from a live grant, revoke it.** If you remove a permission from the App after a grant was approved with
 it, GitHub may refuse to mint the grant's tokens. The broker then reads what the installation
-holds, and the agent gets `409` naming the permissions of the grant that are missing. Give
-them back to the App, or have the agent ask for a new grant. If the broker cannot read the
+holds. A token request that names no permissions gets those of the grant that are left, and the
+audit entry lists them. One that names a missing permission, or a grant with nothing but
+`metadata` left, gets `409` naming what is missing. Give it back to the App, or have the agent
+ask for a new grant. If the broker cannot read the
 installation, the agent gets the repository-unreachable error instead, and you should check
 the App's permissions on GitHub against the grant's set, which the grants page lists. Where GitHub instead grants a token less than
 the grant holds, the token is served with what GitHub granted, and the response and the audit
 entry list that.
 
-A field that is repeated, present but empty, not a valid set, or a `default_permissions` that holds a sensitive permission, makes the
+A field that is repeated, present but empty, or not a valid set makes the
 App unusable for GitHub tokens, the same as a bad `installation_id`: tokens are refused,
 and `warden-server doctor`'s `github-app` check fails and names the field, never its value.
 SSH, APIs, signing and releases keep working.
@@ -641,6 +665,10 @@ with [`WARDEN_GITHUB_UNUSED_DAYS`](configuration.md), or `0` to turn this off.
   broker's memory or GitHub then fails. A call for a permission the grant lacks does not count.
   Neither does a token that the CLI kept on the agent's machine, so the count can start up to an
   hour early.
+- **With several grants, only the one that gives the token is used.** Each plain `git push` counts
+  for the wider grant, so a sensitive extra that you approved for long does not end after 3 days
+  while the agent pushes. The everyday grant beside it goes unused and can end first, and when the
+  wider one ends too, the next push asks you again. Give a sensitive extra a short window.
 - **How days are counted:** only while the server runs, never by its clock. A server that is
   often stopped ends a grant later, not earlier. The grant still ends at the time you approved.
 - **What puts the end off:** a request of the same agent that waits for you, until it is decided

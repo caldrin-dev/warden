@@ -126,6 +126,9 @@ fn read_active(row: &PgRow) -> Result<ActiveGrant, RequestError> {
     if let GrantAccess::Api(api) = &view.access {
         super::methods::check_told(Some(&request.access), api, withheld.as_ref())?;
     }
+    if let GrantAccess::GithubToken(grant) = &view.access {
+        super::github_permissions::check_listed(row, grant)?;
+    }
     Ok(ActiveGrant {
         grant_id: parse(row, "id")?,
         agent: parse(row, "agent")?,
@@ -297,8 +300,10 @@ impl Requests {
         let mut rows = sqlx::query(
             "SELECT g.id, g.agent, g.not_before, g.not_after, g.view, r.body, r.fingerprint, \
                          d.rule_id, d.revision, (r.device_read = 1 OR r.approval_token_hash LIKE 'automatic:%') AS auto_approved, \
-                         s.tag_claimed_at, s.manifest_claimed_at, s.publish_claimed_at, t.withheld \
+                         s.tag_claimed_at, s.manifest_claimed_at, s.publish_claimed_at, t.withheld, \
+                         COALESCE(t.permissions, p.permissions) AS approved_permissions \
                          FROM grants g LEFT JOIN requests r ON r.id = g.request_id \
+                         LEFT JOIN github_permissions p ON p.request_id = g.request_id \
                          LEFT JOIN trimmed_approvals t ON t.request_id = g.request_id \
                          LEFT JOIN release_steps s ON s.grant_id = g.id \
                          LEFT JOIN automatic_decisions d ON d.grant_id = g.id AND d.reused = 0 \

@@ -98,9 +98,20 @@ WCAG AA contrast in both modes.
   grant holds beyond the owner's default are marked in the permission list, never
   by colour alone. A read extra (`.extra-read`) has a dotted underline, a write
   extra (`.extra-write`) is bold with a solid underline, and the count ("N beyond
-  the default") follows the list. A sensitive permission (`.sensitive`) is in
-  `--deny`, bold, with a double underline, and wins over the read and write marks.
-  The sensitive note (`.sensitive-note`) under the list has a 1.5 px `--deny`
+  the default") follows the list. A sensitive permission (`.sensitive`), of the default
+  or an extra, is in
+  `--deny`, bold, with a double underline, and wins over the read and write marks. The list
+  names the sensitive ones first.
+  When a request holds extras, one sentence says that every session of the agent gets them.
+- **Sensitive line** (`.sensitive-line`): "Sensitive: " and the name, or for more than one
+  their number ("7 sensitive: ") and the names, at 15 px / 700 in
+  `--deny` with a warning icon, directly under the heading of the approval page and of the review
+  of a rule. The names are sorted by what they allow, `admin` first, then `write`, then `read`,
+  and by name within each, as in the notification: what does not fit is the weakest. It is there
+  only when the access holds a sensitive permission, and wraps when it names many. Nothing whose
+  length the agent chooses comes before it: repositories, other extras and replaced grants follow.
+  It must show without scrolling at 320 × 568.
+- **Sensitive note** (`.sensitive-note`): under the permission list, with a 1.5 px `--deny`
   frame, a warning icon and the heading "Sensitive permissions", then one fixed
   line for each: the permission and what it can do. It uses no new colour.
 - **Launcher operation**: a call through `warden launch`. The same note, right under the title,

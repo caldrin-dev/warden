@@ -169,7 +169,7 @@ impl OnePasswordConnect {
             .map(jiff::Timestamp::as_second);
         Ok(Some(AwsKey {
             #[cfg(feature = "testkit")]
-            fixture: self.upstreams.aws_fixture.clone(),
+            fixture: self.aws_fixture.as_deref().cloned(),
             access_key_id: SecretValue::new(id),
             secret_access_key: SecretValue::new(secret),
             region,

@@ -9,20 +9,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::policy::{TOKEN, VAULT_ID, backend, connect_mock, mount_item, mount_items};
 
-/// What an installation holds that has some permissions, or some levels, that cannot be
-/// requested.
-const MORE_THAN_REQUESTABLE: [(&str, &str); 9] = [
-    ("metadata", "read"),
-    ("actions", "write"),
-    ("workflows", "write"),
-    ("pull_requests", "write"),
-    ("administration", "write"),
-    ("future_repository_permission", "write"),
-    ("repository_projects", "admin"),
-    ("organization_projects", "admin"),
-    ("new_level", "unrecognized"),
-];
-
 fn summaries(ids: &[&str]) -> Value {
     Value::Array(
         ids.iter()
@@ -268,7 +254,7 @@ fn with_permissions(default: Option<&str>, extra: Option<&str>) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn permission_fields_missing_mean_legacy_and_no_extras() {
+async fn permission_fields_missing_mean_legacy_and_no_limit() {
     let server = with_item(full(RSA2048_PKCS8)).await;
     let policy = backend(&server)
         .github_permissions(Some("example-org"))
@@ -276,114 +262,21 @@ async fn permission_fields_missing_mean_legacy_and_no_extras() {
         .unwrap();
     assert_eq!(policy, GithubPermissionPolicy::legacy());
     assert_eq!(policy.default, PermissionSet::legacy());
-    assert!(policy.allowed_extras.is_only_metadata());
+    assert_eq!(policy.allowed_extras, None);
     let key = backend(&server).github_app("example-org").await.unwrap();
     assert_eq!(key.permissions(), &policy);
 }
 
+/// How an owner keeps agents to the default: a field that is set always limits.
 #[tokio::test]
-async fn request_all_expands_only_the_requestable_set_on_both_policy_paths() {
-    use warden_broker::github_app::GithubApi;
-    use warden_broker::testkit::upstream::{HttpsUpstream, Scripted, installation_json};
-    let server = with_item(with_permissions(
-        Some("metadata:read"),
-        Some("actions:read,organization_projects:admin"),
-    ))
-    .await;
-    let upstream = HttpsUpstream::start().await;
-    let fresh_api = || {
-        GithubApi::pinned(
-            upstream.origin().parse().unwrap(),
-            upstream.origin().parse().unwrap(),
-            upstream.ca_pem().as_bytes().to_vec(),
-        )
-    };
-    upstream.answer_github_installation(Some(Scripted::with_body(
-        200,
-        installation_json(&MORE_THAN_REQUESTABLE),
-    )));
-    // warden-47s. The installation has repository_projects:admin, but
-    // only the public schema establishes the lower requestable rank.
-    // After a temporary outage, a fresh reference fetch must recover
-    // without promoting that permission to admin.
-    upstream.script_route(
-        "/repos/github/rest-api-description/contents/descriptions/api.github.com/api.github.com.json",
-        Scripted::with_body(429, ""),
-    );
-    assert!(
-        backend(&server)
-            .with_requestable_permissions(Some(fresh_api()))
-            .github_permissions(Some("example-org"))
-            .await
-            .is_err()
-    );
-    let source = backend(&server).with_requestable_permissions(Some(fresh_api()));
-    // The cache lookup precedes the hourly mint allowance. It needs only
-    // the configured default even when live request-all discovery is on.
-    let before = upstream.received().len();
-    assert!(
-        source
-            .github_default("example-org")
-            .await
-            .unwrap()
-            .is_only_metadata()
-    );
-    assert_eq!(upstream.received().len(), before);
-    let policy = source
+async fn an_allowlist_of_metadata_alone_allows_no_extras() {
+    let server = with_item(with_permissions(None, Some("metadata:read"))).await;
+    let policy = backend(&server)
         .github_permissions(Some("example-org"))
         .await
         .unwrap();
-    assert!(policy.default.is_only_metadata());
-    assert!(
-        policy.allowed_extras.covers_all(
-            &PermissionSet::parse(
-                "actions:write,workflows:write,pull_requests:write,administration:write"
-            )
-            .unwrap()
-        )
-    );
-    assert_eq!(
-        policy.allowed_extras.to_string(),
-        "actions:write,administration:write,future_repository_permission:write,metadata:read,organization_projects:admin,pull_requests:write,repository_projects:write,workflows:write"
-    );
-    assert_eq!(
-        source
-            .github_app("example-org")
-            .await
-            .unwrap()
-            .permissions(),
-        &policy
-    );
-    // The permissions a caller accepts an App by are the live ones too.
-    let app = source
-        .github_app_if("example-org", &|offered| *offered == policy)
-        .await
-        .unwrap()
-        .expect("the live permissions are the ones shown");
-    assert_eq!(app.permissions(), &policy);
-    upstream.script_github_installation(Scripted::with_body(
-        200,
-        installation_json(&[
-            ("metadata", "read"),
-            ("future_repository_permission", "read"),
-        ]),
-    ));
-    let refreshed = source
-        .github_permissions(Some("example-org"))
-        .await
-        .unwrap();
-    assert_eq!(
-        refreshed.allowed_extras.to_string(),
-        "future_repository_permission:read,metadata:read"
-    );
-    upstream.answer_github_installation(None);
-    assert!(source.github_app("example-org").await.is_err());
-    assert!(
-        source
-            .github_permissions(Some("example-org"))
-            .await
-            .is_err()
-    );
+    assert_eq!(policy.allowed_extras, Some(PermissionSet::metadata_only()));
+    assert!(!policy.permits_all(&PermissionSet::parse("checks:read").unwrap()));
 }
 
 #[tokio::test]
@@ -404,7 +297,7 @@ async fn permission_fields_parse() {
     );
     assert_eq!(
         policy.allowed_extras,
-        PermissionSet::parse("actions:read,statuses:read").unwrap()
+        Some(PermissionSet::parse("actions:read,statuses:read").unwrap())
     );
     assert_eq!(
         backend(&server)
@@ -479,7 +372,7 @@ async fn sensitive_in_allowlist_is_usable() {
         assert_eq!(policy.default, PermissionSet::legacy());
         assert_eq!(
             policy.allowed_extras,
-            PermissionSet::parse(sensitive).unwrap(),
+            Some(PermissionSet::parse(sensitive).unwrap()),
             "{sensitive}"
         );
         backend(&server).github_app("example-org").await.unwrap();
@@ -487,24 +380,22 @@ async fn sensitive_in_allowlist_is_usable() {
 }
 
 #[tokio::test]
-async fn sensitive_in_default_makes_the_app_unusable() {
+async fn sensitive_in_default_is_usable_and_the_probe_names_it() {
     for sensitive in SENSITIVE_SAMPLE {
         let server = with_item(with_permissions(Some(sensitive), None)).await;
-        for err in [
-            backend(&server)
-                .github_permissions(Some("example-org"))
-                .await
-                .unwrap_err(),
-            backend(&server)
-                .github_app("example-org")
-                .await
-                .unwrap_err(),
-        ] {
-            let why = reason(&err);
-            assert!(why.contains("field \"default_permissions\""), "{why}");
-            assert!(!why.contains(sensitive), "{why}");
-            assert!(why.contains("never in the default"), "{why}");
-        }
+        let policy = backend(&server)
+            .github_permissions(Some("example-org"))
+            .await
+            .unwrap();
+        assert_eq!(policy.default, PermissionSet::parse(sensitive).unwrap());
+        backend(&server).github_app("example-org").await.unwrap();
+        let GithubAppProbe::Loaded {
+            sensitive_defaults, ..
+        } = backend(&server).probe_github_app().await
+        else {
+            panic!("a sensitive default must not make the probe fail");
+        };
+        assert_eq!(sensitive_defaults, [sensitive.parse().unwrap()]);
     }
 }
 
@@ -610,7 +501,7 @@ async fn owner_selects_one_installation_and_its_permissions() {
     );
     assert_eq!(
         permissions.allowed_extras,
-        PermissionSet::parse("checks:write").unwrap()
+        Some(PermissionSet::parse("checks:write").unwrap())
     );
     for owner in [None, Some("unknown")] {
         assert!(matches!(

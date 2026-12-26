@@ -11,6 +11,7 @@ use warden_broker_proto::{Access, CreateRequest, GrantAccess, Window};
 
 use super::{NOW, active, agent, approve, fingerprint, goal, grants, history, id, idle, pending};
 use crate::policy::GithubTokenPolicy;
+use crate::requests::automatic::{GithubScope, RuleTarget};
 use crate::requests::{
     Destination, GithubPending, HistoryEntry, InstallationCheck, LinkHosts, PendingEntry,
     ReplacedGrant, Resolution, ScopedRepository, StoredPermissions, Unused,
@@ -261,6 +262,58 @@ pub(super) fn extras_view(extras: &str) -> crate::requests::PendingView {
     view
 }
 
+/// The longest request an agent can file for a sensitive permission: ten repositories, and
+/// ordinary extras that sort before it. It also ends a grant.
+pub(super) fn sensitive_many_view() -> crate::requests::PendingView {
+    over_ten_repositories(
+        "actions:read,checks:read,deployments:write,packages:write,workflows:write",
+    )
+}
+
+/// [`sensitive_many_view`] with ten sensitive permissions, those that sort first by name
+/// among the weakest.
+pub(super) fn sensitive_ten_view() -> crate::requests::PendingView {
+    over_ten_repositories(
+        "actions_variables:read,administration:write,dependabot_secrets:read,\
+         environments:write,organization_events:read,organization_plan:read,\
+         organization_projects:admin,repository_hooks:write,secrets:write,workflows:write",
+    )
+}
+
+/// A request for `extras` on ten repositories that also ends a grant.
+fn over_ten_repositories(extras: &str) -> crate::requests::PendingView {
+    let mut view = extras_view(extras);
+    let repositories: Vec<_> = (0..10)
+        .map(|n| scoped(2001 + n, &format!("example-owner/service-{n}"), None))
+        .collect();
+    let Access::GithubToken(asked) = &mut view.request.access else {
+        panic!("expected a GitHub request");
+    };
+    asked.repositories = repositories.iter().map(|r| r.name.clone()).collect();
+    let github = view.github.as_mut().unwrap();
+    github.replaces = vec![replaced(11, &[(2001, "example-owner/service-0")])];
+    github.resolution = Resolution::Resolved(repositories);
+    view
+}
+
+/// The review of the rule that approves `view` from now on.
+pub(super) fn review_of(view: &crate::requests::PendingView) -> Html {
+    let github = view.github.as_ref().unwrap();
+    let Access::GithubToken(asked) = &view.request.access else {
+        panic!("expected a GitHub request");
+    };
+    let (_, mut plan) = crate::requests::automatic::page_fixture();
+    plan.scopes[0].target = RuleTarget::Github(GithubScope {
+        scheduled: None,
+        repositories: github.resolution.scope().unwrap().list().to_vec(),
+        app_digest: "1".repeat(64),
+        permissions: github.permissions.full.clone(),
+        extras: asked.extra_permissions.clone(),
+    });
+    let approval = Some((Window::M30, view, "example-approval-token"));
+    super::super::automatic::review(&plan, "reviewed", "{}", approval)
+}
+
 /// A request for an extra the owner's allowlist no longer holds.
 fn not_allowed_view() -> crate::requests::PendingView {
     let mut view = extras_view("checks:read,metadata:read");
@@ -496,6 +549,42 @@ pub(super) fn github_extras_pages() -> Vec<(&'static str, Html)> {
             "approve-github-token-sensitive",
             approve(
                 &extras_view("checks:read,metadata:read,secrets:read,workflows:write"),
+                &lnk,
+                NOW,
+            ),
+        ),
+        (
+            "approve-github-token-sensitive-many",
+            approve(&sensitive_many_view(), &lnk, NOW),
+        ),
+        (
+            "automatic-review-sensitive-many",
+            review_of(&sensitive_many_view()),
+        ),
+        (
+            "approve-github-token-sensitive-ten",
+            approve(&sensitive_ten_view(), &lnk, NOW),
+        ),
+        (
+            "automatic-review-sensitive-ten",
+            review_of(&sensitive_ten_view()),
+        ),
+        (
+            "approve-github-token-unknown",
+            approve(
+                &extras_view("checks:read,new_repository_feature:write"),
+                &lnk,
+                NOW,
+            ),
+        ),
+        (
+            "approve-github-token-sensitive-default",
+            approve(
+                &permissions_view(
+                    PermissionSet::parse("contents:write,pull_requests:write,workflows:write")
+                        .unwrap(),
+                    InstallationCheck::Holds,
+                ),
                 &lnk,
                 NOW,
             ),

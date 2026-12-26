@@ -52,7 +52,16 @@ impl FileEntry {
             file_owner: Some(owner), .. } if *owner == self.owner)
     }
 
-    pub(crate) fn desired(&self) -> InstallationPermissions {
+    /// Whether `scope`, of an enabled rule, is all that this entry proposes. The file is no
+    /// approval: a rule that keeps its earlier reach still needs the owner's.
+    pub(crate) fn is_saved_as(&self, scope: &RuleScope) -> bool {
+        self.matches(scope)
+            && !scope.target.has_earlier_reach()
+            && matches!(&scope.target, RuleTarget::Installation { permissions, .. }
+                if *permissions == self.desired())
+    }
+
+    fn desired(&self) -> InstallationPermissions {
         self.permissions.clone().map_or(
             InstallationPermissions::All,
             InstallationPermissions::Selected,
@@ -381,6 +390,7 @@ impl Requests {
                 InstallationPermissions::All,
                 InstallationPermissions::Selected,
             ),
+            full_reach: true,
         })
     }
 

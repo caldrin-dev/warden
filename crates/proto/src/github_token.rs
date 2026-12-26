@@ -517,9 +517,8 @@ pub struct GithubTokenRequest {
     pub repository: RepoName,
     /// The permissions the token should have, which the grant's must cover; the
     /// broker mints from the least privileged grant holding them all. Absent means
-    /// the owner's default set, limited to what the grant holds: an extra permission
-    /// reaches a token only when it is named here. A broker that predates this field
-    /// refuses a body that holds it.
+    /// everything the grant holds, the approved extras too. A broker that predates this
+    /// field refuses a body that holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<PermissionSet>,
 }
@@ -541,6 +540,11 @@ pub struct GithubTokenResponse {
     /// this version does not know is kept as text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<GrantedPermissions>,
+    /// What was asked for and GitHub did not give, each as `name:level`, usually because the
+    /// App's installation no longer holds it. Absent when empty, and from brokers before
+    /// this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lost: Vec<String>,
 }
 
 impl fmt::Debug for GithubTokenResponse {
@@ -552,6 +556,7 @@ impl fmt::Debug for GithubTokenResponse {
             .field("repository", &self.repository)
             .field("repository_id", &self.repository_id)
             .field("permissions", &self.permissions)
+            .field("lost", &self.lost)
             .finish()
     }
 }

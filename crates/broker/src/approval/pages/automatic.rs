@@ -9,8 +9,8 @@ use super::{
 };
 use crate::agents::AgentInfo;
 use crate::requests::automatic::{
-    BoundKey, ExactDetails, NEW_REQUEST_NEEDED, Rule, RulePlan, RuleScope, RuleTarget, RuleVersion,
-    UnreadableRule,
+    BoundKey, ExactDetails, InstallationPermissions, NEW_REQUEST_NEEDED, Rule, RulePlan, RuleScope,
+    RuleTarget, RuleVersion, UnreadableRule,
 };
 use crate::requests::{Destination, LinkedRule, PendingView, is_unusable, over_by};
 
@@ -50,8 +50,7 @@ pub(in crate::approval) fn page(
                     p.detail { "GitHub installation approvals are off. No active entries in the broker file." }
                 }
                 @for (index, entry) in rows.iter().enumerate() {
-                    @let approved = rules.iter().any(|r| r.state == "enabled" && entry.matches(&r.scope)
-                        && matches!(&r.scope.target, RuleTarget::Installation { permissions, .. } if *permissions == entry.desired()));
+                    @let approved = rules.iter().any(|r| r.state == "enabled" && entry.is_saved_as(&r.scope));
                     section.card {
                             p.label { @if approved { "GitHub · Saved" } @else { "GitHub · Review needed" } }
                             h2 { (entry.agent) " · " (entry.owner) }
@@ -88,6 +87,9 @@ pub(in crate::approval) fn page(
                         (permission(&rule.scope))
                         @if rule.needs_review() {
                             p.detail { "This is the access as you saved it. The next page shows what changed since." }
+                        }
+                        @if rule.scope.target.has_earlier_reach() {
+                            p.detail { "Saving this rule again also lets it cover more. The next page shows what." }
                         }
                         input type="hidden" name="replace" value=(rule.id);
                         input type="hidden" name="agent" value=(rule.scope.agent);
@@ -310,8 +312,10 @@ fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
                         }
                     }
                 }
+                @let earlier = rule.scope.target.has_earlier_reach() && rule.key != BoundKey::Revoked;
                 (permission(&rule.scope))
                 (duration(&rule.scope))
+                @if earlier { p.detail { "Saved before rules could cover every permission of the GitHub App. Other requests wait for you until you review this rule and save it again." } }
                 (key_note(&rule.scope, rule.key, enabled))
                 @if enabled && matches!(rule.scope.target, RuleTarget::Installation { .. }) {
                     button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/pause", rule.id)) { "Turn off and revoke" }
@@ -320,8 +324,11 @@ fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
                 div.btns {
                     @if changeable && rule.key != BoundKey::Revoked && !rule.needs_new_request() && !matches!(rule.scope.target, RuleTarget::Installation {file_owner: Some(_), ..}) {
                         a.btn.ghost href=(format!("/automatic?edit={}", rule.id)) {
-                            @if enabled { "Edit rule" } @else { "Review and enable" }
+                            @if !enabled { "Review and enable" } @else if earlier { "Review wider access" } @else { "Edit rule" }
                         }
+                    } @else if changeable && earlier {
+                        // The entry of the configuration file, first on that page, leads to its review.
+                        a.btn.ghost href="/automatic" { "Review wider access" }
                     }
                     button.btn.deny type="button" data-remove-rule=(rule.id) { "Remove rule" }
                 }
@@ -363,8 +370,10 @@ pub(in crate::approval) fn review(
         main.review {
             @let managed = plan.scopes.iter().any(|s| matches!(s.target, RuleTarget::Installation { file_owner: Some(_), .. }));
             h1 { @if managed { (managed_heading(&plan.scopes[0])) } @else { "Always approve this access?" } }
+            (super::github_token::sensitive_line(&named_permissions(&plan.scopes)))
             // Above the access, which can fill a phone. Every scope of a plan is for one agent.
             @if let Some(scope) = plan.scopes.first() { (token_warning(scope)) }
+            @if let Some(replaced) = plan.replaced() { (wider_reach(replaced, &plan.scopes)) }
             @for scope in &plan.scopes {
                 section.card.rule-review {
                     (permission(scope))
@@ -451,6 +460,50 @@ pub(in crate::approval) fn review(
     )
 }
 
+/// Every GitHub permission that `scopes` name. A rule that allows all names none: its
+/// first sentence says that it includes administration.
+fn named_permissions(scopes: &[RuleScope]) -> PermissionSet {
+    scopes
+        .iter()
+        .filter_map(|scope| match &scope.target {
+            RuleTarget::Github(github) => Some(&github.permissions),
+            RuleTarget::Installation {
+                permissions: InstallationPermissions::Selected(set),
+                ..
+            } => Some(set),
+            RuleTarget::Installation { .. } | RuleTarget::Exact(_) | RuleTarget::Operation(_) => {
+                None
+            }
+        })
+        .fold(PermissionSet::metadata_only(), |all, set| all.union(set))
+}
+
+/// What an installation rule covers while it keeps its earlier reach.
+const EARLIER_REACH: &str = "the default permissions that are not sensitive, and the extras that \
+                             the GitHub App\u{2019}s item lists";
+
+/// The warning that saving `scopes` in place of `replaced` gives it the full reach: the
+/// owner may only have come to change its limits.
+fn wider_reach(replaced: &RuleScope, scopes: &[RuleScope]) -> Html {
+    let widened = scopes
+        .iter()
+        .find(|scope| !scope.target.has_earlier_reach())
+        .filter(|_| replaced.target.has_earlier_reach());
+    html! {
+        @if let Some(RuleScope { target: RuleTarget::Installation { permissions, .. }, .. }) = widened {
+            p.warning {
+                strong { "Saving this rule lets it cover more. " }
+                "Until now it covers only " (EARLIER_REACH) ". Saved again, it covers "
+                @match permissions {
+                    InstallationPermissions::All => "every permission that the App holds, now and later",
+                    InstallationPermissions::Selected(_) => "each permission below that the App holds",
+                }
+                ", unless the item sets a limit."
+            }
+        }
+    }
+}
+
 /// The fields for the limits of a new rule, or of the one with `scope`.
 fn limits(scope: Option<&RuleScope>) -> Html {
     let cap = scope.map_or(Window::M15, |scope| scope.cap);
@@ -511,7 +564,6 @@ fn identity(scope: &RuleScope) -> Html {
 }
 
 fn managed_heading(scope: &RuleScope) -> &'static str {
-    use crate::requests::automatic::InstallationPermissions;
     match &scope.target {
         RuleTarget::Installation {
             permissions: InstallationPermissions::All,
@@ -546,7 +598,7 @@ fn permission(scope: &RuleScope) -> Html {
                     p.label { "GitHub · " (owner) " · Broker configuration" }
                 }
                 p.detail { "Every current and future repository in GitHub installation " (installation_id) }
-                @if let crate::requests::automatic::InstallationPermissions::Selected(set) = permissions {
+                @if let InstallationPermissions::Selected(set) = permissions {
                     @if file_owner.is_some() {
                         @for p in set.iter().filter(|p| p.name() != "metadata") {
                             @if p.name() == "pull_requests" && p.level() == warden_broker_proto::github_permissions::Level::Write {
@@ -559,6 +611,9 @@ fn permission(scope: &RuleScope) -> Html {
                     } @else {
                         p { "Only requests fully covered by " code { (set) } }
                     }
+                    @if scope.target.has_earlier_reach() { p { "Of these, only " (EARLIER_REACH) "." } }
+                } @else if scope.target.has_earlier_reach() {
+                    p { "Allow " (EARLIER_REACH) "." }
                 } @else {
                     p { "Allow all current and future permissions, including administration and workflow changes." }
                 }

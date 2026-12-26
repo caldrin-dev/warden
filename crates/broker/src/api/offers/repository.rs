@@ -90,16 +90,10 @@ async fn github_token(
     };
     match github_app::resolve(&state.github, &key, std::slice::from_ref(repo), now).await {
         Ok(_) => {
-            let permissions = key.owner.as_ref().map(|_| {
-                let policy = key.permissions();
-                Box::new(GithubOffer {
-                    configured: true,
-                    max_window: Some(warden_broker_proto::Window::D30),
-                    default_permissions: Some(policy.default.clone().into()),
-                    extra_permissions: (!policy.allowed_extras.is_only_metadata())
-                        .then(|| policy.allowed_extras.clone().into()),
-                })
-            });
+            let permissions = key
+                .owner
+                .as_ref()
+                .map(|_| Box::new(super::github_offer(true, Some(key.permissions()))));
             (GithubTokenStatus::Covered, permissions)
         }
         // A 422 to the token request, or a 201 naming the repository under another
