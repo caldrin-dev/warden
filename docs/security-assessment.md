@@ -1,5 +1,12 @@
 # Security assessment
 
+**2026-12-26, longer automatic approvals.** A rule can give grants of more than one hour,
+by the owner's choice. Risk 2 increases within the scope of such a rule: a compromised
+agent machine keeps a live grant for longer. The default stays 15 minutes, the review page
+warns above one hour, and pausing the rule ends its grants. A rule that stopped because its
+destination changed can be enabled again for the new destination, after a review of what
+changed and a passkey. See [the threat model](threat-model.md#automatic-approvals).
+
 **2026-12-25, no local state.** The audit log moves from a file on the private
 volume to a table in the broker's database. The audience is only in the database,
 the deployment marker is a setting, and the relay's host key is a secret that the

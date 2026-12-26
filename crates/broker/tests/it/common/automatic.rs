@@ -34,6 +34,37 @@ pub(crate) async fn create(
     serde_json::from_value(response.json()).unwrap()
 }
 
+/// Ask for the passkey prompt of `review`, the page that `input` led to.
+pub(crate) async fn begin(
+    broker: &TestBroker,
+    input: &Value,
+    review: &TestResponse,
+) -> TestResponse {
+    assert_eq!(review.status, StatusCode::OK, "{}", review.body);
+    let digest = review.body.split_once("data-digest=\"").unwrap().1;
+    let digest = digest.split_once('"').unwrap().0;
+    broker
+        .post_json("/automatic/begin", &json!({"input":input,"digest":digest}))
+        .await
+}
+
+/// Open the review of saved `rule` with the limit `cap`. Returns the page and the input
+/// that saves what it shows.
+pub(crate) async fn review_edit(
+    broker: &TestBroker,
+    rule: &Id,
+    cap: &str,
+) -> (TestResponse, Value) {
+    let review = broker
+        .get(&format!(
+            "/automatic/review?agent={AGENT}&repositories=&extras=&cap={cap}&replace={rule}"
+        ))
+        .await;
+    let input = json!({"approval":null,
+        "rule":{"agent":AGENT,"repositories":[],"cap":cap,"extras":null,"expires_at":null,"replace":rule}});
+    (review, input)
+}
+
 /// Submit `request` and sign the owner's approval of it with a rule. Returns the
 /// request and the body that finishes the approval.
 pub(crate) async fn sign_approval_with_rule(
@@ -48,22 +79,11 @@ pub(crate) async fn sign_approval_with_rule(
     let page = broker.get(&format!("/approve/{token}")).await;
     assert!(page.body.contains("Always approve…"));
     let review = broker.get(&format!("/approve/{token}/automatic")).await;
-    assert_eq!(review.status, StatusCode::OK, "{}", review.body);
-    let digest = review
-        .body
-        .split_once("data-digest=\"")
-        .unwrap()
-        .1
-        .split_once('"')
-        .unwrap()
-        .0;
     let input = json!({
         "approval":{"token":token,"window":request.window},
         "rule":{"agent":AGENT,"repositories":[],"cap":"15m","extras":null,"expires_at":null,"replace":null}
     });
-    let begun = broker
-        .post_json("/automatic/begin", &json!({"input":input,"digest":digest}))
-        .await;
+    let begun = begin(broker, &input, &review).await;
     let (ceremony, credential) = TestBroker::sign(&mut authenticator, &begun);
     let finish = json!({"input":input,"ceremony":ceremony,"credential":credential});
     (first.id, finish)

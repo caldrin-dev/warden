@@ -65,6 +65,8 @@ and secure by construction.
 
 - Standing credentials. Optional [automatic approvals](github-app.md#automatic-approvals)
   issue ordinary expiring grants under a rule the owner reviewed with a passkey.
+  The owner chooses how long each lasts. A changed destination stops the rule until the
+  owner reviews the new one.
 - Multiple approvers, quorum, teams, RBAC.
 - Keystroke/session recording for SSH (session start/end and bytes only).
 - Revocation of already-issued certificates on target hosts (KRL

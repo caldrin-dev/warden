@@ -120,7 +120,9 @@ WCAG AA contrast in both modes.
   keeps 4.5:1, with both buttons disabled.
 - **Automatic approval**. Use a secondary `--soft` button under the immediate
   decisions. The review shows the exact permission, current grant, future
-  cap and rule lifetime before the passkey confirmation.
+  cap and rule lifetime before the passkey confirmation. The cap has the presets of
+  Grant duration, and a `.warning` when it is above one hour. A new version of a saved
+  rule lists each old and new value that differs in a card of its own.
 - **Server clock warning** (`.warning`). While the server's clock is wrong, the first
   thing under the title of Pending, Access, History and Automatic approvals (above
   the mascot on an empty page). A bold line says what is wrong, then one sentence says

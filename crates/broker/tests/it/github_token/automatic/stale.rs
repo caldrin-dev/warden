@@ -4,7 +4,7 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
-use warden_broker::testkit::TestBroker;
+use warden_broker::testkit::{CapturingNotifier, TestBroker};
 use warden_broker_proto::{AutomaticApproval, RequestStatus, Window};
 
 use super::{
@@ -43,6 +43,56 @@ async fn automatic_rule_refuses_to_follow_a_recreated_repository() {
     assert!(history.body.contains("Change workflows"));
     assert!(history.body.contains("Refused by policy"));
     assert!(!history.body.contains("Push the fix"));
+}
+
+/// The owner accepts the recreated repository: the rule then covers it.
+#[tokio::test]
+async fn review_and_enable_covers_a_recreated_repository() {
+    let (broker, upstream, key) = start().await;
+    let rule = enable(&broker, &upstream).await;
+    let request = TestBroker::github_token_request("Push the fix", Window::M15, &[REPO]);
+    resolved(&broker, &upstream, 8002);
+    assert_eq!(
+        parsed(&create(&broker, &key, &request).await).automatic,
+        None
+    );
+    let token = CapturingNotifier::token(&broker.capture.next().await);
+    assert_eq!(broker.deny(&token).await.status, StatusCode::OK);
+
+    let mut authenticator = broker.enroll_soft_passkey().await;
+    let input = json!({"rule":{
+        "agent": AGENT, "repositories": [], "cap": "15m",
+        "extras": null, "expires_at": null, "replace": rule
+    },"approval": null});
+    resolved(&broker, &upstream, 8002);
+    let review = broker
+        .get(&format!(
+            "/automatic/review?agent={AGENT}&repositories=&extras=&cap=15m&replace={rule}"
+        ))
+        .await;
+    for id in ["1001", "8002"] {
+        assert!(review.body.contains(id), "{id}: {}", review.body);
+    }
+    resolved(&broker, &upstream, 8002);
+    let begun = broker
+        .post_json(
+            "/automatic/begin",
+            &json!({"input":input,"digest":digest(&review)}),
+        )
+        .await;
+    let (ceremony, credential) = TestBroker::sign(&mut authenticator, &begun);
+    resolved(&broker, &upstream, 8002);
+    let saved = broker
+        .post_json(
+            "/automatic/finish",
+            &json!({"input":input,"ceremony":ceremony,"credential":credential}),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+
+    resolved(&broker, &upstream, 8002);
+    let next = parsed(&create(&broker, &key, &request).await);
+    assert_eq!(next.automatic, Some(AutomaticApproval::Granted));
 }
 
 /// The rule cannot tell what a damaged live grant gives, so it adds none beside it until

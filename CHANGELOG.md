@@ -101,6 +101,16 @@ regularly to somewhere those administrators cannot change.
   owns one of these, because that would run with the rights of the schema's owner. A server that logs in as a superuser or as the schema owner
   fails it: [give it a role of its own](docs/postgres.md#isolation-and-provisioning).
   `audit.size` shows how much space the log takes and how many entries it has.
+- An [automatic approval rule](docs/github-app.md#automatic-approvals) can give grants of more
+  than one hour. The review page warns. The default stays 15 minutes, and the operator's limit
+  on a secret still applies.
+- **Always approve…** on a new request replaces the rule that needs review for the same access.
+
+### Fixed
+
+- **Review and enable** on a rule whose destination changed reads the current destination, lists
+  what changed and saves it with your passkey. Before, the rule kept the old destination and
+  stopped again at the next request. A release rule needs a new request instead, and says so.
 
 ## [0.35.0] - 2026-12-25
 

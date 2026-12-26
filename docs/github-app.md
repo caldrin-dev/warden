@@ -107,10 +107,21 @@ rules ahead of time, one per selected repository. Saving a multi-repository
 request instead remembers that exact group together.
 
 A rule can stay on until paused or removed, or have an end date. Each
-fresh automatic grant is limited by the request, the rule's cap (15 minutes
-by default, up to one hour) and the rule's remaining time. Reusing a live
+fresh automatic grant is limited by the request, the rule's cap and the rule's
+remaining time. The cap is 15 minutes by default and can be any duration that an
+ordinary approval offers. Above one hour, the review page warns. A limit that the
+operator set on a secret still applies. Reusing a live
 GitHub, commit signing or release grant does not extend it. The first grant uses the duration shown for
 the current request.
+
+A rule stops and shows **Needs review** when a matching request finds that its
+destination changed, or when the agent's key changed. **Review and enable** reads the
+current destination and lists what differs from the saved rule. Your passkey then saves
+a new version for that destination. Only the values that warden keeps with a rule can be
+listed. For the others, such as a server's host keys, the page says that they changed or
+may have. You can also choose **Always approve…** on a new request: it replaces the rule
+that needs review for the same access. A release rule needs such a new request, because it
+is for the facts of one release. Editing the limits of any other rule keeps its destination.
 
 **Revoke grant** leaves the rule enabled. An agent that revokes its own
 grant can ask again immediately. **Remove rule** revokes its active grants

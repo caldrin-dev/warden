@@ -32,8 +32,56 @@ pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
         },
     });
     plan.scopes = vec![rule.scope.clone()];
-    let saved = automatic::saved(&[rule], NOW);
+    let saved = automatic::saved(std::slice::from_ref(&rule), NOW);
+    let mut stopped = rule;
+    stopped.state = "needs_review".to_owned();
+    let mut current = plan.clone();
+    current.scopes[0].cap = Window::H4;
+    if let RuleTarget::Exact(exact) = &mut current.scopes[0].target {
+        exact.destination_digest = "2".repeat(64);
+        exact.details = ExactDetails::Ssh {
+            relay: true,
+            host: "switch-02.lan".to_owned(),
+            port: 2222,
+        };
+    }
+    let current = current.replacing(stopped.clone());
+    let mut release = stopped.clone();
+    if let RuleTarget::Exact(exact) = &mut release.scope.target {
+        exact.access = warden_broker_proto::Access::Release {
+            repository: "example-owner/example-repo".parse().unwrap(),
+            tag: "v1.2.3".parse().unwrap(),
+            commit: "1".repeat(40).parse().unwrap(),
+        };
+        exact.details = ExactDetails::Release {
+            facts_digest: "3".repeat(64),
+            manifest: Some("SHA256SUMS".to_owned()),
+            publish: true,
+            tag_in_place: false,
+        };
+    }
     vec![
+        (
+            "automatic-changed",
+            automatic::review(&current, "reviewed", "{}", None),
+        ),
+        (
+            "automatic-changed-request",
+            automatic::review(
+                &current,
+                "reviewed",
+                "{}",
+                Some((Window::M15, &view, "fixture")),
+            ),
+        ),
+        (
+            "automatic-edit-stopped",
+            automatic::page(&[], &[], Some(&stopped), NOW, None),
+        ),
+        (
+            "automatic-stopped",
+            automatic::page(&[release, stopped], &[], None, NOW, None),
+        ),
         (
             "automatic-ssh",
             automatic::review(

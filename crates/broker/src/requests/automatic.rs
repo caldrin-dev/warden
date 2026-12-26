@@ -40,6 +40,14 @@ pub(crate) const REVIEWED_RULE_CHANGED: &str = "the rule or its access changed a
                                                 reviewed it, so nothing was saved; reload and \
                                                 review it again";
 
+/// What the owner is told of a rule that [`Rule::needs_new_request`].
+pub(crate) const NEW_REQUEST_NEEDED: &str = "This rule is for one exact release, so there is \
+                                             nothing to read again. Ask the agent for a new \
+                                             request, then choose Always approve… on it.";
+
+const ENABLED: &str = "enabled";
+const NEEDS_REVIEW: &str = "needs_review";
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuleInput {
@@ -80,10 +88,8 @@ impl RuleScope {
         {
             return Err(refused("grant cap exceeds the provider limit"));
         }
-        if self.cap > Window::H1 || self.window_at(self.cap, now).is_none() {
-            return Err(refused(
-                "choose a cap up to one hour and an end date in the future",
-            ));
+        if self.window_at(self.cap, now).is_none() {
+            return Err(refused("choose an end date in the future"));
         }
         Ok(())
     }
@@ -128,14 +134,43 @@ pub(crate) fn page_fixture() -> (Rule, RulePlan) {
     (rule, plan)
 }
 
+/// The saved rule that a plan writes a new version of.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Replacement {
     id: Id,
     generation: i64,
     revision: i64,
+    /// What it covered, which the review compares with the new version. Part of the
+    /// digest, as everything the owner is shown.
+    scope: RuleScope,
+}
+
+impl From<Rule> for Replacement {
+    fn from(rule: Rule) -> Self {
+        Self {
+            id: rule.id,
+            generation: rule.generation,
+            revision: rule.revision,
+            scope: rule.scope,
+        }
+    }
 }
 
 impl RulePlan {
+    /// This plan as a new version of `rule`, for page fixtures.
+    #[cfg(test)]
+    pub(crate) fn replacing(self, rule: Rule) -> Self {
+        Self {
+            replacement: Some(rule.into()),
+            ..self
+        }
+    }
+
+    /// What the rule that this plan replaces covered.
+    pub(crate) fn replaced(&self) -> Option<&RuleScope> {
+        self.replacement.as_ref().map(|rule| &rule.scope)
+    }
+
     pub(crate) fn digest(&self) -> Result<String, RequestError> {
         Ok(sha256_hex(&serde_json::to_string(self)?))
     }
@@ -162,6 +197,24 @@ impl Rule {
             state: row.try_get("state")?,
             generation: row.try_get("generation")?,
         })
+    }
+
+    /// Whether warden stopped the rule because what the owner reviewed changed.
+    pub(crate) fn needs_review(&self) -> bool {
+        self.state == NEEDS_REVIEW
+    }
+
+    /// Whether only a new request can enable the rule again: a release rule is for the
+    /// facts of one request, which nothing else can read again.
+    pub(crate) fn needs_new_request(&self) -> bool {
+        self.needs_review()
+            && matches!(
+                &self.scope.target,
+                RuleTarget::Exact(ExactScope {
+                    details: ExactDetails::Release { .. },
+                    ..
+                })
+            )
     }
 }
 
@@ -349,7 +402,7 @@ impl Requests {
             rule_id: id.clone(),
             revision,
             deleted: state == "deleted",
-            needs_review: state == "needs_review",
+            needs_review: state == NEEDS_REVIEW,
         }];
         let affected = end_rule_grants(&mut tx, id, now, &mut events).await?;
         let entries = commit_ending(&log, tx, events, now).await?;
@@ -371,7 +424,7 @@ impl Requests {
     async fn mark_rule_for_review(&self, rule: Rule) -> Result<(), RequestError> {
         let this = self.clone();
         let applied = detached(&self.background, async move {
-            this.stop_rule_now(&rule.id, "needs_review", Some(rule.generation))
+            this.stop_rule_now(&rule.id, NEEDS_REVIEW, Some(rule.generation))
                 .await
         })
         .await;
