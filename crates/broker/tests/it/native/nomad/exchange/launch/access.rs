@@ -80,7 +80,110 @@ async fn a_revoked_call_is_not_sent() {
     assert!(f.upstream.received().is_empty());
     let history = history(&f).await;
     assert!(history.contains("Never sent"), "{history}");
-    assert!(history.contains("Revoked "), "{history}");
+    assert!(history.contains(" · owner"), "{history}");
+    // The end of the launch does not take the place of the owner.
+    close(&f).await;
+    assert_revoked(&f, "owner").await;
+}
+
+async fn close(f: &Fixture) {
+    let closed = f.post("close", &json!({"generation":f.generation})).await;
+    assert!(closed.status.is_success(), "{}", closed.body);
+}
+
+/// The outcomes of the filter of History that find the one request there is.
+async fn found_by(f: &Fixture) -> Vec<&'static str> {
+    let mut found = Vec::new();
+    for outcome in ["approved", "revoked", "expired", "cancelled"] {
+        let page = f.broker.get(&format!("/history?outcome={outcome}")).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        if page.body.contains("<table") {
+            found.push(outcome);
+        }
+    }
+    found
+}
+
+/// History says that `by` revoked the one call there is, which was never sent.
+async fn assert_revoked(f: &Fixture, by: &str) {
+    let page = history(f).await;
+    assert!(page.contains("Never sent"), "{page}");
+    assert!(page.contains(&format!(" · {by}")), "{by}: {page}");
+    assert_eq!(found_by(f).await, ["approved", "revoked"], "{by}");
+}
+
+#[tokio::test]
+async fn history_says_what_revoked_a_call_that_was_not_sent() {
+    let f = Fixture::new().await;
+    approved(&f).await;
+    close(&f).await;
+    assert_revoked(&f, "launch closed").await;
+
+    let f = Fixture::new().await;
+    let call = approved(&f).await;
+    let cancel = json!({"operation_b64":call["operation_b64"]});
+    let cancelled = f.post("cancel", &cancel).await;
+    assert_eq!(cancelled.status, StatusCode::OK, "{}", cancelled.body);
+    assert_revoked(&f, "agent").await;
+
+    let mut f = Fixture::new().await;
+    approved(&f).await;
+    f.broker = f.broker.restart().await;
+    assert_revoked(&f, "broker restarted").await;
+}
+
+/// The end of its launch says nothing about a call that was sent and whose answer was lost.
+#[tokio::test]
+async fn a_call_whose_answer_was_lost_never_reads_as_revoked() {
+    let f = Fixture::new().await;
+    let call = approved(&f).await;
+    f.upstream.script_route(
+        "/v1/acl/login",
+        Scripted::with_body(200, token().to_string()),
+    );
+    let gate = Gate::new();
+    f.upstream
+        .script_route(PATH, Scripted::with_body(200, "[]").held_by(&gate));
+    let launcher = async {
+        until("the call reaches Nomad", || {
+            let received = f.upstream.received();
+            received.iter().any(|call| call.path_and_query == PATH)
+        })
+        .await;
+        close(&f).await;
+    };
+    let (sent, ()) = tokio::join!(f.post("use", &call), launcher);
+    assert!(!sent.status.is_success(), "{}", sent.body);
+    let page = history(&f).await;
+    assert!(page.contains("Call sent, outcome unknown"), "{page}");
+    assert!(!page.contains("launch closed"), "{page}");
+    assert_eq!(found_by(&f).await, ["approved"]);
+}
+
+#[tokio::test]
+async fn an_approved_call_that_is_never_sent_expires_in_history() {
+    let f = Fixture::new().await;
+    approved(&f).await;
+    assert_eq!(found_by(&f).await, ["approved"]);
+    f.broker.clock.advance(300);
+    let page = history(&f).await;
+    assert!(
+        page.contains(r#"<span class="chip">Expired</span>"#),
+        "{page}"
+    );
+    assert!(page.contains("Never sent"), "{page}");
+    assert_eq!(found_by(&f).await, ["approved", "expired"]);
+}
+
+#[tokio::test]
+async fn the_calls_of_a_revoked_agent_leave_access() {
+    let f = Fixture::new().await;
+    approved(&f).await;
+    only_call(&f).await;
+    let launcher = "launcher".parse().unwrap();
+    let requests = &f.broker.state().requests;
+    requests.revoke_agent(&launcher).await.unwrap();
+    assert_none_listed(&f).await;
 }
 
 #[tokio::test]
@@ -186,9 +289,9 @@ async fn a_call_leaves_access_when_its_time_or_its_launch_ends() {
     let f = Fixture::new().await;
     planned(&f).await;
     only_call(&f).await;
-    let closed = f.post("close", &json!({"generation":f.generation})).await;
-    assert!(closed.status.is_success(), "{}", closed.body);
+    close(&f).await;
     assert_none_listed(&f).await;
+    assert!(history(&f).await.contains("Job never registered"));
 }
 
 #[tokio::test]

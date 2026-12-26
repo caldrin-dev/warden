@@ -219,18 +219,17 @@ fn history_says_what_became_of_a_call() {
         assert!(page.contains(said), "{said}: {page}");
         assert!(!page.contains("Revoked 20"), "{page}");
     }
-    let stopped = CallOutcome {
-        stopped: Some(NOW),
-        ..unanswered
-    };
-    let entry = past(stored(&READ), "why", "revoked", Some(stopped));
+    // It says who revoked a call and when, as it does for a grant.
+    let mut entry = past(stored(&READ), "why", "revoked", Some(unsent));
+    entry.details.revoked_at = Some(NOW);
+    entry.details.revoked_by = Some("owner".to_owned());
     let page = history(&[entry], &LinkHosts::default()).into_string();
     in_order(
         &page,
         &[
             ">Approved<",
-            "outcome unknown",
-            "Revoked 2027-01-15 08:00:00 UTC",
+            "Never sent",
+            "Revoked 2027-01-15 08:00:00 UTC · owner",
         ],
     );
 }

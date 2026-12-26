@@ -100,6 +100,10 @@ what was already sent, which may still take effect.
 **History** then says how far the call went: never sent, sent with its outcome unknown, or
 completed. For a deployment it says whether the job was registered and how many reads followed.
 An unknown outcome means that no answer is on record: look at Nomad before you repeat the call.
+A call that was sent never reads as revoked, whatever stopped it. One that was not sent reads
+as expired once its time is over, or as revoked, with the time and what revoked it: the owner,
+the agent, the end of its launch or a restart of the broker. A deployment that the owner revoked
+after its registration was sent shows both.
 
 ### Nomad blocking reads
 

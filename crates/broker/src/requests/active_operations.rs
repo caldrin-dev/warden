@@ -7,7 +7,7 @@ use warden_broker_proto::operation::{Operation, OperationAccess};
 use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Goal, Id};
 
 use super::transition::detached;
-use super::{LISTED_BY_WRONG_CLOCK, RequestError, Requests, is_unusable, over_by, parse};
+use super::{LISTED_BY_WRONG_CLOCK, RequestError, Requests, WriteTx, is_unusable, over_by, parse};
 use crate::AppState;
 use crate::audit::AuditError;
 use crate::operation::{Error, Ledger};
@@ -117,6 +117,30 @@ fn read(
         state,
         live_until,
     })
+}
+
+/// Record for History, in the transaction that revoked them, who or what revoked the
+/// approved calls of `launch` (its principal and generation), or of every launch. The first
+/// one stays. A call that was sent is not revoked, whatever stopped it.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn note_revoker(
+    tx: &mut WriteTx,
+    by: &str,
+    launch: Option<(&str, &Id)>,
+) -> Result<(), RequestError> {
+    sqlx::query(
+        "UPDATE requests r SET error = $1 FROM proxy_operations o
+         WHERE o.request_id = r.id AND o.phase = 'revoked' AND r.error IS NULL
+           AND ($2 IS NULL OR (o.principal = $2 AND o.generation = $3))",
+    )
+    .bind(by)
+    .bind(launch.map(|(principal, _)| principal))
+    .bind(launch.map(|(_, generation)| generation.as_str()))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 impl Requests {

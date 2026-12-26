@@ -9,7 +9,9 @@ use crate::{
     api::launch::{Review, Step},
     audit::{AuditError, AuditEvent, Log},
     requests::{
-        FAR_FUTURE, RequestError, begin, commit_recorded,
+        FAR_FUTURE, RequestError,
+        active_operations::note_revoker,
+        begin, commit_recorded,
         operation::cancel_launch,
         revocation::{commit_ending, end_access},
     },
@@ -471,6 +473,13 @@ impl<'a> Ledger<'a> {
             .execute(&mut *tx)
             .await?;
         }
+        let who = principal(&op.scope().principal);
+        let by = if outcome == "cancelled" {
+            "agent"
+        } else {
+            "owner"
+        };
+        note_revoker(&mut tx, by, Some((&who, &op.scope().generation))).await?;
         commit_ending(&log, tx, vec![event(op, outcome, None)], now).await?;
         Ok(true)
     }
@@ -526,10 +535,11 @@ impl<'a> Ledger<'a> {
                 AND phase IN ('approved','consumed')",
         )
         .bind(now)
-        .bind(actor)
+        .bind(&actor)
         .bind(generation.as_str())
         .execute(&mut *tx)
         .await?;
+        note_revoker(&mut tx, "launch closed", Some((&actor, generation))).await?;
         events.push(AuditEvent::ProxyLaunchClosed {
             principal: who.clone(),
             generation: generation.clone(),
@@ -562,6 +572,7 @@ impl<'a> Ledger<'a> {
         if envelopes.is_empty() {
             return Ok(0);
         }
+        note_revoker(&mut tx, "broker restarted", None).await?;
         let events = envelopes
             .iter()
             .map(|envelope| {

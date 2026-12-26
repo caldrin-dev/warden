@@ -73,7 +73,10 @@ pub(crate) struct Details {
     pub cancelled: Option<String>,
     pub decided_at: Option<i64>,
     pub permissions: Option<String>,
+    /// When the grant ends, or an approved call that was not sent.
     pub grant_expires: Option<i64>,
+    /// When the grant was revoked, or the approved call. One that was sent never is, whatever
+    /// stopped it: its outcome is unknown.
     pub revoked_at: Option<i64>,
     pub revoked_by: Option<String>,
     /// How long the grant was unused, in seconds, if it ended for that.
@@ -89,8 +92,6 @@ pub(crate) struct Details {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CallOutcome {
     pub sent: Sent,
-    /// When it was stopped, if it was.
-    pub stopped: Option<i64>,
     /// Whether nothing more can happen to it.
     pub over: bool,
     /// The registration of a deployment. The call itself is the plan before it.
@@ -121,12 +122,10 @@ impl Sent {
 
 impl CallOutcome {
     /// Read from a row of [`SELECT_HISTORY`]. `None` if no call was approved.
-    fn read(row: &PgRow, now: i64) -> Result<Option<Self>, RequestError> {
+    fn read(row: &PgRow) -> Result<Option<Self>, RequestError> {
         let Some(phase) = row.try_get::<Option<&str>, _>("call_phase")? else {
             return Ok(None);
         };
-        let stopped: bool = row.try_get("call_stopped")?;
-        let live_until: i64 = row.try_get("call_until")?;
         // The first step of a deployment is its registration, and the ledger takes another
         // only once that one was answered.
         let steps: i64 = row.try_get("steps")?;
@@ -138,8 +137,7 @@ impl CallOutcome {
         let steps_sent: i64 = row.try_get("steps_sent")?;
         Ok(Some(Self {
             sent: Sent::of(phase)?,
-            stopped: stopped.then(|| row.try_get("call_changed")).transpose()?,
-            over: stopped || live_until <= now,
+            over: row.try_get("call_over")?,
             registration,
             reads: (steps_sent - 1).max(0),
         }))
@@ -164,17 +162,22 @@ pub(crate) struct Limited {
 const SELECT_HISTORY: &str = "
     SELECT r.device_read=1 AS device_read, r.id, r.agent, r.fingerprint, r.body, r.created_at, r.decided_at,
            CASE WHEN f.request_id IS NOT NULL THEN 'refused'
-                WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL OR o.stopped THEN 'revoked'
+                WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL OR o.phase = 'revoked' THEN 'revoked'
+                WHEN o.phase = 'approved' AND o.live_until <= $6 THEN 'expired'
                 ELSE r.status END AS outcome,
            CASE WHEN r.status = 'cancelled' THEN r.error END AS cancelled,
            CASE WHEN r.approval_token_hash LIKE 'automatic:%' THEN d.rule_id END AS rule_id,
            d.revision, d.reused=1 AS reused, f.reason, g.id AS grant_id, g.request_id AS grant_request, g.window_secs,
-           g.not_after, g.revoked_at, g.revoked_by, g.unused_secs,
+           COALESCE(g.not_after, CASE WHEN o.phase = 'approved' THEN o.live_until END) AS not_after,
+           COALESCE(g.revoked_at, CASE WHEN o.phase = 'revoked' THEN o.changed END) AS revoked_at,
+           COALESCE(g.revoked_by, CASE WHEN o.phase = 'revoked' THEN r.error END) AS revoked_by, g.unused_secs,
            CASE WHEN json_valid(g.view) THEN json_extract(g.view, '$.access.permissions') END
                AS permissions,
            NOT json_valid(g.view) AS view_damaged, t.withheld,
-           o.phase AS call_phase, o.stopped AS call_stopped, o.changed AS call_changed,
-           o.live_until AS call_until, s.steps, s.steps_sent, s.last_step
+           o.phase AS call_phase, s.steps, s.steps_sent, s.last_step,
+           o.stopped OR o.live_until <= $6
+               OR EXISTS (SELECT 1 FROM proxy_closed c
+                          WHERE (c.principal, c.generation) = (o.principal, o.generation)) AS call_over
     FROM requests r
     LEFT JOIN automatic_decisions d ON d.request_id = r.id
     LEFT JOIN grants g ON g.agent = r.agent AND
@@ -196,9 +199,10 @@ const SELECT_HISTORY: &str = "
         WHEN 'automatic' THEN r.device_read=1 OR (d.rule_id IS NOT NULL AND d.reused=0 AND r.approval_token_hash LIKE 'automatic:%')
         WHEN 'reused' THEN d.reused=1
         WHEN 'expired' THEN r.status = 'expired' OR (g.revoked_at IS NULL AND g.not_after <= $6)
+            OR (o.phase = 'approved' AND o.live_until <= $6)
         WHEN 'approved' THEN r.status IN ('approved', 'revoked') AND (g.id IS NOT NULL OR o.operation IS NOT NULL)
         ELSE (CASE WHEN f.request_id IS NOT NULL THEN 'refused'
-                   WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL OR o.stopped THEN 'revoked'
+                   WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL OR o.phase = 'revoked' THEN 'revoked'
                    ELSE r.status END) = $5 END
       AND ($8 IS NULL OR r.id = $8)
     ORDER BY r.created_at DESC, r.id DESC LIMIT $7";
@@ -430,7 +434,7 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
             unused_secs: row.try_get("unused_secs")?,
             grant_expired: revoked_at.is_none() && grant_expires.is_some_and(|end| end <= now),
             withheld: super::trimmed::withheld(row)?,
-            call: CallOutcome::read(row, now)?,
+            call: CallOutcome::read(row)?,
         },
     })
 }

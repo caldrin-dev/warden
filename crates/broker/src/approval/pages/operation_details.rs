@@ -5,7 +5,6 @@ use http::Method;
 use maud::{Html, html};
 use warden_broker_proto::operation::{OperationAccess, Provider, Transport};
 
-use super::server_clock::timestamp;
 use super::{icon, read_only_badge, warning_icon};
 use crate::api::launch::Review;
 use crate::operation::nomad::{only_plans, only_reads};
@@ -103,10 +102,7 @@ pub(super) fn outcome(call: &CallOutcome, deployment: bool) -> Html {
         (Sent::Answered, _) if deployment => "Planned, not registered yet".to_owned(),
         (Sent::Answered, _) => "Completed".to_owned(),
     };
-    html! {
-        span { (said) }
-        @if let Some(time) = call.stopped { span { "Revoked " (timestamp(time)) } }
-    }
+    html! { span { (said) } }
 }
 
 /// The call as it will be sent, what it does and what the agent gets back.

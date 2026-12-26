@@ -53,7 +53,7 @@ pub(crate) use self::transition::{
 #[cfg(feature = "testkit")]
 pub(crate) use self::transition::{LOCK_TIMEOUT_MS, lock_writes};
 
-mod active_operations;
+pub(crate) mod active_operations;
 mod audit_notices;
 pub(crate) mod automatic;
 mod bus;

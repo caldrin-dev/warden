@@ -261,7 +261,6 @@ pub(super) fn past(
 /// An answered call that is over, and that registered nothing.
 pub(super) const ANSWERED: CallOutcome = CallOutcome {
     sent: Sent::Answered,
-    stopped: None,
     over: true,
     registration: Sent::No,
     reads: 0,
@@ -277,14 +276,30 @@ fn history_page() -> Html {
         reads: 7,
         ..ANSWERED
     };
-    let stopped = CallOutcome {
+    let unanswered = CallOutcome {
         sent: Sent::Unanswered,
-        stopped: Some(NOW - 500),
         ..ANSWERED
     };
+    let unsent = CallOutcome {
+        sent: Sent::No,
+        ..ANSWERED
+    };
+    let mut revoked = past(
+        stored(&STOP),
+        "Stop the old worker",
+        "revoked",
+        Some(unsent),
+    );
+    revoked.details.revoked_at = Some(NOW - 500);
+    revoked.details.revoked_by = Some("owner".to_owned());
+    let mut expired = past(stored(&LOGS), EXEC_WHY, "expired", Some(unsent));
+    expired.details.grant_expires = Some(NOW - 300);
+    expired.details.grant_expired = true;
     let entries = [
         past(stored(&DEPLOY), DEPLOY_WHY, "approved", Some(deployed)),
-        past(stored(&EXEC), EXEC_WHY, "revoked", Some(stopped)),
+        past(stored(&EXEC), EXEC_WHY, "approved", Some(unanswered)),
+        revoked,
+        expired,
         past(stored(&READ), READ_WHY, "approved", Some(ANSWERED)),
         past(stored(&UNKNOWN), "Set up a token", "denied", None),
     ];
