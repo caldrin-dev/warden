@@ -451,14 +451,15 @@ impl Requests {
         self.keep(release.grant_id(), Kept::Settled).await;
     }
 
-    /// Record that `step` of `release`, which was claimed, ended for the fixed `reason`
-    /// without its usual entry. Nothing here fails the caller: the step is over.
+    /// Record that `step` of `release`, which was claimed, ended for `reason`, which
+    /// quotes nothing GitHub said, without its usual entry. Nothing here fails the caller:
+    /// the step is over.
     pub(crate) async fn release_step_failed(
         &self,
         agent: &AgentName,
         release: &ActiveRelease,
         step: ReleaseStep,
-        reason: &'static str,
+        reason: &str,
     ) {
         let grant = release.grant();
         let event = AuditEvent::ReleaseStepFailed {

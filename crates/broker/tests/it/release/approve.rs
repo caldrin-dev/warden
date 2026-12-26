@@ -11,7 +11,7 @@ use warden_broker::testkit::wait::HANG;
 use warden_broker_proto::release::{ReleaseSteps, ReleaseTag};
 use warden_broker_proto::{GrantAccess, GrantView, Window};
 
-use super::{HEAD, Harness, MANIFEST, REPO, Shape, harness, repo};
+use super::{HEAD, Harness, MANIFEST, PARENT, REPO, SIDE, Shape, harness, repo};
 
 const TAG: &str = "v1.2.3";
 const DESTINATION_CHANGED: &str = "policy changed; reload and review";
@@ -226,6 +226,38 @@ async fn approve_refuses_when_tag_appeared() {
     // Still pending: the owner can read the new page and decide again.
     let page = h.broker.get(&format!("/approve/{token}")).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+}
+
+/// The page said that the commit was merged, or warned that it was not, and the opposite
+/// is true by the time the owner signs.
+#[tokio::test]
+async fn approve_refuses_when_the_commit_left_or_joined_the_default_branch() {
+    for (commit, head_then) in [(HEAD, PARENT), (SIDE, SIDE)] {
+        let h = harness(Shape::Everything).await;
+        let mut request = release();
+        if let warden_broker_proto::Access::Release { commit: asked, .. } = &mut request.access {
+            *asked = commit.to_owned().try_into().unwrap();
+        }
+        let (_, token) = h.broker.create_request("build-agent", request).await;
+        let mut auth = h.broker.enroll_soft_passkey().await;
+        let begin = h.broker.begin_approval(&token, Window::D1).await;
+        let (ceremony, credential) = warden_broker::testkit::TestBroker::sign(&mut auth, &begin);
+        h.upstream
+            .github_release()
+            .set_default_branch(&repo(REPO), "main", head_then);
+        let done = h
+            .broker
+            .finish_approval(&token, &ceremony, &credential)
+            .await;
+        assert_eq!(done.status, StatusCode::CONFLICT, "{}", done.body);
+        assert!(
+            done.body.contains("the release changed on GitHub"),
+            "{}",
+            done.body
+        );
+        assert_eq!(count(&h, "grants").await, 0, "{commit}");
+        assert_eq!(count(&h, "release_steps").await, 0, "{commit}");
+    }
 }
 
 #[tokio::test]

@@ -55,10 +55,10 @@ enum Input {
 pub(super) async fn read(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
-    identity: Option<axum::Extension<crate::identity::RuleIdentity>>,
+    axum::Extension(identity): axum::Extension<crate::identity::RuleIdentity>,
     body: Result<ApiJson<GithubReadRequest>, Failure>,
 ) -> Result<Json<GithubTokenResponse>, Failure> {
-    let key = identity.map(|axum::Extension(id)| id.0);
+    let key = identity.0;
     let body = body
         .map(|ApiJson(value)| Input::Scheduled(value))
         .map_err(|_| refused(StatusCode::BAD_REQUEST, "invalid scheduled read"));
@@ -78,7 +78,7 @@ pub(super) async fn read(
 pub(super) async fn mint(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
-    identity: Option<axum::Extension<crate::identity::RuleIdentity>>,
+    axum::Extension(identity): axum::Extension<crate::identity::RuleIdentity>,
     device: Option<axum::Extension<crate::identity::DeviceLogin>>,
     axum::extract::RawQuery(query): axum::extract::RawQuery,
     body: Result<ApiJson<serde_json::Value>, Failure>,
@@ -96,7 +96,7 @@ pub(super) async fn mint(
         serde_json::from_value::<GithubTokenRequest>(value)
             .map_err(|_| refused(StatusCode::BAD_REQUEST, "the request body is not valid"))
     });
-    let key = identity.map(|axum::Extension(id)| id.0);
+    let key = identity.0;
     // An old CLI sends no query, including for --fresh. Preserve its semantics.
     let mode = match (device, query.as_deref()) {
         (Some(_), Some("cache=reuse")) => Mode::Reuse,
@@ -116,12 +116,12 @@ pub(super) async fn mint(
 async fn audited(
     state: AppState,
     agent: AgentName,
-    key: Option<String>,
+    key: String,
     mode: Mode,
     body: Result<Input, Failure>,
 ) -> Result<GithubTokenResponse, Failure> {
     let mut grant_id = None;
-    let result = attempt(&state, &agent, key.as_deref(), mode, body, &mut grant_id).await;
+    let result = attempt(&state, &agent, &key, mode, body, &mut grant_id).await;
     if let Err(failure) = &result {
         let reason = failure.outcome();
         tracing::info!(agent = %agent, reason = %reason, "GitHub token refused");
@@ -176,16 +176,18 @@ async fn no_grant(
 async fn authorize(
     state: &AppState,
     agent: &AgentName,
-    authenticated_key: Option<&str>,
+    authenticated_key: &str,
     body: Result<Input, Failure>,
     seen: &mut Option<Id>,
 ) -> Result<(GithubTokenRequest, ActiveGithubToken), Failure> {
     let (request, scheduled) = match body? {
         Input::Interactive(request) => (request, None),
         Input::Scheduled(read) => {
-            let key =
-                authenticated_key.ok_or_else(|| refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT))?;
-            if !state.requests.scheduled_read(agent, key, &read).await? {
+            if !state
+                .requests
+                .scheduled_read(agent, authenticated_key, &read)
+                .await?
+            {
                 return Err(refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT));
             }
             let permissions = read
@@ -221,10 +223,10 @@ async fn authorize(
     };
     let lookup = if needs_grant
         && scheduled.is_none()
-        && let (Some(key), Some(set)) = (authenticated_key, wanted)
+        && let Some(set) = wanted
         && state
             .requests
-            .installation_mint(agent, key, &request.repository, set)
+            .installation_mint(agent, authenticated_key, &request.repository, set)
             .await?
     {
         state
@@ -273,7 +275,7 @@ async fn authorize(
 async fn attempt(
     state: &AppState,
     agent: &AgentName,
-    authenticated_key: Option<&str>,
+    authenticated_key: &str,
     mode: Mode,
     body: Result<Input, Failure>,
     seen: &mut Option<Id>,
@@ -305,9 +307,7 @@ async fn attempt(
     } else {
         let scope = Scope {
             agent: agent.clone(),
-            identity: authenticated_key
-                .ok_or_else(|| refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT))?
-                .to_owned(),
+            identity: authenticated_key.to_owned(),
             grant: active.grant_id.clone(),
             destination: active.grant.digest.clone(),
             repository: active.repository.clone(),
@@ -366,7 +366,7 @@ async fn attempt(
 struct Call<'a> {
     state: &'a AppState,
     agent: &'a AgentName,
-    key: Option<&'a str>,
+    key: &'a str,
     request: &'a GithubTokenRequest,
     active: &'a ActiveGithubToken,
     permissions: &'a PermissionSet,

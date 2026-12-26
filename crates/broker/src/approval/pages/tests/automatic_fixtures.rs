@@ -6,7 +6,7 @@ use warden_broker_proto::Window;
 use super::super::{access, automatic, history};
 use super::{NOW, active_grants, github_fixtures, history_entries, id, pending, ssh_destination};
 use crate::policy::SshMode;
-use crate::requests::automatic::{Rule, RulePlan};
+use crate::requests::automatic::{BoundKey, Rule, RulePlan, RuleVersion};
 use crate::requests::{HistoryEntry, LinkHosts};
 
 pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
@@ -66,6 +66,7 @@ pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
             manifest: Some("SHA256SUMS".to_owned()),
             publish: true,
             tag_in_place: false,
+            off_default_branch: false,
         };
     }
     let mut pages = changed_reviews(&plan, &stopped, &release);
@@ -149,6 +150,41 @@ fn changed_release(plan: &RulePlan, release: &Rule) -> Html {
         settings: policy.settings,
     };
     automatic::review(&new.replacing(old, current), "reviewed", "{}", None)
+}
+
+/// The same release can leave the default branch, when that branch is rewritten.
+#[test]
+fn a_review_says_that_the_code_is_no_longer_merged() {
+    use crate::requests::automatic::{ExactDetails, ExactScope, RuleTarget, page_fixture};
+    use warden_broker_proto::Access;
+
+    let release = |off_default_branch| {
+        let mut scope = page_fixture().0.scope;
+        scope.target = RuleTarget::Exact(ExactScope {
+            access: Access::Release {
+                repository: "example-owner/example-repo".parse().unwrap(),
+                tag: "v1.2.3".parse().unwrap(),
+                commit: "1".repeat(40).parse().unwrap(),
+            },
+            destination_digest: "2".repeat(64),
+            details: ExactDetails::Release {
+                facts_digest: "3".repeat(64),
+                manifest: None,
+                publish: true,
+                tag_in_place: false,
+                off_default_branch,
+            },
+            provider_limit: None,
+        });
+        scope
+    };
+    let changes = |old, new| {
+        crate::approval::pages::rule_changes::section(&release(old), &release(new), None)
+            .into_string()
+    };
+    let row = "Merged into the default branch";
+    assert!(changes(false, true).contains(row));
+    assert!(!changes(true, true).contains(row));
 }
 
 /// The review of a Nomad rule, of whose settings the page can show none.
@@ -250,6 +286,45 @@ fn picked_review(mut picked: RulePlan) -> Html {
     automatic::review(&picked, "reviewed", "{}", None)
 }
 
+/// The review and the card of a rule for an agent with a bearer key.
+pub(super) fn plain_token_pages() -> Vec<(&'static str, Html)> {
+    let (mut rule, mut plan) = crate::requests::automatic::page_fixture();
+    rule.scope.key_fingerprint = format!("token:{}", "Ef5".repeat(14) + "z");
+    plan.scopes = vec![rule.scope.clone()];
+    let request = github_fixtures::extras_view("checks:read");
+    let approval = Some((Window::M15, &request, "fixture"));
+    vec![
+        (
+            "automatic-token-review",
+            automatic::review(&plan, "reviewed", "{}", None),
+        ),
+        (
+            "automatic-token-combined",
+            automatic::review(&plan, "reviewed", "{}", approval),
+        ),
+        ("automatic-token-version", version(&rule)),
+        (
+            "automatic-token-saved",
+            automatic::page(std::slice::from_ref(&rule), &[], None, NOW, None),
+        ),
+        ("automatic-token-revoked", {
+            let mut revoked = rule;
+            revoked.key = BoundKey::Revoked;
+            automatic::page(&[revoked], &[], None, NOW, None)
+        }),
+    ]
+}
+
+/// The page of the version that `rule` has now.
+fn version(rule: &Rule) -> Html {
+    let version = RuleVersion {
+        scope: rule.scope.clone(),
+        key: rule.key,
+        enabled: rule.state == "enabled",
+    };
+    automatic::version(&rule.id, rule.revision, &version, NOW)
+}
+
 pub(super) fn automatic_pages() -> Vec<(&'static str, Html)> {
     use crate::requests::history::AutomaticDecision;
 
@@ -277,7 +352,7 @@ pub(super) fn automatic_pages() -> Vec<(&'static str, Html)> {
         target.permissions = profile.permissions().unwrap();
         target.extras = None;
     }
-    let version = automatic::version(&rule.id, rule.revision, &rule.scope);
+    let version = version(&rule);
     let saved = automatic::saved(std::slice::from_ref(&rule), NOW);
     let crate::requests::automatic::RuleTarget::Github(github) = &rule.scope.target else {
         unreachable!()

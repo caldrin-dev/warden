@@ -177,9 +177,11 @@ code.sensitive{color:var(--deny);font-weight:700;text-decoration:underline doubl
 .sensitive-line svg{flex:none;margin-top:3px}
 .sensitive-line span{min-width:0}
 .sensitive-line code{text-wrap:wrap}
-.sensitive-note{margin:0;border:1.5px solid var(--deny);border-radius:10px;padding:8px 10px;font-size:14px}
-.sensitive-note strong{display:inline-flex;align-items:flex-start;gap:6px;color:var(--deny)}
-.sensitive-note strong svg{flex:none;margin-top:4px}
+.sensitive-note,.danger-note{margin:0;border:1.5px solid var(--deny);border-radius:10px;padding:8px 10px;font-size:14px}
+.sensitive-note strong,.danger-note strong{display:inline-flex;align-items:flex-start;gap:6px;color:var(--deny)}
+.sensitive-note strong svg,.danger-note strong svg{flex:none;margin-top:4px}
+.danger-note strong{display:flex}
+#no-rule code{white-space:nowrap}
 .sensitive-note ul{margin:4px 0 0;padding-left:1.2em;display:flex;flex-direction:column;gap:4px}
 .cannot code{word-break:normal}
 .live-list code{color:var(--ink);word-break:normal;overflow-wrap:anywhere;min-width:0}

@@ -40,18 +40,16 @@ pub(super) const PUBLISHED: &str = "the release is already published";
 pub(in crate::api) async fn manifest(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
-    identity: Option<axum::Extension<crate::identity::RuleIdentity>>,
+    axum::Extension(identity): axum::Extension<crate::identity::RuleIdentity>,
     body: Result<ApiJson<SignManifestRequest>, Failure>,
 ) -> Result<Json<ManifestResponse>, Failure> {
     let body = body.map(|ApiJson(request)| request);
-    let key = identity.map(|axum::Extension(id)| id.0);
+    let key = identity.0;
     supervised(
         state,
         agent,
         ReleaseStep::Manifest,
-        |state, agent, progress| async move {
-            sign(&state, &agent, key.as_deref(), body, &progress).await
-        },
+        |state, agent, progress| async move { sign(&state, &agent, &key, body, &progress).await },
     )
     .await
 }
@@ -66,7 +64,7 @@ struct Checked {
 async fn sign(
     state: &AppState,
     agent: &AgentName,
-    authenticated_key: Option<&str>,
+    authenticated_key: &str,
     body: Result<SignManifestRequest, Failure>,
     progress: &Progress,
 ) -> Result<ManifestResponse, StepError> {
@@ -94,14 +92,15 @@ async fn sign(
 
     // The grant covers the step, and the key is the one the owner approved: its
     // manifest spec says what the file is called and which namespace signs it.
+    let version = grant.tag.file_version();
     let name = key
         .manifest()
         .ok_or_else(|| refused(StatusCode::CONFLICT, STEP_NOT_IN_GRANT))?
-        .file_name(grant.tag.version());
+        .file_name(&version);
     let bytes = STANDARD
         .decode(request.content_b64.as_bytes())
         .map_err(|_| refused(StatusCode::BAD_REQUEST, BAD_BODY))?;
-    check_manifest(&name, grant.tag.version(), &request.name, &bytes)
+    check_manifest(&name, &version, &request.name, &bytes)
         .map_err(|e| refused(StatusCode::BAD_REQUEST, e.to_string()))?;
 
     // Read-only checks, before the step is claimed.

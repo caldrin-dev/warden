@@ -6,8 +6,15 @@ use warden_broker_proto::{Access, Window};
 use super::{
     choose, destination_access, github_token, icon, layout, release, stated_fields, window_words,
 };
-use crate::requests::automatic::Eligibility;
+use crate::requests::automatic::{ENROLL_COMMAND, Eligibility};
 use crate::requests::{Destination, LinkHosts, PendingView};
+
+/// Whether this is a release of a commit that is not on the default branch.
+fn is_unmerged(view: &PendingView) -> bool {
+    view.release
+        .as_ref()
+        .is_some_and(|facts| !facts.on_default_branch)
+}
 
 fn question(view: &PendingView) -> Html {
     html! {
@@ -20,6 +27,7 @@ fn question(view: &PendingView) -> Html {
                 Access::Api { .. } => " to make API calls",
                 Access::GithubToken(_) => " to get GitHub tokens",
                 Access::CommitSigning {} => " to sign commits",
+                Access::Release { .. } if is_unmerged(view) => " to release unmerged code",
                 Access::Release { .. } => " to publish a release",
             }
             span.prompt { "?" }
@@ -31,11 +39,10 @@ fn question(view: &PendingView) -> Html {
 #[cfg(test)]
 pub(super) const TOKEN: &str = "example-approval-token";
 
-/// [`for_identity`] of an agent with a key, on a broker with a passkey, for page fixtures.
+/// [`for_identity`] on a broker with a passkey, for page fixtures.
 #[cfg(test)]
 pub(super) fn approve(view: &PendingView, hosts: &LinkHosts, now: i64) -> Html {
-    let eligibility = Eligibility::of(view, true, true);
-    for_identity(view, TOKEN, hosts, now, eligibility)
+    for_identity(view, TOKEN, hosts, now, Eligibility::of(view, true))
 }
 
 /// The page of `view`, which `token` leads to: a whole request or what the owner kept of
@@ -65,6 +72,8 @@ pub(in crate::approval) fn for_identity(
                 div.field.tight {
                     @if let (Destination::Api(policy), Some(part)) = (&view.destination, &view.api) {
                         (super::scope_access(policy, &part.kept))
+                    } @else if let Destination::Release(policy) = &view.destination {
+                        (release::access(&view.request, policy, view.release.as_ref()))
                     } @else {
                         (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
                     }
@@ -111,7 +120,11 @@ pub(in crate::approval) fn for_identity(
                     // What cannot be approved at all has said so already.
                     @if not_approvable.is_none() {
                         @if let Some(reason) = eligibility.reason() {
-                            p.detail #no-rule { (reason) }
+                            p.detail #no-rule {
+                                @if let Some((before, after)) = reason.split_once(ENROLL_COMMAND) {
+                                    (before) code { (ENROLL_COMMAND) } (after)
+                                } @else { (reason) }
+                            }
                         } @else {
                             button.btn.ghost #set-up-rule type="button" { "Always approve…" }
                         }

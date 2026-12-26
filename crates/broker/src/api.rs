@@ -382,7 +382,7 @@ fn accepts_partial(query: Option<&str>) -> bool {
 async fn create_request(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
-    identity: Option<Extension<crate::identity::RuleIdentity>>,
+    Extension(identity): Extension<crate::identity::RuleIdentity>,
     RawQuery(query): RawQuery,
     ApiJson(req): ApiJson<CreateRequest>,
 ) -> Result<(StatusCode, Json<CreatedResponse>), Failure> {
@@ -390,7 +390,7 @@ async fn create_request(
     // meets the stricter ones too.
     req.check_new()
         .map_err(|e| Failure::Client(StatusCode::BAD_REQUEST, e.to_string()))?;
-    let key = identity.as_ref().map(|Extension(id)| id.0.as_str());
+    let key = Some(identity.0.as_str());
     let created = state
         .requests
         .create_authenticated(&agent, req, key, accepts_partial(query.as_deref()))

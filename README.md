@@ -53,9 +53,9 @@ tailnet.
 Each warden server has one owner and can serve many agents. The owner approves
 individual requests and can set [automatic approval rules](docs/github-app.md#automatic-approvals)
 for recurring grants. **Approve once** grants a single window. **Always
-approve** reviews the exact permission for a key-signed agent or trusted device and lets you
-limit each future grant and set an end date. In **Access**, revoke a grant
-to stop it now, or remove the rule to stop future approvals too.
+approve** reviews the exact permission for that agent and lets you limit each
+future grant and set an end date. In **Access**, revoke a grant to stop it now,
+or remove the rule to stop future approvals too.
 
 **Status: early.** The current release is **0.36.0**. warden has a single
 maintainer and has not had an independent security review. Before 1.0,
@@ -375,7 +375,8 @@ still needs its own signing key.
 
 An agent can ask you to approve one release: one tag, at one commit, of one repository. You read
 the commit, its date and the changelog section on your phone, which the broker fetched from
-GitHub and not from the agent, and approve with your passkey. The request defaults to one day. The grant can end sooner when its last step is used. The broker then takes the steps itself, each once, with a signing key and a GitHub
+GitHub and not from the agent, and approve with your passkey. A red warning says when the commit was
+not merged into the default branch. The request defaults to one day. The grant can end sooner when its last step is used. The broker then takes the steps itself, each once, with a signing key and a GitHub
 App it holds and the agent never sees. `tag` signs the tag and creates it, and
 `publish` makes the draft public:
 

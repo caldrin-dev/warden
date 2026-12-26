@@ -156,6 +156,21 @@ async fn a_default_permission_left_out_stays_out_over_every_renewal() {
     }
 }
 
+/// The page does not offer it, and neither does the route behind the button.
+#[tokio::test]
+async fn a_renewal_without_part_of_the_default_cannot_become_a_rule() {
+    let mut asked = Asked::new().await;
+    let grant = asked
+        .approve(&choice(&[1], &["contents:write", "checks:read"]))
+        .await;
+    let page = start_renewing(&mut asked, &grant).await;
+    assert!(!page.contains("set-up-rule"), "{page}");
+    let review = format!("/approve/{}/automatic", asked.token);
+    let review = asked.broker.get(&review).await;
+    assert_eq!(review.status, StatusCode::BAD_REQUEST, "{}", review.body);
+    assert!(review.body.contains("whole request"), "{}", review.body);
+}
+
 /// The owner can leave out more of a renewal: the next one asks for neither.
 #[tokio::test]
 async fn what_a_renewal_leaves_out_adds_to_what_was_left_out_before() {

@@ -33,13 +33,13 @@ const MAX_AUDIT_URL: usize = 512;
 pub(super) async fn proxy_call(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
-    identity: Option<axum::Extension<crate::identity::RuleIdentity>>,
+    axum::Extension(identity): axum::Extension<crate::identity::RuleIdentity>,
     Path(id): Path<String>,
     ApiJson(req): ApiJson<ProxyRequest>,
 ) -> Result<Json<ProxyResponse>, Failure> {
     let id = parse_id(&id)?;
     let grant = usable_api_grant(&state, &agent, &id).await?;
-    let key = identity.as_ref().map(|axum::Extension(id)| id.0.as_str());
+    let key = identity.0.as_str();
     if !state
         .requests
         .automatic_grant_key_matches(&id, &agent, key)

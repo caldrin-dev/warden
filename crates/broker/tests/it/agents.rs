@@ -68,7 +68,7 @@ async fn authenticate_ok_unknown_revoked() {
     let pool = pool(&dir).await;
     let key = agents::add(&pool, &name("bot")).await.unwrap();
     assert_eq!(
-        agents::authenticate(&pool, key.expose()).await.unwrap(),
+        agents::authenticate(&pool, key.expose()).await.unwrap().0,
         name("bot")
     );
     assert!(matches!(
@@ -355,7 +355,7 @@ async fn add_audited_records_agent_added() {
         .await
         .unwrap();
     assert_eq!(
-        agents::authenticate(&pool, key.expose()).await.unwrap(),
+        agents::authenticate(&pool, key.expose()).await.unwrap().0,
         name("bot")
     );
     let text = warden_broker::testkit::audit_text(&pool).await;
@@ -573,7 +573,10 @@ async fn set_key_disables_bearer() {
     let audit = AuditLog::open(&pool).await.unwrap();
     let bearer = agents::add(&pool, &name("bot")).await.unwrap();
     assert_eq!(
-        agents::authenticate(&pool, bearer.expose()).await.unwrap(),
+        agents::authenticate(&pool, bearer.expose())
+            .await
+            .unwrap()
+            .0,
         name("bot")
     );
     assert_eq!(agents::list(&pool).await.unwrap()[0].auth, AuthKind::Bearer);
@@ -690,7 +693,10 @@ async fn set_key_is_not_made_when_the_audit_fails() {
 
     // The bearer key still works and no agent was created.
     assert_eq!(
-        agents::authenticate(&pool, bearer.expose()).await.unwrap(),
+        agents::authenticate(&pool, bearer.expose())
+            .await
+            .unwrap()
+            .0,
         name("bot")
     );
     assert_eq!(agents::list(&pool).await.unwrap().len(), 1);

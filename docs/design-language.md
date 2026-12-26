@@ -42,7 +42,7 @@ The broker’s rendered pages are the visual reference. Generate them with the
 | `--accent` | `#F5B800` | `#F5B800` | Mascot plume and keyhole, live dot; never text |
 | `--accent-edge` | `#9A6B00` | `#F5B800` | Edge of the live dot, so it keeps 3:1 against a light card |
 | `--warn-bg` / `--warn-ink` / `--warn-line` | `#FFF1D6` / `#7A3300` / `#C25100` | `#3A2306` / `#FFD08A` / `#E08A2C` | "Can modify" badge; the warnings that the server's clock is wrong and that audit log entries are waiting |
-| `--deny` | `#B42318` | `#FF8A80` | Deny and Revoke buttons; a sensitive GitHub permission and its note |
+| `--deny` | `#B42318` | `#FF8A80` | Deny and Revoke buttons; a sensitive GitHub permission and its note; the plain token note |
 
 Dark mode follows `prefers-color-scheme`. (The reference pages switch with a
 `dark` class on `<html>` so both modes can be captured.) All text pairs meet
@@ -114,6 +114,11 @@ WCAG AA contrast in both modes.
 - **Sensitive note** (`.sensitive-note`): under the permission list, with a 1.5 px `--deny`
   frame, a warning icon and the heading "Sensitive permissions", then one fixed
   line for each: the permission and what it can do. It uses no new colour.
+- **Unmerged code**: the same note, with the heading "This code was not merged into the
+  default branch", above the line that names the release, because the agent chooses the tag and
+  a long one would push the note off a phone's screen. It is on the request, on a rule for it and on its grant. The request's question also asks "to release unmerged code", so that a small
+  phone shows it before the owner scrolls. Both are there only when GitHub said that the
+  commit is not on that branch.
 - **Repository headline** (`.repos.headline`): the single repository of a GitHub token
   request, at 17 px / 600 like the agent's name; several repositories are a list.
 - **Fingerprint**. Show the five words prominently near the decision, in bold
@@ -133,7 +138,10 @@ WCAG AA contrast in both modes.
 - **Automatic approval**. Use a secondary `--soft` button under the immediate
   decisions. The review shows the exact permission, current grant, future
   cap and rule lifetime before the passkey confirmation. The cap has the presets of
-  Grant duration, and a `.warning` when it is above one hour. A new version of a saved
+  Grant duration, and a `.warning` when it is above one hour. For an agent with a bearer key,
+  a `.danger-note` with the look of the sensitive note says that whoever copies the token gets
+  what the rule allows: directly under the review's title, and on the card and the version of
+  a rule while it gives access. A new version of a saved
   rule lists each old and new value that differs in a card of its own. Where the old
   value was not kept, the card says so and shows the current one under "… now".
 - **Server clock warning** (`.warning`). While the server's clock is wrong, the first

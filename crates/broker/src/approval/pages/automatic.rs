@@ -3,11 +3,11 @@ use maud::{Html, html};
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, Id, Window};
 
-use super::{Nav, layout, rule_changes, utc_parts, window_words};
+use super::{Nav, icon, layout, rule_changes, utc_parts, warning_icon, window_words};
 use crate::agents::AgentInfo;
 use crate::requests::automatic::{
-    ExactDetails, InstallationPermissions, NEW_REQUEST_NEEDED, Rule, RulePlan, RuleScope,
-    RuleTarget, UnreadableRule,
+    BoundKey, ExactDetails, InstallationPermissions, NEW_REQUEST_NEEDED, Rule, RulePlan, RuleScope,
+    RuleTarget, RuleVersion, UnreadableRule,
 };
 use crate::requests::{Destination, PendingView, is_unusable, over_by};
 
@@ -42,12 +42,8 @@ pub(in crate::approval) fn page(
                     summary { "GitHub approvals" }
                     form.rule-form action="/automatic/review" method="get" {
                         p.detail { "Applies to all current and future repositories in one installation." }
-                        label.label for="installation-agent" { "Key-signed agent or device" }
-                        select #installation-agent name="agent" required {
-                            @for agent in agents.iter().filter(|agent| agent.revoked_at.is_none() && agent.fingerprint.is_some()) {
-                                option value=(agent.name) { (agent.name) }
-                            }
-                        }
+                        label.label for="installation-agent" { "Agent or device" }
+                        select #installation-agent name="agent" required { (agent_options(agents)) }
                         input type="hidden" name="repositories" value="";
                         label.label for="installation" { "GitHub owner to look up the installation" }
                         input #installation name="installation" required spellcheck="false" autocapitalize="off";
@@ -79,12 +75,8 @@ pub(in crate::approval) fn page(
                         input type="hidden" name="repositories" value="";
                         input type="hidden" name="extras" value="";
                     } @else {
-                        label.label for="rule-agent" { "Key-signed agent or device" }
-                        select #rule-agent name="agent" required {
-                            @for agent in agents.iter().filter(|agent| agent.revoked_at.is_none() && agent.fingerprint.is_some()) {
-                                option value=(agent.name) { (agent.name) }
-                            }
-                        }
+                        label.label for="rule-agent" { "Agent or device" }
+                        select #rule-agent name="agent" required { (agent_options(agents)) }
                         label.label for="rule-repositories" { "Repositories" }
                         input #rule-repositories name="repositories" type="text" required placeholder="owner/repo" spellcheck="false" autocapitalize="off";
                         p.detail { "One rule per repository, up to ten." }
@@ -108,6 +100,53 @@ pub(in crate::approval) fn page(
         }
     };
     layout("Automatic approvals", Some(Nav::Automatic), true, &content)
+}
+
+/// The agents that a rule can be for.
+fn agent_options(agents: &[AgentInfo]) -> Html {
+    html! {
+        @for agent in agents.iter().filter(|agent| agent.revoked_at.is_none()) {
+            option value=(agent.name) { (agent.name) }
+        }
+    }
+}
+
+/// What a rule means for an agent that has a bearer key. Such a rule can be used by whoever
+/// copies the key, which warden cannot tell from the agent.
+fn token_warning(scope: &RuleScope) -> Html {
+    html! {
+        @if scope.uses_plain_token() {
+            p.danger-note {
+                strong {
+                    (icon(14, "2.4", &warning_icon()))
+                    span { "This agent uses a plain token." }
+                }
+                " Whoever copies it gets what this rule allows without asking you; to end \
+                 that, remove the rule or revoke the agent."
+            }
+        }
+    }
+}
+
+/// Whether an `enabled` rule still gives access at `now`: its own end may have passed.
+fn in_force(enabled: bool, scope: &RuleScope, now: i64) -> bool {
+    enabled && scope.expires_at.is_none_or(|end| end > over_by(now))
+}
+
+/// What a saved rule, or a version of one, means for the key that its agent has now: the
+/// warning of a plain token while that key gets the access, and else that it gives nothing.
+/// Of a rule that is not `in_force`, whoever shows it says why.
+fn key_note(scope: &RuleScope, key: BoundKey, in_force: bool) -> Html {
+    match key {
+        BoundKey::Live if in_force => token_warning(scope),
+        BoundKey::Live => html! {},
+        BoundKey::Replaced => html! {
+            p.detail { "The agent's key changed, so this gives nothing to the new key." }
+        },
+        BoundKey::Revoked => html! {
+            p.detail { "This agent is revoked, so the rule gives nothing." }
+        },
+    }
 }
 
 /// The page while the server's clock is wrong: no rule can be added, changed or
@@ -236,13 +275,14 @@ pub(in crate::approval) fn with_device_reads(
 
 /// The rules, each with a way to end it and, if `changeable`, to change or enable it.
 fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
-    // A rule is over only by a usable clock: until then it can still be paused.
-    let now = over_by(now);
     html! {
         @for rule in rules {
-            @let enabled = rule.state == "enabled" && rule.scope.expires_at.is_none_or(|end| end > now);
+            // Over only by a usable clock: until then the rule can still be paused.
+            @let enabled = in_force(rule.state == "enabled", &rule.scope, now);
             section.card.rule-card {
-                @if !enabled {
+                @if rule.key == BoundKey::Revoked {
+                    span.chip { "Agent revoked" }
+                } @else if !enabled {
                     span.chip {
                         @match rule.state.as_str() {
                             "paused" => "Paused",
@@ -251,16 +291,17 @@ fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
                         }
                     }
                 }
-                @let earlier = rule.scope.target.has_earlier_reach();
+                @let earlier = rule.scope.target.has_earlier_reach() && rule.key != BoundKey::Revoked;
                 (permission(&rule.scope))
                 (duration(&rule.scope))
                 @if earlier { p.detail { "Saved before rules could cover every permission of the GitHub App. Other requests wait for you until you review this rule and save it again." } }
+                (key_note(&rule.scope, rule.key, enabled))
                 @if enabled && matches!(rule.scope.target, RuleTarget::Installation { .. }) {
                     button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/pause", rule.id)) { "Turn off and revoke" }
                 }
                 @if rule.needs_new_request() { p.detail { (NEW_REQUEST_NEEDED) } }
                 div.btns {
-                    @if changeable && !rule.needs_new_request() && !matches!(rule.scope.target, RuleTarget::Installation {file_owner: Some(_), ..}) {
+                    @if changeable && rule.key != BoundKey::Revoked && !rule.needs_new_request() && !matches!(rule.scope.target, RuleTarget::Installation {file_owner: Some(_), ..}) {
                         a.btn.ghost href=(format!("/automatic?edit={}", rule.id)) {
                             @if !enabled { "Review and enable" } @else if earlier { "Review wider access" } @else { "Edit rule" }
                         }
@@ -309,6 +350,8 @@ pub(in crate::approval) fn review(
             @let managed = plan.scopes.iter().any(|s| matches!(s.target, RuleTarget::Installation { file_owner: Some(_), .. }));
             h1 { @if managed { (managed_heading(&plan.scopes[0])) } @else { "Always approve this access?" } }
             (super::github_token::sensitive_line(&named_permissions(&plan.scopes)))
+            // Above the access, which can fill a phone. Every scope of a plan is for one agent.
+            @if let Some(scope) = plan.scopes.first() { (token_warning(scope)) }
             @if let Some(replaced) = plan.replaced() { (wider_reach(replaced, &plan.scopes)) }
             @for scope in &plan.scopes {
                 section.card.rule-review {
@@ -552,8 +595,10 @@ fn permission(scope: &RuleScope) -> Html {
                 },
                 (Access::CommitSigning {}, ExactDetails::CommitSigning(key)) =>
                     (super::commit_signing::access(&key.key_fingerprint)),
-                (Access::Release { repository, tag, commit }, ExactDetails::Release { manifest, publish, tag_in_place, .. }) => {
-                    p { "Release " (repository) " " (tag) " at " code { (commit) } }
+                (Access::Release { repository, tag, commit }, ExactDetails::Release { manifest, publish, tag_in_place, off_default_branch, .. }) => {
+                    @if *off_default_branch { (super::release::unmerged_note()) }
+                    p { "Release " (repository) " " bdi { (tag) } " at " code { (commit) } }
+                    (super::release::look_alike_note(tag))
                     @if !tag_in_place { p { "Sign and create the tag." } }
                     @if let Some(name) = manifest { p { "Sign " (name) "." } }
                     @if *publish { p { "Publish the draft." } }
@@ -564,11 +609,26 @@ fn permission(scope: &RuleScope) -> Html {
     }
 }
 
-pub(in crate::approval) fn version(id: &Id, revision: i64, scope: &RuleScope) -> Html {
+pub(in crate::approval) fn version(
+    id: &Id,
+    revision: i64,
+    version: &RuleVersion,
+    now: i64,
+) -> Html {
+    let RuleVersion {
+        scope,
+        key,
+        enabled,
+    } = version;
+    let in_force = in_force(*enabled, scope, now);
     let content = html! {
         main.wide {
             h1 { "Automatic approval rule version " (revision) }
             section.card.rule-review {
+                @if !in_force && *key == BoundKey::Live {
+                    p.detail { "This version gives nothing now." }
+                }
+                (key_note(scope, *key, in_force))
                 (permission(scope))
                 (duration(scope))
                 (identity(scope))

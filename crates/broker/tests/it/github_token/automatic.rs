@@ -2,6 +2,7 @@ mod catalogue;
 mod earlier_reach;
 mod file;
 mod mint_limit;
+mod plain_token;
 mod stale;
 mod trimmed;
 mod wider_default;

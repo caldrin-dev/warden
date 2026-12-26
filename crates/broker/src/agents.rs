@@ -28,6 +28,10 @@ use crate::requests::{
 /// Prefix of every agent key.
 const KEY_PREFIX: &str = "wdn_";
 
+/// What the `rule_identity` of a bearer key starts with, as migration 0010 defines it. The
+/// identities of signing keys (`SHA256:…`) and of devices (`device:…`) start otherwise.
+pub(crate) const BEARER_IDENTITY_PREFIX: &str = "token:";
+
 /// Random bytes in a key.
 const KEY_BYTES: usize = 32;
 
@@ -580,16 +584,24 @@ async fn check_can_set_key(
     Ok(())
 }
 
-/// Resolve a presented bearer key to its agent. Key-signed agents have no
-/// bearer key and are never resolved here.
+/// Resolve a presented bearer key to its agent and to the identity that the agent's
+/// automatic approval rules are bound to: a one-way fingerprint of the key, which is not
+/// the stored hash and gives no access. Key-signed agents have no bearer key and are never
+/// resolved here.
 ///
 /// # Errors
 ///
 /// [`AgentError::Unknown`] if no agent has this key, [`AgentError::Revoked`]
 /// if its agent is revoked.
-pub async fn authenticate(pool: &PgPool, presented: &str) -> Result<AgentName, AgentError> {
+pub async fn authenticate(
+    pool: &PgPool,
+    presented: &str,
+) -> Result<(AgentName, String), AgentError> {
+    // One statement, so that the identity is the one of the key that was presented.
     let row = sqlx::query(
-        "SELECT name, revoked_at FROM agents WHERE auth_kind = 'bearer' AND key_hash = $1",
+        "SELECT i.name, i.revoked_at, i.rule_identity FROM agents a \
+         JOIN agent_identities i ON i.name = a.name \
+         WHERE a.auth_kind = 'bearer' AND a.key_hash = $1",
     )
     .bind(key_hash(presented))
     .fetch_optional(pool)
@@ -600,7 +612,9 @@ pub async fn authenticate(pool: &PgPool, presented: &str) -> Result<AgentName, A
         return Err(AgentError::Revoked);
     }
     let name: String = row.try_get("name")?;
-    AgentName::try_from(name).map_err(|e| AgentError::Db(sqlx::Error::Decode(Box::new(e))))
+    let name =
+        AgentName::try_from(name).map_err(|e| AgentError::Db(sqlx::Error::Decode(Box::new(e))))?;
+    Ok((name, row.try_get("rule_identity")?))
 }
 
 /// The agent that signs with the key of this `fingerprint` (`SHA256:…`), and

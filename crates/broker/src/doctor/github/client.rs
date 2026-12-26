@@ -222,7 +222,7 @@ impl<'a> Github<'a> {
                 // After a server error GitHub may have made a token all the same.
                 let none_made = match &e {
                     AskError::Call(GithubError::Refused(status)) => !status.is_server_error(),
-                    AskError::Call(GithubError::NotFound) => true,
+                    AskError::Call(GithubError::NotFound | GithubError::RateLimited) => true,
                     _ => false,
                 };
                 if !none_made {
@@ -299,7 +299,9 @@ pub(super) fn reason(error: &AskError) -> String {
         AskError::Call(GithubError::Refused(status)) => {
             format!("GitHub answered HTTP {}", status.as_u16())
         }
+        AskError::Call(GithubError::RateLimited) => "GitHub limits the calls for now".to_owned(),
         AskError::Call(GithubError::NotFound) => "GitHub answered HTTP 404".to_owned(),
+        AskError::Call(GithubError::TooLarge) => "GitHub's answer was too large".to_owned(),
         AskError::Call(GithubError::Unreadable) => "GitHub's answer was not understood".to_owned(),
     }
 }
