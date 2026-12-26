@@ -20,7 +20,7 @@ use warden_broker_proto::signing::{SigningKeyError, SigningPublicKey};
 use zeroize::Zeroizing;
 
 use crate::audit::{AuditError, AuditEvent, AuditLog};
-use crate::requests::{Clock as _, SystemClock, begin, note_if_not_applied, record};
+use crate::requests::{Clock as _, SystemClock, begin_recorded, commit_recorded};
 
 /// Prefix of every agent key.
 const KEY_PREFIX: &str = "wdn_";
@@ -182,20 +182,6 @@ pub enum AgentError {
     /// Encoding a fresh key failed.
     #[error("agent key encoding failed: {0}")]
     Encoding(#[source] base64::EncodeSliceError),
-    /// The agent was created but recording that failed, so it was revoked.
-    #[error("agent creation could not be audited, so the agent was revoked: {0}")]
-    Unaudited(#[source] AuditError),
-    /// Recording the creation failed and revoking the agent failed as well.
-    #[error(
-        "agent creation could not be audited ({audit}) and revoking it failed ({revoke}); \
-         revoke it manually"
-    )]
-    UnauditedNotRevoked {
-        /// Why the audit append failed.
-        audit: AuditError,
-        /// Why the revocation failed.
-        revoke: Box<AgentError>,
-    },
 }
 
 /// A freshly generated agent key. Never printed by `Debug`.
@@ -331,49 +317,38 @@ pub async fn add_device_with_reads(
     name: &AgentName,
     reads: &[DeviceRead],
 ) -> Result<(), AgentError> {
-    let transition = format!("device enrolment for {name}");
-    record(
-        audit,
-        vec![AuditEvent::DeviceAdded {
-            agent: name.clone(),
-            reads: reads
-                .iter()
-                .map(|DeviceRead(secret, url)| format!("{secret}={url}"))
-                .collect(),
-        }],
-        &transition,
-    )
-    .await?;
-    let applied = async {
-        let mut tx = begin(pool).await?;
-        let result =
-            sqlx::query("INSERT INTO agents(name, key_hash, created_at) VALUES ($1, $2, $3)")
-                .bind(name.as_str())
-                .bind(format!("device:{name}"))
-                .bind(created_at()?)
-                .execute(&mut *tx)
-                .await;
-        match result {
-            Ok(_) => {}
-            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
-                return Err(AgentError::AlreadyExists);
-            }
-            Err(e) => return Err(e.into()),
+    let events = vec![AuditEvent::DeviceAdded {
+        agent: name.clone(),
+        reads: reads
+            .iter()
+            .map(|DeviceRead(secret, url)| format!("{secret}={url}"))
+            .collect(),
+    }];
+    let mut tx = begin_recorded(audit, pool, &events).await?;
+    let result = sqlx::query("INSERT INTO agents(name, key_hash, created_at) VALUES ($1, $2, $3)")
+        .bind(name.as_str())
+        .bind(format!("device:{name}"))
+        .bind(created_at()?)
+        .execute(&mut *tx)
+        .await;
+    match result {
+        Ok(_) => {}
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+            return Err(AgentError::AlreadyExists);
         }
-        for DeviceRead(secret, url) in reads {
-            sqlx::query("INSERT INTO device_reads(agent, secret, url) VALUES ($1,$2,$3)")
-                .bind(name.as_str())
-                .bind(secret.as_str())
-                .bind(url)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
-        Ok(())
+        Err(e) => return Err(e.into()),
     }
-    .await;
-    note_if_not_applied(audit, &applied, &transition).await;
-    applied
+    for DeviceRead(secret, url) in reads {
+        sqlx::query("INSERT INTO device_reads(agent, secret, url) VALUES ($1,$2,$3)")
+            .bind(name.as_str())
+            .bind(secret.as_str())
+            .bind(url)
+            .execute(&mut *tx)
+            .await?;
+    }
+    commit_recorded(audit, tx, events).await?;
+
+    Ok(())
 }
 
 /// Create an agent and return its key. The key cannot be recovered later.
@@ -383,7 +358,10 @@ pub async fn add_device_with_reads(
 /// [`AgentError::AlreadyExists`] if the name is taken, even by a revoked
 /// agent; [`AgentError::Db`] on database failure; [`AgentError::Random`] if
 /// no randomness is available.
-pub async fn add(pool: &PgPool, name: &AgentName) -> Result<AgentKey, AgentError> {
+async fn insert_bearer(
+    conn: &mut sqlx::PgConnection,
+    name: &AgentName,
+) -> Result<AgentKey, AgentError> {
     let key = AgentKey::generate()?;
     let result = sqlx::query(
         "INSERT INTO agents (name, auth_kind, key_hash, created_at) VALUES ($1, 'bearer', $2, $3)",
@@ -391,7 +369,7 @@ pub async fn add(pool: &PgPool, name: &AgentName) -> Result<AgentKey, AgentError
     .bind(name.as_str())
     .bind(key_hash(key.expose()))
     .bind(created_at()?)
-    .execute(pool)
+    .execute(conn)
     .await;
     match result {
         Ok(_) => Ok(key),
@@ -400,32 +378,35 @@ pub async fn add(pool: &PgPool, name: &AgentName) -> Result<AgentKey, AgentError
     }
 }
 
-/// Create an agent, record [`AuditEvent::AgentAdded`], and return its key.
-/// If the audit entry cannot be written, the agent is revoked at once so no
-/// unaudited credential stays usable.
+/// Create an agent with no audit entry, for tests of something else.
 ///
 /// # Errors
-/// Those of [`add`]; [`AgentError::Unaudited`] if the audit append failed
-/// (the agent is revoked); [`AgentError::UnauditedNotRevoked`] if revoking it
-/// failed too.
+/// Those of [`add_audited`] but [`AgentError::Audit`].
+#[cfg(feature = "testkit")]
+pub async fn add(pool: &PgPool, name: &AgentName) -> Result<AgentKey, AgentError> {
+    insert_bearer(&mut *pool.acquire().await?, name).await
+}
+
+/// Create an agent, recording [`AuditEvent::AgentAdded`] in the same transaction, and
+/// return its key, which leaves here only once both are stored.
+///
+/// # Errors
+/// [`AgentError::AlreadyExists`] if the name is taken, even by a revoked agent;
+/// [`AgentError::Random`] if no randomness is available; [`AgentError::Db`] on database
+/// failure; [`AgentError::Audit`] if the entry was not written, and so no agent was
+/// created. If the database failed during the commit, the agent can exist all the same:
+/// nobody has its key, and its name is taken.
 pub async fn add_audited(
     pool: &PgPool,
     audit: &AuditLog,
     name: &AgentName,
 ) -> Result<AgentKey, AgentError> {
-    let key = add(pool, name).await?;
-    let added = AuditEvent::AgentAdded {
+    let events = vec![AuditEvent::AgentAdded {
         agent: name.clone(),
-    };
-    if let Err(audit_error) = audit.append(added).await {
-        return Err(match revoke(pool, name, SystemClock.now()).await {
-            Ok(()) => AgentError::Unaudited(audit_error),
-            Err(revoke_error) => AgentError::UnauditedNotRevoked {
-                audit: audit_error,
-                revoke: Box::new(revoke_error),
-            },
-        });
-    }
+    }];
+    let mut tx = begin_recorded(audit, pool, &events).await?;
+    let key = insert_bearer(&mut tx, name).await?;
+    commit_recorded(audit, tx, events).await?;
     Ok(key)
 }
 
@@ -487,36 +468,31 @@ pub async fn add_key_audited(
             fingerprint: key.fingerprint().to_owned(),
         },
     ];
-    let transition = format!("creation of agent {name}");
-    record(audit, events, &transition).await?;
-    let applied: Result<(), AgentError> = async {
-        let mut tx = begin(pool).await?;
-        if let Some(owner) = other_key_owner(&mut tx, name, key).await? {
-            return Err(AgentError::KeyInUse(owner));
-        }
-        let inserted = sqlx::query(
-            "INSERT INTO agents (name, auth_kind, public_key, key_fingerprint, created_at) \
-                         VALUES ($1, 'ssh-key', $2, $3, $4)",
-        )
-        .bind(name.as_str())
-        .bind(key.openssh())
-        .bind(key.fingerprint())
-        .bind(created_at()?)
-        .execute(&mut *tx)
-        .await;
-        match inserted {
-            Ok(_) => {}
-            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
-                return Err(AgentError::AlreadyExists);
-            }
-            Err(e) => return Err(e.into()),
-        }
-        tx.commit().await?;
-        Ok(())
+
+    let mut tx = begin_recorded(audit, pool, &events).await?;
+    if let Some(owner) = other_key_owner(&mut tx, name, key).await? {
+        return Err(AgentError::KeyInUse(owner));
     }
+    let inserted = sqlx::query(
+        "INSERT INTO agents (name, auth_kind, public_key, key_fingerprint, created_at) \
+                     VALUES ($1, 'ssh-key', $2, $3, $4)",
+    )
+    .bind(name.as_str())
+    .bind(key.openssh())
+    .bind(key.fingerprint())
+    .bind(created_at()?)
+    .execute(&mut *tx)
     .await;
-    note_if_not_applied(audit, &applied, &transition).await;
-    applied
+    match inserted {
+        Ok(_) => {}
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+            return Err(AgentError::AlreadyExists);
+        }
+        Err(e) => return Err(e.into()),
+    }
+    commit_recorded(audit, tx, events).await?;
+
+    Ok(())
 }
 
 /// Switch an existing agent to signing with `key`, recording
@@ -544,26 +520,22 @@ pub async fn set_key_audited(
         agent: name.clone(),
         fingerprint: key.fingerprint().to_owned(),
     };
-    let transition = format!("key change of agent {name}");
-    record(audit, vec![event], &transition).await?;
-    let applied: Result<(), AgentError> = async {
-        let mut tx = begin(pool).await?;
-        check_can_set_key(&mut tx, name, key).await?;
-        sqlx::query(
-            "UPDATE agents SET auth_kind = 'ssh-key', key_hash = NULL, public_key = $1, \
-                         key_fingerprint = $2 WHERE name = $3",
-        )
-        .bind(key.openssh())
-        .bind(key.fingerprint())
-        .bind(name.as_str())
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-    .await;
-    note_if_not_applied(audit, &applied, &transition).await;
-    applied
+
+    let events = vec![event];
+    let mut tx = begin_recorded(audit, pool, &events).await?;
+    check_can_set_key(&mut tx, name, key).await?;
+    sqlx::query(
+        "UPDATE agents SET auth_kind = 'ssh-key', key_hash = NULL, public_key = $1, \
+                     key_fingerprint = $2 WHERE name = $3",
+    )
+    .bind(key.openssh())
+    .bind(key.fingerprint())
+    .bind(name.as_str())
+    .execute(&mut *tx)
+    .await?;
+    commit_recorded(audit, tx, events).await?;
+
+    Ok(())
 }
 
 /// Refuse switching agent `name` to `key` if it does not exist or is revoked, or

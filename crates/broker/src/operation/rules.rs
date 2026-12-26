@@ -92,26 +92,16 @@ impl Ledger<'_> {
             "authorized rule {} {signature} until {ends} uses {}",
             id, choice.uses
         );
-        sqlx::query("UPDATE proxy_operations SET phase='approving',changed=$1,passkey_id=$2 WHERE operation=$3")
-            .bind(now).bind(&key).bind(op.scope().operation.as_str()).execute(&mut *tx).await?;
-        self.record(tx, event(op, &outcome, Some(key)), now, true)
-            .await?;
-
-        // Publish the source operation and rule together only after audit.
-        // An interrupted reservation is inert and cannot outlast the
-        // original five-minute operation window.
-        let mut tx = begin(&self.0.pool).await?;
-        self.check(&mut tx, op, "approving").await?;
+        // The source operation, the rule and their entry are published as one.
         sqlx::query("UPDATE proxy_rules SET published=true WHERE id=$1")
             .bind(id.as_str())
             .execute(&mut *tx)
             .await?;
-        sqlx::query("UPDATE proxy_operations SET phase='approved',rule_id=$1 WHERE operation=$2")
-            .bind(id.as_str())
-            .bind(op.scope().operation.as_str())
-            .execute(&mut *tx)
+        sqlx::query("UPDATE proxy_operations SET phase='approved',changed=$1,passkey_id=$2,rule_id=$3 WHERE operation=$4")
+            .bind(now).bind(&key).bind(id.as_str()).bind(op.scope().operation.as_str())
+            .execute(&mut *tx).await?;
+        self.record(tx, event(op, &outcome, Some(key)), now, true)
             .await?;
-        tx.commit().await?;
         Ok(true)
     }
 
@@ -134,7 +124,7 @@ impl Ledger<'_> {
             .bind(&id)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("UPDATE proxy_operations SET phase='approving',passkey_id=$1,rule_id=$2,changed=$3 WHERE operation=$4")
+        sqlx::query("UPDATE proxy_operations SET phase='approved',passkey_id=$1,rule_id=$2,changed=$3 WHERE operation=$4")
             .bind(&key).bind(&id).bind(now).bind(op.scope().operation.as_str()).execute(&mut *tx).await?;
         self.record(
             tx,
@@ -143,7 +133,7 @@ impl Ledger<'_> {
             true,
         )
         .await?;
-        self.advance(op, "approving", "approved", None).await?;
+
         Ok(true)
     }
 

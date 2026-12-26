@@ -37,7 +37,7 @@ use warden_broker_proto::DelegateName;
 
 use crate::agents::key_hash;
 use crate::audit::{AuditError, AuditEvent, AuditLog};
-use crate::requests::{RequestError, begin, note_if_not_applied, record};
+use crate::requests::{RequestError, begin, begin_recorded, commit_recorded};
 use crate::requests::{StoredEntries, revocation::commit_with_entries};
 
 /// Prefix of every delegate token.
@@ -120,25 +120,27 @@ pub async fn add_audited(
     let added = AuditEvent::DelegateAdded {
         delegate: name.clone(),
     };
-    let transition = format!("enrollment of delegate {name}");
-    record(audit, vec![added], &transition)
+
+    let events = vec![added];
+    let mut tx = begin_recorded(audit, pool, &events)
         .await
         .map_err(DelegateError::Unaudited)?;
     let inserted = sqlx::query("INSERT INTO delegates (name, digest, created) VALUES ($1, $2, $3)")
         .bind(name.as_str())
         .bind(digest)
         .bind(now)
-        .execute(pool)
+        .execute(&mut *tx)
         .await;
-    let applied = match inserted {
-        Ok(_) => Ok(()),
+    match inserted {
+        Ok(_) => {}
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
-            Err(DelegateError::AlreadyExists)
+            return Err(DelegateError::AlreadyExists);
         }
-        Err(e) => Err(e.into()),
-    };
-    note_if_not_applied(audit, &applied, &transition).await;
-    applied
+        Err(e) => return Err(e.into()),
+    }
+    commit_recorded(audit, tx, events)
+        .await
+        .map_err(DelegateError::Unaudited)
 }
 
 /// The active delegate holding `presented`.

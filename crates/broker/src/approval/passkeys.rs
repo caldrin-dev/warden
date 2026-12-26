@@ -25,7 +25,7 @@ use webauthn_rs::prelude::{
 
 use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::json_fault::JsonFault;
-use crate::requests::{CLOCK_WRONG, Choice, Clock, begin, note_if_not_applied, record};
+use crate::requests::{CLOCK_WRONG, Choice, Clock, begin, begin_recorded, commit_recorded};
 
 /// How long a begun ceremony may be finished, in seconds.
 pub const CEREMONY_TTL_SECS: i64 = 120;
@@ -293,26 +293,21 @@ impl Passkeys {
             .map(|b| char::from(BASE32[usize::from(b % 32)]))
             .collect();
         let expires_at = now + ENROLLMENT_TTL_SECS;
-        let transition = "creation of an enrollment code";
+
         let created = AuditEvent::EnrollmentCodeCreated { expires_at };
-        record(&self.audit, vec![created], transition).await?;
-        let applied: Result<(), PasskeyError> = async {
-            let mut tx = begin(&self.pool).await?;
-            sqlx::query("DELETE FROM enrollment_codes WHERE expires_at <= $1")
-                .bind(now)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("INSERT INTO enrollment_codes (code_hash, expires_at) VALUES ($1, $2)")
-                .bind(code_hash(&code))
-                .bind(expires_at)
-                .execute(&mut *tx)
-                .await?;
-            tx.commit().await?;
-            Ok(())
-        }
-        .await;
-        note_if_not_applied(&self.audit, &applied, transition).await;
-        applied?;
+        let events = vec![created];
+        let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
+        sqlx::query("DELETE FROM enrollment_codes WHERE expires_at <= $1")
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO enrollment_codes (code_hash, expires_at) VALUES ($1, $2)")
+            .bind(code_hash(&code))
+            .bind(expires_at)
+            .execute(&mut *tx)
+            .await?;
+        commit_recorded(&self.audit, tx, events).await?;
+
         Ok(code)
     }
 
@@ -392,40 +387,35 @@ impl Passkeys {
             return Err(PasskeyError::AlreadyEnrolled);
         }
         let credential = serde_json::to_string(&passkey)?;
-        let transition = format!("enrollment of passkey {id}");
+
         let enrolled = AuditEvent::PasskeyEnrolled {
             passkey_id: id.clone(),
         };
-        record(&self.audit, vec![enrolled], &transition).await?;
-        let applied: Result<(), PasskeyError> = async {
-            let mut tx = begin(&self.pool).await?;
-            let existing = sqlx::query("SELECT id, credential FROM passkeys")
-                .fetch_all(&mut *tx)
-                .await?;
-            for row in &existing {
-                let stored = read_credential(row.try_get("id")?, row.try_get("credential")?)?;
-                if stored.cred_id() == passkey.cred_id() {
-                    return Err(PasskeyError::AlreadyEnrolled);
-                }
-            }
-            // The counter column mirrors the one inside the credential from the
-            // start (normally 0 at registration).
-            sqlx::query(
-                "INSERT INTO passkeys (id, label, credential, created_at, counter) \
-                                 VALUES ($1, $2, $3, $4, COALESCE(json_extract($3, '$.cred.counter')::bigint, 0))",
-            )
-            .bind(&id)
-            .bind(&label)
-            .bind(&credential)
-            .bind(self.clock.now())
-            .execute(&mut *tx)
+        let events = vec![enrolled];
+        let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
+        let existing = sqlx::query("SELECT id, credential FROM passkeys")
+            .fetch_all(&mut *tx)
             .await?;
-            tx.commit().await?;
-            Ok(())
+        for row in &existing {
+            let stored = read_credential(row.try_get("id")?, row.try_get("credential")?)?;
+            if stored.cred_id() == passkey.cred_id() {
+                return Err(PasskeyError::AlreadyEnrolled);
+            }
         }
-        .await;
-        note_if_not_applied(&self.audit, &applied, &transition).await;
-        applied?;
+        // The counter column mirrors the one inside the credential from the
+        // start (normally 0 at registration).
+        sqlx::query(
+            "INSERT INTO passkeys (id, label, credential, created_at, counter) \
+                             VALUES ($1, $2, $3, $4, COALESCE(json_extract($3, '$.cred.counter')::bigint, 0))",
+        )
+        .bind(&id)
+        .bind(&label)
+        .bind(&credential)
+        .bind(self.clock.now())
+        .execute(&mut *tx)
+        .await?;
+        commit_recorded(&self.audit, tx, events).await?;
+
         Ok(id)
     }
 
@@ -763,26 +753,22 @@ pub async fn remove(pool: &PgPool, audit: &AuditLog, id: &str) -> Result<(), Pas
     if exists.is_none() {
         return Err(PasskeyError::NotFound);
     }
-    let transition = format!("removal of passkey {id}");
+
     let removed = AuditEvent::PasskeyRemoved {
         passkey_id: id.to_owned(),
     };
-    record(audit, vec![removed], &transition).await?;
-    let applied: Result<(), PasskeyError> = async {
-        let mut tx = begin(pool).await?;
-        let deleted = sqlx::query("DELETE FROM passkeys WHERE id = $1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        if deleted.rows_affected() == 0 {
-            return Err(PasskeyError::NotFound);
-        }
-        tx.commit().await?;
-        Ok(())
+    let events = vec![removed];
+    let mut tx = begin_recorded(audit, pool, &events).await?;
+    let deleted = sqlx::query("DELETE FROM passkeys WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    if deleted.rows_affected() == 0 {
+        return Err(PasskeyError::NotFound);
     }
-    .await;
-    note_if_not_applied(audit, &applied, &transition).await;
-    applied
+    commit_recorded(audit, tx, events).await?;
+
+    Ok(())
 }
 
 /// Codes are compared case-insensitively, ignoring spaces and dashes.

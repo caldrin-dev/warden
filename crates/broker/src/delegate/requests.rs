@@ -9,14 +9,14 @@ use super::{
 use crate::{
     AppState,
     audit::AuditEvent,
-    requests::{Clock, begin, revocation::commit_with_entries},
+    requests::{Clock, begin, commit_recorded, revocation::commit_with_entries},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use sqlx::{Postgres, Row as _, Transaction, postgres::PgRow};
+use sqlx::{Row as _, postgres::PgRow};
 use warden_broker_proto::DelegateName;
 
-type Tx = Transaction<'static, Postgres>;
+type Tx = crate::requests::WriteTx;
 
 #[derive(Serialize)]
 pub(super) struct Entry {
@@ -245,8 +245,7 @@ pub(super) async fn create(
         .bind(name.as_str()).bind(&i.nonce).bind(&i.generation).bind(revision).bind(raw).bind(&fingerprint)
         .bind(destination).bind(i.expires).bind(now).bind(now).execute(&mut *tx).await?;
     if created.rows_affected() == 1 {
-        commit_with_entries(tx, vec![i.event(name, "request")], now).await?;
-        state.requests.flush_waiting_entries().await;
+        commit_recorded(&state.audit, tx, vec![i.event(name, "request")]).await?;
     } else {
         tx.rollback().await?;
     }
@@ -288,10 +287,6 @@ pub(super) async fn decide(
     }
     if d.choice == Choice::Approve {
         entry.verify(state, name).await?;
-        state
-            .audit
-            .append(entry.intent.event(name, "approve_attempt"))
-            .await?;
     }
     let mut tx = begin(&state.pool).await?;
     let now = state.clock.now();
@@ -301,7 +296,10 @@ pub(super) async fn decide(
     let changed=sqlx::query("UPDATE native_requests SET state=$1,changed=$2 WHERE delegate=$3 AND nonce=$4 AND fingerprint=$5 AND
             (state='pending' OR ($6 IN ('revoked','canceled') AND state IN ('approved','consumed')))")
         .bind(target).bind(now).bind(name.as_str()).bind(id).bind(&d.fingerprint).bind(target).execute(&mut *tx).await?;
-    if changed.rows_affected() == 1 {
+    if changed.rows_affected() == 1 && d.choice == Choice::Approve {
+        let events = ["approve_attempt", target].map(|outcome| entry.intent.event(name, outcome));
+        commit_recorded(&state.audit, tx, events.into()).await?;
+    } else if changed.rows_affected() == 1 {
         commit_with_entries(tx, vec![entry.intent.event(name, target)], now).await?;
         state.requests.flush_waiting_entries().await;
     } else {
@@ -391,12 +389,9 @@ pub(super) async fn consume(
     if changed.rows_affected() != 1 {
         return Err(Failure::Conflict);
     }
-    commit_with_entries(tx, vec![e.intent.event(name, "consumed")], now).await?;
-    state.requests.flush_waiting_entries().await;
-    state
-        .audit
-        .append(e.intent.event(name, "use_attempt"))
-        .await?;
+    // On record before the dispatch, whose end gets an entry of its own.
+    let events = ["consumed", "use_attempt"].map(|outcome| e.intent.event(name, outcome));
+    commit_recorded(&state.audit, tx, events.into()).await?;
     Ok(())
 }
 

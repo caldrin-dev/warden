@@ -198,7 +198,7 @@ async fn replacing_offline_policy_requires_a_new_generation_but_allows_closure()
 }
 
 #[tokio::test]
-async fn a_claimed_audit_record_cannot_activate_or_extend_a_generation() {
+async fn a_refused_audit_record_cannot_activate_or_extend_a_generation() {
     let (broker, key, body) = fixture().await;
     let mut renewal = body.clone();
     renewal["generation"] = json!(Id::random());
@@ -207,19 +207,24 @@ async fn a_claimed_audit_record_cannot_activate_or_extend_a_generation() {
         StatusCode::OK
     );
     broker.clock.advance(60);
-    sqlx::query("ALTER TABLE unwritten_audit ALTER COLUMN claim SET DEFAULT 'other', ALTER COLUMN claimed_at SET DEFAULT 1800000000")
-        .execute(&broker.state().pool).await.unwrap();
-    for (registration, expected) in [(&body, 0), (&renewal, TEST_START + 900)] {
+    warden_broker::testkit::break_audit_log(&broker.state().pool).await;
+    let held = Some((TEST_START + 900, TEST_START + 900));
+    for (registration, expected) in [(&body, None), (&renewal, held)] {
         assert_eq!(
             post(&broker, &key, REGISTER, registration).await.status,
             StatusCode::SERVICE_UNAVAILABLE
         );
-        let deadline: i64 =
-            sqlx::query_scalar("SELECT confirmed_before FROM proxy_launches WHERE generation=$1")
-                .bind(registration["generation"].as_str().unwrap())
-                .fetch_one(&broker.state().pool)
-                .await
-                .unwrap();
-        assert_eq!(deadline, expected);
+        let deadlines: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT confirmed_before,end_before FROM proxy_launches WHERE generation=$1",
+        )
+        .bind(registration["generation"].as_str().unwrap())
+        .fetch_optional(&broker.state().pool)
+        .await
+        .unwrap();
+        assert_eq!(deadlines, expected);
     }
+    assert_eq!(
+        broker.audit_events("proxy_launch_registered").await.len(),
+        1
+    );
 }

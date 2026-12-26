@@ -16,7 +16,7 @@ use super::github_permissions::{
     InstallationCheck, StoredPermissions, left_out_of_default, refused_extras,
 };
 use super::revocation::commit_with_entries;
-use super::{RequestError, Requests, begin, over_by, parse};
+use super::{RequestError, Requests, begin, begin_recorded, commit_recorded, over_by, parse};
 use crate::audit::AuditEvent;
 use crate::github_app::{self, MintError, ResolvedRepository};
 
@@ -427,15 +427,21 @@ impl Requests {
         id: &Id,
         resolution: Resolution,
     ) -> Result<Resolution, RequestError> {
-        self.audit.append(resolution_event(id, &resolution)).await?;
-        // The first render's answer wins when two race.
-        sqlx::query(
+        let events = vec![resolution_event(id, &resolution)];
+        let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
+        // The first render's answer wins when two race, and only that one is recorded.
+        let stored = sqlx::query(
             "INSERT INTO github_repositories (request_id, resolution) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         )
         .bind(id.as_str())
         .bind(serde_json::to_string(&resolution)?)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        if stored.rows_affected() == 1 {
+            commit_recorded(&self.audit, tx, events).await?;
+        } else {
+            tx.rollback().await?;
+        }
         self.stored_resolution(id).await?.ok_or_else(|| {
             RequestError::Corrupt("the stored repositories of a request vanished".to_owned())
         })

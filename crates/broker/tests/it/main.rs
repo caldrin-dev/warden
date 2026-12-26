@@ -93,6 +93,8 @@ mod proxy;
 #[cfg(test)]
 mod proxy_ended_calls;
 #[cfg(test)]
+mod recorded_together;
+#[cfg(test)]
 mod relay;
 #[cfg(test)]
 mod release;

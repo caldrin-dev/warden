@@ -4,7 +4,7 @@
 //!
 //! Nothing GitHub said is quoted in an error here either.
 
-use sqlx::{Postgres, Row as _, Transaction};
+use sqlx::Row as _;
 use warden_broker_proto::release::{ReleaseGrant, ReleaseTag, RepoName};
 use warden_broker_proto::{Access, AgentName, GrantAccess, Id};
 
@@ -49,7 +49,7 @@ impl ReleaseProgress {
 /// Start tracking the steps of release grant `grant`, in the transaction that
 /// stores the grant, so a grant never exists without its row.
 pub(super) async fn insert_steps(
-    tx: &mut Transaction<'static, Postgres>,
+    tx: &mut crate::requests::WriteTx,
     grant: &Id,
 ) -> Result<(), sqlx::Error> {
     sqlx::query("INSERT INTO release_steps (grant_id) VALUES ($1)")
@@ -67,7 +67,7 @@ pub(super) async fn insert_steps(
 /// # Errors
 /// [`RequestError::Rejected`] when they are not; storage failures.
 pub(super) async fn end_replaced(
-    tx: &mut Transaction<'static, Postgres>,
+    tx: &mut crate::requests::WriteTx,
     agent: &AgentName,
     kept: &Id,
     new: &ReleaseGrant,

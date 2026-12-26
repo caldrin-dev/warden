@@ -9,8 +9,8 @@ use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Id, Pen
 use super::decide::NotPending;
 use super::transition::detached;
 use super::{
-    AuditOutcome, Destination, RequestError, Requests, approval_token, begin, note_if_not_applied,
-    over_by, parse, record, sha256_hex,
+    AuditOutcome, Destination, RequestError, Requests, approval_token, begin, begin_recorded,
+    commit_recorded, over_by, parse, sha256_hex,
 };
 use crate::audit::AuditEvent;
 
@@ -254,30 +254,25 @@ impl Requests {
         .fetch_optional(&self.pool)
         .await?
         .ok_or(RequestError::NotFound)?;
-        let transition = format!("replacement of the approval link of request {id}");
+
         let replaced = AuditEvent::ApprovalLinkReplaced { id: id.clone() };
-        record(&self.audit, vec![replaced], &transition).await?;
-        let applied: Result<(), RequestError> = async {
-            let mut tx = begin(&self.pool).await?;
-            // The time again: writing the log may have taken long.
-            let updated = sqlx::query(
-                "UPDATE requests SET approval_token_hash = $1 \
-                                 WHERE id = $2 AND status = 'pending' AND expires_at > $3",
-            )
-            .bind(sha256_hex(&token))
-            .bind(id.as_str())
-            .bind(self.clock.now())
-            .execute(&mut *tx)
-            .await?;
-            if updated.rows_affected() == 0 {
-                return Err(RequestError::NotFound);
-            }
-            tx.commit().await?;
-            Ok(())
+        let events = vec![replaced];
+        let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
+        // The time again: waiting for the lock may have taken long.
+        let updated = sqlx::query(
+            "UPDATE requests SET approval_token_hash = $1 \
+                             WHERE id = $2 AND status = 'pending' AND expires_at > $3",
+        )
+        .bind(sha256_hex(&token))
+        .bind(id.as_str())
+        .bind(self.clock.now())
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Err(RequestError::NotFound);
         }
-        .await;
-        note_if_not_applied(&self.audit, &applied, &transition).await;
-        applied?;
+        commit_recorded(&self.audit, tx, events).await?;
+
         Ok(link)
     }
 

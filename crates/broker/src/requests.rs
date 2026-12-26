@@ -47,8 +47,10 @@ pub use self::revocation::write_entries_within;
 pub use self::revocation::{
     AuditOutcome, EntriesWritten, StoredEntries, unwritten_entries, write_entries,
 };
+#[cfg(feature = "testkit")]
+pub(crate) use self::transition::lock_writes;
 pub(crate) use self::transition::{
-    LOCK_WAIT, begin, detached, lock_writes, note_if_not_applied, record,
+    LOCK_WAIT, WriteTx, begin, begin_recorded, commit_recorded, detached,
 };
 
 mod audit_notices;
@@ -432,9 +434,9 @@ pub struct Requests {
     /// Longest a change waits for its entries to be written: [`revocation::WRITE_WAIT`],
     /// which only a test can change.
     write_wait: Arc<tokio::sync::RwLock<std::time::Duration>>,
-    /// Held from checking a change that gives access until it is applied. Its entry
-    /// is written in between, outside any transaction, and without this two racing
-    /// changes would both pass the check and both be recorded.
+    /// Held from checking a change that gives access until it has committed. The change
+    /// checks again in its transaction, and without this the loser of two racing ones
+    /// would be told that it was contended instead of why it is refused.
     recorded_change: Arc<tokio::sync::Mutex<()>>,
     /// Held while the rules are cut to what the GitHub permission file allows, so that
     /// each pass sees what the one before it did. Never held while the log is written.

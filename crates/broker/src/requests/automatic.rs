@@ -15,7 +15,7 @@ use super::grants::revoke_request_of;
 use super::revocation::{StoredEntries, commit_with_entries};
 use super::transition::detached;
 use super::{
-    AuditOutcome, RequestError, Requests, begin, note_if_not_applied, over_by, parse, record,
+    AuditOutcome, RequestError, Requests, begin, begin_recorded, commit_recorded, over_by, parse,
     sha256_hex,
 };
 use crate::audit::AuditEvent;
@@ -262,29 +262,20 @@ impl Requests {
     ) -> Result<(), RequestError> {
         let _change = self.recorded_change.lock().await;
         let prepared = PreparedRules::new(plan, passkey_id)?;
-        let transition = "enabling automatic approval rules";
-        record(&self.audit, prepared.events().collect(), transition).await?;
-        let applied: Result<_, RequestError> = async {
-            self.check_file_plan(plan).await?;
-            let mut tx = begin(&self.pool).await?;
-            let now = self.clock.now();
-            check_plan(&mut tx, plan, now).await?;
-            let mut revocations = Vec::new();
-            let affected = match &plan.replacement {
-                Some(previous) => {
-                    end_rule_grants(&mut tx, &previous.id, now, &mut revocations).await?
-                }
-                None => Vec::new(),
-            };
-            prepared.store(&mut tx, now).await?;
-            let entries = commit_with_entries(tx, revocations, now).await?;
-            Ok((affected, entries))
-        }
-        .await;
-        note_if_not_applied(&self.audit, &applied, transition).await;
-        let (affected, entries) = applied?;
+
+        let mut events: Vec<AuditEvent> = prepared.events().collect();
+        // Reads the secret backend, so before the transaction, which checks the plan again.
+        self.check_file_plan(plan).await?;
+        let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
+        let now = self.clock.now();
+        check_plan(&mut tx, plan, now).await?;
+        let affected = match &plan.replacement {
+            Some(previous) => end_rule_grants(&mut tx, &previous.id, now, &mut events).await?,
+            None => Vec::new(),
+        };
+        prepared.store(&mut tx, now).await?;
+        commit_recorded(&self.audit, tx, events).await?;
         self.end_rule_activity(affected);
-        self.settle_entries(&entries).await;
         Ok(())
     }
 

@@ -54,14 +54,14 @@ where
 /// A connection that is closed when this is dropped, unless it was given back to its pool:
 /// whoever gives up on it does not know what it is in the middle of. Once it is closed, the
 /// database rolls back and lets go of the write lock.
-pub(super) struct Checkout {
+pub(crate) struct Checkout {
     conn: PoolConnection<Postgres>,
     is_idle: bool,
 }
 
 impl Checkout {
     /// Take a connection of `pool`, waiting for it as long as a write transaction does.
-    pub(super) async fn new(pool: &PgPool) -> Result<Self, AuditError> {
+    pub(crate) async fn new(pool: &PgPool) -> Result<Self, sqlx::Error> {
         let conn = tokio::time::timeout(LOCK_WAIT, pool.acquire())
             .await
             .map_err(|_| sqlx::Error::PoolTimedOut)??;
@@ -73,7 +73,7 @@ impl Checkout {
 
     /// Return the connection to its pool. Its transaction must have ended, and the database
     /// have said so.
-    pub(super) fn give_back(mut self) {
+    pub(crate) fn give_back(mut self) {
         self.is_idle = true;
     }
 }

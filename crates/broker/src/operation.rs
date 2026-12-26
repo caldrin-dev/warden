@@ -8,9 +8,9 @@ use crate::{
     AppState,
     approval::passkeys::PasskeyError,
     audit::AuditEvent,
-    requests::{AuditOutcome, FAR_FUTURE, begin, revocation::commit_with_entries},
+    requests::{FAR_FUTURE, begin, commit_recorded, revocation::commit_with_entries},
 };
-use sqlx::{PgConnection, Postgres, Row as _, Transaction};
+use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::{
     Id,
     operation::{Operation, Principal, Request, Scope},
@@ -22,7 +22,7 @@ pub mod nomad;
 pub(crate) mod rules;
 pub use dispatch::{Dispatch, Guard};
 
-type Tx = Transaction<'static, Postgres>;
+type Tx = crate::requests::WriteTx;
 
 /// A consumed operation stays uncertain after an interrupted send. Only a
 /// confirmed upstream response can move it to completed.
@@ -116,17 +116,17 @@ impl<'a> Ledger<'a> {
         now: i64,
         granting: bool,
     ) -> Result<(), Error> {
-        let entries = commit_with_entries(tx, vec![change], now)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        // Revocation must never depend on a responsive audit volume. A send must.
-        if granting
-            && (self.0.requests.settle_entries(&entries).await != AuditOutcome::Recorded
-                || self.0.requests.outcome_of(&entries).await != AuditOutcome::Recorded)
-        {
-            return Err(Error::Unavailable);
+        // Revocation must never depend on a responsive audit log. A send must.
+        if granting {
+            commit_recorded(&self.0.audit, tx, vec![change])
+                .await
+                .map_err(|_| Error::Unavailable)
+        } else {
+            commit_with_entries(tx, vec![change], now)
+                .await
+                .map(drop)
+                .map_err(|_| Error::Unavailable)
         }
-        Ok(())
     }
 
     /// Create a pending operation from trusted launch and policy state.
@@ -291,7 +291,7 @@ impl<'a> Ledger<'a> {
         let now = self.now()?;
         let key: String = sqlx::query_scalar(
             "UPDATE proxy_operations child
-            SET phase='approving',changed=$1,passkey_id=parent.passkey_id,parent=parent.operation,rule_id=parent.rule_id
+            SET phase='approved',changed=$1,passkey_id=parent.passkey_id,parent=parent.operation,rule_id=parent.rule_id
             FROM proxy_operations parent
             WHERE child.operation=$2 AND child.phase='pending' AND NOT child.stopped
             AND parent.operation=$3 AND parent.phase='completed' AND NOT parent.stopped
@@ -306,7 +306,7 @@ impl<'a> Ledger<'a> {
         let outcome = format!("deployment-approved/{}", step.root().digest());
         self.record(tx, event(op, &outcome, Some(key)), now, true)
             .await?;
-        self.advance(op, "approving", "approved", None).await
+        Ok(())
     }
 
     /// Start an owner ceremony for the exact operation reviewed.
@@ -335,11 +335,8 @@ impl<'a> Ledger<'a> {
             .passkeys
             .finish_operation(id, &op.digest(), credential)
             .await?;
-        // Never publish spendable authority until the passkey decision is
-        // durable in the independent audit log. A crash leaves it inert.
-        self.advance(op, "pending", "approving", Some(passkey))
-            .await?;
-        self.advance(op, "approving", "approved", None).await
+        // The passkey decision and its audit entry are one commit.
+        self.advance(op, "pending", "approved", Some(passkey)).await
     }
 
     async fn advance(
@@ -366,12 +363,7 @@ impl<'a> Ledger<'a> {
         if updated.rows_affected() != 1 {
             return Err(Error::Refused);
         }
-        if to == "approved" {
-            tx.commit().await?;
-            return Ok(());
-        }
-        let outcome = if to == "approving" { "approved" } else { to };
-        self.record(tx, event(op, outcome, key), now, to != "completed")
+        self.record(tx, event(op, to, key), now, to != "completed")
             .await
     }
 

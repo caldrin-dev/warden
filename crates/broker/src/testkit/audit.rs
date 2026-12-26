@@ -120,7 +120,9 @@ pub async fn repair_audit_log(pool: &PgPool) {
 /// # Panics
 /// If the lock cannot be taken.
 pub async fn hold_write_lock(pool: &PgPool) -> Transaction<'static, Postgres> {
-    crate::requests::begin(pool)
+    let mut tx = pool.begin().await.expect("start a transaction");
+    crate::requests::lock_writes(&mut tx)
         .await
-        .expect("take the write lock")
+        .expect("take the write lock");
+    tx
 }

@@ -20,8 +20,8 @@ use crate::requests::insert::check_key_unbound;
 use crate::requests::renewal::{refuse_unapproved, refuse_unreadable};
 use crate::requests::transition::detached;
 use crate::requests::{
-    Destination, PendingView, RequestError, Requests, begin, github_extras_of,
-    github_permissions_of, limits, note_if_not_applied, record, stored_view,
+    Destination, PendingView, RequestError, Requests, begin_recorded, commit_recorded,
+    github_extras_of, github_permissions_of, limits, stored_view,
 };
 use crate::ssh_ca;
 
@@ -347,7 +347,7 @@ impl Requests {
         let reused = matches!(live, Live::Equivalent(_));
         let fp = fingerprint(&snapshot.agent, requested);
         let granted = grant_window(&grant)?;
-        let transition = format!("automatic approval of request {id}");
+
         let mut events = vec![AuditEvent::RequestCreated {
             id: id.clone(),
             agent: snapshot.agent.clone(),
@@ -382,55 +382,51 @@ impl Requests {
                 not_after: grant.not_after,
             });
         }
-        record(&self.audit, events, &transition).await?;
-        let applied = async {
-            if candidate.file_managed {
-                self.sync_github_file().await?;
-            }
-            let mut tx = begin(&self.pool).await?;
-            let now = self.clock.now();
-            if !candidate.current(&mut tx, requested, checked, now).await?
-                || now < at
-                || grant.not_after <= now
-                || candidate.live(&mut tx, now).await? != live
-            {
-                return Err(RequestError::Contended);
-            }
-            limits::check(
-                &mut tx,
-                &self.limits,
-                &snapshot.agent,
-                limits::Asker::Agent(checked.place),
-                &checked.dedupe_key,
-                now,
-            )
-            .await?;
-            limits::give_up(&mut tx, &snapshot.agent, checked.place).await?;
-            let decision = Decision {
-                response: CreatedResponse {
-                    id,
-                    fingerprint: fp,
-                    created: Some(!reused),
-                    automatic: Some(if reused {
-                        AutomaticApproval::Reused
-                    } else {
-                        AutomaticApproval::Granted
-                    }),
-                },
-                grant,
-                window: granted,
-            };
-            store_decision(&mut tx, requested, checked, candidate, &decision, now).await?;
-            if !reused && checked.release.is_some() {
-                crate::requests::release_approval::insert_steps(&mut tx, &decision.grant.grant_id)
-                    .await?;
-            }
-            tx.commit().await?;
-            Ok(decision.response)
+
+        if candidate.file_managed {
+            self.sync_github_file().await?;
         }
-        .await;
-        note_if_not_applied(&self.audit, &applied, &transition).await;
-        applied.map(Some)
+        let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
+        let now = self.clock.now();
+        if !candidate.current(&mut tx, requested, checked, now).await?
+            || now < at
+            || grant.not_after <= now
+            || candidate.live(&mut tx, now).await? != live
+        {
+            return Err(RequestError::Contended);
+        }
+        limits::check(
+            &mut tx,
+            &self.limits,
+            &snapshot.agent,
+            limits::Asker::Agent(checked.place),
+            &checked.dedupe_key,
+            now,
+        )
+        .await?;
+        limits::give_up(&mut tx, &snapshot.agent, checked.place).await?;
+        let decision = Decision {
+            response: CreatedResponse {
+                id,
+                fingerprint: fp,
+                created: Some(!reused),
+                automatic: Some(if reused {
+                    AutomaticApproval::Reused
+                } else {
+                    AutomaticApproval::Granted
+                }),
+            },
+            grant,
+            window: granted,
+        };
+        store_decision(&mut tx, requested, checked, candidate, &decision, now).await?;
+        if !reused && checked.release.is_some() {
+            crate::requests::release_approval::insert_steps(&mut tx, &decision.grant.grant_id)
+                .await?;
+        }
+        commit_recorded(&self.audit, tx, events).await?;
+
+        Ok(Some(decision.response))
     }
 }
 

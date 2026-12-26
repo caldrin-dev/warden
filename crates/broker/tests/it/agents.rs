@@ -372,7 +372,7 @@ async fn add_audited_records_agent_added() {
 }
 
 #[tokio::test]
-async fn add_audited_revokes_agent_when_audit_fails() {
+async fn add_audited_makes_no_agent_when_audit_fails() {
     let dir = tempfile::tempdir().unwrap();
     let pool = pool(&dir).await;
 
@@ -383,13 +383,9 @@ async fn add_audited_revokes_agent_when_audit_fails() {
     let err = agents::add_audited(&pool, &audit, &name("bot"))
         .await
         .unwrap_err();
-    assert!(matches!(err, AgentError::Unaudited(_)), "{err:?}");
+    assert!(matches!(err, AgentError::Audit(_)), "{err:?}");
     let listed = agents::list(&pool).await.unwrap();
-    assert_eq!(listed.len(), 1);
-    assert!(
-        listed[0].revoked_at.is_some(),
-        "unaudited agent left active"
-    );
+    assert_eq!(listed, []);
 }
 
 const ED25519: &str =

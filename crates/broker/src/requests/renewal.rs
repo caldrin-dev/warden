@@ -7,9 +7,9 @@
 //! They last days, so the owner hears before one ends, and renews it from the grants
 //! page with one passkey approval.
 
+use sqlx::PgConnection;
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
-use sqlx::{PgConnection, Postgres, Transaction};
 use url::Url;
 use warden_broker_proto::github_permissions::Permission;
 use warden_broker_proto::github_token::GrantScope;
@@ -239,7 +239,7 @@ pub(super) fn refuse_unapproved(row: &PgRow, agent: &AgentName) -> Result<(), Re
 /// # Errors
 /// [`RequestError::Rejected`] when they are not; storage failures.
 pub(super) async fn end_renewed(
-    tx: &mut Transaction<'static, Postgres>,
+    tx: &mut crate::requests::WriteTx,
     agent: &AgentName,
     kept: &Id,
     kind: &str,

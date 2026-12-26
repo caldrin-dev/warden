@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{Connection as _, PgConnection, PgPool};
-use tokio::sync::Mutex;
+use sqlx::{PgConnection, PgPool};
+use tokio::sync::{Mutex, RwLock as ChangeLock};
 
-use crate::requests::{Clock, LOCK_WAIT, SystemClock, lock_writes};
+use crate::requests::{Clock, SystemClock, WriteTx, begin};
 
 mod accept;
 mod check;
@@ -28,7 +28,8 @@ mod limits;
 #[cfg(feature = "testkit")]
 mod stall;
 
-use self::limits::{Checkout, STATEMENT_WAIT, limit_statements, within};
+pub(crate) use self::limits::Checkout;
+use self::limits::{STATEMENT_WAIT, limit_statements, within};
 
 pub use self::accept::last_recorded;
 pub use self::check::{export, verify};
@@ -242,6 +243,9 @@ pub struct AuditLog {
     /// Held by each [`AuditLog::append`] and [`AuditLog::try_again`]: the write lock lets
     /// one through at a time anyway, and those that wait for it here take no connection.
     turn: Arc<Mutex<()>>,
+    /// Read by each [`AuditLog::commit`] while it is under way. They wait for each other in
+    /// the database, not here.
+    changes: Arc<ChangeLock<()>>,
     #[cfg(feature = "testkit")]
     stall: Arc<stall::Gate>,
 }
@@ -310,6 +314,7 @@ impl AuditLog {
                 statement_wait: STATEMENT_WAIT,
             })),
             turn: Arc::default(),
+            changes: Arc::default(),
             #[cfg(feature = "testkit")]
             stall: Arc::default(),
         }
@@ -370,60 +375,109 @@ impl AuditLog {
         let log = self.clone();
         tokio::spawn(async move {
             let _turn = turn;
-            match log.write(&event, Ending::Commit).await {
-                Ok(appended) => {
-                    log.set_unwritable(None);
-                    appended.log();
-                    Ok(())
-                }
-                Err(failed) => {
-                    log.note_failed(&failed);
-                    Err(failed.error)
-                }
-            }
+            let written = log.write(&event, Ending::Commit).await;
+            log.report(written)
         })
         .await
         .map_err(join_error)?
     }
 
+    /// Append `events`, in order, in the transaction `tx` of the change they record, and
+    /// commit it: see [`crate::requests::commit_recorded`]. This takes no turn, as `tx` has
+    /// the write lock, for which an append with the turn may be waiting.
+    ///
+    /// # Errors
+    /// As for [`AuditLog::append`], for the change and its entries as one.
+    pub(crate) async fn commit(
+        &self,
+        tx: WriteTx,
+        events: Vec<AuditEvent>,
+    ) -> Result<(), AuditError> {
+        let under_way = Arc::clone(&self.changes).read_owned().await;
+        let log = self.clone();
+        tokio::spawn(async move {
+            let _under_way = under_way;
+            let written = log.end(tx, &events, Ending::Commit).await;
+            log.report(written)
+        })
+        .await
+        .map_err(join_error)?
+    }
+
+    /// Remember whether the database took the entries, and give those it did to the
+    /// server's log.
+    fn report(&self, written: Result<Vec<Appended>, NotWritten>) -> Result<(), AuditError> {
+        match written {
+            Ok(appended) => {
+                self.set_unwritable(None);
+                appended.into_iter().for_each(Appended::log);
+                Ok(())
+            }
+            Err(failed) => {
+                self.note_failed(&failed);
+                Err(failed.error)
+            }
+        }
+    }
+
     /// Write `event` in a transaction of its own, which ends with `ending`.
-    async fn write(&self, event: &AuditEvent, ending: Ending) -> Result<Appended, NotWritten> {
+    async fn write(&self, event: &AuditEvent, ending: Ending) -> Result<Vec<Appended>, NotWritten> {
+        let tx = begin(&self.pool).await.map_err(AuditError::from)?;
+        self.end(tx, std::slice::from_ref(event), ending).await
+    }
+
+    /// Append `events` in `tx`, and end it with `ending`. Whatever goes wrong, `tx` is over
+    /// when this returns, and so is its hold on the write lock.
+    async fn end(
+        &self,
+        mut tx: WriteTx,
+        events: &[AuditEvent],
+        ending: Ending,
+    ) -> Result<Vec<Appended>, NotWritten> {
         let wait = self.statement_wait();
-        let mut conn = Checkout::new(&self.pool).await?;
-        let mut tx = within(LOCK_WAIT, conn.begin()).await?;
         let appending = async {
-            within(LOCK_WAIT, lock_writes(&mut tx)).await?;
             within(wait, limit_statements(&mut tx, wait)).await?;
-            let appended = self.append_in(&mut tx, event).await?;
+            let mut appended = Vec::with_capacity(events.len());
+            for event in events {
+                appended.push(self.append_in(&mut tx, event).await?);
+            }
             // Not the commit: a server that ends its wait for a standby reports success.
             within(wait, limit_statements(&mut tx, Duration::ZERO)).await?;
             Ok(appended)
         };
         let appended = match appending.await {
             Ok(appended) => appended,
+            Err(AuditError::Late) => {
+                tx.close();
+                return Err(AuditError::Late.into());
+            }
             Err(e) => {
-                // Now, and not whenever the connection is next used: it has the write
-                // lock. A connection that cannot do this, or that already did not answer,
-                // is closed, which frees it too.
-                if !matches!(e, AuditError::Late) && within(wait, tx.rollback()).await.is_ok() {
-                    conn.give_back();
+                // Now, and not in the background: it has the write lock. A connection that
+                // cannot do this is closed, which frees it too.
+                if let Err(rollback) = within(wait, tx.rollback()).await {
+                    tracing::warn!(error = %rollback, "a rollback failed; connection closed");
                 }
                 return Err(e.into());
             }
         };
         match ending {
-            Ending::Commit => {
-                within(wait, tx.commit())
-                    .await
-                    .map_err(|error| NotWritten {
-                        error,
-                        in_commit: true,
-                    })?;
-            }
+            Ending::Commit => within(wait, tx.commit())
+                .await
+                .map_err(|error| NotWritten {
+                    error,
+                    in_commit: true,
+                })?,
             Ending::Rollback => within(wait, tx.rollback()).await?,
         }
-        conn.give_back();
         Ok(appended)
+    }
+
+    /// Wait while a stall holds one of `events`, which a change is about to record.
+    #[cfg(feature = "testkit")]
+    pub(crate) async fn stalled(&self, events: &[AuditEvent]) {
+        for event in events {
+            self.stall.pass(event).await;
+        }
     }
 
     fn set_unwritable(&self, why: Option<Unwritable>) {
@@ -479,7 +533,7 @@ impl AuditLog {
                 message: "tries whether the log takes an entry; always rolled back".to_owned(),
             };
             match self.write(&event, Ending::Rollback).await {
-                Ok(Appended(_)) => self.set_unwritable(None),
+                Ok(_) => self.set_unwritable(None),
                 Err(failed) => self.note_failed(&failed),
             }
         }
@@ -533,6 +587,7 @@ impl AuditLog {
     /// Wait for the appends under way, also those whose caller has given up on them.
     pub(crate) async fn settled(&self) {
         drop(self.turn.lock().await);
+        drop(self.changes.write().await);
     }
 }
 

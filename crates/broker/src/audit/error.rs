@@ -122,6 +122,8 @@ impl From<sqlx::Error> for AuditError {
             .and_then(sqlx::error::DatabaseError::code);
         if code.as_deref() == Some(LOCK_NOT_AVAILABLE) {
             Self::LockTimeout
+        } else if matches!(&e, sqlx::Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut) {
+            Self::Late
         } else {
             Self::Database(e)
         }

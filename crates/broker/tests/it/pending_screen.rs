@@ -595,7 +595,8 @@ async fn an_approval_past_its_check_does_not_apply_on_a_replaced_token() {
     );
     assert_eq!(grant_count(&broker).await, 0);
     assert_eq!(status(&broker, &created.id).await, RequestStatus::Pending);
-    assert!(audit_text(&broker).await.contains("did not take effect"));
+    let text = audit_text(&broker).await;
+    assert!(!text.contains(r#""type":"approved""#), "{text}");
 }
 
 #[tokio::test]

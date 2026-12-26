@@ -289,14 +289,14 @@ async fn changed_policy_after_consumption_refuses_dispatch() {
     assert!(matches!(result, Err(Error::Refused)));
 }
 
-// warden-wnic.1: simulate a writer that claimed the event without appending it.
+// warden-wnic.1: the log takes no entry until the trigger is dropped.
 async fn hold_audit(broker: &TestBroker) {
-    sqlx::query("ALTER TABLE unwritten_audit ALTER COLUMN claim SET DEFAULT 'other', ALTER COLUMN claimed_at SET DEFAULT 1800000000")
+    sqlx::raw_sql("CREATE TRIGGER hold_it BEFORE INSERT ON audit_entries FOR EACH ROW EXECUTE FUNCTION test_refuse()")
         .execute(&broker.state().pool).await.unwrap();
 }
 
 #[tokio::test]
-async fn a_claimed_consumption_record_cannot_dispatch() {
+async fn a_refused_consumption_record_cannot_dispatch() {
     let (broker, op) = pending().await;
     approve(&broker, &op).await;
     hold_audit(&broker).await;
@@ -318,8 +318,10 @@ async fn failed_approval_audit_stays_unusable_after_recovery() {
         .unwrap();
     hold_audit(&broker).await;
     let result = ledger.approve(&op, &id, &credential).await;
-    sqlx::raw_sql("ALTER TABLE unwritten_audit ALTER COLUMN claim DROP DEFAULT, ALTER COLUMN claimed_at DROP DEFAULT; UPDATE unwritten_audit SET claim=NULL, claimed_at=NULL")
-        .execute(&broker.state().pool).await.unwrap();
+    sqlx::raw_sql("DROP TRIGGER hold_it ON audit_entries")
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
     broker.state().requests.flush_waiting_entries().await;
     assert!(matches!(
         ledger.consume(&op, op.scope(), request()).await,

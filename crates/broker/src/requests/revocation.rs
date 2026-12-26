@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sqlx::{PgPool, Postgres, Row as _, Transaction};
+use sqlx::{PgPool, Row as _};
 use tokio::sync::Mutex;
 use warden_broker_proto::Id;
 
@@ -123,7 +123,7 @@ impl StoredEntries {
 /// # Errors
 /// Storage failures, which mean the change did not happen.
 pub(crate) async fn commit_with_entries(
-    mut tx: Transaction<'static, Postgres>,
+    mut tx: crate::requests::WriteTx,
     events: Vec<AuditEvent>,
     now: i64,
 ) -> Result<StoredEntries, RequestError> {
