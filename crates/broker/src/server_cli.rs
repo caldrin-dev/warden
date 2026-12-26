@@ -246,7 +246,7 @@ pub async fn open_database_or_tell(
     let mut directory = None;
     loop {
         directory = Some(check_directories(config, directory.as_ref()).await?);
-        let opened = store::open_migrated(&config.db_path).await;
+        let opened = store::open_serving(&config.db_path).await;
         let e = match opened {
             Err(e) if store::may_open_later(&e) => e,
             done => return done,
