@@ -146,7 +146,7 @@ async fn the_sweep_expires_a_request_with_a_damaged_id_and_the_others() {
     let (broker, [(damaged, _), (good, _)]) = two_pending().await;
     let sql = "UPDATE requests SET id = 'planted' WHERE id = $1";
     damage(&broker, sql, damaged.as_str()).await;
-    broker.clock.advance(600);
+    broker.clock.advance(1800);
     let requests = &broker.state().requests;
     assert_eq!(requests.sweep_expired().await.unwrap(), 2);
     let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM requests WHERE status != 'expired'")

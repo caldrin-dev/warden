@@ -88,6 +88,13 @@ pub(super) async fn approve_begin(
     let choice = body.keep.as_ref();
     let view = match state.requests.pending_with_choice(&token, choice).await {
         Ok(view) => view,
+        Err(e @ RequestError::NotFound) => {
+            return match state.requests.why_not_pending(&token).await {
+                Ok(NotPending::Ended(why)) => ended(&why),
+                Ok(_) => request_error(&e),
+                Err(e) => request_error(&e),
+            };
+        }
         Err(e) => return request_error(&e),
     };
     // Of the access that `keep` leaves: a page of a part of the request that does not
@@ -239,6 +246,14 @@ pub(super) async fn not_approved(
     }
 }
 
+/// The answer for a request that the broker cancelled because of `why`.
+fn ended(why: &str) -> Response {
+    json_error(
+        StatusCode::CONFLICT,
+        format!("this request was cancelled: {why}"),
+    )
+}
+
 /// Why a ceremony found its request, which expires at `expires_at`, no longer pending.
 /// A token that matches no request existed when the ceremony began, so a newer link
 /// replaced it, unless the request has expired since.
@@ -255,6 +270,7 @@ async fn undecidable(state: &AppState, token: &str, expires_at: i64) -> Response
             StatusCode::CONFLICT,
             "the agent that made this request was revoked, so nothing was approved",
         ),
+        Ok(NotPending::Ended(why)) => ended(&why),
         Ok(NotPending::Decided) => request_error(&RequestError::AlreadyDecided),
         Err(e) => request_error(&e),
     }
@@ -274,6 +290,7 @@ pub(super) async fn deny(State(state): State<AppState>, Path(token): Path<String
                     StatusCode::CONFLICT,
                     "the agent that made this request was revoked, which ended the request",
                 ),
+                Ok(NotPending::Ended(why)) => ended(&why),
                 Ok(NotPending::Unknown | NotPending::Decided) => request_error(&e),
                 Err(e) => request_error(&e),
             }

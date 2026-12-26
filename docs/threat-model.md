@@ -972,13 +972,22 @@ These were recorded during implementation and are accepted for this release.
   neither the approval link, which only the owner is sent, nor its token's hash. It
   only reads: no notification, no audit entry and no use of the request limits, so
   polling it cannot pester the owner or fill the log.
-- **A client dies with a request pending.** The request stays approvable until it
-    expires, 10 minutes after it was made. The broker has no way to tell a dead client
-    from a slow one, and ending requests when polling stops would make a network blip
-    cost the owner's decision. An owner can therefore approve a request nobody is waiting
-    on. The harm is limited: the grant goes only to the same agent, within the window the
-    owner chose, and shows on the owner's Grants page like any other, where it can be
-    revoked.
+- **A client dies with a request pending.** Once a client has waited for a request with a
+    long poll, the broker cancels the request two minutes after the last such wait ended,
+    and the approval page, the history and the audit log say that the agent stopped
+    waiting. Two minutes covers the retries of the CLI and a short network loss. A longer
+    loss costs the agent its request, and it has to ask again. Time in which the broker was
+    down does not count: the two minutes begin again when it starts. An approval and this
+    cancellation cannot both happen.
+
+    An owner can still approve a request nobody waits for: in those two minutes, or when no
+    client ever waited with a long poll, such as a renewal the owner started or a client that
+    only reads the status now and then. Such a request stays approvable until it expires, 30
+    minutes after it was made by default and at most a day
+    ([configuration](configuration.md#how-long-a-request-waits)). An agent can also keep
+    waiting for a request it has no use for any more. The harm is limited: the
+    grant goes only to the same agent, within the window the owner chose, and shows
+    on the owner's Grants page like any other, where it can be revoked.
     - **An api grant can be collected later**, with `warden request collect`. This gives
         the agent nothing new, as the grant answers to its login from any machine anyway,
         and the broker checks every call. The CLI only records it, and has no scope it
@@ -1012,8 +1021,9 @@ These were recorded during implementation and are accepted for this release.
     - **The limits cannot block anyone else for long.** The counts are per agent,
         and there is no shared limit, so one agent cannot use up another's allowance
         or stop the owner from deciding. An agent that uses up its own waits at most
-        the window (an hour at the highest setting) for a new request, or 10 minutes
-        for a pending slot. A key that is stolen can only block its own agent.
+        the window (an hour at the highest setting) for a new request, or for a
+        pending slot until one of its requests expires (30 minutes by default, a day at the
+        highest setting). A key that is stolen can only block its own agent.
     - **A clock set back is not a long block.** Requests dated ahead of the clock
         do not count towards the window, so a step back gives an agent one fresh
         allowance rather than holding the limit until the clock catches up. Pending

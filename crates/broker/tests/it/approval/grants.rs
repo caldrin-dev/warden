@@ -315,7 +315,7 @@ async fn history_lists_decided_requests_newest_first() {
     let (expired, _) = broker
         .create_request("bot", TestBroker::pi_request("third", Window::H1))
         .await;
-    broker.clock.advance(600);
+    broker.clock.advance(1800);
     broker.state().requests.sweep_expired().await.unwrap();
 
     let page = broker.get("/history").await;

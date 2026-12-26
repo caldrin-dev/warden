@@ -715,11 +715,12 @@ expires within 10 minutes of being made, and gives the command to withdraw it:
 
 ### Waiting for the decision
 
-The CLI waits for up to 11 minutes; pending requests expire after 10. If the
-broker is briefly unreachable or fails with a 5xx, the CLI retries, pausing
+The CLI waits for up to 11 minutes. A pending request can wait longer for the owner, 30
+minutes by default, but the broker cancels it about two minutes after the CLI stops
+waiting. If the broker is briefly unreachable or fails with a 5xx, the CLI retries, pausing
 1 s and doubling up to 15 s, with one note on stderr per failure. A refusal
 (4xx) ends the wait at once. When the CLI gives up, it says so: the request
-may still be pending, and it expires on its own. Do not make a new request
+may still be pending, and it ends on its own. Do not make a new request
 while the old one is pending: you would get the same request back, and the owner
 no new notification. If the owner missed the notification, they do not need one:
 the request waits on the **Pending** page of their approval UI, so tell them to
@@ -742,11 +743,10 @@ tool that cannot wait 11 minutes does not end it. If you have lost the output,
 
 ### If the `warden request` is gone
 
-A request does not depend on the command that made it. If that command is killed
-or its output is lost, the request stays pending on the broker, the owner can still
-approve or deny it, and it expires 10 minutes after it was made like any other. The
-broker cannot tell that the command is gone, and an API client is free to poll now
-and then, so nothing ends a request early except the owner, a cancel or the expiry.
+If the command that made a request is killed, the request stays pending on the broker for
+about two more minutes, and the owner can still approve or deny it. Then the broker cancels
+it, because nobody waits for it any more, and the owner sees that the agent stopped waiting.
+If only its output is lost, the command still waits, and so does the request.
 
 `warden status` shows your pending requests, under `pending requests:`, with the ID,
 the access, the window, the fingerprint, the goal, any session label and link, and

@@ -67,6 +67,7 @@ proxy is not supported for these connections.
 | `WARDEN_PROXY_MAX_RESPONSE_BYTES` | `1048576` (1 MiB) | The largest response a proxied API call may return, 1 to `67108864` (64 MiB). |
 | `WARDEN_PROXY_MAX_CALLS_PER_AGENT` | `4` | Proxied calls in flight per agent, 1 to 64. |
 | `WARDEN_PROXY_MAX_CALLS` | `16` | Proxied calls in flight overall, 1 to 256, at least the per-agent limit. |
+| `WARDEN_REQUEST_PENDING_SECS` | `1800` (30 minutes) | How long a request waits for the owner before it expires, 60 to 86400 seconds. See [How long a request waits](#how-long-a-request-waits). |
 | `WARDEN_REQUEST_MAX_PENDING_PER_AGENT` | `5` | Requests of one agent that may wait for the owner at once, 1 to 256, at most the limit on new requests. See [Request limits](#request-limits). |
 | `WARDEN_REQUEST_MAX_NEW_PER_AGENT` | `10` | New requests one agent may make per window, 1 to 1024. See [Request limits](#request-limits). |
 | `WARDEN_REQUEST_LIMIT_WINDOW_SECS` | `600` (10 minutes) | Length of that sliding window, 60 to 3600 seconds. |
@@ -113,6 +114,19 @@ agent can write a pull request as easily as a goal, and a host you list may let
 anyone publish on it. A link helps you understand a request, and is not evidence for
 it. The [threat model](threat-model.md) says what is checked.
 
+### How long a request waits
+
+A request waits for the owner for `WARDEN_REQUEST_PENDING_SECS`, 30 minutes by default. Then
+it expires, and the agent has to ask again. A change of the setting applies to new requests.
+
+It ends sooner when nobody waits for it any more. Once a client has waited for a request with
+a [long poll](agent-protocol.md#get-v1requestsid-long-poll), as the CLI does, the broker
+cancels the request two minutes after the last such wait ended. The history, the audit log
+(`request_unheard`) and an open approval page say that the agent stopped waiting. The two
+minutes are fixed. They begin again when the broker starts, so its own downtime ends no
+request. A request that no client ever waited for this way stays until it expires, such as a
+renewal the owner started.
+
 ### Request limits
 
 A request that is approved automatically or gets an active grant back counts as a new
@@ -150,14 +164,15 @@ machine. This is fixed, and recorded in the same way.
 An agent over a limit gets `429` with a `Retry-After` header and a message
 saying how long to wait. A request held back by the limit on new requests waits
 for the window at most, so 10 minutes by default and an hour at the highest
-setting. One held back by the pending limit waits 10 minutes at most, when a
-pending request expires, and less if the owner decides one or the agent cancels
-one. An agent's refusals do not use up another agent's allowance or stop the
-owner from deciding. The limits are checked before the policy, so a refused
-request does not read 1Password Connect, which is shared with everyone else. A
-renewal the owner starts is held to the agent's stored requests only, not to those
-that failed or were refused, and when a limit refuses it, the page says so and
-nothing is recorded against the agent.
+setting. One held back by the pending limit waits until a pending request expires,
+so [30 minutes by default](#how-long-a-request-waits) at most, and less if the owner
+decides one, the agent cancels one or nobody waits for one any more. An agent's
+refusals do not use up another agent's allowance or stop the owner from deciding.
+The limits are checked before the policy, so a refused request does not
+read 1Password Connect, which is shared with everyone else. A renewal the owner
+starts is held to the agent's stored requests only, not to those that
+failed or were refused, and when a limit refuses it, the page says so
+and nothing is recorded against the agent.
 
 The first refusal is recorded in the audit log as `request_limited`. Further
 ones are counted and written at most once a minute. The owner gets one

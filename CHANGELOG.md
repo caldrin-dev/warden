@@ -91,9 +91,20 @@ regularly to somewhere those administrators cannot change.
   connection to the database died silently. Before, that lasted until a restart by hand.
   Run warden under a [supervisor that starts it again](docs/deployment.md#what-restarts-warden),
   as the Compose file and the systemd unit do.
+- **Breaking:** apply migration 0010, which adds a column to `requests`. Without it the broker
+  does not start, and the commands that give access or change it refuse. See
+  [the upgrade steps](docs/upgrading.md#how-long-a-request-waits).
+- A request waits for the owner for 30 minutes by default, not 10.
+- A request ends as `cancelled` two minutes after the last client that waited for it with a long
+  poll is gone, so that the owner does not approve what nobody waits for. The history, the audit
+  log and an open approval page say that the agent stopped waiting. A request that no client
+  ever waited for this way stays until it expires.
 
 ### Added
 
+- `WARDEN_REQUEST_PENDING_SECS` sets [how long a request
+  waits](docs/configuration.md#how-long-a-request-waits), from 60 to 86400 seconds.
+- The answer to `POST /v1/requests` has `expires_at`, when the pending request expires.
 - `warden-server doctor` has two new checks. `audit.access` fails when the server's database
   role could change or delete an audit entry, or lacks a documented grant on the audit log's
   tables, and names the statements that repair it. It also fails when the role could create
