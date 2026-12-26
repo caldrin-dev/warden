@@ -60,7 +60,7 @@ approve** reviews the exact permission for a key-signed agent or trusted device 
 limit each future grant and set an end date. In **Access**, revoke a grant
 to stop it now, or remove the rule to stop future approvals too.
 
-**Status: early.** The current release is **0.34.0**. warden has a single
+**Status: early.** The current release is **0.35.0**. warden has a single
 maintainer and has not had an independent security review. Before 1.0,
 expect this to change:
 
@@ -240,7 +240,7 @@ it; follow it for a real setup.
    before deployment.
 
    ```sh
-   gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.34.0 --owner caldrin-dev
+   gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.35.0 --owner caldrin-dev
    ```
 
    [The Compose file](docs/deployment.md#5-run-warden),
@@ -406,8 +406,8 @@ can run the stock Nomad CLI without a controller. Request an exact operation
 up front or review it when the tool sends the request. The owner can
 [save a rule](docs/proxy-operation.md#saved-proxy-rules) for matching reads,
 plans and bounded deployments across launches. Each exec and deletion
-needs a fresh decision. [Upgrade the database](docs/upgrading.md#upgrading-to-0340)
-before enrolling a launcher. Operators can bind launcher policy to a
+needs a fresh decision. [Upgrade the broker and CLI](docs/upgrading.md#upgrading-to-0350)
+before using device login. Operators can bind launcher policy to a
 [trusted device](docs/trusted-devices.md). Every process on that device
 shares the identity and can use matching saved rules.
 

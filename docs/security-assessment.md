@@ -1,6 +1,6 @@
 # Security assessment
 
-**2026-12-25, unreleased.** Binding launcher policy to a trusted device
+**2026-12-25, release 0.35.0.** Binding launcher policy to a trusted device
 lets any process sharing its Serve capability request operations, choose
 project labels and spend matching owner-approved rules. Trust all such
 processes before enabling this mode. Restrict backend access to Serve,

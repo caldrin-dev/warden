@@ -4,12 +4,23 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.35.0] - 2026-12-25
+
+Upgrade the broker and macOS CLI together for device login. No schema
+change is needed from 0.34.0. From 0.33.x, first complete the
+[PostgreSQL migrations](https://github.com/caldrin-dev/warden/blob/v0.35.0/docs/upgrading.md#upgrading-to-0340).
+
+**Device access applies to every process on the machine.** Only enable
+this mode on a dedicated host where all programs can be trusted with
+matching saved approvals. Upgrading alone grants no access.
 
 ### Added
 
-- Operators can bind Nomad launcher policy to an existing trusted device.
-  Approval pages and saved rules identify device-wide access.
+- Use the [macOS launcher](https://github.com/caldrin-dev/warden/blob/v0.35.0/docs/agent-usage.md#standalone-launcher)
+  with an existing Warden device login and no extra signing key. The operator
+  must first [bind the device](https://github.com/caldrin-dev/warden/blob/v0.35.0/docs/postgres.md#trusted-launchers)
+  to the project, repository, target and origin. Approval pages and saved
+  rules identify device-wide access.
 
 ### Fixed
 

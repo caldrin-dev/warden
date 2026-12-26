@@ -14,11 +14,17 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
-## After 0.34.0
+## Upgrading to 0.35.0
 
 Trusted devices can use [launcher policy](postgres.md#trusted-launchers)
-without another key. Upgrade the broker and CLI together. No schema
-change is needed. To switch identities, close existing launches, revoke
+without another key. Upgrade the broker and CLI together. From 0.34.0
+there is no schema change. From 0.33.x, first follow the
+[0.34.0 migration](#upgrading-to-0340).
+
+Enrollment alone grants no launcher access. Every process on a bound
+device can use matching saved approvals. Verify the [trusted device
+requirements](trusted-devices.md#before-enabling) before binding it.
+To switch identities, close existing launches, revoke
 their saved rules and replace the policy with a fresh revision during
 maintenance. Review each new device-wide rule separately.
 
@@ -41,7 +47,7 @@ by the upgrade.
 
 To use the [standalone launcher](agent-usage.md#standalone-launcher),
 upgrade the macOS CLI, check the gateway's [deployment requirements](deployment.md),
-and separately enroll a launcher key and a
+and separately enroll a launcher identity and a
 [Nomad management target](postgres.md#adding-a-nomad-management-target).
 Use `stage-catalog --extend` during stopped maintenance to retain existing
 grants and rules. Keep an independent recovery path available.
