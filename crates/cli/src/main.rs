@@ -123,8 +123,8 @@ fn tell_done(report: &str, grant: &Id) -> Result<()> {
 
 fn main() -> ExitCode {
     #[cfg(target_os = "macos")]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(launch::CHILD)) {
-        return launch::enter();
+    if let Some(status) = launch::early_entry() {
+        return status;
     }
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,

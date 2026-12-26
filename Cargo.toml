@@ -142,6 +142,8 @@ apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
 rpassword = "7.5.4"
 jiff = "1.0.2"
 toml = "1.1.8"
+# Safe access to macOS posix_spawn for same-PID descriptor cleanup.
+nix = { version = "0.31.3", default-features = false, features = ["process"] }
 rustix = { version = "1.1.5", default-features = false, features = ["std", "process", "fs"] }
 dirs = "7.0.0"
 
