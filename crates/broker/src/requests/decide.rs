@@ -153,7 +153,7 @@ impl Requests {
             {
                 return Err(RequestError::Rejected(NOT_IN_PART.to_owned()));
             }
-            _ => (self.destination(&request).await?, None),
+            _ => (self.destination(&request.access).await?, None),
         };
         let api = match (&destination, choice) {
             (super::Destination::Api(_), Some(choice)) => {

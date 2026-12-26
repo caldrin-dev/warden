@@ -107,10 +107,38 @@ rules ahead of time, one per selected repository. Saving a multi-repository
 request instead remembers that exact group together.
 
 A rule can stay on until paused or removed, or have an end date. Each
-fresh automatic grant is limited by the request, the rule's cap (15 minutes
-by default, up to one hour) and the rule's remaining time. Reusing a live
+fresh automatic grant is limited by the request, the rule's cap and the rule's
+remaining time. The cap is 15 minutes by default and can be any duration that an
+ordinary approval offers. Above one hour, the review page warns. A limit that the
+operator set on a secret still applies. Reusing a live
 GitHub, commit signing or release grant does not extend it. The first grant uses the duration shown for
 the current request.
+
+A rule stops and shows **Needs review** when a matching request finds that its
+destination changed, or when the agent's key changed. **Review and enable** reads the
+current destination and lists what differs from the saved rule. Your passkey then saves
+a new version for that destination. A rule keeps only a digest of some settings. When that
+digest changed, the page says that the old values were not kept and shows the current ones
+to compare:
+
+- SSH: the SHA-256 fingerprints of the host keys.
+- API: the header format with `{{secret}}` in place of the secret, the methods and path that
+  the secret allows, and the SHA-256 fingerprint of each pinned CA certificate, or that none
+  is pinned.
+- Release, on a new request: the signing key's fingerprint, the tagger name and email, the
+  manifest file pattern and namespace, and the release App's ID.
+- GitHub access: the App ID and the installation ID.
+- Nomad: only which settings it can be about. Check the item before you enable the rule.
+
+You can also choose **Always approve…** on a new request: it replaces the rule that needs
+review for the same access. A release rule needs such a new request, because it is for the
+facts of one release. The exception is a new agent key: you can then enable the rule again,
+and the page shows both keys and says that the release was not read again. The page says the
+same of the App of an [installation rule](#installation-rules). If the App was replaced, that
+rule approves nothing: remove it and add it again. Editing the limits of a rule that does not
+need review keeps its destination.
+
+A scheduled read lasts at most an hour, also under a longer cap.
 
 **Revoke grant** leaves the rule enabled. An agent that revokes its own
 grant can ask again immediately. **Remove rule** revokes its active grants

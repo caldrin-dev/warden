@@ -26,6 +26,7 @@ mod history;
 pub(super) mod operation;
 mod pending;
 mod release;
+mod rule_changes;
 mod server_clock;
 mod stated;
 #[cfg(test)]

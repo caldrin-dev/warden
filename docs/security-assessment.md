@@ -10,6 +10,13 @@ time. Calls to GitHub now share one HTTP client, with the same TLS, redirect,
 proxy and time limits, that keeps idle connections for 30 seconds. No rating
 changes.
 
+**2026-12-26, longer automatic approvals.** A rule can give grants of more than one hour,
+by the owner's choice. Risk 2 increases within the scope of such a rule: a compromised
+agent machine keeps a live grant for longer. The default stays 15 minutes, the review page
+warns above one hour, and pausing the rule ends its grants. A rule that stopped because its
+destination changed can be enabled again for the new destination, after a review of what
+changed and a passkey. See [the threat model](threat-model.md#automatic-approvals).
+
 **2026-12-26, API methods.** An API secret whose item sets no `methods` allowed
 only `GET`. It now lets an agent ask for any method except `CONNECT` and `TRACE`,
 and the owner decides. This widens risk 1 for such secrets: an approval the owner
