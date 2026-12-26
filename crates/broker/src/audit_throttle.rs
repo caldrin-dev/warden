@@ -328,19 +328,36 @@ where
     async fn flush(&self, audit: &AuditLog, now: i64, all: bool) {
         match self.summary {
             Summary::PerKey(event) => {
-                for (key, tally) in self.take_per_key(now, all) {
+                let counts = self.take_per_key(now, all).into_iter();
+                let writing = counts.map(|(key, tally)| async move {
                     if !audit.append_late(event(key.clone(), tally)).await {
                         tracing::error!(key = ?key, "the count of {} is not on record yet", self.what);
                     }
-                }
+                });
+                write_counts(writing.collect(), all).await;
             }
             Summary::Aggregate { event, .. } => {
-                for (counted, tally) in self.take_aggregate(now, all) {
+                let counts = self.take_aggregate(now, all).into_iter();
+                let writing = counts.map(|(counted, tally)| async move {
                     if !audit.append_late(event(counted, tally)).await {
                         tracing::error!("the count of {} is not on record yet", self.what);
                     }
-                }
+                });
+                write_counts(writing.collect(), all).await;
             }
+        }
+    }
+}
+
+/// Do `writing`, one after the other. With `all` the broker is stopping and waits for a short
+/// time only, so all at once: an entry that the database does not take goes to the server's
+/// log after a while, and those behind it would not be there before the broker is gone.
+async fn write_counts<F: Future<Output = ()>>(writing: Vec<F>, all: bool) {
+    if all {
+        futures_util::future::join_all(writing).await;
+    } else {
+        for one in writing {
+            one.await;
         }
     }
 }
@@ -390,9 +407,10 @@ impl AuditThrottles {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        for throttle in throttles {
-            throttle.flush(audit, now, all).await;
-        }
+        let flushing = throttles
+            .iter()
+            .map(|throttle| throttle.flush(audit, now, all));
+        write_counts(flushing.collect(), all).await;
     }
 }
 

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use warden_broker::audit::AuditEvent;
+use warden_broker::audit_throttle::{Allowance, AuditThrottles, Summary};
 use warden_broker::requests::RequestLimits;
 use warden_broker::requests::revocation::unwritten_entries;
 use warden_broker::testkit::wait::within_hang;
@@ -165,6 +166,36 @@ async fn an_entry_is_in_the_servers_log_while_the_database_hangs() {
     .await;
     held.rollback().await.unwrap();
     assert!(recording.await.unwrap());
+}
+
+/// Neither the counts of one limiter nor the limiters wait for each other then: only the first
+/// would be in the server's log before the broker is gone.
+#[tokio::test]
+async fn every_limiter_has_its_counts_in_the_servers_log_when_a_stop_finds_a_hang() {
+    let logs = Logs::capture();
+    let broker = TestBroker::new().await;
+    let audit = &broker.state().audit;
+    let throttles = AuditThrottles::default();
+    let nothing_at_once = Allowance {
+        per_key: 0,
+        overall: None,
+    };
+    let held = |key: usize, _: u64| refusal(key);
+    for keys in [[1, 2], [3, 4]] {
+        let limiter = throttles.throttle("tests", nothing_at_once, Summary::PerKey(held));
+        for key in keys {
+            limiter.record(audit, &key, 1000, 1, refusal(0)).await;
+        }
+    }
+    let lock = hold_write_lock(&broker.state().pool).await;
+    // As long as a stop waits for them.
+    let stop = Duration::from_secs(2);
+    let flushed = tokio::time::timeout(stop, throttles.flush(audit, 1001, true)).await;
+    assert!(flushed.is_err(), "the database hangs");
+    for key in 1..=4 {
+        assert_eq!(logs.count(&format!("refusal {key}.")), 1, "{key}");
+    }
+    lock.rollback().await.unwrap();
 }
 
 /// What is held back is only in memory.
