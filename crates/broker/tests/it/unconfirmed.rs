@@ -11,11 +11,12 @@ use webauthn_authenticator_rs::{WebauthnAuthenticator as _, softpasskey::SoftPas
 
 use crate::common::logs::Logs;
 
-/// Make each commit of an entry take longer than the broker waits for it.
+/// Make each commit of an entry take longer than the broker waits for it, which is 3 s here.
+/// Its statements before that have 1 s each, enough on a machine that is busy.
 pub(crate) async fn confirm_no_commit(broker: &TestBroker) {
     sqlx::raw_sql(
         "CREATE FUNCTION hang() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN PERFORM pg_sleep(4); RETURN NULL; END $$;
+             BEGIN PERFORM pg_sleep(6); RETURN NULL; END $$;
          CREATE CONSTRAINT TRIGGER hang AFTER INSERT ON audit_entries
              DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hang()",
     )
@@ -25,7 +26,7 @@ pub(crate) async fn confirm_no_commit(broker: &TestBroker) {
     broker
         .state()
         .audit
-        .set_statement_wait(Duration::from_millis(100));
+        .set_statement_wait(Duration::from_secs(1));
 }
 
 pub(crate) fn assert_unknown(said: &str) {
@@ -65,9 +66,9 @@ async fn the_owner_is_told_that_a_passkey_may_have_been_enrolled() {
     assert!(said.contains("`warden-server passkey list`"), "{said}");
 }
 
-/// Each answer says where the caller can see what became of the change.
+/// The answer says where the owner can see what became of the request.
 #[tokio::test]
-async fn an_ended_grant_may_have_been_revoked_and_the_owner_is_told_where_to_look() {
+async fn the_owner_is_told_that_a_request_may_have_been_denied_and_where_to_look() {
     let broker = TestBroker::new().await;
     broker.add_agent("bot").await;
     let request = TestBroker::pi_request("restart the job", Window::M15);

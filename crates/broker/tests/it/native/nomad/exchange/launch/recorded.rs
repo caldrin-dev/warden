@@ -10,7 +10,7 @@ const APPROVED: &str = "(SELECT operation FROM proxy_operations WHERE phase='app
 const PATH: &str = "/v1/jobs?namespace=build&region=west";
 
 /// Sign the ceremony that `begin` starts for `choice`, ready to finish it.
-async fn signed(f: &Fixture, begin: &str, choice: &Value) -> Value {
+pub(super) async fn signed(f: &Fixture, begin: &str, choice: &Value) -> Value {
     let mut passkey = f.broker.enroll_soft_passkey().await;
     let started = f.broker.post_json(begin, choice).await;
     let (ceremony, credential) = TestBroker::sign(&mut passkey, &started);
@@ -32,7 +32,16 @@ fn approved(answer: &TestResponse) -> Result<(), String> {
 
 #[tokio::test]
 async fn a_launch_and_its_operation_exist_with_their_entries_or_not_at_all() {
-    let f = Fixture::new().await;
+    Box::pin(launch_and_operation(false)).await;
+}
+
+#[tokio::test]
+async fn a_launch_of_a_device_and_its_operation_exist_with_their_entries_or_not_at_all() {
+    Box::pin(launch_and_operation(true)).await;
+}
+
+async fn launch_and_operation(is_device: bool) {
+    let f = Fixture::of(is_device).await;
     let project: String = sqlx::query_scalar("SELECT project FROM proxy_launcher_policy")
         .fetch_one(&f.broker.state().pool)
         .await
@@ -55,7 +64,7 @@ async fn a_launch_and_its_operation_exist_with_their_entries_or_not_at_all() {
         wrong.extend(registered.await);
     }
 
-    let f = Fixture::new().await;
+    let f = Fixture::of(is_device).await;
     let creation = Flow {
         name: "operation",
         commit: (ANY, "proxy_operations"),

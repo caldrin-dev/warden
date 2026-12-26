@@ -16,6 +16,7 @@ mod device;
 )]
 mod recorded;
 mod streaming;
+mod unconfirmed;
 
 struct Fixture {
     catalog: wiremock::MockServer,
@@ -23,9 +24,33 @@ struct Fixture {
     broker: TestBroker,
     key: PrivateKey,
     generation: Id,
+    /// Whether the launcher is a trusted device, not an agent with a key.
+    is_device: bool,
 }
 
 impl Fixture {
+    /// The launch of an agent with a key, or that of a trusted device.
+    async fn of(is_device: bool) -> Self {
+        let mut fixture = Self::new().await;
+        if is_device {
+            device::enroll(&fixture).await;
+            device::allow(&fixture).await;
+            let project: String =
+                sqlx::query_scalar("SELECT project FROM proxy_launcher_policy LIMIT 1")
+                    .fetch_one(&fixture.broker.state().pool)
+                    .await
+                    .unwrap();
+            fixture.is_device = true;
+            fixture.generation = Id::random();
+            let registration = json!({"session":Id::random(),"generation":fixture.generation,
+                "project":project,"repository":"example/service","target":"scheduler",
+                "goal":"check status"});
+            let registered = fixture.post("register", &registration).await;
+            assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+        }
+        fixture
+    }
+
     async fn new() -> Self {
         let path = PathAndQuery::from_static("/v1/jobs");
         let (catalog, upstream, broker, scope, _) = setup(jobs(&path)).await;
@@ -41,6 +66,7 @@ impl Fixture {
             broker,
             key,
             generation: scope.generation,
+            is_device: false,
         };
         let registered=fixture.post("register",&json!({
             "session":scope.session,"generation":fixture.generation,"project":scope.project,
@@ -51,6 +77,9 @@ impl Fixture {
     }
 
     async fn post(&self, action: &str, body: &Value) -> TestResponse {
+        if self.is_device {
+            return device::post(self, action, body).await;
+        }
         self.broker
             .api_signed(
                 &self.key,

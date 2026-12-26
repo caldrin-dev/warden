@@ -308,7 +308,7 @@ async fn a_refused_consumption_record_cannot_dispatch() {
 }
 
 #[tokio::test]
-async fn failed_approval_audit_stays_unusable_after_recovery() {
+async fn an_approval_whose_entry_is_refused_is_not_made_later_either() {
     let (broker, op) = pending().await;
     let ledger = Ledger::new(broker.state());
     let mut auth = broker.enroll_soft_passkey().await;
@@ -322,12 +322,17 @@ async fn failed_approval_audit_stays_unusable_after_recovery() {
         .execute(&broker.state().pool)
         .await
         .unwrap();
-    broker.state().requests.flush_waiting_entries().await;
+    assert!(matches!(result, Err(Error::Unavailable)));
+    // Nothing waits that could still say that it was approved, or make it so.
+    let requests = &broker.state().requests;
+    assert_eq!(requests.unwritten_entry_count().await.unwrap(), 0);
+    let log = warden_broker::testkit::audit_text(&broker.state().pool).await;
+    assert!(!log.contains(r#""outcome":"approved""#), "{log}");
     assert!(matches!(
         ledger.consume(&op, op.scope(), request()).await,
         Err(Error::Refused)
     ));
-    assert!(matches!(result, Err(Error::Unavailable)));
+    assert!(matches!(ledger.status(&op).await, Ok(Status::Pending)));
 }
 
 #[tokio::test]
