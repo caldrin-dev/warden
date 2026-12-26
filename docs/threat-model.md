@@ -393,89 +393,89 @@ could show one thing and have the passkey sign another, and needs no signature t
 
 The audit log is the evidence warden leaves, so an action that gives access
 must not happen without its entry. An action that ends access is the exception:
-stopping access matters more than recording it. Either way, the log is never
-written while a database write is open, so writing it cannot hold up another
-change.
+stopping access matters more than recording it. The log is in the same database as
+the changes it records, so a change and its entries are committed together.
 
-- **Written first, or the action does not happen.** Creating a request, approving
-  one, adding an agent or changing its key, enrolling or removing a passkey and
-  making an enrollment code write their entries before they touch the database. A
-  proxied call and a relay session write theirs before anything reaches the target,
-  and then check the grant again. A release step writes `release_step_started` once
-  it has claimed the step and, for the tag and the manifest, once the release key has
-  signed, before the signature leaves the broker and before GitHub is changed; it too
-  then checks the grant again. If the entry cannot be written, the action does
-  not happen and the caller gets an error. A bearer agent's row is written first and
-  revoked if its entry cannot be written; its key is shown only after that entry, so
-  the row cannot be used.
-- **Ending access does not wait for the log (deliberate).** A failing log must not
-    leave an owner unable to end access they have decided to end, and a compromise is
-    when both are most likely to matter. So revoking, denying, cancelling and expiring
-    store their entries in the database, in the transaction that makes the change, and
-    only then write them to the log, waiting 2 s at most. The end of a proxied call
-    stopped because its grant ended goes the same way, just after.
+- **Recorded, or the action does not happen.** Creating a request, approving one, adding an
+  agent or changing its key, enrolling or removing a passkey and making an enrollment code
+  are committed in one transaction with their entries. If the log does not take an entry,
+  nothing is changed and the caller gets an error. What happens outside the database cannot
+  be part of that, so its start is recorded first: a proxied call and a relay session before
+  anything reaches the target, and a release step (`release_step_started`) once it has
+  claimed the step and, for the tag and the manifest, once the release key has signed,
+  before the signature leaves the broker and before GitHub is changed. Each then checks the
+  grant again. If the start cannot be recorded, it does not go out.
+- **Ending access does not depend on the log (deliberate).** A failing log must not leave an
+  owner unable to end access they have decided to end, and a compromise is when both are most
+  likely to matter. Revoking, denying, cancelling and expiring add their entries in the
+  transaction that makes the change. If the log does not take one, the change is made all the
+  same, and the entry is stored in that transaction to wait in the database. That covers a
+  log that is refused, a missing grant on its table, a wrong clock, an entry that is too long
+  and a statement that takes over 2 s.
     - Access stops as usual. A revoked grant or agent is revoked in the database,
         pending requests of a revoked agent end, relay sessions close, and proxied calls
         and the agent's key are refused. A call or session waiting to record its start
         checks the grant again once it has, and does not go out. One already sent is
         stopped, and a certificate already issued stays valid until it expires, as for
         any revocation.
-    - The entry is not lost. It waits in the database, and every sweep (each 15 s, and
-        at start) tries again, so it reaches the log once the log works, with a note
-        holding the entry if it is over a minute late, because its own time is when it was
-        written. Until then
-        it has no hash chain, and whoever controls the host could remove it. Writers
-        claim an entry first, so two processes do not both write it, though entries
-        can then reach the log out of order. An entry written meanwhile by a change that
-        does wait for the log, such as a new request, can also come before it: the log's
-        order is the order of writing, and only the entries that wait in the database
-        can trail their change. One can be written more than once:
-        after a crash just after writing it, or when the database is too slow or busy to record
-        that it is in the log or to remove it. Its claim can hold it back for up to 5 minutes,
-        and a write that takes longer than that lets another writer take it too. An entry that cannot be
-        written on its own account, because this version cannot read it back (after a
-        downgrade) or it is too long for the log, stays in the database with the warnings
-        below, and those after it are written.
+    - A waiting entry is not lost. It is tried again at once and by every sweep (each 15 s,
+        and at start). It is added to the log and removed from where it waits in one
+        transaction, so it is in the log once, whatever stops the server meanwhile. If it is
+        over a minute late, a note follows that holds the entry, because its own time is when
+        it was written. Until then it has no hash chain, and whoever controls the host could
+        remove it.
+    - Waiting entries are written in their order, but other entries can come before them: the
+        order of the log is the order of writing. One that can never be written, because this
+        version cannot read it back (after a downgrade) or it is too long for the log, stays
+        in the database with the warnings below. Those after it are written.
     - The owner sees it. The grants page warns for as long as any entry is waiting,
         whatever the page reloads for. A revocation also sends a notification, with the
         grant id or agent name, because an agent can revoke its own grant with no owner
         there. The server log has an error with the entries at each attempt.
-        `warden-server agent revoke` has no server log, so it prints the entries and exits
+        `warden-server agent revoke` always stores its entries first and then writes them to
+        the log. It has no server log, so it prints those that still wait and exits
         with an error, after revoking. `warden-server doctor` fails while entries wait,
         and `warden-server audit verify` warns.
-    - What can still stop a revocation is the database: if it cannot commit, the
-        revocation did not happen and the caller gets an error. Other writers hold it only
-        briefly, as none of them writes the log meanwhile; a revocation queues behind them,
-        for 5 s at most. The relay ends its sessions by itself if it cannot read the
-        database for 10 s (see "Fail closed when state cannot be read").
-    - Entries of these changes are written just after the commit, so a session or
-        call that a revocation ends can log its end before the revocation's entry.
+    - What can still stop a revocation is the database. If it cannot commit, the revocation
+        did not happen and the caller gets an error. If the connection is lost while the log
+        is written, the change is made once more without the log. If it is lost during the
+        commit, nobody knows whether the change was made: it is not repeated, and the error
+        says so. A revocation also waits for other writers, for 5 s at most, and then fails.
+        While another writer hangs, for about 30 s at most, each try fails like that. The relay ends its sessions by
+        itself if it cannot read the database for 10 s (see "Fail closed when state cannot be
+        read").
+    - A session or call that a revocation ends can log its end before a revocation entry that
+        waits.
 - **`cert_issued` fails closed.** A certificate cannot be revoked before it
   expires, so one with no entry would be access with no evidence and no way to
-  take it back. `cert_issued` is therefore written with `approved`, before the
-  database changes. The certificate is signed in memory and reaches the agent only through
-  the grant that commit stores, so if either entry cannot be written, it is
-  dropped without having left the broker. The owner, who is looking at the
-  approval page, sees that nothing changed and no access was given, and can
-  approve again, which signs a new certificate. The agent is not told: its
+  take it back. `cert_issued` is therefore committed with `approved` and the grant. The
+  certificate is signed in memory and reaches the agent only through that grant, so if
+  either entry cannot be written, it is dropped without having left the broker. The owner,
+  who is looking at the approval page, sees that nothing changed and no access was given, and
+  can approve again, which signs a new certificate. The agent is not told: its
   request is still `pending`, which is true, and ends in a decision or `expired`
   as usual, also if the log is still failing by then.
-- **Entries written first can overstate, not understate.** A change that then fails,
-  or finds that its agent was revoked meanwhile, leaves an entry for something that
-  did not happen; an `error` entry then says so. A crash at that moment, or a failure
-  to write the `error` entry too, leaves none: an `approved` with no matching grant in
-  the database means the approval did not take effect, and no certificate left the
-  broker.
-- **How a release step ended does not wait for the log either.** GitHub was changed by then, so
-  refusing would undo nothing. The entry is stored in the database first and then written to the
-  log, as for a change that ends access. The start of the step stays strict: see above.
-- **Written after the fact, and only logged if that fails.** `request_limited`,
-  `limit_notified`, `notified`, `proxy_call_limit_reached`, `proxy_call_limit_notified`,
-  `proxy_calls_refused_held`, `relay_session_ended`, `relay_session_refused`,
-  `relay_sessions_refused_held`, `relay_login_refused` and `relay_logins_refused_held`
-  record something that already happened and gave no new access, so nothing can
-  be refused any more. The server log has an error when one is lost. A session's
-  end is also missing after a crash; its `relay_session_started` is still there.
+- **A start can overstate, not understate.** A call, session or release step whose start is
+  recorded may not have gone out, because the grant ended meanwhile or the server stopped.
+- **How a release step ended does not depend on the log either.** GitHub was changed by then,
+  so refusing would undo nothing. Its entry goes the same way as those of a change that ends
+  access. The start of the step stays strict: see above.
+- **What already happened is recorded as well as possible.** Refusals, the ends of calls and
+  sessions, notifications and the summaries of what was held back (such as
+  `request_limited`, `notified`, `relay_session_ended` and `proxy_calls_refused_held`) give no
+  access, so nothing can be refused any more.
+    - If the log does not take such an entry and the database works, it waits in the database
+        as above.
+    - If the database does not take it, it waits in the server's memory and is written to the
+        server log at once. The server keeps 1000 of these. It counts the ones after that,
+        and one entry then says how many there were.
+    - Once the database answers, they are written in order, each followed by a note that it
+        is late. The next entry that is written starts that, and so does each sweep.
+    - A server that is stopped tries once more, for 2 s at most. What is still in memory
+        then, or at a crash, is only in the server log. A session's end is missing after a
+        crash too; its `relay_session_started` is still there.
+    - The answer of a proxied call is withheld if its end is neither in the log nor in the
+        database. The agent is told that the call may have taken effect.
 - **Not recorded at all.** Attempts that change nothing are not in the audit log:
   a failed passkey assertion (a counter regression is recorded), a wrong
   enrollment code, a call on a grant that is revoked or expired, a signed request
@@ -484,11 +484,10 @@ change.
   spent but never finishes enrolling is not recorded either; only `passkey_enrolled`
   shows that it was used. An `enrollment_code_created` entry holds neither the
   code nor its hash, so it cannot be matched to one enrollment.
-- **A log that cannot be written stops what gives access.** With a full disk, or
-  after a failed write (which needs a restart to repair), no request can be created
-  or approved, and relay sessions and proxied calls cannot start. A log that stalls
-  holds those up until it answers. Ending access goes on as above. Watch
-  the disk that holds the log.
+- **A log that cannot be written stops what gives access.** With a full disk or a log that is
+  refused, no request can be created or approved, and relay sessions and proxied calls cannot
+  start. A log that stalls holds those up until it answers or their time is over. Ending
+  access goes on as above. Watch the disk that holds the database.
 - **The size and rate of proxied-call and relay entries are bounded, so that the log cannot
     be filled quickly.** The log is append-only and never rotated, so an unbounded source of
     entries would end in the failure above for every agent. The table gives the most proxied
