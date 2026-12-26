@@ -3,10 +3,9 @@
 use http::{HeaderName, Method};
 use proptest::prelude::*;
 use url::Url;
-use warden_broker_proto::Window;
 
 use super::*;
-use crate::policy::{Listing, ValueFormat};
+use crate::policy::{AllowedMethods, Listing, ValueFormat};
 
 const ITEM: [Method; 5] = [
     Method::GET,
@@ -22,10 +21,10 @@ fn policy() -> ApiSecretPolicy {
         origin: Url::parse("https://api.example.com").unwrap().origin(),
         header: HeaderName::from_static("authorization"),
         format: ValueFormat::default(),
-        methods: ITEM.to_vec(),
+        methods: AllowedMethods::Listed(ITEM.to_vec()),
         path_prefix: "/v1/".to_owned(),
         ca_pem: None,
-        max_window: Window::H1,
+        provider_max: None,
         listing: Listing::Full,
     }
 }

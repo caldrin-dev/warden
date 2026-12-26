@@ -101,6 +101,16 @@ regularly to somewhere those administrators cannot change.
   owns one of these, because that would run with the rights of the schema's owner. A server that logs in as a superuser or as the schema owner
   fails it: [give it a role of its own](docs/postgres.md#isolation-and-provisioning).
   `audit.size` shows how much space the log takes and how many entries it has.
+- **Check your API secrets:** one whose item sets no `methods` now lets an agent ask for any
+  HTTP method except `CONNECT` and `TRACE`, and the owner decides. It allowed only `GET`.
+  Set `methods` to keep a secret read-only. Grants and rules made before keep their methods,
+  and a request that names none still gets only reading ones. See [the upgrade
+  note](docs/upgrading.md#api-secrets-without-methods-take-any-method).
+- `warden list` shows such a secret as `any method except CONNECT and TRACE`; an earlier
+  CLI shows `*`.
+- A method name may hold `-`, as in `M-SEARCH`.
+- `max_window` on SSH targets and API secrets, which had no effect, is ignored: another value
+  no longer makes the item unusable.
 
 ## [0.35.0] - 2026-12-25
 

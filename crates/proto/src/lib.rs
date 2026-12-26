@@ -175,6 +175,10 @@ pub enum Access {
     },
 }
 
+/// In an offered secret's methods: any method except `CONNECT` and `TRACE` can be asked
+/// for. A CLI that does not know it prints it as it is.
+pub const ANY_METHOD: &str = "*";
+
 /// The methods that cannot modify anything on the server.
 pub const READ_ONLY_METHODS: [&str; 2] = ["GET", "HEAD"];
 

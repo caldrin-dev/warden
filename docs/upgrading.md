@@ -15,6 +15,19 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## API secrets without `methods` take any method
+
+**From the release after 0.36.0, check your API secrets before you upgrade.** An item,
+or a local entry, without `methods` allowed only `GET`. It now allows a request for any
+method except `CONNECT` and `TRACE`, and you decide on the approval page. To keep a
+secret from ever writing, set `methods` to `GET`.
+
+Live grants and saved rules keep the methods you approved, and none of them needs a new
+review. A request that names no methods still gets only `GET` on such a secret.
+
+`max_window` on SSH targets and API secrets, which had no effect, is no longer read: you
+can remove it.
+
 ## The audit log moves to PostgreSQL
 
 **The release after 0.35.0 keeps no local files.** The audit log and the audience are in

@@ -39,7 +39,6 @@ error.
 | `address`    | `host` or `host:port`; the port defaults to 22. Write IPv6 as `[addr]` or `[addr]:port`. |
 | `mode`       | `cert` or `relay`. |
 | `users`      | Comma-separated Unix accounts that may be requested, each matching `^[a-z_][a-z0-9_-]{0,31}$`. |
-| `max_window` | Optional legacy field for older clients, with values `15m`, `30m`, `1h` or `4h`. |
 | `host_keys`  | One or more OpenSSH public key lines (`ssh-ed25519 AAAA...`), newline-separated. Any key algorithm is accepted: these are the target's host keys. warden does not check an RSA key's length, so pin one of at least 2048 bits. They are pinned: there is no trust on first use. Required for both modes; for relay targets the onward connection negotiates only the algorithms of these keys. |
 | `private_key` | Relay targets only: the private key warden logs in to the target with. See below. |
 | `password`    | Relay targets only: the password warden logs in to the target with. See below. |
@@ -113,10 +112,9 @@ without a website is unusable. Only someone who can edit the item in
 | Field label   | Required | Value |
 |---------------|----------|-------|
 | `credential`  | yes      | The secret, at least 12 printable ASCII characters. Leading and trailing whitespace is ignored. |
-| `max_window`  | no       | Optional legacy field for older clients, with values `15m`, `30m`, `1h` or `4h`. |
 | `header`      | no       | Header that carries the secret. Default `Authorization`. Connection and framing headers (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`) are refused, whatever punctuation they are spelled with (`Proxy_Token`). |
 | `format`      | no       | Header value, with `{{secret}}` exactly once where the secret goes. Default `Bearer {{secret}}`. The rest must be printable ASCII. |
-| `methods`     | no       | Comma-separated HTTP methods, uppercase (`GET, POST`). Default `GET`. The most any request can be granted. |
+| `methods`     | no       | Comma-separated HTTP methods, uppercase (`GET, POST`): your limit, the most any request can be granted. Without it, a request can ask for any method except `CONNECT` and `TRACE`, and you decide on the approval page. |
 | `path_prefix` | no       | Only paths under this prefix may be called. The widest any request can be granted. Must start with `/`; no `?`, `#`, `\`, spaces, `//`, `.` or `..` segments, encoded dots, slashes, backslashes, `;` or `%`; other `%XX` escapes must decode to UTF-8 without control characters. Default `/`. |
 | `ca_pem`      | no       | One or more PEM CA certificates (`-----BEGIN CERTIFICATE-----`). When set, the server certificate must chain to one of them and the system roots are not used. |
 | `list`        | no       | `full` (the default), `name` or `hidden`. `list` decides what `warden list` shows and nothing else: an item with any value, `hidden` included, can still be requested. `full` shows the item, what may be requested (methods and path prefix) and where it points (the origin), `name` shows the same without where it points, `hidden` shows nothing. Absent or blank means `full`. Values are lower case; anything else is listed as `hidden`. |
@@ -144,13 +142,18 @@ This lets an approved agent call `GET` and `POST` on
 `https://home.example.com/api/…`, with the header
 `Authorization: Bearer <credential>` added by warden.
 
-The item is the **ceiling**: an agent's request can only narrow it. A request
-without `--methods` gets the item's methods that are `GET` or `HEAD` (here
-`GET`, so read-only), and is refused if there are none. To write, the agent
-names the methods (`--methods POST`), which must be in the item's list, and
-may name a narrower `--path` under the item's prefix. List a method in the
-item only if some task needs it; the owner still sees on the approval page
-whether each request can modify.
+What the item sets is the **ceiling**: an agent's request can only narrow it. A
+request without `--methods` gets the item's methods that are `GET` or `HEAD` (here
+`GET`, so read-only), and is refused if there are none. On an item without
+`methods`, it gets `GET`. To write, the agent names the methods
+(`--methods POST`), which must be in the item's list when it has one, and may name
+a narrower `--path` under the item's prefix. Set `methods` to keep a secret from
+ever being used to write; without it, the approval page, which warns when a request
+can modify, is the only barrier. `CONNECT` is refused because warden cannot see the
+calls inside it, and `TRACE` because it echoes the secret back.
+
+A `max_window` field, which earlier versions read, is ignored on SSH targets and
+API secrets.
 
 ## AWS source and roles
 

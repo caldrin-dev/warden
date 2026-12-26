@@ -28,7 +28,7 @@ use url::Url;
 use super::github_release::GithubReleaseFake;
 mod github_reference;
 mod websocket;
-use crate::policy::{ApiSecretPolicy, Listing, ValueFormat};
+use crate::policy::{AllowedMethods, ApiSecretPolicy, Listing, ValueFormat};
 
 /// Body length served by `/huge` and `/huge-chunked`: twice the default
 /// response limit.
@@ -351,10 +351,10 @@ impl HttpsUpstream {
             origin: self.origin.origin(),
             header: header::AUTHORIZATION,
             format: ValueFormat::default(),
-            methods: vec![http::Method::GET, http::Method::POST],
+            methods: AllowedMethods::Listed(vec![http::Method::GET, http::Method::POST]),
             path_prefix: "/".to_owned(),
             ca_pem: Some(self.ca_pem.clone()),
-            max_window: warden_broker_proto::Window::H1,
+            provider_max: None,
             listing: Listing::Full,
         }
     }

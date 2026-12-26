@@ -135,7 +135,7 @@ impl ExactScope {
             access: normalized(access),
             destination_digest: destination.digest(),
             provider_limit: match destination {
-                Destination::Api(policy) if policy.is_provider() => Some(policy.max_window),
+                Destination::Api(policy) => policy.provider_max,
                 _ => None,
             },
             details,

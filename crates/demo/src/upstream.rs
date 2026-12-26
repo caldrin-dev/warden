@@ -21,8 +21,7 @@ use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::crypto::aws_lc_rs;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use url::Url;
-use warden_broker::policy::{ApiSecretPolicy, Listing, ValueFormat};
-use warden_broker_proto::Window;
+use warden_broker::policy::{AllowedMethods, ApiSecretPolicy, Listing, ValueFormat};
 use zeroize::Zeroizing;
 
 /// The demo API: its keys, its token and where it is.
@@ -68,10 +67,10 @@ impl Target {
             origin: self.origin.origin(),
             header: header::AUTHORIZATION,
             format: ValueFormat::default(),
-            methods: vec![http::Method::GET],
+            methods: AllowedMethods::Listed(vec![http::Method::GET]),
             path_prefix: "/".to_owned(),
             ca_pem: Some(self.ca_pem.clone()),
-            max_window: Window::H1,
+            provider_max: None,
             listing: Listing::Full,
         })
     }

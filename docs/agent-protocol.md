@@ -848,9 +848,11 @@ target's policy decides which, and the agent does not need to know):
 ```
 
 - `secret`: the secret's name, `^[a-z0-9][a-z0-9-]{0,31}$`.
-- `methods` (optional): 1 to 8 uppercase method names, no duplicates,
-  never `CONNECT` or `TRACE`, each allowed by the secret's policy. Absent
-  means **read-only**: the policy's methods among `GET` and `HEAD`.
+- `methods` (optional): 1 to 8 method names of uppercase letters and `-`,
+  starting with a letter, at most 32 bytes each, no duplicates, never `CONNECT`
+  or `TRACE`, each allowed by the secret's policy. A secret whose item sets no
+  methods allows any other. Absent means **read-only**: the policy's methods
+  among `GET` and `HEAD`, or `GET` when the item sets none.
 - `path_prefix` (optional): a path prefix under the policy's, matched on a
   segment boundary. Absent means the policy's prefix.
 
@@ -1132,7 +1134,11 @@ is. There is no limit on how often an agent asks, so this call is never answered
   configured, and when the owner's fields cannot be read, which marks `github` unavailable;
   `extra_permissions` is also left out when the owner listed none beyond `metadata`. The CLI shows a sensitive extra marked.
 - When `grant_window_max` is present, it applies to every grant kind. The per-offer
-  `max_window` fields are compatibility metadata. `github.max_window` is present only
+  `max_window` fields limit nothing: those of `ssh_targets` and `api_secrets` are always
+  `4h`, for earlier clients that require them.
+- An API secret's `methods` are those that can be asked for. `["*"]` means any method
+  except `CONNECT` and `TRACE`.
+- `github.max_window` is present only
   when a GitHub App is configured. Repositories are checked individually.
 - A part the broker could not read is named in `unavailable` and the rest stands. Only
   when SSH targets, API secrets and commit signing all fail, the three parts every

@@ -1260,15 +1260,23 @@ These were recorded during implementation and are accepted for this release.
   until it expires or is revoked, including state-changing calls if the owner
   approved `POST`, `PUT` or `DELETE`. Choose methods and window accordingly,
   and revoke when done if the grant allows more than `GET` or `HEAD`.
-- **The agent cannot widen a request.** The 1Password item is the ceiling. A
+- **An item without `methods` leaves the methods to the approval.** An agent,
+  also a prompt-injected one, can ask for `POST`, `DELETE` or any other method on
+  such a secret, and the owner is notified. Before, warden refused the request.
+  The page's **Can modify** warning, which names the methods, is then what stands
+  between the request and a write. Set `methods` on an item that must never write.
+- **The agent cannot widen a request.** What the item sets is the ceiling. A
   request without `--methods` is read-only; requested methods or a path
-  prefix outside the item's (including `CONNECT`, `TRACE`, `/apiary` for
-  `/api`, dot segments, encoded separators and malformed, control or non-UTF-8 escapes)
-  are refused when the request
+  prefix outside the item's (`/apiary` for `/api`, dot segments, encoded
+  separators and malformed, control or non-UTF-8 escapes), and `CONNECT` and
+  `TRACE` on every item, are refused when the request
   is made, and nothing is notified. The broker stores the approved scope and
   checks it on every call; the agent never supplies it again, so a call
   outside the grant is refused even if the item allows it. Editing the item
-  after approval invalidates the grant through the destination digest.
+  after approval invalidates the grant through the destination digest. The digest
+  counts an item without `methods` as one that lists only `GET`, so each call also
+  checks the grant's methods against what the item allows now. Removing the field
+  from such a list gives no grant or rule a method that it did not have.
 - **The owner can leave methods out of an API request, never add or change one.** The path stays as
   asked, at least one method stays, and `GET` does not bring `HEAD`. The choice names what to keep;
   an item that was not asked for, or is named twice, refuses it. The page of what is left, its

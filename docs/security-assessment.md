@@ -1,5 +1,12 @@
 # Security assessment
 
+**2026-12-26, API methods.** An API secret whose item sets no `methods` allowed
+only `GET`. It now lets an agent ask for any method except `CONNECT` and `TRACE`,
+and the owner decides. This widens risk 1 for such secrets: an approval the owner
+should not give can now write or delete. The page warns and names the methods, a
+request that names none is still read-only, existing grants and rules gain nothing,
+and a `methods` field still limits the secret.
+
 **2026-12-25, no local state.** The audit log moves from a file on the private
 volume to a table in the broker's database. The audience is only in the database,
 the deployment marker is a setting, and the relay's host key is a secret that the

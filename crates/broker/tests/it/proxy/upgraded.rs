@@ -4,6 +4,7 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::Algorithm;
+use warden_broker::policy::AllowedMethods;
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::{HttpsUpstream, TestBroker, TestResponse};
 use warden_broker_proto::{Access, Id, Window};
@@ -16,7 +17,8 @@ async fn start() -> (TestBroker, HttpsUpstream, String) {
     let broker = TestBroker::new().await;
     let upstream = HttpsUpstream::start().await;
     let mut policy = upstream.policy("svc");
-    policy.methods = ["POST", "GET", "HEAD"].map(|m| m.parse().unwrap()).to_vec();
+    policy.methods =
+        AllowedMethods::Listed(["POST", "GET", "HEAD"].map(|m| m.parse().unwrap()).to_vec());
     let digest = policy.destination_digest();
     broker.backend.set_api_secret(policy, SECRET);
     (broker, upstream, digest)

@@ -40,7 +40,7 @@ use super::{
     unavailable, unreadable_grant,
 };
 use crate::policy::{
-    ApiSecretPolicy, CommitSigningPolicy, Listing, SshMode, SshTarget, ValueFormat,
+    AllowedMethods, ApiSecretPolicy, CommitSigningPolicy, Listing, SshMode, SshTarget, ValueFormat,
 };
 use crate::requests::{
     ActiveGrant, Destination, HistoryEntry, LinkHosts, PendingEntry, PendingView,
@@ -122,7 +122,6 @@ fn ssh_destination(mode: SshMode) -> Destination {
         port: 22,
         mode,
         users: vec![UnixUser::try_from("deploy".to_owned()).unwrap()],
-        max_window: Window::H4,
         host_keys: Vec::new(),
         listing: Listing::Full,
     })
@@ -134,10 +133,15 @@ fn api_destination() -> Destination {
         origin: Url::parse("https://api.example.com").unwrap().origin(),
         header: HeaderName::from_static("authorization"),
         format: ValueFormat::default(),
-        methods: vec![Method::GET, Method::HEAD, Method::POST, Method::DELETE],
+        methods: AllowedMethods::Listed(vec![
+            Method::GET,
+            Method::HEAD,
+            Method::POST,
+            Method::DELETE,
+        ]),
         path_prefix: "/v1/".to_owned(),
         ca_pem: None,
-        max_window: Window::H1,
+        provider_max: None,
         listing: Listing::Full,
     })
 }

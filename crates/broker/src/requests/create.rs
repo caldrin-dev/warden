@@ -440,7 +440,7 @@ impl Requests {
                     .api_secret(secret)
                     .await
                     .map_err(RequestError::from_secret_lookup)?;
-                if policy.is_provider() && req.window > policy.max_window {
+                if policy.provider_max.is_some_and(|max| req.window > max) {
                     return Err(RequestError::Rejected(
                         "requested window exceeds provider limit".into(),
                     ));
