@@ -101,7 +101,7 @@ pub(crate) struct Limited {
 const SELECT_HISTORY: &str = "
     SELECT r.device_read=1 AS device_read, r.id, r.agent, r.fingerprint, r.body, r.created_at, r.decided_at,
            CASE WHEN f.request_id IS NOT NULL THEN 'refused'
-                WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL THEN 'revoked'
+                WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL OR o.stopped THEN 'revoked'
                 ELSE r.status END AS outcome,
            CASE WHEN r.status = 'cancelled' THEN r.error END AS cancelled,
            CASE WHEN r.approval_token_hash LIKE 'automatic:%' THEN d.rule_id END AS rule_id,
@@ -116,6 +116,7 @@ const SELECT_HISTORY: &str = "
         (g.id = d.grant_id OR (d.grant_id IS NULL AND g.request_id = r.id))
     LEFT JOIN trimmed_approvals t ON t.request_id = r.id AND g.request_id = r.id
     LEFT JOIN github_request_refusals f ON f.request_id = r.id
+    LEFT JOIN proxy_operations o ON o.request_id = r.id
     WHERE ($1 IS NULL OR r.agent = $1)
       AND ($2 IS NULL OR r.id IN (SELECT request_id FROM history_repositories WHERE repository_folded = lower($2 COLLATE \"C\")))
       AND ($3 IS NULL OR d.rule_id = $3)
@@ -126,9 +127,9 @@ const SELECT_HISTORY: &str = "
         WHEN 'automatic' THEN r.device_read=1 OR (d.rule_id IS NOT NULL AND d.reused=0 AND r.approval_token_hash LIKE 'automatic:%')
         WHEN 'reused' THEN d.reused=1
         WHEN 'expired' THEN r.status = 'expired' OR (g.revoked_at IS NULL AND g.not_after <= $6)
-        WHEN 'approved' THEN r.status IN ('approved', 'revoked') AND g.id IS NOT NULL
+        WHEN 'approved' THEN r.status IN ('approved', 'revoked') AND (g.id IS NOT NULL OR o.operation IS NOT NULL)
         ELSE (CASE WHEN f.request_id IS NOT NULL THEN 'refused'
-                   WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL THEN 'revoked'
+                   WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL OR o.stopped THEN 'revoked'
                    ELSE r.status END) = $5 END
       AND ($8 IS NULL OR r.id = $8)
     ORDER BY r.created_at DESC, r.id DESC LIMIT $7";

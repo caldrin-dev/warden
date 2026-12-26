@@ -91,9 +91,18 @@ regularly to somewhere those administrators cannot change.
   connection to the database died silently. Before, that lasted until a restart by hand.
   Run warden under a [supervisor that starts it again](docs/deployment.md#what-restarts-warden),
   as the Compose file and the systemd unit do.
-- **Breaking:** apply migration 0010, which adds a column to `requests`. Without it the broker
-  does not start, and the commands that give access or change it refuse. See
-  [the upgrade steps](docs/upgrading.md#how-long-a-request-waits).
+- **Breaking:** apply migration 0010, which changes the tables of requests and operations.
+  Without it the broker does not start, and the commands that give access or change it refuse.
+  See [the upgrade steps](docs/upgrading.md#how-long-a-request-waits).
+- **Breaking:** an operation of `warden launch` is [an ordinary
+  request](docs/proxy-operation.md#a-call-is-a-request). It is listed in Pending and History,
+  is approved on the same page as the others, can be cancelled with `warden request cancel`, and
+  counts against the same limits. Its method, path, namespace and region are stored with it,
+  and never its query, headers or body. The page of its own, at `/operation/`, is gone.
+- `POST /v1/launch/create` and `/v1/launch/deploy` answer before the owner is notified. When
+  no notification can be delivered, the operation ends as `cancelled`, where they answered 503.
+- When the broker starts, it cancels the operations that still wait for the owner, and revokes
+  the approved ones that were not sent.
 - A request waits for the owner for 30 minutes by default, not 10.
 - A request ends as `cancelled` two minutes after the last client that waited for it with a long
   poll is gone, so that the owner does not approve what nobody waits for. The history, the audit
@@ -112,6 +121,12 @@ regularly to somewhere those administrators cannot change.
   owns one of these, because that would run with the rights of the schema's owner. A server that logs in as a superuser or as the schema owner
   fails it: [give it a role of its own](docs/postgres.md#isolation-and-provisioning).
   `audit.size` shows how much space the log takes and how many entries it has.
+- `GET /v1/requests?operations=true` also lists the agent's operations of `warden launch`.
+
+### Removed
+
+- **Breaking:** saved rules for operations of `warden launch`. Migration 0010 deletes them, and
+  each operation asks the owner.
 
 ## [0.35.0] - 2026-12-25
 

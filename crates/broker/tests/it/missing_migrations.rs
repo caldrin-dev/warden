@@ -15,7 +15,13 @@ use crate::audit_cutover::UNDO_CUTOVER;
 
 const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
 const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql");
-const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened";
+/// What 0010 undoes of the earlier migrations, but for the table of 0007.
+const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened; \
+     ALTER TABLE automatic_checks ADD COLUMN proxy_operation TEXT, ADD COLUMN proxy_deadline BIGINT; \
+     ALTER TABLE proxy_operations DROP COLUMN request_id, DROP COLUMN live_until, \
+         ALTER COLUMN passkey_id DROP NOT NULL, \
+         ADD CONSTRAINT proxy_operations_check CHECK (phase = 'pending' OR passkey_id IS NOT NULL)";
+const PROXY_RULES: &str = include_str!("../../postgres/0007_proxy_rules.sql");
 const OLD_LOG: &str = include_str!("../fixtures/audit-0.34.0.jsonl");
 
 /// As if 0008 had not been applied. The entries are kept, to stand for their import.
@@ -245,7 +251,7 @@ fn without_0009_the_commands_on_the_log_work() {
 
 #[test]
 fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
-    let server = Server::new(&[UNDO_ONE_PATH]);
+    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES]);
     for args in GIVING {
         server.names(args, "0010_one_approval_path.sql");
     }

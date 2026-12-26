@@ -1,0 +1,345 @@
+//! A call through the launcher is an ordinary request until the owner approves it, and is sent
+//! at most once from then on.
+
+use std::fmt::Write as _;
+use std::time::Duration;
+
+use base64::Engine as _;
+use warden_broker_proto::Id;
+
+use super::recorded::signed;
+use super::{Fixture, STANDARD, Scripted, StatusCode, Value, json, request, token};
+
+const PATH: &str = "/v1/jobs?namespace=build&region=west";
+
+/// Have the fixture's Nomad answer the call of [`request`].
+fn answer(f: &Fixture) {
+    f.upstream.script_route(
+        "/v1/acl/login",
+        Scripted::with_body(200, token().to_string()),
+    );
+    f.upstream.script_route(
+        PATH,
+        Scripted::with_body(200, "[]").header("x-nomad-index", "42"),
+    );
+}
+
+/// The state of each request and of each row in the ledger.
+async fn stored(f: &Fixture) -> (Vec<String>, Vec<String>) {
+    let pool = &f.broker.state().pool;
+    let requests = sqlx::query_scalar("SELECT status FROM requests ORDER BY rowid");
+    let ledger = sqlx::query_scalar("SELECT phase FROM proxy_operations ORDER BY changed");
+    (
+        requests.fetch_all(pool).await.unwrap(),
+        ledger.fetch_all(pool).await.unwrap(),
+    )
+}
+
+/// Every row of every table of the broker, as text.
+async fn dump(f: &Fixture) -> String {
+    let pool = &f.broker.state().pool;
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name::text FROM information_schema.tables
+         WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert!(tables.iter().any(|table| table == "proxy_operations"));
+    let mut all = String::new();
+    for table in tables {
+        let rows = format!("SELECT t::text FROM \"{table}\" t");
+        let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(rows))
+            .fetch_all(pool)
+            .await
+            .unwrap();
+        writeln!(all, "{table}: {}", rows.join("\n")).unwrap();
+    }
+    all
+}
+
+#[tokio::test]
+async fn stores_nothing_of_the_call() {
+    const QUERY: &str = "marker-in-query";
+    const HEADER: &str = "marker-in-header";
+    const BODY: &str = "marker-in-body";
+    let f = Fixture::new().await;
+    let mut read = request();
+    read["path_and_query"] = json!(format!("/v1/jobs?prefix={QUERY}"));
+    read["headers"] = json!([["accept", "Ki8q"], ["user-agent", STANDARD.encode(HEADER)]]);
+    let mut plan = request();
+    plan["method"] = json!("PUT");
+    plan["path_and_query"] = json!("/v1/job/demo/plan");
+    let job = json!({"Job":{"ID":"demo","Name":BODY},"Diff":true});
+    plan["body_b64"] = json!(STANDARD.encode(job.to_string()));
+
+    let mut pages = String::new();
+    for raw in [read, plan] {
+        let (_, url, _) = f.propose_request(&raw).await;
+        pages.push_str(&f.broker.get(&url).await.body);
+        for list in ["/pending", "/history"] {
+            let page = f.broker.get(list).await.body;
+            assert!(!page.contains("marker-in-"), "{list}: {page}");
+        }
+        f.approve(&url).await;
+    }
+    let stored = dump(&f).await;
+    let told = format!("{:?}", f.broker.capture.rung());
+    for marker in [QUERY, HEADER, BODY] {
+        // The owner reviews all of it.
+        assert!(pages.contains(marker), "{marker}");
+        let hex: String = marker.bytes().fold(String::new(), |mut hex, byte| {
+            write!(hex, "{byte:02x}").unwrap();
+            hex
+        });
+        for form in [marker, &hex, &STANDARD.encode(marker)] {
+            assert!(!stored.contains(form), "{form} in {stored}");
+            assert!(!told.contains(form), "{form} in {told}");
+        }
+    }
+}
+
+/// What can end a request while its owner approves it.
+#[derive(Debug, Clone, Copy)]
+enum Rival {
+    Close,
+    Deny,
+    Expiry,
+    Unheard,
+    Cancel,
+}
+
+/// A call that waits, with the signed answer that approves it.
+struct Waiting {
+    f: Fixture,
+    reference: Value,
+    url: String,
+    finish: Value,
+}
+
+impl Waiting {
+    async fn against(rival: Rival) -> Self {
+        let f = Fixture::new().await;
+        let (reference, url, digest) = f.propose().await;
+        let finish = signed(&f, &url, &digest).await;
+        if matches!(rival, Rival::Unheard) {
+            let id = Id::try_from(f.pending().await.remove(0)).unwrap();
+            let requests = &f.broker.state().requests;
+            drop(requests.listen(&id).await.unwrap());
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(121)).await;
+            tokio::time::resume();
+        }
+        Self {
+            f,
+            reference,
+            url,
+            finish,
+        }
+    }
+
+    async fn approve(&self) -> StatusCode {
+        let path = format!("{}/finish", self.url);
+        self.f.broker.post_json(&path, &self.finish).await.status
+    }
+
+    async fn end(&self, rival: Rival) {
+        let f = &self.f;
+        let requests = &f.broker.state().requests;
+        match rival {
+            Rival::Close => {
+                let closed = f.post("close", &json!({"generation":f.generation})).await;
+                assert!(closed.status.is_success(), "{}", closed.body);
+            }
+            Rival::Deny => {
+                let path = format!("{}/deny", self.url);
+                drop(f.broker.post_json(&path, &json!({})).await);
+            }
+            Rival::Expiry => {
+                f.broker.clock.advance(300);
+                requests.sweep_expired().await.unwrap();
+            }
+            Rival::Unheard => {
+                requests.cancel_unheard().await.unwrap();
+            }
+            Rival::Cancel => {
+                let id = sqlx::query_scalar::<_, String>("SELECT id FROM requests")
+                    .fetch_one(&f.broker.state().pool)
+                    .await
+                    .unwrap();
+                drop(f.api("POST", &format!("/v1/requests/{id}/cancel")).await);
+            }
+        }
+    }
+
+    /// Whether the agent could still have the call sent.
+    async fn is_usable(&self) -> bool {
+        answer(&self.f);
+        let send = json!({"operation_b64":self.reference["operation_b64"],"request":request()});
+        self.f.post("use", &send).await.status == StatusCode::OK
+    }
+}
+
+const RIVALS: [Rival; 5] = [
+    Rival::Close,
+    Rival::Deny,
+    Rival::Expiry,
+    Rival::Unheard,
+    Rival::Cancel,
+];
+
+#[tokio::test]
+async fn one_decision_wins() {
+    for rival in RIVALS {
+        // It ended first.
+        let w = Waiting::against(rival).await;
+        w.end(rival).await;
+        assert!(!w.approve().await.is_success(), "{rival:?}");
+        let (requests, ledger) = stored(&w.f).await;
+        assert_ne!(requests, ["approved"], "{rival:?}");
+        assert!(ledger.is_empty(), "{rival:?}: {ledger:?}");
+        assert!(!w.is_usable().await, "{rival:?}");
+
+        // Both at once.
+        let w = Waiting::against(rival).await;
+        let (approved, ()) = tokio::join!(w.approve(), w.end(rival));
+        let (requests, ledger) = stored(&w.f).await;
+        assert_eq!(
+            approved.is_success(),
+            requests == ["approved"],
+            "{rival:?}: {approved} {requests:?}"
+        );
+        assert_eq!(
+            ledger.len(),
+            usize::from(approved.is_success()),
+            "{rival:?}: {ledger:?}"
+        );
+        if matches!(rival, Rival::Close) {
+            assert!(!w.is_usable().await, "a closed launch had its call sent");
+        }
+    }
+}
+
+#[tokio::test]
+async fn closing_a_launch_after_the_approval_revokes_it() {
+    let w = Waiting::against(Rival::Close).await;
+    assert!(w.approve().await.is_success());
+    w.end(Rival::Close).await;
+    let (requests, ledger) = stored(&w.f).await;
+    assert_eq!(
+        (requests, ledger),
+        (vec!["approved".into()], vec!["revoked".into()])
+    );
+    assert!(!w.is_usable().await);
+    let history = w.f.broker.get("/history?outcome=revoked").await.body;
+    assert!(history.contains("GET /v1/jobs"), "{history}");
+}
+
+#[tokio::test]
+async fn closing_a_launch_cancels_its_requests() {
+    let f = Fixture::new().await;
+    let (reference, url, _) = f.propose().await;
+    let (_, _, _) = f.propose().await;
+    assert_eq!(f.pending().await.len(), 2);
+    let closed = f.post("close", &json!({"generation":f.generation})).await;
+    assert!(closed.status.is_success(), "{}", closed.body);
+    assert_eq!(f.pending().await.len(), 0);
+    assert_eq!(stored(&f).await.0, ["cancelled", "cancelled"]);
+    let page = f.broker.get(&url).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND);
+    assert!(page.body.contains("the launch ended"), "{}", page.body);
+    assert_eq!(f.status(&reference).await, "cancelled");
+    assert_eq!(f.broker.audit_events("request_cancelled").await.len(), 2);
+    let late = json!({"generation":f.generation,"request":request()});
+    assert_eq!(f.post("create", &late).await.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn restart_cancels_waiting_operations() {
+    let mut f = Fixture::new().await;
+    let (reference, url, _) = f.propose().await;
+    f.broker = f.broker.restart().await;
+    assert_eq!(f.pending().await.len(), 0);
+    let page = f.broker.get(&url).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND);
+    assert!(page.body.contains("the broker restarted"), "{}", page.body);
+    assert_eq!(f.status(&reference).await, "cancelled");
+    assert_eq!(f.broker.audit_events("operation_lost").await.len(), 1);
+    // The next start finds nothing to cancel.
+    f.broker = f.broker.restart().await;
+    assert_eq!(f.broker.audit_events("operation_lost").await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_approval_is_sent_once() {
+    let f = Fixture::new().await;
+    let (reference, url, _) = f.propose().await;
+    f.approve(&url).await;
+    answer(&f);
+    let send = json!({"operation_b64":reference["operation_b64"],"request":request()});
+    let (a, b) = tokio::join!(f.post("use", &send), f.post("use", &send));
+    let mut statuses = [a.status, b.status];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::FORBIDDEN]);
+    let received = f.upstream.received();
+    let calls = received
+        .iter()
+        .filter(|call| call.path_and_query.starts_with("/v1/jobs"));
+    assert_eq!(calls.count(), 1);
+    // Its link approves nothing more.
+    let again = f.broker.post_json(&format!("{url}/deny"), &json!({})).await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
+    assert_eq!(f.status(&reference).await, "completed");
+}
+
+#[tokio::test]
+async fn a_waiting_operation_counts_once() {
+    let f = Fixture::new().await;
+    let body = json!({"generation":f.generation,"request":request()});
+    let (_, url, _) = f.propose().await;
+    for _ in 0..4 {
+        assert_eq!(f.post("create", &body).await.status, StatusCode::OK);
+    }
+    assert_eq!(
+        f.post("create", &body).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let denied = f.broker.post_json(&format!("{url}/deny"), &json!({})).await;
+    assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
+    assert_eq!(f.post("create", &body).await.status, StatusCode::OK);
+    assert_eq!(
+        f.post("create", &body).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn older_clients_do_not_see_operations() {
+    let f = Fixture::new().await;
+    drop(f.propose().await);
+    for path in ["/v1/requests", "/v1/requests?operations=1"] {
+        assert_eq!(f.api("GET", path).await.json(), json!([]), "{path}");
+    }
+    assert_eq!(f.pending().await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_operation_is_created_by_the_launcher_only() {
+    let f = Fixture::new().await;
+    drop(f.propose().await);
+    let listed = f.api("GET", "/v1/requests?operations=true").await.json();
+    let copied = json!({"goal":"check status","window":"15m","access":listed[0]["access"]});
+    let refused = f
+        .broker
+        .api_signed(
+            &f.key,
+            "launcher",
+            "POST",
+            "/v1/requests",
+            copied.to_string().as_bytes(),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    let said = "an operation is created by `warden launch`";
+    assert!(refused.body.contains(said), "{}", refused.body);
+}

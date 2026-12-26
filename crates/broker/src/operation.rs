@@ -1,50 +1,41 @@
 //! Broker-only authorization for one exact proxy operation. No bearer grants.
 //!
-//! Handlers must authenticate the launch before constructing a scope. Only
-//! the owner's listener may call the decision methods. An approval ceremony
-//! cannot be substituted for a grant, automatic rule or controller decision.
+//! The owner decides on an ordinary request, whose status is the only record of the
+//! decision. Its approval makes the ledger row, in the same transaction, and from then on
+//! the row says whether the call may be sent, was sent and is over.
 
 use crate::{
     AppState,
-    approval::passkeys::{Enrolled, PasskeyError},
+    api::launch::{Review, Step},
     audit::{AuditError, AuditEvent, Log},
     requests::{
         FAR_FUTURE, RequestError, begin, commit_recorded,
+        operation::cancel_launch,
         revocation::{commit_ending, end_access},
     },
 };
 use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::{
     Id,
-    operation::{Operation, Principal, Request, Scope},
+    operation::{Operation, Principal},
 };
-use webauthn_rs::prelude::{PublicKeyCredential, RequestChallengeResponse};
 
 mod dispatch;
 pub mod nomad;
-pub(crate) mod rules;
 pub use dispatch::{Dispatch, Guard};
 
 type Tx = crate::requests::WriteTx;
 
-/// A consumed operation stays uncertain after an interrupted send. Only a
-/// confirmed upstream response can move it to completed.
+/// What became of an operation since it was approved. A consumed operation stays
+/// uncertain after an interrupted send. Only a confirmed upstream response can move it to
+/// completed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
-    Pending,
     Approved,
     Expired,
-    Denied,
-    Cancelled,
     Revoked,
     Uncertain,
     Completed,
-}
-
-pub(crate) struct Snapshot {
-    pub status: Status,
-    pub rule: Option<String>,
-    pub open: bool,
 }
 
 /// A refusal never includes request bytes, credentials or database contents.
@@ -61,11 +52,6 @@ pub enum Error {
     /// is another matter: that is [`Error::Uncertain`].
     #[error("{}", AuditError::CommitUnknown)]
     Unconfirmed,
-    #[error("owner authentication failed")]
-    Authentication(#[from] PasskeyError),
-    /// See [`RequestError::PasskeyRemoved`].
-    #[error("{}", RequestError::PasskeyRemoved)]
-    PasskeyRemoved,
 }
 
 impl From<sqlx::Error> for Error {
@@ -90,8 +76,21 @@ impl From<RequestError> for Error {
         match e {
             RequestError::Db(e) => e.into(),
             RequestError::Audit(e) => e.into(),
-            RequestError::PasskeyRemoved => Self::PasskeyRemoved,
             _ => Self::Unavailable,
+        }
+    }
+}
+
+/// What the owner is told of a call that cannot be approved any more.
+pub(crate) const CHANGED: &str =
+    "the launch, its policy or its destination changed, so nothing was approved";
+
+/// For the ledger's part of a change to a request, in the request's transaction.
+impl From<Error> for RequestError {
+    fn from(e: Error) -> Self {
+        match e {
+            Error::Refused => Self::Rejected(CHANGED.to_owned()),
+            _ => Self::Internal("operation state unavailable"),
         }
     }
 }
@@ -120,6 +119,21 @@ async fn revision(db: &mut PgConnection, who: &Principal) -> Result<i64, Error> 
 }
 
 fn event(op: &Operation, outcome: &str, passkey_id: Option<String>) -> AuditEvent {
+    entry(op, outcome, passkey_id, None)
+}
+
+/// The entry for the owner's approval of `request`, which asks for `op`.
+pub(crate) fn approved_event(op: &Operation, request: &Id, passkey_id: &str) -> AuditEvent {
+    let passkey = Some(passkey_id.to_owned());
+    entry(op, "approved", passkey, Some(request.clone()))
+}
+
+fn entry(
+    op: &Operation,
+    outcome: &str,
+    passkey_id: Option<String>,
+    request_id: Option<Id>,
+) -> AuditEvent {
     let scope = op.scope();
     AuditEvent::ProxyOperation {
         principal: scope.principal.clone(),
@@ -128,7 +142,17 @@ fn event(op: &Operation, outcome: &str, passkey_id: Option<String>) -> AuditEven
         digest: op.digest(),
         outcome: outcome.to_owned(),
         passkey_id,
+        request_id,
     }
+}
+
+/// Where the authority of a ledger row comes from.
+#[derive(Clone, Copy)]
+pub(crate) enum Origin<'a> {
+    /// The owner approved this request.
+    Request(&'a Id),
+    /// It is a step of this approved deployment.
+    Deployment(&'a Id),
 }
 
 impl<'a> Ledger<'a> {
@@ -147,51 +171,90 @@ impl<'a> Ledger<'a> {
             .map_err(Error::from)
     }
 
-    /// Create a pending operation from trusted launch and policy state.
+    /// Record in `tx` that `op` may be sent once, before `live_until`, by the authority of
+    /// `origin` and of the passkey `passkey_id`.
     ///
     /// # Errors
-    /// Refuses invalid, reused, unregistered or closed identities.
-    pub async fn create(self, scope: &Scope, request: Request<'_>) -> Result<Operation, Error> {
-        if scope.audience != self.0.audience || scope.end_before >= FAR_FUTURE {
-            return Err(Error::Refused);
-        }
-        let mut tx = begin(&self.0.pool).await?;
-        let rev = revision(&mut tx, &scope.principal).await?;
-        let now = self.now()?;
-        let op = Operation::bind(scope, request, now).map_err(|_| Error::Refused)?;
-        let inserted = sqlx::query(
-            "INSERT INTO proxy_operations (operation,nonce,principal,generation,revision,envelope,digest,phase,changed)
-            SELECT $1,$2,$3,$4,$5,$6,$7,'pending',$8
-            WHERE NOT EXISTS (SELECT 1 FROM proxy_closed WHERE principal=$3 AND generation=$4)
-            ON CONFLICT DO NOTHING")
-            .bind(scope.operation.as_str()).bind(scope.nonce.as_str())
-            .bind(principal(&scope.principal)).bind(scope.generation.as_str())
-            .bind(rev).bind(op.encode()).bind(op.digest().as_str()).bind(now)
-            .execute(&mut *tx).await?;
-        if inserted.rows_affected() != 1 {
-            return Err(Error::Refused);
-        }
-        self.record(tx, event(&op, "pending", None)).await?;
-        Ok(op)
-    }
-
-    /// Return durable state for this exact commitment. A closed or expired
-    /// launch never erases evidence of an uncertain dispatch.
-    ///
-    /// # Errors
-    /// Unknown or inconsistent records and database failures.
-    pub async fn status(self, op: &Operation) -> Result<Status, Error> {
-        Ok(self.snapshot(op).await?.status)
-    }
-
-    // The result of an earlier send survives expiry and revocation. Read
-    // remaining authority and the link to any rule in the same snapshot.
-    pub(crate) async fn snapshot(self, op: &Operation) -> Result<Snapshot, Error> {
+    /// Refuses a used, expired or closed identity. The caller must not commit `tx` then.
+    pub(crate) async fn insert_approved(
+        self,
+        tx: &mut Tx,
+        op: &Operation,
+        origin: Origin<'_>,
+        passkey_id: &str,
+        live_until: i64,
+    ) -> Result<(), Error> {
         let scope = op.scope();
-        let row = sqlx::query(
-            "SELECT o.phase,o.stopped OR c.generation IS NOT NULL AS closed,r.ends,
-                CASE WHEN r.published AND NOT r.stopped THEN r.id END AS active
-             FROM proxy_operations o LEFT JOIN proxy_rules r ON r.id=o.rule_id
+        let now = self.now()?;
+        if scope.audience != self.0.audience
+            || scope.end_before >= FAR_FUTURE
+            || live_until > scope.end_before
+            || now < scope.issued
+            || now >= scope.dispatch_before.min(live_until)
+        {
+            return Err(Error::Refused);
+        }
+        let rev = revision(tx, &scope.principal).await?;
+        let (request, parent) = match origin {
+            Origin::Request(id) => (Some(id.as_str()), None),
+            Origin::Deployment(id) => (None, Some(id.as_str())),
+        };
+        let inserted = sqlx::query(
+            "INSERT INTO proxy_operations (operation,nonce,principal,generation,revision,envelope,
+                                           digest,phase,changed,passkey_id,request_id,parent,live_until)
+            SELECT $1,$2,$3,$4,$5,$6,$7,'approved',$8,$9,$10,$11,$12
+            WHERE NOT EXISTS (SELECT 1 FROM proxy_closed WHERE principal=$3 AND generation=$4)
+            ON CONFLICT DO NOTHING",
+        )
+        .bind(scope.operation.as_str())
+        .bind(scope.nonce.as_str())
+        .bind(principal(&scope.principal))
+        .bind(scope.generation.as_str())
+        .bind(rev)
+        .bind(op.encode())
+        .bind(op.digest().as_str())
+        .bind(now)
+        .bind(passkey_id)
+        .bind(request)
+        .bind(parent)
+        .bind(live_until)
+        .execute(&mut **tx)
+        .await?;
+        if inserted.rows_affected() == 1 {
+            Ok(())
+        } else {
+            Err(Error::Refused)
+        }
+    }
+
+    /// Record in `tx`, which approves `request`, that the call in `review` may be sent.
+    /// `passkey_id` is of a passkey that `tx` found enrolled.
+    ///
+    /// # Errors
+    /// Those of [`Ledger::insert_approved`].
+    pub(crate) async fn approve_in(
+        self,
+        tx: &mut Tx,
+        request: &Id,
+        review: &Review,
+        passkey_id: &str,
+    ) -> Result<(), Error> {
+        let live_until = review.op.scope().end_before;
+        let origin = Origin::Request(request);
+        self.insert_approved(tx, &review.op, origin, passkey_id, live_until)
+            .await
+    }
+
+    /// What became of this exact operation since it was approved, or `None` if it was not.
+    /// A closed or expired launch never erases evidence of an uncertain dispatch.
+    ///
+    /// # Errors
+    /// Inconsistent records and database failures.
+    pub async fn status(self, op: &Operation) -> Result<Option<Status>, Error> {
+        let scope = op.scope();
+        let Some(row) = sqlx::query(
+            "SELECT o.phase,o.live_until,o.stopped OR c.generation IS NOT NULL AS closed
+             FROM proxy_operations o
              LEFT JOIN proxy_closed c ON (c.principal,c.generation)=(o.principal,o.generation)
              WHERE o.operation=$1 AND o.digest=$2 AND o.envelope=$3",
         )
@@ -200,43 +263,26 @@ impl<'a> Ledger<'a> {
         .bind(op.encode())
         .fetch_optional(&self.0.pool)
         .await?
-        .ok_or(Error::Refused)?;
-        let ends: Option<i64> = row.try_get("ends")?;
-        let now = self.0.clock.usable_now();
-        let rule = if ends.zip(now).is_some_and(|(end, now)| now < end) {
-            row.try_get("active")?
-        } else {
-            None
+        else {
+            return Ok(None);
         };
-        let open = !row.try_get::<bool, _>("closed")?
-            && (ends.is_none() || rule.is_some())
-            && now.is_some_and(|now| now < scope.end_before);
-        let status = match row.try_get::<&str, _>("phase")? {
-            "pending" | "approving" | "approved"
-                if self.now()?
-                    >= ends.map_or(scope.dispatch_before, |end| end.min(scope.dispatch_before)) =>
-            {
-                Status::Expired
-            }
-            "pending" | "approving" => Status::Pending,
-            "approved" if open => Status::Approved,
+        let ends = scope.dispatch_before.min(row.try_get("live_until")?);
+        Ok(Some(match row.try_get::<&str, _>("phase")? {
+            "approved" if self.now()? >= ends => Status::Expired,
+            "approved" if !row.try_get::<bool, _>("closed")? => Status::Approved,
             "approved" | "revoked" => Status::Revoked,
             "consumed" => Status::Uncertain,
             "completed" => Status::Completed,
-            "denied" => Status::Denied,
-            "cancelled" => Status::Cancelled,
             _ => return Err(Error::Unavailable),
-        };
-        Ok(Snapshot { status, rule, open })
+        }))
     }
 
     async fn check(self, db: &mut PgConnection, op: &Operation, phase: &str) -> Result<(), Error> {
         let scope = op.scope();
         let rev = revision(db, &scope.principal).await?;
         let row = sqlx::query(
-            "SELECT revision,envelope,digest,nonce,principal,generation,rule_id,r.starts,r.ends
-             FROM proxy_operations o LEFT JOIN proxy_rules r ON r.id=o.rule_id AND NOT r.stopped
-            WHERE operation=$1 AND phase=$2 AND NOT o.stopped",
+            "SELECT revision,envelope,digest,nonce,principal,generation,live_until
+             FROM proxy_operations WHERE operation=$1 AND phase=$2 AND NOT stopped",
         )
         .bind(scope.operation.as_str())
         .bind(phase)
@@ -254,18 +300,8 @@ impl<'a> Ledger<'a> {
             return Err(Error::Refused);
         }
         let now = self.now()?;
-        if row.try_get::<Option<String>, _>("rule_id")?.is_some()
-            && !(row
-                .try_get::<Option<i64>, _>("starts")?
-                .is_some_and(|s| s <= now)
-                && row
-                    .try_get::<Option<i64>, _>("ends")?
-                    .is_some_and(|e| now < e))
-        {
-            return Err(Error::Refused);
-        }
         if now < scope.issued
-            || now >= scope.end_before
+            || now >= scope.end_before.min(row.try_get("live_until")?)
             || (phase != "consumed" && now >= scope.dispatch_before)
         {
             return Err(Error::Refused);
@@ -273,18 +309,14 @@ impl<'a> Ledger<'a> {
         Ok(())
     }
 
-    pub(crate) async fn workflow_live(self, step: &crate::api::launch::Step) -> Result<(), Error> {
+    pub(crate) async fn workflow_live(self, step: &Step) -> Result<(), Error> {
         let mut db = self.0.pool.acquire().await?;
         self.check(&mut db, step.root(), "completed").await
     }
 
     // Only the broker's reviewed plan can construct a Step. Losing the
     // in-memory provenance on restart makes continuation impossible.
-    pub(crate) async fn approve_step(
-        self,
-        op: &Operation,
-        step: &crate::api::launch::Step,
-    ) -> Result<(), Error> {
+    pub(crate) async fn approve_step(self, op: &Operation, step: &Step) -> Result<(), Error> {
         let scope = op.scope();
         let root = step.root().scope();
         if root.deployment.is_none()
@@ -304,66 +336,22 @@ impl<'a> Ledger<'a> {
         }
         let mut tx = begin(&self.0.pool).await?;
         self.check(&mut tx, step.root(), "completed").await?;
-        self.check(&mut tx, op, "pending").await?;
-        let now = self.now()?;
-        let key: String = sqlx::query_scalar(
-            "UPDATE proxy_operations child
-            SET phase='approved',changed=$1,passkey_id=parent.passkey_id,parent=parent.operation,rule_id=parent.rule_id
-            FROM proxy_operations parent
-            WHERE child.operation=$2 AND child.phase='pending' AND NOT child.stopped
-            AND parent.operation=$3 AND parent.phase='completed' AND NOT parent.stopped
-            RETURNING child.passkey_id",
-        )
-        .bind(now)
-        .bind(scope.operation.as_str())
-        .bind(root.operation.as_str())
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(Error::Refused)?;
+        let (key, live_until): (String, i64) =
+            sqlx::query_as("SELECT passkey_id,live_until FROM proxy_operations WHERE operation=$1")
+                .bind(root.operation.as_str())
+                .fetch_one(&mut *tx)
+                .await?;
+        let origin = Origin::Deployment(&root.operation);
+        let live_until = live_until.min(scope.end_before);
+        self.insert_approved(&mut tx, op, origin, &key, live_until)
+            .await?;
         let outcome = format!("deployment-approved/{}", step.root().digest());
-        self.record(tx, event(op, &outcome, Some(key))).await?;
-        Ok(())
-    }
-
-    /// Start an owner ceremony for the exact operation reviewed.
-    ///
-    /// # Errors
-    /// Refuses stale or replaced operations and unavailable passkeys.
-    pub async fn begin(self, op: &Operation) -> Result<(Id, RequestChallengeResponse), Error> {
-        let mut db = self.0.pool.acquire().await?;
-        self.check(&mut db, op, "pending").await?;
-        drop(db);
-        Ok(self.0.passkeys.begin_operation(op.digest()).await?)
-    }
-
-    /// Finish once. Only the passkey verified by this broker can approve.
-    ///
-    /// # Errors
-    /// A changed operation, expired ceremony, competing decision or removed passkey is
-    /// refused.
-    pub async fn approve(
-        self,
-        op: &Operation,
-        id: &Id,
-        credential: &PublicKeyCredential,
-    ) -> Result<(), Error> {
-        let assertion = self
-            .0
-            .passkeys
-            .finish_operation(id, &op.digest(), credential)
-            .await?;
-        // The passkey decision and its audit entry are one commit.
-        let mut tx = begin(&self.0.pool).await?;
-        let passkey = assertion.still_enrolled(&mut tx).await?;
-        self.step_to(&mut tx, op, "pending", "approved", Some(&passkey))
-            .await?;
-        let approved = event(op, "approved", Some(passkey.id().to_owned()));
-        self.record(tx, approved).await
+        self.record(tx, event(op, &outcome, Some(key))).await
     }
 
     async fn advance(self, op: &Operation, from: &str, to: &str) -> Result<(), Error> {
         let mut tx = begin(&self.0.pool).await?;
-        self.step_to(&mut tx, op, from, to, None).await?;
+        self.step_to(&mut tx, op, from, to).await?;
         self.record(tx, event(op, to, None)).await
     }
 
@@ -374,17 +362,15 @@ impl<'a> Ledger<'a> {
         op: &Operation,
         from: &str,
         to: &str,
-        passkey: Option<&Enrolled>,
     ) -> Result<i64, Error> {
         self.check(tx, op, from).await?;
         let now = self.now()?;
         let updated = sqlx::query(
-            "UPDATE proxy_operations SET phase=$1, changed=$2, passkey_id=COALESCE($3,passkey_id)
-                WHERE operation=$4 AND phase=$5 AND NOT stopped",
+            "UPDATE proxy_operations SET phase=$1, changed=$2
+                WHERE operation=$3 AND phase=$4 AND NOT stopped",
         )
         .bind(to)
         .bind(now)
-        .bind(passkey.map(Enrolled::id))
         .bind(op.scope().operation.as_str())
         .bind(from)
         .execute(&mut **tx)
@@ -409,10 +395,7 @@ impl<'a> Ledger<'a> {
         op: &Operation,
     ) -> Result<Result<(), Error>, RequestError> {
         let mut tx = begin(&self.0.pool).await?;
-        let now = match self
-            .step_to(&mut tx, op, "consumed", "completed", None)
-            .await
-        {
+        let now = match self.step_to(&mut tx, op, "consumed", "completed").await {
             Ok(now) => now,
             Err(refused) => return Ok(Err(refused)),
         };
@@ -420,95 +403,100 @@ impl<'a> Ledger<'a> {
         Ok(Ok(()))
     }
 
-    /// Refuse a pending operation on the owner channel.
-    ///
-    /// # Errors
-    /// The exact operation is no longer pending or storage failed.
-    pub async fn deny(self, op: &Operation) -> Result<(), Error> {
-        self.stop(op, "denied").await
-    }
-
-    /// Cancel this caller's operation on disconnect.
+    /// End this caller's approved or active operation.
     ///
     /// # Errors
     /// The operation cannot be stopped or storage failed.
     pub async fn cancel(self, op: &Operation) -> Result<(), Error> {
-        self.stop(op, "cancelled").await
+        self.stop(op, "cancelled", false).await
     }
 
-    /// End pending, approved or active use on the owner channel.
+    /// End approved or active use on the owner channel, and the later steps of a
+    /// deployment.
     ///
     /// # Errors
     /// The operation cannot be stopped or storage failed.
     pub async fn revoke(self, op: &Operation) -> Result<(), Error> {
-        self.stop(op, "revoked").await
+        self.stop(op, "revoked", op.scope().deployment.is_some())
+            .await
     }
 
-    async fn stop(self, op: &Operation, reason: &str) -> Result<(), Error> {
-        let stopped = end_access(&self.0.audit, |log| self.stop_once(log, op, reason)).await;
-        match stopped {
+    async fn stop(self, op: &Operation, outcome: &str, steps: bool) -> Result<(), Error> {
+        let change = |log| self.stop_once(log, op, outcome, steps);
+        match end_access(&self.0.audit, change).await {
             Ok(true) => Ok(()),
             Ok(false) => Err(Error::Refused),
             Err(e) => Err(e.into()),
         }
     }
 
-    /// Whether there was something to stop.
-    async fn stop_once(self, log: Log, op: &Operation, reason: &str) -> Result<bool, RequestError> {
+    /// Whether there was something to stop. With `steps`, a completed plan is stopped too,
+    /// and with it the steps it allowed.
+    async fn stop_once(
+        self,
+        log: Log,
+        op: &Operation,
+        outcome: &str,
+        steps: bool,
+    ) -> Result<bool, RequestError> {
         let mut tx = begin(&self.0.pool).await?;
         let now = self.0.clock.now();
         let updated = sqlx::query(
-                "UPDATE proxy_operations SET stopped=true, changed=$1,
-                phase=CASE WHEN phase='consumed' THEN phase ELSE $2 END
-                WHERE operation=$3 AND digest=$4 AND envelope=$5 AND NOT stopped
-                AND (phase IN ('pending','approving') OR ($2!='denied' AND phase IN ('approved','consumed'))
-                OR ($6 AND $2='revoked' AND phase='completed'))",
-            )
-            .bind(now)
-            .bind(reason)
-            .bind(op.scope().operation.as_str())
-            .bind(op.digest().as_str())
-            .bind(op.encode())
-            .bind(op.scope().deployment.is_some())
-            .execute(&mut *tx)
-            .await?;
+            "UPDATE proxy_operations SET stopped=true, changed=$1,
+                phase=CASE WHEN phase='consumed' THEN phase ELSE 'revoked' END
+                WHERE operation=$2 AND digest=$3 AND envelope=$4 AND NOT stopped
+                AND (phase IN ('approved','consumed') OR ($5 AND phase='completed'))",
+        )
+        .bind(now)
+        .bind(op.scope().operation.as_str())
+        .bind(op.digest().as_str())
+        .bind(op.encode())
+        .bind(steps)
+        .execute(&mut *tx)
+        .await?;
         if updated.rows_affected() != 1 {
             return Ok(false);
         }
         // The same schema write lock protects approve_step and every
         // advance. Either the new child is stopped by this transaction,
-        // or it sees a stopped root before it can enter approving.
-        if reason == "revoked" && op.scope().deployment.is_some() {
+        // or it finds a stopped root and is not made.
+        if steps {
             sqlx::query(
-                    "UPDATE proxy_operations SET stopped=true, changed=$1,
+                "UPDATE proxy_operations SET stopped=true, changed=$1,
                     phase=CASE WHEN phase='consumed' THEN phase ELSE 'revoked' END
-                    WHERE parent=$2 AND NOT stopped AND phase IN ('approving','approved','consumed')",
-                )
-                .bind(now)
-                .bind(op.scope().operation.as_str())
-                .execute(&mut *tx)
-                .await?;
+                    WHERE parent=$2 AND NOT stopped AND phase IN ('approved','consumed')",
+            )
+            .bind(now)
+            .bind(op.scope().operation.as_str())
+            .execute(&mut *tx)
+            .await?;
         }
-        commit_ending(&log, tx, vec![event(op, reason, None)], now).await?;
+        commit_ending(&log, tx, vec![event(op, outcome, None)], now).await?;
         Ok(true)
     }
 
-    /// Retire a generation permanently, including requests racing its closure.
+    /// Retire a generation permanently: cancel its waiting requests, revoke what was
+    /// approved, and refuse whatever races its closure.
     ///
     /// # Errors
     /// A storage failure prevents confirmation of closure.
     pub async fn close(self, who: &Principal, generation: &Id) -> Result<(), Error> {
-        end_access(&self.0.audit, |log| self.close_once(log, who, generation))
-            .await
-            .map_err(Error::from)
+        let cancelled =
+            end_access(&self.0.audit, |log| self.close_once(log, who, generation)).await?;
+        self.0.requests.reviews.end_launch(who, generation);
+        for request in &cancelled {
+            self.0.requests.bus().publish(request);
+        }
+        Ok(())
     }
 
+    /// Returns the requests that this cancelled.
     async fn close_once(
         self,
         log: Log,
         who: &Principal,
         generation: &Id,
-    ) -> Result<(), RequestError> {
+    ) -> Result<Vec<Id>, RequestError> {
         let mut tx = begin(&self.0.pool).await?;
         let now = self.0.clock.now();
         let actor = principal(who);
@@ -520,16 +508,74 @@ impl<'a> Ledger<'a> {
         .execute(&mut *tx)
         .await?;
         if inserted.rows_affected() == 0 {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        sqlx::query("UPDATE proxy_operations SET stopped=true, changed=$1,
+        let mut events = Vec::new();
+        let mut cancelled = Vec::new();
+        if let Principal::Agent(agent) = who {
+            cancelled = cancel_launch(&mut tx, agent, generation, now).await?;
+            events.extend(cancelled.iter().map(|id| AuditEvent::RequestCancelled {
+                id: id.clone(),
+                agent: agent.clone(),
+            }));
+        }
+        sqlx::query(
+            "UPDATE proxy_operations SET stopped=true, changed=$1,
                 phase=CASE WHEN phase='consumed' THEN phase ELSE 'revoked' END
-                WHERE principal=$2 AND generation=$3 AND NOT stopped AND phase IN ('pending','approving','approved','consumed')")
-                .bind(now).bind(actor).bind(generation.as_str()).execute(&mut *tx).await?;
-        let closed = AuditEvent::ProxyLaunchClosed {
+                WHERE principal=$2 AND generation=$3 AND NOT stopped
+                AND phase IN ('approved','consumed')",
+        )
+        .bind(now)
+        .bind(actor)
+        .bind(generation.as_str())
+        .execute(&mut *tx)
+        .await?;
+        events.push(AuditEvent::ProxyLaunchClosed {
             principal: who.clone(),
             generation: generation.clone(),
-        };
-        commit_ending(&log, tx, vec![closed], now).await.map(drop)
+        });
+        commit_ending(&log, tx, events, now).await?;
+        Ok(cancelled)
+    }
+
+    /// Revoke, as the broker starts, what was approved and not sent: the bytes to send are
+    /// gone. Returns how many there were.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub async fn revoke_unsent(self) -> Result<usize, Error> {
+        end_access(&self.0.audit, |log| self.revoke_unsent_once(log))
+            .await
+            .map_err(Error::from)
+    }
+
+    async fn revoke_unsent_once(self, log: Log) -> Result<usize, RequestError> {
+        let mut tx = begin(&self.0.pool).await?;
+        let now = self.0.clock.now();
+        let envelopes: Vec<Vec<u8>> = sqlx::query_scalar(
+            "UPDATE proxy_operations SET stopped=true, changed=$1, phase='revoked'
+             WHERE phase='approved' RETURNING envelope",
+        )
+        .bind(now)
+        .fetch_all(&mut *tx)
+        .await?;
+        if envelopes.is_empty() {
+            return Ok(0);
+        }
+        let events = envelopes
+            .iter()
+            .map(|envelope| {
+                Operation::decode(envelope).map_or_else(
+                    |_| AuditEvent::Error {
+                        context: "start".to_owned(),
+                        message: "an approved operation was revoked, but its record is damaged"
+                            .to_owned(),
+                    },
+                    |op| event(&op, "revoked", None),
+                )
+            })
+            .collect();
+        commit_ending(&log, tx, events, now).await?;
+        Ok(envelopes.len())
     }
 }

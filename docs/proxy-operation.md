@@ -70,12 +70,27 @@ reconstruct a job specification or to review all effects of a change.
 
 The [launcher routes](agent-protocol.md#launcher-operations) verify
 launch identity and bind the decision to the operation shown on the
-owner listener. Open the private notification link to approve, deny
-or revoke. Approving once creates no reusable grant.
-Keep the link to check the outcome during the operation window.
-Only the broker process that prepared a review can finish it. At most
-128 reviews and 16 MiB of escaped request details are retained at once.
-The clock sweep removes expired reviews. The audit ledger survives.
+owner listener.
+
+### A call is a request
+
+Each operation is stored as an ordinary request, with the access kind `operation`. It rings
+the owner once, is listed in **Pending** and **History**, and is approved or denied on
+`/approve/{token}` like any other. **Review** in Pending gives it a new link. Its agent can
+cancel it, and it ends when nobody decides or nobody waits for it any more.
+
+The database keeps the provider, namespace, region, target, repository, project, method, path
+without its query, effects, launch and digest. It keeps no query, header or body: those are
+only in the broker's memory, and on the approval page. At most 128 calls and 16 MiB of
+escaped details are held at once. A call is forgotten when its request ends without an
+approval, when its launch closes, or when its time is over.
+
+Only the broker process that holds a call can have it approved. A broker that starts cancels
+every request for a call that still waits, with the reason `the broker restarted`, and
+revokes every approved call that was not sent.
+
+An approval allows one call, or one deployment, and makes no grant. It cannot be saved as a
+rule: each operation asks the owner.
 
 ### Nomad blocking reads
 
@@ -83,9 +98,7 @@ Blocking job queries preserve the original index and wait parameters.
 A long wait can return early when the index changes. The broker ends the
 call before the local management token expires (at most two minutes from
 issuance), or sooner on operation expiry, cancellation or revocation.
-No token renewal, shortened query or automatic retry occurs. A saved
-polling range controls which requests qualify, not how long a connection
-can stay open.
+No token renewal, shortened query or automatic retry occurs.
 
 ### Nomad allocation streams
 
@@ -143,8 +156,7 @@ writes are outside this decision.
 Every step has its own nonce, request commitment, audit and durable
 single-use record. The launcher cannot supply a parent digest to claim
 access. The broker retains result IDs in memory, expires them with the
-decision and rechecks the root on every child dispatch. Return to the
-original review link to revoke outstanding steps in one transaction.
+decision and rechecks the root on every child dispatch.
 Consumed steps retain their uncertain outcome. Closing the launch or
 restarting the broker ends access.
 
@@ -158,48 +170,6 @@ The only saved cross-project exception described here is the existing
 [filtered health rule](agent-usage.md#nomad-workload-counts). It requires
 explicit owner enrollment and a separate client identity, caps grants at
 15 minutes and provides no deployment authority.
-
-## Saved proxy rules
-
-A separate passkey decision approves the displayed request and saves
-permission for 1–100 additional matching operations over 15 minutes,
-one hour or 24 hours. Each match spends a use before delivery, even
-if the attempt fails. The normal request rate limits still apply.
-Access shows each rule's resource, scope, disclosed output, expiration
-and remaining uses. A saved operation links back to the rule. If two
-overlapping saves arrive concurrently, the second request stays pending
-for a one-time decision. Remove a rule in **Access** to stop remaining
-authority, including in-flight deployment steps. Revoking one operation leaves the rule
-available. Neither action can reverse a change already sent.
-
-The broker matches the enrolled principal and key or device, project, repository,
-target, broker audience, origin, credential policy, launcher policy
-revision, provider and effective scope, effects, disclosure and exact
-application request. New sessions, launch generations, reasons and
-operation IDs may differ. Each use has its own audit record and live
-dispatch checks. A rule never authorizes a different provider.
-
-Nomad supports the projected job, evaluation, allocation and deployment
-metadata GETs listed above, individual plans and bounded deployments.
-It also supports the routing probe `GET /v1/node/<uuid>` for one full
-lowercase hexadecimal UUID with hyphens, no query and no request body.
-This probe returns only the upstream HTTP status, withholding the node
-address, all response headers and the body. A different node needs its
-own decision. This read never grants a direct route or permission to exec.
-Direct writes, deletes, standalone streams,
-exec and unclassified operations have no save option. Deployment rules
-include the exact job, submission, selected log disclosure and whether
-the two cleanup lookups are enabled. Deletion always needs fresh approval.
-Only the following optional variations are available.
-
-- On a polling read, allow different existing unsigned `index` values
-  and `wait` values of 1–300 whole seconds. Use the same unit as the
-  reviewed query, either `s` or `ms` (multiples of 1000). This requires simple unique
-  query fields with only optional region and namespace alongside the
-  polling parameters. Ordering and routing stay fixed.
-- For an existing job, allow a different positive registration index
-  verified by a new successful plan. This can overwrite intervening
-  changes. Zero never matches this option. The job bytes remain fixed.
 
 ## Broker obligations
 
@@ -236,8 +206,14 @@ may begin an approval, verify the resulting assertion or deny or revoke
 access. The passkey challenge is single-use and bound to the full digest
 in broker memory. A broker restart invalidates outstanding challenges.
 
+The request holds the decision, and the ledger holds what became of the operation after its
+approval. The approval of the request, the operation's row in the ledger and the audit entry
+are one transaction, made only if the passkey is still enrolled. Closing a launch cancels its
+waiting requests, revokes what was approved and retires its generation, in one transaction
+too, so an approval and a closure cannot both win.
+
 The broker serializes approval, cancellation, revocation, generation
-closure and consumption with principal changes. A pending operation
+closure and consumption with principal changes. An operation
 needs its own passkey decision unless the broker derives a step of an
 approved deployment. The adapter supplies
 current authority and destination policy at consumption and throughout

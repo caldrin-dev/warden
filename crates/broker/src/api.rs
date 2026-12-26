@@ -368,15 +368,14 @@ async fn not_found() -> Failure {
     Failure::Client(StatusCode::NOT_FOUND, "not found".to_owned())
 }
 
-/// Whether `query` says `partial=1`: the client can use a grant with fewer repositories
-/// than it asked for. Anything else, that twice included, does not say so, and the owner
-/// then cannot leave one out.
-fn accepts_partial(query: Option<&str>) -> bool {
+/// Whether `query` says `name` once, and as `value`. Anything else, that twice included,
+/// does not say so.
+fn says(query: Option<&str>, name: &str, value: &str) -> bool {
     let query = query.unwrap_or_default().as_bytes();
     let mut values = url::form_urlencoded::parse(query)
-        .filter(|(name, _)| name == "partial")
+        .filter(|(found, _)| found == name)
         .map(|(_, value)| value);
-    values.next().is_some_and(|value| value == "1") && values.next().is_none()
+    values.next().is_some_and(|found| found == value) && values.next().is_none()
 }
 
 async fn create_request(
@@ -391,21 +390,28 @@ async fn create_request(
     req.check_new()
         .map_err(|e| Failure::Client(StatusCode::BAD_REQUEST, e.to_string()))?;
     let key = identity.as_ref().map(|Extension(id)| id.0.as_str());
+    // The client can use a grant with fewer repositories than it asked for. The owner cannot
+    // leave one out otherwise.
+    let accepts_partial = says(query.as_deref(), "partial", "1");
     let created = state
         .requests
-        .create_authenticated(&agent, req, key, accepts_partial(query.as_deref()))
+        .create_authenticated(&agent, req, key, accepts_partial)
         .await?;
     tracing::info!(agent = %agent, id = %created.id, "request created");
     Ok((StatusCode::CREATED, Json(created)))
 }
 
 /// `GET /v1/requests`: the agent's own pending requests. It only reads, so it
-/// notifies nobody and counts against no limit.
+/// notifies nobody and counts against no limit. The calls through `warden launch` are among
+/// them only for a client that says it knows that kind, with `operations=true`.
 async fn list_requests(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
+    RawQuery(query): RawQuery,
 ) -> Result<Json<Vec<PendingRequest>>, Failure> {
-    Ok(Json(state.requests.pending_for_agent(&agent).await?))
+    let operations = says(query.as_deref(), "operations", "true");
+    let pending = state.requests.pending_for_agent(&agent, operations);
+    Ok(Json(pending.await?))
 }
 
 #[derive(Deserialize)]

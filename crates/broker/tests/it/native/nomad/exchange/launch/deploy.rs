@@ -1,7 +1,4 @@
-use super::{
-    Fixture, Operation, STANDARD, Scripted, StatusCode, TEST_START, TestBroker, Value, json,
-    request, token,
-};
+use super::{Fixture, STANDARD, Scripted, StatusCode, Value, json, operation, request, token};
 use base64::Engine as _;
 
 const EVAL: &str = "11111111-1111-4111-8111-111111111111";
@@ -30,34 +27,16 @@ fn deploy(f: &Fixture) -> Value {
         "cleanup":true,"logs":{"task":"app","stream":"stdout"}})
 }
 
-async fn approve(f: &Fixture, deploy: &Value) -> (Value, String) {
+async fn approve(f: &Fixture, deploy: &Value) -> Value {
     let response = f.post("deploy", deploy).await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
     let encoded = response.json()["operation_b64"].clone();
-    let op = Operation::parse(
-        &STANDARD.decode(encoded.as_str().unwrap()).unwrap(),
-        TEST_START,
-    )
-    .unwrap();
-    assert!(op.scope().deployment.is_some());
+    assert!(operation(&encoded).scope().deployment.is_some());
     let url = f.broker.capture.next().await.url.path().to_owned();
     let page = f.broker.get(&url).await;
     assert!(page.body.contains("PUT /v1/jobs"));
-    let mut auth = f.broker.enroll_soft_passkey().await;
-    let begin = f
-        .broker
-        .post_json(&format!("{url}/begin"), &json!({"target":op.digest()}))
-        .await;
-    let (ceremony, credential) = TestBroker::sign(&mut auth, &begin);
-    let finish = f
-        .broker
-        .post_json(
-            &format!("{url}/finish"),
-            &json!({"ceremony":ceremony,"credential":credential}),
-        )
-        .await;
-    assert_eq!(finish.status, StatusCode::OK);
-    (encoded, url)
+    f.approve(&url).await;
+    encoded
 }
 
 async fn propose(f: &Fixture, raw: &Value) -> super::TestResponse {
@@ -109,110 +88,27 @@ fn plan(index: u64) -> Value {
 /// Approve a deployment and carry out its plan. Returns the registration it allows next.
 pub(super) async fn planned(f: &Fixture) -> Value {
     let body = deploy(f);
-    let (encoded, _) = approve(f, &body).await;
+    let encoded = approve(f, &body).await;
     let done = execute(f, &encoded, &body["plan"], plan(8)).await;
     assert_eq!(done, StatusCode::OK);
     body["run"].clone()
 }
 
 #[tokio::test]
-async fn removing_the_saved_rule_after_planning_closes_the_window_and_blocks_registration() {
+async fn revoking_the_deployment_after_planning_blocks_registration() {
     // warden-wnic.17: retain the recorded plan result after authority ends.
     let f = Fixture::new().await;
     let body = deploy(&f);
-    let encoded = f.post("deploy", &body).await.json()["operation_b64"].clone();
-    let op = Operation::parse(
-        &STANDARD.decode(encoded.as_str().unwrap()).unwrap(),
-        TEST_START,
-    )
-    .unwrap();
-    let url = f.broker.capture.next().await.url;
-    super::automatic::save(&f, url.path(), op.digest().as_str(), true).await;
+    let encoded = approve(&f, &body).await;
     assert_eq!(
         execute(&f, &encoded, &body["plan"], plan(8)).await,
         StatusCode::OK
     );
-    assert!(
-        f.broker
-            .get(url.path())
-            .await
-            .body
-            .contains("id=\"stop-operation\"")
-    );
-    let id: String = sqlx::query_scalar("SELECT id FROM proxy_rules")
-        .fetch_one(&f.broker.state().pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        f.broker
-            .post_json(&format!("/proxy-rules/{id}/delete"), &json!({}))
-            .await
-            .status,
-        StatusCode::OK
-    );
-    assert!(
-        !f.broker
-            .get(url.path())
-            .await
-            .body
-            .contains("id=\"stop-operation\"")
-    );
-    assert_eq!(
-        f.post("status", &json!({"operation_b64":encoded}))
-            .await
-            .json()["status"],
-        "completed"
-    );
+    f.revoke(&encoded).await;
     assert_eq!(
         propose(&f, &body["run"]).await.status,
         StatusCode::FORBIDDEN
     );
-}
-
-#[tokio::test]
-async fn saved_deployments_require_the_same_submission_and_a_fresh_verified_index() {
-    let f = Fixture::new().await;
-    let mut body = deploy(&f);
-    body["cleanup"] = json!(false);
-    let proposed = f.post("deploy", &body).await;
-    let encoded = proposed.json()["operation_b64"].clone();
-    let op = Operation::parse(
-        &STANDARD.decode(encoded.as_str().unwrap()).unwrap(),
-        TEST_START,
-    )
-    .unwrap();
-    let url = f.broker.capture.next().await.url;
-    super::automatic::save(&f, url.path(), op.digest().as_str(), true).await;
-    for (index, submission, cleanup, status) in [
-        (0, false, false, "pending"),
-        (9, true, false, "pending"),
-        (9, false, true, "pending"),
-        (9, false, false, "approved"),
-    ] {
-        body["cleanup"] = json!(cleanup);
-        body["generation"] = json!(super::automatic::launch(&f, &encoded).await);
-        let mut run: Value = serde_json::from_slice(
-            &STANDARD
-                .decode(body["run"]["body_b64"].as_str().unwrap())
-                .unwrap(),
-        )
-        .unwrap();
-        run["JobModifyIndex"] = json!(index);
-        if submission {
-            run["Submission"] = json!({"Source":"changed"});
-        } else {
-            run.as_object_mut().unwrap().remove("Submission");
-        }
-        body["run"] = put("/v1/jobs", &run);
-        let reply = f.post("deploy", &body).await;
-        assert_eq!(reply.json()["status"], status, "{}", reply.body);
-        if status == "approved" {
-            assert_ne!(
-                execute(&f, &reply.json()["operation_b64"], &body["plan"], plan(10)).await,
-                StatusCode::OK
-            );
-        }
-    }
 }
 
 // warden-wnic.4: a stale launch snapshot cannot outlive revocation of the plan.
@@ -222,16 +118,13 @@ async fn revocation_after_launch_check_stops_the_registration_before_send() {
     use warden_broker_proto::operation::{Request, Transport};
     let f = Fixture::new().await;
     let body = deploy(&f);
-    let (encoded, _) = approve(&f, &body).await;
+    let encoded = approve(&f, &body).await;
     assert_eq!(
         execute(&f, &encoded, &body["plan"], plan(8)).await,
         StatusCode::OK
     );
-    let parse = |v: &Value| {
-        Operation::parse(&STANDARD.decode(v.as_str().unwrap()).unwrap(), TEST_START).unwrap()
-    };
-    let root = parse(&encoded);
-    let registration = parse(&child(&f, &body["run"]).await);
+    let root = operation(&encoded);
+    let registration = operation(&child(&f, &body["run"]).await);
     let ledger = Ledger::new(f.broker.state());
     let scope = registration.scope();
     let dispatch = ledger
@@ -266,7 +159,7 @@ async fn revocation_after_launch_check_stops_the_registration_before_send() {
     assert!(matches!(result, Err(Error::Uncertain)));
     assert_eq!(
         ledger.status(&registration).await.unwrap(),
-        Status::Uncertain
+        Some(Status::Uncertain)
     );
 }
 
@@ -290,7 +183,7 @@ async fn workflow_refuses_changed_job_disabled_cas_and_stale_plan() {
         bad["run"] = put("/v1/jobs", &submit);
         assert_eq!(f.post("deploy", &bad).await.status, StatusCode::FORBIDDEN);
     }
-    let (root, _) = approve(&f, &body).await;
+    let root = approve(&f, &body).await;
     assert_eq!(
         propose(&f, &body["run"]).await.status,
         StatusCode::FORBIDDEN
@@ -309,7 +202,7 @@ async fn workflow_refuses_changed_job_disabled_cas_and_stale_plan() {
 async fn failed_placement_cannot_unlock_registration() {
     let f = Fixture::new().await;
     let body = deploy(&f);
-    let (root, _) = approve(&f, &body).await;
+    let root = approve(&f, &body).await;
     let mut failed = plan(8);
     failed["FailedTGAllocs"] = json!({"app":{"NodesFiltered":2}});
     assert_eq!(
@@ -337,7 +230,7 @@ async fn register(f: &Fixture, logs: bool, cleanup: bool) {
     if !logs {
         body["logs"] = Value::Null;
     }
-    let (root, _) = approve(f, &body).await;
+    let root = approve(f, &body).await;
     assert_eq!(
         execute(f, &root, &body["plan"], plan(8)).await,
         StatusCode::OK
@@ -470,7 +363,7 @@ async fn approved_monitor_exhausts_its_read_budget_even_if_reservations_are_aban
 async fn one_preflight_authorizes_one_exact_run_and_only_result_linked_monitoring() {
     let f = Fixture::new().await;
     let body = deploy(&f);
-    let (root, url) = approve(&f, &body).await;
+    let root = approve(&f, &body).await;
     assert_eq!(
         execute(&f, &root, &body["plan"], plan(8)).await,
         StatusCode::OK
@@ -514,11 +407,7 @@ async fn one_preflight_authorizes_one_exact_run_and_only_result_linked_monitorin
     child(&f, &log).await;
     assert_eq!(propose(&f, &log).await.status, StatusCode::FORBIDDEN);
     let pending = child(&f, &eval).await;
-    let revoked = f
-        .broker
-        .post_json(&format!("{url}/revoke"), &json!({}))
-        .await;
-    assert_eq!(revoked.status, StatusCode::OK);
+    f.revoke(&root).await;
     assert_eq!(
         f.post("status", &json!({"operation_b64":pending}))
             .await

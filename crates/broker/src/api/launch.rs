@@ -3,6 +3,7 @@
 
 use super::Failure;
 mod operation;
+mod reviews;
 use crate::{
     AppState,
     audit::AuditEvent,
@@ -15,9 +16,11 @@ use axum::{
     extract::{FromRequestParts, State},
     http::{StatusCode, request::Parts},
 };
-pub(crate) use operation::Reviews;
 pub(crate) use operation::Step;
 pub(super) use operation::{cancel, create, deploy, execute, status, stream};
+#[cfg(test)]
+pub(crate) use reviews::{Extent, Texts};
+pub(crate) use reviews::{Review, Reviews};
 use sqlx::Row as _;
 use url::Url;
 use warden_broker_proto::{

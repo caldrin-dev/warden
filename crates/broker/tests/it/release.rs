@@ -149,6 +149,17 @@ impl Harness {
 /// The tag the tests release.
 const TAG: &str = "v1.2.3";
 
+/// A broker that can release [`REPO`], the API key of its agent and its GitHub.
+pub(crate) async fn ready() -> (TestBroker, String, Option<HttpsUpstream>) {
+    let h = harness(Shape::Everything).await;
+    (h.broker, h.agent_key, Some(h.upstream))
+}
+
+/// A request to release [`TAG`] in [`REPO`] at [`HEAD`].
+pub(crate) fn asked(goal: &str) -> warden_broker_proto::CreateRequest {
+    TestBroker::release_request(goal, REPO, TAG, HEAD, warden_broker_proto::Window::D1)
+}
+
 /// Request and approve a release of [`TAG`] in [`REPO`] at [`HEAD`] as
 /// `build-agent`; its active grant.
 async fn approved(h: &Harness) -> warden_broker::requests::ActiveRelease {

@@ -303,5 +303,6 @@ fn message(err: &RequestError) -> String {
 
 mod create;
 mod decisions;
+mod kinds;
 mod lifecycle;
 mod listening;

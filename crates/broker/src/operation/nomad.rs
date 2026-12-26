@@ -18,17 +18,13 @@ pub struct Classification {
     pub provider: Provider,
     pub authority: Digest,
     pub output: Digest,
+    /// Can quote the query and the body, so it is held in memory only.
     pub effects: String,
+    /// The part of `effects` that is stored: text of the broker's own, and so nothing of
+    /// the request.
+    pub stored_effects: &'static str,
     pub disclosure: String,
     projection: Projection,
-}
-
-impl Classification {
-    pub(crate) fn repeatable(&self, request: Request<'_>) -> bool {
-        request.method != Method::DELETE
-            && !is_stream(request)
-            && !matches!(self.projection, Projection::Status | Projection::Write)
-    }
 }
 
 /// Only the permitted projection ever leaves the broker.
@@ -101,7 +97,7 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
         return streams::classify(request, Provider::Nomad { namespace, region });
     }
     let projection = Projection::for_request(request);
-    let effects = if projection == Projection::NodeStatus {
+    let stored_effects = if projection == Projection::NodeStatus {
         "Check one Nomad node's HTTP status with management access."
     } else if request.method == Method::GET && projection != Projection::Status {
         "Read workload metadata with management access."
@@ -112,13 +108,14 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
     } else {
         "Unclassified management operation. May create credentials, grant lasting access, execute code or change the broker."
     };
-    let effects = format!("{effects}{job}");
+    let effects = format!("{stored_effects}{job}");
     let disclosure = projection.description();
     Ok(Classification {
         provider: Provider::Nomad { namespace, region },
         authority: digest(&format!("nomad-management-v1/{effects}"))?,
         output: digest(&format!("nomad-response-v2/{projection:?}/{disclosure}"))?,
         effects,
+        stored_effects,
         disclosure: disclosure.into(),
         projection,
     })

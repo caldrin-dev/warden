@@ -162,6 +162,12 @@ pub enum AuditEvent {
         /// Request id.
         id: Id,
     },
+    /// A request for a call through `warden launch` was cancelled as the broker started,
+    /// because it no longer held the bytes of the call.
+    OperationLost {
+        /// Request id.
+        id: Id,
+    },
     /// The owner opened a pending request from the pending screen: it has a new
     /// approval link, and the one before it stopped working. The token itself is
     /// never recorded.
@@ -722,8 +728,13 @@ pub enum AuditEvent {
         digest: warden_broker_proto::operation::Digest,
         outcome: String,
         passkey_id: Option<String>,
+        /// The request that asked for it, for the owner's approval. Left out otherwise, and
+        /// by brokers from before operations were requests.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<Id>,
     },
-    /// Owner removed a saved proxy decision and all remaining authority.
+    /// Owner removed a saved proxy decision. No longer written: kept to read the logs of
+    /// earlier brokers.
     ProxyRuleStopped { rule: Id },
     /// Signed launcher registration. Excludes the declared goal and checkout path.
     ProxyLaunchRegistered {

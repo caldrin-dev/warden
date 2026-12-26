@@ -190,6 +190,7 @@ impl Requests {
                     release: checked.release.clone(),
                     github: None,
                     api: None,
+                    operation: None,
                     expires_at: self.pending_until(now),
                 };
                 if view.release.is_some() {

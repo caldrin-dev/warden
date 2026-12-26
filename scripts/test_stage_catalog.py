@@ -274,6 +274,8 @@ class Catalog(unittest.TestCase):
             pg.execute("CREATE SCHEMA warden; SET search_path=warden,pg_catalog")
             steps = Path(__file__).resolve().parents[1] / "crates/broker/postgres"
             pg.execute((steps / "0001_state.sql").read_text())
+            for step in sorted(steps.glob("000[3-7]_*.sql")):
+                pg.execute(step.read_text())
             pg.execute(
                 "INSERT INTO broker_identity VALUES (1,%s,%s,%s)",
                 ("b" * 32, "a" * 32, revision),

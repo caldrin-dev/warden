@@ -177,6 +177,12 @@ pub(super) fn classify(request: Request<'_>, provider: Provider) -> Result<Class
         authority: digest(&format!("nomad-stream-v1/{effects}"))?,
         output: digest(&format!("nomad-stream-v1/{disclosure}"))?,
         effects,
+        stored_effects: match request.transport {
+            Transport::WebSocket => {
+                "Execute a command in a task with management access. May read secrets or persist access."
+            }
+            Transport::Http => "Read the logs of a task with management access.",
+        },
         disclosure: disclosure.into(),
         projection: Projection::Status,
     })

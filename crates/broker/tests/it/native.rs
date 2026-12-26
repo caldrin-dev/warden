@@ -20,7 +20,7 @@ mod aws;
 mod catalogue;
 mod git;
 mod github;
-mod nomad;
+pub(crate) mod nomad;
 mod permissions;
 #[expect(
     clippy::async_yields_async,

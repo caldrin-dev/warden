@@ -4,7 +4,8 @@ use maud::{Html, html};
 use warden_broker_proto::{Access, Window};
 
 use super::{
-    choose, destination_access, github_token, icon, layout, release, stated_fields, window_words,
+    choose, destination_access, github_token, icon, layout, operation, release, stated_fields,
+    window_words,
 };
 use crate::requests::{Destination, LinkHosts, PendingView};
 
@@ -20,6 +21,10 @@ fn question(view: &PendingView) -> Html {
                 Access::GithubToken(_) => " to get GitHub tokens",
                 Access::CommitSigning {} => " to sign commits",
                 Access::Release { .. } => " to publish a release",
+                Access::Operation(call) => {
+                    " to use " em { bdi { (call.target) } }
+                    @if call.deployment { " for one deployment" } @else { " once" }
+                }
             }
             span.prompt { "?" }
         }
@@ -49,12 +54,16 @@ pub(in crate::approval) fn for_identity(
     let not_approvable = github_token::not_approvable(view);
     // A rule matches a whole request with all of the default, so none can be made from a
     // part of one, nor from a renewal that goes without some of the default.
-    let can_remember = can_remember && !choose::is_part(view) && !choose::lacks_default(view);
+    let can_remember = can_remember
+        && view.operation.is_none()
+        && !choose::is_part(view)
+        && !choose::lacks_default(view);
     // The script sends data-target back when approval begins, binding
     // the decision to the destination shown here, and data-keep with it when
     // the page shows a part of the request.
     let content = html! {
-        main.split #approval data-target=(view.destination_digest()) data-keep=[choose::keep(view)] {
+        main.split #approval data-target=(view.destination_digest()) data-keep=[choose::keep(view)]
+            data-operation=[view.operation.as_ref().map(|_| "once")] {
             div.col {
                 span.expiry {
                     "Request "
@@ -70,6 +79,7 @@ pub(in crate::approval) fn for_identity(
                         (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
                     }
                 }
+                @if let Some(review) = &view.operation { (operation::call(review)) }
                 (choose::on_approval(view, token))
                 div.field.reason {
                     span { "Reason from " bdi { (view.agent) } }
@@ -88,6 +98,10 @@ pub(in crate::approval) fn for_identity(
             div.col {
                 @if let Some(message) = &not_approvable {
                     (message)
+                } @else if let Some(review) = &view.operation {
+                    // The script sends the window of the request, which says nothing here.
+                    input #grant-window type="hidden" value=(view.request.window);
+                    (operation::details(review))
                 } @else {
                     (window_picker(view))
                 }

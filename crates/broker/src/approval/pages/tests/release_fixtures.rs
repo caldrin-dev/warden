@@ -64,6 +64,7 @@ pub(super) fn release_view(facts: ReleaseFacts) -> PendingView {
         release: Some(facts),
         github: None,
         api: None,
+        operation: None,
     }
 }
 

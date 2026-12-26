@@ -1,6 +1,6 @@
 //! Use a real HTTP/1 upgrade, including the signed agent middleware and
 //! the listener's connection slots. The only external service is local.
-use super::{Fixture, Scripted, TestBroker, request, token};
+use super::{Fixture, Scripted, request, token};
 use futures_util::{SinkExt as _, StreamExt as _};
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -56,26 +56,11 @@ async fn open(f: &Fixture, addr: SocketAddr, sign: &str) -> WebSocketStream<TcpS
 }
 
 async fn approved(f: &Fixture, transport: &str, path: &str) -> (Value, Value) {
-    let mut auth = f.broker.enroll_soft_passkey().await;
     let mut raw = request();
     raw["path_and_query"] = json!(path);
     raw["transport"] = json!(transport);
-    let (reference, url, digest) = f.propose_request(&raw).await;
-    let started = f
-        .broker
-        .post_json(&format!("{url}/begin"), &json!({"target":digest}))
-        .await;
-    let (ceremony, credential) = TestBroker::sign(&mut auth, &started);
-    assert_eq!(
-        f.broker
-            .post_json(
-                &format!("{url}/finish"),
-                &json!({"ceremony":ceremony,"credential":credential})
-            )
-            .await
-            .status,
-        StatusCode::OK
-    );
+    let (reference, url, _) = f.propose_request(&raw).await;
+    f.approve(&url).await;
     let execute = json!({"operation_b64":reference["operation_b64"],"request":raw});
     (reference, execute)
 }
@@ -152,14 +137,7 @@ async fn revoking_a_stalled_stream_after_head_closes_without_end() {
     let mut ws = open(&f, addr, &exact).await;
     ws.send(Message::Text(exact.into())).await.unwrap();
     assert_eq!(control(&mut ws).await["status"], 200);
-    let url = f.broker.capture.rung()[0].url.clone();
-    assert_eq!(
-        f.broker
-            .post_json(&format!("{}/revoke", url.path()), &json!({}))
-            .await
-            .status,
-        StatusCode::OK
-    );
+    f.revoke(&execute["operation_b64"]).await;
     let closed = tokio::time::timeout(warden_broker::test_wait::HANG, ws.next())
         .await
         .unwrap();

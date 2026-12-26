@@ -6,7 +6,7 @@ use warden_broker_proto::Access;
 
 use super::{
     Chip, Nav, clock, destination_access, empty_icon, end_state_parts, fingerprint_forms, icon,
-    key_icon, layout, server_clock, stated_fields, unreadable, window_words,
+    key_icon, layout, operation, server_clock, stated_fields, unreadable, window_words,
 };
 use crate::requests::{LinkHosts, PendingEntry, PendingList, is_unusable};
 
@@ -22,6 +22,7 @@ fn stored_access(entry: &PendingEntry) -> Html {
         Access::Release {
             repository, tag, ..
         } => format!("release {tag} of {repository}"),
+        Access::Operation(call) => call.summary(),
     };
     html! {
         code { bdi { (subject) } }
@@ -96,7 +97,11 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
                 span #(fingerprint) { "Fingerprint " (fingerprint_forms(&entry.fingerprint)) }
             }
             div.meta {
-                span { "Asks for " (window_words(entry.request.window)) }
+                @if let Access::Operation(call) = &entry.request.access {
+                    span { (operation::extent(call)) }
+                } @else {
+                    span { "Asks for " (window_words(entry.request.window)) }
+                }
                 (expiry(entry, now))
             }
             div.btns {

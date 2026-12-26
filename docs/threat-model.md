@@ -331,8 +331,7 @@ An [enrolled launcher](postgres.md#trusted-launchers) registers a project,
 repository, target and origin under offline policy. With a signed agent,
 trust the key holder to verify the process and checkout. Keep its key
 outside the sandbox. With a [trusted device](trusted-devices.md), every
-process sharing the Serve capability can register these labels directly
-and use matching saved rules. The broker cannot verify a remote checkout
+process sharing the Serve capability can register these labels directly. The broker cannot verify a remote checkout
 or process. The owner sees device-wide scope before deciding.
 The lease conveys no authority to approve a provider operation.
 
@@ -346,18 +345,18 @@ already disclosed. Revocation cannot recall them.
 
 The [proxy operation ledger](proxy-operation.md) accepts trusted broker
 inputs only. [Authenticated launcher routes](agent-protocol.md#launcher-operations)
-create a review. Only the owner listener can accept a new scope. Review links
-carry random tokens, stored only as hashes in the broker. The notification
-provider sees the link but cannot use it without the owner identity.
-The broker holds escaped request details in memory until the review
-expires and sends them to the owner page. Keep secrets out of requests.
+create an [ordinary request](proxy-operation.md#a-call-is-a-request). Only the owner listener
+can approve it, on the same page and through the same checks as any other request.
+The broker holds the query, headers and body in memory until the request ends or the
+operation is over, and sends them to the owner page. They are never in the database, the logs,
+the audit log or a notification. Keep secrets out of requests.
+What became riskier: the method, the path without its query, the namespace, the region and
+broker text about the effects are now stored with the request, in the database and its
+backups, and shown in Pending, in History and to the agent that asked. The notification
+names the method and the path too. A path can hold a job name or an allocation ID.
 The goal is untrusted. Effects and permitted output come from broker policy.
-A proxy passkey challenge is
-bound in memory to the full operation digest. A separate
-[saved decision](proxy-operation.md#saved-proxy-rules) binds the same
-digest and repeat limits. Matching launches can spend the remaining
-budget without another ceremony, even for a different stated goal.
-Only enable this for trusted launchers. The adapter
+The passkey challenge is
+bound in memory to the full operation digest, which commits to every byte of the call. The adapter
 must establish the launch and current policy, show the exact effects and
 disclosures to the owner, and supervise the entire upstream exchange.
 The ledger cannot verify a remote process or undo a dispatched write.

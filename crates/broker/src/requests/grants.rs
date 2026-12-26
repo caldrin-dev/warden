@@ -271,7 +271,7 @@ impl Requests {
             this.proxy_calls.revoke_agent(&name);
             let outcome = this.settle_entries(&entries).await;
             for id in &affected {
-                this.bus.publish(id);
+                this.publish_ended(id);
             }
             if outcome == AuditOutcome::Missing {
                 this.tell_owner_unaudited(format!("Revoking agent {name}"));

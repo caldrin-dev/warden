@@ -71,6 +71,7 @@ mod limits;
 mod link_hosts;
 mod listening;
 mod methods;
+pub(crate) mod operation;
 mod pending;
 mod pending_view;
 mod release;
@@ -99,6 +100,7 @@ pub(crate) use self::decide::{Cancellation, NotPending};
 pub use self::github_permissions::{InstallationCheck, StoredPermissions};
 pub use self::github_scope::{GithubPending, ReplacedGrant, Resolution, ScopedRepository};
 pub use self::github_token::{ActiveGithubToken, GithubLookup, MINTS_PER_HOUR};
+pub(crate) use self::limits::Place;
 use self::limits::Refusals;
 pub use self::limits::{LimitRefusal, RequestLimits};
 pub use self::link_hosts::LinkHosts;
@@ -316,6 +318,9 @@ pub enum Destination {
     GithubToken(GithubTokenPolicy),
     /// A release of one repository by its key.
     Release(ReleasePolicy),
+    /// One call through `warden launch`, by the digest of all its bytes and of its launch,
+    /// the destination included.
+    Operation(warden_broker_proto::operation::Digest),
 }
 
 impl Destination {
@@ -331,6 +336,7 @@ impl Destination {
             Self::CommitSigning(policy) => policy.destination_digest(),
             Self::GithubToken(policy) => policy.destination_digest(),
             Self::Release(policy) => policy.digest(),
+            Self::Operation(digest) => digest.as_str().to_owned(),
         }
     }
 }
@@ -474,6 +480,7 @@ pub struct Requests {
     /// Token calls per agent that the device cache may answer.
     token_calls: Arc<AgentPeriods>,
     pub(crate) device_tokens: Arc<device_tokens::Cache>,
+    /// The calls through `warden launch`, by the request for each.
     pub(crate) reviews: Arc<crate::api::launch::Reviews>,
     /// Failed rule checks for permissions without a GitHub refusal record.
     automatic_refusals: Arc<Throttle<AgentName, u64>>,
@@ -689,22 +696,11 @@ impl Requests {
         self.clock.now()
     }
 
-    pub(crate) async fn ring_operation(&self, token: &str) -> bool {
-        let mut url = self.public_url.clone();
-        {
-            let Ok(mut path) = url.path_segments_mut() else {
-                return false;
-            };
-            path.pop_if_empty().extend(["operation", token]);
-        }
-        self.notifier
-            .ring(&crate::notify::Doorbell {
-                title: "Review a Nomad operation".into(),
-                message: "Check the request and its effects before approving one use.".into(),
-                url,
-            })
-            .await
-            .is_ok()
+    /// Tell whoever waits on request `id` that it ended with nothing approved, and forget the
+    /// bytes of the call it was for, if it was for one.
+    fn publish_ended(&self, id: &Id) {
+        self.reviews.end(id);
+        self.bus.publish(id);
     }
 
     /// Where agents reach the relay, if it is configured.

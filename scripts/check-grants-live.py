@@ -478,18 +478,17 @@ def check_decisions(browser, origin, check):
     operation = origin + "/approve-operation.html"
     page.goto(operation)
     target = page.locator("#approval").get_attribute("data-target")
-    with page.expect_request("**/begin") as begun, page.expect_response(operation):
+    with page.expect_request("**/begin") as begun:
         page.locator("#approve").click()
-    check("one use binds the reviewed digest and refreshes the operation",
-          begun.value.post_data_json.get("target") == target and len(target) == 64,
-          str(begun.value.post_data_json))
-    page.wait_for_load_state()
-    page.route("**/revoke", lambda route: route.fulfill(json={"message": "Stopped."}))
-    page.goto(origin + "/approved-operation.html")
-    page.locator("#stop-operation").click()
-    page.locator("#result.ok").wait_for()
-    check("successful revocation retires the action",
-          not page.locator("#stop-operation, #approve").count(), page.locator("main").inner_text())
+    sent = begun.value.post_data_json
+    check("an approval of a call binds the reviewed digest",
+          sent.get("target") == target and len(target) == 64 and sent.get("window") == "15m",
+          str(sent))
+    page.locator(".receipt-status").wait_for()
+    check("the receipt of a call leads to History and promises no grant",
+          page.locator('a[href="/history"].btn').count() == 1
+          and not page.locator('a[href="/grants"].btn').count(),
+          page.locator("main").inner_text())
     url = origin + "/approve-ssh-cert.html"
     page.goto(url)
     for width, height, paired in [(466, 678, False), (669, 951, False),
@@ -681,18 +680,6 @@ def run_checks(browser, mock, origin, url, out, listed, with_new, empty, check):
     load(url, 12_000)
     loads = mock.count(PAGE)
     check("matching grants do not reload", loads == 1, f"{loads} page loads")
-
-    saved = f"{origin}/proxy-saved.html"
-    mock.set(200, b'{"grants":[],"proxy_rules":[{"id":"22222222222222222222222222222222",'
-                  b'"remaining":3,"expires_in":480}]}')
-    dom = load(saved, 12_000)
-    balance = re.search(r'data-rule-balance="">([^<]*)<', dom)
-    check("a saved proxy rule refreshes its budget and expiry",
-          balance and re.findall(r"\d+", balance.group(1)) == ["3", "8"], "stale balance")
-    mock.set(200, live_body())
-    dom = load(saved, 12_000)
-    check("an expired proxy rule loses its card",
-          'data-proxy-rule=' not in dom and 'class="access"' in dom, "stale card")
 
     mock.set(200, live_body(RELAY, API, CERT, idle_secs=3660))
     dom = load(url, 12_000)

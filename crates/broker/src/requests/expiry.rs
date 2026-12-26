@@ -154,7 +154,7 @@ impl Requests {
         let entries = commit_ending(&log, tx, events, now).await?;
         self.settle_entries(&entries).await;
         for id in &ids {
-            self.bus.publish(id);
+            self.publish_ended(id);
         }
         Ok(rows.len())
     }

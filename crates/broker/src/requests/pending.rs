@@ -141,7 +141,9 @@ impl Requests {
     /// `agent`'s own requests still waiting for a decision, soonest expiry first.
     /// Their number is bounded by its pending limit. This only reads: it asks
     /// nobody, records nothing and uses up no limit. The approval token's hash is
-    /// not among the columns read, so it cannot reach the agent from here.
+    /// not among the columns read, so it cannot reach the agent from here. The calls through
+    /// `warden launch` are listed only with `operations`: a client that does not know that
+    /// kind could not read the list.
     ///
     /// # Errors
     /// Storage failures, or stored requests of which none can be read. When some can, the
@@ -149,14 +151,18 @@ impl Requests {
     pub async fn pending_for_agent(
         &self,
         agent: &AgentName,
+        operations: bool,
     ) -> Result<Vec<PendingRequest>, RequestError> {
         let rows = sqlx::query(
             "SELECT id, fingerprint, body, created_at, expires_at FROM requests \
                          WHERE agent = $1 AND status = 'pending' AND expires_at > $2 \
+                         AND ($3 OR substr(dedupe_key, length($1) + 1, 11) \
+                                    IS DISTINCT FROM '|operation|') \
                          ORDER BY expires_at, rowid",
         )
         .bind(agent.as_str())
         .bind(self.clock.now())
+        .bind(operations)
         .fetch_all(&self.pool)
         .await?;
         super::grants::readable(&rows, "request", |row| {
@@ -208,6 +214,7 @@ impl Requests {
             Access::Release {
                 repository, tag, ..
             } => Destination::Release(self.release_policy(repository, tag).await?),
+            Access::Operation(call) => Destination::Operation(call.digest.clone()),
         })
     }
 

@@ -404,13 +404,12 @@ with a 15-minute API grant. Only a passkey decision can save a recurring rule.
 
 On macOS, the [standalone launcher](docs/agent-usage.md#standalone-launcher)
 can run the stock Nomad CLI without a controller. Request an exact operation
-up front or review it when the tool sends the request. The owner can
-[save a rule](docs/proxy-operation.md#saved-proxy-rules) for matching reads,
-plans and bounded deployments across launches. Each exec and deletion
-needs a fresh decision. [Upgrade the broker and CLI](docs/upgrading.md#upgrading-to-0350)
+up front or review it when the tool sends the request. Each operation is a
+[request](docs/proxy-operation.md#a-call-is-a-request) like any other: the owner finds it
+in Pending and History, and decides on it with a passkey. [Upgrade the broker and CLI](docs/upgrading.md#upgrading-to-0350)
 before using device login. Operators can bind launcher policy to a
 [trusted device](docs/trusted-devices.md). Every process on that device
-shares the identity and can use matching saved rules.
+shares the identity and can ask for operations with it.
 
 With 1Password Connect the controller can [read Nomad job status or dispatch
 a fixed template](docs/native-controller.md#nomad) without receiving an ACL token.

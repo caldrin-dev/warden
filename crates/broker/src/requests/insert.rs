@@ -34,6 +34,19 @@ pub(super) struct Attached<'a> {
     /// Whether a GitHub token grant with fewer repositories can be used: the client said
     /// so, or the owner made the request and no client waits for it.
     pub accepts_partial: bool,
+    /// The call through `warden launch` that the request is for.
+    pub call: Option<Call<'a>>,
+}
+
+/// What storing a request for a call through `warden launch` depends on.
+#[derive(Clone, Copy)]
+pub(super) struct Call<'a> {
+    /// The id for the request, under which its bytes are held already.
+    pub request: &'a Id,
+    /// The launch it belongs to.
+    pub generation: &'a Id,
+    /// When the call can no longer be sent, and so the latest the request can end.
+    pub ends: i64,
 }
 
 impl Attached<'_> {
@@ -66,7 +79,9 @@ impl Requests {
         token: &str,
         attached: Attached<'_>,
     ) -> Result<CreatedResponse, RequestError> {
-        let id = Id::random();
+        let id = attached
+            .call
+            .map_or_else(Id::random, |call| call.request.clone());
         let fp = fingerprint(agent, req);
         let body = serde_json::to_string(req)?;
         self.require_active(agent).await?;
@@ -78,6 +93,7 @@ impl Requests {
             place,
             by_owner,
             accepts_partial,
+            call,
         } = attached;
         let accepts_partial = accepts_partial && matches!(req.access, Access::GithubToken(_));
         // Checked here so a refused request writes nothing; the transaction that
@@ -86,11 +102,16 @@ impl Requests {
         let now = self.clock.now();
         limits::check(&mut conn, &self.limits, agent, asker, dedupe_key, now).await?;
         drop(conn);
+        let how_long = match req.access {
+            // Its window has no meaning.
+            Access::Operation(_) => "once".to_owned(),
+            _ => format!("for {}", req.window),
+        };
         let created = AuditEvent::RequestCreated {
             id: id.clone(),
             agent: agent.clone(),
             fingerprint: fp.clone(),
-            summary: format!("{subject} for {}: {}", req.window, req.goal),
+            summary: format!("{subject} {how_long}: {}", req.goal),
             session: req.session.as_ref().map(ToString::to_string),
             by: by_owner.then(|| OWNER.to_owned()),
         };
@@ -115,7 +136,13 @@ impl Requests {
         // Also in the write transaction, so concurrent creates are counted.
         limits::check(&mut tx, &self.limits, agent, asker, dedupe_key, now).await?;
         limits::give_up(&mut tx, agent, place).await?;
-        let expires_at = self.pending_until(now);
+        let mut expires_at = self.pending_until(now);
+        if let Some(call) = call {
+            // In the write transaction: a launch that is closed cancels the requests it
+            // finds, and none may come after.
+            check_launch_open(&mut tx, agent, call.generation).await?;
+            expires_at = expires_at.min(call.ends);
+        }
         let inserted = sqlx::query(
             "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
                              approval_token_hash, status, created_at, expires_at, accepts_partial) \
@@ -183,6 +210,23 @@ impl Requests {
         .await?;
         row.as_ref().map(existing_request).transpose()
     }
+}
+
+/// Refuse a call of a launch that `agent` closed.
+async fn check_launch_open(
+    conn: &mut PgConnection,
+    agent: &AgentName,
+    generation: &Id,
+) -> Result<(), RequestError> {
+    let closed = sqlx::query("SELECT 1 FROM proxy_closed WHERE principal = $1 AND generation = $2")
+        .bind(format!("agent:{agent}"))
+        .bind(generation.as_str())
+        .fetch_optional(conn)
+        .await?;
+    if closed.is_some() {
+        return Err(RequestError::Rejected("the launch ended".to_owned()));
+    }
+    Ok(())
 }
 
 /// The answer to a request that repeats the pending one in `row` (`id`, `fingerprint` and

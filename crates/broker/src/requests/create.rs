@@ -56,12 +56,16 @@ fn github_slot(agent: &AgentName, request: &GithubTokenAccess) -> String {
     )
 }
 
+/// Why a request for a call is refused here.
+const LAUNCH_ONLY: &str = "an operation is created by `warden launch`";
+
 /// The slot that a pending request of `agent` for `access` holds, or `None` for an API
-/// secret: its slot depends on the methods and the path its policy allows.
+/// secret, whose slot depends on the methods and the path its policy allows, and for a call,
+/// which is not requested here.
 fn known_slot(agent: &AgentName, access: &Access) -> Option<String> {
     match access {
         Access::Ssh { target, .. } => Some(format!("{agent}|ssh|{target}")),
-        Access::Api { .. } => None,
+        Access::Api { .. } | Access::Operation(_) => None,
         Access::CommitSigning {} => Some(format!("{agent}|commit_signing")),
         // One pending request per repositories and extra permissions, as approving
         // compares them: the owner's default is not part of it.
@@ -78,6 +82,7 @@ fn check_form(access: &Access) -> Result<(), RequestError> {
         Access::Ssh { public_key, .. } => check_ed25519(public_key),
         Access::GithubToken(github) => github_scope::owner(&github.repositories).map(drop),
         Access::Api { .. } | Access::CommitSigning {} | Access::Release { .. } => Ok(()),
+        Access::Operation(_) => Err(RequestError::Rejected(LAUNCH_ONLY.to_owned())),
     }
 }
 
@@ -223,6 +228,7 @@ impl Requests {
                                 place: Some(place),
                                 by_owner: false,
                                 accepts_partial,
+                                call: None,
                             },
                         )
                         .await;
@@ -492,6 +498,7 @@ impl Requests {
                 release = Some(self.check_release(&candidate).await?);
                 format!("release {repository} {tag}")
             }
+            Access::Operation(_) => return Err(RequestError::Rejected(LAUNCH_ONLY.to_owned())),
         };
         let dedupe_key = known_slot(agent, &req.access)
             .or(api_slot)
@@ -515,7 +522,7 @@ impl Requests {
         Ok(url)
     }
 
-    fn spawn_notify(&self, id: Id, bell: Doorbell) {
+    pub(super) fn spawn_notify(&self, id: Id, bell: Doorbell) {
         let this = self.clone();
         self.background.spawn(async move {
             if let Err(e) = this.notify(&id, &bell).await {
@@ -550,7 +557,7 @@ impl Requests {
     async fn fail_notification(&self, log: Log, id: &Id, reason: &str) -> Result<(), RequestError> {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
-        sqlx::query(
+        let ended = sqlx::query(
             "UPDATE requests SET status = 'error', error = $1, decided_at = $2 \
                          WHERE id = $3 AND status = 'pending'",
         )
@@ -565,6 +572,10 @@ impl Requests {
             reason: bounded_text(reason.to_owned()),
         };
         let entries = commit_ending(&log, tx, vec![failed], now).await?;
+        // One that the owner found and approved all the same is still needed.
+        if ended.rows_affected() > 0 {
+            self.reviews.end(id);
+        }
         self.settle_entries(&entries).await;
         Ok(())
     }

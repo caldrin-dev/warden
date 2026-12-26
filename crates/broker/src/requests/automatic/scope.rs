@@ -125,6 +125,11 @@ impl ExactScope {
                     tag_in_place: facts.tag_in_place,
                 }
             }
+            (Access::Operation(_), ..) => {
+                return Err(refused(
+                    "an operation of `warden launch` is approved one at a time",
+                ));
+            }
             _ => {
                 return Err(refused(
                     "the requested access no longer matches its destination",

@@ -77,7 +77,6 @@ GRANT USAGE ON SCHEMA warden TO run_warden;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA warden TO run_warden;
 REVOKE UPDATE, DELETE, TRUNCATE, TRIGGER ON warden.audit_entries FROM run_warden;
 REVOKE DELETE ON warden.proxy_operations FROM run_warden;
-REVOKE DELETE ON warden.proxy_rules FROM run_warden;
 REVOKE UPDATE, DELETE ON warden.proxy_closed FROM run_warden;
 REVOKE INSERT, UPDATE, DELETE ON warden.proxy_launcher_policy FROM run_warden;
 REVOKE DELETE, UPDATE ON warden.proxy_launches FROM run_warden;
@@ -179,7 +178,11 @@ PostgreSQL that you made before the upgrade into a new database, as
 
 [0010_one_approval_path.sql](../crates/broker/postgres/0010_one_approval_path.sql) adds the
 column `listened` to the table `requests`. It records that a client waited for the request, so
-that the broker can cancel the request when nobody waits any more. Fresh installations and
+that the broker can cancel the request when nobody waits any more. It also makes each
+[operation of `warden launch`](proxy-operation.md#a-call-is-a-request) an ordinary request:
+it drops the table `proxy_rules`, with every saved rule for operations, and empties
+`proxy_operations`, whose rows now belong to requests. The audit log keeps what became of the
+earlier operations. Fresh installations and
 offline SQLite imports apply it themselves. It needs no new grant.
 
 For an existing installation, apply it once, as the schema owner, with the state schema first
@@ -218,17 +221,16 @@ and SELECT, INSERT and UPDATE of only the two deadline columns on
 `proxy_launches`. Also apply [0005_review_limits.sql](../crates/broker/postgres/0005_review_limits.sql)
 then [0006_workflows.sql](../crates/broker/postgres/0006_workflows.sql)
 and [0007_proxy_rules.sql](../crates/broker/postgres/0007_proxy_rules.sql)
-in that schema before starting the broker. Grant SELECT, INSERT and
-UPDATE on `proxy_rules` to the service. When restoring old state, stop
-all saved proxy rules before allowing traffic. A backup may omit a
-revocation or restore a spent use. The service's existing access
-to `automatic_checks` covers the new columns. New installations use the grants above.
+in that schema before starting the broker. [Migration 0010](#migration-0010) removes the
+table of saved rules that 0007 adds. A restored backup may omit a revocation or a spent
+approval: the broker revokes every approved operation that was not sent when it starts.
+New installations use the grants above.
 
 The offline operator selects an active identity from `agent_identities`
 with `revoked_at IS NULL`. For a [trusted device](trusted-devices.md),
 verify the Serve capability assignment and use `auth_kind = 'device'`.
 The fingerprint is `device:` followed by the enrolled name. Every process
-on that machine shares the binding and any matching saved rules.
+on that machine shares the binding.
 For a [signing key](agent-protocol.md#2-enrollment), use `auth_kind = 'ssh-key'`
 and check the SHA-256 fingerprint through an independent channel.
 Bearer agents are ineligible. Insert a `proxy_launcher_policy`

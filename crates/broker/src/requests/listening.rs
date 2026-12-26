@@ -276,7 +276,7 @@ impl Requests {
         let event = AuditEvent::RequestUnheard { id: id.clone() };
         let entries = commit_ending(&log, tx, vec![event], now).await?;
         self.settle_entries(&entries).await;
-        self.bus.publish(id);
+        self.publish_ended(id);
         Ok(true)
     }
 }

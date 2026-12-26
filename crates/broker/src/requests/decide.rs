@@ -148,7 +148,10 @@ impl Requests {
                     .await?;
                 (super::Destination::GithubToken(app.policy()), Some(pending))
             }
-            Access::Ssh { .. } | Access::CommitSigning {} | Access::Release { .. }
+            Access::Ssh { .. }
+            | Access::CommitSigning {}
+            | Access::Release { .. }
+            | Access::Operation(_)
                 if choice.is_some() =>
             {
                 return Err(RequestError::Rejected(NOT_IN_PART.to_owned()));
@@ -161,8 +164,13 @@ impl Requests {
             }
             _ => None,
         };
+        let operation = match &request.access {
+            Access::Operation(call) => Some(self.call_of(&id, call)?),
+            _ => None,
+        };
         Ok(PendingView {
             id,
+            operation,
             api,
             agent,
             fingerprint: parse(&row, "fingerprint")?,
@@ -224,7 +232,7 @@ impl Requests {
         let denied = AuditEvent::Denied { id: id.clone() };
         let entries = commit_ending(log, tx, vec![denied], now).await?;
         let outcome = self.settle_entries(&entries).await;
-        self.bus.publish(id);
+        self.publish_ended(id);
         Ok(outcome)
     }
 
@@ -277,7 +285,7 @@ impl Requests {
         };
         let entries = commit_ending(&log, tx, vec![event], now).await?;
         self.settle_entries(&entries).await;
-        self.bus.publish(id);
+        self.publish_ended(id);
         Ok(())
     }
 
@@ -373,21 +381,7 @@ impl Requests {
         let now = self.clock.now();
         // Checked here so an approval that cannot apply writes nothing; the
         // update below checks again.
-        let Some(row) = sqlx::query(
-            "SELECT id, agent FROM requests \
-                         WHERE approval_token_hash = $1 AND status = 'pending' AND expires_at > $2 \
-                         AND EXISTS (SELECT 1 FROM agents \
-                                     WHERE agents.name = requests.agent AND agents.revoked_at IS NULL)",
-        )
-        .bind(&hash)
-        .bind(now)
-        .fetch_optional(&self.pool)
-        .await?
-        else {
-            return Err(self.not_pending(&hash).await);
-        };
-        let id: Id = parse(&row, "id")?;
-        let agent: AgentName = parse(&row, "agent")?;
+        let (id, agent) = self.approvable(&hash, now).await?;
         let view = serde_json::to_string(&grant)?;
         let checked = self.check_extent(&id, &grant, extent).await?;
         let renews = renewal::replaced_kind(&grant.access);
@@ -412,23 +406,7 @@ impl Requests {
         let (mut tx, passkey, events) = assertion
             .begin_recorded(&self.audit, &self.pool, entries)
             .await?;
-        // The time again: waiting for the lock may have taken long. The token again
-        // too: a link that was replaced approves nothing.
-        let approved = sqlx::query(
-            "UPDATE requests SET status = 'approved', decided_at = $1 \
-                             WHERE id = $2 AND approval_token_hash = $3 \
-                             AND status = 'pending' AND expires_at > $1 \
-                             AND EXISTS (SELECT 1 FROM agents \
-                                         WHERE agents.name = requests.agent AND agents.revoked_at IS NULL)",
-        )
-        .bind(self.clock.now())
-        .bind(id.as_str())
-        .bind(&hash)
-        .execute(&mut *tx)
-        .await?;
-        if approved.rows_affected() == 0 {
-            return Err(RequestError::AlreadyDecided);
-        }
+        approve_row(&mut tx, &id, &hash, self.clock.now()).await?;
         sqlx::query(
             "INSERT INTO grants \
                              (id, request_id, agent, window_secs, not_before, not_after, view) \
@@ -461,6 +439,29 @@ impl Requests {
         }
         self.bus.publish(&id);
         Ok(())
+    }
+
+    /// The request whose token is hashed as `hash`, and its agent, if it can be approved at
+    /// `now`. The transaction that approves it checks again, in [`approve_row`].
+    pub(super) async fn approvable(
+        &self,
+        hash: &str,
+        now: i64,
+    ) -> Result<(Id, AgentName), RequestError> {
+        let Some(row) = sqlx::query(
+            "SELECT id, agent FROM requests \
+                         WHERE approval_token_hash = $1 AND status = 'pending' AND expires_at > $2 \
+                         AND EXISTS (SELECT 1 FROM agents \
+                                     WHERE agents.name = requests.agent AND agents.revoked_at IS NULL)",
+        )
+        .bind(hash)
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await?
+        else {
+            return Err(self.not_pending(hash).await);
+        };
+        Ok((parse(&row, "id")?, parse(&row, "agent")?))
     }
 
     /// End, in `tx`, the grants the stored `grant` of `agent` replaces: those of its
@@ -577,6 +578,36 @@ impl Requests {
             _ => NotPending::Decided,
         })
     }
+}
+
+/// Mark request `id` approved in `tx` at `now`, which is read after waiting for the write
+/// lock. The token, hashed as `hash`, is checked again too: a link that was replaced
+/// approves nothing.
+///
+/// # Errors
+/// [`RequestError::AlreadyDecided`] if it is no longer pending.
+pub(super) async fn approve_row(
+    tx: &mut crate::requests::WriteTx,
+    id: &Id,
+    hash: &str,
+    now: i64,
+) -> Result<(), RequestError> {
+    let approved = sqlx::query(
+        "UPDATE requests SET status = 'approved', decided_at = $1 \
+                         WHERE id = $2 AND approval_token_hash = $3 \
+                         AND status = 'pending' AND expires_at > $1 \
+                         AND EXISTS (SELECT 1 FROM agents \
+                                     WHERE agents.name = requests.agent AND agents.revoked_at IS NULL)",
+    )
+    .bind(now)
+    .bind(id.as_str())
+    .bind(hash)
+    .execute(&mut **tx)
+    .await?;
+    if approved.rows_affected() == 0 {
+        return Err(RequestError::AlreadyDecided);
+    }
+    Ok(())
 }
 
 /// How a request was cancelled: by the broker, for the reason in this, or by its agent.
@@ -708,14 +739,22 @@ pub(super) async fn end_grants(
     Ok(requests)
 }
 
+/// What an agent is told of an approved call, which gives no grant.
+const APPROVED_CALL: &str = "the owner approved this call; the `warden launch` that asked for it \
+                             uses the approval, and there is no grant";
+
 fn to_status(row: &PgRow) -> Result<RequestStatus, RequestError> {
     let status: String = row.try_get("status")?;
     Ok(match status.as_str() {
         "pending" => RequestStatus::Pending,
         "approved" => {
-            let view: Option<String> = row.try_get("view")?;
-            let view = view
-                .ok_or_else(|| RequestError::Corrupt("approved request has no grant".to_owned()))?;
+            let Some(view) = row.try_get::<Option<String>, _>("view")? else {
+                let request: CreateRequest = serde_json::from_str(row.try_get("body")?)?;
+                return Err(match request.access {
+                    Access::Operation(_) => RequestError::Rejected(APPROVED_CALL.to_owned()),
+                    _ => RequestError::Corrupt("approved request has no grant".to_owned()),
+                });
+            };
             RequestStatus::Approved(trimmed::grant_told(row, &view)?)
         }
         "denied" => RequestStatus::Denied,

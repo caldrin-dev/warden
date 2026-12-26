@@ -171,6 +171,7 @@ fn access_summary(access: &Access) -> String {
             tag,
             commit,
         } => format!("release {tag} of {repository} --commit {commit}"),
+        Access::Operation(call) => sanitize(&call.summary()),
     }
 }
 

@@ -1,5 +1,14 @@
 # Security assessment
 
+**2026-12-26, operations are ordinary requests.** An operation of `warden launch` now goes
+through the same request, limits, approval page and passkey check as any other access, and the
+second approval system with its saved rules is gone. That is less code that gives access, and
+the owner sees every operation in Pending and History. What moved the other way: the method,
+the path without its query, the namespace and the region of each operation are stored in the
+database and its backups, and a path can hold a job name. The query, headers and body still
+stay in memory only. A broker that starts cancels what waited and revokes what was approved
+and not sent. No rating changes.
+
 **2026-12-26, how long a request waits.** A pending request now expires after 30 minutes by
 default instead of 10, and the operator can choose from one minute to a day. An approval
 link therefore works for longer, but it still approves nothing without the owner's passkey.
@@ -76,11 +85,11 @@ Ending a stream does not reverse effects or guarantee process termination.
 A separately enrolled launcher key can
 register generations within offline bindings and learn a target origin.
 The launcher must isolate its signer and verify the local checkout.
-An owner may approve one operation, a bounded deployment or a
-[saved rule](proxy-operation.md#saved-proxy-rules) spanning future
-launches. An accepted rule can repeat a deployment over newer job
-changes if the owner permits fresh indexes. That decision can authorize
+An owner may approve one operation or a bounded deployment, on the approval page of
+[an ordinary request](proxy-operation.md#a-call-is-a-request). A deployment can authorize
 a registration with lasting effects and disclose selected task logs.
+The database, its backups and History now hold the method, path, namespace and region of each
+operation: a job name in a path is visible there. Queries, headers and bodies are not stored.
 Cleanup lookups are limited to the registered revision. Deletion
 requires independent approval and can race a job replacement. The
 owner can see the exact request, including its untrusted payload. A

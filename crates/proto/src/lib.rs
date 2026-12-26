@@ -173,6 +173,9 @@ pub enum Access {
         /// The commit the tag points at.
         commit: release::CommitId,
     },
+    /// One call through `warden launch`. Only the broker's launch routes make such a
+    /// request.
+    Operation(Box<operation::OperationAccess>),
 }
 
 /// The methods that cannot modify anything on the server.
@@ -252,7 +255,10 @@ impl CreateRequest {
         match &self.access {
             Access::GithubToken(access) => access.check_new()?,
             Access::Release { tag, .. } => tag.check_new()?,
-            Access::Ssh { .. } | Access::Api { .. } | Access::CommitSigning {} => {}
+            Access::Ssh { .. }
+            | Access::Api { .. }
+            | Access::CommitSigning {}
+            | Access::Operation(_) => {}
         }
         Ok(())
     }

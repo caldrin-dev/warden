@@ -1,10 +1,6 @@
 //! Same project and target as the signed fixture, distinct device authority.
-use super::{
-    Fixture, Id, Operation, STANDARD, StatusCode, TEST_START, TestResponse, Value, automatic, json,
-    request,
-};
+use super::{Fixture, Id, StatusCode, TEST_START, TestResponse, Value, json, operation, request};
 use axum::body::Body;
-use base64::Engine as _;
 use http::Request;
 use warden_broker::agents;
 use warden_broker_proto::AgentName;
@@ -42,22 +38,15 @@ pub(super) async fn allow(f: &Fixture) {
 }
 
 #[tokio::test]
-async fn device_needs_both_serve_and_policy_and_cannot_borrow_signed_rules() {
+async fn device_needs_both_serve_and_policy_and_its_calls_are_its_own() {
     let f = Fixture::new().await;
     let broker = &f.broker;
     let state = broker.state();
     let agent = enroll(&f).await;
-    let (reference, url, digest) = f.propose().await;
-    automatic::save(&f, &url, &digest, false).await;
-    let signed = Operation::parse(
-        &STANDARD
-            .decode(reference["operation_b64"].as_str().unwrap())
-            .unwrap(),
-        TEST_START,
-    )
-    .unwrap();
+    let (reference, _, _) = f.propose().await;
+    let signed = operation(&reference["operation_b64"]);
     let generation = Id::random();
-    let mut registration = json!({"session":Id::random(),"generation":generation,
+    let registration = json!({"session":Id::random(),"generation":generation,
         "project":signed.scope().project,"repository":"example/service","target":"scheduler","goal":"inspect jobs"});
     assert_eq!(
         post(&f, "register", &registration).await.status,
@@ -98,27 +87,15 @@ async fn device_needs_both_serve_and_policy_and_cannot_borrow_signed_rules() {
     let body = json!({"generation":generation, "request":request()});
     let created = post(&f, "create", &body).await;
     assert_eq!(created.json()["status"], "pending");
-    let op = Operation::parse(
-        &STANDARD
-            .decode(created.json()["operation_b64"].as_str().unwrap())
-            .unwrap(),
-        TEST_START,
-    )
-    .unwrap();
     let url = broker.capture.next().await.url;
-    assert!(broker.get(url.path()).await.body.contains("Device-wide"));
-    automatic::save(&f, url.path(), &op.digest().to_string(), false).await;
-    assert!(broker.get("/grants").await.body.contains("Device-wide"));
-    registration["generation"] = json!(Id::random());
-    registration["session"] = json!(Id::random());
+    let page = broker.get(url.path()).await;
+    assert!(page.body.contains("Any process on this device"));
+    f.approve(url.path()).await;
+    let reference = json!({"operation_b64":created.json()["operation_b64"]});
     assert_eq!(
-        post(&f, "register", &registration).await.status,
-        StatusCode::OK
+        post(&f, "status", &reference).await.json()["status"],
+        "approved"
     );
-    let repeat = json!({"generation":registration["generation"], "request":request()});
-    let approved = post(&f, "create", &repeat).await;
-    assert_eq!(approved.json()["status"], "approved");
-    let reference = json!({"operation_b64":approved.json()["operation_b64"]});
     assert_eq!(
         f.post("status", &reference).await.status,
         StatusCode::FORBIDDEN

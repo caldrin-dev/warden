@@ -14,6 +14,7 @@ use super::{
     passkey_error, release, request_error,
 };
 use crate::AppState;
+use crate::operation::CHANGED;
 use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, SshTarget};
 use crate::relay::RelayEndpoint;
 use crate::requests::{
@@ -32,7 +33,9 @@ pub(super) fn check_policy(
             api_scope(&view.request, policy).map(drop)
         }
         (Access::GithubToken(_), Destination::GithubToken(_)) => github_token::check(view),
-        (Access::CommitSigning {}, Destination::CommitSigning(_))
+        // Whether its launch is live takes the backend: see `call_ended`.
+        (Access::Operation(_), Destination::Operation(_))
+        | (Access::CommitSigning {}, Destination::CommitSigning(_))
         | (Access::Release { .. }, Destination::Release(_)) => Ok(()),
         _ => Err("the request does not match its policy kind".to_owned()),
     }
@@ -57,6 +60,7 @@ pub(crate) fn api_scope(
         Access::Ssh { .. }
         | Access::CommitSigning {}
         | Access::GithubToken(_)
+        | Access::Operation(_)
         | Access::Release { .. } => Err("the request does not match its policy kind".to_owned()),
     }
 }
@@ -113,8 +117,14 @@ pub(super) async fn approve_begin(
             "window exceeds the requested provider access",
         );
     }
+    if view.operation.is_some() && window != view.request.window {
+        return json_error(StatusCode::BAD_REQUEST, "a call has no window");
+    }
     if let Err(message) = check_policy(&view, state.requests.relay()) {
         return json_error(StatusCode::BAD_REQUEST, message);
+    }
+    if let Some(refusal) = call_ended(&state, &view).await {
+        return refusal;
     }
     let binding = ApprovalBinding {
         request_id: view.id,
@@ -191,6 +201,9 @@ pub(super) async fn approve_finish(
     if let Some(refusal) = release::recheck(&state, &view).await {
         return refusal;
     }
+    if let Some(refusal) = call_ended(&state, &view).await {
+        return refusal;
+    }
     let assertion = match state
         .passkeys
         .finish_approval(ceremony, &body.credential)
@@ -199,6 +212,24 @@ pub(super) async fn approve_finish(
         Ok(assertion) => assertion,
         Err(e) => return passkey_error(&e),
     };
+    if let Some(review) = view.operation {
+        let requests = &state.requests;
+        let deployment = review.deployment();
+        return match requests
+            .approve_operation(&state, &token, &view.id, review, assertion)
+            .await
+        {
+            Ok(()) => {
+                tracing::info!(request = %view.id, "call approved");
+                done(if deployment {
+                    "Approved for one deployment."
+                } else {
+                    "Approved for one call."
+                })
+            }
+            Err(e) => not_approved(&state, &token, binding.request_expires_at, e).await,
+        };
+    }
     let grant = match grant::build_grant(&state, &view, binding.window, now).await {
         Ok(grant) => grant,
         Err(refusal) => return *refusal,
@@ -226,6 +257,16 @@ pub(super) async fn approve_finish(
         "not_after": not_after,
     }))
     .into_response()
+}
+
+/// The refusal of a call whose launch ended, or whose policy or destination changed. `None`
+/// if it can still be sent, and for the other kinds.
+async fn call_ended(state: &AppState, view: &PendingView) -> Option<Response> {
+    let review = view.operation.as_ref()?;
+    if review.live(state).await.is_some() {
+        return None;
+    }
+    Some(json_error(StatusCode::CONFLICT, CHANGED))
 }
 
 /// The answer when recording the approval of `token`'s request, which expires at

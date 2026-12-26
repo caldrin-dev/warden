@@ -32,6 +32,7 @@ use crate::{AppState, store};
 mod approval;
 mod github_rows;
 mod inspect;
+mod operation;
 mod ports;
 mod requests;
 mod serve;
@@ -564,6 +565,7 @@ impl TestBroker {
             github: limits.github_api.clone(),
             repository_offers: Arc::new(RepositoryOfferCache::new()),
         };
+        Box::pin(operation::end_lost(&state)).await;
         let api_load = ApiLoad::default();
         let api_router = crate::api::router(state.clone(), api_load.clone());
         let router = crate::approval::router(state.clone());

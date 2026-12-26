@@ -45,9 +45,7 @@ stdio. A local broker simulates Serve for a device login or verifies
 signatures from a throwaway SSH agent. A software passkey approves operations.
 The tests cover upfront and on-demand approval, denial, interruption
 mid-approval, stock status and curl, plan, registration, evaluation, logs,
-noninteractive exec with separate output streams, and purge. A saved rule
-authorizes a second matching launch. Changing the request target requires a
-fresh decision even while the rule has uses left. The worker
+noninteractive exec with separate output streams, and purge. The worker
 uses the raw_exec driver inside a non-root container only. Both the guest
 and the signed client verify that cleanup left no jobs behind.
 

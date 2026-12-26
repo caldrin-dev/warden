@@ -8,8 +8,7 @@ needed. The machine still holds its Tailscale identity.
 
 To use this identity for Nomad, the operator must also
 [enroll a launcher policy](postgres.md#trusted-launchers). Every process
-on the machine can supply the enrolled project and repository labels and
-use matching saved rules. Device GET permissions do not authorize launches.
+on the machine can supply the enrolled project and repository labels. Device GET permissions do not authorize launches.
 
 ## Before enabling
 

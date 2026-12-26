@@ -94,7 +94,11 @@ pub(in crate::approval) fn filtered(
                                     summary { "Request details" }
                                     (stated_lines(&entry.request, hosts))
                                     div { "Fingerprint " (fingerprint_forms(&entry.fingerprint)) }
-                                    div { "Asked " (entry.request.window) }
+                                    @if let Access::Operation(call) = &entry.request.access {
+                                        div { (super::operation::extent(call)) }
+                                    } @else {
+                                        div { "Asked " (entry.request.window) }
+                                    }
                                     @if let Some(secs) = entry.granted_secs {
                                         div { "Granted " (secs_label(secs)) }
                                     }
@@ -189,6 +193,7 @@ fn access(access: &Access) -> Html {
                 code { "release " (tag) " of " (repository) }
                 code { (commit) }
             }
+            Access::Operation(call) => { (super::operation::access(call)) }
         }
     }
 }
