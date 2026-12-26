@@ -1,0 +1,49 @@
+//! Ending an approved call of `warden launch`, and how far each one is.
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use serde::Serialize;
+use warden_broker_proto::Id;
+
+use super::pages::operation_access::state_words;
+use super::{done, json_error, request_error};
+use crate::AppState;
+use crate::requests::{ActiveOperations, OperationState, RequestError};
+
+/// An approved call in the answer of `GET /grants/live`.
+#[derive(Serialize)]
+pub(super) struct LiveOperation<'a> {
+    /// The id of its request.
+    request: &'a Id,
+    /// Whether it is under way.
+    running: bool,
+    /// How far it is, as the page says it.
+    state: &'static str,
+}
+
+/// Every one of `calls` that has a card the page can follow.
+pub(super) fn live(calls: &ActiveOperations) -> Vec<LiveOperation<'_>> {
+    calls
+        .states()
+        .map(|(request, state)| LiveOperation {
+            request,
+            running: state == OperationState::Running,
+            state: state_words(state),
+        })
+        .collect()
+}
+
+/// `POST /requests/{id}/revoke`: end the call approved by that request, and the steps that
+/// a deployment has left.
+pub(super) async fn revoke(State(state): State<AppState>, Path(id): Path<Id>) -> Response {
+    match state.requests.revoke_operation(&state, &id).await {
+        Ok(true) => done("Revoked. What was already sent may still take effect."),
+        Ok(false) => json_error(
+            StatusCode::CONFLICT,
+            "this is over already, so there was nothing to revoke. History shows how it ended",
+        ),
+        Err(RequestError::NotFound) => json_error(StatusCode::NOT_FOUND, "no such approved call"),
+        Err(e) => request_error(&e),
+    }
+}

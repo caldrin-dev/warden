@@ -34,6 +34,21 @@ pub struct Reply {
     pub body: Vec<u8>,
 }
 
+const CHECK_NODE: &str = "Check one Nomad node's HTTP status with management access.";
+const READ_METADATA: &str = "Read workload metadata with management access.";
+const PLAN: &str = "Plan a job with management access. Planning can disclose cluster capacity.";
+
+/// Whether a call with these stored effects changes nothing and returns no task output.
+/// Any other text, such as that of another version, says no.
+pub(crate) fn only_reads(stored_effects: &str) -> bool {
+    [CHECK_NODE, READ_METADATA].contains(&stored_effects)
+}
+
+/// Whether a call with these stored effects only plans a job.
+pub(crate) fn only_plans(stored_effects: &str) -> bool {
+    stored_effects == PLAN
+}
+
 fn identity(name: &str) -> bool {
     (1..=128).contains(&name.len())
         && name
@@ -98,11 +113,11 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
     }
     let projection = Projection::for_request(request);
     let stored_effects = if projection == Projection::NodeStatus {
-        "Check one Nomad node's HTTP status with management access."
+        CHECK_NODE
     } else if request.method == Method::GET && projection != Projection::Status {
-        "Read workload metadata with management access."
+        READ_METADATA
     } else if projection == Projection::Plan {
-        "Plan a job with management access. Planning can disclose cluster capacity."
+        PLAN
     } else if path.starts_with("/v1/job") {
         "Management access. A job change can execute code, persist access or replace the broker."
     } else {

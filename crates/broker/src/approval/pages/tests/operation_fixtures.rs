@@ -1,94 +1,185 @@
-//! The pages of a call through `warden launch`: one that reads, a deployment and one that
-//! returns a log.
+//! The pages of calls through `warden launch`: some that read, one that runs a command, one
+//! that warden does not know and a deployment.
 
 use std::sync::Arc;
 
 use maud::Html;
 use warden_broker_proto::launch::Log;
 use warden_broker_proto::operation::{Operation, OperationAccess, Provider, Request, Transport};
-use warden_broker_proto::{Access, CreateRequest, Window};
+use warden_broker_proto::{Access, CreateRequest, Goal, Window};
 
-use super::super::{approve, history, pending as pending_page};
+use super::super::{access_page, approve, automatic, history, pending as pending_page};
 use super::{
-    Destination, HistoryEntry, LinkHosts, NOW, PendingEntry, agent, fingerprint, goal, id,
+    Destination, HistoryEntry, LinkHosts, NOW, PendingEntry, active_grants, agent, fingerprint,
+    goal, id, idle, long_goal,
 };
 use crate::api::launch::{Extent, Review, Texts};
-use crate::requests::PendingView;
-
-const READ: Texts = Texts {
-    line: "GET /v1/jobs?namespace=build",
-    details: "accept: application/json\nBody: ",
-    effects: "Read job metadata with management access.",
-    disclosure: "HTTP status, query metadata and workload names.",
+use crate::requests::history::{CallOutcome, Details, Sent};
+use crate::requests::{
+    ActiveGrants, ActiveOperation, ActiveOperations, FAR_FUTURE, OperationState, PendingView,
+    UnreadableOperation,
 };
 
-const DEPLOY: Texts = Texts {
-    line: "PUT /v1/job/worker/plan",
-    details: "accept: */*\nBody: {\\\"Job\\\":{\\\"ID\\\":\\\"worker\\\"}}\n\nRegistration PUT /v1/jobs\naccept: */*\nBody: {\\\"Job\\\":{\\\"ID\\\":\\\"worker\\\"}}",
-    effects: "Plan job worker, then register this exact job once at modify index 8. Management access can execute code, persist access or replace the broker. Allow up to 24 reads from returned IDs for at most five minutes. This includes two cleanup lookups limited to the registered job ID, namespace and revision. Deletion requires separate approval.",
-    disclosure: "Plan changes and counts, evaluation and deployment status, allocation and task names, IDs, timestamps and indexes.",
-};
-
-/// What is stored of the deployment's effects: broker text without the job.
-const DEPLOY_STORED: &str = "Plan this job, then register it once. Management access can execute code, persist access or replace the broker. Allow reads of what the registration started.";
-
-fn read_call() -> Operation {
-    let seed = include_str!("../../../../../../fuzz/seeds/proxy_operation/nomad").trim();
-    Operation::parse(seed.as_bytes(), 1_700_000_001).unwrap()
+/// What a fixture call sends, does and returns.
+pub(super) struct Call {
+    pub(super) transport: Transport,
+    pub(super) method: &'static str,
+    pub(super) path: &'static str,
+    pub(super) texts: Texts,
+    /// The part of the effects that is stored.
+    pub(super) stored: &'static str,
+    pub(super) deployment: bool,
 }
 
-fn deployment() -> Operation {
-    let mut scope = read_call().scope().clone();
-    scope.deployment = Some("f".repeat(64).parse().unwrap());
-    scope.provider = Provider::Nomad {
-        namespace: "default".into(),
-        region: "global".into(),
-    };
+const TASK_OUTPUT: &str = "HTTP status and task output, possibly including secrets. Up to 1 MiB per direction, 64 KiB per frame and 120 seconds or earlier expiry.";
+
+pub(super) const READ: Call = Call {
+    transport: Transport::Http,
+    method: "GET",
+    path: "/v1/jobs",
+    texts: Texts {
+        line: "GET /v1/jobs?namespace=build",
+        details: "accept: application/json\nBody: ",
+        effects: "Read workload metadata with management access.",
+        disclosure: "HTTP status, query metadata, workload, group, pool and datacenter names, operational IDs, states, counts, timestamps and indexes.",
+    },
+    stored: "Read workload metadata with management access.",
+    deployment: false,
+};
+
+pub(super) const EXEC: Call = Call {
+    transport: Transport::WebSocket,
+    method: "GET",
+    path: "/v1/client/allocation/22222222-2222-4222-8222-222222222222/exec",
+    texts: Texts {
+        line: "WebSocket GET /v1/client/allocation/22222222-2222-4222-8222-222222222222/exec?command=%5B%22cat%22%2C%22%2Fsecrets%2Fapp.env%22%5D&task=app&tty=false",
+        details: "accept: */*\nBody: ",
+        effects: "Execute [\"cat\",\"/secrets/app.env\"] on allocation 22222222-2222-4222-8222-222222222222 task app with management access. TTY false. No standard input. May read secrets or persist access.",
+        disclosure: TASK_OUTPUT,
+    },
+    stored: "Execute a command in a task with management access. May read secrets or persist access.",
+    deployment: false,
+};
+
+pub(super) const LOGS: Call = Call {
+    transport: Transport::Http,
+    method: "GET",
+    path: "/v1/client/fs/logs/22222222-2222-4222-8222-222222222222",
+    texts: Texts {
+        line: "GET /v1/client/fs/logs/22222222-2222-4222-8222-222222222222?task=app&type=stderr",
+        details: "accept: */*\nBody: ",
+        effects: "Read stderr logs of allocation 22222222-2222-4222-8222-222222222222 task app with management access. Follow false, offset 0 from start.",
+        disclosure: TASK_OUTPUT,
+    },
+    stored: "Read the logs of a task with management access.",
+    deployment: false,
+};
+
+pub(super) const STOP: Call = Call {
+    transport: Transport::Http,
+    method: "DELETE",
+    path: "/v1/job/worker",
+    texts: Texts {
+        line: "DELETE /v1/job/worker?purge=true",
+        details: "accept: */*\nBody: ",
+        effects: "Management access. A job change can execute code, persist access or replace the broker. Nomad cannot compare the job index on stop. A concurrent replacement can be deleted.",
+        disclosure: "HTTP status, query metadata, evaluation ID and indexes.",
+    },
+    stored: "Management access. A job change can execute code, persist access or replace the broker.",
+    deployment: false,
+};
+
+const UNKNOWN_EFFECTS: &str = "Unclassified management operation. May create credentials, grant lasting access, execute code or change the broker.";
+
+pub(super) const UNKNOWN: Call = Call {
+    transport: Transport::Http,
+    method: "POST",
+    path: "/v1/acl/token",
+    texts: Texts {
+        line: "POST /v1/acl/token",
+        details: "accept: */*\nBody: {\\\"Type\\\":\\\"management\\\"}",
+        effects: UNKNOWN_EFFECTS,
+        disclosure: "HTTP status only.",
+    },
+    stored: UNKNOWN_EFFECTS,
+    deployment: false,
+};
+
+pub(super) const DEPLOY: Call = Call {
+    transport: Transport::Http,
+    method: "PUT",
+    path: "/v1/job/worker/plan",
+    texts: Texts {
+        line: "PUT /v1/job/worker/plan",
+        details: "accept: */*\nBody: {\\\"Job\\\":{\\\"ID\\\":\\\"worker\\\"}}\n\nRegistration PUT /v1/jobs\naccept: */*\nBody: {\\\"Job\\\":{\\\"ID\\\":\\\"worker\\\"}}",
+        effects: "Plan job worker, then register this exact job once at modify index 8. Management access can execute code, persist access or replace the broker. Allow up to 24 reads from returned IDs for at most five minutes. This includes two cleanup lookups limited to the registered job ID, namespace and revision. Deletion requires separate approval.",
+        disclosure: "Plan changes and counts, evaluation and deployment status, allocation and task names, IDs, timestamps and indexes.",
+    },
+    stored: "Plan this job, then register it once. Management access can execute code, persist access or replace the broker. Allow reads of what the registration started.",
+    deployment: true,
+};
+
+/// The operation that asks for `call`.
+fn operation(call: &Call) -> Operation {
+    let seed = include_str!("../../../../../../fuzz/seeds/proxy_operation/nomad").trim();
+    let read = Operation::parse(seed.as_bytes(), 1_700_000_001).unwrap();
+    let mut scope = read.scope().clone();
+    if call.deployment {
+        scope.deployment = Some("f".repeat(64).parse().unwrap());
+        scope.provider = Provider::Nomad {
+            namespace: "default".into(),
+            region: "global".into(),
+        };
+    }
     let request = Request {
-        transport: Transport::Http,
-        method: &http::Method::PUT,
-        path_and_query: &"/v1/job/worker/plan".parse().unwrap(),
+        transport: call.transport,
+        method: &call.method.parse().unwrap(),
+        path_and_query: &call.path.parse().unwrap(),
         headers: &[],
-        body: b"{}",
+        body: b"",
     };
     Operation::bind(&scope, request, 1_700_000_001).unwrap()
 }
 
-/// The request that asks for `op`.
-fn request(op: &Operation, deployment: bool) -> CreateRequest {
+/// What is stored of `call`.
+pub(super) fn stored(call: &Call) -> OperationAccess {
+    let op = operation(call);
     let scope = op.scope();
-    let (method, path, effects, why) = if deployment {
-        let why = "Deploy the staging service";
-        ("PUT", "/v1/job/worker/plan", DEPLOY_STORED, why)
-    } else {
-        ("GET", "/v1/jobs", READ.effects, "Check the build queue")
-    };
+    OperationAccess {
+        provider: scope.provider.clone(),
+        target: scope.target.clone(),
+        repository: scope.repository.clone(),
+        project: scope.project.clone(),
+        transport: call.transport,
+        method: call.method.to_owned(),
+        path: call.path.to_owned(),
+        effects: call.stored.to_owned(),
+        digest: op.digest(),
+        generation: scope.generation.clone(),
+        deployment: call.deployment,
+    }
+}
+
+fn request(access: OperationAccess, goal: Goal) -> CreateRequest {
     CreateRequest {
-        goal: goal(why),
-        access: Access::Operation(Box::new(OperationAccess {
-            provider: scope.provider.clone(),
-            target: scope.target.clone(),
-            repository: scope.repository.clone(),
-            project: scope.project.clone(),
-            transport: Transport::Http,
-            method: method.to_owned(),
-            path: path.to_owned(),
-            effects: effects.to_owned(),
-            digest: op.digest(),
-            generation: scope.generation.clone(),
-            deployment,
-        })),
+        goal,
+        access: Access::Operation(Box::new(access)),
         window: Window::M15,
         session: None,
         link: None,
     }
 }
 
-fn operation_view(op: Operation, extent: Extent) -> PendingView {
-    let is_deployment = matches!(extent, Extent::Deployment(_));
-    let request = request(&op, is_deployment);
-    let texts = if is_deployment { &DEPLOY } else { &READ };
-    let who = (agent("build-agent"), request.goal.clone(), true);
+/// What the approval page of `call` shows, of an agent that is a whole device if `device`.
+pub(super) fn view(call: &Call, why: Goal, device: bool, log: Option<Log>) -> PendingView {
+    let op = operation(call);
+    let request = request(stored(call), why);
+    let extent = if call.deployment {
+        Extent::Deployment(log)
+    } else {
+        Extent::Call
+    };
+    let who = (agent("build-agent"), request.goal.clone(), device);
     PendingView {
         id: id(1),
         agent: agent("build-agent"),
@@ -99,98 +190,164 @@ fn operation_view(op: Operation, extent: Extent) -> PendingView {
         release: None,
         github: None,
         api: None,
-        operation: Some(Arc::new(Review::fixture(op, who, texts, extent))),
+        operation: Some(Arc::new(Review::fixture(op, who, &call.texts, extent))),
     }
 }
 
-/// The approval page of the call that reads.
-pub(super) fn read_view() -> PendingView {
-    operation_view(read_call(), Extent::Call)
+/// A pending entry that asks for `access`.
+pub(super) fn waiting(n: u8, access: OperationAccess, why: &str) -> PendingEntry {
+    PendingEntry {
+        id: id(n),
+        agent: agent("build-agent"),
+        fingerprint: fingerprint(n),
+        destination: Some(Destination::Operation(access.digest.clone())),
+        request: request(access, goal(why)),
+        expires_at: NOW + 240,
+    }
+}
+
+/// The approved call of request `n`.
+pub(super) fn active(
+    n: u8,
+    access: OperationAccess,
+    why: &str,
+    state: OperationState,
+) -> ActiveOperation {
+    ActiveOperation {
+        request: id(n),
+        agent: agent("build-agent"),
+        fingerprint: fingerprint(n),
+        goal: goal(why),
+        access,
+        state,
+        live_until: NOW + 240,
+    }
+}
+
+/// The Access page with `calls`, and the grants of the other fixtures from the `from`th on.
+pub(super) fn access(calls: &ActiveOperations, from: usize, now: i64) -> Html {
+    let grants = ActiveGrants {
+        readable: active_grants().split_off(from),
+        unreadable: Vec::new(),
+    };
+    let live = idle(&grants.readable);
+    let rules = automatic::saved(&[], now);
+    let hosts = LinkHosts::default();
+    access_page(calls, &grants, &live, &hosts, now, 0, &rules)
+}
+
+/// A request in History that asked for `access`, and what became of its call.
+pub(super) fn past(
+    access: OperationAccess,
+    why: &str,
+    status: &str,
+    call: Option<CallOutcome>,
+) -> HistoryEntry {
+    HistoryEntry {
+        id: id(9),
+        agent: agent("build-agent"),
+        fingerprint: fingerprint(9),
+        request: request(access, goal(why)),
+        status: status.to_owned(),
+        created_at: NOW - 600,
+        granted_secs: None,
+        details: Details {
+            call,
+            ..Details::default()
+        },
+    }
+}
+
+/// An answered call that is over, and that registered nothing.
+pub(super) const ANSWERED: CallOutcome = CallOutcome {
+    sent: Sent::Answered,
+    stopped: None,
+    over: true,
+    registration: Sent::No,
+    reads: 0,
+};
+
+const DEPLOY_WHY: &str = "Deploy the staging service";
+const EXEC_WHY: &str = "Find out why the worker does not start";
+const READ_WHY: &str = "Check the build queue";
+
+fn history_page() -> Html {
+    let deployed = CallOutcome {
+        registration: Sent::Answered,
+        reads: 7,
+        ..ANSWERED
+    };
+    let stopped = CallOutcome {
+        sent: Sent::Unanswered,
+        stopped: Some(NOW - 500),
+        ..ANSWERED
+    };
+    let entries = [
+        past(stored(&DEPLOY), DEPLOY_WHY, "approved", Some(deployed)),
+        past(stored(&EXEC), EXEC_WHY, "revoked", Some(stopped)),
+        past(stored(&READ), READ_WHY, "approved", Some(ANSWERED)),
+        past(stored(&UNKNOWN), "Set up a token", "denied", None),
+    ];
+    history(&entries, &LinkHosts::default())
 }
 
 pub(super) fn operation_pages() -> Vec<(&'static str, Html)> {
     let hosts = LinkHosts::default();
+    let show = |call: &Call, why: Goal, device: bool, log: Option<Log>| {
+        approve(&view(call, why, device, log), &hosts, NOW)
+    };
     let log = Log {
         task: "app".into(),
         stream: "stderr".into(),
     };
-    let calls = [request(&read_call(), false), request(&deployment(), true)];
-    let waiting: Vec<_> = calls
-        .iter()
-        .map(|request| PendingEntry {
-            id: id(2),
-            agent: agent("build-agent"),
-            fingerprint: fingerprint(2),
-            request: request.clone(),
-            destination: Some(Destination::Operation(read_call().digest())),
-            expires_at: NOW + 240,
-        })
-        .collect();
-    let past: Vec<_> = calls
-        .into_iter()
-        .zip(["approved", "denied"])
-        .map(|(request, status)| HistoryEntry {
-            id: id(9),
-            agent: agent("build-agent"),
-            fingerprint: fingerprint(9),
-            request,
-            status: status.to_owned(),
-            created_at: NOW - 600,
-            granted_secs: None,
-            details: crate::requests::history::Details::default(),
-        })
-        .collect();
+    let entries = [
+        waiting(2, stored(&DEPLOY), DEPLOY_WHY),
+        waiting(5, stored(&EXEC), EXEC_WHY),
+        waiting(8, stored(&READ), READ_WHY),
+    ];
+    let damaged = |request, state| UnreadableOperation {
+        request,
+        agent: Some(agent("build-agent")),
+        state,
+        live_until: NOW + 60,
+    };
+    let calls = ActiveOperations {
+        readable: vec![
+            active(11, stored(&DEPLOY), DEPLOY_WHY, OperationState::Running),
+            active(12, stored(&READ), READ_WHY, OperationState::Ready),
+        ],
+        unreadable: vec![
+            damaged(Some(id(13)), OperationState::Running),
+            damaged(None, OperationState::Ready),
+        ],
+    };
     vec![
-        ("approve-operation", approve(&read_view(), &hosts, NOW)),
+        (
+            "approve-operation",
+            show(&READ, goal(READ_WHY), false, None),
+        ),
+        (
+            "approve-operation-exec",
+            show(&EXEC, goal(EXEC_WHY), true, None),
+        ),
+        (
+            "approve-operation-unknown",
+            show(&UNKNOWN, long_goal(), false, None),
+        ),
         (
             "approve-deployment",
-            approve(
-                &operation_view(deployment(), Extent::Deployment(None)),
-                &hosts,
-                NOW,
-            ),
+            show(&DEPLOY, goal(DEPLOY_WHY), false, None),
         ),
         (
             "approve-deployment-log",
-            approve(
-                &operation_view(deployment(), Extent::Deployment(Some(log))),
-                &hosts,
-                NOW,
-            ),
+            show(&DEPLOY, long_goal(), true, Some(log)),
         ),
-        ("pending-operations", pending_page(&waiting, &hosts, NOW)),
-        ("history-operations", history(&past, &hosts)),
+        ("pending-operations", pending_page(&entries, &hosts, NOW)),
+        ("grants-operations", access(&calls, 3, NOW)),
+        (
+            "grants-operations-clock-wrong",
+            access(&calls, 3, FAR_FUTURE),
+        ),
+        ("history-operations", history_page()),
     ]
-}
-
-#[test]
-fn a_call_shows_all_its_bytes_and_no_window_or_rule() {
-    let view = read_view();
-    let page = approve(&view, &LinkHosts::default(), NOW).into_string();
-    let digest = view.operation.as_ref().unwrap().op.digest();
-    for shown in [
-        "One call",
-        READ.line,
-        READ.effects,
-        READ.disclosure,
-        "accept: application/json",
-        digest.as_str(),
-        "https://cluster.example:4646",
-        "Any process on this device can request access.",
-        &format!("data-target=\"{digest}\""),
-    ] {
-        assert!(page.contains(shown), "{shown}: {page}");
-    }
-    for hidden in ["set-up-rule", "15 minutes", "data-window"] {
-        assert!(!page.contains(hidden), "{hidden}: {page}");
-    }
-}
-
-#[test]
-fn the_lists_show_a_call_without_a_window() {
-    for (name, page) in operation_pages() {
-        let page = page.into_string();
-        assert!(!page.contains("Asks for"), "{name}");
-        assert!(!page.contains("Asked 15m"), "{name}");
-    }
 }

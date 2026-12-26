@@ -95,7 +95,7 @@ pub(in crate::approval) fn filtered(
                                     (stated_lines(&entry.request, hosts))
                                     div { "Fingerprint " (fingerprint_forms(&entry.fingerprint)) }
                                     @if let Access::Operation(call) = &entry.request.access {
-                                        div { (super::operation::extent(call)) }
+                                        div { (super::operation_details::extent(call)) }
                                     } @else {
                                         div { "Asked " (entry.request.window) }
                                     }
@@ -193,7 +193,7 @@ fn access(access: &Access) -> Html {
                 code { "release " (tag) " of " (repository) }
                 code { (commit) }
             }
-            Access::Operation(call) => { (super::operation::access(call)) }
+            Access::Operation(call) => { (super::operation_details::access(call)) }
         }
     }
 }
@@ -261,7 +261,7 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
                     "error" => "Failed",
                     // Only a request that was approved has something withheld.
                     _ if details.withheld.is_some() => "Approved in part",
-                    "revoked" if details.grant.is_some() => "Approved",
+                    "revoked" if details.grant.is_some() || details.call.is_some() => "Approved",
                     "approved" => "Approved",
                     "pending" => "Pending",
                     "cancelled" => "Cancelled",
@@ -275,6 +275,9 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
         }
         @if let Some(reason) = details.refused.as_ref().or(details.cancelled.as_ref()) {
             span.detail { (reason) }
+        }
+        @if let (Access::Operation(access), Some(call)) = (&entry.request.access, &details.call) {
+            (super::operation_details::outcome(call, access.deployment))
         }
         @if let Some(ended) = details.revoked_at
             && details.revoked_by.as_deref() == Some(UNUSED) {

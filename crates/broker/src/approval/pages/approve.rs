@@ -4,8 +4,8 @@ use maud::{Html, html};
 use warden_broker_proto::{Access, Window};
 
 use super::{
-    choose, destination_access, github_token, icon, layout, operation, release, stated_fields,
-    window_words,
+    choose, destination_access, github_token, icon, layout, operation_details, release,
+    stated_fields, window_words,
 };
 use crate::requests::{Destination, LinkHosts, PendingView};
 
@@ -22,8 +22,8 @@ fn question(view: &PendingView) -> Html {
                 Access::CommitSigning {} => " to sign commits",
                 Access::Release { .. } => " to publish a release",
                 Access::Operation(call) => {
-                    " to use " em { bdi { (call.target) } }
-                    @if call.deployment { " for one deployment" } @else { " once" }
+                    @if call.deployment { " to make one deployment on " } @else { " to send one call to " }
+                    em { bdi { (call.target) } }
                 }
             }
             span.prompt { "?" }
@@ -58,12 +58,23 @@ pub(in crate::approval) fn for_identity(
         && view.operation.is_none()
         && !choose::is_part(view)
         && !choose::lacks_default(view);
+    let call = match (&view.request.access, &view.operation) {
+        (Access::Operation(access), Some(review)) => Some((access, review)),
+        _ => None,
+    };
+    let reason = html! {
+        div.field.reason {
+            span { "Reason from " bdi { (view.agent) } }
+            bdi.said { (view.request.goal) }
+        }
+    };
     // The script sends data-target back when approval begins, binding
     // the decision to the destination shown here, and data-keep with it when
-    // the page shows a part of the request.
+    // the page shows a part of the request. A single call is over before the owner could
+    // find it under Access, so data-single has its receipt lead to History.
     let content = html! {
         main.split #approval data-target=(view.destination_digest()) data-keep=[choose::keep(view)]
-            data-operation=[view.operation.as_ref().map(|_| "once")] {
+            data-single=[call.filter(|(access, _)| !access.deployment).map(|_| "yes")] {
             div.col {
                 span.expiry {
                     "Request "
@@ -72,18 +83,21 @@ pub(in crate::approval) fn for_identity(
                     }
                 }
                 (question(view))
-                div.field.tight {
-                    @if let (Destination::Api(policy), Some(part)) = (&view.destination, &view.api) {
-                        (super::scope_access(policy, &part.kept))
-                    } @else {
-                        (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
+                @if let Some((access, review)) = call {
+                    // Before the reason, so that a long one does not push it off a phone.
+                    (operation_details::warning(access, review.deployment_log().is_some()))
+                    (reason)
+                    (operation_details::call(access, review))
+                } @else {
+                    div.field.tight {
+                        @if let (Destination::Api(policy), Some(part)) = (&view.destination, &view.api) {
+                            (super::scope_access(policy, &part.kept))
+                        } @else {
+                            (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
+                        }
                     }
-                }
-                @if let Some(review) = &view.operation { (operation::call(review)) }
-                (choose::on_approval(view, token))
-                div.field.reason {
-                    span { "Reason from " bdi { (view.agent) } }
-                    bdi.said { (view.request.goal) }
+                    (choose::on_approval(view, token))
+                    (reason)
                 }
                 @if view.request.session.is_some() || view.request.link.is_some() {
                     details.disclosure {
@@ -98,10 +112,10 @@ pub(in crate::approval) fn for_identity(
             div.col {
                 @if let Some(message) = &not_approvable {
                     (message)
-                } @else if let Some(review) = &view.operation {
+                } @else if let Some((access, _)) = call {
                     // The script sends the window of the request, which says nothing here.
                     input #grant-window type="hidden" value=(view.request.window);
-                    (operation::details(review))
+                    p.receipt-row { "Approves" strong { (operation_details::extent(access)) } }
                 } @else {
                     (window_picker(view))
                 }
@@ -112,6 +126,7 @@ pub(in crate::approval) fn for_identity(
                 details.disclosure {
                     summary { "Technical details" }
                     (super::connection_details(&view.request, &view.destination))
+                    @if let Some((_, review)) = call { (operation_details::details(review)) }
                     span.fp-hex { "In hex " code { (view.fingerprint) } }
                 }
                 div.actions {

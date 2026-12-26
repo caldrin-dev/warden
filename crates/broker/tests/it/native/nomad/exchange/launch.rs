@@ -11,6 +11,7 @@ use warden_broker::testkit::{
 };
 use warden_broker_proto::{Id, Window, operation::Operation};
 
+mod access;
 mod deploy;
 mod device;
 #[expect(

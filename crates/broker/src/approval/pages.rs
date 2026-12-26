@@ -23,7 +23,8 @@ mod github_also_live;
 mod github_token;
 mod grants;
 mod history;
-mod operation;
+pub(super) mod operation_access;
+mod operation_details;
 mod pending;
 mod release;
 mod server_clock;
@@ -295,7 +296,10 @@ fn destination_access(
         }
         Destination::Release(policy) => release::access(request, policy),
         Destination::Operation(_) => html! {
-            @if let Access::Operation(call) = &request.access { (operation::access(call)) }
+            @if let Access::Operation(call) = &request.access {
+                (operation_details::warning(call, false))
+                (operation_details::access(call))
+            }
         },
     }
 }

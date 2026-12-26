@@ -92,6 +92,15 @@ revokes every approved call that was not sent.
 An approval allows one call, or one deployment, and makes no grant. It cannot be saved as a
 rule: each operation asks the owner.
 
+Until it is over, **Access** lists the approved call with **Revoke**, which works in whatever
+state the audit log and the server's clock are. It stops a call that is not sent yet, ends one
+that is waiting for its answer, and refuses every step a deployment has left. It cannot undo
+what was already sent, which may still take effect.
+
+**History** then says how far the call went: never sent, sent with its outcome unknown, or
+completed. For a deployment it says whether the job was registered and how many reads followed.
+An unknown outcome means that no answer is on record: look at Nomad before you repeat the call.
+
 ### Nomad blocking reads
 
 Blocking job queries preserve the original index and wait parameters.

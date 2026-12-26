@@ -4,9 +4,10 @@
 use maud::{Html, html};
 use warden_broker_proto::AgentName;
 
+use super::operation_access;
 use super::server_clock::timestamp;
 use crate::requests::automatic::UnreadableRule;
-use crate::requests::{FAR_FUTURE, UnreadableGrant, UnreadableRequest};
+use crate::requests::{FAR_FUTURE, UnreadableGrant, UnreadableOperation, UnreadableRequest};
 
 fn chip() -> Html {
     html! { span.chip { "Unreadable" } }
@@ -70,6 +71,34 @@ pub(super) fn grant(grant: &UnreadableGrant) -> Html {
             } @else {
                 div.field.tight { span.who { (agent_name(grant.agent.as_ref())) } }
                 div.field.tight { (note) (ends_with_agent(grant.agent.as_ref())) }
+            }
+        }
+    }
+}
+
+/// The card of an approved call, which the owner can end although it cannot be read.
+pub(super) fn operation(call: &UnreadableOperation, now: i64) -> Html {
+    let note = html! {
+        span.detail { "The request for this call cannot be read, so what it does is not shown." }
+    };
+    html! {
+        section.card.grant {
+            div.meta { (chip()) (operation_access::end(call.live_until, now)) }
+            @if let Some(id) = &call.request {
+                @let (who, named) = (format!("agent-{id}"), format!("request-{id}"));
+                div.field.tight {
+                    span.who #(who) { (agent_name(call.agent.as_ref())) }
+                    (note)
+                }
+                (operation_access::live_area(id, call.state))
+                div.grant-actions {
+                    span.detail #(named) { "Request " code { (id) } }
+                    button.revoke type="button" data-request=(id)
+                        aria-describedby=(format!("{who} {named}")) { "Revoke" }
+                }
+            } @else {
+                div.field.tight { span.who { (agent_name(call.agent.as_ref())) } }
+                div.field.tight { (note) (ends_with_agent(call.agent.as_ref())) }
             }
         }
     }

@@ -10,10 +10,11 @@ use warden_broker_proto::Id;
 use super::recorded::signed;
 use super::{Fixture, STANDARD, Scripted, StatusCode, Value, json, request, token};
 
-const PATH: &str = "/v1/jobs?namespace=build&region=west";
+/// Where the call of [`request`] goes.
+pub(super) const PATH: &str = "/v1/jobs?namespace=build&region=west";
 
 /// Have the fixture's Nomad answer the call of [`request`].
-fn answer(f: &Fixture) {
+pub(super) fn answer(f: &Fixture) {
     f.upstream.script_route(
         "/v1/acl/login",
         Scripted::with_body(200, token().to_string()),

@@ -19,6 +19,9 @@ Usage: scripts/playwright-run.sh scripts/check-grants-live.py <out-dir>
     keeps what it says about its certificate;
   - a poll that changes only the idle time updates that text in place.
 
+  And the "grants-operations" fixture: an approved call follows the answer, loses its card
+  when it is over, brings a reload when it is new, and is revoked by its own route.
+
   Also check Duo layouts and the receipt after a simulated approval or denial, and that
   approving part of a GitHub token request sends what the page keeps.
 
@@ -452,6 +455,7 @@ def run():
         try:
             run_checks(browser, mock, origin, url, out, listed, with_new, empty, check)
             check_decisions(browser, origin, check)
+            check_calls(browser, mock, origin, check)
             check_wrong_clock(browser, mock, origin, url, out, listed, check)
         finally:
             browser.close()
@@ -489,6 +493,11 @@ def check_decisions(browser, origin, check):
           page.locator('a[href="/history"].btn').count() == 1
           and not page.locator('a[href="/grants"].btn').count(),
           page.locator("main").inner_text())
+    page.goto(origin + "/approve-deployment.html")
+    page.locator("#approve").click()
+    page.locator(".receipt-status").wait_for()
+    check("the receipt of a deployment leads to Access, where it can be revoked",
+          page.locator('a[href="/grants"].btn').count() == 1, page.locator("main").inner_text())
     url = origin + "/approve-ssh-cert.html"
     page.goto(url)
     for width, height, paired in [(466, 678, False), (669, 951, False),
@@ -563,6 +572,48 @@ def check_decisions(browser, origin, check):
     page.close()
 
 
+def check_calls(browser, mock, origin, check):
+    """The cards of approved calls follow GET /grants/live, as those of grants do."""
+    path = "/grants-operations.html"
+    # The two calls and the unreadable one of the fixture.
+    deployment, ready, damaged = (f"{n:032x}" for n in (11, 12, 13))
+    page = browser.new_page()
+    page.goto(origin + path)
+    grants = page.locator(".live-area[data-grant]").evaluate_all(
+        "(areas) => areas.map((area) => area.dataset.grant)")
+    page.close()
+
+    def answer(*calls):
+        listed = [{"request": call, "running": True, "state": "Mocked state"} for call in calls]
+        return json.dumps({**json.loads(live_body(*grants)), "operations": listed}).encode()
+
+    def shown(dom):
+        return re.findall(r'class="live-area" data-request="([0-9a-f]+)"', dom)
+
+    mock.set(200, answer(ready, damaged))
+    dom = load_dom(browser, origin + path, 12_000)
+    check("a call that is over loses its card", shown(dom) == [ready, damaged], shown(dom))
+    check("a call's state follows the answer",
+          dom.count('<p class="live">Mocked state</p>') == 2, "not shown")
+    check("the grants beside the calls stay", cards(dom) == grants and grants, cards(dom))
+    loads = mock.count(path)
+    check("matching calls do not reload", loads == 1, f"{loads} page loads")
+
+    mock.set(200, answer(deployment, ready, damaged, NEW_REQUEST))
+    load_dom(browser, origin + path, 30_000)
+    loads = mock.count(path)
+    check("a new call reloads the page once", loads == 2, f"{loads} page loads")
+
+    mock.set(200, answer(deployment, ready, damaged))
+    page = browser.new_page()
+    page.goto(origin + path)
+    with page.expect_request(lambda request: request.method == "POST") as posted:
+        page.locator(f'button.revoke[data-request="{deployment}"]').click()
+    check("Revoke on a call ends that call",
+          posted.value.url == f"{origin}/requests/{deployment}/revoke", posted.value.url)
+    page.close()
+
+
 def check_wrong_clock(browser, mock, origin, url, out, listed, check):
     """The server's clock goes wrong, or is set right, while a page is open."""
     load = partial(load_dom, browser)
@@ -620,8 +671,12 @@ def check_wrong_clock(browser, mock, origin, url, out, listed, check):
     page.goto(origin + PENDING_PAGE)
     page.locator("section.pending button.deny").first.focus()
     page.locator('main[data-clock="wrong"]').wait_for()
-    check("pending: focus moves to the title when its request is gone",
-          page.evaluate("document.activeElement.tagName") == "H1",
+    try:
+        page.wait_for_function("document.activeElement.tagName === 'H1'", timeout=5000)
+        focused = True
+    except PlaywrightTimeout:
+        focused = False
+    check("pending: focus moves to the title when its request is gone", focused,
           page.evaluate("document.activeElement.outerHTML.slice(0, 80)"))
     page.close()
 

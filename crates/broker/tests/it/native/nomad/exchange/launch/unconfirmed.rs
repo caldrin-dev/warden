@@ -32,11 +32,12 @@ async fn a_launcher_is_told_that_its_change_may_have_been_made() {
     assert!(said.contains("whether it was cancelled"), "{said}");
 }
 
-/// What the owner decides on the page of an operation.
+/// What the owner decides about an operation.
 #[derive(Debug, Clone, Copy)]
 enum Change {
     Approve,
     Deny,
+    Revoke,
 }
 
 /// Make `change` with its commit not confirmed. Returns the owner's answer.
@@ -46,6 +47,11 @@ async fn told(change: Change) -> TestResponse {
     let (path, body) = match change {
         Change::Approve => (format!("{url}/finish"), signed(&f, &url, &digest).await),
         Change::Deny => (format!("{url}/deny"), json!({})),
+        Change::Revoke => {
+            let request = f.pending().await.remove(0);
+            f.approve(&url).await;
+            (format!("/requests/{request}/revoke"), json!({}))
+        }
     };
     confirm_no_commit(&f.broker).await;
     f.broker.post_json(&path, &body).await
@@ -54,7 +60,7 @@ async fn told(change: Change) -> TestResponse {
 #[tokio::test]
 async fn the_owner_is_told_that_a_change_to_an_operation_may_have_been_made() {
     // One after the other: the time that passes for one would pass for all.
-    for change in [Change::Approve, Change::Deny] {
+    for change in [Change::Approve, Change::Deny, Change::Revoke] {
         let answer = Box::pin(told(change)).await;
         assert!(
             answer

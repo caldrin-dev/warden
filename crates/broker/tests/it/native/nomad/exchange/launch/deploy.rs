@@ -1,12 +1,12 @@
 use super::{Fixture, STANDARD, Scripted, StatusCode, Value, json, operation, request, token};
 use base64::Engine as _;
 
-const EVAL: &str = "11111111-1111-4111-8111-111111111111";
+pub(super) const EVAL: &str = "11111111-1111-4111-8111-111111111111";
 const ALLOC: &str = "22222222-2222-4222-8222-222222222222";
 const NEXT: &str = "33333333-3333-4333-8333-333333333333";
 const DEPLOYMENT: &str = "44444444-4444-4444-8444-444444444444";
 
-fn get(path: &str) -> Value {
+pub(super) fn get(path: &str) -> Value {
     let mut raw = request();
     raw["path_and_query"] = json!(path);
     raw
@@ -39,19 +39,19 @@ async fn approve(f: &Fixture, deploy: &Value) -> Value {
     encoded
 }
 
-async fn propose(f: &Fixture, raw: &Value) -> super::TestResponse {
+pub(super) async fn propose(f: &Fixture, raw: &Value) -> super::TestResponse {
     f.post("create", &json!({"generation":f.generation,"request":raw}))
         .await
 }
 
-async fn child(f: &Fixture, raw: &Value) -> Value {
+pub(super) async fn child(f: &Fixture, raw: &Value) -> Value {
     let proposed = propose(f, raw).await;
     assert_eq!(proposed.status, StatusCode::OK, "{}", proposed.body);
     assert_eq!(proposed.json()["status"], "approved");
     proposed.json()["operation_b64"].clone()
 }
 
-async fn execute(f: &Fixture, encoded: &Value, raw: &Value, reply: Value) -> StatusCode {
+pub(super) async fn execute(f: &Fixture, encoded: &Value, raw: &Value, reply: Value) -> StatusCode {
     response(f, encoded, raw, reply).await.status
 }
 
@@ -215,7 +215,7 @@ async fn failed_placement_cannot_unlock_registration() {
     );
 }
 
-async fn step(f: &Fixture, raw: &Value, reply: Value) -> StatusCode {
+pub(super) async fn step(f: &Fixture, raw: &Value, reply: Value) -> StatusCode {
     let encoded = child(f, raw).await;
     execute(f, &encoded, raw, reply).await
 }

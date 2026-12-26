@@ -39,6 +39,7 @@ mod choose;
 mod decision;
 mod github_token;
 pub(crate) mod grant;
+mod operation;
 pub mod pages;
 pub mod passkeys;
 mod pending;
@@ -106,6 +107,7 @@ pub fn router(state: AppState) -> Router {
         .route("/approve/{token}/deny", post(deny))
         .route("/pending/{id}/deny", post(pending::deny))
         .route("/grants/{id}/revoke", post(revoke_grant))
+        .route("/requests/{id}/revoke", post(operation::revoke))
         .route("/automatic/{id}/pause", post(automatic::pause))
         .route("/automatic/{id}/delete", post(automatic::delete));
     Router::new()
@@ -257,13 +259,16 @@ struct Enrolled {
 }
 
 /// Body of `GET /grants/live`: every grant on the Access page with its live
-/// relay sessions and in-flight proxy calls.
+/// relay sessions and in-flight proxy calls, and every approved call of `warden launch`.
 #[derive(Serialize)]
 struct LiveActivity<'a> {
     /// The page is another one while the server's clock is wrong. Left out otherwise.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     clock_wrong: bool,
     grants: Vec<LiveGrant<'a>>,
+    /// Left out if there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    operations: Vec<operation::LiveOperation<'a>>,
 }
 
 /// What an active grant is doing right now.
@@ -528,6 +533,10 @@ async fn no_page(state: &AppState, token: &str, error: RequestError) -> Response
 }
 
 async fn grants_page(State(state): State<AppState>) -> Response {
+    let operations = match state.requests.active_operations().await {
+        Ok(operations) => operations,
+        Err(e) => return internal_page("approved calls", &e),
+    };
     let grants = state.requests.active_grants().await;
     let unwritten = state.requests.unwritten_entry_count().await;
     match (grants, unwritten) {
@@ -576,7 +585,8 @@ async fn grants_page(State(state): State<AppState>) -> Response {
                 }
                 Err(e) => return internal_page("device reads", &e),
             };
-            pages::access_page(&grants, &live, hosts, now, unwritten, &saved).into_response()
+            pages::access_page(&operations, &grants, &live, hosts, now, unwritten, &saved)
+                .into_response()
         }
         (Err(e), _) | (_, Err(e)) => internal_page("grants page", &e),
     }
@@ -589,11 +599,16 @@ async fn grants_live(State(state): State<AppState>) -> Response {
         Ok(grants) => grants,
         Err(e) => return internal("live activity", &e),
     };
+    let operations = match state.requests.active_operations().await {
+        Ok(operations) => operations,
+        Err(e) => return internal("live calls", &e),
+    };
     let sessions = state.requests.live_sessions().snapshot();
     let calls = state.requests.proxy_calls().snapshot();
     let live = LiveActivity {
         clock_wrong: state.clock.usable_now().is_none(),
         grants: live_grants(&grants, &sessions, &calls, state.clock.now()),
+        operations: operation::live(&operations),
     };
     Json(live).into_response()
 }

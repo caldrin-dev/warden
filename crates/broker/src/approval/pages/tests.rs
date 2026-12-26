@@ -18,6 +18,7 @@ mod grants_page;
 mod history_page;
 mod layout;
 mod operation_fixtures;
+mod operation_page;
 mod release_fixtures;
 mod release_page;
 mod self_contained;

@@ -102,6 +102,11 @@ WCAG AA contrast in both modes.
   The sensitive note (`.sensitive-note`) under the list has a 1.5 px `--deny`
   frame, a warning icon and the heading "Sensitive permissions", then one fixed
   line for each: the permission and what it can do. It uses no new colour.
+- **Launcher operation**: a call through `warden launch`. The same note, right under the title,
+  says in one bold line the worst the call can do. A call that only reads has the Read-only
+  badge there instead. Then the reason, the call with its effects, and what the agent gets back.
+  Headers and body are under Technical details. **Approves** takes the place of Access for: "One
+  call" or "One deployment, up to 5 minutes from approval". Pending and Access repeat the note.
 - **Repository headline** (`.repos.headline`): the single repository of a GitHub token
   request, at 17 px / 600 like the agent's name; several repositories are a list.
 - **Fingerprint**. Show the five words prominently near the decision, in bold
@@ -128,7 +133,7 @@ WCAG AA contrast in both modes.
   disabled: a pending card has Deny alone, across its width, a grant no Renew, and a
   rule only pause and remove. Access adds that certificates and tokens already issued
   work until they end.
-- **Unreadable entry**. A damaged grant, request or rule keeps its place as a card with an
+- **Unreadable entry**. A damaged grant, launcher operation, request or rule keeps its place as a card with an
   Unreadable chip, its agent and id if they can be read, one sentence that says what is not
   known, and only the button that ends it. Without an id, a sentence says what to do instead.
   The approval page of a request held up by such a grant is a finished state that names the
@@ -139,9 +144,12 @@ WCAG AA contrast in both modes.
   grant from which the owner left something out. Always approved lists saved
   rules even when no grant is active. Revoke grant affects one grant.
   Remove rule opens a confirmation naming the scope and explaining that
-  removal also revokes the rule’s grants.
+  removal also revokes the rule’s grants. Approved launcher operations come before the grants,
+  each saying whether it was sent, with Revoke and the sentence that what was already sent may
+  still take effect.
 - **History**. Keep the agent, time, access, goal and outcome on each card. The access is what was
-  asked: Approved in part comes with the "Not granted" line.
+  asked: Approved in part comes with the "Not granted" line. An approved launcher operation says
+  how far it went, and never calls an unanswered one failed: its outcome is unknown.
   Use disclosures for the request and grant metadata.
 - **Stated session and link**: what the agent says about itself. Always worded as
   stated by the agent, never as checked. A link is `--primary` text at least 44 px

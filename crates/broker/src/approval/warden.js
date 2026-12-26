@@ -159,8 +159,7 @@
             end.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))));
         }
         panel.append(el('p', 'receipt-row', 'Automatic approval', el('strong', '', 'No rule added')));
-        // An approved call gives no grant.
-        if (approval.dataset.operation) link('/history', 'View history', 'approve');
+        if (approval.dataset.single) link('/history', 'View history', 'approve');
         else link('/grants', 'View access', 'approve');
       }
       link('/pending', 'Back to requests', approved ? 'ghost' : 'approve');
@@ -334,11 +333,13 @@
   // --- grants page --------------------------------------------------------------
 
   const setupGrants = () => {
-    for (const button of document.querySelectorAll('button.revoke[data-grant]')) {
+    for (const button of document.querySelectorAll('button.revoke')) {
+      const { grant, request } = button.dataset;
+      const what = grant ? `/grants/${encodeURIComponent(grant)}` : `/requests/${encodeURIComponent(request)}`;
       button.addEventListener('click', async () => {
         button.disabled = true;
         try {
-          const done = await post(`/grants/${encodeURIComponent(button.dataset.grant)}/revoke`, {});
+          const done = await post(`${what}/revoke`, {});
           show(done.message, true);
           window.location.reload();
         } catch (error) {
@@ -817,7 +818,19 @@
     });
   };
 
-  /** Session storage key: the grants a reload was last made to show. */
+  /** Says how far an approved call is, in the words of the server. */
+  const renderCall = (area, call) => {
+    const said = area.querySelector('p');
+    if (said.textContent === call.state) return;
+    said.textContent = call.state;
+    said.className = call.running ? 'live' : 'detail';
+  };
+
+  /** The live areas of the cards that a poll can end, and the grant or request of each. */
+  const FOLLOWED = '.live-area:is([data-grant], [data-request])';
+  const followedId = (area) => area.dataset.grant || area.dataset.request;
+
+  /** Session storage key: the grants and calls a reload was last made to show. */
   const RELOADED_FOR = 'warden.live.reloadedFor';
 
   /** Removes the grant cards `cards`. Focus inside one of them moves to
@@ -844,7 +857,7 @@
     if (target) target.focus();
   };
 
-  /** Whether to reload to show the grants `ids`, which have no card: once
+  /** Whether to reload to show the grants and calls `ids`, which have no card: once
    *  for a given set, so a page that still lacks them cannot loop. Without
    *  session storage there is no such guard, so no reload. */
   const reloadOnceFor = (ids) => {
@@ -896,13 +909,20 @@
         window.location.reload();
         return;
       }
-      const byGrant = new Map((data.grants || []).map((live) => [live.grant_id, live]));
+      const byId = new Map([
+        ...(data.operations || []).map((call) => [call.request, call]),
+        ...(data.grants || []).map((live) => [live.grant_id, live]),
+      ]);
       const ended = [];
-      for (const area of document.querySelectorAll('.live-area[data-grant]')) {
-        const live = byGrant.get(area.dataset.grant);
+      for (const area of document.querySelectorAll(FOLLOWED)) {
+        const live = byId.get(followedId(area));
         if (!live) {
           // Revoked or expired: never show its last activity as live.
           ended.push(area.closest('section.grant'));
+          continue;
+        }
+        if (area.dataset.request) {
+          renderCall(area, live);
           continue;
         }
         // Nothing live to show on these: the note the server wrote stays.
@@ -918,16 +938,15 @@
       removeCards(ended);
       // Keep polling when only saved rules remain. A matching request
       // can start a grant without the owner leaving this page.
-      if (ended.length && !document.querySelector('.live-area[data-grant]')) {
+      if (ended.length && !document.querySelector(FOLLOWED)) {
         stop();
         window.location.reload();
         return;
       }
-      // A grant approved since the page loaded: reload to show its card,
+      // A grant or call approved since the page loaded: reload to show its card,
       // but never under a revoke in progress (that one reloads itself).
-      const onPage = new Set(
-        [...document.querySelectorAll('.live-area[data-grant]')].map((area) => area.dataset.grant));
-      const added = [...byGrant.keys()].filter((id) => !onPage.has(id));
+      const onPage = new Set([...document.querySelectorAll(FOLLOWED)].map(followedId));
+      const added = [...byId.keys()].filter((id) => !onPage.has(id));
       if (added.length && !document.querySelector('button.revoke:disabled') && reloadOnceFor(added)) {
         stop();
         window.location.reload();

@@ -1,0 +1,294 @@
+//! What the pages say of a call through `warden launch`.
+
+use warden_broker_proto::launch::Log;
+use warden_broker_proto::operation::{OperationAccess, Provider};
+
+use super::super::{approve, history, pending as pending_page};
+use super::operation_fixtures::{
+    ANSWERED, Call, DEPLOY, EXEC, LOGS, READ, STOP, UNKNOWN, access, active, operation_pages, past,
+    stored, view, waiting,
+};
+use super::{LinkHosts, NOW, goal, id};
+use crate::api::launch::Texts;
+use crate::requests::history::{CallOutcome, Sent};
+use crate::requests::{ActiveOperations, OperationState};
+
+fn approval(call: &Call, log: Option<Log>) -> String {
+    let view = view(call, goal("the reason"), true, log);
+    approve(&view, &LinkHosts::default(), NOW).into_string()
+}
+
+fn access_with(call: OperationAccess, state: OperationState) -> String {
+    let calls = ActiveOperations {
+        readable: vec![active(11, call, "why", state)],
+        unreadable: Vec::new(),
+    };
+    access(&calls, 4, NOW).into_string()
+}
+
+/// Asserts that `page` has each of `parts`, in this order.
+fn in_order(page: &str, parts: &[&str]) {
+    let mut rest = page;
+    for part in parts {
+        let (_, after) = rest
+            .split_once(part)
+            .unwrap_or_else(|| panic!("{part} is missing or out of order: {page}"));
+        rest = after;
+    }
+}
+
+#[test]
+fn a_call_shows_everything_once_and_in_order() {
+    let page = approval(&READ, None);
+    in_order(
+        &page,
+        &[
+            "Read-only",
+            "the reason",
+            READ.texts.line,
+            READ.texts.effects,
+            "The agent gets back",
+            READ.texts.disclosure,
+            "Any process on this device",
+            "One call",
+            "Technical details",
+            "accept: application/json",
+            "https://cluster.example:4646",
+        ],
+    );
+    for once in [
+        READ.texts.line,
+        READ.texts.effects,
+        "Technical details",
+        "<h1>",
+    ] {
+        assert_eq!(page.matches(once).count(), 1, "{once}: {page}");
+    }
+    let target = view(&READ, goal("the reason"), true, None).destination_digest();
+    assert!(
+        page.contains(&format!("data-target=\"{target}\"")),
+        "{page}"
+    );
+    // It has no duration to choose, and no rule can be made from it yet.
+    for hidden in ["set-up-rule", "15 minutes", "data-window"] {
+        assert!(!page.contains(hidden), "{hidden}: {page}");
+    }
+}
+
+#[test]
+fn a_deployment_says_that_it_registers_and_for_how_long() {
+    let log = Log {
+        task: "app".into(),
+        stream: "stderr".into(),
+    };
+    let page = approval(&DEPLOY, Some(log));
+    in_order(
+        &page,
+        &[
+            "Can run code",
+            "It also returns a log",
+            "the reason",
+            DEPLOY.texts.line,
+            "PUT /v1/jobs",
+            "modify index 8",
+            "<bdi>stderr</bdi> log of task <bdi>app</bdi>",
+            "One deployment, up to 5 minutes from approval",
+        ],
+    );
+    assert!(!approval(&DEPLOY, None).contains("returns a log"));
+}
+
+/// The worst a call can do is in red on every page that offers to allow or end it.
+#[test]
+fn a_dangerous_call_is_marked_and_a_read_is_not() {
+    let marked = r#"<p class="sensitive-note">"#;
+    for (call, danger) in [
+        (DEPLOY, Some("Can run code")),
+        (EXEC, Some("Runs a command in a task")),
+        (LOGS, Some("can contain secrets")),
+        (STOP, Some("Stops a job")),
+        (UNKNOWN, Some("Unknown to warden")),
+        (READ, None),
+    ] {
+        let kept = stored(&call);
+        let pages = [
+            approval(&call, None),
+            pending_page(
+                &[waiting(2, kept.clone(), "why")],
+                &LinkHosts::default(),
+                NOW,
+            )
+            .into_string(),
+            access_with(kept, OperationState::Ready),
+        ];
+        for page in pages {
+            assert_eq!(page.contains(marked), danger.is_some(), "{page}");
+            assert_eq!(page.contains("Read-only"), danger.is_none(), "{page}");
+            if let Some(danger) = danger {
+                in_order(&page, &[marked, danger]);
+            }
+        }
+    }
+}
+
+/// Effects that this version does not know, as another one may have stored them, are not
+/// taken for a read.
+#[test]
+fn a_call_with_unknown_effects_is_marked() {
+    let mut call = stored(&READ);
+    call.effects = "Read something else.".to_owned();
+    let page = access_with(call, OperationState::Ready);
+    assert!(page.contains("Can run code"), "{page}");
+    assert!(!page.contains("Read-only"), "{page}");
+}
+
+#[test]
+fn access_lists_an_approved_call_with_its_revoke() {
+    for (state, said) in [
+        (
+            OperationState::Ready,
+            r#"<p class="detail">Approved, not sent yet</p>"#,
+        ),
+        (OperationState::Running, r#"<p class="live">Under way</p>"#),
+    ] {
+        let page = access_with(stored(&DEPLOY), state);
+        let request = id(11);
+        for shown in [
+            said,
+            "One deployment",
+            "(in 4 min)",
+            "/v1/job/worker/plan",
+            "What was already sent may still take effect.",
+            &format!(r#"<div class="live-area" data-request="{request}""#),
+            &format!(r#"<button class="revoke" type="button" data-request="{request}""#),
+        ] {
+            assert!(page.contains(shown), "{shown}: {page}");
+        }
+        assert!(!page.contains("No active grants."), "{page}");
+    }
+}
+
+#[test]
+fn history_says_what_became_of_a_call() {
+    let unanswered = CallOutcome {
+        sent: Sent::Unanswered,
+        ..ANSWERED
+    };
+    let registered = |registration, reads| CallOutcome {
+        registration,
+        reads,
+        ..ANSWERED
+    };
+    let live = |call| CallOutcome {
+        over: false,
+        ..call
+    };
+    let unsent = CallOutcome {
+        sent: Sent::No,
+        ..ANSWERED
+    };
+    for (call, outcome, said) in [
+        (READ, ANSWERED, "Completed"),
+        (READ, unanswered, "Call sent, outcome unknown"),
+        (READ, live(unanswered), "Call sent, no answer yet"),
+        (READ, unsent, "Never sent"),
+        (READ, live(unsent), "Not sent yet"),
+        (DEPLOY, live(unanswered), "Plan sent, no answer yet"),
+        (DEPLOY, unanswered, "Job never registered"),
+        (DEPLOY, unsent, "Job never registered"),
+        (DEPLOY, ANSWERED, "Job never registered"),
+        (DEPLOY, live(ANSWERED), "Planned, not registered yet"),
+        (
+            DEPLOY,
+            registered(Sent::Unanswered, 0),
+            "Registration sent, outcome unknown",
+        ),
+        (
+            DEPLOY,
+            registered(Sent::Answered, 1),
+            "Registration completed, then 1 read<",
+        ),
+        (
+            DEPLOY,
+            registered(Sent::Answered, 7),
+            "Registration completed, then 7 reads<",
+        ),
+    ] {
+        let entry = past(stored(&call), "why", "approved", Some(outcome));
+        let page = history(&[entry], &LinkHosts::default()).into_string();
+        assert!(page.contains(said), "{said}: {page}");
+        assert!(!page.contains("Revoked 20"), "{page}");
+    }
+    let stopped = CallOutcome {
+        stopped: Some(NOW),
+        ..unanswered
+    };
+    let entry = past(stored(&READ), "why", "revoked", Some(stopped));
+    let page = history(&[entry], &LinkHosts::default()).into_string();
+    in_order(
+        &page,
+        &[
+            ">Approved<",
+            "outcome unknown",
+            "Revoked 2027-01-15 08:00:00 UTC",
+        ],
+    );
+}
+
+#[test]
+fn the_lists_show_a_call_without_a_window() {
+    for (name, page) in operation_pages() {
+        let page = page.into_string();
+        assert!(!page.contains("Asks for"), "{name}");
+        assert!(!page.contains("Asked 15m"), "{name}");
+    }
+}
+
+/// A path, a namespace and a job name are the agent's text. A repository name cannot hold
+/// such text: its type refuses it.
+#[test]
+fn hostile_text_is_escaped() {
+    const HOSTILE: &str = "/v1/job/<script>\u{202e}\nx";
+    let mut access = stored(&DEPLOY);
+    access.path = HOSTILE.to_owned();
+    access.provider = Provider::Nomad {
+        namespace: HOSTILE.to_owned(),
+        region: HOSTILE.to_owned(),
+    };
+    let call = Call {
+        texts: Texts {
+            line: HOSTILE,
+            details: HOSTILE,
+            effects: HOSTILE,
+            disclosure: DEPLOY.texts.disclosure,
+        },
+        ..DEPLOY
+    };
+    let hosts = LinkHosts::default();
+    let mut reviewed = view(&call, goal("why"), false, None);
+    reviewed.request = waiting(2, access.clone(), "why").request;
+    let safe = "&lt;script&gt;\u{202e}\nx";
+    for (name, page, shown) in [
+        ("approve", approve(&reviewed, &hosts, NOW).into_string(), 5),
+        (
+            "pending",
+            pending_page(&[waiting(2, access.clone(), "why")], &hosts, NOW).into_string(),
+            3,
+        ),
+        (
+            "access",
+            access_with(access.clone(), OperationState::Running),
+            3,
+        ),
+        (
+            "history",
+            history(&[past(access, "why", "approved", Some(ANSWERED))], &hosts).into_string(),
+            3,
+        ),
+    ] {
+        assert!(!page.contains("<script>"), "{name}: {page}");
+        let whole = page.matches(safe).count();
+        let isolated = page.matches(&format!("{safe}</bdi>")).count();
+        assert_eq!((whole, isolated), (shown, shown), "{name}: {page}");
+    }
+}

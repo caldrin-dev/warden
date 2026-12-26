@@ -81,6 +81,69 @@ pub(crate) struct Details {
     pub grant_expired: bool,
     /// What the owner left out of this request when approving the rest of it.
     pub withheld: Option<warden_broker_proto::Withheld>,
+    /// What became of an approved call of `warden launch`.
+    pub call: Option<CallOutcome>,
+}
+
+/// What became of an approved call.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CallOutcome {
+    pub sent: Sent,
+    /// When it was stopped, if it was.
+    pub stopped: Option<i64>,
+    /// Whether nothing more can happen to it.
+    pub over: bool,
+    /// The registration of a deployment. The call itself is the plan before it.
+    pub registration: Sent,
+    /// The reads that a deployment sent after its registration.
+    pub reads: i64,
+}
+
+/// How far one call to the provider went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sent {
+    No,
+    /// Sent. No answer is on record, so it may or may not have taken effect.
+    Unanswered,
+    Answered,
+}
+
+impl Sent {
+    fn of(phase: &str) -> Result<Self, RequestError> {
+        match phase {
+            "approved" | "revoked" => Ok(Self::No),
+            "consumed" => Ok(Self::Unanswered),
+            "completed" => Ok(Self::Answered),
+            _ => Err(RequestError::Internal("unknown phase of a call")),
+        }
+    }
+}
+
+impl CallOutcome {
+    /// Read from a row of [`SELECT_HISTORY`]. `None` if no call was approved.
+    fn read(row: &PgRow, now: i64) -> Result<Option<Self>, RequestError> {
+        let Some(phase) = row.try_get::<Option<&str>, _>("call_phase")? else {
+            return Ok(None);
+        };
+        let stopped: bool = row.try_get("call_stopped")?;
+        let live_until: i64 = row.try_get("call_until")?;
+        // The first step of a deployment is its registration, and the ledger takes another
+        // only once that one was answered.
+        let steps: i64 = row.try_get("steps")?;
+        let registration = match row.try_get::<Option<&str>, _>("last_step")? {
+            None => Sent::No,
+            Some(phase) if steps == 1 => Sent::of(phase)?,
+            Some(_) => Sent::Answered,
+        };
+        let steps_sent: i64 = row.try_get("steps_sent")?;
+        Ok(Some(Self {
+            sent: Sent::of(phase)?,
+            stopped: stopped.then(|| row.try_get("call_changed")).transpose()?,
+            over: stopped || live_until <= now,
+            registration,
+            reads: (steps_sent - 1).max(0),
+        }))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -109,7 +172,9 @@ const SELECT_HISTORY: &str = "
            g.not_after, g.revoked_at, g.revoked_by, g.unused_secs,
            CASE WHEN json_valid(g.view) THEN json_extract(g.view, '$.access.permissions') END
                AS permissions,
-           NOT json_valid(g.view) AS view_damaged, t.withheld
+           NOT json_valid(g.view) AS view_damaged, t.withheld,
+           o.phase AS call_phase, o.stopped AS call_stopped, o.changed AS call_changed,
+           o.live_until AS call_until, s.steps, s.steps_sent, s.last_step
     FROM requests r
     LEFT JOIN automatic_decisions d ON d.request_id = r.id
     LEFT JOIN grants g ON g.agent = r.agent AND
@@ -117,6 +182,10 @@ const SELECT_HISTORY: &str = "
     LEFT JOIN trimmed_approvals t ON t.request_id = r.id AND g.request_id = r.id
     LEFT JOIN github_request_refusals f ON f.request_id = r.id
     LEFT JOIN proxy_operations o ON o.request_id = r.id
+    LEFT JOIN LATERAL (
+        SELECT count(*) AS steps, max(c.phase) AS last_step,
+               count(*) FILTER (WHERE c.phase IN ('consumed', 'completed')) AS steps_sent
+        FROM proxy_operations c WHERE c.parent = o.operation) s ON true
     WHERE ($1 IS NULL OR r.agent = $1)
       AND ($2 IS NULL OR r.id IN (SELECT request_id FROM history_repositories WHERE repository_folded = lower($2 COLLATE \"C\")))
       AND ($3 IS NULL OR d.rule_id = $3)
@@ -361,6 +430,7 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
             unused_secs: row.try_get("unused_secs")?,
             grant_expired: revoked_at.is_none() && grant_expires.is_some_and(|end| end <= now),
             withheld: super::trimmed::withheld(row)?,
+            call: CallOutcome::read(row, now)?,
         },
     })
 }
