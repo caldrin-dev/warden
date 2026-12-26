@@ -1,6 +1,6 @@
 # One approval path for every request
 
-Epic: `warden-49bn`. Status: awaiting the owner's approval.
+Epic: `warden-49bn`. Status: approved by the owner on 2026-12-26.
 
 ## Intent
 
