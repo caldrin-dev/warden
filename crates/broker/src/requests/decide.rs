@@ -52,7 +52,7 @@ impl Requests {
             }
             // Only now is it known to be the agent's own request.
             if listening.is_none() {
-                listening = Some(self.listen(id).await?);
+                listening = Some(self.listen(id).await);
             }
             match tokio::time::timeout_at(deadline, next_change(&mut rx, id)).await {
                 Ok(true) => {}

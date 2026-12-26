@@ -220,12 +220,18 @@ pub(super) async fn probe(db: &Deployment) -> Result<Option<AuditTable>, String>
 }
 
 async fn read(pool: &PgPool) -> Result<AuditTable, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    // In a database with many tables PostgreSQL overestimates the cost of `POWERS` so much that
+    // it compiles the query first, which takes about a second for a millisecond of work.
+    sqlx::raw_sql("SET LOCAL jit = off")
+        .execute(&mut *tx)
+        .await?;
     let (database, schema, schema_owner, login, role, size) =
-        sqlx::query_as(NAMES).fetch_one(pool).await?;
-    let missing: Vec<(String, String)> = sqlx::query_as(MISSING).fetch_all(pool).await?;
-    let powers: Vec<PowerRow> = sqlx::query_as(POWERS).fetch_all(pool).await?;
+        sqlx::query_as(NAMES).fetch_one(&mut *tx).await?;
+    let missing: Vec<(String, String)> = sqlx::query_as(MISSING).fetch_all(&mut *tx).await?;
+    let powers: Vec<PowerRow> = sqlx::query_as(POWERS).fetch_all(&mut *tx).await?;
     let memberships: Vec<(String, Option<String>, bool)> =
-        sqlx::query_as(MEMBERSHIPS).fetch_all(pool).await?;
+        sqlx::query_as(MEMBERSHIPS).fetch_all(&mut *tx).await?;
     let is_readable = !missing
         .iter()
         .any(|(table, lacks)| table == ENTRIES && lacks.contains("SELECT"));
@@ -233,10 +239,11 @@ async fn read(pool: &PgPool) -> Result<AuditTable, sqlx::Error> {
     // index, however many there are.
     let entries = if is_readable {
         let last = sqlx::query_scalar("SELECT coalesce(max(seq), 0) FROM audit_entries");
-        Some(last.fetch_one(pool).await?)
+        Some(last.fetch_one(&mut *tx).await?)
     } else {
         None
     };
+    tx.rollback().await?;
     Ok(AuditTable {
         database,
         schema,

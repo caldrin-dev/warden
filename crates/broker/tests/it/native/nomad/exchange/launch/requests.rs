@@ -125,10 +125,7 @@ impl Waiting {
         if matches!(rival, Rival::Unheard) {
             let id = Id::try_from(f.pending().await.remove(0)).unwrap();
             let requests = &f.broker.state().requests;
-            drop(requests.listen(&id).await.unwrap());
-            tokio::time::pause();
-            tokio::time::advance(Duration::from_secs(121)).await;
-            tokio::time::resume();
+            drop(requests.listen(&id).await);
         }
         Self {
             f,
@@ -160,7 +157,8 @@ impl Waiting {
                 requests.sweep_expired().await.unwrap();
             }
             Rival::Unheard => {
-                requests.cancel_unheard().await.unwrap();
+                let at_once = requests.clone().with_unheard_after(Duration::ZERO);
+                at_once.cancel_unheard().await.unwrap();
             }
             Rival::Cancel => {
                 let id = sqlx::query_scalar::<_, String>("SELECT id FROM requests")

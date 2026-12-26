@@ -1,7 +1,7 @@
 # warden — design
 
 This document records the intent and design of warden. It describes the full
-v1 design. The current release (0.35.0) implements the SSH certificate mode
+v1 design. The current release (0.36.0) implements the SSH certificate mode
 (§8.1), the SSH relay mode (§8.2) and the HTTP proxy mode (§8.3), and also signs
 commits through the broker, which the
 [threat model](threat-model.md#commit-signing) describes. It also mints
