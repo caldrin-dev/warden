@@ -154,6 +154,11 @@ impl ValueFormat {
         &self.suffix
     }
 
+    /// The template, with [`Self::PLACEHOLDER`] where the secret goes.
+    pub(crate) fn template(&self) -> String {
+        format!("{}{}{}", self.prefix, Self::PLACEHOLDER, self.suffix)
+    }
+
     /// The header value for `secret`, in memory that is wiped on drop. The
     /// buffer is sized up front so no partial copy is left behind by a
     /// reallocation.

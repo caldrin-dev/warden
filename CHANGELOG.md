@@ -110,7 +110,11 @@ regularly to somewhere those administrators cannot change.
 
 - **Review and enable** on a rule whose destination changed reads the current destination, lists
   what changed and saves it with your passkey. Before, the rule kept the old destination and
-  stopped again at the next request. A release rule needs a new request instead, and says so.
+  stopped again at the next request. Where the old value was not kept, the page shows the current
+  one: SSH host key fingerprints, or an API's header format, allowed methods and path and pinned
+  CA. A release rule needs a new request instead, unless only the agent's key changed.
+- The review of an automatic approval rule for an API shows its access as one sentence, not one
+  word per line.
 
 ## [0.35.0] - 2026-12-25
 

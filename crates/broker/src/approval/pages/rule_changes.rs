@@ -1,22 +1,25 @@
 //! What a new version of an automatic approval rule changes, for the owner's review.
 //!
 //! A stored rule keeps a digest of its destination and only some of the settings behind it.
-//! A change that shows in the digest alone cannot be listed, so the page says which
-//! settings it can be about.
+//! For a change that shows in the digest alone, the page says which settings it can be
+//! about and shows what they are now, as the old values are gone.
 
 use maud::{Html, html};
 
 use super::{utc_parts, window_words};
 use crate::requests::automatic::{
-    ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleScope, RuleTarget,
+    CurrentSettings, ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleScope,
+    RuleTarget,
 };
 
-/// The values that differ, and what else changed without a value to show.
+/// The values that differ, and what else changed without an old value to show.
 #[derive(Default)]
 struct Changes {
     /// What it is, the old value and the new one.
     values: Vec<(String, String, String)>,
     notes: Vec<String>,
+    /// The digest differs, so the owner has to compare the current settings.
+    hidden: bool,
 }
 
 impl Changes {
@@ -39,19 +42,76 @@ impl Changes {
     }
 }
 
-/// The section of the review that compares `old`, the saved rule, with `new`.
-pub(super) fn section(old: &RuleScope, new: &RuleScope) -> Html {
+/// The section of the review that compares `old`, the saved rule, with `new`, which leads
+/// to `current` now.
+pub(super) fn section(old: &RuleScope, new: &RuleScope, current: Option<&CurrentSettings>) -> Html {
     let changes = between(old, new);
+    let unread = matches!(current, Some(CurrentSettings::NotRead));
     html! {
         section.card.rule-review {
             h2 { "Changed since you saved this rule" }
-            @if changes.values.is_empty() && changes.notes.is_empty() { p { "Nothing changed." } }
+            @if changes.values.is_empty() && changes.notes.is_empty() && !unread {
+                p { "Nothing changed." }
+            }
             @for (what, old, new) in &changes.values {
                 p.detail { bdi { (what) } }
                 p { "From " code { bdi { (old) } } " to " code { bdi { (new) } } }
             }
             @for note in &changes.notes { p { (note) } }
+            @if unread { p { (not_read(new)) } }
+            @if changes.hidden {
+                @let settings = current.map_or_default(settings);
+                @if settings.is_empty() {
+                    p { "This page cannot show the old or the current values. Check them where they are set before you enable the rule." }
+                } @else {
+                    p { "The old values were not kept. Compare what is set now with what you expect:" }
+                }
+                @for (what, values) in &settings {
+                    p.detail { (what) " now" }
+                    @for value in values { p { code { bdi { (value) } } } }
+                }
+            }
         }
+    }
+}
+
+/// What the owner is told of a rule that keeps its saved access without a new look at it.
+fn not_read(scope: &RuleScope) -> &'static str {
+    if matches!(scope.target, RuleTarget::Installation { .. }) {
+        "The GitHub App was not read again. If it was replaced since you saved this rule, the \
+         rule approves nothing: remove it and add the installation again."
+    } else {
+        "What GitHub says about this release was not read again. If it changed since you saved \
+         this rule, the next request stops the rule and waits for you."
+    }
+}
+
+/// Each current setting that a stored rule keeps only in its digest, with its values.
+fn settings(current: &CurrentSettings) -> Vec<(&'static str, Vec<String>)> {
+    match current {
+        CurrentSettings::Ssh { host_keys } => vec![("Host keys", host_keys.clone())],
+        CurrentSettings::Api {
+            header,
+            methods,
+            path_prefix,
+            pinned_ca,
+        } => vec![
+            ("Header format", vec![header.clone()]),
+            ("Methods the secret allows", vec![methods.join(", ")]),
+            ("Path the secret allows", vec![path_prefix.clone()]),
+            (
+                "Pinned CA (SHA-256)",
+                if pinned_ca.is_empty() {
+                    vec!["none pinned".to_owned()]
+                } else {
+                    pinned_ca.clone()
+                },
+            ),
+        ],
+        CurrentSettings::Release { signing_key } => {
+            vec![("Signing key", vec![signing_key.clone()])]
+        }
+        CurrentSettings::NotRead => Vec::new(),
     }
 }
 
@@ -100,6 +160,7 @@ fn between(old: &RuleScope, new: &RuleScope) -> Changes {
 
 fn exact(changes: &mut Changes, old: &ExactScope, new: &ExactScope) {
     let before = changes.values.len();
+    let (was_provider, is_provider) = (old.provider_limit.is_some(), new.provider_limit.is_some());
     // What the destination's digest covers beyond the values compared here.
     let hidden = match (&old.details, &new.details) {
         (
@@ -123,7 +184,16 @@ fn exact(changes: &mut Changes, old: &ExactScope, new: &ExactScope) {
             changes.compare("Methods", old.methods.join(", "), new.methods.join(", "));
             changes.compare("Path", &old.path_prefix, &new.path_prefix);
             changes.compare("Header", &old.header, &new.header);
-            Some("The API's allowed methods or paths, its header format or its pinned CA")
+            // Only a provider has a limit, and its digest covers other settings.
+            Some(match (was_provider, is_provider) {
+                (false, false) => {
+                    "The API's allowed methods or paths, its header format or its pinned CA"
+                }
+                (true, true) => {
+                    "The provider's login, policy, job, keys, certificates or answer setting"
+                }
+                _ => "The kind of secret",
+            })
         }
         (ExactDetails::CommitSigning(old), ExactDetails::CommitSigning(new)) => {
             changes.compare("Signing key", &old.key_fingerprint, &new.key_fingerprint);
@@ -158,6 +228,7 @@ fn exact(changes: &mut Changes, old: &ExactScope, new: &ExactScope) {
         && old.destination_digest != new.destination_digest
     {
         changes.note_hidden(before, hidden);
+        changes.hidden = true;
     }
     changes.compare("Limit on this secret", limit(old), limit(new));
 }

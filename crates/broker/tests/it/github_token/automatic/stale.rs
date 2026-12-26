@@ -8,8 +8,11 @@ use warden_broker::testkit::{CapturingNotifier, TestBroker};
 use warden_broker_proto::{AutomaticApproval, RequestStatus, Window};
 
 use super::{
-    AGENT, REPO, create, digest, enable, granted, input, parsed, resolved, review, start, status,
+    AGENT, REPO, create, digest, enable, enable_review, granted, input, parsed, resolved, review,
+    start, status,
 };
+use crate::common::automatic::change_agent_key;
+use crate::github_token::extras;
 
 #[tokio::test]
 async fn automatic_rule_refuses_to_follow_a_recreated_repository() {
@@ -93,6 +96,55 @@ async fn review_and_enable_covers_a_recreated_repository() {
     resolved(&broker, &upstream, 8002);
     let next = parsed(&create(&broker, &key, &request).await);
     assert_eq!(next.automatic, Some(AutomaticApproval::Granted));
+}
+
+/// The rule does not name the account that finds its App, so the review cannot say that
+/// nothing changed there.
+#[tokio::test]
+async fn a_review_of_an_installation_rule_says_that_the_app_was_not_read() {
+    let (broker, _upstream, _key) = start().await;
+    let mut form = input();
+    form["rule"]["repositories"] = json!([]);
+    form["rule"]["installation"] = json!("example-owner");
+    let review = broker
+        .get(&format!(
+            "/automatic/review?agent={AGENT}&repositories=&installation=example-owner&extras=\
+             &cap=15m&scheduled=all"
+        ))
+        .await;
+    let rule = enable_review(&broker, None, form, &review).await;
+    change_agent_key(&broker, AGENT).await;
+
+    let review = broker
+        .get(&format!(
+            "/automatic/review?agent={AGENT}&repositories=&extras=&cap=15m&replace={rule}"
+        ))
+        .await;
+    assert_eq!(review.status, StatusCode::OK, "{}", review.body);
+    assert!(review.body.contains("not read again"), "{}", review.body);
+}
+
+/// A scheduled read asks for one hour, so a longer limit gives no longer grant.
+#[tokio::test]
+async fn a_scheduled_rule_never_claims_more_than_an_hour() {
+    let (broker, upstream, _key) = start().await;
+    extras::allow(&broker, extras::LEGACY, "checks:read");
+    for (scheduled, longer) in [("reviews", false), ("", true)] {
+        resolved(&broker, &upstream, 1001);
+        let review = broker
+            .get(&format!(
+                "/automatic/review?agent={AGENT}&repositories=example-owner%2Fexample-repo\
+                 &extras=&cap=1d&scheduled={scheduled}"
+            ))
+            .await;
+        assert_eq!(review.status, StatusCode::OK, "{}", review.body);
+        for (text, shown) in [
+            ("lasts longer than an hour", longer),
+            ("at most an hour", !longer),
+        ] {
+            assert_eq!(review.body.contains(text), shown, "{text}: {}", review.body);
+        }
+    }
 }
 
 /// The rule cannot tell what a damaged live grant gives, so it adds none beside it until

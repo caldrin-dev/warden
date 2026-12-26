@@ -5,16 +5,33 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
 use url::Url;
+use warden_broker::policy::ValueFormat;
 use warden_broker::testkit::{CapturingNotifier, FakeBackend, TestBroker, TestResponse};
 use warden_broker_proto::{AutomaticApproval, CreateRequest, RequestStatus, Window};
 
 use super::status;
-use crate::common::automatic::{
-    AGENT, begin, create, enable, review_edit, sign_approval_with_rule,
-};
+use crate::common::automatic::{AGENT, begin, create, enable, review_edit, sign_reviewed_rule};
 
 const CHANGED: &str = "the rule or its access changed after you reviewed it, so nothing was \
                        saved; reload and review it again";
+
+/// The value of the API secret, which no page may show.
+const API_SECRET: &str = "fixture-key-0123456789abcdef";
+
+/// A CA made for this test, and its fingerprint from `openssl x509 -fingerprint -sha256`.
+const CA_PEM: &str = "-----BEGIN CERTIFICATE-----
+MIIBWjCCAQCgAwIBAgIUDqrpFSU7g9fQokRXYi9SZfBV43UwCgYIKoZIzj0EAwIw
+EjEQMA4GA1UEAwwHVGVzdCBDQTAgFw0yNjEyMjYxNzQ4NDdaGA8yMTI2MTIwMjE3
+NDg0N1owEjEQMA4GA1UEAwwHVGVzdCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEH
+A0IABDyxez2mbt/qIct2SEJ7myqfSCU1ooGkcx/+LxOnz3jjSm41G6v5X2R1/85c
+zXm+GjbvDcOQhtii0yWxhJd/Ke2jMjAwMB0GA1UdDgQWBBQbnG2WCX/Dn+YBJMgy
+uLvzWZOIqzAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0gAMEUCIQDf0gNI
+s9IRA43drww31mA6R6zVHM9TMucdk8J2CsGOIAIgVQLEHeE0Bhw/0fEQMRYLSBWo
++0krahn2F1SSKPB3YI0=
+-----END CERTIFICATE-----
+";
+const CA_FINGERPRINT: &str = "48:CC:FD:B4:A8:2D:FB:86:2E:0C:42:B1:4D:11:AA:81:\
+                              38:60:EA:C4:0C:39:55:08:FB:A6:71:7D:F3:60:9F:0F";
 
 /// Access whose destination can change, and how the owner sees that.
 #[derive(Debug, Clone, Copy)]
@@ -22,6 +39,7 @@ enum Kind {
     SshHost,
     SshHostKey,
     Api,
+    ApiHeaderAndCa,
     CommitSigning,
 }
 
@@ -29,7 +47,9 @@ impl Kind {
     fn request(self, goal: &str) -> CreateRequest {
         match self {
             Self::SshHost | Self::SshHostKey => TestBroker::pi_request(goal, Window::M15),
-            Self::Api => TestBroker::api_request("github", goal, Window::M15),
+            Self::Api | Self::ApiHeaderAndCa => {
+                TestBroker::api_request("github", goal, Window::M15)
+            }
             Self::CommitSigning => TestBroker::commit_signing_request(goal, Window::M15),
         }
     }
@@ -44,18 +64,30 @@ impl Kind {
                 vec!["192.0.2.10:22".to_owned(), "192.0.2.77:22".to_owned()]
             }
             Self::SshHostKey => {
-                broker.backend.set_target(FakeBackend::pi_target());
-                vec!["host keys changed".to_owned()]
+                let target = FakeBackend::pi_target();
+                let now = target.host_keys[0].fingerprint(ssh_key::HashAlg::Sha256);
+                broker.backend.set_target(target);
+                vec!["host keys changed".to_owned(), now.to_string()]
+            }
+            Self::ApiHeaderAndCa => {
+                let mut policy = FakeBackend::example_api_secret();
+                policy.format = ValueFormat::parse("Token {{secret}}").unwrap();
+                policy.ca_pem = Some(CA_PEM.to_owned());
+                broker.backend.set_api_secret(policy, API_SECRET);
+                vec![
+                    "pinned CA changed".to_owned(),
+                    "authorization: Token {{secret}}".to_owned(),
+                    CA_FINGERPRINT.to_owned(),
+                ]
             }
             Self::Api => {
                 let mut policy = FakeBackend::example_api_secret();
                 policy.origin = Url::parse("https://new.example.com").unwrap().origin();
-                broker
-                    .backend
-                    .set_api_secret(policy, "fixture-key-0123456789abcdef");
+                broker.backend.set_api_secret(policy, API_SECRET);
                 vec![
                     "https://api.example.com".to_owned(),
                     "https://new.example.com".to_owned(),
+                    "none pinned".to_owned(),
                 ]
             }
             Self::CommitSigning => {
@@ -78,10 +110,9 @@ impl Kind {
 
 async fn start() -> (TestBroker, PrivateKey) {
     let broker = TestBroker::new().await;
-    broker.backend.set_api_secret(
-        FakeBackend::example_api_secret(),
-        "fixture-key-0123456789abcdef",
-    );
+    broker
+        .backend
+        .set_api_secret(FakeBackend::example_api_secret(), API_SECRET);
     let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
     (broker, key)
 }
@@ -108,6 +139,7 @@ async fn review_and_enable_clears_a_changed_destination() {
         Kind::SshHost,
         Kind::SshHostKey,
         Kind::Api,
+        Kind::ApiHeaderAndCa,
         Kind::CommitSigning,
     ] {
         let (broker, key) = start().await;
@@ -123,6 +155,7 @@ async fn review_and_enable_clears_a_changed_destination() {
                 review.body
             );
         }
+        assert!(!review.body.contains(API_SECRET), "{kind:?}");
         save(&broker, &review, &input).await;
 
         let next = create(&broker, &key, &kind.request("Next")).await;
@@ -179,7 +212,13 @@ async fn replaces_a_rule_in_review_from_a_new_request() {
     let (_, rule) = enable(&broker, &key, &kind.request("First")).await;
     kind.change(&broker);
     // This request marks the rule for review, and then replaces it.
-    let (id, finish) = sign_approval_with_rule(&broker, &key, &kind.request("Again")).await;
+    let host_key = broker.backend.target("pi").host_keys[0].fingerprint(ssh_key::HashAlg::Sha256);
+    let (id, finish, review) = sign_reviewed_rule(&broker, &key, &kind.request("Again")).await;
+    assert!(
+        review.body.contains(&host_key.to_string()),
+        "{}",
+        review.body
+    );
     let saved = broker.post_json("/automatic/finish", &finish).await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
     assert!(matches!(

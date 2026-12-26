@@ -1912,7 +1912,15 @@ detected by the broker can stop a rule and require review. That review reads the
 destination again and lists what changed. The passkey covers the old and the new
 values, and a destination that changes again before the passkey is refused. A rule
 stores a digest of settings such as SSH host keys, not the settings, so the page
-can only say that they changed: the owner has to know why before accepting.
+cannot show the old ones. It shows the current host key fingerprints, or an API's
+header format, allowed methods and path and pinned CA fingerprints, never the
+secret. The owner has to compare them with the real server or API before
+accepting: someone who can edit the item chooses what the page shows. For a
+Nomad secret the page only names the settings that can have changed.
+A release rule that stopped with the agent's key can be enabled for the new key
+without reading GitHub again, and an installation rule without reading its App
+again. The page says so. Issuance still compares the exact release facts or the
+App, so a rule that no longer matches gives no grant.
 
 The grant, rule version and history entry are recorded together. The broker
 refuses the grant if it cannot record the authorization in the audit log.

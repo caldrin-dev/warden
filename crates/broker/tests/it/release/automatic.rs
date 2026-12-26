@@ -3,13 +3,17 @@
 use crate::common::automatic as ceremony;
 
 use axum::http::StatusCode;
+use getrandom::{SysRng, rand_core::UnwrapErr};
+use serde_json::json;
 use ssh_key::{Algorithm, PrivateKey};
-use warden_broker::agents::{AgentPublicKey, set_key_audited};
-use warden_broker::testkit::TestBroker;
+use warden_broker::policy::ReleaseSigningKey;
+use warden_broker::testkit::{CapturingNotifier, TestBroker};
 use warden_broker_proto::{AutomaticApproval, Window};
 
-use super::{HEAD, PARENT, REPO, Shape, TAG, harness, repo};
-use ceremony::{AGENT, create, enable, review_edit, revoke, sign_approval_with_rule};
+use super::{HEAD, MANIFEST, PARENT, REPO, Shape, TAG, harness, repo};
+use ceremony::{
+    AGENT, begin, change_agent_key, create, enable, review_edit, revoke, sign_approval_with_rule,
+};
 
 #[tokio::test]
 async fn release_rule_rechecks_the_commit_tag_and_steps() {
@@ -58,20 +62,30 @@ async fn a_release_rule_in_review_needs_a_new_request() {
     let edit = format!("/automatic?edit={rule}");
     assert!(broker.get("/automatic").await.body.contains(&edit));
 
-    let state = broker.state();
-    let new_key = PrivateKey::random(
-        &mut getrandom::rand_core::UnwrapErr(getrandom::SysRng),
-        Algorithm::Ed25519,
-    )
-    .unwrap();
-    let public = AgentPublicKey::parse(&new_key.public_key().to_openssh().unwrap()).unwrap();
-    set_key_audited(&state.pool, &state.audit, &AGENT.parse().unwrap(), &public)
+    let agent = AGENT.parse().unwrap();
+    let tag = TAG.to_owned().try_into().unwrap();
+    let requests = &broker.state().requests;
+    let live = requests
+        .active_release(&agent, &repo(REPO), &tag)
         .await
+        .unwrap()
         .unwrap();
+    revoke(broker, &key, live.grant_id()).await;
+    let signing_key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
+    let signing_key = ReleaseSigningKey::for_tests(REPO, signing_key, Some(MANIFEST), true);
+    broker.backend.replace_release_keys(signing_key);
+    assert_eq!(create(broker, &key, &request).await.automatic, None);
+    let token = CapturingNotifier::token(&broker.capture.next().await);
+    assert_eq!(broker.deny(&token).await.status, StatusCode::OK);
 
     let page = broker.get("/automatic").await;
     assert!(!page.body.contains(&edit), "{}", page.body);
     assert!(page.body.contains("new request"), "{}", page.body);
+    let (review, _) = review_edit(broker, &rule, "15m").await;
+    assert_eq!(review.status, StatusCode::BAD_REQUEST, "{}", review.body);
+
+    // A new agent key as well does not hide that the signing key changed.
+    let new_key = change_agent_key(broker, AGENT).await;
     let (review, _) = review_edit(broker, &rule, "15m").await;
     assert_eq!(review.status, StatusCode::BAD_REQUEST, "{}", review.body);
 
@@ -80,4 +94,35 @@ async fn a_release_rule_in_review_needs_a_new_request() {
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
     let enabled = broker.audit_events("automatic_rule_enabled").await;
     assert_eq!(enabled[1]["rule_id"], rule.as_str());
+}
+
+/// The owner can accept the agent's new key for the same release, and is told that the
+/// release itself was not read again.
+#[tokio::test]
+async fn a_release_rule_stopped_by_a_new_agent_key_can_be_enabled_again() {
+    let h = harness(Shape::Everything).await;
+    let broker = &h.broker;
+    let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+    let request = TestBroker::release_request("Release", REPO, TAG, HEAD, Window::M15);
+    let (_, rule) = enable(broker, &key, &request).await;
+    let new_key = change_agent_key(broker, AGENT).await;
+
+    let page = broker.get("/automatic").await;
+    let edit = format!("/automatic?edit={rule}");
+    assert!(page.body.contains(&edit), "{}", page.body);
+    let (review, input) = review_edit(broker, &rule, "15m").await;
+    for key in [&key, &new_key] {
+        let shown = key.fingerprint(ssh_key::HashAlg::Sha256).to_string();
+        assert!(review.body.contains(&shown), "{shown}: {}", review.body);
+    }
+    assert!(review.body.contains("not read again"), "{}", review.body);
+
+    let mut authenticator = broker.enroll_soft_passkey().await;
+    let begun = begin(broker, &input, &review).await;
+    let (ceremony, credential) = TestBroker::sign(&mut authenticator, &begun);
+    let finish = json!({"input": input, "ceremony": ceremony, "credential": credential});
+    let saved = broker.post_json("/automatic/finish", &finish).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let next = create(broker, &new_key, &request).await;
+    assert_eq!(next.automatic, Some(AutomaticApproval::Granted));
 }

@@ -21,8 +21,28 @@ use crate::approval::passkeys::{Assertion, Enrolled};
 use crate::audit::AuditEvent;
 use crate::audit::Log;
 
+/// The query for the rules that match a condition, with every column that
+/// [`Rule::from_row`] and [`UnreadableRule`] read. `enrolled_key` is the key that the
+/// rule's agent has now.
+macro_rules! rules_where {
+    ($condition:literal) => {
+        concat!(
+            "SELECT c.*,
+                    EXISTS(SELECT 1 FROM agents a
+                           WHERE a.name = c.agent AND a.revoked_at IS NOT NULL) AS agent_revoked,
+                    (SELECT i.key_fingerprint FROM agent_identities i
+                     WHERE i.name = c.agent AND i.auth_kind IN ('ssh-key','device')
+                       AND i.revoked_at IS NULL) AS enrolled_key
+             FROM current_automatic_rules c WHERE ",
+            $condition
+        )
+    };
+}
+
+mod current;
 mod file;
 mod issue;
+pub(crate) use current::CurrentSettings;
 pub(crate) use file::FileEntry;
 mod listed;
 mod prepare;
@@ -74,6 +94,16 @@ pub(crate) struct RuleScope {
 }
 
 impl RuleScope {
+    /// The longest grant that the rule can give: a scheduled read has a limit of its own.
+    pub(crate) fn longest_grant(&self) -> Window {
+        match &self.target {
+            RuleTarget::Github(github) if github.scheduled.is_some() => {
+                self.cap.min(scheduled::LONGEST_READ)
+            }
+            _ => self.cap,
+        }
+    }
+
     fn window_at(&self, asked: Window, now: i64) -> Option<Window> {
         let requested = i64::try_from(asked.min(self.cap).secs()).ok()?;
         let remaining = self
@@ -99,6 +129,8 @@ impl RuleScope {
 pub(crate) struct RulePlan {
     pub scopes: Vec<RuleScope>,
     replacement: Option<Replacement>,
+    /// What a replaced rule that needed review leads to now.
+    current: Option<CurrentSettings>,
 }
 
 #[cfg(test)]
@@ -123,12 +155,14 @@ pub(crate) fn page_fixture() -> (Rule, RulePlan) {
     let plan = RulePlan {
         scopes: vec![scope.clone()],
         replacement: None,
+        current: None,
     };
     let rule = Rule {
         id: "3".repeat(32).parse().unwrap(),
         revision: 1,
         scope,
         state: "enabled".to_owned(),
+        key_changed: false,
         generation: 1,
     };
     (rule, plan)
@@ -157,13 +191,20 @@ impl From<Rule> for Replacement {
 }
 
 impl RulePlan {
-    /// This plan as a new version of `rule`, for page fixtures.
+    /// This plan as a new version of `rule`, which leads to `current` now, for page
+    /// fixtures.
     #[cfg(test)]
-    pub(crate) fn replacing(self, rule: Rule) -> Self {
+    pub(crate) fn replacing(self, rule: Rule, current: CurrentSettings) -> Self {
         Self {
             replacement: Some(rule.into()),
+            current: Some(current),
             ..self
         }
+    }
+
+    /// What the replaced rule leads to now, if it needed review and that can be shown.
+    pub(crate) fn current(&self) -> Option<&CurrentSettings> {
+        self.current.as_ref()
     }
 
     /// What the rule that this plan replaces covered.
@@ -182,6 +223,8 @@ pub(crate) struct Rule {
     pub revision: i64,
     pub scope: RuleScope,
     pub state: String,
+    /// The agent has another key now than the one the owner approved.
+    pub key_changed: bool,
     generation: i64,
 }
 
@@ -190,7 +233,9 @@ impl Rule {
         let scope: String = row.try_get("scope")?;
         let mut scope = RuleScope::decode(&scope)?;
         file::apply_limit(&mut scope, row.try_get("file_limit")?)?;
+        let enrolled: Option<String> = row.try_get("enrolled_key")?;
         Ok(Self {
+            key_changed: enrolled.is_some_and(|key| key != scope.key_fingerprint),
             id: parse(row, "id")?,
             revision: row.try_get("revision")?,
             scope,
@@ -205,9 +250,11 @@ impl Rule {
     }
 
     /// Whether only a new request can enable the rule again: a release rule is for the
-    /// facts of one request, which nothing else can read again.
+    /// facts of one request. After a change of the agent's key, which alone stops a rule
+    /// too, the owner can accept the new key for the same facts.
     pub(crate) fn needs_new_request(&self) -> bool {
         self.needs_review()
+            && !self.key_changed
             && matches!(
                 &self.scope.target,
                 RuleTarget::Exact(ExactScope {
@@ -271,13 +318,11 @@ impl Requests {
     }
 
     pub(crate) async fn automatic_rule(&self, id: &Id) -> Result<Rule, RequestError> {
-        let row = sqlx::query(
-            "SELECT * FROM current_automatic_rules WHERE id = $1 AND state != 'deleted'",
-        )
-        .bind(id.as_str())
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(RequestError::NotFound)?;
+        let row = sqlx::query(rules_where!("id = $1 AND state != 'deleted'"))
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(RequestError::NotFound)?;
         Rule::from_row(&row)
     }
 

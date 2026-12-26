@@ -6,10 +6,13 @@ use warden_broker_proto::Window;
 use super::super::{access, automatic, history};
 use super::{NOW, active_grants, github_fixtures, history_entries, id, pending, ssh_destination};
 use crate::policy::SshMode;
+use crate::requests::automatic::{Rule, RulePlan};
 use crate::requests::{HistoryEntry, LinkHosts};
 
 pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
-    use crate::requests::automatic::{ExactDetails, ExactScope, RuleTarget, page_fixture};
+    use crate::requests::automatic::{
+        CurrentSettings, ExactDetails, ExactScope, RuleTarget, page_fixture,
+    };
     let (mut rule, mut plan) = page_fixture();
     let mut grant = active_grants().pop().unwrap();
     grant.auto_approved = true;
@@ -45,7 +48,12 @@ pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
             port: 2222,
         };
     }
-    let current = current.replacing(stopped.clone());
+    let current = current.replacing(
+        stopped.clone(),
+        CurrentSettings::Ssh {
+            host_keys: vec![format!("SHA256:{}", "Ab3".repeat(14) + "x")],
+        },
+    );
     let mut release = stopped.clone();
     if let RuleTarget::Exact(exact) = &mut release.scope.target {
         exact.access = warden_broker_proto::Access::Release {
@@ -61,6 +69,8 @@ pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
         };
     }
     vec![
+        ("automatic-changed-api", changed_api(&plan, &stopped)),
+        ("automatic-changed-key", changed_key(&plan, &release)),
         (
             "automatic-changed",
             automatic::review(&current, "reviewed", "{}", None),
@@ -98,6 +108,49 @@ pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
     ]
 }
 
+/// The review of a rule for a release that stopped as the agent's key changed.
+fn changed_key(plan: &RulePlan, release: &Rule) -> Html {
+    let mut new = plan.clone();
+    new.scopes = vec![release.scope.clone()];
+    new.scopes[0].key_fingerprint = format!("SHA256:{}", "Cd4".repeat(14) + "y");
+    let current = crate::requests::automatic::CurrentSettings::NotRead;
+    let new = new.replacing(release.clone(), current);
+    automatic::review(&new, "reviewed", "{}", None)
+}
+
+/// The review of an API rule of which only settings that the rule does not store changed.
+fn changed_api(plan: &RulePlan, stopped: &Rule) -> Html {
+    use crate::requests::automatic::{CurrentSettings, ExactDetails, ExactScope, RuleTarget};
+
+    let digest = "4".repeat(64);
+    let mut old = stopped.clone();
+    old.scope.target = RuleTarget::Exact(ExactScope {
+        provider_limit: None,
+        access: super::api_request(super::goal("Read devices"), &["GET"]).access,
+        destination_digest: digest.clone(),
+        details: ExactDetails::Api(warden_broker_proto::ApiGrant {
+            secret: "home-api".parse().unwrap(),
+            origin: "https://api.example.com".to_owned(),
+            methods: vec!["GET".to_owned()],
+            path_prefix: "/v1/devices/".to_owned(),
+            header: "authorization".to_owned(),
+            digest,
+        }),
+    });
+    let mut new = plan.clone();
+    new.scopes = vec![old.scope.clone()];
+    if let RuleTarget::Exact(exact) = &mut new.scopes[0].target {
+        exact.destination_digest = "5".repeat(64);
+    }
+    let current = CurrentSettings::Api {
+        header: "authorization: Token {{secret}}".to_owned(),
+        methods: vec!["GET".to_owned(), "POST".to_owned()],
+        path_prefix: "/v1/".to_owned(),
+        pinned_ca: vec![["A1"; 32].join(":")],
+    };
+    automatic::review(&new.replacing(old, current), "reviewed", "{}", None)
+}
+
 fn installation_review() -> Html {
     let (_, mut plan) = crate::requests::automatic::page_fixture();
     plan.scopes[0].target = crate::requests::automatic::RuleTarget::Installation {
@@ -119,7 +172,7 @@ fn file_settings() -> Html {
     automatic::page(&[], &[], None, NOW, Some(&[entry]))
 }
 
-fn picked_review(mut picked: crate::requests::automatic::RulePlan) -> Html {
+fn picked_review(mut picked: RulePlan) -> Html {
     if let crate::requests::automatic::RuleTarget::Github(target) = &mut picked.scopes[0].target {
         use warden_broker_proto::github_permissions::PermissionSet;
 

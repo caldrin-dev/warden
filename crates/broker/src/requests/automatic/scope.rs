@@ -329,10 +329,9 @@ impl Requests {
         index: (String, String),
         state: &'static str,
     ) -> Result<Option<Rule>, RequestError> {
-        let row = sqlx::query(
-            "SELECT * FROM current_automatic_rules
-                         WHERE agent = $1 AND repository = $2 AND extras = $3 AND state = $4",
-        )
+        let row = sqlx::query(rules_where!(
+            "agent = $1 AND repository = $2 AND extras = $3 AND state = $4"
+        ))
         .bind(agent.as_str())
         .bind(&index.0)
         .bind(&index.1)

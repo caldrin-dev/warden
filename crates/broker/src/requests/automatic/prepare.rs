@@ -6,8 +6,8 @@ use warden_broker_proto::github_token::{GrantRepository, MAX_REPOSITORIES, ReadP
 use warden_broker_proto::release::RepoName;
 
 use super::{
-    ExactScope, GithubScope, NEW_REQUEST_NEEDED, Replacement, Rule, RuleInput, RulePlan, RuleScope,
-    RuleTarget, check_plan, enrolled_key, refused, require_installation,
+    CurrentSettings, ExactScope, GithubScope, NEW_REQUEST_NEEDED, Replacement, Rule, RuleInput,
+    RulePlan, RuleScope, RuleTarget, check_plan, enrolled_key, refused, require_installation,
 };
 use crate::github_app;
 use crate::requests::github_permissions::{check_extras, full_set, not_allowed_text};
@@ -45,6 +45,7 @@ impl Requests {
                 "scheduled reads require a separate repository rule without extras",
             ));
         }
+        let mut current = None;
         let targets = if let Some(owner) = &input.installation {
             if pending.is_some()
                 || input.scheduled.is_some()
@@ -68,14 +69,19 @@ impl Requests {
                 view.release.as_ref(),
             )?)]
         } else if let Some(rule) = &existing {
-            vec![self.edited_target(rule, input, now).await?]
+            let (target, now_there) = self.edited_target(rule, input, now).await?;
+            current = now_there;
+            vec![target]
         } else {
             return Err(refused("choose one to ten GitHub repositories"));
         };
         // The owner reviews what this request asks for, so its rule can take the place of
         // the one that a change of the same access stopped.
-        if let (Some(_), [target]) = (pending, targets.as_slice()) {
+        if let (Some(view), [target]) = (pending, targets.as_slice()) {
             existing = self.rule_to_review(&input.agent, target).await?;
+            if existing.is_some() {
+                current = CurrentSettings::of(&view.destination)?;
+            }
         }
         let plan = RulePlan {
             scopes: targets
@@ -89,20 +95,22 @@ impl Requests {
                 })
                 .collect(),
             replacement: existing.map(Replacement::from),
+            current,
         };
         let mut conn = self.pool.acquire().await?;
         check_plan(&mut conn, &plan, now).await?;
         Ok(plan)
     }
 
-    /// What `rule` covers once `input` changed its limits. A rule that does not need
-    /// review keeps its destination: issuance checks it and marks a change for review.
+    /// What `rule` covers once `input` changed its limits, and for a rule in review the
+    /// settings to show beside it. A rule that does not need review keeps its destination:
+    /// issuance checks it and marks a change for review.
     async fn edited_target(
         &self,
         rule: &Rule,
         input: &RuleInput,
         now: i64,
-    ) -> Result<RuleTarget, RequestError> {
+    ) -> Result<(RuleTarget, Option<CurrentSettings>), RequestError> {
         let target = &rule.scope.target;
         if let RuleTarget::Installation { file_owner, .. } = target
             && (file_owner.is_some() || self.github_rules.get().is_some())
@@ -118,20 +126,33 @@ impl Requests {
         if rule.needs_review() {
             self.current_target(target, now).await
         } else {
-            Ok(target.clone())
+            Ok((target.clone(), None))
         }
     }
 
-    /// `target` as it is now: the same access, with its destination read again.
+    /// `target` as it is now: the same access, with its destination read again where the
+    /// rule says enough to find it.
     async fn current_target(
         &self,
         target: &RuleTarget,
         now: i64,
-    ) -> Result<RuleTarget, RequestError> {
+    ) -> Result<(RuleTarget, Option<CurrentSettings>), RequestError> {
         Ok(match target {
+            // The caller refused one that did not stop with the agent's key. The facts
+            // belong to the first request, and issuance compares them. The signing key and
+            // the App can be read, so a change of those needs a new request here too.
+            RuleTarget::Exact(exact) if matches!(exact.access, Access::Release { .. }) => {
+                if self.destination(&exact.access).await?.digest() != exact.destination_digest {
+                    return Err(refused(NEW_REQUEST_NEEDED));
+                }
+                (target.clone(), Some(CurrentSettings::NotRead))
+            }
             RuleTarget::Exact(exact) => {
                 let destination = self.destination(&exact.access).await?;
-                RuleTarget::Exact(ExactScope::new(&exact.access, &destination, None)?)
+                (
+                    RuleTarget::Exact(ExactScope::new(&exact.access, &destination, None)?),
+                    CurrentSettings::of(&destination)?,
+                )
             }
             RuleTarget::Github(github) => {
                 let names: Vec<RepoName> = github
@@ -142,10 +163,12 @@ impl Requests {
                 let current = self
                     .github_scope(&names, github.extras.as_ref(), github.scheduled, now)
                     .await?;
-                RuleTarget::Github(in_stored_order(current))
+                (RuleTarget::Github(in_stored_order(current)), None)
             }
-            // Nothing marks one that no file manages for review but a new agent key.
-            RuleTarget::Installation { .. } => target.clone(),
+            // Stopped by a new agent key, or by a permission file that has gone since. The
+            // rule does not name the account that finds its App, so the App cannot be read
+            // again. If another App replaced it, the rule matches no request.
+            RuleTarget::Installation { .. } => (target.clone(), Some(CurrentSettings::NotRead)),
         })
     }
 

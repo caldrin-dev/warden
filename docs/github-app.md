@@ -117,11 +117,25 @@ the current request.
 A rule stops and shows **Needs review** when a matching request finds that its
 destination changed, or when the agent's key changed. **Review and enable** reads the
 current destination and lists what differs from the saved rule. Your passkey then saves
-a new version for that destination. Only the values that warden keeps with a rule can be
-listed. For the others, such as a server's host keys, the page says that they changed or
-may have. You can also choose **Always approve…** on a new request: it replaces the rule
-that needs review for the same access. A release rule needs such a new request, because it
-is for the facts of one release. Editing the limits of any other rule keeps its destination.
+a new version for that destination. A rule keeps only a digest of some settings. When that
+digest changed, the page says that the old values were not kept and shows the current ones
+to compare:
+
+- SSH: the SHA-256 fingerprints of the host keys.
+- API: the header format with `{{secret}}` in place of the secret, the methods and path that
+  the secret allows, and the SHA-256 fingerprint of each pinned CA certificate, or that none
+  is pinned.
+- Nomad: only which settings it can be about. Check the item before you enable the rule.
+
+You can also choose **Always approve…** on a new request: it replaces the rule that needs
+review for the same access. A release rule needs such a new request, because it is for the
+facts of one release. The exception is a new agent key: you can then enable the rule again,
+and the page shows both keys and says that the release was not read again. The page says the
+same of the App of an [installation rule](#installation-rules). If the App was replaced, that
+rule approves nothing: remove it and add it again. Editing the limits of a rule that does not
+need review keeps its destination.
+
+A scheduled read lasts at most an hour, also under a longer cap.
 
 **Revoke grant** leaves the rule enabled. An agent that revokes its own
 grant can ask again immediately. **Remove rule** revokes its active grants

@@ -314,10 +314,13 @@ pub(in crate::approval) fn review(
                 @if approval.is_some() {
                     p { "This replaces the saved rule that needs review." }
                 }
-                @for scope in &plan.scopes { (rule_changes::section(replaced, scope)) }
+                @for scope in &plan.scopes { (rule_changes::section(replaced, scope, plan.current())) }
             }
-            @if plan.scopes.iter().any(|scope| scope.cap > Window::H1) {
+            @if plan.scopes.iter().any(|scope| scope.longest_grant() > Window::H1) {
                 p.warning { "Each automatic approval lasts longer than an hour." }
+            }
+            @if plan.scopes.iter().any(|scope| scope.longest_grant() < scope.cap) {
+                p.detail { "Each scheduled read lasts at most an hour, also under a longer limit." }
             }
             @if let Some((window, view, _)) = approval {
                 p { "Approve this request for " strong { (window_words(window)) } "." }
@@ -395,7 +398,7 @@ fn limits(cap: Window, expires_at: Option<i64>) -> Html {
 fn duration(scope: &RuleScope) -> Html {
     html! {
         p.detail {
-            "Up to " (window_words(scope.cap)) " each time · "
+            "Up to " (window_words(scope.longest_grant())) " each time · "
             @if let Some(expires) = scope.expires_at {
                 @let (date, time) = utc_parts(expires);
                 "Until " (date) " " (time)
@@ -487,7 +490,7 @@ fn permission(scope: &RuleScope) -> Html {
                     }
                 },
                 (Access::Api { .. }, ExactDetails::Api(api)) => {
-                    (super::api_access(api))
+                    p { (super::api_access(api)) }
                     @match crate::policy::ApiScope::try_from(api) {
                         Ok(scope) => (super::modify_line(&scope)),
                         Err(_) => (super::can_modify_badge("unverified scope")),
