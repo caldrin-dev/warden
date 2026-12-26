@@ -7,9 +7,11 @@ rules: read them before changing a budget here and in the workflow.
 
 The last column is from the last 60 successful runs of `ci.yml` and the last 24 of
 `fuzz.yml` on 2026-12-22, all since 2026-12-20. Time spent waiting for a runner is
-not in it. Runs without any cache, as after a change to `Cargo.toml` or the
-toolchain, took up to 2.9 minutes for `lint` and 5.3 for `test`. The slowest of about
-130 runs, failed ones included, took 2.9 and 6.1.
+not in it. Runs without any cache, as after a change to the toolchain or to
+`Cargo.toml` other than Warden's own version, took up to 2.9 minutes for `lint` and
+5.3 for `test`. The slowest of about 130 runs, failed ones included, took 2.9 and 6.1.
+On 2026-12-26 a `test` run without a cache was stopped at its limit of 8 minutes: 3.1
+to build and 4.4 for the tests.
 
 | Workflow | Job | Budget (minutes) | Measured p95 (minutes) |
 |---|---|---:|---:|
