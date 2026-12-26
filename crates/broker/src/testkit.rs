@@ -27,7 +27,9 @@ pub use backend::{CaState, FakeBackend};
 pub use broker::{BaseUrls, LiveHold, TestBroker, TestResponse, request_signature};
 pub use clock::ManualClock;
 pub use closed_port::ClosedPort;
-pub use database::{create_database, hold_all, new_database, with_database};
+pub use database::{
+    create_database, grant_documented, hold_all, new_database, service_role, with_database,
+};
 pub use hung::HungCommits;
 
 /// What tells a server built with this feature to call [`settle_sooner`].

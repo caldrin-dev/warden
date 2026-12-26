@@ -11,8 +11,8 @@ use tokio::net::TcpStream;
 use warden_broker_proto::doctor::Report;
 
 use super::{
-    Asked, AuditLogProbe, Environment, GithubAccess, ListenerProbe, PasskeyProbe, audit_log,
-    examine, github, invalid_config_report, unusable_client_report,
+    Asked, AuditLogProbe, AuditTable, Environment, GithubAccess, ListenerProbe, PasskeyProbe,
+    audit_log, audit_table, examine, github, invalid_config_report, unusable_client_report,
 };
 use crate::approval::passkeys;
 use crate::config::{BackendSettings, Config};
@@ -205,6 +205,10 @@ impl Environment for Live {
 
     async fn audit_log(&self, db: &Deployment) -> AuditLogProbe {
         audit_log::probe(db).await
+    }
+
+    async fn audit_table(&self, db: &Deployment) -> Result<Option<AuditTable>, String> {
+        audit_table::probe(db).await
     }
 
     async fn listener(&self, addr: SocketAddr) -> ListenerProbe {

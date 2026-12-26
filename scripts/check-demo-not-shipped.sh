@@ -87,11 +87,15 @@ final_stage="$(awk '/^FROM /{stage=""} {stage=stage $0 "\n"} END{printf "%s", st
 copies="$(grep '^COPY' <<<"$final_stage")"
 expected_copies='COPY --from=builder /out/warden-server /warden-server
 COPY NOTICE /NOTICE
-COPY --from=builder --chown=65532:65532 --chmod=0700 /out/data /data'
+COPY --from=builder /out/root /'
 [ "$copies" = "$expected_copies" ] \
   || fail "the image's final stage copies something unexpected: $copies"
 grep -q '^ENTRYPOINT \["/warden-server"\]$' <<<"$final_stage" \
   || fail "the image's entrypoint is not warden-server"
+# warden keeps no local files. Docker would give each container a writable volume for one.
+if volumes="$(grep -niE '^[[:space:]]*(ONBUILD[[:space:]]+)?VOLUME([[:space:]]|$)' Dockerfile)"; then
+  fail "the Dockerfile declares a volume: $volumes"
+fi
 
 # 4. The demo's sources never enter the build context of any image.
 for path in crates/demo/src crates/demo/tests; do

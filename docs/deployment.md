@@ -562,9 +562,11 @@ see [Verifying a release](verifying-releases.md).
 You can also build it from this repository:
 `docker buildx build -t warden:dev --load .`.
 
-The image runs as uid 65532 and has no shell. warden writes no file: its state is in
-PostgreSQL, so keep the root filesystem read-only and give it no data volume. The files it
-reads, such as secrets, must be readable by that user.
+The image runs as uid 65532 and has no shell. The server writes no file: its state is in
+PostgreSQL, so keep the root filesystem read-only and give it no data volume. Only
+[`stage-catalog --export FILE`](postgres.md#catalog) writes one, for which you mount a directory. The image
+declares none, and holds no file or directory that its user could write, not even `/tmp`.
+The files warden reads, such as secrets, must be readable by that user.
 
 ### Networks
 

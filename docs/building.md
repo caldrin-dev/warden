@@ -142,6 +142,19 @@ On Linux, the password-target tests of the relay also need
 `WARDEN_TEST_LOGIN_PASSWORD`. [`AGENTS.md`](../AGENTS.md#before-you-push) has
 this detail, and [`scripts/gate.sh`](../scripts/gate.sh) runs every check, as CI does.
 
+After a change to the `Dockerfile`, or to what the server reads or writes, build
+[the image](#build) and check that it serves with nothing it can write:
+
+```sh
+scripts/test-image-serving.sh warden:dev
+```
+
+It starts the image and a throwaway PostgreSQL, makes, approves and revokes requests, and
+restarts the container. The script says what it leaves out. CI does not run it: compiling
+its test client would add an estimated 3 to 4 minutes to the `image` jobs, which have [9
+minutes](ci-budgets.md) and already take 5.4. CI does check in every built image that there
+is nothing warden's user could write.
+
 ## Dependencies
 
 ### How they are chosen

@@ -235,10 +235,19 @@ def image_problems(text: str) -> list[str]:
     problems = []
     if re.search(r"\bdocker[- ]compose\b", code):
         problems.append("docker compose pulls images that nothing here checks")
-    for found in re.finditer(r"\bdocker (?:(?:image|container) )?(?:pull|run|create)\b(.*)", code):
-        image = image_argument(found[1])
+    # A line can have several, so each one is looked at, up to the next.
+    command = r"\bdocker (?:(?:image|container) )?(?:pull|run|create)\b"
+    for found in re.finditer(rf"({command})(?=(.*))", code):
+        own = re.split(command, found[2])[0]
+        if (
+            re.match(r"docker (?:container )?(?:run|create)$", found[1])
+            and own.startswith(" --pull=never ")
+            and len(re.findall(r"--pull\b", own)) == 1  # Docker takes the last one.
+        ):
+            continue  # Docker fails if the image is not there already.
+        image = image_argument(found[2])
         if image is None or not pinned(image, code):
-            problems.append(f"an image without a digest: {found[0].strip()}")
+            problems.append(f"an image without a digest: {found[1]}{own.rstrip()}")
     for found in re.finditer(
         r"(?:^\s*(?:sbom|attests):|--(?:sbom|attest)\b)(.*)$", code, re.MULTILINE
     ):
@@ -417,6 +426,14 @@ class DockerChecksTest(unittest.TestCase):
             "          sbom: true",
             "          attests: type=sbom",
             "docker buildx build --sbom=true .",
+            # Docker takes the last one.
+            'docker run --pull=never --pull=always "$1"',
+            'docker run --pull=never --rm --pull always "$1"',
+            # Also after another on the same line.
+            'docker run --pull=never "$1"; docker run debian:13',
+            'docker run --pull=never "$1" || docker pull debian:13',
+            f"docker pull debian:13{self.PIN} && docker create debian:13",
+            "docker pull debian:13 && docker create --pull=never debian:13",
         ):
             with self.subTest(text=text):
                 self.assertTrue(image_problems(text))
@@ -428,6 +445,9 @@ class DockerChecksTest(unittest.TestCase):
             f'image=debian:13{self.PIN}\ndocker run --rm -e "A=$b" \\\n  "$image" bash',
             '[[ ! $b =~ ^rust:[a-z]+@sha256:[0-9a-f]{64}$ ]]\ndocker run "$b"',
             "# docker pull debian:13",
+            'docker run --pull=never --rm "$1" --version',
+            'docker run --pull=never "$1" | docker run --pull=never -i "$2"',
+            f"docker pull debian:13{self.PIN} && docker run --pull=never debian:13",
             "          sbom: false",
             f"          sbom: generator=docker/scanner{self.PIN}",
         ):

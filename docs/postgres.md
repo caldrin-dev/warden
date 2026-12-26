@@ -75,7 +75,7 @@ to the service. Example grants follow.
 ```sql
 GRANT USAGE ON SCHEMA warden TO run_warden;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA warden TO run_warden;
-REVOKE UPDATE, DELETE, TRUNCATE ON warden.audit_entries FROM run_warden;
+REVOKE UPDATE, DELETE, TRUNCATE, TRIGGER ON warden.audit_entries FROM run_warden;
 REVOKE DELETE ON warden.proxy_operations FROM run_warden;
 REVOKE DELETE ON warden.proxy_rules FROM run_warden;
 REVOKE UPDATE, DELETE ON warden.proxy_closed FROM run_warden;
@@ -89,6 +89,10 @@ REVOKE INSERT, UPDATE, DELETE ON warden.broker_identity FROM run_warden;
 GRANT USAGE ON SCHEMA warden_catalog TO run_warden;
 GRANT SELECT ON warden_catalog.entries, warden_catalog.bindings TO run_warden;
 ```
+
+Where public access is revoked, the role also needs
+`GRANT CONNECT ON DATABASE db_warden TO run_warden`. The server's `pg_hba.conf`, with its user
+name map if there is one, and the role's client certificate have to let it log in.
 
 The first start of a fresh installation stores the approved catalog. For that start
 only, run `GRANT UPDATE (catalog) ON warden.broker_identity TO run_warden`, then revoke
@@ -106,11 +110,16 @@ same transaction, give the service role SELECT and INSERT only:
 
 ```sql
 GRANT SELECT, INSERT ON warden.audit_entries TO run_warden;
-REVOKE UPDATE, DELETE, TRUNCATE ON warden.audit_entries FROM run_warden;
+REVOKE UPDATE, DELETE, TRUNCATE, TRIGGER ON warden.audit_entries FROM run_warden;
 ```
 
 A grant on all tables in the schema also covers this one. Always follow it with the
-`REVOKE`. Then [import the old log](upgrading.md#the-audit-log-moves-to-postgresql), which
+`REVOKE`: [`warden-server doctor`](configuration.md#checking-a-setup) fails if the
+service role could still change an entry. It also fails if the role may create something in the
+state schema, or a trigger on any table of the state or catalog schema: that would run with the
+rights of the schema owner, who writes to these tables with `stage-catalog` and the migrations.
+So grant the four privileges above, never `ALL`, which includes TRIGGER.
+Then [import the old log](upgrading.md#the-audit-log-moves-to-postgresql), which
 has the whole upgrade in order. `audit import` and `audit accept` run as the schema owner:
 `audit accept` makes a table and empties the log, and `audit import` ends with an `ANALYZE`
 of the table, without which [a large log can be slow to
@@ -274,7 +283,8 @@ policy belongs in the file. For example,
 
 Keep the approved digest independently of PostgreSQL. With the operator
 environment, run `warden-server stage-catalog --verify DIGEST --export FILE`.
-The destination must be new. Review the private export against the intended
+The destination must be new. In a container, it has to be in a mounted directory that uid 65532
+can write, because nothing in the image is writable. Review the private export against the intended
 destinations and bindings. The broker requires that digest in
 `WARDEN_CATALOG_REVISION`. Rotation in place preserves the binding.
 A replacement field or item requires explicit rebinding.
