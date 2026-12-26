@@ -116,15 +116,29 @@ still takes one of the agent's 10 new requests per 10 minutes.
   completed or unknown.
 - `/operation/*`, `/proxy-rules/*`, their page, their JavaScript and `ring_operation` are deleted.
 - If "Always approve…" cannot be offered, one line says why. One function decides this for every kind.
-  Two cases remain, because warden cannot enforce a rule there: an agent with a bearer token has no
-  key to bind the rule to, and a partial approval has no whole request to match.
+  One case remains: a partial approval has no whole request to match. An agent with a bearer key gets rules too,
+  bound to that key, with a warning that a copied key can use them.
 
 ### Rules
 
-- `RuleTarget` gains `Operation`: the exact request identity, or the variable one the owner chose
-  (polling index and wait; a new plan index), with destination, effects, output choice and a label
-  without query values.
-- The rule's slot is the agent, target, project, repository, provider scope and request identity. A changed
+- **A rule covers a type of permission: an action in a context.** It does not cover one identical call
+  (owner's decision). As pushing to a repository does not depend on the commit, deploying a job does not
+  depend on its image or arguments.
+- `RuleTarget` gains `Operation`: the action, the context, the destination and the output choice.
+  - **Action:** what the call does, named by the provider's adapter from the method and path, for example
+    read jobs, plan, deploy, stop, scale, exec, read logs, read or write variables. A path that the adapter
+    does not know is an action of its own: its method and its path without the query. It is shown as unclassified.
+  - **Context:** agent, target, namespace, region, project, repository and the resource that the call names,
+    such as the job. An action on all jobs of a namespace has no job in its context. Allocations,
+    evaluations and deployments have IDs that change each time, so their context is the namespace, and the
+    page says "in any job of this namespace". **[call]**
+  - Arguments are never part of it: body, headers, query values, polling position, IDs.
+  - The adapter returns the action and context beside the effects. Each provider supplies only this; the rule engine
+    does not know Nomad.
+- A deployment and a direct registration of the same job are one action. A rule covers its log only if the
+  reviewed deployment had one.
+- One approval still commits to the exact bytes. Only a rule covers the type.
+- The rule's slot is the agent, target, project, repository, action and context. A changed
   destination, credential or launcher policy marks the rule for review, as for other kinds. Today
   such a Nomad rule silently stops matching.
 - **Review and enable** on such a rule reads the current destination, shows what changed and saves
@@ -132,10 +146,11 @@ still takes one of the agent's 10 new requests per 10 minutes.
   the rule again. This is fixed for every kind that names an exact destination.
 - Same options as every rule: until removed or an end date, pause, edit, versions, history. There is no
   use counter, and no cap per grant, since each use is one call. **[call]**
-- Every operation can have a rule. The review page warns in red for writes, deletes, exec, logs
-  and unclassified calls, and says what repeating it can do. An interactive exec rule says that
-  the agent can type any command.
-- A rule matches exact bytes. A new launch, session or reason does not matter, as today.
+- Every operation can have a rule. The review page says in words what the rule will allow, such as
+  "build-agent can deploy any version of job web in namespace default". It warns in red for writes, deletes,
+  exec, logs and unclassified calls. A deploy rule says that the agent can change everything in the
+  job: image, commands, mounts and privileges. An exec rule says that the agent can run any command.
+- A new launch, session or reason does not matter, as today.
 - Rules already in `proxy_rules` are not converted. They last at most 24 hours. The migration runs
   with the broker stopped: it drops the table and empties `proxy_operations`. No operation can
   survive a restart anyway, and the audit log keeps their history. The upgrade notes say so.
@@ -190,7 +205,8 @@ send.
 
 - Unchanged: exact-byte binding, single use, live launch checks, short-lived token, audit before
   dispatch, revocation, no request bytes at rest.
-- Riskier, by the owner's decision: a request can be approved 30 minutes after it was made; a forgotten rule can repeat a write, delete or command without end,
+- Riskier, by the owner's decision: a request can be approved 30 minutes after it was made; a rule covers calls that the owner never
+  saw, such as a deployment with another image, and a forgotten one does so without end,
   and a full response can give the agent secrets. The controls are the warnings, end dates, pause,
   History and the daily limit. `docs/threat-model.md` and `docs/security-assessment.md` say so.
 
@@ -215,6 +231,7 @@ Then one release and the broker upgrade, after 0.36.0.
   replaced, it can be denied, expired and cancelled, and a rule can be saved, paused and removed.
 - Races: approve against close, deny, expiry and restart; two dispatches of one approval.
 - A request survives a short network loss and a broker restart, and ends two minutes after its client is killed.
+- A rule approves the same action with other arguments, and not another action, job, namespace or repository.
 - A rule-approved call takes no place among new requests.
 - Nothing from a query, header or body is in the database, logs or audit log.
 - Screenshots at the usual sizes, light and dark. The stock Nomad client against a disposable cluster.
