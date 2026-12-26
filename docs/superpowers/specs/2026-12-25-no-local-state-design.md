@@ -1,6 +1,7 @@
 # Run the broker with no local state
 
-Bead: `warden-etl7`. Status: awaiting the maintainer's approval.
+Bead: `warden-etl7`. Status: approved by the maintainer on 2026-12-25,
+without an outside witness.
 
 ## Intent
 
@@ -8,7 +9,7 @@ PostgreSQL holds the broker's state, and the scheduler supplies its secrets. The
 broker still needs a private writable volume for four files, which mostly date from
 SQLite. Two stores must be backed up, restored and reconciled together, and a large
 part of the audit code exists only to detect that they disagree. The goal is one
-store, no writable volume, and tamper evidence at least as good as today.
+store and no writable volume.
 (owner's decision)
 
 ## Goals
@@ -16,13 +17,13 @@ store, no writable volume, and tamper evidence at least as good as today.
 - `warden-server serve` starts with a read-only root filesystem and no data volume.
 - Giving access and its audit entry commit together or not at all.
 - Ending access never depends on the audit chain, as today.
-- Rewriting audit history in the database is detectable from another machine.
 - An existing chain moves over whole and still verifies from entry 1.
 
 ## Non-goals
 
 - Running two brokers at once. One broker per deployment stays the rule.
 - Pruning or archiving old entries. Track separately.
+- Raising an alarm when a database administrator rewrites the whole chain. (owner's decision)
 - Moving 1Password Connect's own files, or changing where PostgreSQL runs.
 - The files of the local secret backend, which are its input and not broker state.
 
@@ -30,10 +31,11 @@ Anti-goal: a compatibility mode that keeps the file log as an option.
 
 ## Approaches
 
-1. **Everything in PostgreSQL, with an outside witness of the chain.** Chosen.
-   (owner's decision)
-2. The same without a witness. Tampering would show only against old database
-   backups. Rejected.
+1. **Everything in PostgreSQL.** Chosen. A full rewrite of the chain shows only
+   against old database backups or an export. (owner's decision)
+2. The same with a fingerprint of the chain kept in a scheduler variable, a locked
+   bucket or on another machine. Rejected: more to run than the alarm is worth here. It
+   can be added later without changing the log. (owner's decision)
 3. Move only the marker and audience. The volume and the reconciliation stay. Rejected.
 
 ## Design
@@ -85,7 +87,7 @@ CREATE TABLE audit_entries (
   followed by an explicit REVOKE of UPDATE, DELETE and TRUNCATE. Doctor fails if the
   role has any of them or owns the table.
 - `audit_head` stays, updated in the same transaction. It catches rows lost by accident
-  or a partial restore. It is no defence against a database administrator: the witness is.
+  or a partial restore. It is no defence against a database administrator.
 - An append runs under the write lock that `requests::begin` takes: read the last row,
   compare it with `audit_head`, compute the hash, insert. There is one lock, so no new lock
   order. `begin` gains a 5 s `lock_timeout`, which the threat model promises and
@@ -123,33 +125,6 @@ CREATE TABLE audit_entries (
 - `warden-server audit export` writes the chain as JSON lines, and `audit verify --from FILE`
   checks such a file offline.
 
-### Outside witness
-
-The chain alone does not stop someone who can rewrite every row and recompute every
-hash. A fingerprint held elsewhere does: the number and hash of an entry.
-
-- `GET /v1/audit/head?seq=N` answers signed requests from one agent, named in
-  `WARDEN_AUDIT_WITNESS`, with the
-  latest entry's number and hash, and the hash of entry `N`. It returns no event
-  content. A missing entry `N` is an explicit answer, not an error. It is limited per
-  agent like other reads and writes no audit entry.
-- `warden audit witness --record FILE` asks about the last entry in its record. If that
-  entry has the same hash, it appends the latest one, with the time, and exits 0. If it
-  is missing or different it leaves the record alone, prints both values and exits
-  with a distinct status. An unreachable broker is a third status. The first run
-  records without comparing, and says so.
-- It runs hourly on another machine, under an agent identity with no grants. A
-  mismatch is reported by that machine, not by the broker, which may be what was
-  tampered with. The broker stores when the witness last asked and notifies the owner after
-  48 hours of silence. Doctor warns when no witness is set. **[call]**
-- A database administrator could rewrite old entries while leaving the witnessed
-  row's hash in place. The daily chain verification finds that, because the rows no
-  longer lead to that hash. A compromised broker could lie to the witness, so
-  `audit verify --from EXPORT --witness RECORD` checks every recorded fingerprint
-  against an export or a restored backup.
-- Not detected: a cut or change of entries newer than the last fingerprint, or someone who
-  controls the broker, the database and the witness.
-
 ### Settings that go away
 
 `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH`, `WARDEN_AUDIENCE_PATH` and
@@ -170,7 +145,7 @@ Offline, with the broker stopped, after the old version's queue of unwritten ent
    `audit_entries` ends with the stored head.
 5. Set `WARDEN_DEPLOYMENT` from the marker, confirm the audience file equals
    `broker_identity.audience`, and supply the relay key if used.
-6. Start with traffic closed, run doctor, record the first fingerprint, then open.
+6. Start with traffic closed, run doctor, then open.
 
 Rollback before the first start restores the old configuration and the backup. After
 it, restore the PostgreSQL backup and the volume together. Keep the old volume
@@ -182,17 +157,16 @@ read-only until the rollback window closes.
   today either. What is lost is the durable record of refusals and session ends
   during an outage, if the broker also crashes.
 - **A database restore rolls the audit log back too.** State and history stay
-  consistent, and the witness reports the missing entries. A failover to an
+  consistent, but nothing reports the missing entries. A failover to an
   asynchronous replica can lose the last commits in the same way, including the start
-  entry of a call that was made. This is accepted; today a lost host loses the file too. The operator records a new
-  baseline explicitly with `--accept-restore`.
+  entry of a call that was made. This is accepted; today a lost host loses the file too.
 - **Revocations share one lock with every audit append.** Appends are short, and the
   5 s limit makes a stuck writer an error instead of a hang. The rehearsal measures
   revocation latency with proxied calls at their limits.
 - **Growth moves to the shared database.** The per-source bounds stay. Doctor reports
   the table's size.
 - **The threat model changes.** A database administrator could previously not touch the audit
-  file. `docs/threat-model.md`, `docs/assurance-case.md` and
+  file. Now one can rewrite the chain, and only a backup or export shows it. `docs/threat-model.md`, `docs/assurance-case.md` and
   `docs/security-assessment.md` must state the new boundary in the same release.
 
 ## Delivery
@@ -200,9 +174,8 @@ read-only until the rollback window closes.
 One pull request each, in this order. Only the last one enables a release.
 
 1. Audit table, transactional appends, import, export and verification.
-2. Witness endpoint and CLI command.
-3. Deployment, audience and relay key settings; lease wait; removal of file handling.
-4. Doctor, demo, container, systemd and documentation; a serving test with a read-only
+2. Deployment, audience and relay key settings; lease wait; removal of file handling.
+3. Doctor, demo, container, systemd and documentation; a serving test with a read-only
    filesystem and no volume; an upgrade rehearsal from the previous release.
 
 Then release, rehearse on a restored copy, and upgrade the running broker.
