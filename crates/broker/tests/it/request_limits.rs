@@ -722,6 +722,8 @@ async fn a_failed_audit_write_still_refuses_and_the_count_is_written_later() {
     );
     // The first waited in the database, and the two after it were counted together.
     broker.state().requests.flush_waiting_entries().await;
+    // warden-8v6h: the bounded flush can return while its writer finishes.
+    wait_for_audit_entries(&broker, "request_limited", 2).await;
     assert_eq!(
         limited_entries(&broker).await,
         [

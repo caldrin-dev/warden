@@ -37,10 +37,7 @@ workflow=caldrin-dev/warden/.github/workflows/release.yml
 signers=docs/release-signers
 identity=warden-release
 namespace=warden-release
-# Every archive the release workflow attaches. warden-demo is the local demo: it is
-# signed like the rest, because the signature says who approved a file, not that it
-# is fit for real use. warden-server is released for Linux only.
-archive_names=(warden warden-demo)
+# The CLI ships on all platforms, the server only on Linux.
 platforms=(linux-amd64 linux-arm64 macos-arm64)
 linux_platforms=(linux-amd64 linux-arm64)
 
@@ -92,10 +89,8 @@ scripts/check-image-public.sh || fail "the image is not known to be public, so $
 # Only the archives are downloaded, so anything else on the draft must be refused
 # here: publishing the draft would ship it, outside the manifest.
 expected=$(
-  for name in "${archive_names[@]}"; do
-    for platform in "${platforms[@]}"; do
-      echo "$name-$version-$platform.tar.gz"
-    done
+  for platform in "${platforms[@]}"; do
+    echo "warden-$version-$platform.tar.gz"
   done
   for platform in "${linux_platforms[@]}"; do
     echo "warden-server-$version-$platform.tar.gz"
