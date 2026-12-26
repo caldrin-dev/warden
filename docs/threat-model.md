@@ -399,9 +399,14 @@ stopping access matters more than recording it. The log is in the same database 
 the changes it records, so a change and its entries are committed together.
 
 - **Recorded, or the action does not happen.** Creating a request, approving one, adding an
-  agent or changing its key, enrolling or removing a passkey and making an enrollment code
-  are committed in one transaction with their entries. If the log does not take an entry,
-  nothing is changed and the caller gets an error. What happens outside the database cannot
+  agent or changing its key, enrolling or removing a passkey, making an enrollment code,
+  registering a launch, saving a rule and the changes of a controller that give access are
+  committed in one transaction with their entries. If the log does not take an entry,
+  nothing is changed and the caller gets an error. If the database does not confirm the
+  commit, the change and its entries are both there or both absent, and the caller is told
+  to look. If the network to the database drops silently in the middle of an approval,
+  further requests and approvals wait until the connection times out. Revocations do not
+  take that lock. What happens outside the database cannot
   be part of that, so its start is recorded first: a proxied call and a relay session before
   anything reaches the target, and a release step (`release_step_started`) once it has
   claimed the step and, for the tag and the manifest, once the release key has signed,
@@ -435,9 +440,10 @@ the changes it records, so a change and its entries are committed together.
         grant id or agent name, because an agent can revoke its own grant with no owner
         there. The server log gets each entry once, when it is stored to wait, and at each
         attempt an error that says how many still wait. `warden-server agent revoke` always
-        stores its entries first and then writes them to the log. It has no server log, so it prints those that still wait and exits
-        with an error, after revoking. `warden-server doctor` fails while entries wait,
-        and `warden-server audit verify` warns.
+        stores its entries first and then writes them to the log. It has no server log, so
+        it prints those that still wait and exits with an error, after revoking.
+        `warden-server doctor` fails while entries wait, and `warden-server audit verify`
+        warns.
     - What can still stop a revocation is the database. If it cannot commit, the revocation
         did not happen and the caller gets an error. If the connection is lost while the log
         is written, the change is made once more without the log. If it is lost during the
@@ -475,8 +481,9 @@ the changes it records, so a change and its entries are committed together.
   access, so nothing can be refused any more.
     - If the log does not take such an entry and the database works, it waits in the database
         as above. At most 1000 of these wait there. The ones after that are only counted, and
-        one entry then says how many there were. Entries about access that ended are
-        never counted or left out like this.
+        one entry then says how many there were. The entries of a change that ends access,
+        and of how a release step ended, are never counted or left out like this. How a
+        stopped call ended counts towards the 1000.
     - If the database does not take it, it waits in the server's memory. It is written to the
         server log then, or after 1 s if the database has not answered by that time. The server
         keeps 1000 of these. It counts the ones after that, and one entry then says how many
@@ -503,8 +510,10 @@ the changes it records, so a change and its entries are committed together.
   code nor its hash, so it cannot be matched to one enrollment.
 - **A log that cannot be written stops what gives access.** With a full disk or a log that is
   refused, no request can be created or approved, and relay sessions and proxied calls cannot
-  start. A log that stalls holds those up until it answers or their time is over. Ending
-  access goes on as above. Watch the disk that holds the database.
+  start. A log that stalls holds those up until it answers or their time is over. With a
+  refused log, ending access goes on as above. A full disk can also stop the database from
+  committing anything, and then ending access fails with an error too. Watch the disk that
+  holds the database.
 - **The size and rate of proxied-call and relay entries are bounded, so that the log cannot
     be filled quickly.** The log is append-only and never rotated, so an unbounded source of
     entries would end in the failure above for every agent. The table gives the most proxied
@@ -1031,7 +1040,7 @@ These were recorded during implementation and are accepted for this release.
         tells them from live ones. It lists the 100 that end last, so the live ones come
         first; revoking some makes room for others, and `warden-server agent revoke` ends
         everything an agent holds.
-    - A passkey cannot be removed, because its removal is written to the audit log first
+    - A passkey cannot be removed, because its removal is committed with its audit entry
         and the log takes no entry. `warden-server passkey remove` says so. The passkey
         approves nothing meanwhile, so remove it once the clock is right.
     - A grant that had run out by itself can be recorded as revoked, as nothing tells it
@@ -1145,8 +1154,9 @@ These were recorded during implementation and are accepted for this release.
   in its own request, so it is dropped when the controller leaves, during a stop or not.
   The database is then closed, 12.5 s after the stop began at the latest, and system calls
   still running get 2 s, so the broker exits within 15 s even if one is stuck. An audit entry
-  on a disk that has stalled can be cut there, 14.5 s after the stop began, about when the
-  container would be killed anyway. If that leaves half a line, the next start removes it and records the repair. A kill or a crash waits for nothing.
+  for a database that has stalled can be cut there, 14.5 s after the stop began, about when
+  the container would be killed anyway. A commit that is cut was made or was not, so no half
+  entry is left. A kill or a crash waits for nothing.
 - **Revoking stops a call in flight, but cannot undo it.** A revoke refuses new
     calls and stops those already out: the connection to the upstream closes and the
     agent gets a 409, including while a response is still arriving. A revocation does
@@ -2281,12 +2291,12 @@ yield a new CA. `ssh-keygen` does it in one command.
 ## warden's files on disk
 
 warden keeps its files private to its user. The database and its `-wal`, `-shm` and
-`-journal` files, the audit log, the audience and the relay's host key are mode 0600.
+`-journal` files, the audience and the relay's host key are mode 0600.
 warden creates them that way, corrects a loose file when it opens it, and refuses to
 start if it cannot, or if a symbolic link is in the file's place. The relay's host key
 is refused rather than corrected. warden also refuses to start if others can write to
 the data directory and warden cannot call it its own, or to another directory holding
-the audit log, the audience or the relay's host key, and if one of these directories
+the audience or the relay's host key, and if one of these directories
 belongs to a user other than warden's and root: they could replace the files in it.
 The directories above those are not checked. [The data directory](configuration.md#the-data-directory) has the rules.
 
@@ -2438,8 +2448,8 @@ warden's guarantees depend on its environment being set up as follows.
   egress is limited to the account's 1Password servers.
 - **Hardened container.** Run as the image's non-root user, with all
   capabilities dropped, a read-only root filesystem and a writable `/data`
-  volume for the database and audit log. No port is published. Egress is
-  limited to what warden needs: Connect, the notifiers, the origins of the
+  volume for the deployment marker, the audience and the relay host key. No port is
+  published. Egress is limited to what warden needs: Connect, the notifiers, the origins of the
   API secrets (proxy mode) and the addresses of the relay targets (relay
   mode). The image is pinned by a digest whose build attestation was
   verified. Build attestations do not protect against a compromise of GitHub

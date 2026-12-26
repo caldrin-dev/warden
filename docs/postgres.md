@@ -107,8 +107,32 @@ REVOKE UPDATE, DELETE, TRUNCATE ON warden.audit_entries FROM run_warden;
 A grant on all tables in the schema also covers this one. Always follow it with the
 `REVOKE`. Then [import the old log](upgrading.md#the-audit-log-moves-to-postgresql).
 `audit import` and `audit accept` run as the schema owner. Entries that waited in the
-database stay there during an import, and the broker writes them afterwards. One can then be
-in the log twice, or wait up to 5 minutes more, as the import steps explain.
+database stay there during an import, and the broker writes them afterwards.
+
+### Migration 0009
+
+[0009_audit_cutover.sql](../crates/broker/postgres/0009_audit_cutover.sql) changes the
+table `unwritten_audit`, where an entry waits for the log. It removes the columns `claim`
+and `claimed_at`: a waiting entry is now moved in one transaction, so no process has to
+claim it first. It adds the column `counted`, which tells the entries that are always kept
+from those of which only 1000 wait. Fresh installations and offline SQLite imports apply
+it themselves. It needs no new grant.
+
+For an existing installation, apply it once, as the schema owner, with the state schema
+first on the search path, while the broker is stopped. Apply it after 0008 and after the
+[import of the old log](upgrading.md#the-audit-log-moves-to-postgresql), and before you
+start the new broker. Without it, the new broker cannot store an entry that has to wait,
+so a change that ends access fails when the log refuses its entry.
+
+It refuses, and changes nothing, unless the last row of `audit_entries` is the last entry
+the database recorded:
+`the audit log does not end with the last entry warden recorded`. If you have not imported
+the old log yet, run `warden-server audit import FILE`, then apply 0009 again. If you have,
+the log was cut or changed since: follow
+[what to do then](deployment.md#if-the-audit-log-was-cut-or-replaced), then apply 0009.
+
+After 0009, an earlier release cannot use the database. To go back, restore the backup of
+PostgreSQL and the volume that you made before the upgrade.
 
 ## Proxy operation records
 
