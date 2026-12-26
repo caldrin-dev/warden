@@ -20,7 +20,7 @@ use warden_broker::offers_cache::RepositoryOfferCache;
 use warden_broker::policy::{LocalBackend, OnePasswordConnect, SecretBackend};
 use warden_broker::relay::host_key::RelayHostKey;
 use warden_broker::relay::{RelayEndpoint, RelayLimits, RelayServer, host_key};
-use warden_broker::requests::{self, Requests, SystemClock, Teller};
+use warden_broker::requests::{Requests, SystemClock, Teller};
 use warden_broker::serve::{self as listen, ServeLimits};
 use warden_broker::shutdown::serve_until;
 use warden_broker::{AppState, build_routers, server_cli, store};
@@ -223,8 +223,12 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     };
     let pause = |wait: server_cli::Wait| tokio::time::sleep(wait.duration());
     let pool = server_cli::open_database_or_tell(config, teller, pause, || began.elapsed()).await?;
-    let lease = BrokerLease::claim(&pool, lease_lost).await?;
-    let (audience, initial_pin) = check_binding(config, &pool).await?;
+    let lease = BrokerLease::claim(&pool, lease_lost)
+        .await
+        .context("could not become the only broker of this deployment")?;
+    let (audience, initial_pin) = check_binding(config, &pool)
+        .await
+        .context("could not check the audience and the catalog of this deployment")?;
     let audit = server_cli::open_audit_or_tell(&pool, teller, pause, || began.elapsed()).await;
     let audit = Arc::new(audit);
     let (backend, backend_throttle) = secret_backend(config, &audit).await?;
@@ -254,7 +258,10 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     .with_call_limits(config.proxy.max_calls_per_agent, config.proxy.max_calls)
     .with_github_api(github.clone());
     let file = std::env::var_os("WARDEN_GITHUB_RULES_FILE").map(std::path::PathBuf::from);
-    requests.configure_github_file(file).await?;
+    requests
+        .configure_github_file(file)
+        .await
+        .context("could not apply the GitHub permission file")?;
     if let Some(throttle) = backend_throttle {
         requests.audit_throttles().register(throttle);
     }
@@ -393,11 +400,8 @@ pub(super) async fn serve() -> Result<()> {
     // and over, and each start could tell the owner again. The API, which runs the steps of
     // a release, is not served yet.
     requests.report_cut_publishes().await;
-    let sweeper = tokio::spawn(requests::sweep_loop(
-        requests.clone(),
-        SWEEP_EVERY,
-        stop_rx.clone(),
-    ));
+    // As when the lease is lost, the supervisor starts the broker again.
+    let sweeper = requests.start_sweeping(SWEEP_EVERY, &stop_rx, || std::process::exit(1));
     let relay_done = async {
         if let Some(relay) = relay {
             // The relay returns once stopped and its sessions are recorded.

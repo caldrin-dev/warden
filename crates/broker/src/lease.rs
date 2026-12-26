@@ -264,7 +264,7 @@ mod tests {
         // another, so it sees no schema of warden's, and would take a lock that no broker
         // looks at.
         let named = crate::store::fixture::deployment(dir.path().join("warden.db"));
-        let opened = crate::store::open_existing(&named).await.unwrap();
+        let opened = crate::store::open_serving(&named).await.unwrap();
         sqlx::query("UPDATE broker_identity SET deployment = repeat('0', 32)")
             .execute(&pool)
             .await

@@ -41,13 +41,15 @@ impl IntoResponse for Failure {
     }
 }
 impl From<sqlx::Error> for Failure {
-    fn from(_: sqlx::Error) -> Self {
+    fn from(e: sqlx::Error) -> Self {
+        tracing::error!(error = %e, "a controller's request failed: the database did not serve it");
         Self::Unavailable
     }
 }
 impl From<RequestError> for Failure {
     fn from(e: RequestError) -> Self {
         match e {
+            RequestError::Db(e) => e.into(),
             RequestError::Audit(e) => e.into(),
             _ => Self::Unavailable,
         }

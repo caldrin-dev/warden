@@ -32,6 +32,9 @@ regularly to somewhere those administrators cannot change.
   start, `doctor` fails, and the commands that give access or change it refuse: each names
   the file to apply. Revoking an agent or a delegate still works, and its entry waits for the
   log. `passkey remove` needs 0008 only.
+- **Breaking:** once migration 0009 is applied, the database refuses every release up to 0.35.0:
+  its server and its commands stop with `relation "broker_identity" does not exist`. To go back,
+  [restore the backup](docs/upgrading.md#going-back-to-0350).
 - **Breaking:** `WARDEN_DEPLOYMENT` replaces `WARDEN_DB_PATH` and the marker file: its value
   is that file's content. `warden-server init-database` prints it, and so does the offline
   importer, which has no `--marker` any more.
@@ -56,8 +59,11 @@ regularly to somewhere those administrators cannot change.
   asked for. A second server for the same deployment is still refused at once.
   `audit import`, `audit accept` and `stage-catalog` with `--replace` or `--extend` wait as
   long.
-- `warden-server stage-catalog` refuses a database that holds another deployment than
-  `WARDEN_DEPLOYMENT` names. The first import does not need that setting.
+- `warden-server stage-catalog` with `--replace` or `--extend` refuses a database that does not
+  hold the deployment that `WARDEN_DEPLOYMENT` names. With that setting, its other forms refuse
+  only another deployment in a schema of the same name. When there is no such schema, they print
+  a note that they did not check the database, and go on. The first import does not need the
+  setting.
 - After a database failover, [the old primary must be stopped or cut
   off](docs/deployment.md#after-a-database-failover): a broker that still reaches it goes on.
 - A change that gives access is committed in one transaction with its audit entries. If
@@ -75,6 +81,14 @@ regularly to somewhere those administrators cannot change.
   as a refusal: a server that fails during a commit may have made it.
 - Writes have time limits. The database ends a statement of an append after 2 s, another
   statement of a change after 10 s, and a change that sends nothing for 10 s.
+- PostgreSQL ends a statement of the server after 30 s, and its wait for a lock after 10 s.
+  What needed it fails with a database error instead of waiting. The `warden-server`
+  commands have no such limits.
+- The server exits with an error when a request, an approval, the periodic sweep or the
+  writing of waiting audit entries has made no progress for about 10 minutes, as when one
+  connection to the database died silently. Before, that lasted until a restart by hand.
+  Run warden under a [supervisor that starts it again](docs/deployment.md#what-restarts-warden),
+  as the Compose file and the systemd unit do.
 
 ### Added
 

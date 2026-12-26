@@ -40,7 +40,8 @@ async fn a_move_that_is_cut_leaves_the_entry_once() {
         .unwrap();
 
         *dies_at.lock().unwrap() = Some(statement);
-        let moving = log.move_waiting(id, event.clone(), 5, Arc::new(At(5)));
+        let turn = log.turn_for(&event).await;
+        let moving = log.move_waiting(turn, id, event.clone(), 5, Arc::new(At(5)));
         let cut = outlast(&dies_at, &Barrier::new(1), moving).await;
         assert!(cut.is_err(), "{statement}");
         assert!(dies_at.lock().unwrap().is_none(), "{statement} was sent");
@@ -48,7 +49,8 @@ async fn a_move_that_is_cut_leaves_the_entry_once() {
         assert_eq!(verify(&pool).await.unwrap().seq, 1, "{statement}");
 
         for _ in 0..2 {
-            log.move_waiting(id, event.clone(), 5, Arc::new(At(5)))
+            let turn = log.turn_for(&event).await;
+            log.move_waiting(turn, id, event.clone(), 5, Arc::new(At(5)))
                 .await
                 .unwrap();
             assert_eq!(count(&pool, WAITING).await, 0, "{statement}");
@@ -210,7 +212,8 @@ async fn a_commit_that_is_made_after_all_leaves_one_change_and_one_entry() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let moving = log.move_waiting(id, event.clone(), 5, Arc::new(At(5)));
+    let turn = log.turn_for(&event).await;
+    let moving = log.move_waiting(turn, id, event.clone(), 5, Arc::new(At(5)));
     let moved = given_up(&hung, 2, moving).await;
     assert!(matches!(moved, Err(AuditError::CommitUnknown)), "{moved:?}");
     hung.end().await;
@@ -221,7 +224,8 @@ async fn a_commit_that_is_made_after_all_leaves_one_change_and_one_entry() {
     })
     .await;
     // The next pass had already read the row.
-    log.move_waiting(id, event, 5, Arc::new(At(5)))
+    let turn = log.turn_for(&event).await;
+    log.move_waiting(turn, id, event, 5, Arc::new(At(5)))
         .await
         .unwrap();
     assert_eq!(verify(&pool).await.unwrap().seq, 2);

@@ -16,9 +16,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::{PgPool, Row as _};
-use tokio::sync::Mutex;
 use warden_broker_proto::Id;
 
+use super::watchdog::{UnderWay, WatchedLock};
 use super::{Clock, RequestError, Requests, WriteTx};
 use crate::audit::{AuditError, AuditEvent, AuditLog, Keep, Log, NotWritten, commit_waiting};
 use crate::background::Background;
@@ -260,6 +260,7 @@ async fn write_waiting(
     pool: &PgPool,
     audit: &AuditLog,
     clock: &Arc<dyn Clock>,
+    writing: &UnderWay,
 ) -> Result<Option<String>, RequestError> {
     let mut left = None;
     let mut last_read = 0_i64;
@@ -290,7 +291,8 @@ async fn write_waiting(
             };
             // An unusable clock can date no entry.
             clock.usable_now().ok_or(AuditError::Clock)?;
-            let moved = audit.move_waiting(id, event, took_effect_at, Arc::clone(clock));
+            let turn = writing.wait_for(audit.turn_for(&event)).await;
+            let moved = audit.move_waiting(turn, id, event, took_effect_at, Arc::clone(clock));
             match moved.await {
                 Ok(()) => {}
                 Err(e @ AuditError::EntryTooLarge { .. }) => {
@@ -298,6 +300,7 @@ async fn write_waiting(
                 }
                 Err(e) => return Err(e.into()),
             }
+            writing.moved();
         }
     }
 }
@@ -306,12 +309,25 @@ async fn write_waiting(
 const READ_AT_ONCE: i64 = 100;
 
 /// The tasks of a process that write waiting entries.
-#[derive(Default)]
 struct Writers {
     /// Keeps two of them from queueing up behind a log that has stalled.
-    gate: Arc<Mutex<()>>,
+    gate: WatchedLock,
     /// Where they run. A broker that stops waits for these.
     tasks: Background,
+}
+
+impl Default for Writers {
+    fn default() -> Self {
+        Self {
+            gate: entry_writer(),
+            tasks: Background::default(),
+        }
+    }
+}
+
+/// The lock that is held while writing the waiting entries.
+pub(super) fn entry_writer() -> WatchedLock {
+    WatchedLock::new("writing the audit entries that wait")
 }
 
 /// Write the waiting entries, `own` among them, waiting for that at most `wait`
@@ -326,11 +342,11 @@ async fn write_bounded(
     wait: Duration,
 ) -> EntriesWritten {
     let task = {
-        let (pool, audit, gate) = (pool.clone(), Arc::clone(audit), Arc::clone(&writers.gate));
+        let (pool, audit, gate) = (pool.clone(), Arc::clone(audit), writers.gate.clone());
         let clock = Arc::clone(clock);
         writers.tasks.spawn(async move {
-            let _writing = gate.lock_owned().await;
-            write_waiting(&pool, &audit, &clock).await
+            let writing = gate.lock().await;
+            write_waiting(&pool, &audit, &clock, &writing.work).await
         })
     };
     let (cause, stuck) = match tokio::time::timeout(wait, task).await {
@@ -412,7 +428,7 @@ impl Requests {
             &self.pool,
             &self.audit,
             &Writers {
-                gate: Arc::clone(&self.entry_writer),
+                gate: self.entry_writer.clone(),
                 tasks: self.background.clone(),
             },
             own,

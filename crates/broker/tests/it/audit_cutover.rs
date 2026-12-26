@@ -16,16 +16,72 @@ async fn claim_columns(pool: &PgPool) -> i64 {
     .unwrap()
 }
 
+/// Puts back `unwritten_audit` and `broker_identity` as 0.35.0 has them.
+pub(crate) const UNDO_CUTOVER: &str = "ALTER TABLE unwritten_audit DROP COLUMN counted, \
+     ADD COLUMN claim TEXT, ADD COLUMN claimed_at BIGINT; \
+     ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
+     UPDATE broker_identity SET version = 1; \
+     ALTER TABLE broker_identity \
+     ADD CONSTRAINT broker_identity_version_check CHECK (version = 1), \
+     ADD CONSTRAINT broker_identity_check \
+     CHECK ((audience IS NULL) = (catalog IS NULL)) NOT VALID";
+
 async fn before_the_cutover(pool: &PgPool) {
-    sqlx::raw_sql(
-        "ALTER TABLE unwritten_audit ADD COLUMN claim TEXT, ADD COLUMN claimed_at BIGINT, \
-                 DROP COLUMN counted; \
-                 ALTER TABLE broker_identity ADD CONSTRAINT broker_identity_check \
-                 CHECK ((audience IS NULL) = (catalog IS NULL)) NOT VALID",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
+    sqlx::raw_sql(UNDO_CUTOVER).execute(pool).await.unwrap();
+}
+
+/// The deployment, as every release up to 0.35.0 looks for it on each connection. Without
+/// one it uses no table of warden's.
+async fn found_by_an_old_release(pool: &PgPool) -> Option<String> {
+    sqlx::query_scalar("SELECT deployment FROM broker_identity WHERE version=1")
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+}
+
+async fn versions(pool: &PgPool) -> Vec<i64> {
+    sqlx::query_scalar("SELECT version FROM broker_identity")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// What an old release writes would not be in the log, which then no longer verifies.
+#[tokio::test]
+async fn an_old_release_finds_no_deployment_after_it() {
+    let broker = TestBroker::new().await;
+    let pool = &broker.state().pool;
+    assert_eq!(versions(pool).await, [2], "a new database");
+    assert_eq!(found_by_an_old_release(pool).await, None);
+
+    before_the_cutover(pool).await;
+    assert_eq!(versions(pool).await, [1]);
+    assert!(found_by_an_old_release(pool).await.is_some());
+
+    sqlx::raw_sql(CUTOVER).execute(pool).await.unwrap();
+    assert_eq!(versions(pool).await, [2], "an upgraded database");
+    assert_eq!(found_by_an_old_release(pool).await, None);
+}
+
+#[tokio::test]
+async fn the_database_holds_one_deployment() {
+    let broker = TestBroker::new().await;
+    let pool = &broker.state().pool;
+    for (version, constraint) in [
+        (1, "broker_identity_version_check"),
+        (2, "broker_identity_pkey"),
+        (3, "broker_identity_version_check"),
+    ] {
+        let error = sqlx::query(
+            "INSERT INTO broker_identity (version, deployment) VALUES ($1, repeat('0', 32))",
+        )
+        .bind(version)
+        .execute(pool)
+        .await
+        .unwrap_err();
+        let refused = error.as_database_error().unwrap().constraint();
+        assert_eq!(refused, Some(constraint), "{version}: {error}");
+    }
 }
 
 /// `psql -f` goes on after an error and commits each statement by itself, so the check and
@@ -39,6 +95,7 @@ async fn it_changes_nothing_by_itself_after_a_refusal() {
     let error = sqlx::query(CUTOVER).execute(pool).await.unwrap_err();
     assert!(error.to_string().contains("audit import"), "{error}");
     assert_eq!(claim_columns(pool).await, 2);
+    assert_eq!(versions(pool).await, [1]);
 }
 
 #[tokio::test]

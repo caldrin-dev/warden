@@ -156,12 +156,11 @@ async fn replace(
         .cloned()
         .collect::<Vec<_>>();
     ensure!(!changed.is_empty(), "no policy changes");
-    let updated =
-        sqlx::query("UPDATE broker_identity SET catalog=$1 WHERE version=1 AND catalog=$2")
-            .bind(digest)
-            .bind(pin)
-            .execute(&mut *db)
-            .await?;
+    let updated = sqlx::query("UPDATE broker_identity SET catalog=$1 WHERE catalog=$2")
+        .bind(digest)
+        .bind(pin)
+        .execute(&mut *db)
+        .await?;
     ensure!(
         updated.rows_affected() == 1,
         "deployment is not bound to the approved revision"
@@ -280,12 +279,11 @@ impl OnePasswordConnect {
             let mut tx = pool.begin().await?;
             let old = locked(&mut tx, pin).await?;
             let (id, entry) = addition(&old, next)?;
-            let updated =
-                sqlx::query("UPDATE broker_identity SET catalog=$1 WHERE version=1 AND catalog=$2")
-                    .bind(&digest)
-                    .bind(pin)
-                    .execute(&mut *tx)
-                    .await?;
+            let updated = sqlx::query("UPDATE broker_identity SET catalog=$1 WHERE catalog=$2")
+                .bind(&digest)
+                .bind(pin)
+                .execute(&mut *tx)
+                .await?;
             ensure!(updated.rows_affected() == 1, "deployment binding mismatch");
             let versions = self.nomad_versions(next).await?;
             self.validate_catalog().await?;

@@ -11,7 +11,7 @@ use tokio::sync::Barrier;
 use super::*;
 
 /// The text of the statement at which a connection dies, once.
-pub(super) type DiesAt = Arc<Mutex<Option<&'static str>>>;
+pub(crate) type DiesAt = Arc<Mutex<Option<&'static str>>>;
 
 /// Pass on what `client` and the database at `server` send, until `client` sends the
 /// statement `dies_at`. From then on nothing is passed on or answered. The database sees
@@ -46,7 +46,7 @@ async fn relay(mut client: UnixStream, server: PathBuf, dies_at: DiesAt) {
 
 /// A pool on the schema of `pool` with one connection, which goes through [`relay`] on a
 /// socket in `dir`.
-pub(super) async fn through_relay(pool: &PgPool, dir: &Path, dies_at: &DiesAt) -> PgPool {
+pub(crate) async fn through_relay(pool: &PgPool, dir: &Path, dies_at: &DiesAt) -> PgPool {
     let options = pool.connect_options();
     let name = format!(".s.PGSQL.{}", options.get_port());
     let server = options

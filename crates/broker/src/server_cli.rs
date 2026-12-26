@@ -250,7 +250,7 @@ pub async fn open_database_or_tell(
     let title = "warden: not started, database unavailable";
     let mut not_started = NotStarted::new(teller, title, DATABASE_UNAVAILABLE);
     loop {
-        let opened = store::open_migrated(&config.deployment).await;
+        let opened = store::open_serving(&config.deployment).await;
         let e = match opened {
             Err(e) if store::may_open_later(&e) => e,
             done => return done,

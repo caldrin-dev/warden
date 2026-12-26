@@ -136,10 +136,20 @@ class Migration(unittest.TestCase):
         self.assertEqual(counts["requests"], 1)
         self.assertEqual(
             self.pg.execute(
-                "SELECT deployment,audience,catalog FROM warden.broker_identity"
+                "SELECT version,deployment,audience,catalog FROM warden.broker_identity"
             ).fetchall(),
-            [(deployment, "a" * 32, "local")],
+            # The version that no release up to 0.35.0 looks for.
+            [(2, deployment, "a" * 32, "local")],
         )
+        for version, refused in (
+            (1, psycopg.errors.CheckViolation),
+            (2, psycopg.errors.UniqueViolation),
+        ):
+            with self.assertRaises(refused), self.pg.transaction():
+                self.pg.execute(
+                    "INSERT INTO warden.broker_identity(version,deployment) VALUES(%s,%s)",
+                    (version, "0" * 32),
+                )
 
     def test_the_command_prints_the_setting_of_a_committed_copy_only(self):
         audience = self.path.with_name("audience")

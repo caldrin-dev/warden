@@ -539,6 +539,10 @@ out of data backups.
 
 ## 9. Upgrades and rollback
 
+**From 0.34.0 or 0.35.0, follow [its own steps and way
+back](upgrading.md#the-audit-log-moves-to-postgresql)**, not the ones below: they also say what to
+keep of the old unit, its drop-ins and the settings.
+
 Disable automatic upgrades. The switch from SQLite requires the
 [offline PostgreSQL procedure](postgres.md), including a verified backup.
 
@@ -568,8 +572,7 @@ Run [doctor](#doctor) under the runtime identity. Check both listeners
 and health before restoring traffic. The previous SQLite installation is
 a rollback option only before the first normal PostgreSQL start. After that
 point, [restore PostgreSQL](deployment.md#restoring-an-older-backup)
-with the independent revision and reconcile outstanding effects. The upgrade from 0.35.0
-has [steps and a way back of its own](upgrading.md#the-audit-log-moves-to-postgresql).
+with the independent revision and reconcile outstanding effects.
 
 Retain backups according to your recovery policy. Upgrade the
 broker before the agents' `warden` CLIs when a release says so.
