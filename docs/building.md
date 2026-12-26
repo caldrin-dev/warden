@@ -129,14 +129,22 @@ on the rendered pages. It exercises both GitHub pickers with a local
 fixture, including live changes, unavailable data and the exact set sent
 for review. It does not send a grant to GitHub.
 
-CI runs the tests with [cargo-nextest](https://nexte.st/), which
-`.config/nextest.toml` configures to list every failure, and the doctests
-separately because nextest does not run them:
+Run the full workspace test suite with the same checks as CI.
 
 ```sh
-cargo nextest run --workspace --all-features --locked
-cargo test --doc --workspace --all-features --locked
+scripts/gate.sh test
 ```
+
+The gate starts a disposable PostgreSQL cluster for [cargo-nextest](https://nexte.st/)
+and runs doctests separately because nextest omits them. The configuration in
+`.config/nextest.toml` lets the suite finish so you see every failure.
+
+To compare worker counts, run the same revision with a warm build and no
+other test suites running. For example, `NEXTEST_TEST_THREADS=6 scripts/gate.sh nextest`
+runs just the nextest group with six workers. Compare the elapsed time in
+the nextest summaries across repeated runs. Concurrent suites compete for
+CPU and local TCP ports, which can distort timings and cause bind failures.
+The thread limit applies to each test run separately.
 
 The integration tests need nextest: each crate links them into one binary
 (`tests/it/`), and some of them change what a whole process shares, such as the
