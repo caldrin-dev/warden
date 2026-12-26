@@ -870,30 +870,27 @@ The file backend keeps its sealed local policy.
 
 ## 11. Audit log
 
-- Append-only JSON lines, one event per request / decision / grant / use /
-  revoke / error, each carrying the previous entry's hash (tamper-evident
-  chain).
-- Written to a dedicated volume, and suitable for shipping to a log pipeline
-  the server cannot modify (never secret values; goals are owner-visible free
-  text).
+- An append-only table in PostgreSQL, one JSON line per request / decision /
+  grant / use / revoke / error, each carrying the previous entry's hash
+  (tamper-evident chain).
+- `warden-server audit export` writes it as JSON lines, to keep somewhere
+  neither the server nor the database's administrators can modify (never secret
+  values; goals are owner-visible free text).
 - The approval UI has a read-only history view.
 - `warden-server audit verify` checks the chain. The server's commands append
-  while the server runs, under a file lock, so there is one chain. Opening the
-  log verifies it without the lock up to its last complete line, then takes the
-  lock only to verify what was appended since and repair a torn tail; both read
-  one line at a time. Each append checks the same way that the file still holds
-  the last entry this process knows, and refuses to add to one that was cut,
-  changed or replaced. The number and hash of the last entry are also stored in
-  the database after each append, and opening and appending check that the log
-  holds that entry, so a restart does not forget a cut. The log is written first
-  and may be ahead of the database, never behind. `warden-server audit accept`
-  takes another log on the owner's word.
+  while the server runs, under the database's write lock, so there is one
+  chain. Opening the log verifies all of it in one snapshot without that lock,
+  one entry at a time. The number and hash of the last entry are stored in the
+  transaction that adds it. Each append checks that the log ends with that
+  entry, and refuses to add to one that was cut, changed or replaced, also
+  after a restart. `warden-server audit accept` takes another log on the
+  owner's word.
 
 ## 12. State
 
-PostgreSQL stores all broker tables. An advisory lock serializes writer
-transactions, and a dedicated session lock prevents a second serving broker.
-The private volume holds the deployment marker, audience file, audit chain
+PostgreSQL stores all broker tables, the audit log included. An advisory lock
+serializes writer transactions, and a dedicated session lock prevents a second
+serving broker. The private volume holds the deployment marker, audience file
 and relay host key. Stop all writers and back up both stores together.
 
 ## 13. Deployment model
