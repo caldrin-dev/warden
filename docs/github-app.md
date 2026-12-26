@@ -280,7 +280,8 @@ fields of the `warden:github-app` item set the limits
   listed, is refused before you are asked. To allow no extras at all, set it to
   `metadata:read`.
 
-The approval page marks each extra, and each sensitive permission in red. A permission that
+The approval page marks each extra, and names each sensitive permission in red directly under its
+heading. A permission that
 the installation lacks is refused by name, because GitHub would not give it. `warden list`
 shows the agent the default set and the extras it may ask for.
 
@@ -365,8 +366,16 @@ When an agent holds several grants on a repository, a request that names permiss
 least privileged grant that holds them. One that names none never uses a grant whose
 permissions another grant holds too, with more. Among the others it takes one that can push
 (`contents:write`) first, then one from which you left nothing out, then the newest. So a plain
-`git push` has the extra you just approved, unless you left out part of that request. The audit
-log names the grant that was used.
+`git push` has the extra you just approved, except when another grant comes first in that order:
+you left out part of the request, or the new grant lacks `contents:write` and another has it. The
+agent then names what it needs, as in
+`WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push`. The audit log names the
+grant that was used.
+
+If you take a permission from the App, a request that names none gets what is left of its grant,
+and the answer lists what is lost. When that is `contents:write`, `git` and `gh` print a warning that
+a push will fail. After you give the permission back, an agent can hold the reduced token for up to
+an hour: `warden github token --repo <owner/name> --fresh` replaces it at once.
 
 **The App and installation must both hold what you set.** The approval
 page checks both on display and at the beginning and end of approval.

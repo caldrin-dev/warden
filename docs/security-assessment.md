@@ -8,8 +8,9 @@ GitHub and the owner's reading of the page stand in the way. A sensitive default
 new grant. An approved extra is in every token of every session of that agent, where a
 session used to have to name it. An Allow all rule saved from now on reaches everything the App
 holds when the item sets no limit. Ordinary pushes keep a grant with a sensitive extra in use, so
-its end after 3 unused days seldom comes. What limits this: the page marks each sensitive
-permission in red and says what it can do and that every session gets it, `doctor` warns of a
+its end after 3 unused days seldom comes. What limits this: the page names each sensitive
+permission in red directly under its heading, before anything that the agent can make long, and says
+what it can do and that every session gets it, the notification names them first, `doctor` warns of a
 sensitive default, a limit that the owner set is enforced as before, and no live grant or saved
 rule widens: one for a whole installation keeps its earlier reach until the owner approves a
 review that shows the wider one. See the [threat model](threat-model.md#github-tokens).

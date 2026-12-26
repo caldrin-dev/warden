@@ -9,8 +9,10 @@
 //! A mint that names nothing gets all that its grant holds, so here the pick decides what
 //! the token can do. It passes over a grant whose permissions another one holds too. Of the
 //! rest it takes one that can push before one that cannot, then one approved whole before
-//! one from which the owner left something out, then the newest: a plain `git push` has the
-//! extra the owner just approved, and never fails for want of what another live grant holds.
+//! one from which the owner left something out, then the newest: a plain `git push` can push
+//! when any live grant can, and has the extra of the newest such grant. An extra that only an
+//! older one holds is not in the token: a push that changes a workflow then names
+//! `workflows:write`, which finds that grant.
 
 use std::cmp::Reverse;
 

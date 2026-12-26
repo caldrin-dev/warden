@@ -1385,7 +1385,10 @@ Which grant a token comes from, when several cover the repository (one per set o
   the token, which is the `409` repository-unreachable answer below. A name the client does
   not know is kept as text, not refused: a newer broker may know more names. Older brokers
   leave it out; their tokens have `contents`, `pull_requests` and `issues` write and
-  `metadata` read.
+  `metadata` read. `lost`, such as `["contents:write"]`, lists what the grant holds and this
+  token lacks because the App's installation no longer holds it. It is there only when something
+  is lost, and only for a body that names no permissions. Without `contents:write` a push fails
+  at GitHub.
   Do not log it or write it to disk.
 - `400`: the body is not the shape above, or the broker holds no GitHub App
   (`{"error":"GitHub tokens are not configured on this broker"}`).
@@ -1424,7 +1427,7 @@ Which grant a token comes from, when several cover the repository (one per set o
   missing permissions follow the fixed text, joined with `,`): GitHub refused the token and the
   installation lacks permissions that the call named. Do not retry: the owner gives
   them back to the App on GitHub. It costs the hourly budget too. A call that names no
-  permissions gets a token with those of the grant that are left, listed in `permissions`, and
+  permissions gets a token with those of the grant that are left, with the others in `lost`, and
   this answer only when nothing but `metadata` is left.
 - `409` `{"error":"the GitHub App changed; request a new grant"}`: the App or installation
   is no longer the one the owner approved.

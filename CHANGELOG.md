@@ -37,6 +37,14 @@ if you want one.
   you ran with `WARDEN_GITHUB_REQUEST_ALL=1`, such rules cover less until then.
 - After you take a permission from the GitHub App, a token request that names no permissions gets
   what is left of its grant. It used to be refused. One that names the missing permission still is.
+  The answer lists what is lost (`lost`), and `git` and `gh` warn when a push will fail for want of
+  `contents:write`.
+- The approval page and the review of a rule name the sensitive permissions in red directly under
+  the heading, before the repositories, and the notification names them in its first line. A long
+  request could push them out of view.
+- When an agent has an Allow all rule and a Selected only rule for one installation, a request uses
+  the one that covers it. A rule for a repository that has reached its end date no longer keeps a
+  request from the rule for the whole installation.
 - The approval page says when this version of warden does not know a GitHub permission, in place of
   a general description.
 - `default_permissions` may hold a sensitive permission. The approval page marks it in red, and

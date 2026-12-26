@@ -1707,7 +1707,9 @@ What an attacker gets, and what stops it:
   sensitive permissions such as `administration`, `workflows`, `secrets` and `organization_*`.
   **The controls are then the App's own permissions on GitHub and the owner's reading of the
   approval page**, which marks each sensitive permission in red and says what it can do, or that
-  this version does not know the name. An agent with a prompt-injected goal can ask for the most harmful one and give a good reason. To
+  this version does not know the name. The names stand directly under the heading, and first in the
+  notification's message, so that an agent cannot push them out of view with many repositories,
+  extras or replaced grants. What each can do comes further down, and may need scrolling. An agent with a prompt-injected goal can ask for the most harmful one and give a good reason. To
   bound that, give the App only what agents may need, or set `extra_permissions`: the broker
   refuses anything outside it before the owner is asked, and again at each view, begin and
   finish of the page. Narrowing it does not end a live grant.
@@ -1734,7 +1736,7 @@ What an attacker gets, and what stops it:
   names none passes over a grant when another holds all of its permissions and more, then prefers
   one with `contents:write`, then one from which the owner left nothing out, then the newest. If
   the installation no longer holds all of that grant, such a mint gets what is left, never more
-  than was approved, and the audit entry lists it. The audit log names the grant. The check after GitHub answers repeats that choice for the
+  than was approved, the audit entry lists it and the answer names what was lost. The audit log names the grant. The check after GitHub answers repeats that choice for the
   same request and withholds the token unless it finds the same grant still active, so
   revoking the grant during a mint gives that mint nothing.
 - While any live grant of the agent cannot be read, whatever its kind, the mint is

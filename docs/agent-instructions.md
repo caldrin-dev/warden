@@ -227,9 +227,11 @@ When a task needs less than the grant, such as a read-only check, mint a narrowe
 token must be minted again (for example after the owner changed the App's permissions, or a
 token was revoked).
 
-A plain `git push` or `gh` call has everything the grant holds. To rerun a workflow with
-`gh run rerun`, ask for the extra `actions:write` first. To give one command less, narrow its
-token. For git, the variable takes the same syntax as `--permissions`:
+A plain `git push` or `gh` call has everything its grant holds. To rerun a workflow with
+`gh run rerun`, ask for the extra `actions:write` first. If the person approved `workflows:write` and
+GitHub still refuses a push ``without `workflows` permission``, another grant was used: run
+`WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push`. To give one command less,
+narrow its token. For git, the variable takes the same syntax as `--permissions`:
 
 ```sh
 WARDEN_GITHUB_PERMISSIONS=contents:write git push

@@ -938,10 +938,25 @@ for the default set; a set that names an extra the grant does not hold is then r
 ask with `warden request github --extra-permissions` first. The CLI caches a narrowed token apart from the
 plain one, and `--fresh` mints a new token instead of serving the cached one.
 
-A plain `git push` or `gh` call has everything the grant holds, so a push that changes a workflow
-or `gh run rerun` needs nothing more once the owner approved `workflows:write` or
-`actions:write`. To give one command less, narrow its token. For git, the credential helper reads
-`WARDEN_GITHUB_PERMISSIONS`, in the same syntax as `--permissions`:
+A plain `git push` or `gh` call has everything that its grant holds, so with one grant a push that
+changes a workflow or `gh run rerun` needs nothing more once the owner approved `workflows:write`
+or `actions:write`. With several grants on the repository, the one it uses can lack the extra that
+another holds. GitHub then refuses a push that changes a workflow with a message that ends in
+``without `workflows` permission``. Do not ask the owner again: name the permissions, and warden
+finds the grant that holds them. The credential helper reads `WARDEN_GITHUB_PERMISSIONS`, in the
+same syntax as `--permissions`:
+
+```sh
+WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push
+```
+
+If warden prints `a push to <owner/name> will fail: the grant holds contents:write, but the GitHub
+App no longer does`, do not push: ask the owner to give the permission back to the App. Then
+run `warden github token --repo <owner/name> --fresh >/dev/null` once, as the reduced token can stay
+in the cache for up to an hour. The warning comes with a new token, not with one that the CLI
+serves from its cache.
+
+The same variable gives one command less than the grant:
 
 ```sh
 WARDEN_GITHUB_PERMISSIONS=contents:write git push
