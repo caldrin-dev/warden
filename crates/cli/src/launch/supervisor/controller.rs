@@ -124,7 +124,7 @@ impl Channel {
         Ok(())
     }
 
-    // Check the kernel directly after signing. A task can lose the peer
+    // Check the kernel directly after preparing authentication. A task can lose the peer
     // before the runtime delivers socket readiness to the supervisor.
     pub(in crate::launch) fn check(&self) -> Result<()> {
         Self::verify_peer(&self.socket, self.parent)?;

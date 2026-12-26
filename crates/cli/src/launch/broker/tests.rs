@@ -38,6 +38,7 @@ async fn signed_use_waits_for_one_delayed_reply() {
         Some(server.ca_pem().as_bytes()),
         None,
     )
+    .await
     .unwrap();
     let request = Execute {
         operation_b64: "AQ==".into(),

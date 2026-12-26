@@ -1,4 +1,4 @@
-//! Real macOS sandbox, curl, signed TLS and both WebSocket handshakes.
+//! Real macOS sandbox, curl, authenticated TLS and both WebSocket handshakes.
 use super::{HANG, Scenario, SignedCli, approval, now, profile};
 use futures_util::{SinkExt as _, StreamExt as _};
 use http_body_util::{BodyExt as _, Full};
@@ -59,6 +59,7 @@ enum Case {
 
 struct Server {
     case: Case,
+    device: bool,
     registration: Mutex<Option<Register>>,
     active: AtomicUsize,
     proposed: AtomicUsize,
@@ -73,8 +74,17 @@ impl Server {
         self: Arc<Self>,
         mut req: Request<Incoming>,
     ) -> Result<Response<Full<Bytes>>, Infallible> {
-        assert!(req.headers().contains_key("warden-signature"));
         let path = req.uri().path().to_owned();
+        if self.device {
+            assert!(!req.headers().contains_key("warden-signature"));
+            if path == "/v1/info" {
+                let info = json!({"protocols":[],"audience":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"});
+                return Ok(Response::new(Full::new(info.to_string().into())));
+            }
+            assert_eq!(req.headers()["authorization"], "WardenDevice build-agent");
+        } else {
+            assert!(req.headers().contains_key("warden-signature"));
+        }
         if let Some(hash) = path.strip_prefix("/v1/launch/stream/") {
             assert_eq!(req.method(), hyper::Method::GET);
             let key = derive_accept_key(req.headers()["sec-websocket-key"].as_bytes());
@@ -226,6 +236,7 @@ impl Server {
 
 async fn fixture(
     case: Case,
+    device: bool,
 ) -> (
     Arc<Server>,
     tokio::task::JoinHandle<()>,
@@ -234,6 +245,7 @@ async fn fixture(
 ) {
     let state = Arc::new(Server {
         case,
+        device,
         registration: Mutex::default(),
         active: AtomicUsize::default(),
         proposed: AtomicUsize::default(),
@@ -357,8 +369,19 @@ fn command(cli: &SignedCli, dir: &std::path::Path, case: Case) -> Command {
 }
 
 async fn exercise(case: Case) -> Output {
-    let (state, serve, cli, dir) = fixture(case).await;
-    let mut child = command(&cli, &dir, case).spawn().unwrap();
+    exercise_login(case, false).await
+}
+
+async fn exercise_login(case: Case, device: bool) -> Output {
+    let (state, serve, cli, dir) = fixture(case, device).await;
+    let mut cmd = command(&cli, &dir, case);
+    if device {
+        let config = std::fs::read_to_string(cli.config_path()).unwrap();
+        let (login, _) = config.split_once("[ssh_key]").unwrap();
+        std::fs::write(cli.config_path(), format!("{login}device = true\n")).unwrap();
+        cmd.env_remove("SSH_AUTH_SOCK");
+    }
+    let mut child = cmd.spawn().unwrap();
     if case == Case::Interactive {
         use tokio::io::AsyncWriteExt as _;
         child.stdin.take().unwrap().write_all(b"abc").await.unwrap();
@@ -426,9 +449,11 @@ async fn exec_recreates_the_handshake_and_binds_the_input_choice() {
     assert!(!result.status.success());
     assert!(!String::from_utf8_lossy(&result.stdout).contains("got exit"));
     assert!(String::from_utf8_lossy(&result.stderr).contains("uncertain"));
-    let result = exercise(Case::Exec).await;
-    assert!(result.status.success(), "{result:?}");
-    assert!(result.stdout[2..].starts_with(EXIT.as_bytes()));
+    for device in [false, true] {
+        let result = exercise_login(Case::Exec, device).await;
+        assert!(result.status.success(), "{result:?}");
+        assert!(result.stdout[2..].starts_with(EXIT.as_bytes()));
+    }
     let result = exercise(Case::Spoofed).await;
     assert!(!result.status.success());
     let result = exercise(Case::Blocked).await;
