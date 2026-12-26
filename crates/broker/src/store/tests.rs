@@ -7,6 +7,8 @@ use tokio::time::Instant;
 
 use super::{claim_stopped, connection_options, fixture, is_catalog_pinned, pin_catalog};
 
+mod limits;
+
 /// The importer stores the approved catalog with the rest. Without one, the import was not
 /// finished, and a first start must not approve whatever is configured.
 #[tokio::test]

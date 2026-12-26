@@ -45,6 +45,9 @@ async fn export_within(
 ) -> Result<KnownEntry, AuditError> {
     let mut conn = Checkout::new(pool).await?;
     let mut tx = within(wait, conn.begin_with(SNAPSHOT)).await?;
+    // The limits here are those of `read_chain`, not that of the server's connections.
+    let unlimited = sqlx::raw_sql("SET LOCAL lock_timeout = 0").execute(&mut *tx);
+    within(wait, unlimited).await?;
     let end = read_chain(&mut tx, out, wait).await?;
     if within(wait, tx.rollback()).await.is_ok() {
         conn.give_back();

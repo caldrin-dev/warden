@@ -5,6 +5,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::OwnedMutexGuard;
+
 use super::late::late_note;
 use super::limits::{STATEMENT_WAIT, limit_statements, within};
 use super::waiting::{Keep, log_waiting, remove, store_waiting};
@@ -234,24 +236,32 @@ impl AuditLog {
         }
     }
 
+    /// Wait until every append before this one is over, to write `event`. Each of those has
+    /// limits, but not how many there are.
+    pub(crate) async fn turn_for(&self, event: &AuditEvent) -> OwnedMutexGuard<()> {
+        #[cfg(feature = "testkit")]
+        self.stall.pass(event).await;
+        #[cfg(not(feature = "testkit"))]
+        let _ = event;
+        Arc::clone(&self.turn).lock_owned().await
+    }
+
     /// Add `event`, which waits in row `id` since `took_effect_at`, to the log and remove
     /// the row, in one transaction: a crash leaves the entry in one of the two. A note
     /// follows one that is late, as its own time is when it was written. Does nothing if
-    /// another process has moved it.
+    /// another process has moved it. `turn` is from [`AuditLog::turn_for`].
     ///
     /// # Errors
     /// As for [`AuditLog::append`]. After a commit that was not confirmed, the row is gone
     /// if the entry is in the log.
     pub(crate) async fn move_waiting(
         &self,
+        turn: OwnedMutexGuard<()>,
         id: i64,
         event: AuditEvent,
         took_effect_at: i64,
         clock: Arc<dyn Clock>,
     ) -> Result<(), AuditError> {
-        #[cfg(feature = "testkit")]
-        self.stall.pass(&event).await;
-        let turn = Arc::clone(&self.turn).lock_owned().await;
         let log = self.clone();
         tokio::spawn(async move {
             let _turn = turn;

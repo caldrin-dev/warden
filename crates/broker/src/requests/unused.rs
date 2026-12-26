@@ -448,6 +448,7 @@ impl Requests {
             if self.stored_github_grants(&agent).await.is_ok() {
                 able.push(agent.to_string());
             }
+            self.moved();
         }
         Ok(serde_json::to_string(&able)?)
     }
