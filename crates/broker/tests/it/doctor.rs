@@ -25,6 +25,8 @@ pub(super) const REVISION: &str =
 /// for its listeners.
 pub(super) struct Deployment {
     dir: tempfile::TempDir,
+    /// The database role that the server and doctor log in as, with the documented grants.
+    role: String,
     api: TcpListener,
     approval: TcpListener,
     connect: MockServer,
@@ -34,11 +36,16 @@ impl Deployment {
     pub(super) async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        store::open(&dir.path().join("warden.db"))
-            .await
-            .unwrap()
-            .close()
-            .await;
+        let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
+        let role = warden_broker::testkit::service_role(&pool).await;
+        // As docs/postgres.md says for the first start.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "GRANT UPDATE (catalog) ON broker_identity TO {role}"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
 
         let connect = MockServer::start().await;
         let pem = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
@@ -68,6 +75,7 @@ impl Deployment {
         }
         Self {
             dir,
+            role,
             api: TcpListener::bind("127.0.0.1:0").unwrap(),
             approval: TcpListener::bind("127.0.0.1:0").unwrap(),
             connect,
@@ -91,6 +99,7 @@ impl Deployment {
         // Only `cargo llvm-cov` sets this: without it, this process reports no coverage.
         cmd.env_clear()
             .envs(warden_broker::testkit::postgres_env())
+            .env("PGUSER", &self.role)
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
             .env(
                 "WARDEN_DEPLOYMENT",
@@ -313,6 +322,42 @@ async fn a_cut_audit_log_fails_and_the_output_says_the_way_out() {
     assert!(text.contains("not with entry 1"), "{text}");
     assert!(text.contains("warden-server audit accept"), "{text}");
     assert_eq!(warden_broker::testkit::audit_text(&pool).await, "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_role_that_can_change_the_audit_log_fails_until_the_named_statement_is_run() {
+    let deployment = Deployment::new().await;
+    deployment.enroll_a_passkey().await;
+    let doctor = || {
+        let output = deployment.command().arg("doctor").output().unwrap();
+        (output.status.code(), stdout(&output))
+    };
+    let (code, text) = doctor();
+    assert_eq!(code, Some(0), "{text}");
+    assert!(line_of(&text, "audit.access").starts_with("pass"), "{text}");
+    assert!(line_of(&text, "audit.size").starts_with("pass"), "{text}");
+
+    let pool = store::open(&deployment.dir.path().join("warden.db"))
+        .await
+        .unwrap();
+    let role = &deployment.role;
+    let grant = format!("GRANT UPDATE ON audit_entries TO {role}");
+    sqlx::query(sqlx::AssertSqlSafe(grant))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (code, text) = doctor();
+    assert_eq!(code, Some(1), "{text}");
+    assert!(line_of(&text, "audit.access").starts_with("FAIL"), "{text}");
+    let schema = role.strip_prefix("run_").unwrap();
+    let repair = format!("REVOKE UPDATE ON {schema}.audit_entries FROM {role};");
+    assert!(text.contains(&repair), "{text}");
+    sqlx::query(sqlx::AssertSqlSafe(repair))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (code, text) = doctor();
+    assert_eq!(code, Some(0), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

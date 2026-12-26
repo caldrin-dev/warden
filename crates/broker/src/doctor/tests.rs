@@ -12,8 +12,8 @@ use warden_broker_proto::doctor::{
 };
 
 use super::{
-    Asked, AuditLogProbe, Environment, GithubAccess, ListenerProbe, PasskeyProbe, examine,
-    invalid_config_report,
+    Asked, AuditLogProbe, AuditTable, Environment, GithubAccess, ListenerProbe, PasskeyProbe,
+    examine, invalid_config_report,
 };
 use crate::config::{Config, ConfigError};
 use crate::notify::{ChannelSettings, Doorbell, NotifyError};
@@ -181,6 +181,10 @@ impl Environment for Fake {
 
     async fn audit_log(&self, _db: &Deployment) -> AuditLogProbe {
         AuditLogProbe::Whole
+    }
+
+    async fn audit_table(&self, _db: &Deployment) -> Result<Option<AuditTable>, String> {
+        Ok(Some(AuditTable::documented()))
     }
 
     async fn listener(&self, _addr: SocketAddr) -> ListenerProbe {

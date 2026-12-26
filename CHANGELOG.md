@@ -76,6 +76,15 @@ regularly to somewhere those administrators cannot change.
 - Writes have time limits. The database ends a statement of an append after 2 s, another
   statement of a change after 10 s, and a change that sends nothing for 10 s.
 
+### Added
+
+- `warden-server doctor` has two new checks. `audit.access` fails when the server's database
+  role could change or delete an audit entry, or lacks a documented grant on the audit log's
+  tables, and names the statement that repairs it. A server that logs in as a superuser or as
+  the schema owner fails it: [give it a role of its
+  own](docs/postgres.md#isolation-and-provisioning). `audit.size` shows how much space the log
+  takes and how many entries it has.
+
 ## [0.35.0] - 2026-12-25
 
 Upgrade the broker and macOS CLI together for device login. No schema

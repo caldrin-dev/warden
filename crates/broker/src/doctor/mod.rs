@@ -33,6 +33,7 @@ use crate::relay::host_key::HostKeyError;
 use crate::store::Deployment;
 
 mod audit_log;
+mod audit_table;
 mod commit_signing;
 mod connect_items;
 mod github;
@@ -43,6 +44,7 @@ mod relay_key;
 mod release;
 
 pub use self::audit_log::AuditLogProbe;
+pub use self::audit_table::AuditTable;
 pub use self::github::GithubAccess;
 
 /// Where the settings are documented, for the release this binary is from.
@@ -124,6 +126,9 @@ pub trait Environment: Send + Sync {
     async fn waiting_entries(&self, db: &Deployment) -> Result<i64, String>;
     /// Verify the audit log in the database `db`, changing nothing.
     async fn audit_log(&self, db: &Deployment) -> AuditLogProbe;
+    /// What the server's role may do to the audit log in `db`, and the log's size. `None`
+    /// without a database, or why it could not be read.
+    async fn audit_table(&self, db: &Deployment) -> Result<Option<AuditTable>, String>;
     /// Try a TCP connection to a listener.
     async fn listener(&self, addr: SocketAddr) -> ListenerProbe;
     /// Load the relay's host key from `path` as the server does, and drop it. Its fingerprint.
@@ -355,6 +360,9 @@ pub async fn examine(config: &Config, env: &dyn Environment, asked: Asked) -> Re
         env.waiting_entries(&config.deployment).await,
     ));
     checks.push(audit_log::check(env.audit_log(&config.deployment).await));
+    checks.extend(audit_table::checks(
+        env.audit_table(&config.deployment).await,
+    ));
     listener_checks(config, env, &mut checks).await;
     checks.extend(relay_key::check(config, env).await);
     checks.extend(by_hand_checks());
