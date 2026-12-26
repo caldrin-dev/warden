@@ -1,135 +1,77 @@
-//! The limits that the database is given for the connections of the server.
+//! What the database says of its deployment and of the brokers on it.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::postgres::PgPoolOptions;
+use tokio::time::Instant;
 
-use super::{SERVING_LOCK_MS, SERVING_STATEMENT_MS, initialize, open_existing, open_serving};
-use crate::audit::AuditLog;
-use crate::requests::begin;
-use crate::test_wait::within_hang;
+use super::{claim_stopped, connection_options, fixture, is_catalog_pinned, pin_catalog};
 
-/// Low enough for a test to wait for it, and what each statement of these tests that is
-/// not blocked stays under on a busy machine.
-const SOON_MS: u64 = 300;
+mod limits;
 
-/// A pool without limits, and the path to open others.
-async fn deployment() -> (tempfile::TempDir, PathBuf, PgPool) {
+/// The importer stores the approved catalog with the rest. Without one, the import was not
+/// finished, and a first start must not approve whatever is configured.
+#[tokio::test]
+async fn an_imported_database_without_a_catalog_is_refused_and_gets_none() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("warden.db");
-    let pool = initialize(&path).await.unwrap();
-    (dir, path, pool)
-}
-
-/// The limits on a statement and on the wait for a lock of a new connection of `pool`.
-async fn limits(pool: &PgPool) -> (String, String) {
-    sqlx::query_as("SELECT current_setting('statement_timeout'), current_setting('lock_timeout')")
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-fn code(error: &sqlx::Error) -> String {
-    let answer = error.as_database_error().expect("the database answered");
-    answer.code().expect("it gave a code").into_owned()
-}
-
-#[tokio::test]
-async fn only_the_server_has_limits_on_each_statement() {
-    let (_dir, path, unlimited) = deployment().await;
-    let usual = limits(&unlimited).await;
-    assert_eq!(limits(&open_existing(&path).await.unwrap()).await, usual);
-    let serving = open_serving(&path).await.unwrap();
-    let expected = ("30s".to_owned(), "10s".to_owned());
-    assert_ne!(usual, expected);
-    assert_eq!(limits(&serving).await, expected);
-
-    // A write transaction has its own, and what follows on its connection has these again.
-    let mut tx = begin(&serving).await.unwrap();
-    let own: (String, String) = sqlx::query_as(
-        "SELECT current_setting('statement_timeout'), current_setting('lock_timeout')",
-    )
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-    assert_eq!(own, ("10s".to_owned(), "5s".to_owned()));
-    tx.commit().await.unwrap();
-    assert_eq!(limits(&serving).await, expected);
-}
-
-#[tokio::test]
-async fn a_statement_that_waits_or_runs_too_long_is_an_error_and_its_connection_works_on() {
-    let _lock = SERVING_LOCK_MS.lower(SOON_MS);
-    let _statement = SERVING_STATEMENT_MS.lower(2 * SOON_MS);
-    let (_dir, path, unlimited) = deployment().await;
-    let serving = open_serving(&path).await.unwrap();
-    let mut blocking = unlimited.begin().await.unwrap();
-    sqlx::raw_sql("LOCK TABLE native_requests IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *blocking)
+    fixture::initialize(&path).await.unwrap().close().await;
+    let made = fixture::deployment(&path);
+    let options = connection_options().await.unwrap();
+    // One connection, in a transaction that is never committed: no other test sees the
+    // schema, whose name is not random.
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
         .await
         .unwrap();
-    let deleting = sqlx::query("DELETE FROM native_requests").execute(&serving);
-    let waited = within_hang("a statement that waits for a lock", deleting).await;
-    assert_eq!(code(&waited.unwrap_err()), "55P03");
-    let sleeping = sqlx::query("SELECT pg_sleep(600)").execute(&serving);
-    let ran = within_hang("a statement that runs for long", sleeping).await;
-    assert_eq!(code(&ran.unwrap_err()), "57014");
-    blocking.rollback().await.unwrap();
-    sqlx::query("DELETE FROM native_requests")
-        .execute(&serving)
-        .await
-        .unwrap();
-}
-
-/// A server that waits for its standby reports a commit that was cut short as made. So
-/// neither the commit of a change nor that of a statement of its own may be ended.
-#[tokio::test]
-async fn no_limit_ends_a_commit() {
-    let _statement = SERVING_STATEMENT_MS.lower(SOON_MS);
-    let (_dir, path, unlimited) = deployment().await;
-    let slow = format!(
-        "CREATE TABLE slow (n int);
-         CREATE FUNCTION wait() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN PERFORM pg_sleep({}); RETURN NULL; END $$;
-         CREATE CONSTRAINT TRIGGER wait AFTER INSERT ON slow DEFERRABLE INITIALLY DEFERRED
-             FOR EACH ROW EXECUTE FUNCTION wait()",
-        Duration::from_millis(2 * SOON_MS).as_secs_f64()
+    let imported = format!(
+        "BEGIN; CREATE SCHEMA warden;
+         CREATE TABLE warden.broker_identity (LIKE {0}.broker_identity INCLUDING ALL);
+         INSERT INTO warden.broker_identity SELECT * FROM {0}.broker_identity;
+         SET LOCAL search_path = warden, pg_catalog",
+        made.schema()
     );
-    sqlx::raw_sql(AssertSqlSafe(slow))
-        .execute(&unlimited)
+    sqlx::raw_sql(sqlx::AssertSqlSafe(imported))
+        .execute(&pool)
         .await
         .unwrap();
-    let serving = open_serving(&path).await.unwrap();
-    sqlx::query("INSERT INTO slow VALUES (1)")
-        .execute(&serving)
+    let refused = is_catalog_pinned(&pool, "local").await.unwrap_err();
+    assert!(
+        refused.to_string().contains("no approved catalog"),
+        "{refused}"
+    );
+    assert!(pin_catalog(&pool, "local").await.is_err(), "it was pinned");
+    let stored: Option<String> = sqlx::query_scalar("SELECT catalog FROM warden.broker_identity")
+        .fetch_one(&pool)
         .await
         .unwrap();
-    let mut tx = begin(&serving).await.unwrap();
-    sqlx::query("INSERT INTO slow VALUES (2)")
+    assert_eq!(stored, None);
+    pool.close().await;
+}
+
+/// It may still run for some seconds after the database freed its lock.
+#[tokio::test]
+async fn a_command_that_needs_the_broker_stopped_waits_for_an_earlier_one_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = fixture::initialize(&dir.path().join("warden.db"))
+        .await
+        .unwrap();
+    let _sooner = crate::lease::SETTLE_MS.lower(300);
+    let mut tx = pool.begin().await.unwrap();
+    // The database would end the transaction meanwhile, and with it the claim.
+    sqlx::raw_sql("SET LOCAL idle_in_transaction_session_timeout = 100")
         .execute(&mut *tx)
         .await
         .unwrap();
+    let before = Instant::now();
+    assert!(claim_stopped(&mut tx).await.unwrap());
+    assert!(
+        before.elapsed() >= Duration::from_millis(300),
+        "it did not wait"
+    );
+    // The transaction holds the lock, and refuses a broker and another command at once.
+    let mut other = pool.begin().await.unwrap();
+    assert!(!claim_stopped(&mut other).await.unwrap());
     tx.commit().await.unwrap();
-}
-
-/// The check of the whole log has limits of its own.
-#[tokio::test]
-async fn the_check_of_the_log_outlasts_the_limits() {
-    let _lock = SERVING_LOCK_MS.lower(SOON_MS);
-    let _statement = SERVING_STATEMENT_MS.lower(SOON_MS);
-    let (_dir, path, unlimited) = deployment().await;
-    let serving = open_serving(&path).await.unwrap();
-    let audit = AuditLog::open(&serving).await.unwrap();
-    let mut blocking = unlimited.begin().await.unwrap();
-    sqlx::raw_sql("LOCK TABLE audit_entries IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *blocking)
-        .await
-        .unwrap();
-    let mut checking = std::pin::pin!(audit.check());
-    let longer = Duration::from_millis(3 * SOON_MS);
-    let early = tokio::time::timeout(longer, &mut checking).await;
-    assert!(early.is_err(), "{early:?}");
-    blocking.rollback().await.unwrap();
-    within_hang("the check", checking).await.unwrap();
 }

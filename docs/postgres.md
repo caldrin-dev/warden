@@ -2,9 +2,9 @@
 
 The broker needs a dedicated PostgreSQL 16 or later database. Broker state
 includes authentication verifiers, nonces, grants, requests, approvals, limits,
-the [audit log](#audit-log) and queued events. The credential catalog is a separate
-schema. Keep the audience, deployment marker and relay host key on a private
-volume outside PostgreSQL.
+the audience, the [audit log](#audit-log) and queued events. The credential catalog
+is a separate schema. The broker keeps no local files, so a backup of the database
+holds its whole state.
 
 Connect holds secret values. Warden looks them up by vault, item and field
 ID. It never writes to the vault. Policy, including host pins, destinations,
@@ -24,7 +24,8 @@ while it creates the two schemas, then revoke it. The default application
 schema can remain unused. Keep PostgreSQL off the agent network. Never expose
 database credentials in job files, shell arguments or support logs. Disable
 statement logging, parameter capture and error statement logging for this
-database. Protect backups like the broker volume.
+database. Protect its backups like the database itself: a copy holds the
+broker's authority and its audit log.
 
 Use the certificate DNS name as `PGHOST` and mount a PEM bundle at the
 absolute path in `PGSSLROOTCERT`. TCP connections require verified TLS
@@ -40,8 +41,9 @@ socket directory as `PGHOST` and peer authentication with explicit mappings.
 
 Use separate schema owner and service roles. The offline operator owns both
 schemas. Never run the broker as a superuser or schema owner. In Nomad, run
-one broker allocation with an exclusive persistent volume. Disable automatic
-volume replacement. The managed service owns database storage and failover.
+one broker allocation, with no volume. The managed service owns database
+storage and failover. A failover must [fence the old
+primary](deployment.md#after-a-database-failover), or two brokers can act.
 An example service task excerpt follows.
 
 ```hcl
@@ -53,19 +55,22 @@ env {
   PGUSER                  = "run_warden"
   PGSSLCERT               = "/secrets/client.crt"
   PGSSLKEY                = "/secrets/client.key"
-  WARDEN_DB_PATH          = "/data/warden.marker"
-  WARDEN_AUDIENCE_PATH    = "/data/audience"
+  WARDEN_DEPLOYMENT       = "<printed by init-database or the importer>"
   WARDEN_CATALOG_REVISION = "<approved digest>"
 }
 ```
 
+With the relay on, the task also needs [the relay's host
+key](deployment.md#giving-warden-the-relays-host-key), with an owner and a mode that
+warden accepts.
+
 Run the operator commands in a separate, stopped maintenance window. For
 a new installation create the catalog below, then run
-`warden-server init-database` with a new marker path in a private directory.
-Initialization creates a unique `warden_<deployment>` schema. A migration
-creates `warden` instead. Use the schema name before the colon in the
-marker in place of `warden` below. Give the service access to the marker
-and volume. Example grants for an imported installation follow.
+`warden-server init-database` as the schema owner. It creates a unique
+`warden_<id>` schema with a new audience, and prints one line,
+`WARDEN_DEPLOYMENT=<schema>:<id>`. A migration creates `warden` instead. Use the
+schema name before the colon in place of `warden` below, and give the whole value
+to the service. Example grants follow.
 
 ```sql
 GRANT USAGE ON SCHEMA warden TO run_warden;
@@ -85,10 +90,10 @@ GRANT USAGE ON SCHEMA warden_catalog TO run_warden;
 GRANT SELECT ON warden_catalog.entries, warden_catalog.bindings TO run_warden;
 ```
 
-For a fresh installation only, allow UPDATE of the audience and catalog
-columns on broker_identity for the first controlled startup, then revoke
-that permission. A migrated database already has both values. A local-file
-deployment omits the two catalog grants and the catalog revision setting.
+The first start of a fresh installation stores the approved catalog. For that start
+only, run `GRANT UPDATE (catalog) ON warden.broker_identity TO run_warden`, then revoke
+it. A migrated database already has the value. A local-file deployment omits the two
+catalog grants and the catalog revision setting.
 
 ## Audit log
 
@@ -105,9 +110,17 @@ REVOKE UPDATE, DELETE, TRUNCATE ON warden.audit_entries FROM run_warden;
 ```
 
 A grant on all tables in the schema also covers this one. Always follow it with the
-`REVOKE`. Then [import the old log](upgrading.md#the-audit-log-moves-to-postgresql).
-`audit import` and `audit accept` run as the schema owner. Entries that waited in the
-database stay there during an import, and the broker writes them afterwards.
+`REVOKE`. Then [import the old log](upgrading.md#the-audit-log-moves-to-postgresql), which
+has the whole upgrade in order. `audit import` and `audit accept` run as the schema owner:
+`audit accept` makes a table and empties the log, and `audit import` ends with an `ANALYZE`
+of the table, without which [a large log can be slow to
+check](upgrading.md#the-audit-log-moves-to-postgresql).
+Entries that waited in the database stay there during an import, and the broker writes them
+afterwards.
+
+The log has no witness outside this database. The schema owner and the database's
+administrators can rewrite it, and a restored older copy brings back an older log.
+[Export it](deployment.md#archive-the-audit-log) regularly to somewhere they cannot modify.
 
 ### Migration 0009
 
@@ -115,7 +128,9 @@ database stay there during an import, and the broker writes them afterwards.
 table `unwritten_audit`, where an entry waits for the log. It removes the columns `claim`
 and `claimed_at`: a waiting entry is now moved in one transaction, so no process has to
 claim it first. It adds the column `counted`, which tells the entries that are always kept
-from those of which only 1000 wait. Fresh installations and offline SQLite imports apply
+from those of which only 1000 wait. It also lets `broker_identity` hold an audience before
+the first start has stored a catalog. Last, it changes `broker_identity.version` from 1 to 2, the
+only value that the table then takes. Fresh installations and offline SQLite imports apply
 it themselves. It needs no new grant.
 
 For an existing installation, apply it once, as the schema owner, with the state schema
@@ -143,15 +158,20 @@ the old log yet, run `warden-server audit import FILE`, then apply 0009 again. I
 the log was cut or changed since: follow
 [what to do then](deployment.md#if-the-audit-log-was-cut-or-replaced), then apply 0009.
 
-After 0009, an earlier release cannot use the database. To go back, restore the backup of
-PostgreSQL and the volume that you made before the upgrade.
+After 0009, the database refuses every release up to 0.35.0. Such a release looks for version 1
+on each new connection, and without it finds none of warden's tables: its server and its commands
+stop with `relation "broker_identity" does not exist` and change nothing. One that still runs
+keeps the connections it has, so stop it first. `stage-catalog` without `--replace` or `--extend`
+uses only the catalog's own schema, so it is not refused. To go back, restore the backup of
+PostgreSQL that you made before the upgrade into a new database, as
+[Going back](upgrading.md#going-back-to-0350) says.
 
 ## Proxy operation records
 
 Fresh installations and offline SQLite imports create the operation tables.
 For an existing PostgreSQL installation, stop the broker and back up the
-database and volume together. As the schema owner, use the state schema
-identified by the private marker as the first schema on the search path.
+database. As the schema owner, use the state schema, which `WARDEN_DEPLOYMENT`
+names before its colon, as the first schema on the search path.
 Apply [0003_operations.sql](../crates/broker/postgres/0003_operations.sql)
 once in a transaction. In that transaction grant the service role SELECT,
 INSERT and UPDATE on `proxy_operations` and SELECT and INSERT on
@@ -208,6 +228,17 @@ reviewing the proposed inventory. Duplicate or incomplete bindings refuse
 the import. Withdrawn items are excluded. Review any untagged or unrelated
 items separately. Free-form notes are never interpreted or copied.
 
+The first import does not need `WARDEN_DEPLOYMENT`, because the deployment is
+made after it. `stage-catalog` reads only the Connect settings,
+`WARDEN_CATALOG_REVISION`, `WARDEN_ALLOW_PLAIN_HTTP`, `WARDEN_DEPLOYMENT` and the `PG*`
+variables, so it runs before the rest of the server is configured. When
+`WARDEN_DEPLOYMENT` is set, `--replace` and `--extend` refuse a database that does not hold
+that deployment. The other forms can come before the deployment, so they refuse only another
+deployment in a schema of the same name. When that schema is not there, they print a note that
+they did not check the database, and go on. `init-database` gives each deployment its own schema
+name, so this is also what the wrong database looks like: read the note, and check `PGHOST` and
+`PGDATABASE` before you add `--commit`. Set `WARDEN_DEPLOYMENT` for every later use.
+
 For new installations pass `--from FILE` to that command. The file is a
 complete versioned JSON document. Each entry key is an item ID. Slots map
 a credential role to its exact field ID and type. A certificate-only SSH
@@ -250,15 +281,16 @@ A replacement field or item requires explicit rebinding.
 
 ### Adding a Nomad management target
 
-Stop the broker and freeze Connect edits. Keep the original private
-deployment marker, audience and `WARDEN_CATALOG_REVISION`. Add exactly one
+Stop the broker and freeze Connect edits. Keep the original
+`WARDEN_DEPLOYMENT` and `WARDEN_CATALOG_REVISION`. Add exactly one
 `warden:nomad` entry with `mode` set to `management` to a complete export.
 Use the same vault, a fresh item, name and field IDs, dedicated keys,
 authentication method and audience. Leave all existing entries unchanged.
 
 Preview with `warden-server stage-catalog --from FILE --extend OLD_DIGEST`.
 Review the new digest independently, then repeat with `--commit`.
-The command locks the deployment, checks the old pin and audience, checks
+The command locks the deployment, waits 5 seconds so that a broker that just lost
+its connection has ended, checks the old pin, checks
 Connect credentials and Nomad item versions and records the operator,
 item ID and both digests atomically. Existing grants and saved rules keep
 their original scopes and expiration times. This creates no cluster binding.
@@ -275,12 +307,16 @@ To edit policy, compare the export with a complete proposed document.
 Stop writers, retire outstanding authority as for migration and use
 `warden-server stage-catalog --from FILE --replace OLD_DIGEST`.
 Review the resulting digest and repeat with `--commit`. The command checks
-the existing pin, refuses a running broker, records the operator, changed IDs
+the existing pin, refuses a running broker, waits 5 seconds as `--extend` does,
+records the operator, changed IDs
 and digests, and updates the catalog and deployment binding in one transaction.
 Verify, update the external pin and restart. Do not edit tables directly.
 On a lost connection, inspect the recorded revision before retrying.
 
 ## Migrating a running installation
+
+This moves an installation from SQLite. From an earlier PostgreSQL release, follow
+[Upgrading](upgrading.md#the-audit-log-moves-to-postgresql).
 
 1. Rehearse against a separate private database with a consistent SQLite
    backup at migration 22. Preserve the old volume, including WAL files.
@@ -295,16 +331,19 @@ On a lost connection, inspect the recorded revision before retrying.
    Stop the broker, all CLI writers and scheduler restarts. Take a final
    consistent snapshot and verify the audit file again.
 3. Import and verify the credential catalog first. Then run
-   `uv run scripts/migrate_postgres.py SNAPSHOT --commit --marker NEW_PATH --audience EXISTING_FILE --revision DIGEST`.
+   `uv run scripts/migrate_postgres.py SNAPSHOT --commit --audience EXISTING_FILE --revision DIGEST`.
    File-backed installations use `--revision local`. Import refuses an occupied
-   schema, a reused marker, missing audience or outstanding authority.
+   schema, a missing audience or outstanding authority. After the commit it prints
+   the `WARDEN_DEPLOYMENT` line for the service.
    The two imports are separate transactions. Never start after a partial
-   import. If interrupted, reconcile the database, marker and catalog before
+   import. If interrupted, reconcile the database and catalog before
    retrying against a clean destination.
-4. Apply restricted grants. Check the independent pin, audience and marker.
+4. Apply restricted grants. Set `WARDEN_DEPLOYMENT` and check the independent pin.
    The copied database holds only the last entry's number and hash. As the schema
    owner, run `warden-server audit import FILE` with the old audit log file.
    Entries that wait in `unwritten_audit` are written after it, by the new broker.
+   With the relay on, [make its old key a
+   secret](deployment.md#giving-warden-the-relays-host-key).
    Run `warden-server audit verify`, `warden-server stage-catalog --verify DIGEST`
    for Connect, and `warden-server doctor` under the runtime identity.
    Audit and catalog verification must pass. While stopped, expect doctor
@@ -315,12 +354,12 @@ On a lost connection, inspect the recorded revision before retrying.
    the serving container and require success before opening traffic.
    Verify agent status, refusal, approval and revocation with test access.
 5. Roll back to the untouched SQLite copy only before the first normal
-   start. After writes, restore PostgreSQL and its matching volume together
+   start. After writes, [restore PostgreSQL](deployment.md#restoring-an-older-backup)
    and reconcile outstanding effects. Never revive stale grants. Once the
    rollback window closes, remove only obsolete Warden fields and tags from
    the vault with a separately authorized writer. Preserve unrelated notes,
    credential fields and their IDs. Verify bindings again after cleanup.
 
-Back up a stopped broker using a private PostgreSQL dump and a copy of the
-entire volume, with the same external revision. Rehearse restoration and
-audit verification before relying on a backup.
+Back up the database with a private PostgreSQL dump, and keep `WARDEN_DEPLOYMENT` and the
+external revision with it. Rehearse restoration and audit verification before relying on a
+backup.

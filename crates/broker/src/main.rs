@@ -11,12 +11,13 @@ use tokio::runtime::Runtime;
 use url::Url;
 use warden_broker::approval::passkeys::{self, Passkeys};
 use warden_broker::audit::AuditLog;
-use warden_broker::config::{DEFAULT_AUDIENCE_PATH, parse_public_url};
+use warden_broker::config::parse_public_url;
 use warden_broker::delegate::{self, cli::DelegateCommand};
 use warden_broker::policy::local::{ACCESS_NOTE, Unverified, seal_policy_file};
 use warden_broker::requests::{self, Clock, SystemClock};
 use warden_broker::shutdown::run_server;
-use warden_broker::{agents, audience, audit, enrollment, store};
+use warden_broker::store::Deployment;
+use warden_broker::{agents, audit, enrollment, store};
 use warden_broker::{doctor, health, server_cli};
 use warden_broker_proto::AgentName;
 use warden_broker_proto::output::{self, eprintln, print, println};
@@ -38,7 +39,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Initialize PostgreSQL and write a new private deployment marker.
+    /// Initialize PostgreSQL and print the setting that names the new deployment.
     InitDatabase,
     /// Validate shared Connect items and stage a PostgreSQL policy catalog.
     StageCatalog {
@@ -63,6 +64,10 @@ enum Command {
     },
     /// Run the agent API and approval UI.
     Serve,
+    /// Print a new SSH host key for the relay on stdout, to store as the secret file
+    /// that `WARDEN_RELAY_HOST_KEY_FILE` names, and its fingerprint on stderr. Needs
+    /// no setting.
+    RelayKey,
     /// Manage agent API keys.
     #[command(subcommand)]
     Agent(AgentCommand),
@@ -185,17 +190,20 @@ enum AgentCommand {
     Revoke { name: AgentName },
 }
 
-fn db_path() -> Result<PathBuf> {
-    match std::env::var_os("WARDEN_DB_PATH") {
-        Some(path) if !path.is_empty() => Ok(path.into()),
-        _ => bail!("missing required environment variable WARDEN_DB_PATH"),
+fn deployment() -> Result<Deployment> {
+    match std::env::var(store::DEPLOYMENT) {
+        Ok(value) if !value.trim().is_empty() => Deployment::parse(&value).map_err(|reason| {
+            anyhow::anyhow!(
+                "invalid environment variable {}: {reason}",
+                store::DEPLOYMENT
+            )
+        }),
+        _ => bail!(
+            "missing required environment variable {}: what `warden-server init-database` \
+             printed, or the content of the file that WARDEN_DB_PATH named in an earlier version",
+            store::DEPLOYMENT
+        ),
     }
-}
-
-fn audience_path() -> PathBuf {
-    std::env::var_os("WARDEN_AUDIENCE_PATH")
-        .filter(|path| !path.is_empty())
-        .map_or_else(|| DEFAULT_AUDIENCE_PATH.into(), PathBuf::from)
 }
 
 fn public_url() -> Result<Url> {
@@ -222,6 +230,9 @@ fn main() -> Result<ExitCode> {
     let ended = if matches!(cli.command, Command::Serve) {
         run_server(runtime, run(cli.command))
     } else {
+        // `serve` does this for itself.
+        #[cfg(feature = "testkit")]
+        let _sooner = warden_broker::testkit::settle_sooner();
         let ended = runtime.block_on(run(cli.command));
         // Waits for blocking work with no limit: an audit entry a command left behind is
         // still written.
@@ -239,12 +250,15 @@ async fn catalog_command(
     replace: Option<String>,
     extend: Option<String>,
 ) -> Result<u8> {
-    use warden_broker::config::{BackendSettings, Config};
+    use warden_broker::config::CatalogConfig;
     use warden_broker::policy::OnePasswordConnect;
-    let config = Config::from_env()?;
-    let BackendSettings::OnePassword(settings) = config.backend else {
-        bail!("catalog import requires Connect");
+    let config = CatalogConfig::from_env()?;
+    // First: nothing is written to or said of a catalog beside another deployment.
+    let beside = match &config.deployment {
+        Some(deployment) => server_cli::open_if_there(deployment).await?,
+        None => None,
     };
+    let settings = config.connect;
     let client = OnePasswordConnect::new(settings.url, settings.token, settings.vault)?;
     if let Some(revision) = verify {
         let checked = client.with_catalog(&revision).await?;
@@ -256,21 +270,17 @@ async fn catalog_command(
     }
     let (count, digest) = if let Some(file) = from {
         if let Some(pin) = replace.as_ref().or(extend.as_ref()) {
-            let path = db_path()?;
-            let pool = store::open_existing(&path).await?;
-            let marker = std::fs::File::open(&path)?;
-            marker
-                .try_lock()
-                .context("another broker owns this deployment")?;
+            // A change is of the catalog that a deployment is approved for.
+            let pool = match beside {
+                Some(pool) => pool,
+                None => store::open_existing(&deployment()?).await?,
+            };
             if extend.is_some() {
                 anyhow::ensure!(
                     settings.revision.as_ref() == Some(pin),
                     "extension requires the configured catalog revision"
                 );
-                let audience = audience::read_existing(config.audience_path).await?;
-                client
-                    .extend_catalog(file, &pool, pin, &audience.to_string(), commit)
-                    .await?
+                client.extend_catalog(file, &pool, pin, commit).await?
             } else {
                 client
                     .import_catalog(file, Some((pool, pin.clone())), commit)
@@ -295,7 +305,7 @@ async fn catalog_command(
 /// Runs `command` and gives the code to exit with.
 async fn run(command: Command) -> Result<u8> {
     match command {
-        Command::InitDatabase => store::initialize(&db_path()?).await?.close().await,
+        Command::InitDatabase => server_cli::init_database().await?,
         Command::StageCatalog {
             commit,
             verify,
@@ -308,14 +318,14 @@ async fn run(command: Command) -> Result<u8> {
         }
         Command::Agent(command) => agent(command).await?,
         Command::Delegate(command) => {
-            let path = db_path()?;
+            let deployment = deployment()?;
             let pool = match command {
                 // They only read or end access, so no migration may stop them.
                 DelegateCommand::List | DelegateCommand::Revoke { .. } => {
-                    store::open_existing(&path).await?
+                    store::open_existing(&deployment).await?
                 }
                 DelegateCommand::Add { .. } | DelegateCommand::Configure { .. } => {
-                    store::open_migrated(&path).await?
+                    store::open_migrated(&deployment).await?
                 }
             };
             delegate::cli::run(command, &pool).await?;
@@ -339,6 +349,7 @@ async fn run(command: Command) -> Result<u8> {
             health::probe(listen).await?;
         }
         Command::Serve => startup::serve().await?,
+        Command::RelayKey => server_cli::relay_key()?,
         Command::Enroll => enroll().await?,
         Command::Passkey(command) => passkey(command).await?,
         Command::SealPolicy {
@@ -374,11 +385,11 @@ async fn run(command: Command) -> Result<u8> {
 
 /// The database for `command`. No migration may stop one that only reads or ends access.
 async fn open_for_agent(command: &AgentCommand) -> Result<PgPool> {
-    let path = db_path()?;
+    let deployment = deployment()?;
     match command {
-        AgentCommand::List | AgentCommand::Revoke { .. } => store::open_existing(&path).await,
+        AgentCommand::List | AgentCommand::Revoke { .. } => store::open_existing(&deployment).await,
         AgentCommand::AddDevice { .. } | AgentCommand::Add { .. } | AgentCommand::SetKey { .. } => {
-            store::open_migrated(&path).await
+            store::open_migrated(&deployment).await
         }
     }
 }
@@ -421,7 +432,7 @@ async fn agent(command: AgentCommand) -> Result<()> {
             );
             // The agent exists by now: not reading the audience only leaves
             // the pin out of the command.
-            let audience = audience::read_existing(audience_path())
+            let audience = store::audience(&pool)
                 .await
                 .inspect_err(|e| {
                     eprintln!(
@@ -487,14 +498,14 @@ async fn agent(command: AgentCommand) -> Result<()> {
 async fn audit_command(command: AuditCommand) -> Result<()> {
     match command {
         AuditCommand::Verify { from: Some(file) } => server_cli::verify_audit_file(&file),
-        AuditCommand::Verify { from: None } => server_cli::verify_audit(&db_path()?).await,
-        AuditCommand::Export => server_cli::export_audit(&db_path()?).await,
+        AuditCommand::Verify { from: None } => server_cli::verify_audit(&deployment()?).await,
+        AuditCommand::Export => server_cli::export_audit(&deployment()?).await,
         AuditCommand::Import { file } => {
-            let pool = store::open_audit_log(&db_path()?, false).await?;
+            let pool = store::open_audit_log(&deployment()?, false).await?;
             server_cli::import_audit(&pool, &file).await
         }
         AuditCommand::Accept { last_entry } => {
-            let pool = store::open_audit_log(&db_path()?, false).await?;
+            let pool = store::open_audit_log(&deployment()?, false).await?;
             server_cli::accept_audit(&pool, last_entry).await
         }
     }
@@ -502,7 +513,7 @@ async fn audit_command(command: AuditCommand) -> Result<()> {
 
 async fn enroll() -> Result<()> {
     let public_url = public_url()?;
-    let pool = store::open_migrated(&db_path()?).await?;
+    let pool = store::open_migrated(&deployment()?).await?;
     let audit = Arc::new(open_audit(&pool).await?);
     let service = Passkeys::new(pool, audit, &public_url, Arc::new(SystemClock))
         .context("configuring WebAuthn for WARDEN_PUBLIC_URL")?;
@@ -521,12 +532,12 @@ async fn enroll() -> Result<()> {
 }
 
 async fn passkey(command: PasskeyCommand) -> Result<()> {
-    let path = db_path()?;
+    let deployment = deployment()?;
     let pool = match command {
-        PasskeyCommand::List => store::open_existing(&path).await?,
+        PasskeyCommand::List => store::open_existing(&deployment).await?,
         // Its removal is committed with its entry, which takes the log of 0008. Nothing
         // waits, so it can do without 0009.
-        PasskeyCommand::Remove { .. } => store::open_audit_log(&path, false).await?,
+        PasskeyCommand::Remove { .. } => store::open_audit_log(&deployment, false).await?,
     };
     match command {
         PasskeyCommand::List => {

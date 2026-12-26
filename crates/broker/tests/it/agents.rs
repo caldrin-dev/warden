@@ -18,7 +18,7 @@ fn name(s: &str) -> AgentName {
 
 fn env(var: &str) -> Option<String> {
     let value = match var {
-        "WARDEN_DB_PATH" => "/tmp/w.db",
+        "WARDEN_DEPLOYMENT" => "warden:40ad20029e94984d193159667b296d8a",
 
         "WARDEN_PUBLIC_URL" => "https://warden.example.ts.net",
         "WARDEN_OWNER_LOGIN" => "owner@example.com",
@@ -47,7 +47,7 @@ async fn add_returns_wdn_key_and_stores_only_hash() {
         .get("key_hash");
     assert_eq!(stored, hex::encode(Sha256::digest(text.as_bytes())));
 
-    // Inspect every persisted field, plus the private deployment marker.
+    // Inspect every persisted field.
     let record: String =
         sqlx::query_scalar("SELECT row_to_json(a)::text FROM agents a WHERE name='bot'")
             .fetch_one(&pool)
@@ -255,21 +255,27 @@ fn config_proxy_call_limits_defaults_and_bounds() {
 fn config_relay_defaults_and_public_address() {
     let cfg = Config::from_lookup(env).unwrap();
     assert_eq!(cfg.relay.listen.to_string(), "127.0.0.1:2222");
-    assert_eq!(
-        cfg.relay.host_key_path,
-        std::path::Path::new("/data/relay_host_ed25519")
-    );
+    assert_eq!(cfg.relay.host_key_file, None);
     assert!(cfg.relay.public_addr.is_none());
 
     let with = |var: &'static str, value: &'static str| {
-        move |v: &str| {
-            if v == var {
-                Some(value.to_owned())
-            } else {
-                env(v)
-            }
+        move |v: &str| match v {
+            _ if v == var => Some(value.to_owned()),
+            "WARDEN_RELAY_HOST_KEY_FILE" => Some("/run/secrets/relay".to_owned()),
+            _ => env(v),
         }
     };
+    for missing in [None, Some(""), Some(" ")] {
+        let err = Config::from_lookup(|v| match v {
+            "WARDEN_RELAY_PUBLIC_ADDR" => Some("warden.example.ts.net:2222".to_owned()),
+            "WARDEN_RELAY_HOST_KEY_FILE" => missing.map(str::to_owned),
+            _ => env(v),
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("WARDEN_RELAY_HOST_KEY_FILE"), "{err}");
+        assert!(err.contains("warden-server relay-key"), "{err}");
+    }
     let cfg = Config::from_lookup(with(
         "WARDEN_RELAY_PUBLIC_ADDR",
         "warden.example.ts.net:2222",
@@ -284,8 +290,9 @@ fn config_relay_defaults_and_public_address() {
 
     let cfg = Config::from_lookup(with("WARDEN_RELAY_LISTEN", "0.0.0.0:2200")).unwrap();
     assert_eq!(cfg.relay.listen.to_string(), "0.0.0.0:2200");
-    let cfg = Config::from_lookup(with("WARDEN_RELAY_HOST_KEY_PATH", "/keys/relay")).unwrap();
-    assert_eq!(cfg.relay.host_key_path, std::path::Path::new("/keys/relay"));
+    let cfg = Config::from_lookup(with("WARDEN_RELAY_HOST_KEY_FILE", "/keys/relay")).unwrap();
+    let file = cfg.relay.host_key_file.unwrap();
+    assert_eq!(file, std::path::Path::new("/keys/relay"));
 
     for bad in [
         "warden.example.ts.net",
@@ -336,18 +343,6 @@ fn config_relay_max_sessions() {
             "{bad}: {err}"
         );
     }
-}
-
-#[test]
-fn config_audience_path_defaults_next_to_the_data() {
-    let cfg = Config::from_lookup(env).unwrap();
-    assert_eq!(cfg.audience_path, std::path::Path::new("/data/audience"));
-    let cfg = Config::from_lookup(|v| match v {
-        "WARDEN_AUDIENCE_PATH" => Some("/keys/aud".to_owned()),
-        other => env(other),
-    })
-    .unwrap();
-    assert_eq!(cfg.audience_path, std::path::Path::new("/keys/aud"));
 }
 
 #[tokio::test]

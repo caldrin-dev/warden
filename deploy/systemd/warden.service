@@ -10,8 +10,8 @@
 #
 # - PrivateNetwork: Tailscale Serve reaches warden on the host's loopback, and
 #   warden has to reach 1Password Connect and its notifiers.
-# - DynamicUser: backups and restores keep a stable owner with a fixed user,
-#   and the admin commands need a user to run as.
+# - DynamicUser: the admin commands need a user to run as, and the files of the local
+#   backend and of a PostgreSQL client key need a stable owner.
 # - AF_UNIX and AF_NETLINK in RestrictAddressFamilies: warden opens no Unix
 #   socket, and leaving AF_UNIX out keeps it from the host's sockets, such as
 #   tailscaled's and D-Bus. Name resolution does not need either when
@@ -40,12 +40,9 @@ RestartSec=5s
 # 10 s, then needs up to 4 s more to write its audit log and exit.
 TimeoutStopSec=15s
 
-# Settings that are not secret: the public URL, the owner, Connect's address.
+# Settings that are not secret: the deployment, PostgreSQL's address, the public URL,
+# the owner, Connect's address.
 EnvironmentFile=/etc/warden/warden.conf
-# The data files. warden's default for the audience is under /data, which does
-# not exist here.
-Environment=WARDEN_DB_PATH=/var/lib/warden/warden.db
-Environment=WARDEN_AUDIENCE_PATH=/var/lib/warden/audience
 
 # Secrets. Never use Environment= for one: `systemctl show` prints it to every
 # user. systemd copies the source file to a non-swappable, in-memory directory
@@ -54,9 +51,8 @@ Environment=WARDEN_AUDIENCE_PATH=/var/lib/warden/audience
 LoadCredential=op-connect-token:/etc/warden/credentials/op-connect-token
 Environment=WARDEN_OP_CONNECT_TOKEN_FILE=%d/op-connect-token
 
-# The only path warden can write.
-StateDirectory=warden
-StateDirectoryMode=0700
+# warden writes no file: its state is in PostgreSQL. So it gets no StateDirectory, and
+# ProtectSystem=strict below leaves it only a private /tmp.
 UMask=0077
 
 # No privileges to gain or keep.

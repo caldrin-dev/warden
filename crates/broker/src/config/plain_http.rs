@@ -371,7 +371,7 @@ mod tests {
     #[test]
     fn a_bad_opt_in_list_is_refused_without_echoing_it() {
         for list in [
-            "WARDEN_DB_PATH",
+            "WARDEN_DEPLOYMENT",
             "http://connect.example.com",
             "WARDEN_OP_CONNECT_URL,",
             "WARDEN_NOTIFY_NTFY_URL",

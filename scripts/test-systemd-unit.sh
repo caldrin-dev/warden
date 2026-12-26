@@ -43,7 +43,7 @@ results=/run/warden-unit-test
 notify_url=https://github.com/warden-unit-test
 
 id warden > /dev/null 2>&1 \
-  || useradd --system --user-group --home-dir /var/lib/warden --no-create-home \
+  || useradd --system --user-group --home-dir /nonexistent --no-create-home \
     --shell /usr/sbin/nologin warden
 install -d -m 0755 /usr/local/lib/warden /etc/warden
 install -m 0755 "$binary" /usr/local/lib/warden/warden-server-test
@@ -91,9 +91,10 @@ WARDEN_OWNER_LOGIN=owner@example.com
 WARDEN_NOTIFY=ntfy
 WARDEN_NOTIFY_NTFY_URL=$notify_url
 EOF
-install -d -o warden -g warden -m 0700 /var/lib/warden /var/lib/warden/secrets
+install -d -o warden -g warden -m 0700 /var/lib/warden/secrets
 cat /etc/warden/postgres.conf >> /etc/warden/warden.conf
-runuser -u warden -- env WARDEN_DB_PATH=/var/lib/warden/warden.db /usr/local/bin/warden-server init-database
+# It prints the WARDEN_DEPLOYMENT line.
+runuser -u warden -- /usr/local/bin/warden-server init-database >> /etc/warden/warden.conf
 if [ ! -e /var/lib/warden/secrets/ssh-ca ]; then
   ssh-keygen -q -t ed25519 -N '' -f /var/lib/warden/secrets/ssh-ca
   rm /var/lib/warden/secrets/ssh-ca.pub
@@ -216,14 +217,14 @@ topic=$(openssl rand -hex 24)
   umask 077
   printf '%s\n' "$token" > /etc/warden/credentials/op-connect-token
   printf 'http://127.0.0.1:18080/%s\n' "$topic" > /etc/warden/credentials/ntfy-url
+  /usr/local/bin/warden-server relay-key > /etc/warden/credentials/relay-host-key
 )
 cat > /etc/warden/credential.conf <<'EOF'
 WARDEN_PUBLIC_URL=https://warden.example.ts.net
 WARDEN_OWNER_LOGIN=owner@example.com
 WARDEN_OP_CONNECT_URL=http://127.0.0.1:18080
 WARDEN_NOTIFY=ntfy
-WARDEN_DB_PATH=/var/lib/warden/connect.marker
-WARDEN_AUDIENCE_PATH=/var/lib/warden/connect.audience
+WARDEN_RELAY_PUBLIC_ADDR=warden.example.ts.net:2222
 EOF
 cat /etc/warden/postgres.conf >> /etc/warden/credential.conf
 cat > /etc/warden/stand-in.py <<'STAND_IN'
@@ -283,12 +284,13 @@ stand_in=$STAND_IN_PID
 trap 'systemctl stop warden-test-credential.service; kill "$stand_in"; stop_database' EXIT
 read -r _ <&"${STAND_IN[0]}" || fail "the stand-in for Connect and ntfy did not start"
 
-runuser -u warden -- env WARDEN_DB_PATH=/var/lib/warden/connect.marker /usr/local/bin/warden-server init-database
+runuser -u warden -- /usr/local/bin/warden-server init-database >> /etc/warden/credential.conf
 catalog=$(
   set -a
   # shellcheck source=/dev/null
   . /etc/warden/credential.conf
-  unset WARDEN_NOTIFY_NTFY_URL
+  # The relay's key is in a credential that only the service gets.
+  unset WARDEN_NOTIFY_NTFY_URL WARDEN_RELAY_PUBLIC_ADDR
   WARDEN_OP_CONNECT_TOKEN_FILE=/etc/warden/credentials/op-connect-token
   WARDEN_NOTIFY_NTFY_URL_FILE=/etc/warden/credentials/ntfy-url
   /usr/local/bin/warden-server stage-catalog --commit
@@ -300,7 +302,10 @@ install_unit warden-test-credential '/usr/local/bin/warden-server serve' exec \
   'EnvironmentFile=
 EnvironmentFile=/etc/warden/credential.conf
 LoadCredential=ntfy-url:/etc/warden/credentials/ntfy-url
-Environment=WARDEN_NOTIFY_NTFY_URL_FILE=%d/ntfy-url'
+Environment=WARDEN_NOTIFY_NTFY_URL_FILE=%d/ntfy-url
+LoadCredential=relay-host-key:/etc/warden/credentials/relay-host-key
+Environment=WARDEN_RELAY_HOST_KEY_FILE=%d/relay-host-key
+SocketBindAllow=tcp:2222'
 systemctl start warden-test-credential.service
 wait_until_healthy warden-test-credential.service
 credentials=/run/credentials/warden-test-credential.service
@@ -311,15 +316,16 @@ stat -c '%A %U:%G %n' "$credentials"/*
 report=$(runuser -u warden -- env -i sh -c 'umask 077; set -a; . /etc/warden/credential.conf
   WARDEN_OP_CONNECT_TOKEN_FILE=$1/op-connect-token
   WARDEN_NOTIFY_NTFY_URL_FILE=$1/ntfy-url
+  WARDEN_RELAY_HOST_KEY_FILE=$1/relay-host-key
   exec /usr/local/bin/warden-server doctor --send-test-notification' \
   warden-doctor "$credentials" 2>&1) || true
-for secret in "$token" "$topic"; do
+for secret in "$token" "$topic" 'PRIVATE KEY'; do
   if grep -Fq "$secret" <<< "$report" \
     || grep -Fq "$secret" "$results/warden-test-credential.out"; then
     fail "warden-server printed a secret it read from a credential"
   fi
 done
-for check in config connect.token connect.vault notify.ntfy; do
+for check in config connect.token connect.vault notify.ntfy relay.host-key; do
   grep -Eq "^pass[[:space:]]+${check//./\\.}[[:space:]]" <<< "$report" \
     || fail "doctor did not pass $check with systemd's credentials:"$'\n'"$report"
 done

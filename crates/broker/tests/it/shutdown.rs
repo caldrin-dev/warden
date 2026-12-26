@@ -2,6 +2,7 @@
 //! notice to the owner, and a proxied call whose agent has left.
 
 use std::future::poll_fn;
+use std::io::Write as _;
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::pin::pin;
@@ -23,7 +24,36 @@ use warden_broker::testkit::wait::{HANG, until, within_hang};
 use warden_broker::testkit::{HttpsUpstream, TestBroker, audit_events, github_app_key};
 use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
 
-/// `warden-server serve` on the files in `dir`, telling the owner at `ntfy`.
+/// `warden-server serve` on the database that `dir` names, with an empty policy in `files`,
+/// telling the owner at `ntfy`.
+fn command(files: &crate::local_backend_support::Files, dir: &Path, ntfy: &str) -> Command {
+    files.policy("");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_warden-server"));
+    command
+        .arg("serve")
+        .env_clear()
+        .envs(warden_broker::testkit::postgres_env())
+        // Only `cargo llvm-cov` sets this: without it, this process reports no coverage.
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
+        .env(
+            "WARDEN_DEPLOYMENT",
+            warden_broker::store::fixture::setting(dir.join("warden.db")),
+        )
+        .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
+        .env("WARDEN_OWNER_LOGIN", "alice@example.com")
+        .env("WARDEN_SECRET_BACKEND", "local")
+        .env("WARDEN_LOCAL_POLICY_FILE", &files.settings.policy_file)
+        .env("WARDEN_LOCAL_SECRETS_DIR", &files.settings.secrets_dir)
+        .env("WARDEN_NOTIFY", "ntfy")
+        .env("WARDEN_NOTIFY_NTFY_URL", ntfy)
+        .env("WARDEN_API_LISTEN", "127.0.0.1:0")
+        .env("WARDEN_APPROVAL_LISTEN", "127.0.0.1:0")
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    command
+}
+
+/// The server that [`command`] starts.
 struct Server {
     _files: crate::local_backend_support::Files,
     child: Child,
@@ -38,28 +68,9 @@ impl Server {
     /// [`Server::spawn`], with the variables `more` too.
     fn spawn_with(dir: &Path, ntfy: &str, more: &[(&str, &str)]) -> Self {
         let files = crate::local_backend_support::Files::new();
-        files.policy("");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_warden-server"))
-            .arg("serve")
-            .env_clear()
-            .envs(warden_broker::testkit::postgres_env())
-            // Only `cargo llvm-cov` sets this: without it, this process reports no coverage.
-            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
-            .env("WARDEN_DB_PATH", dir.join("warden.db"))
-            .env("WARDEN_AUDIENCE_PATH", dir.join("audience"))
-            .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
-            .env("WARDEN_OWNER_LOGIN", "alice@example.com")
-            .env("WARDEN_SECRET_BACKEND", "local")
-            .env("WARDEN_LOCAL_POLICY_FILE", &files.settings.policy_file)
-            .env("WARDEN_LOCAL_SECRETS_DIR", &files.settings.secrets_dir)
-            .env("WARDEN_NOTIFY", "ntfy")
-            .env("WARDEN_NOTIFY_NTFY_URL", ntfy)
-            .env("WARDEN_API_LISTEN", "127.0.0.1:0")
-            .env("WARDEN_APPROVAL_LISTEN", "127.0.0.1:0")
+        let mut child = command(&files, dir, ntfy)
             .envs(more.iter().copied())
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .kill_on_drop(true)
             .spawn()
             .unwrap();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
@@ -244,11 +255,11 @@ async fn a_server_that_cannot_start_does_not_report_a_cut_publish() {
     let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let taken = taken.local_addr().map(|addr| (taken, addr.to_string()));
     let (_listening, relay) = taken.unwrap();
-    let key = dir.join("relay_host_key");
+    let key = warden_broker::testkit::relay_key_file(dir);
     let start = |listen: &str| {
         let more = [
             ("WARDEN_RELAY_PUBLIC_ADDR", "warden.example.ts.net:2222"),
-            ("WARDEN_RELAY_HOST_KEY_PATH", key.to_str().unwrap()),
+            ("WARDEN_RELAY_HOST_KEY_FILE", key.to_str().unwrap()),
             ("WARDEN_RELAY_LISTEN", listen),
         ];
         Server::spawn_with(dir, &url, &more)
@@ -265,7 +276,74 @@ async fn a_server_that_cannot_start_does_not_report_a_cut_publish() {
     tells_of_the_cut_publish(&broker, &grant, &ntfy, start("127.0.0.1:0")).await;
 }
 
-/// The deployment marker must still identify the same database after a clean stop.
+/// Agents sign for the audience they pinned, so the server must tell the one in its database.
+#[tokio::test]
+async fn a_server_publishes_the_audience_of_its_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = warden_broker::testkit::new_database(&dir.path().join("warden.db")).await;
+    let audience = warden_broker::store::audience(&pool).await.unwrap();
+    let mut server = Server::spawn(dir.path(), "http://127.0.0.1:9/warden");
+    let log = server.log_to("warden-server listening").await;
+    let api = log.rsplit_once("api=").unwrap().1;
+    let api = api.split_whitespace().next().unwrap();
+    let answer = within_hang("the server's answer", async {
+        let mut stream = TcpStream::connect(api).await.unwrap();
+        stream
+            .write_all(b"GET /v1/info HTTP/1.1\r\nhost: warden\r\nconnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer
+    })
+    .await;
+    assert!(answer.contains(audience.as_str()), "{audience}: {answer}");
+}
+
+/// The session that holds the lock of the deployment is gone, so another broker may start:
+/// whoever stopped reading the log cannot keep this one.
+#[tokio::test]
+async fn a_server_that_lost_its_deployment_ends_though_nobody_reads_its_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = warden_broker::testkit::new_database(&dir.path().join("warden.db")).await;
+    let files = crate::local_backend_support::Files::new();
+    let (screen, stdout) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut filler = stdout.try_clone().unwrap();
+    let mut child = command(&files, dir.path(), "http://127.0.0.1:9/warden")
+        .stdout(std::os::fd::OwnedFd::from(stdout))
+        .spawn()
+        .unwrap();
+    screen.set_nonblocking(true).unwrap();
+    let mut lines = BufReader::new(tokio::net::UnixStream::from_std(screen).unwrap()).lines();
+    within_hang("the server's start", async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if line.contains("warden-server listening") {
+                break;
+            }
+        }
+    })
+    .await;
+    // The server shares this mode, and then waits to write its next line.
+    filler.set_nonblocking(true).unwrap();
+    while filler.write(&[b'.'; 1024]).is_ok() {}
+    while filler.write(b".").is_ok() {}
+    filler.set_nonblocking(false).unwrap();
+
+    let ended: bool = sqlx::query_scalar(
+        "SELECT pg_terminate_backend(pid, 30000) FROM pg_locks \
+         WHERE locktype = 'advisory' AND granted \
+         AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(current_schema(), 1)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(ended);
+    let status = within_hang("the server's exit", child.wait()).await;
+    assert_eq!(status.unwrap().code(), Some(1));
+    drop(lines);
+}
+
+/// The setting must still name the same database after a clean stop.
 #[tokio::test]
 async fn a_stopped_server_leaves_the_deployment_reopenable() {
     // On a machine whose disk stalls for longer than a stop may take, the server gives up
@@ -282,7 +360,7 @@ async fn stopped_with_its_database_closed() -> bool {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("warden.db");
     warden_broker::testkit::create_database(&path);
-    let marker = std::fs::read(&path).unwrap();
+
     let mut server = Server::spawn(dir.path(), "http://127.0.0.1:9/warden");
     server.log_to("warden-server listening").await;
     server.terminate();
@@ -292,8 +370,8 @@ async fn stopped_with_its_database_closed() -> bool {
     if log.contains("the database was not closed in time") {
         return false;
     }
-    assert_eq!(std::fs::read(&path).unwrap(), marker);
-    warden_broker::store::open_existing(&path)
+
+    warden_broker::store::open_existing(&warden_broker::store::fixture::deployment(&path))
         .await
         .unwrap()
         .close()

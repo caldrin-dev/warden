@@ -261,7 +261,7 @@ Whatever you pick, lock the screen once and check that signing still works
 **The audience** identifies the broker: a signature for one broker is
 refused by every other. To check it at login, pass `--audience <id>` as the
 command from `agent add` does (it is also in the broker's startup log,
-`audience loaded`, and in its `/data/audience` file); the login fails if the
+`audience loaded`); the login fails if the
 broker reports another. Once an audience is pinned, logging in again to the same URL fails
 if the broker reports a different one: you are talking to another broker,
 or its data was reset. Ask the owner, then log in with `--audience <new

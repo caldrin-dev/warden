@@ -163,7 +163,7 @@ fn run(db: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_warden-server"))
         .arg("audit")
         .args(args)
-        .env("WARDEN_DB_PATH", db)
+        .env("WARDEN_DEPLOYMENT", store::fixture::setting(db))
         .output()
         .unwrap()
 }

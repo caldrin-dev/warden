@@ -37,7 +37,8 @@ use warden_broker::github_app::GithubApi;
 use warden_broker::notify::Doorbell;
 use warden_broker::offers_cache::RepositoryOfferCache;
 use warden_broker::requests::{self, Requests, SystemClock};
-use warden_broker::{AppState, agents, audience, build_routers, store};
+use warden_broker::store::{self, Deployment};
+use warden_broker::{AppState, agents, build_routers};
 use warden_broker_proto::AgentName;
 use zeroize::Zeroizing;
 
@@ -66,16 +67,14 @@ const SWEEP_EVERY: Duration = Duration::from_secs(15);
 /// where the demo listens. The Connect and ntfy values are placeholders that
 /// nothing reads, because the demo passes its own backend and notifier.
 fn demo_config(
-    dir: &Path,
+    deployment: &Deployment,
     api_listen: SocketAddr,
     approval_listen: SocketAddr,
     public_url: Url,
 ) -> Result<Config> {
-    let path = |file: &str| dir.join(file).display().to_string();
     let mut config = Config::from_lookup(|var| match var {
-        "WARDEN_DB_PATH" => Some(path("warden.db")),
-        "WARDEN_AUDIENCE_PATH" => Some(path("audience")),
-        "WARDEN_RELAY_HOST_KEY_PATH" => Some(path("relay_host_ed25519")),
+        "WARDEN_DEPLOYMENT" => Some(deployment.to_string()),
+
         "WARDEN_API_LISTEN" => Some(api_listen.to_string()),
         "WARDEN_APPROVAL_LISTEN" => Some(approval_listen.to_string()),
         "WARDEN_PUBLIC_URL" => Some("https://localhost".to_owned()),
@@ -241,14 +240,14 @@ impl Prepared {
         let api_url = Url::parse(&format!("http://{api_addr}/"))?;
         let target_origin = Url::parse(&format!("https://{}", listeners.target.local_addr()?))?;
         let target_url = target_origin.join("v1/hello")?;
+        let (pool, deployment) = store::initialize().await?;
         let config = Arc::new(demo_config(
-            dir.path(),
+            &deployment,
             api_addr,
             approval_addr,
             approval_url.clone(),
         )?);
 
-        let pool = store::initialize(&config.db_path).await?;
         let audit = Arc::new(AuditLog::open(&pool).await?);
         let clock = Arc::new(SystemClock);
         let passkeys = Arc::new(
@@ -372,7 +371,7 @@ impl Prepared {
             None,
         )
         .with_call_limits(config.proxy.max_calls_per_agent, config.proxy.max_calls);
-        let audience = audience::load_or_create(config.audience_path.clone()).await?;
+        let audience = store::audience(&pool).await?;
         let state = AppState {
             pool: pool.clone(),
             config: config.clone(),
@@ -409,6 +408,7 @@ impl Prepared {
             doorbells,
             servers,
             _stop: stop,
+            deployment: config.deployment.clone(),
         })
     }
 }
@@ -418,6 +418,7 @@ impl Prepared {
 /// [`Demo::finish`] (or on drop).
 pub struct Demo {
     dir: TempDir,
+    deployment: Deployment,
     pool: PgPool,
     approval_url: Url,
     api_url: Url,
@@ -508,20 +509,18 @@ impl Demo {
             .context("verifying the audit log")?
             .seq;
         // Only the randomly named schema initialized in this private run is disposable.
-        let deployment: String = sqlx::query_scalar(
-            "SELECT deployment FROM broker_identity WHERE version=1 AND audience IS NULL
-                AND current_schema() = 'warden_' || deployment",
+        let disposable: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE deployment=$1
+                        AND catalog IS NULL AND current_schema() = 'warden_' || deployment)",
         )
+        .bind(self.deployment.id().as_str())
         .fetch_one(&self.pool)
         .await?;
-        let deployment = warden_broker_proto::Id::try_from(deployment)?;
-        let marker = tokio::fs::read_to_string(self.dir.path().join("warden.db")).await?;
-        anyhow::ensure!(
-            marker.trim() == format!("warden_{deployment}:{deployment}"),
-            "temporary database identity changed"
-        );
+        anyhow::ensure!(disposable, "temporary database identity changed");
+
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DROP SCHEMA warden_{deployment} CASCADE"
+            "DROP SCHEMA {} CASCADE",
+            self.deployment.schema()
         )))
         .execute(&self.pool)
         .await?;
@@ -540,6 +539,7 @@ mod tests {
 
     use url::Url;
     use warden_broker::config::{Config, parse_public_url};
+    use warden_broker::store::Deployment;
 
     use super::{demo_config, shell_quote, warden_command};
 
@@ -566,10 +566,10 @@ mod tests {
 
     #[test]
     fn config_takes_nothing_from_the_environment() {
-        let dir = tempfile::tempdir().unwrap();
+        let deployment = Deployment::parse("warden:40ad20029e94984d193159667b296d8a").unwrap();
         let public = Url::parse("http://localhost:1/").unwrap();
         let config = demo_config(
-            dir.path(),
+            &deployment,
             addr("127.0.0.1:1"),
             addr("127.0.0.1:2"),
             public.clone(),
@@ -578,8 +578,8 @@ mod tests {
         assert_eq!(config.public_url, public);
         assert_eq!(config.api_listen, addr("127.0.0.1:1"));
         assert_eq!(config.approval_listen, addr("127.0.0.1:2"));
-        assert!(config.db_path.starts_with(dir.path()));
-        assert!(config.audience_path.starts_with(dir.path()));
+        assert_eq!(config.deployment, deployment);
+        assert!(config.relay.host_key_file.is_none());
         assert!(config.relay.public_addr.is_none(), "the relay stays off");
     }
 

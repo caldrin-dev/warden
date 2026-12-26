@@ -2,17 +2,17 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::Path;
 use std::time::Duration;
 
+use anyhow::Context as _;
 use async_trait::async_trait;
 use tokio::net::TcpStream;
 use warden_broker_proto::doctor::Report;
 
 use super::{
-    Asked, AuditLogProbe, Environment, GithubAccess, ListenerProbe, PasskeyProbe, PathFacts,
-    audit_log, examine, github, invalid_config_report, unusable_client_report,
+    Asked, AuditLogProbe, Environment, GithubAccess, ListenerProbe, PasskeyProbe, audit_log,
+    examine, github, invalid_config_report, unusable_client_report,
 };
 use crate::approval::passkeys;
 use crate::config::{BackendSettings, Config};
@@ -23,7 +23,9 @@ use crate::policy::{
     CaProbe, CommitSigningProbe, GithubAppProbe, ItemsProbe, LocalBackend, LocalProbe,
     OnePasswordConnect, PolicyError, ReleaseAppProbe, ReleaseSigningProbe, VaultProbe,
 };
+use crate::relay::host_key::{self, HostKeyError};
 use crate::requests::revocation::count_waiting_read_only;
+use crate::store::{self, Deployment};
 
 /// How long a listener has to accept a connection.
 const LISTENER_TIMEOUT: Duration = Duration::from_secs(3);
@@ -41,10 +43,12 @@ pub async fn report(asked: Asked) -> Report {
         Ok(config) => match Live::new(&config).await {
             Ok(env) => {
                 let mut result = examine(&config, &env, asked).await;
-                if check_deployment(&config).await.is_err() {
+                if let Err(e) = check_deployment(&config).await {
                     result.checks.push(warden_broker_proto::doctor::Check::fail(
-                        "deployment", "The database, audience or catalog binding cannot be verified.",
-                        "Check the deployment marker, database role, audience file and approved revision together."
+                        "deployment",
+                        format!("The deployment's database, audience or catalog is refused: {e:#}"),
+                        "Correct WARDEN_DEPLOYMENT, the PG* variables, the database role or the \
+                                         approved revision.",
                     ));
                 }
                 result
@@ -55,24 +59,15 @@ pub async fn report(asked: Asked) -> Report {
 }
 
 async fn check_deployment(config: &Config) -> anyhow::Result<()> {
-    let pool = crate::store::open_read_only(&config.db_path).await?;
-    let (audience, catalog, migrated): (Option<String>, Option<String>, bool) = sqlx::query_as(
-        "SELECT audience, catalog, current_schema()='warden' FROM broker_identity WHERE version=1",
-    )
-    .fetch_one(&pool)
-    .await?;
-    if !migrated && audience.is_none() && catalog.is_none() {
-        return Ok(());
-    }
-    let actual = crate::audience::read_existing(config.audience_path.clone()).await?;
-    let pin = match &config.backend {
-        BackendSettings::Local(_) => Some("local"),
-        BackendSettings::OnePassword(settings) => settings.revision.as_deref(),
-    };
-    anyhow::ensure!(
-        audience == Some(actual.to_string()) && pin.is_some() && catalog.as_deref() == pin,
-        "deployment mismatch"
-    );
+    let pool = store::open_read_only(&config.deployment).await?;
+    store::audience(&pool).await?;
+    let catalog = config
+        .backend
+        .catalog()
+        .context("missing WARDEN_CATALOG_REVISION")?;
+    // Before the first start none is pinned.
+    store::is_catalog_pinned(&pool, catalog).await?;
+    pool.close().await;
     Ok(())
 }
 
@@ -97,13 +92,11 @@ impl Live {
 }
 
 /// Count passkeys in a read-only PostgreSQL session without creating any state.
-async fn count_passkeys(db: &Path) -> Result<usize, String> {
-    let pool = crate::store::open_read_only(db)
-        .await
-        .map_err(|e| e.to_string())?;
-    let listed = passkeys::list(&pool).await.map_err(|e| e.to_string());
+async fn count_passkeys(db: &Deployment) -> anyhow::Result<usize> {
+    let pool = store::open_read_only(db).await?;
+    let listed = passkeys::list(&pool).await;
     pool.close().await;
-    listed.map(|list| list.len())
+    Ok(listed?.len())
 }
 
 #[async_trait]
@@ -198,27 +191,19 @@ impl Environment for Live {
         }
     }
 
-    async fn passkeys(&self, db: &Path) -> PasskeyProbe {
-        match tokio::fs::symlink_metadata(db).await {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return PasskeyProbe::NoDatabase,
-            Err(e) => return PasskeyProbe::Unreadable(e.to_string()),
-            Ok(_) => {}
-        }
+    async fn passkeys(&self, db: &Deployment) -> PasskeyProbe {
         match count_passkeys(db).await {
             Ok(count) => PasskeyProbe::Enrolled(count),
-            Err(reason) => PasskeyProbe::Unreadable(reason),
+            Err(e) if store::is_missing(&e) => PasskeyProbe::NoDatabase,
+            Err(e) => PasskeyProbe::Unreadable(e.to_string()),
         }
     }
 
-    async fn waiting_entries(&self, db: &Path) -> Result<i64, String> {
-        // With no database there is nothing waiting: the passkey check reports it.
-        match tokio::fs::symlink_metadata(db).await {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
-            _ => count_waiting_read_only(db).await,
-        }
+    async fn waiting_entries(&self, db: &Deployment) -> Result<i64, String> {
+        count_waiting_read_only(db).await
     }
 
-    async fn audit_log(&self, db: &Path) -> AuditLogProbe {
+    async fn audit_log(&self, db: &Deployment) -> AuditLogProbe {
         audit_log::probe(db).await
     }
 
@@ -235,25 +220,13 @@ impl Environment for Live {
         }
     }
 
-    async fn path_facts(&self, path: &Path) -> io::Result<PathFacts> {
-        let meta = tokio::fs::symlink_metadata(path).await?;
-        Ok(PathFacts {
-            is_dir: meta.is_dir(),
-            is_file: meta.is_file(),
-            uid: meta.uid(),
-            mode: meta.permissions().mode(),
-        })
-    }
-
-    fn euid(&self) -> u32 {
-        rustix::process::geteuid().as_raw()
+    async fn relay_host_key(&self, path: &Path) -> Result<String, HostKeyError> {
+        tokio::task::block_in_place(|| host_key::load(path)).map(|key| key.fingerprint())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
 
     use secrecy::SecretString;
     use url::Url;
@@ -273,11 +246,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_missing_database_is_reported_and_not_created() {
+    async fn a_missing_database_is_reported() {
         let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("warden.db");
-        assert_eq!(live().passkeys(&db).await, PasskeyProbe::NoDatabase);
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        let missing = store::fixture::deployment(dir.path().join("none"));
+        assert_eq!(live().passkeys(&missing).await, PasskeyProbe::NoDatabase);
+        // Nothing waits in a database that is not there, and that is no failure to read.
+        assert_eq!(live().waiting_entries(&missing).await, Ok(0));
     }
 
     #[tokio::test]
@@ -291,24 +265,36 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        pool.close().await;
-        let before = fs::read(&db).unwrap();
-        assert_eq!(live().passkeys(&db).await, PasskeyProbe::Enrolled(1));
-        assert_eq!(fs::read(&db).unwrap(), before);
+        let state = async || {
+            let rows: (String, String) = sqlx::query_as(
+                "SELECT (SELECT p::text FROM passkeys p), (SELECT i::text FROM broker_identity i)",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            rows
+        };
+        let before = state().await;
+        let deployment = store::fixture::deployment(&db);
+        assert_eq!(
+            live().passkeys(&deployment).await,
+            PasskeyProbe::Enrolled(1)
+        );
+        assert_eq!(state().await, before);
     }
 
     #[tokio::test]
-    async fn a_file_that_is_no_database_is_unreadable_and_kept() {
+    async fn a_database_of_another_deployment_is_unreadable() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("warden.db");
-        fs::write(&db, "not a database, and long enough to be read as one").unwrap();
-        let probe = live().passkeys(&db).await;
+        let pool = store::open(&db).await.unwrap();
+        sqlx::query("UPDATE broker_identity SET deployment = repeat('0', 32)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        let probe = live().passkeys(&store::fixture::deployment(&db)).await;
         assert!(matches!(probe, PasskeyProbe::Unreadable(_)), "{probe:?}");
-        assert!(
-            fs::read_to_string(&db)
-                .unwrap()
-                .starts_with("not a database")
-        );
     }
 
     #[tokio::test]
@@ -321,7 +307,7 @@ mod tests {
             .await
             .unwrap();
         pool.close().await;
-        let probe = live().passkeys(&db).await;
+        let probe = live().passkeys(&store::fixture::deployment(&db)).await;
         assert!(matches!(probe, PasskeyProbe::Unreadable(_)), "{probe:?}");
     }
 
@@ -332,22 +318,5 @@ mod tests {
         assert_eq!(live().listener(addr).await, ListenerProbe::Accepted);
         let closed = crate::testkit::ClosedPort::hold();
         assert_eq!(live().listener(closed.addr()).await, ListenerProbe::Refused);
-    }
-
-    #[tokio::test]
-    async fn path_facts_do_not_follow_links() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("file");
-        fs::write(&file, "x").unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
-        let link = dir.path().join("link");
-        std::os::unix::fs::symlink(&file, &link).unwrap();
-        let env = live();
-        let facts = env.path_facts(&file).await.unwrap();
-        assert!(facts.is_file);
-        assert_eq!(facts.mode & 0o777, 0o640);
-        assert_eq!(facts.uid, env.euid());
-        let facts = env.path_facts(&link).await.unwrap();
-        assert!(!facts.is_file && !facts.is_dir);
     }
 }

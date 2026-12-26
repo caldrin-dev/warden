@@ -562,22 +562,9 @@ see [Verifying a release](verifying-releases.md).
 You can also build it from this repository:
 `docker buildx build -t warden:dev --load .`.
 
-The image runs as uid 65532, has no shell, and writes only to `/data`, which it
-ships with mode 0700 and owned by that user. What `/data` is at runtime depends
-on how it is mounted:
-
-- **A new named or anonymous volume** takes the owner and mode from the image.
-- **A bind mount** keeps the owner and mode of the host's directory. If the
-  directory does not exist, Docker creates it owned by root, and warden cannot
-  start: create it first, as [the steps below](#the-compose-file) do.
-
-warden keeps its files private to its user, whichever you use, and corrects
-`/data` itself at start when it holds nothing but warden's files.
-[The data directory](configuration.md#the-data-directory) has the rules. Tools that
-read these files must run as warden's user or as root. Run doctor inside the
-container: Docker Desktop's file sharing can show a bind-mounted directory with one
-mode on the host and another in the container, and the container's is what warden
-sees.
+The image runs as uid 65532 and has no shell. warden writes no file: its state is in
+PostgreSQL, so keep the root filesystem read-only and give it no data volume. The files it
+reads, such as secrets, must be readable by that user.
 
 ### Networks
 
@@ -618,8 +605,7 @@ services:
       PGDATABASE: warden
       PGUSER: warden_runtime
       WARDEN_CATALOG_REVISION: "<approved digest>"
-      WARDEN_DB_PATH: /data/warden.marker
-      WARDEN_AUDIENCE_PATH: /data/audience
+      WARDEN_DEPLOYMENT: "<printed by init-database>"
       WARDEN_API_LISTEN: 172.31.250.10:8080
       WARDEN_APPROVAL_LISTEN: 172.31.250.10:8081
       WARDEN_PUBLIC_URL: https://warden.example.ts.net
@@ -630,7 +616,6 @@ services:
     # WARDEN_OP_CONNECT_TOKEN and the WARDEN_NOTIFY_* settings (mode 0600).
     env_file: ./warden.env
     volumes:
-      - ./data:/data
       - /run/warden-postgresql:/run/postgresql:ro
     networks:
       front:
@@ -661,12 +646,9 @@ networks:
 
 The addresses are examples: pick subnets that are free on your host.
 
-**1. Prepare the data directory:**
-
-```sh
-cd /srv/warden
-install -d -o 65532 -g 65532 -m 0700 data
-```
+**1. Create the database**, its roles and its grants as [the PostgreSQL
+guide](postgres.md#isolation-and-provisioning) says. Its `init-database` step prints a
+`WARDEN_DEPLOYMENT` line: put that value and the approved catalog digest in the Compose file.
 
 **2. Complete `warden.env`**, which holds the secrets. It already has the
 Connect token from [section 3](#3-1password); add the notification settings
@@ -939,23 +921,25 @@ those items make it exit 7. On an agent machine,
 
 ### What to back up
 
-Back up PostgreSQL, the independent catalog revision and `/data` (`./data` on the host) together.
-
-| File | Holds | If lost |
+| What | Holds | If lost |
 |------|-------|---------|
-| PostgreSQL and deployment marker | Broker state and credential catalog | Restore with the matching volume and approved revision. |
-| `audience` | The broker's audience id | Key-signed agents must log in again with the new one. |
-| `relay_host_ed25519` | The relay's SSH host key | Agents see a new relay host key (they get it with each grant). |
+| PostgreSQL, both schemas | Requests, grants, agents, passkeys, the audience, the credential catalog and the audit log | Everything is set up again, and the history is gone. |
+| `WARDEN_DEPLOYMENT` | Which deployment the database holds. Not secret. | Its two halves are the state schema's name and `deployment` in that schema's `broker_identity`. |
+| `WARDEN_CATALOG_REVISION` | The digest that you approved. Keep it away from the database: it shows a changed catalog. | Verify and approve the catalog again. |
+| The relay's host key, in your secret store | The relay's identity | Make a new one. Agents must ask for relay access again. |
 
-Stop the broker and administrative writers. Copy the volume and make a
-consistent PostgreSQL backup in private storage before restarting.
+One `pg_dump` holds state and history as they were at one moment, so warden can keep running.
+Before an upgrade, stop the broker and administrative writers first, so that nothing is newer
+than the backup. Use a role that can read both schemas, and private storage:
 
 ```sh
 docker compose stop warden
 pg_dump --format=custom --file=/backup/warden.pg
-rsync -a --delete ./data/ /backup/warden-data/
 docker compose start warden
 ```
+
+The backup holds goals, verifiers and history, and whoever can start a broker on a copy of it
+gets the access it recorded, revoked since or not. Protect it like the database.
 
 warden usually stops within a few seconds. It lets requests in flight,
 notifications being sent and calls whose agent has left finish for up to 10 s in
@@ -1067,6 +1051,35 @@ shows the container as running and then unhealthy, and systemd shows the service
 restarts whatever fails its health check cuts the wait short: have it wait longer than an
 hour, or only alert you.
 
+### After a database failover
+
+**Make sure that the old primary is fenced**: stopped, or cut off from every broker. The lock
+that keeps a second broker out is in the database. A broker that still reaches the old primary
+keeps its lock there, and another one can start on the new primary. Both then act, with no time
+limit, and what you end on one stays live on the other.
+
+1. Before you rely on automatic failover, find out whether your database service or cluster
+   manager stops or isolates the old primary **before** it promotes another. A name or an address
+   that moves to the new primary is not enough: a connection that is open stays with the old one.
+2. If it does not, or you cannot tell, stop warden before you promote. Stop the old primary
+   yourself, and keep it from starting again as a primary.
+3. After a failover, stop every broker, and check the old primary: it is down, or
+   `SELECT pg_is_in_recovery()` on it gives `t`, which means that it takes no writes. Then start
+   one broker.
+4. If the new primary may lack the last commits of the old one, treat it as
+   [an older backup](#restoring-an-older-backup).
+
+A broker whose connection is cut needs no such care: it ends within about 4 s, and the next one
+waits 5 s before it serves. A machine that is paused together with its clock is the exception, as
+in some pauses, snapshots and moves of a virtual machine. Once it goes on, its broker can act for
+up to about 4 s beside one that was started meanwhile. Stop warden before you pause its machine,
+or start no other broker until that machine has gone on and its broker has ended, or it is
+switched off.
+
+So is a server whose log output is stalled so far that nothing in it runs. It cannot notice
+that it lost its database session until its output is read again, and can then still act
+before it ends. Stop it before you start another broker in its place.
+
 ### What restarts warden
 
 Run warden under a supervisor that starts it again when it exits with an error: the Compose
@@ -1090,9 +1103,9 @@ server stays up and serves nothing, and only a restart helps.
 ### If the database cannot be opened
 
 Keep traffic closed. Check the PostgreSQL primary, role, client certificate,
-CA bundle, network route and the private deployment marker. Verify the
-expected database and the mounted volume. A missing marker or binding
-mismatch requires investigation. Never run `init-database` to repair it.
+CA bundle, network route and `WARDEN_DEPLOYMENT`. The server refuses a database
+that holds another deployment. Find out which one of the two is wrong.
+Never run `init-database` to repair it: that makes a new, empty deployment.
 Restore the [matching backup](#restoring-an-older-backup) if needed.
 Require a successful health check before admitting clients.
 
@@ -1103,9 +1116,9 @@ allows is stored as JSON. If one is not, it does not start, and the error names 
 request: `what grant <id> allows is not JSON`. Only warden writes these, so the disk, or
 something else that can write the database, changed it, and more of it can be wrong.
 
-1. Stop warden and keep a copy of `/data` as it is now. If nothing explains the damage, treat
-   the host as compromised.
-2. Restore the database and the audit log [from a backup](#restoring-an-older-backup). A
+1. Stop warden and keep a `pg_dump` of the database as it is now. If nothing explains the
+   damage, treat the database as compromised.
+2. Restore the database, which includes the audit log, [from a backup](#restoring-an-older-backup). A
    restored database can hold a grant that you have since revoked: check **Access**.
 3. Without a backup, end what the damaged entry belongs to: the error gives the command,
    `docker compose run --rm warden agent revoke <agent>`. It ends everything that agent holds,
@@ -1134,16 +1147,27 @@ GitHub tokens of every agent until you remove it.
 
 ### Restoring an older backup
 
-Restore the broker database, its matching private volume and approved
-revision together while isolated from clients. Keep the latest audit trail
-separately. Reconcile later revocations, approvals, keys and external effects.
-Verify the audit chain and credential bindings before restoring service.
-Never roll back an entire shared cluster for one app.
+**The audit log goes back with the database, and warden cannot tell.** The restored chain
+verifies, and nothing reports the entries that are missing from it. Grants, rules, agents and
+passkeys that you ended since the backup are live again, and spent uses can be spent again.
+
+1. Stop warden and close traffic. If the current database can still be read, run
+   `warden-server audit export` and keep the file: it has what happened since the backup.
+   Otherwise use the server's log or your last export.
+2. Restore the broker database, and the `WARDEN_CATALOG_REVISION` that belongs to it, while
+   isolated from clients. Never roll back an entire shared cluster for one app. Make sure that
+   no broker still runs against the old copy: the lock that stops a second broker is in the
+   database, so it does not see one on another copy.
+3. Run `warden-server audit verify`. Compare the restored log with the file of step 1, and end
+   again what was ended since: grants, rules, agents and passkeys. Reconcile approvals, keys
+   and external effects.
+4. Verify the credential bindings, then restore service.
 
 ### Upgrades
 
-A release that moves the audit log into PostgreSQL needs an
-[offline import](upgrading.md#the-audit-log-moves-to-postgresql).
+The release after 0.35.0 moves the audit log, the audience and the deployment marker into
+PostgreSQL and the settings. It needs an
+[offline upgrade](upgrading.md#the-audit-log-moves-to-postgresql).
 
 For [0.35.0](upgrading.md#upgrading-to-0350), upgrade the broker and CLI
 together before enabling device launches. A 0.34.0 database needs no
@@ -1322,18 +1346,17 @@ services:
       PGDATABASE: warden
       PGUSER: warden_runtime
       WARDEN_CATALOG_REVISION: "<approved digest>"
-      WARDEN_DB_PATH: /data/warden.marker
-      WARDEN_AUDIENCE_PATH: /data/audience
+      WARDEN_DEPLOYMENT: "<printed by init-database>"
       WARDEN_PUBLIC_URL: https://warden.example.ts.net
       WARDEN_OWNER_LOGIN: owner@example.com
       WARDEN_OP_CONNECT_URL: http://172.31.251.11:8080
       WARDEN_OP_VAULT: Warden
       WARDEN_NOTIFY: homeassistant,ntfy
       WARDEN_RELAY_PUBLIC_ADDR: warden.example.ts.net:2222
-      WARDEN_RELAY_HOST_KEY_PATH: /data/relay_host_ed25519
+      WARDEN_RELAY_HOST_KEY_FILE: /run/secrets/relay_host_ed25519
     env_file: ./warden.env
+    secrets: [relay_host_ed25519]
     volumes:
-      - ./data:/data
       - /run/warden-postgresql:/run/postgresql:ro
     healthcheck:
       test: ["CMD", "/warden-server", "healthcheck"]
@@ -1346,6 +1369,9 @@ services:
 secrets:
   ts-authkey:
     file: ./ts-authkey
+  # Compose keeps the owner and mode of this file: root:65532, mode 0440.
+  relay_host_ed25519:
+    file: ./relay_host_ed25519
 
 networks:
   front:
@@ -1360,12 +1386,25 @@ networks:
       config: [{subnet: 172.31.251.0/24}]
 ```
 
+Make the relay's key, only once. **If an earlier version ran the relay, do not make one**:
+[use its key](upgrading.md#the-audit-log-moves-to-postgresql), or the grants that are pinned to it
+end. These lines keep a key file that exists, and write none if no key could be made:
+
+```sh
+cd /srv/warden
+( key=relay_host_ed25519
+  if sudo test -e "$key"; then echo "$key exists: keep it" >&2; exit 1; fi
+  new=$(docker run --rm ghcr.io/caldrin-dev/warden:<version>@sha256:<digest> relay-key) &&
+    [ -n "$new" ] &&
+    printf '%s\n' "$new" | sudo install -o root -g 65532 -m 0440 /dev/stdin "$key.new" &&
+    sudo mv -n "$key.new" "$key" )
+```
+
 Prepare and start:
 
 ```sh
 cd /srv/warden
 install -d -m 0700 tailscale-state
-install -d -o 65532 -g 65532 -m 0700 data
 docker compose config -q && docker compose up -d
 docker compose exec tailscale tailscale serve status
 ```
@@ -1376,9 +1415,8 @@ The status lists the three ports. Then:
   on 443), agents log in with `https://warden.example.ts.net:8443`, and the
   relay is at `warden.example.ts.net:2222`, which every relay grant tells
   the agent.
-- The relay's host key is created on first use at
-  `/data/relay_host_ed25519` and must stay on the data volume, so that it
-  does not change between restarts. Agents receive it pinned in each grant.
+- `relay-key` prints the key's fingerprint, and `warden-server doctor` shows the one in
+  use. Agents receive the public key pinned in each grant.
 - Each relay target needs its item in the vault (`mode` `relay`, its pinned
   `host_keys` and one credential): see
   [SSH targets](ssh-targets.md#relay-targets).
@@ -1395,6 +1433,40 @@ The status lists the three ports. Then:
   the rules can no longer tell warden's connections from tailscaled's.
 - Further hardening of the Tailscale container (a read-only root
   filesystem, dropped capabilities) has not been tested with this setup.
+
+### Giving warden the relay's host key
+
+`WARDEN_RELAY_HOST_KEY_FILE` names a file that belongs to root or to warden's user, with mode
+0400, or 0440 when warden reads it through its group. warden refuses one that
+[others can read or its group can write](configuration.md#the-relays-host-key), and several
+schedulers make such a file by default. The path may be a symbolic link: the rules are for the
+file it leads to. The image's user and group are 65532. If an earlier version ran the relay,
+[use its key](upgrading.md#the-audit-log-moves-to-postgresql).
+
+- **Compose:** as above. A secret from a file keeps the owner and mode of the file on the host.
+- **Nomad:** a template is `0644` unless you set `perms`, and belongs to the agent's user
+  unless you set `uid`. With the key in a Nomad variable:
+
+    ```hcl
+    template {
+      destination = "secrets/relay_host_ed25519"
+      perms       = "0400"
+      uid         = 65532
+      gid         = 65532
+      data        = "{{ with nomadVar \"nomad/jobs/warden\" }}{{ .relay_host_key }}{{ end }}"
+    }
+    env {
+      WARDEN_RELAY_HOST_KEY_FILE = "/secrets/relay_host_ed25519"
+    }
+    ```
+
+- **Kubernetes:** set `defaultMode: 0440` on the secret volume and `fsGroup: 65532` on the pod.
+  Name the key by its usual path, such as `/run/secrets/relay/relay_host_ed25519`.
+- **systemd:** `LoadCredential=relay-host-key:/etc/warden/credentials/relay-host-key` and
+  `Environment=WARDEN_RELAY_HOST_KEY_FILE=%d/relay-host-key`. The
+  [systemd guide](deployment-systemd.md) does not cover the rest of a relay.
+
+The Nomad and Kubernetes forms have not been tested.
 
 ## 11. Checklist
 
@@ -1418,5 +1490,7 @@ The status lists the three ports. Then:
 - [ ] No container publishes a port; no listener binds to `0.0.0.0`; a LAN
       machine with a route to the container network cannot reach warden.
 - [ ] The image is pinned by a digest whose attestation you verified.
-- [ ] PostgreSQL, the approved revision and `/data` are backed up together with all writers stopped.
-- [ ] The audit log is shipped somewhere the host cannot modify.
+- [ ] PostgreSQL, `WARDEN_DEPLOYMENT` and the approved revision are backed up, before an upgrade
+      with all writers stopped.
+- [ ] The audit log is exported to somewhere neither the host nor the database's
+      administrators can modify.

@@ -13,8 +13,10 @@ use crate::policy::onepassword::parse_host_port;
 use crate::proxy::ProxyLimits;
 use crate::requests::{LinkHosts, RequestLimits};
 use crate::signed::BodyReadTimeout;
+use crate::store::{DEPLOYMENT, Deployment};
 
 mod plain_http;
+mod removed;
 mod sources;
 mod warnings;
 
@@ -118,7 +120,7 @@ pub enum ConfigError {
     /// `WARDEN_NOTIFY` names a channel twice.
     #[error("WARDEN_NOTIFY lists channel {0} twice")]
     DuplicateChannel(&'static str),
-    /// A variable of the removed fixed notifier wiring is set.
+    /// A setting of an earlier version is still set.
     #[error("{var} is no longer supported: {replacement}")]
     Removed {
         /// The removed variable.
@@ -158,9 +160,6 @@ impl fmt::Display for SecretUrl {
         f.write_str("<redacted>")
     }
 }
-
-/// Where the audience file is when `WARDEN_AUDIENCE_PATH` is not set.
-pub const DEFAULT_AUDIENCE_PATH: &str = "/data/audience";
 
 /// Parse a `WARDEN_PUBLIC_URL` value: a bare https origin with a domain
 /// name, since it is the `WebAuthn` relying party and the approval UI is served
@@ -228,9 +227,9 @@ pub struct RelayConfig {
     /// `WARDEN_RELAY_PUBLIC_ADDR`: where agents connect to the relay. Unset
     /// means the relay is off and requests for relay targets are refused.
     pub public_addr: Option<RelayAddress>,
-    /// `WARDEN_RELAY_HOST_KEY_PATH`, default `/data/relay_host_ed25519`:
-    /// the relay's Ed25519 host key, created on first use.
-    pub host_key_path: PathBuf,
+    /// `WARDEN_RELAY_HOST_KEY_FILE`: the file with the relay's Ed25519 host key, which
+    /// warden only reads. Set whenever `public_addr` is.
+    pub host_key_file: Option<PathBuf>,
     /// `WARDEN_RELAY_MAX_SESSIONS`, default 16: relayed sessions open at
     /// once, across all grants.
     pub max_sessions: usize,
@@ -277,16 +276,24 @@ impl BackendSettings {
             Self::Local(_) => LOCAL_BACKEND,
         }
     }
+
+    /// The catalog that a deployment is approved for, if one is configured. The files of the
+    /// local backend count as one.
+    #[must_use]
+    pub fn catalog(&self) -> Option<&str> {
+        match self {
+            Self::OnePassword(settings) => settings.revision.as_deref(),
+            Self::Local(_) => Some("local"),
+        }
+    }
 }
 
 /// Full server configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// `WARDEN_DB_PATH`.
-    pub db_path: PathBuf,
-    /// `WARDEN_AUDIENCE_PATH`, default `/data/audience`: the file holding
-    /// the broker's audience id, created on first start and never changed.
-    pub audience_path: PathBuf,
+    /// `WARDEN_DEPLOYMENT`: the database, and the id that it must hold.
+    pub deployment: Deployment,
+
     /// `WARDEN_API_LISTEN`, default `127.0.0.1:8080`.
     pub api_listen: SocketAddr,
     /// `WARDEN_APPROVAL_LISTEN`, default `127.0.0.1:8081`.
@@ -538,6 +545,91 @@ fn github_request_all(settings: &Settings<'_>) -> Result<bool, ConfigError> {
     }
 }
 
+fn deployment(settings: &Settings<'_>) -> Result<Deployment, ConfigError> {
+    let value = settings
+        .get(DEPLOYMENT)
+        .ok_or(ConfigError::Missing(DEPLOYMENT))?;
+    Deployment::parse(&value).map_err(|reason| ConfigError::Invalid {
+        var: DEPLOYMENT,
+        reason,
+    })
+}
+
+/// Refuse a relay that has no host key to show.
+fn require_relay_key(relay: &RelayConfig) -> Result<(), ConfigError> {
+    if relay.public_addr.is_some() && relay.host_key_file.is_none() {
+        return Err(ConfigError::Invalid {
+            var: "WARDEN_RELAY_HOST_KEY_FILE",
+            reason: "must name the file with the relay's host key while WARDEN_RELAY_PUBLIC_ADDR \
+                     is set. An earlier version made that key, in /data/relay_host_ed25519 \
+                     unless WARDEN_RELAY_HOST_KEY_PATH named another file: use it if there is \
+                     one. Only without one, make a key with `warden-server relay-key`: another \
+                     key changes what agents see of the relay and ends the grants pinned to the \
+                     old one",
+        });
+    }
+    Ok(())
+}
+
+fn connect_settings(
+    settings: &Settings<'_>,
+    allowed_plain_http: &AllowedPlainHttp,
+) -> Result<ConnectSettings, ConfigError> {
+    let url = settings
+        .get(CONNECT_URL)
+        .ok_or(ConfigError::Missing(CONNECT_URL))?;
+    Ok(ConnectSettings {
+        revision: settings.get("WARDEN_CATALOG_REVISION"),
+        url: parse_service_url(CONNECT_URL, &url, allowed_plain_http)?,
+        token: settings
+            .with_secret(CONNECT_TOKEN_VARIABLES.0, |token| SecretString::from(token))
+            .ok_or(ConfigError::Missing(CONNECT_TOKEN_VARIABLES.0))?,
+        vault: settings
+            .get("WARDEN_OP_VAULT")
+            .unwrap_or_else(|| "Warden".to_owned()),
+    })
+}
+
+/// What `warden-server stage-catalog` reads. An installation makes its catalog before its
+/// deployment, and the import of an `SQLite` database prints the deployment only after it
+/// checked the catalog. So this asks for no setting that comes later, and does not refuse
+/// those of an earlier version, whose replacements come later too.
+pub struct CatalogConfig {
+    /// Where the credentials are.
+    pub connect: ConnectSettings,
+    /// `WARDEN_DEPLOYMENT`, once it is set.
+    pub deployment: Option<Deployment>,
+}
+
+impl CatalogConfig {
+    /// Read the settings from the process environment. This reads secret files, so it blocks.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError`] naming the first missing or invalid variable.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let lookup = |var: &str| std::env::var(var).ok();
+        if wants_local_backend(&lookup)? {
+            return Err(ConfigError::Invalid {
+                var: "WARDEN_SECRET_BACKEND",
+                reason: "must not be local: only 1Password Connect has a catalog",
+            });
+        }
+        let settings = Settings::read(&lookup)?;
+        let allowed_plain_http =
+            AllowedPlainHttp::read(settings.get(ALLOW_PLAIN_HTTP).as_deref(), &|var: &str| {
+                settings.is_set(var)
+            })?;
+        Ok(Self {
+            connect: connect_settings(&settings, &allowed_plain_http)?,
+            deployment: settings
+                .get(DEPLOYMENT)
+                .map(|_| deployment(&settings))
+                .transpose()?,
+        })
+    }
+}
+
 impl Config {
     /// Read the configuration from the process environment.
     ///
@@ -559,6 +651,7 @@ impl Config {
     /// [`ConfigError`] naming the first missing or invalid variable.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         // First, so that a refused combination reads no secret file.
+        removed::refuse(&lookup)?;
         let local_backend = wants_local_backend(&lookup)?;
         let settings = Settings::read(&lookup)?;
         let get = |var: &'static str| settings.get(var);
@@ -585,14 +678,7 @@ impl Config {
                 secrets_dir: local_path(LOCAL_SECRETS_DIR, &required(LOCAL_SECRETS_DIR)?)?,
             })
         } else {
-            BackendSettings::OnePassword(ConnectSettings {
-                revision: get("WARDEN_CATALOG_REVISION"),
-                url: parse_service_url(CONNECT_URL, &required(CONNECT_URL)?, &allowed_plain_http)?,
-                token: settings
-                    .with_secret(CONNECT_TOKEN_VARIABLES.0, |token| SecretString::from(token))
-                    .ok_or(ConfigError::Missing(CONNECT_TOKEN_VARIABLES.0))?,
-                vault: get("WARDEN_OP_VAULT").unwrap_or_else(|| "Warden".to_owned()),
-            })
+            BackendSettings::OnePassword(connect_settings(&settings, &allowed_plain_http)?)
         };
         let notify = parse_channels(&settings, &allowed_plain_http)?;
 
@@ -622,9 +708,7 @@ impl Config {
             public_addr: get("WARDEN_RELAY_PUBLIC_ADDR")
                 .map(|v| parse_relay_address(&v))
                 .transpose()?,
-            host_key_path: get("WARDEN_RELAY_HOST_KEY_PATH")
-                .unwrap_or_else(|| "/data/relay_host_ed25519".to_owned())
-                .into(),
+            host_key_file: get("WARDEN_RELAY_HOST_KEY_FILE").map(PathBuf::from),
             max_sessions: match get("WARDEN_RELAY_MAX_SESSIONS") {
                 None => 16,
                 Some(raw) => raw
@@ -638,12 +722,10 @@ impl Config {
                     })?,
             },
         };
+        require_relay_key(&relay)?;
 
         Ok(Self {
-            db_path: required("WARDEN_DB_PATH")?.into(),
-            audience_path: get("WARDEN_AUDIENCE_PATH")
-                .unwrap_or_else(|| DEFAULT_AUDIENCE_PATH.to_owned())
-                .into(),
+            deployment: deployment(&settings)?,
             api_listen: addr("WARDEN_API_LISTEN", "127.0.0.1:8080")?,
             approval_listen: addr("WARDEN_APPROVAL_LISTEN", "127.0.0.1:8081")?,
             public_url,

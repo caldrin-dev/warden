@@ -33,7 +33,6 @@ class ManagedPostgres(unittest.TestCase):
             PGSSLROOTCERT=str(root / "ca.pem"),
             PGSSLCERT=str(root / "test.pem"),
             PGSSLKEY=str(root / "test.key"),
-            WARDEN_DB_PATH=str(root / "marker"),
         )
 
         def run(*args):
@@ -138,10 +137,15 @@ class ManagedPostgres(unittest.TestCase):
             {"PGSSLROOTCERT": ""},
         ):
             with self.subTest(changes=changes):
-                self.assertNotEqual(initialize(**changes).returncode, 0)
-                self.assertFalse((root / "marker").exists())
+                refused = initialize(**changes)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(refused.stdout, b"")
+
         result = initialize()
         self.assertEqual(result.returncode, 0, result.stderr)
+        name, _, setting = result.stdout.decode().strip().partition("=")
+        self.assertEqual(name, "WARDEN_DEPLOYMENT")
+        env[name] = setting
         run(binary, "agent", "list")
         from unittest.mock import patch
 
@@ -151,7 +155,7 @@ class ManagedPostgres(unittest.TestCase):
             self.addCleanup(case.doCleanups)
             case.setUp()
             os.environ["PGSSLMODE"] = "disable"
-            self.assertEqual(migrate_postgres.run(case.path, False)["requests"], 1)
+            self.assertEqual(migrate_postgres.run(case.path, False)[0]["requests"], 1)
             os.environ["PGHOST"] = "127.0.0.1"
             with self.assertRaises(psycopg.OperationalError):
                 migrate_postgres.run(case.path, False)

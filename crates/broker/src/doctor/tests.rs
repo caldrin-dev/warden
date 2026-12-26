@@ -2,9 +2,8 @@
 //! [`Environment`]: no network, no phone, no file system, no clock.
 
 use std::collections::HashMap;
-use std::io;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -13,8 +12,8 @@ use warden_broker_proto::doctor::{
 };
 
 use super::{
-    Asked, AuditLogProbe, Environment, GithubAccess, ListenerProbe, PasskeyProbe, PathFacts,
-    examine, invalid_config_report,
+    Asked, AuditLogProbe, Environment, GithubAccess, ListenerProbe, PasskeyProbe, examine,
+    invalid_config_report,
 };
 use crate::config::{Config, ConfigError};
 use crate::notify::{ChannelSettings, Doorbell, NotifyError};
@@ -22,15 +21,21 @@ use crate::policy::{
     CaProbe, CommitSigningProbe, GithubAppProbe, ItemsProbe, LocalProbe, ReleaseAppProbe,
     ReleaseSigningProbe, VaultProbe,
 };
+use crate::relay::host_key::HostKeyError;
+use crate::store::Deployment;
 
-mod data_files;
 mod github_flag;
+mod relay_key;
 mod release;
 
 const TOKEN: &str = "connect-token-do-not-leak-0123456789";
 const WEBHOOK_ID: &str = "webhook-id-do-not-leak-0123456789";
 const NTFY_TOKEN: &str = "ntfy-token-do-not-leak-0123456789";
-const EUID: u32 = 1000;
+/// The relay, on.
+const RELAY: [(&str, &str); 2] = [
+    ("WARDEN_RELAY_PUBLIC_ADDR", "relay.example:2222"),
+    ("WARDEN_RELAY_HOST_KEY_FILE", "/run/secrets/relay-key"),
+];
 
 const SEND: Asked = Asked {
     send_test_notification: true,
@@ -45,7 +50,10 @@ const CHECK_GITHUB: Asked = Asked {
 fn config(extra: &[(&str, &str)]) -> Config {
     let webhook = format!("https://ha.example/api/webhook/{WEBHOOK_ID}");
     let mut vars: HashMap<String, String> = [
-        ("WARDEN_DB_PATH", "/data/warden.db"),
+        (
+            "WARDEN_DEPLOYMENT",
+            "warden:40ad20029e94984d193159667b296d8a",
+        ),
         ("WARDEN_PUBLIC_URL", "https://warden.example.ts.net"),
         ("WARDEN_OWNER_LOGIN", "owner@example.com"),
         ("WARDEN_OP_CONNECT_URL", "http://172.31.251.11:8080"),
@@ -76,8 +84,7 @@ struct Fake {
     passkeys: PasskeyProbe,
     waiting: Result<i64, String>,
     listener: ListenerProbe,
-    paths: HashMap<PathBuf, io::ErrorKind>,
-    facts: PathFacts,
+    relay_host_key: fn() -> Result<String, HostKeyError>,
     rung: Mutex<Vec<(String, Doorbell)>>,
     asked_for_ca: Mutex<bool>,
     github_app: GithubAppProbe,
@@ -99,13 +106,7 @@ impl Fake {
             passkeys: PasskeyProbe::Enrolled(1),
             waiting: Ok(0),
             listener: ListenerProbe::Accepted,
-            paths: HashMap::new(),
-            facts: PathFacts {
-                is_dir: true,
-                is_file: true,
-                uid: EUID,
-                mode: 0o600,
-            },
+            relay_host_key: || Ok("SHA256:relay".to_owned()),
             rung: Mutex::new(Vec::new()),
             asked_for_ca: Mutex::new(false),
             github_app: GithubAppProbe::NotConfigured,
@@ -170,15 +171,15 @@ impl Environment for Fake {
         (self.ring)(name)
     }
 
-    async fn passkeys(&self, _db: &Path) -> PasskeyProbe {
+    async fn passkeys(&self, _db: &Deployment) -> PasskeyProbe {
         self.passkeys.clone()
     }
 
-    async fn waiting_entries(&self, _db: &Path) -> Result<i64, String> {
+    async fn waiting_entries(&self, _db: &Deployment) -> Result<i64, String> {
         self.waiting.clone()
     }
 
-    async fn audit_log(&self, _db: &Path) -> AuditLogProbe {
+    async fn audit_log(&self, _db: &Deployment) -> AuditLogProbe {
         AuditLogProbe::Whole
     }
 
@@ -186,15 +187,8 @@ impl Environment for Fake {
         self.listener.clone()
     }
 
-    async fn path_facts(&self, path: &Path) -> io::Result<PathFacts> {
-        match self.paths.get(path) {
-            Some(kind) => Err(io::Error::from(*kind)),
-            None => Ok(self.facts),
-        }
-    }
-
-    fn euid(&self) -> u32 {
-        EUID
+    async fn relay_host_key(&self, _path: &Path) -> Result<String, HostKeyError> {
+        (self.relay_host_key)()
     }
 }
 
@@ -353,7 +347,7 @@ fn an_invalid_configuration_names_the_setting_and_its_documentation() {
 }
 
 /// Each check that a valid configuration runs is listed as not run, by its own name
-/// or by the first part of it (`data` for `data.directory`).
+/// or by the first part of it (`listener` for `listener.relay`).
 #[tokio::test]
 async fn an_invalid_configuration_lists_every_check_that_did_not_run() {
     let invalid = invalid_config_report(&ConfigError::Missing("WARDEN_OWNER_LOGIN"));
@@ -363,7 +357,7 @@ async fn an_invalid_configuration_lists_every_check_that_did_not_run() {
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
         })
     };
-    let onepassword = config(&[("WARDEN_RELAY_LISTEN", "127.0.0.1:2222")]);
+    let onepassword = config(&RELAY);
     let local = config(&[
         ("WARDEN_SECRET_BACKEND", "local"),
         ("WARDEN_LOCAL_POLICY_FILE", "/etc/warden/policy.toml"),
@@ -589,107 +583,17 @@ async fn a_listener_on_every_interface_fails_even_if_it_answers() {
 async fn the_relay_is_checked_only_when_it_is_on() {
     let report = run(&Fake::healthy()).await;
     assert!(!report.checks.iter().any(|c| c.name.contains("relay")));
-    let on = config(&[("WARDEN_RELAY_PUBLIC_ADDR", "relay.example:2222")]);
+    let on = config(&RELAY);
     let report = examine(&on, &Fake::healthy(), Asked::default()).await;
     assert_eq!(status(&report, "listener.relay"), Status::Pass);
-    assert_eq!(status(&report, "data.relay-host-key"), Status::Pass);
+    assert_eq!(status(&report, "relay.host-key"), Status::Pass);
 }
 
 #[tokio::test]
-async fn data_paths_with_the_wrong_owner_or_mode_fail() {
-    let base = Fake::healthy().facts;
-    let cases = [
-        (
-            PathFacts {
-                uid: EUID + 1,
-                ..base
-            },
-            "data.database",
-        ),
-        (
-            PathFacts {
-                mode: 0o664,
-                ..base
-            },
-            "data.database",
-        ),
-        (
-            PathFacts {
-                mode: 0o666,
-                ..base
-            },
-            "data.audience",
-        ),
-        (
-            PathFacts {
-                mode: 0o620,
-                ..base
-            },
-            "data.audience",
-        ),
-        (
-            PathFacts {
-                mode: 0o750,
-                ..base
-            },
-            "data.directory",
-        ),
-        (
-            PathFacts {
-                is_file: false,
-                ..base
-            },
-            "data.database",
-        ),
-        (
-            PathFacts {
-                is_dir: false,
-                ..base
-            },
-            "data.directory",
-        ),
-    ];
-    for (facts, name) in cases {
-        let fake = Fake {
-            facts,
-            ..Fake::healthy()
-        };
-        let report = run(&fake).await;
-        assert_eq!(status(&report, name), Status::Fail, "{facts:?}");
-    }
-}
-
-#[tokio::test]
-async fn a_separate_directory_fails_only_if_someone_else_can_replace_its_files() {
-    const NAME: &str = "data.audience-directory";
-    let apart = config(&[("WARDEN_AUDIENCE_PATH", "/var/lib/warden/audience")]);
-    for (uid, mode, expected) in [
-        (EUID, 0o700, Status::Pass),
-        (0, 0o755, Status::Pass),
-        (EUID, 0o775, Status::Fail),
-        (EUID, 0o1777, Status::Fail),
-        (EUID + 1, 0o700, Status::Fail),
-    ] {
-        let fake = Fake {
-            facts: PathFacts {
-                uid,
-                mode,
-                ..Fake::healthy().facts
-            },
-            ..Fake::healthy()
-        };
-        let report = examine(&apart, &fake, Asked::default()).await;
-        assert_eq!(status(&report, NAME), expected, "mode {mode:o}");
-    }
-    let together = run(&Fake::healthy()).await;
-    assert!(!together.checks.iter().any(|c| c.name == NAME));
-}
-
-#[tokio::test]
-async fn the_item_and_directory_checks_are_each_reported_once() {
-    let apart = config(&[("WARDEN_AUDIENCE_PATH", "/var/lib/warden/audience")]);
+async fn the_item_and_relay_key_checks_are_each_reported_once() {
+    let apart = config(&RELAY);
     let report = examine(&apart, &Fake::healthy(), Asked::default()).await;
-    for name in ["connect.items", "data.directory", "data.audience-directory"] {
+    for name in ["connect.items", "relay.host-key"] {
         let reported = report.checks.iter().filter(|c| c.name == name).count();
         assert_eq!(reported, 1, "{name}");
     }

@@ -1,0 +1,55 @@
+//! Databases for tests. A test names one by a path: a file there holds the deployment, so that
+//! a second broker, or the real binary, can be started on the same database.
+
+use std::path::Path;
+
+use anyhow::Result;
+use sqlx::PgPool;
+
+use super::{Deployment, open_existing};
+
+/// Initialize a database and write its deployment to `path`.
+///
+/// # Errors
+/// The database cannot be initialized, or the file cannot be written.
+pub async fn initialize(path: &Path) -> Result<PgPool> {
+    // No broker ran on a new database, so what a test does to it waits for none to end.
+    #[cfg(feature = "testkit")]
+    std::mem::forget(crate::lease::SETTLE_MS.lower(0));
+    let (pool, deployment) = super::initialize().await?;
+    tokio::fs::write(path, deployment.to_string()).await?;
+    Ok(pool)
+}
+
+/// Open the database that `path` names, initialized if there is no file.
+///
+/// # Errors
+/// As [`initialize`] and [`open_existing`].
+pub async fn open(path: &Path) -> Result<PgPool> {
+    if path.try_exists()? {
+        open_existing(&deployment(path)).await
+    } else {
+        initialize(path).await
+    }
+}
+
+/// The value of `WARDEN_DEPLOYMENT` for a program that uses the database `path` names.
+///
+/// # Panics
+/// As [`deployment`].
+#[must_use]
+pub fn setting(path: impl AsRef<Path>) -> String {
+    deployment(path).to_string()
+}
+
+/// The deployment that `path` names, or without a file one that no database has.
+///
+/// # Panics
+/// If the file holds something else.
+#[must_use]
+pub fn deployment(path: impl AsRef<Path>) -> Deployment {
+    std::fs::read_to_string(path).map_or_else(
+        |_| Deployment::random(),
+        |value| Deployment::parse(&value).expect("a test's deployment"),
+    )
+}

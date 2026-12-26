@@ -87,7 +87,7 @@ changelog entry names:
   the new version and digest**: pulling or restarting is not enough. Change it
   everywhere you use the image, then follow the
   [upgrade steps](docs/deployment.md#upgrades). Migrations are one-way, so back
-  up `/data` first.
+  up the database first.
 - **systemd service.** Build the new release tag from source and install it, as
   described in [docs/deployment-systemd.md](docs/deployment-systemd.md), with the
   same backup first.

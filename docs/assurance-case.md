@@ -185,8 +185,8 @@ The Saltzer and Schroeder principles, with how each applies, and where warden
 falls short.
 
 - **Economy of mechanism.** One broker, and PostgreSQL for its state and its audit log, a
-  table to which the service role can only add. Outside it are three small files: the
-  deployment marker, the audience and the relay host key. No plugin system. The approval UI is server-rendered with one script. A separate
+  table to which the service role can only add. warden writes no local file. The cost is
+  that nothing outside the database witnesses the log (R7). No plugin system. The approval UI is server-rendered with one script. A separate
   question is size: the relay and its dependencies are the largest part of the
   attack surface, and it can be left off (`WARDEN_RELAY_PUBLIC_ADDR` unset).
 - **Fail-safe defaults.** Access is denied unless a grant says otherwise, and:
@@ -392,7 +392,7 @@ the signed data to `p256`, and the CLI has its own small `ssh-agent` client
 | Approval tokens | 256 random bits; stored as SHA-256 | 256 bits | `getrandom`, `sha2` | `approval_token` in [`requests.rs`](../crates/broker/src/requests.rs) |
 | Bearer keys | 256 random bits; stored as SHA-256 | 256 bits | `getrandom`, `sha2` | `AgentKey::generate` in [`agents.rs`](../crates/broker/src/agents.rs) |
 | Enrollment codes | 60 random bits; stored as SHA-256; single use, 10 minutes | 60 bits, online only | `getrandom`, `sha2` | `create_enrollment_code` in [`approval/passkeys.rs`](../crates/broker/src/approval/passkeys.rs) |
-| Ids, nonces, audience | 128 random bits | 128 bits | `getrandom` | `Id::random` in [`proto/src/lib.rs`](../crates/proto/src/lib.rs); [`audience.rs`](../crates/broker/src/audience.rs) |
+| Ids, nonces, audience | 128 random bits | 128 bits | `getrandom` | `Id::random` in [`proto/src/lib.rs`](../crates/proto/src/lib.rs); `Audience::random` in [`proto/src/signing.rs`](../crates/proto/src/signing.rs) |
 | Audit chain, destination digest | SHA-256, unkeyed | detects changes only | `sha2` | `compute_hash` in [`audit.rs`](../crates/broker/src/audit.rs) |
 
 Plain SHA-256 is right for tokens and keys here because they are long and random,
@@ -492,10 +492,10 @@ a live deployment**. Try one before you need it.
 | **Key-signed agent's key** | The agent's machine; the broker holds the public half | Make a new key, then `warden-server agent set-key <name> '<line>'`. | The old key stops at once, even with the server running: the key is read for every request. Grants stay. Keys already enrolled by any agent, revoked or not, are refused. |
 | **Bearer agent key** | The agent's machine; the broker holds a hash | There is no command to replace it. Better: move to a signing key with `agent set-key`. Otherwise `agent revoke <name>` and `agent add` under a **new** name, as a revoked name stays taken. | `set-key` deletes the bearer key at once. `revoke` also ends the agent's requests and grants. |
 | **Ephemeral key, certificate** | The agent's per-grant `ssh-agent` | Nothing to do: a new one for each request. | No new login after the window. A login already open continues. |
-| **Relay host key** | The file at `WARDEN_RELAY_HOST_KEY_PATH` | Stop warden, move the file away, start warden: it makes a new one. | Each relay grant stores the old public key, so its logins are refused by the agent's `ssh` until it asks again. Revoke those grants first. |
+| **Relay host key** | Your secret store, as the file `WARDEN_RELAY_HOST_KEY_FILE` names | Store the output of `warden-server relay-key` in its place, then restart. | Each relay grant stores the old public key, so its logins are refused by the agent's `ssh` until it asks again. Revoke those grants first. |
 | **Passkey** | The owner's authenticator; the broker holds the public key | `warden-server enroll` to add the new one, `warden-server passkey remove <id>` to remove the old one. | Takes effect at once. |
 | **Passkey's relying party** | `WARDEN_PUBLIC_URL` | Changing the host invalidates every passkey: enroll again. | |
-| **Audience** | The file at `WARDEN_AUDIENCE_PATH` | Not a credential, and it is not meant to change. Replacing it makes every key-signed agent log in again. | |
+| **Audience** | The database, in `broker_identity` | Not a credential, and it is not meant to change. A new one makes every key-signed agent log in again. | |
 
 ### The SSH CA key
 

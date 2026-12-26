@@ -7,8 +7,6 @@ use sqlx::SqlitePool;
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
-use crate::private_files::{self, PrivateFileError};
-
 mod together;
 
 /// Every migration, in order.
@@ -20,15 +18,27 @@ const LATER_VERSION: &str = "a later version of warden has used this database: r
                              upgrade";
 
 /// Open (creating if missing) the database at `path` in WAL mode with foreign
-/// keys enforced, and apply all pending migrations. The database and the files
-/// `SQLite` keeps next to it are private to this process's user.
+/// keys enforced, and apply all pending migrations.
 ///
 /// # Errors
 ///
-/// Fails if the database cannot be made private or opened, or a migration
+/// Fails if the database cannot be opened, or a migration
 /// cannot be applied.
 async fn open(path: &Path) -> Result<SqlitePool> {
-    open_prepared(path, private_files::prepare_database).await
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .foreign_keys(true);
+    let pool = together::connect(|| SqlitePool::connect_with(options.clone()))
+        .await
+        .with_context(|| format!("opening database {}", path.display()))?;
+    together::migrate(&MIGRATIONS, &pool).await.map_err(|e| {
+        let later = matches!(e, MigrateError::VersionMissing(_));
+        let e = anyhow::Error::new(e).context("applying database migrations");
+        if later { e.context(LATER_VERSION) } else { e }
+    })?;
+    Ok(pool)
 }
 
 /// Whether the database that [`open`] could not open for the reason `e` may open later
@@ -36,12 +46,6 @@ async fn open(path: &Path) -> Result<SqlitePool> {
 /// the file is unlocked, readable or replaced. A migration that failed for such a reason
 /// was rolled back.
 pub(crate) fn may_open_later(e: &anyhow::Error) -> bool {
-    if let Some(e) = e.downcast_ref::<PrivateFileError>() {
-        return !matches!(
-            e,
-            PrivateFileError::SymbolicLink { .. } | PrivateFileError::NotRegular { .. }
-        );
-    }
     let e = match e.downcast_ref::<MigrateError>() {
         Some(MigrateError::Execute(e) | MigrateError::ExecuteMigration(e, _)) => Some(e),
         // Such as the database of a later version.
@@ -64,31 +68,6 @@ pub(crate) fn may_open_later(e: &anyhow::Error) -> bool {
 fn sqlite_error_kind(e: &sqlx::Error) -> Option<i32> {
     let code = e.as_database_error()?.code()?.parse::<i32>().ok()?;
     Some(code & 0xff)
-}
-
-async fn open_prepared(
-    path: &Path,
-    prepare: fn(&Path) -> Result<(), PrivateFileError>,
-) -> Result<SqlitePool> {
-    let owned = path.to_owned();
-    tokio::task::spawn_blocking(move || prepare(&owned))
-        .await
-        .context("preparing the database file")??;
-    let options = SqliteConnectOptions::new()
-        .filename(path)
-        // The file is there, unless it was moved away since.
-        .create_if_missing(false)
-        .journal_mode(SqliteJournalMode::Wal)
-        .foreign_keys(true);
-    let pool = together::connect(|| SqlitePool::connect_with(options.clone()))
-        .await
-        .with_context(|| format!("opening database {}", path.display()))?;
-    together::migrate(&MIGRATIONS, &pool).await.map_err(|e| {
-        let later = matches!(e, MigrateError::VersionMissing(_));
-        let e = anyhow::Error::new(e).context("applying database migrations");
-        if later { e.context(LATER_VERSION) } else { e }
-    })?;
-    Ok(pool)
 }
 
 pub(crate) async fn has_table(pool: &SqlitePool, name: &str) -> Result<bool, sqlx::Error> {

@@ -1,6 +1,5 @@
 """Exercise the built server with synthetic Connect data and an isolated PostgreSQL socket."""
 
-import fcntl
 import json
 import os
 import subprocess
@@ -171,13 +170,10 @@ class Catalog(unittest.TestCase):
             "PGDATABASE": database,
             "PGPORT": str(admin.info.port),
             "PGUSER": admin.info.user,
-            "WARDEN_DB_PATH": "/unused",
-            "WARDEN_OWNER_LOGIN": "owner@example.com",
-            "WARDEN_PUBLIC_URL": "https://warden.example.com",
             "WARDEN_OP_CONNECT_URL": f"http://127.0.0.1:{port}",
             "WARDEN_OP_CONNECT_TOKEN": "synthetic-connect",
-            "WARDEN_NOTIFY": "ntfy",
-            "WARDEN_NOTIFY_NTFY_URL": "https://ntfy.example.com/topic",
+            # A build for tests does not wait for an earlier broker to end.
+            "TESTKIT_SETTLE_SOONER": "1",
         }
         with psycopg.connect(dbname=database, autocommit=True) as pg:
             self.assertIsNone(
@@ -274,21 +270,24 @@ class Catalog(unittest.TestCase):
             del policy["credential"]
             policy["methods"] = "GET"
             file.write_text(json.dumps(proposal))
-            marker = Path(folder.name) / "deployment"
-            env["WARDEN_DB_PATH"] = str(marker)
-            marker.write_text("warden:" + "b" * 32)
+
             pg.execute("CREATE SCHEMA warden; SET search_path=warden,pg_catalog")
-            pg.execute(
-                (
-                    Path(__file__).resolve().parents[1]
-                    / "crates/broker/postgres/0001_state.sql"
-                ).read_text()
-            )
+            steps = Path(__file__).resolve().parents[1] / "crates/broker/postgres"
+            pg.execute((steps / "0001_state.sql").read_text())
             pg.execute(
                 "INSERT INTO broker_identity VALUES (1,%s,%s,%s)",
                 ("b" * 32, "a" * 32, revision),
             )
             args = ("--from", file, "--replace", revision)
+            # A change needs the deployment, and once it is named every mode checks it.
+            self.assertNotEqual(invoke(*args).returncode, 0)
+            env["WARDEN_DEPLOYMENT"] = "warden:" + "c" * 32
+            for mode in [("--verify", revision), ("--from", file), args]:
+                refused = invoke(*mode)
+                self.assertNotEqual(refused.returncode, 0, mode)
+                self.assertIn("belongs to another deployment", refused.stderr)
+            env["WARDEN_DEPLOYMENT"] = "warden:" + "b" * 32
+            self.assertEqual(invoke("--verify", revision).returncode, 0)
             file.write_text(
                 file.read_text().replace('"methods":', '"methods":"POST","methods":')
             )
@@ -297,9 +296,7 @@ class Catalog(unittest.TestCase):
             pg.execute("SELECT pg_advisory_lock(hashtextextended(current_schema(),1))")
             self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
             pg.execute("SELECT pg_advisory_unlock_all()")
-            with marker.open("rb") as locked:
-                fcntl.flock(locked, fcntl.LOCK_EX)
-                self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
+
             pg.execute(
                 "INSERT INTO agents(name,key_hash,created_at) VALUES('agent','h',1)"
             )
@@ -325,6 +322,14 @@ class Catalog(unittest.TestCase):
             server.mode = "replaced"
             self.assertNotEqual(invoke("--verify", revision).returncode, 0)
             server.mode = "clean"
+            # Until here the state was as 0.35.0 leaves it, and now it is upgraded.
+            pg.execute((steps / "0008_audit_entries.sql").read_text())
+            self.assertEqual(invoke("--verify", revision).returncode, 0)
+            pg.execute((steps / "0009_audit_cutover.sql").read_text())
+            self.assertEqual(
+                pg.execute("SELECT version FROM broker_identity").fetchall(), [(2,)]
+            )
+            self.assertEqual(invoke("--verify", revision).returncode, 0)
             revision = self.extend(server, pg, env, invoke, revision, file, proposal)
             pg.execute(
                 """UPDATE warden_catalog.entries SET policy = policy || '{"methods":"POST"}'::jsonb"""
@@ -333,10 +338,8 @@ class Catalog(unittest.TestCase):
 
     def extend(self, server, pg, env, invoke, revision, file, proposal):
         # warden-2s62: one isolated management identity, no authority churn.
-        audience = file.with_name("audience")
-        audience.write_text("a" * 32)
-        audience.chmod(0o600)
-        env.update(WARDEN_CATALOG_REVISION=revision, WARDEN_AUDIENCE_PATH=str(audience))
+
+        env.update(WARDEN_CATALOG_REVISION=revision)
         pg.execute("UPDATE automatic_rules SET state='enabled'")
         pg.execute("""INSERT INTO requests(id,agent,fingerprint,dedupe_key,body,approval_token_hash,status,created_at,expires_at)
             VALUES('request','agent','f','d','{}','t','approved',1,4102444800)""")
@@ -418,9 +421,10 @@ class Catalog(unittest.TestCase):
         env["WARDEN_CATALOG_REVISION"] = "f" * 64
         self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
         env["WARDEN_CATALOG_REVISION"] = revision
-        audience.write_text("c" * 32)
+
+        env["WARDEN_DEPLOYMENT"] = "warden:" + "c" * 32
         self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
-        audience.write_text("a" * 32)
+        env["WARDEN_DEPLOYMENT"] = "warden:" + "b" * 32
         server.mode = "drift"
         self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
         self.assertEqual(state(), original)

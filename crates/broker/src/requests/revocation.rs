@@ -12,7 +12,6 @@
 //! log and removed from the table in one transaction, so it is there once, whatever stops
 //! that. The grants page warns the owner for as long as any is waiting.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +24,7 @@ use crate::audit::{AuditError, AuditEvent, AuditLog, Keep, Log, NotWritten, comm
 use crate::background::Background;
 use crate::json_fault::JsonFault;
 use crate::notify::Doorbell;
-use crate::store;
+use crate::store::{self, Deployment};
 
 /// Longest a change waits for its entries to be written.
 pub(crate) const WRITE_WAIT: Duration = Duration::from_secs(2);
@@ -228,13 +227,18 @@ fn read_back(id: i64, event: &str) -> Result<AuditEvent, String> {
     })
 }
 
-/// How many audit entries are waiting in the database file `db`, read without
+/// How many audit entries are waiting in the database of `db`, read without
 /// changing it. A database from before this table has none.
 ///
 /// # Errors
 /// Why the database could not be read.
-pub async fn count_waiting_read_only(db: &Path) -> Result<i64, String> {
-    let pool = store::open_read_only(db).await.map_err(|e| e.to_string())?;
+pub async fn count_waiting_read_only(db: &Deployment) -> Result<i64, String> {
+    let pool = match store::open_read_only(db).await {
+        Ok(pool) => pool,
+        // Nothing waits in a database that is not there.
+        Err(e) if store::is_missing(&e) => return Ok(0),
+        Err(e) => return Err(e.to_string()),
+    };
     let count = match store::has_table(&pool, "unwritten_audit").await {
         Ok(true) => sqlx::query_scalar("SELECT COUNT(*) FROM unwritten_audit")
             .fetch_one(&pool)

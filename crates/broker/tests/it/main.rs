@@ -43,6 +43,8 @@ mod delegate_auth;
 #[cfg(test)]
 mod delegate_cli;
 #[cfg(test)]
+mod deployment_setting;
+#[cfg(test)]
 mod doc_client;
 #[cfg(test)]
 mod doctor;
@@ -93,8 +95,6 @@ mod policy;
 #[cfg(test)]
 mod policy_refusals;
 #[cfg(test)]
-mod private_files;
-#[cfg(test)]
 mod proxy;
 #[cfg(test)]
 mod proxy_ended_calls;
@@ -106,6 +106,8 @@ mod proxy_ended_calls;
 mod recorded_together;
 #[cfg(test)]
 mod relay;
+#[cfg(test)]
+mod relay_key;
 #[cfg(test)]
 mod release;
 #[cfg(test)]

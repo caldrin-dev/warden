@@ -3,8 +3,9 @@
 **Crossing the PostgreSQL boundary requires an offline migration.** Follow
 [the migration procedure](postgres.md) before launching this broker.
 The SQLite backup and rollback instructions below apply only to earlier
-versions. After the new broker writes, restore PostgreSQL and its matching
-private volume together. Never restart an older broker against stale grants.
+versions. After the new broker writes, going back means restoring the backup of
+PostgreSQL, with the private volume that versions up to 0.35.0 keep beside it.
+Never restart an older broker against stale grants.
 
 **Only the latest release gets fixes, including security fixes.** warden does
 not maintain older versions: the way to get a fix is to upgrade. See the
@@ -16,36 +17,396 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## The audit log moves to PostgreSQL
 
-The release after 0.35.0 keeps the audit log in the table `audit_entries`, not in a file.
-Schedule downtime. From 0.34.0 or 0.35.0:
+**The release after 0.35.0 keeps no local files.** The audit log and the audience are in
+PostgreSQL, the deployment marker becomes a setting, and the relay's host key becomes a
+secret that you provide. Schedule downtime. These are all the steps from 0.34.0 or 0.35.0.
+From an older version, first follow [its section](#upgrading-to-0340).
 
-1. Stop the broker and all other writers. Back up PostgreSQL and the volume together. Run
-   the old `warden-server audit verify`, and note the number of entries and the last hash.
-2. As the schema owner, apply migration 0008 and its grants, as
-   [Audit log](postgres.md#audit-log) says.
-3. Still as the schema owner, with the new release, run
-   `warden-server audit import FILE`, where `FILE` is the old log. It runs in one
-   transaction. It refuses a table that has entries, a file that does not verify, and a file
-   without the last entry the database recorded. It also refuses to run beside a broker. It
-   does not change the file. The count and hash it prints must match step 1. Entries that
-   waited in the database stay there, and the new broker writes them after the imported ones,
-   with a note that they are late. If the old broker stopped between writing such an entry
-   and clearing it, the log then has the entry twice, the second time as late. That is
-   harmless.
-4. As the schema owner, apply [migration 0009](postgres.md#migration-0009) once. It
-   refuses to run until the import is done. If it refuses after that, the log was cut or
-   changed: the same section says what to do.
-5. Remove `WARDEN_AUDIT_PATH` from the configuration.
-6. Start the broker with traffic closed. Run `warden-server doctor`, then open traffic.
+| Old setting | Its file | Now |
+|---|---|---|
+| `WARDEN_DB_PATH` | The deployment marker | `WARDEN_DEPLOYMENT`, set to the file's content |
+| `WARDEN_AUDIT_PATH` | The audit log | The table `audit_entries` |
+| `WARDEN_AUDIENCE_PATH` | The audience | `broker_identity.audience`, where it already is |
+| `WARDEN_RELAY_HOST_KEY_PATH` | The relay's host key | `WARDEN_RELAY_HOST_KEY_FILE`, a secret file |
 
-Until 0008 and 0009 are applied, the new broker does not start, and says which file is
-missing. So do the commands that give access or change it, and `passkey remove` while 0008
-is missing. `warden-server agent revoke` and `delegate revoke` still end access: their entry
-waits in the database, [as Migration 0009 says](postgres.md#migration-0009). Keep the old file
-read-only until you no longer need to roll back. To roll back before the first start of
-the new broker, restore the old configuration and the backup. After it, restore the
-PostgreSQL backup and the volume together. An earlier release cannot use a database that
-has migration 0009, so going back always means restoring that backup.
+**The last two had a default.** If your settings do not have them, the audience is in
+`/data/audience`, and with the relay on its key is in `/data/relay_host_ed25519`. No setting
+then reminds you of that key. Reuse it, as step 7 says: a new one changes the relay's host key
+and ends the grants that are pinned to the old one.
+
+Read [what this changes for the audit log](threat-model.md#what-the-audit-log-can-miss)
+first: a database administrator can then rewrite the whole log.
+
+The steps use the paths of the Docker example, and have a second form for systemd where it
+differs. `warden.env` and `compose.yaml` stand for wherever your settings are. Work in one
+shell, in the directory of your Compose file. If you open a new shell, set these again.
+
+**Before you stop anything**, name your installation. Take the values from your settings, not
+from this example:
+
+```sh
+cd /srv/warden
+export PGHOST=/run/warden-postgresql
+export PGDATABASE=<PGDATABASE of your settings>
+export PGUSER=<schema owner>
+runtime=<PGUSER of your settings, the service role>
+data=/srv/warden/data
+marker=$data/warden.marker
+log=$data/audit.jsonl
+audience=$data/audience
+backup=/backup/warden-before
+image=ghcr.io/caldrin-dev/warden:<new version>@sha256:<digest>
+```
+
+`data` is the host's directory of the old volume, and `marker`, `log` and `audience` are the
+files that `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` and `WARDEN_AUDIENCE_PATH` name in it. With
+systemd, `data` is `/var/lib/warden` and the marker is `$data/warden.db`. For a database over
+the network, also export the [TLS settings](postgres.md#isolation-and-provisioning).
+
+[Verify the new image](verifying-releases.md) and pull it. With systemd,
+[install the new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one
+without moving the link. Get the two migrations at the tag of the new release:
+
+```sh
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0008_audit_entries.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0009_audit_cutover.sql"
+```
+
+**1. Stop, and check the old log.** Close traffic. Stop the broker and everything that
+starts it again or runs `warden-server` commands. With the **old** release and settings:
+
+```sh
+docker compose stop warden
+docker compose run --rm warden audit verify
+sudo tail -n 1 "$log"
+```
+
+With systemd, use the `warden_admin` function of the old release's guide, which names the old
+files:
+
+```sh
+sudo systemctl disable --now warden.service
+warden_admin audit verify
+sudo tail -n 1 "$log"
+```
+
+`audit verify` must pass. Note its count, and the `seq` and `hash` of the last line. If it
+fails, stop here: start the old release again and find out why. With the relay on, note the
+fingerprint of its key too:
+
+```sh
+sudo ssh-keygen -lf "$data/relay_host_ed25519"
+```
+
+**2. Back up** PostgreSQL, the volume and your settings together. The directory must be new, so
+that no earlier backup is overwritten:
+
+```sh
+sudo mkdir -p "$(dirname "$backup")"
+sudo mkdir -m 0700 "$backup" && sudo chown "$(id -u)" "$backup" &&
+  pg_dump --format=custom --file="$backup/warden.pg" &&
+  pg_restore --file=/dev/null "$backup/warden.pg" &&
+  pg_restore --list "$backup/warden.pg" | grep 'TABLE DATA .* audit_head' &&
+  sudo rsync -a "$data/" "$backup/data/" &&
+  sudo cp -a compose.yaml warden.env "$backup/" &&
+  echo "the backup is complete"
+```
+
+With systemd, replace the `cp` line. This also keeps the old unit, its drop-ins and the name of
+the old binary, which the way back needs:
+
+```sh
+  sudo cp -a /etc/warden /etc/systemd/system/warden.service "$backup/" &&
+  sudo cp -a /etc/systemd/system/warden.service.d "$backup/" &&
+  readlink -f /usr/local/bin/warden-server | sudo tee "$backup/old-binary" &&
+```
+
+**Go on only if the last line is `the backup is complete`.** The first `pg_restore` reads the
+whole archive, so it fails on one that was cut short. `PGUSER` must be a role that can read both
+schemas, such as their owner. After a failure, look at the error, then set `backup` to a new
+name and run it again. Move a copy off the host.
+
+**3. Read the values that move.** The marker's content is the value of `WARDEN_DEPLOYMENT`,
+and what is before its colon is the state schema:
+
+```sh
+deployment=$(sudo cat "$marker")
+schema=${deployment%%:*}
+echo "$deployment"
+sudo cat "$audience"; echo
+psql -XAtc "SELECT audience FROM $schema.broker_identity"
+```
+
+The last two lines must be the same. If the second is empty, the old broker never started
+with this database: step 6 stores the audience. If they differ, or `psql` fails, stop: this is
+not the database of this volume.
+
+**4. Apply migration 0008**, as the schema owner:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 --single-transaction \
+  -c "SET search_path TO $schema" -f 0008_audit_entries.sql \
+  -c "GRANT SELECT, INSERT ON audit_entries TO $runtime" \
+  -c "REVOKE UPDATE, DELETE, TRUNCATE ON audit_entries FROM $runtime"
+```
+
+**5. Import the audit log**, as the schema owner, with the **new** release:
+
+```sh
+docker run --rm --network none \
+  -v "$PGHOST:/run/postgresql:ro" -v "$data:/old:ro" \
+  -e PGHOST=/run/postgresql -e PGDATABASE -e PGUSER \
+  -e WARDEN_DEPLOYMENT="$deployment" \
+  "$image" audit import "/old/$(basename "$log")"
+```
+
+It runs as the image's user, which owns the old log. With peer authentication, map that user
+to the schema owner for this step. For a database over the network, leave out `--network none`
+and the socket, and pass the [TLS settings](postgres.md#isolation-and-provisioning).
+
+With systemd, run the new binary by its full name, as the user that owns the log. If you use TLS
+settings beyond these, pass them too:
+
+```sh
+sudo -u warden env PGHOST="$PGHOST" PGDATABASE="$PGDATABASE" PGUSER="$PGUSER" \
+  PGSSLMODE="$PGSSLMODE" PGSSLROOTCERT="$PGSSLROOTCERT" WARDEN_DEPLOYMENT="$deployment" \
+  /usr/local/lib/warden/warden-server-<new version> audit import "$log"
+```
+
+Use the schema owner, not the service role. The service role may add entries, so an import as
+that role works too, but it may not run the `ANALYZE audit_entries` that ends the import, and
+the command warns about it. Without it, PostgreSQL can sort a large log instead of reading it
+by its index. A check of the log gives up when an entry takes more than a minute to come, and
+the new broker then serves nothing. If you see that warning, run this as the owner of the table:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -c "ANALYZE $schema.audit_entries"
+```
+
+The import takes at least 5 seconds: once it has the lock that a running broker holds, it waits,
+so that a broker that just lost its connection has ended.
+
+It prints `imported <count> entries, last hash <hash>`: both must match step 1. It runs in
+one transaction and does not change the file. It refuses to run beside a broker, and it
+refuses a table that has entries, a file that does not verify, and a file without the last
+entry the database recorded. Entries that waited in the database stay there. The new broker
+writes them after the imported ones, with a note that they are late. If the old broker
+stopped between writing such an entry and clearing it, the log then has the entry twice, the
+second time as late. That is harmless.
+
+**6. Apply [migration 0009](postgres.md#migration-0009)**, as the schema owner:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 --single-transaction \
+  -c "SET search_path TO $schema" -f 0009_audit_cutover.sql
+```
+
+From here on, the database refuses the old release: see [Going back](#going-back-to-0350).
+
+It refuses to run until the import is done. If it refuses after that, the log was cut or
+changed: the same section says what to do. Only if the database had no audience in step 3,
+store the file's now:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 \
+  -c "UPDATE $schema.broker_identity SET audience = '<content>' WHERE audience IS NULL"
+```
+
+**7. With the relay on, make its key a secret.** Keep the key you have: agents have its
+public half in their grants. Do not make one with `relay-key`. The new file must belong to root
+or to warden's user. Its mode is 0400, or 0440 when warden reads it through its group. warden
+refuses a file that others can read. For Compose:
+
+```sh
+key=/srv/warden/relay_host_ed25519
+sudo test -e "$key" ||
+  sudo install -o root -g 65532 -m 0440 "$data/relay_host_ed25519" "$key"
+sudo cmp "$data/relay_host_ed25519" "$key" && echo "the same key"
+```
+
+It does not replace a file that is there. Go on only if it prints `the same key`.
+
+[Giving warden the relay's host key](deployment.md#giving-warden-the-relays-host-key) has the
+settings for Compose, Nomad, Kubernetes and systemd.
+
+**8. Change the settings.** Set `WARDEN_DEPLOYMENT` to the value of step 3 and, with the
+relay on, `WARDEN_RELAY_HOST_KEY_FILE`. Remove the four old settings: the new server and its
+`doctor` refuse to run while one is set. Remove the `/data` volume from the service, and pin
+the new image.
+
+With systemd, add `WARDEN_DEPLOYMENT` to `/etc/warden/warden.conf`. The new unit no longer has the
+old settings: remove them from your drop-ins too. In your shell, replace the functions `warden_admin`
+and `warden_doctor` with [the new ones](deployment-systemd.md#7-server-commands), because the old ones
+set the old settings. Then, with `warden.service` from the tag of the new release:
+
+```sh
+sudo ln -sfn /usr/local/lib/warden/warden-server-<new version> /usr/local/bin/warden-server
+sudo install -m 0644 warden.service /etc/systemd/system/warden.service
+sudo systemctl daemon-reload
+```
+
+**9. Start one broker with traffic closed.** It takes 5 seconds longer to answer than before, and
+until then `doctor` says that nothing listens. `--wait` waits for the health check.
+
+```sh
+docker compose up -d --wait warden
+docker compose exec warden /warden-server doctor
+docker compose exec warden /warden-server audit verify
+docker compose exec warden /warden-server agent list
+```
+
+With systemd, wait for `warden-server listening` in the journal before you run `warden_doctor`:
+
+```sh
+sudo systemctl enable --now warden.service
+journalctl -u warden.service -n 20
+warden_doctor
+warden_admin audit verify
+warden_admin agent list
+```
+
+`doctor` must pass, with `audit.log` and, with the relay on, `relay.host-key`. `audit verify`
+must count at least the entries of step 5. `agent list` must show your agents. With the relay on,
+`relay.host-key` must show the fingerprint of step 1. Then open traffic.
+
+**10. Remove the old files** only when you no longer need to go back. Until then, keep the
+volume and the backup where only root can read them: the volume holds the relay's private key.
+
+If the new broker does not start, its log says why: `docker compose logs --tail 20 warden`, or the
+journal. When the database does not have the deployment that `WARDEN_DEPLOYMENT` names, it stays up,
+serves nothing and tries again until you correct the settings. Without 0008 or 0009 it names the missing file.
+So do the commands that give access or change it, and `passkey remove` while 0008 is missing.
+`warden-server agent revoke` and `delegate revoke` still end access: their entry waits in the
+database, [as Migration 0009 says](postgres.md#migration-0009).
+
+### Going back to 0.35.0
+
+Before step 4, start the old release again: nothing has changed. After step 4, the way back is the
+backup of step 2. Do not start the old release on this database between steps 4 and 6.
+
+**From step 6 on, the database refuses every release up to 0.35.0.** Its server stops at once and
+its commands change nothing: they say `relation "broker_identity" does not exist`. Its `doctor`
+fails with `The database, audience or catalog binding cannot be verified`. Nothing is wrong with
+the database then: the old release would write to its own log file, and the log in the database
+would no longer verify.
+
+These steps restore the backup into a **new database** and point the old release at it. The upgraded
+database keeps its content, so you lose nothing if a step fails.
+
+**1. Stop the new broker**, with everything that starts it again. Close traffic. In the shell of
+the upgrade, or after setting its variables again, save what happened since the backup:
+
+```sh
+docker compose stop warden
+docker compose run --rm -T warden audit export > "$backup/after.jsonl"
+```
+
+With systemd, stop it with `sudo systemctl disable --now warden.service` and export with
+`warden_admin`. If the new broker never started, or the export fails, go on without the file: the
+upgraded database still has the log.
+
+**2. Restore into a new database**, as a database administrator who may create one. Give it the
+same access as [the first](postgres.md#isolation-and-provisioning). A managed service may have
+its own way to create it:
+
+```sh
+admin=<database administrator>
+restored=${PGDATABASE}_restored
+deployment=$(sudo cat "$backup/data/$(basename "$marker")")
+schema=${deployment%%:*}
+psql -X -v ON_ERROR_STOP=1 -U "$admin" -d postgres \
+  -c "CREATE DATABASE \"$restored\" TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'" \
+  -c "REVOKE ALL ON DATABASE \"$restored\" FROM PUBLIC" \
+  -c "GRANT CONNECT ON DATABASE \"$restored\" TO $PGUSER, $runtime" &&
+  pg_restore --exit-on-error --single-transaction -U "$admin" --dbname="$restored" \
+    "$backup/warden.pg" &&
+  echo "restored"
+```
+
+Go on only if it prints `restored`. The restore is one transaction, so after a failure the new
+database is empty. If the name is taken, choose another `restored`: never restore over a
+database that exists.
+
+**3. Check it before you change anything.** These must show the `seq` and `hash` of step 1 of the
+upgrade, twice, and then the same audience twice:
+
+```sh
+psql -XAt -d "$restored" -c "SELECT seq, hash FROM $schema.audit_head"
+sudo tail -n 1 "$backup/data/$(basename "$log")"
+psql -XAt -d "$restored" -c "SELECT audience FROM $schema.broker_identity"
+sudo cat "$backup/data/$(basename "$audience")"; echo
+```
+
+If they differ, stop. Nothing is lost: the new release can start again on its database.
+
+**4. Put back the old release.** The upgrade does not change the old volume. Check that:
+
+```sh
+sudo diff -r "$backup/data" "$data" && echo "the volume is unchanged"
+```
+
+If it changed, move it aside, then copy it back with `sudo rsync -a "$backup/data/" "$data/"`.
+Then keep the new settings under another name and put back the old ones:
+
+```sh
+sudo cp -a compose.yaml compose.yaml.new
+sudo cp -a warden.env warden.env.new
+sudo cp -a "$backup/compose.yaml" "$backup/warden.env" .
+```
+
+With systemd, put back the old unit, its drop-ins, the settings and the link, and use the old
+release's `warden_admin` function again:
+
+```sh
+sudo cp -a /etc/warden /etc/warden.new
+sudo cp -a "$backup/warden/." /etc/warden/
+sudo cp -a "$backup/warden.service" "$backup/warden.service.d" /etc/systemd/system/
+sudo ln -sfn "$(cat "$backup/old-binary")" /usr/local/bin/warden-server
+sudo systemctl daemon-reload
+```
+
+**In the old settings, set `PGDATABASE` to the new database's name**, the value of `$restored`.
+If your database server lists databases in its access rules, add it there.
+
+**5. Shut the upgraded database**, as the administrator. Each database has its own lock, so two
+brokers would not see each other:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -U "$admin" -d postgres \
+  -c "ALTER DATABASE \"$PGDATABASE\" WITH ALLOW_CONNECTIONS false"
+```
+
+It deletes nothing. The same command with `true` opens the database again.
+
+**6. Check and start the old release**, with traffic closed:
+
+```sh
+docker compose run --rm warden audit verify
+docker compose up -d --wait warden
+docker compose exec warden /warden-server doctor
+docker compose exec warden /warden-server agent list
+```
+
+With systemd:
+
+```sh
+warden_admin audit verify
+sudo systemctl enable --now warden.service
+journalctl -u warden.service -n 20
+warden_doctor
+warden_admin agent list
+```
+
+The count of `audit verify` must be that of step 1 of the upgrade.
+
+**7. Check what the backup brought back** before you open traffic: **Access**, the passkeys and
+`agent list`. The backup can hold a grant, a rule, an agent or a passkey that you have ended since.
+`$backup/after.jsonl` says which.
+
+Remove the upgraded database only when you are sure that you need nothing from it. To upgrade again,
+start at step 1 of the upgrade, with `PGDATABASE` set to the restored database and `backup` to a new
+directory. For step 8 you can use the `.new` settings again, with the restored database's name in
+them.
 
 ## Upgrading to 0.35.0
 
@@ -486,14 +847,16 @@ use warden again.
 
 ## Directories of warden's files
 
-warden checks more directories than 0.27.0 did, and **a host that only got a
-warning, or none, may now refuse to start**. The directories are those of
+This applies to 0.28.0 through 0.35.0. Later versions keep no files.
+
+These versions check more directories than 0.27.0 did, and **a host that only got a
+warning, or none, may refuse to start**. The directories are those of
 `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH`, `WARDEN_AUDIENCE_PATH` and, with the relay on,
 `WARDEN_RELAY_HOST_KEY_PATH`. The server does not start if one of them:
 
 - belongs to a user other than warden's and root, even with mode 0755 or 0700; or
 - can be written to by its group or by others. The database's own directory is still
-  corrected when it is [clearly warden's](configuration.md#the-data-directory).
+  corrected when it holds nothing but warden's files.
 
 The documented Docker and systemd layouts keep every file in one directory of
 warden's user with mode 0700, and need no change. Check a bind mount made without
@@ -522,7 +885,7 @@ runs. Some problems still end the server at once, such as a directory that other
 
 Starting a PostgreSQL broker never creates a database. For a fresh
 installation use `init-database`. For existing state use the offline
-importer and preserve the deployment marker.
+importer. Either prints the `WARDEN_DEPLOYMENT` that names the database.
 
 **A damaged entry in the database** is rare. `doctor` does not look for one.
 
@@ -808,7 +1171,7 @@ plugin prints the same brief. The broker needs no change.
 
 ## Private files
 
-From 0.9.0, warden keeps its files private to its user, and corrects
+From 0.9.0 through 0.35.0, warden keeps its files private to its user, and corrects
 their permissions when it starts. Most setups need do nothing, but check these:
 
 - **A tool reading warden's data as another non-root user**, such as a backup job
@@ -821,7 +1184,7 @@ their permissions when it starts. Most setups need do nothing, but check these:
   read-only mount, stops it at start with a message naming the file. Change it as
   its owner or as root.
 - **A data directory others can write to** stops warden at start if warden cannot
-  correct it. See [which directories it corrects](configuration.md#the-data-directory).
+  correct it. It corrects only one that holds nothing but its own files.
 
 `warden-server doctor` reports these, and it changes nothing. Older versions have
 no `doctor`, so run it on the new version. For Docker, stop warden, as the documented

@@ -266,7 +266,7 @@ impl TestBroker {
             .expect("bind relay listener");
         let addr = listener.local_addr().expect("relay listener address");
         let broker = Self::fresh(Limits::default(), Some(addr.to_string())).await;
-        broker.serve_relay(listener, &RelayLimits::default()).await;
+        broker.serve_relay(listener, &RelayLimits::default());
         (broker, addr)
     }
 
@@ -499,12 +499,14 @@ impl TestBroker {
         let audit = AuditLog::open(&pool);
         let audit = Arc::new(audit.await.expect("open audit log"));
         audit.set_clock(clock.clone());
-        let host_key_path = db_path.with_file_name("relay_host_ed25519");
-        let audience_path = db_path.with_file_name("audience");
+        let directory = db_path.parent().expect("the database is in a directory");
+        let deployment = store::fixture::setting(&db_path);
         let mut config = Config::from_lookup(|var| match var {
             "WARDEN_RELAY_PUBLIC_ADDR" => relay.clone(),
-            "WARDEN_RELAY_HOST_KEY_PATH" => Some(host_key_path.display().to_string()),
-            "WARDEN_AUDIENCE_PATH" => Some(audience_path.display().to_string()),
+            "WARDEN_RELAY_HOST_KEY_FILE" => relay
+                .as_ref()
+                .map(|_| super::relay_key_file(directory).display().to_string()),
+            "WARDEN_DEPLOYMENT" => Some(deployment.clone()),
             other => test_env(other),
         })
         .expect("test configuration");
@@ -513,16 +515,13 @@ impl TestBroker {
         let config = Arc::new(config);
         let relay_endpoint = match &config.relay.public_addr {
             Some(addr) => {
-                let key = host_key::load_or_create(config.relay.host_key_path.clone())
-                    .await
-                    .expect("relay host key");
+                let key =
+                    host_key::load(&super::relay_key_file(directory)).expect("relay host key");
                 Some(RelayEndpoint::new(addr, &key).expect("relay endpoint"))
             }
             None => None,
         };
-        let audience = crate::audience::load_or_create(config.audience_path.clone())
-            .await
-            .expect("audience");
+        let audience = store::audience(&pool).await.expect("audience");
         let capture = Arc::new(CapturingNotifier::new());
         let requests = Requests::new(
             pool.clone(),
@@ -592,8 +591,6 @@ impl TestBroker {
 
 fn test_env(var: &str) -> Option<String> {
     let value = match var {
-        "WARDEN_DB_PATH" => "/nonexistent/warden.db",
-
         "WARDEN_PUBLIC_URL" => TEST_ORIGIN,
         "WARDEN_OWNER_LOGIN" => TEST_OWNER,
         "WARDEN_OP_CONNECT_URL" => "https://connect.invalid:8080",
