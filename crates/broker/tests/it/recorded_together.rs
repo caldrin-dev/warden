@@ -301,8 +301,8 @@ async fn a_rule_and_what_it_approves_exist_together_with_their_entries_or_not_at
         let digest = page.body.split_once("data-digest=\"").unwrap().1;
         let digest = digest.split_once('"').unwrap().0;
         let begin = json!({"input": input, "digest": digest});
-        let begun = broker.post_json("/automatic/begin", &begin).await;
-        let (ceremony, credential) = TestBroker::sign(&mut passkey, &begun);
+        let started = broker.post_json("/automatic/begin", &begin).await;
+        let (ceremony, credential) = TestBroker::sign(&mut passkey, &started);
         let finish = json!({"input": input, "ceremony": ceremony, "credential": credential});
         let broker = &broker;
         Box::pin(async move { told(&broker.post_json("/automatic/finish", &finish).await) })

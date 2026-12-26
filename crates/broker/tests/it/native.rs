@@ -22,6 +22,10 @@ mod git;
 mod github;
 mod nomad;
 mod permissions;
+#[expect(
+    clippy::async_yields_async,
+    reason = "a change is prepared, then refused something, and only then made"
+)]
 mod recorded;
 mod ssh;
 const PENDING: &str = "/v1/delegate/requests";

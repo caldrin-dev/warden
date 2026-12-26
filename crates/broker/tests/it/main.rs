@@ -97,6 +97,10 @@ mod proxy;
 #[cfg(test)]
 mod proxy_ended_calls;
 #[cfg(test)]
+#[expect(
+    clippy::async_yields_async,
+    reason = "a change is prepared, then refused something, and only then made"
+)]
 mod recorded_together;
 #[cfg(test)]
 mod relay;

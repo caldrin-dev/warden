@@ -12,8 +12,8 @@ const PATH: &str = "/v1/jobs?namespace=build&region=west";
 /// Sign the ceremony that `begin` starts for `choice`, ready to finish it.
 async fn signed(f: &Fixture, begin: &str, choice: &Value) -> Value {
     let mut passkey = f.broker.enroll_soft_passkey().await;
-    let begun = f.broker.post_json(begin, choice).await;
-    let (ceremony, credential) = TestBroker::sign(&mut passkey, &begun);
+    let started = f.broker.post_json(begin, choice).await;
+    let (ceremony, credential) = TestBroker::sign(&mut passkey, &started);
     let mut finish = choice.clone();
     finish["ceremony"] = json!(ceremony);
     finish["credential"] = json!(credential);

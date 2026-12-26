@@ -9,6 +9,10 @@ use warden_broker_proto::{Id, operation::Operation};
 
 mod automatic;
 mod deploy;
+#[expect(
+    clippy::async_yields_async,
+    reason = "a change is prepared, then refused something, and only then made"
+)]
 mod recorded;
 mod streaming;
 
