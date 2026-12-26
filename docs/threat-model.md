@@ -353,7 +353,8 @@ cancelled, when the launch or its agent ends, or 5 minutes after the approval. T
 the database, the logs, the audit log or a notification. Keep secrets out of requests.
 What became riskier: the method, the path without its query, the namespace, the region and
 broker text about the effects are now stored with the request, in the database and its
-backups, and shown in Pending, in History and to the agent that asked. The notification
+backups, and shown in Pending, in History and to the agent that asked. The HTTP status of the
+answer is stored too, in the audit log as well, and nothing else of the answer. The notification
 names the method and the path too. A path can hold a job name or an allocation ID.
 An operation can also be approved as long as any other request waits, 30 minutes by default,
 where it was five minutes, so the bytes are in memory for longer and the cluster can have changed

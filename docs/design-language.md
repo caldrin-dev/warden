@@ -105,9 +105,15 @@ WCAG AA contrast in both modes.
   line for each: the permission and what it can do. It uses no new colour.
 - **Launcher operation**: a call through `warden launch`. The same note, right under the title,
   says in one bold line the worst the call can do. A call that only reads has the Read-only
-  badge there instead. Then the reason, the call with its effects, and what the agent gets back.
-  Headers and body are under Technical details. **Approves** takes the place of Access for: "One
-  call" or "One deployment, up to 5 minutes from approval". Pending and Access repeat the note.
+  badge there instead. The note adds a sentence when a deployment also returns a log. Then the
+  call, method and path, and for a deployment both of its steps. It comes before the reason, which
+  the agent writes, so that a long reason never pushes it off a phone's screen. After the reason
+  come the effects and the scope, what the agent gets back, **Approves** ("One call" or "One
+  deployment, up to 5 minutes from approval") and Technical details with the headers and body.
+  The decision panel holds only the fingerprint and the buttons, which leaves room for the call
+  at 320 × 568. Pending and Access repeat the note, and say so when they shorten a long path: the
+  whole path is in the details. A chip on Access says "One call" or "One deployment". A
+  plan sent on its own gets neither the note nor the badge.
 - **Unmerged code**: the same note, with the heading "This code was not merged into the
   default branch", above the line that names the release, because the agent chooses the tag and
   a long one would push the note off a phone's screen. It is on the request, on a rule for it and on its grant. The request's question also asks "to release unmerged code", so that a small
@@ -161,7 +167,8 @@ WCAG AA contrast in both modes.
   still take effect.
 - **History**. Keep the agent, time, access, goal and outcome on each card. The access is what was
   asked: Approved in part comes with the "Not granted" line. An approved launcher operation says
-  how far it went, and never calls an unanswered one failed: its outcome is unknown.
+  how far it went. An unanswered one is never called failed: its outcome is unknown. One that was
+  answered with an HTTP status from 400 on is never called completed.
   Use disclosures for the request and grant metadata.
 - **Stated session and link**: what the agent says about itself. Always worded as
   stated by the agent, never as checked. A link is `--primary` text at least 44 px

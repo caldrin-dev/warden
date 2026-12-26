@@ -115,20 +115,29 @@ state the audit log and the server's clock are. It stops a call that is not sent
 that is waiting for its answer, and refuses every step a deployment has left. It cannot undo
 what was already sent, which may still take effect.
 
-**History** then says how far the call went: never sent, outcome unknown, or completed. For a
-deployment it says whether it was planned, whether the job was registered and how many reads
-followed. An unknown outcome means that the approval was used and no answer is on record, so
-the call may have been carried out: look at Nomad before you repeat it.
+**History** then says how far the call went: never sent, outcome unknown, refused, answered with
+an error, or completed. For a deployment it says which step that was, whether the job was
+registered and how many reads were answered after it. An unknown outcome means that the approval
+was used and no answer is on record, so the call may have been carried out: look at Nomad before
+you repeat it. When a restart of the broker cut the call off, History says so.
+
+The HTTP status that Nomad answered decides the rest. From 400 to 499, Nomad refused the call.
+From 500 on, it answered with an error and may have carried out the call all the same. A plan
+changes nothing, so its error leaves no such doubt. A deployment is over once Nomad did not
+answer its plan or its registration with 200.
 
 History, the [status that the agent
 reads](agent-protocol.md#get-v1requestsid-long-poll) and the audit log agree on how a call
-ended. In the audit log, the `outcome` and `by` of its `proxy_operation` entries say it:
+ended. In the audit log, the `outcome`, `http_status` and `by` of its `proxy_operation` entries
+say it:
 
 | What happened | History | Agent | Audit log |
 |---|---|---|---|
 | Its time was over before it was sent | Expired, never sent | `expired` | `approved` alone |
 | It was ended before it was sent | Never sent, revoked, with the time and by whom | `revoked` | `revoked`, `by` |
-| It was sent and answered | Completed | `error`: the provider answered | `completed` |
+| It was answered below 400 | Completed | `error`: completed | `completed`, `http_status` |
+| Nomad refused it | Nomad refused it (409) | `error`: Nomad refused it (409) | `completed`, `http_status` |
+| Nomad answered with an error | Nomad answered with an error (500): it may have been carried out | `error`: the same words | `completed`, `http_status` |
 | Its approval was used and no answer came | Outcome unknown | `error`: it may have been carried out | `consumed`, then `stopped`, `by`, if something ended it |
 | The owner revoked a deployment after its plan was answered, its agent was revoked or the broker restarted | How far it went, and revoked, by whom | `revoked` | `completed` for the plan, then `revoked`, `by` |
 

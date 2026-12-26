@@ -5,7 +5,8 @@ through the same request, limits, approval page and passkey check as any other a
 second approval system with its saved rules is gone. That is less code that gives access, and
 the owner sees every operation in Pending and History. What moved the other way: the method,
 the path without its query, the namespace and the region of each operation are stored in the
-database and its backups, and a path can hold a job name. The query, headers and body still
+database and its backups, and a path can hold a job name. So is the HTTP status that the
+provider answered, which the audit log has too. The query, headers and body still
 stay in memory only. A broker that starts cancels what waited and revokes what was approved
 and not sent. An operation now also waits as long as any other request, not five minutes, and
 its launch lasts for as long as the launcher renews it, so the bytes are in memory for longer

@@ -1084,8 +1084,10 @@ Once the owner approved it, the state is:
 
 - `error` while the launch can still use the approval, and once it used it. This does not mean
   that anything failed: `message` says that the owner approved the operation, and which of
-  these holds. The launch can still use the approval; or it used it and the provider answered;
-  or it used it and the outcome is not known. In the last case the operation may have been
+  these holds. The launch can still use the approval, or it used it. Then `message` says how far
+  the operation went, in the words that the owner reads in History: completed, refused by the
+  provider, answered with an error, or outcome unknown, and for a deployment which step that was.
+  After an error (HTTP status 500 or above) or an unknown outcome, the operation may have been
   carried out, whatever ended it since: check with a separate read, and never repeat it blindly.
 - `revoked`: the approval ended before the launch used it, because the agent cancelled it, the
   owner revoked it, its launch ended or the broker restarted. Nothing was sent.
