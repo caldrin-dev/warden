@@ -5,13 +5,14 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::json;
-use warden_broker::testkit::{TestBroker, TestResponse, wait_for_audit_kind};
+use warden_broker::testkit::{TEST_ORIGIN, TestBroker, TestResponse, wait_for_audit_kind};
 use warden_broker_proto::Window;
+use webauthn_authenticator_rs::{WebauthnAuthenticator as _, softpasskey::SoftPasskey};
 
 use crate::common::logs::Logs;
 
 /// Make each commit of an entry take longer than the broker waits for it.
-async fn confirm_no_commit(broker: &TestBroker) {
+pub(crate) async fn confirm_no_commit(broker: &TestBroker) {
     sqlx::raw_sql(
         "CREATE FUNCTION hang() RETURNS trigger LANGUAGE plpgsql AS $$
              BEGIN PERFORM pg_sleep(4); RETURN NULL; END $$;
@@ -27,14 +28,14 @@ async fn confirm_no_commit(broker: &TestBroker) {
         .set_statement_wait(Duration::from_millis(100));
 }
 
-fn assert_unknown(said: &str) {
+pub(crate) fn assert_unknown(said: &str) {
     assert!(said.contains("may have been made"), "{said}");
     for untrue in ["nothing changed", "no access was given", "not made"] {
         assert!(!said.contains(untrue), "{said}");
     }
 }
 
-fn error(answer: &TestResponse) -> String {
+pub(crate) fn error(answer: &TestResponse) -> String {
     assert_eq!(
         answer.status,
         StatusCode::SERVICE_UNAVAILABLE,
@@ -42,6 +43,43 @@ fn error(answer: &TestResponse) -> String {
         answer.body
     );
     answer.json()["error"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn the_owner_is_told_that_a_passkey_may_have_been_enrolled() {
+    let broker = TestBroker::new().await;
+    let code = broker.enrollment_code().await;
+    let begin = broker
+        .post_json("/enroll/begin", &json!({"code": code, "label": "soft"}))
+        .await;
+    assert_eq!(begin.status, StatusCode::OK, "{}", begin.body);
+    let begin = begin.json();
+    let options = serde_json::from_value(begin["options"].clone()).unwrap();
+    let credential = SoftPasskey::new(true)
+        .do_registration(TEST_ORIGIN.parse().unwrap(), options)
+        .unwrap();
+    confirm_no_commit(&broker).await;
+    let finish = json!({"ceremony": begin["ceremony"], "credential": credential});
+    let said = error(&broker.post_json("/enroll/finish", &finish).await);
+    assert_unknown(&said);
+    assert!(said.contains("`warden-server passkey list`"), "{said}");
+}
+
+/// Each answer says where the caller can see what became of the change.
+#[tokio::test]
+async fn an_ended_grant_may_have_been_revoked_and_the_owner_is_told_where_to_look() {
+    let broker = TestBroker::new().await;
+    broker.add_agent("bot").await;
+    let request = TestBroker::pi_request("restart the job", Window::M15);
+    let (_created, token) = broker.create_request("bot", request).await;
+    wait_for_audit_kind(&broker.state().pool, "notified", 1).await;
+    confirm_no_commit(&broker).await;
+    let denied = broker
+        .post_json(&format!("/approve/{token}/deny"), &json!({}))
+        .await;
+    let said = error(&denied);
+    assert_unknown(&said);
+    assert!(said.contains("Pending, Access and History"), "{said}");
 }
 
 #[tokio::test]

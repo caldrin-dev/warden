@@ -464,7 +464,8 @@ async fn propose(
         streaming::check_opening(&scope, request, raw)?;
     }
     let ledger = Ledger::new(state);
-    let op = ledger.create(&scope, request).await.map_err(|_| denied())?;
+    let refused = |e| super::failed(&e, denied(), NOT_HANDED_OUT);
+    let op = ledger.create(&scope, request).await.map_err(refused)?;
     let review = Review {
         pattern,
         workflow,
@@ -481,6 +482,11 @@ async fn propose(
     deliver(state, review).await
 }
 
+/// What follows from a change to an operation that the launcher never got: nobody can
+/// approve or send it, whatever became of the change.
+const NOT_HANDED_OUT: &str = "The operation was not handed out, so nothing was sent and nothing \
+                              can use it: ask for another one";
+
 async fn deliver(state: &AppState, review: Review) -> Result<Json<Entry>, Failure> {
     let ledger = Ledger::new(state);
     let op = review.op.clone();
@@ -490,13 +496,13 @@ async fn deliver(state: &AppState, review: Review) -> Result<Json<Entry>, Failur
         ledger
             .approve_step(&op, child)
             .await
-            .map_err(|_| denied())?;
+            .map_err(|e| super::failed(&e, denied(), NOT_HANDED_OUT))?;
     }
     if let Some(pattern) = &review.pattern {
         derived = ledger
             .automatic(&op, pattern)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(|e| super::failed(&e, unavailable(), NOT_HANDED_OUT))?;
     }
     if let Ok(token) = state.requests.reviews.insert(review)
         && (derived || state.requests.ring_operation(token.as_str()).await)
@@ -524,7 +530,10 @@ async fn entry(
     let review = state.requests.reviews.signed(signer, &operation_b64)?;
     let ledger = Ledger::new(state);
     if cancel {
-        ledger.cancel(&review.op).await.map_err(|_| denied())?;
+        ledger.cancel(&review.op).await.map_err(|e| {
+            let look = "The status of the operation shows whether it was cancelled";
+            super::failed(&e, denied(), look)
+        })?;
     }
     let status = match ledger.status(&review.op).await.map_err(|_| unavailable())? {
         Status::Pending => launch::Status::Pending,
@@ -628,5 +637,9 @@ async fn consume<'a>(
     ledger
         .consume(&review.op, &scope, request)
         .await
-        .map_err(|_| denied())
+        .map_err(|e| {
+            let look = "Nothing was sent. The status of the operation shows whether its approval \
+                        is spent";
+            super::failed(&e, denied(), look)
+        })
 }

@@ -228,3 +228,20 @@ async fn a_refused_audit_record_cannot_activate_or_extend_a_generation() {
         1
     );
 }
+
+#[tokio::test]
+async fn a_launcher_is_told_that_its_registration_or_closure_may_have_been_made() {
+    let (broker, key, body) = fixture().await;
+    let registered = post(&broker, &key, REGISTER, &body).await;
+    assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+    crate::unconfirmed::confirm_no_commit(&broker).await;
+    let generation = json!({"generation": body["generation"]});
+    for (path, body, next) in [
+        (REGISTER, &body, "Register it again"),
+        (CLOSE, &generation, "Close it again"),
+    ] {
+        let said = crate::unconfirmed::error(&post(&broker, &key, path, body).await);
+        crate::unconfirmed::assert_unknown(&said);
+        assert!(said.contains(next), "{said}");
+    }
+}

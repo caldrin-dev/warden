@@ -25,6 +25,7 @@ fn failed(error: Error) -> Response {
     match error {
         Error::Authentication(e) => passkey_error(&e),
         Error::Unavailable => super::backend_unavailable(&error),
+        Error::Unconfirmed => super::unconfirmed(&error, "Reload this page to see whether it was."),
         _ => refused(),
     }
 }

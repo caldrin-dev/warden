@@ -628,13 +628,16 @@ fn a_failed_change_is_called_unmade_only_when_that_is_known() {
     use audit::AuditError;
     use warden_broker::delegate::DelegateError;
 
-    let unknown = || {
+    let unknown = || [AuditError::CommitUnknown];
+    // The last two only ever come from before a commit is sent.
+    let known = || {
         [
+            AuditError::LockTimeout,
+            AuditError::Clock,
             AuditError::Late,
             AuditError::Database(sqlx::Error::WorkerCrashed),
         ]
     };
-    let known = || [AuditError::LockTimeout, AuditError::Clock];
     let agent = |error| AgentError::Audit(error).to_string();
     let delegate = |error| DelegateError::Unaudited(error).to_string();
     for (said, list) in [

@@ -6,7 +6,7 @@ mod operation;
 use crate::{
     AppState,
     audit::AuditEvent,
-    operation::Ledger,
+    operation::{Error, Ledger},
     requests::{FAR_FUTURE, begin, commit_recorded},
     signed::SignedAgent,
 };
@@ -144,8 +144,21 @@ pub(super) async fn register(
     // entry, so a blocked or failed audit cannot make a lease live or extend it.
     commit_recorded(&state.audit, tx, vec![change])
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(|e| {
+            let look = "Register it again to see: that changes only its deadline";
+            failed(&e.into(), unavailable(), look)
+        })?;
     Ok(Json(Registered { origin, end_before }))
+}
+
+/// What the launcher is told of a change that failed with `e`: `known`, unless it may have
+/// been made all the same. `look` then says how to find out.
+fn failed(e: &Error, known: Failure, look: &str) -> Failure {
+    if matches!(e, Error::Unconfirmed) {
+        Failure::Client(StatusCode::SERVICE_UNAVAILABLE, format!("{e}. {look}"))
+    } else {
+        known
+    }
 }
 
 pub(super) async fn close(
@@ -172,6 +185,9 @@ pub(super) async fn close(
             &request.generation,
         )
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(|e| {
+            let look = "Close it again to see: a closed launch stays closed";
+            failed(&e, unavailable(), look)
+        })?;
     Ok(StatusCode::NO_CONTENT)
 }

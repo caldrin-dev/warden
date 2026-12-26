@@ -17,6 +17,9 @@ pub(super) enum Failure {
     Conflict,
     Expired,
     Unavailable,
+    /// The database did not confirm the change, so it may have been made. The state of the
+    /// request shows whether it was.
+    Unconfirmed,
     Busy,
     ClockWrong,
 }
@@ -31,6 +34,7 @@ impl IntoResponse for Failure {
             Self::Conflict => (StatusCode::CONFLICT, "conflict"),
             Self::Expired => (StatusCode::GONE, "expired"),
             Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+            Self::Unconfirmed => (StatusCode::SERVICE_UNAVAILABLE, "unconfirmed"),
             Self::Busy => (StatusCode::TOO_MANY_REQUESTS, "busy"),
         };
         (status, Json(serde_json::json!({"error":reason}))).into_response()
@@ -42,13 +46,20 @@ impl From<sqlx::Error> for Failure {
     }
 }
 impl From<RequestError> for Failure {
-    fn from(_: RequestError) -> Self {
-        Self::Unavailable
+    fn from(e: RequestError) -> Self {
+        match e {
+            RequestError::Audit(e) => e.into(),
+            _ => Self::Unavailable,
+        }
     }
 }
 impl From<AuditError> for Failure {
-    fn from(_: AuditError) -> Self {
-        Self::Unavailable
+    fn from(e: AuditError) -> Self {
+        if e.is_unconfirmed() {
+            Self::Unconfirmed
+        } else {
+            Self::Unavailable
+        }
     }
 }
 impl From<PolicyError> for Failure {

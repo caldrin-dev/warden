@@ -160,18 +160,21 @@ impl AuditError {
         }
     }
 
+    /// Whether a change that failed with this may have been made all the same. Whoever sent
+    /// the commit decided that: see [`CommitError`](crate::requests::CommitError). After any
+    /// other error it was not made.
+    pub(crate) const fn is_unconfirmed(&self) -> bool {
+        matches!(self, Self::CommitUnknown)
+    }
+
     /// Says what became of a change that failed with this in
     /// [`commit_recorded`](crate::requests::commit_recorded). `look` is the command that
     /// shows it.
     pub(crate) fn of_change(&self, look: &str) -> String {
-        // A task that broke off, which is `Io` here, can have done so in the commit.
-        if self.is_answer() && !matches!(self, Self::Io(_) | Self::CommitUnknown) {
-            format!("the change was not made, because it could not be put in the audit log: {self}")
+        if self.is_unconfirmed() {
+            format!("{self}. `{look}` shows whether it was")
         } else {
-            format!(
-                "the change may have been made, because the database did not confirm that it \
-                 failed ({self}): look with `{look}` before you repeat it"
-            )
+            format!("the change was not made, because it could not be put in the audit log: {self}")
         }
     }
 

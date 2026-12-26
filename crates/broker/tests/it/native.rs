@@ -243,6 +243,24 @@ async fn admission_budget_survives_withdrawal_and_never_blocks_cancellation() {
     assert_eq!(decision(&b, &key, &last, "revoke").await.status, 200);
 }
 
+/// The controller has a fixed vocabulary, so one word of it says so. The state of the request
+/// then shows what became of it.
+#[tokio::test]
+async fn a_controller_is_told_that_its_decision_was_not_confirmed() {
+    let b = TestBroker::new().await;
+    let key = b.add_delegate("controller").await;
+    configure(&b, &[json!({"kind":"commit"})]).await.unwrap();
+    let revoked = request(&b, &key, &commit(&b, 1)).await;
+    let approved = request(&b, &key, &commit(&b, 2)).await;
+    crate::unconfirmed::confirm_no_commit(&b).await;
+    // The approval last: it has two entries, so its commit holds the write lock for longer
+    // than another change waits for that.
+    for (entry, choice) in [(revoked, "revoke"), (approved, "approve")] {
+        let answer = decision(&b, &key, &entry, choice).await;
+        assert_eq!(crate::unconfirmed::error(&answer), "unconfirmed");
+    }
+}
+
 #[tokio::test]
 async fn observed_expiry_cannot_be_undone_by_rewinding_the_clock() {
     let b = TestBroker::new().await;

@@ -199,7 +199,14 @@ enum Failure {
 
 impl From<RequestError> for Failure {
     fn from(e: RequestError) -> Self {
-        Self::Request(e)
+        match e {
+            // Its text holds nothing internal.
+            RequestError::Audit(cause) if cause.is_unconfirmed() => Self::Client(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("{cause}. `warden status` shows your requests and grants"),
+            ),
+            e => Self::Request(e),
+        }
     }
 }
 
@@ -226,11 +233,7 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         RequestError::Limited(_) => Some(StatusCode::TOO_MANY_REQUESTS),
         RequestError::Unavailable(_)
         | RequestError::GithubUnavailable
-        | RequestError::Contended
-        // Its text says that the change may have been made, and holds nothing internal.
-        | RequestError::Audit(crate::audit::AuditError::CommitUnknown) => {
-            Some(StatusCode::SERVICE_UNAVAILABLE)
-        }
+        | RequestError::Contended => Some(StatusCode::SERVICE_UNAVAILABLE),
         RequestError::UnknownAgent(_)
         | RequestError::Agent(_)
         | RequestError::Db(_)

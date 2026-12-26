@@ -68,8 +68,12 @@ pub enum DelegateError {
     /// The operator supplied an invalid verifier.
     #[error("expected the delegate's lowercase SHA-256 verifier on standard input")]
     InvalidDigest,
-    /// Storing a revocation failed, so it did not happen.
-    #[error("the revocation could not be stored: {0}")]
+    /// Storing a revocation failed, so it did not happen, unless the database did not confirm
+    /// it: the text says which.
+    #[error("{}", match .0 {
+        RequestError::Audit(e) if e.is_unconfirmed() => e.of_change("warden-server delegate list"),
+        e => format!("the revocation could not be stored: {e}"),
+    })]
     Revocation(#[source] RequestError),
     /// Adding the delegate and recording it, which is one commit, failed. It was not added,
     /// unless the database did not answer: the text says which.

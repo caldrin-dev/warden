@@ -7,7 +7,7 @@
 use crate::{
     AppState,
     approval::passkeys::PasskeyError,
-    audit::{AuditEvent, Log},
+    audit::{AuditError, AuditEvent, Log},
     requests::{
         FAR_FUTURE, RequestError, begin, commit_recorded,
         revocation::{commit_ending, end_access},
@@ -57,6 +57,10 @@ pub enum Error {
     Unavailable,
     #[error("operation outcome unknown")]
     Uncertain,
+    /// The database did not confirm a change to the operation's record. Whether it was sent
+    /// is another matter: that is [`Error::Uncertain`].
+    #[error("{}", AuditError::CommitUnknown)]
+    Unconfirmed,
     #[error("owner authentication failed")]
     Authentication(#[from] PasskeyError),
 }
@@ -64,6 +68,25 @@ pub enum Error {
 impl From<sqlx::Error> for Error {
     fn from(_: sqlx::Error) -> Self {
         Self::Unavailable
+    }
+}
+
+impl From<AuditError> for Error {
+    fn from(e: AuditError) -> Self {
+        if e.is_unconfirmed() {
+            Self::Unconfirmed
+        } else {
+            Self::Unavailable
+        }
+    }
+}
+
+impl From<RequestError> for Error {
+    fn from(e: RequestError) -> Self {
+        match e {
+            RequestError::Audit(e) => e.into(),
+            _ => Self::Unavailable,
+        }
     }
 }
 
@@ -115,7 +138,7 @@ impl<'a> Ledger<'a> {
     async fn record(self, tx: Tx, change: AuditEvent) -> Result<(), Error> {
         commit_recorded(&self.0.audit, tx, vec![change])
             .await
-            .map_err(|_| Error::Unavailable)
+            .map_err(Error::from)
     }
 
     /// Create a pending operation from trusted launch and policy state.
@@ -420,7 +443,7 @@ impl<'a> Ledger<'a> {
         match stopped {
             Ok(true) => Ok(()),
             Ok(false) => Err(Error::Refused),
-            Err(_) => Err(Error::Unavailable),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -471,7 +494,7 @@ impl<'a> Ledger<'a> {
     pub async fn close(self, who: &Principal, generation: &Id) -> Result<(), Error> {
         end_access(&self.0.audit, |log| self.close_once(log, who, generation))
             .await
-            .map_err(|_| Error::Unavailable)
+            .map_err(Error::from)
     }
 
     async fn close_once(

@@ -148,7 +148,7 @@ impl Ledger<'_> {
         match removed {
             Ok(true) => Ok(()),
             Ok(false) => Err(Error::Refused),
-            Err(_) => Err(Error::Unavailable),
+            Err(e) => Err(e.into()),
         }
     }
 

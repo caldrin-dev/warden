@@ -331,6 +331,19 @@ async fn failed_approval_audit_stays_unusable_after_recovery() {
 }
 
 #[tokio::test]
+async fn an_unconfirmed_change_to_an_operation_is_not_called_unavailable() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    crate::unconfirmed::confirm_no_commit(&broker).await;
+    let ledger = Ledger::new(broker.state());
+    let consumed = ledger.consume(&op, op.scope(), request()).await.map(drop);
+    let revoked = ledger.revoke(&op).await;
+    for changed in [consumed, revoked] {
+        crate::unconfirmed::assert_unknown(&changed.unwrap_err().to_string());
+    }
+}
+
+#[tokio::test]
 async fn revocation_during_final_launch_check_blocks_send() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
