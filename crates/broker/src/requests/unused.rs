@@ -21,11 +21,12 @@ use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, GrantAccess, Id};
 
 use super::grants::{access_field, revoke_request_of};
-use super::revocation::commit_with_entries;
+use super::revocation::{StoredEntries, commit_ending, end_access};
 use super::{
     ActiveGithubToken, RequestError, Requests, begin, github_permissions_of, parse, stored_view,
 };
 use crate::audit::AuditEvent;
+use crate::audit::Log;
 
 /// Days a GitHub token grant may stay unused, unless the owner set another number.
 pub const UNUSED_DAYS: u32 = 14;
@@ -387,12 +388,11 @@ impl Requests {
             return Ok(0);
         };
         let readable = self.agents_able_to_mint(now).await?;
-        let mut tx = begin(&self.pool).await?;
-        let secs = advance(&mut tx, run).await?;
-        mark(&mut tx, &readable, secs, now).await?;
-        let Ended { events, requests } = end_due(&mut tx, days, secs, now).await?;
-        let count = events.len();
-        let entries = commit_with_entries(tx, events, now).await?;
+        let counted: &RunTime = run;
+        let ended = end_access(&self.audit, |log| {
+            self.end_unused_once(log, counted, &readable, now)
+        });
+        let (secs, requests, count, entries) = ended.await?;
         *run = RunTime {
             unsaved: Duration::ZERO,
             seen: Some(secs),
@@ -405,6 +405,25 @@ impl Requests {
             self.bus.publish(id);
         }
         Ok(count)
+    }
+
+    /// Returns the run time stored, the requests whose grants ended, how many entries that
+    /// made and which of them wait.
+    async fn end_unused_once(
+        &self,
+        log: Log,
+        run: &RunTime,
+        readable: &str,
+        now: i64,
+    ) -> Result<(i64, Vec<Id>, usize, StoredEntries), RequestError> {
+        let mut tx = begin(&self.pool).await?;
+        let secs = advance(&mut tx, run).await?;
+        mark(&mut tx, readable, secs, now).await?;
+        let Ended { events, requests } =
+            end_due(&mut tx, self.github_unused_days, secs, now).await?;
+        let count = events.len();
+        let entries = commit_ending(&log, tx, events, now).await?;
+        Ok((secs, requests, count, entries))
     }
 
     /// The agents that hold a live GitHub grant and whose grants can all be read, as a JSON

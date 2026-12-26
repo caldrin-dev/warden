@@ -1,7 +1,14 @@
 //! A saved decision authorizes fresh one-shot operations. Each reservation
 //! spends a use, including interrupted deliveries and failed dispatches.
 use super::{Error, Id, Ledger, Operation, begin, event};
-use crate::{audit::AuditEvent, requests::sha256_hex};
+use crate::{
+    audit::{AuditEvent, Log},
+    requests::{
+        RequestError,
+        revocation::{commit_ending, end_access},
+        sha256_hex,
+    },
+};
 use serde::{Deserialize, Serialize};
 use sqlx::Row as _;
 use warden_broker_proto::operation::Digest;
@@ -100,8 +107,7 @@ impl Ledger<'_> {
         sqlx::query("UPDATE proxy_operations SET phase='approved',changed=$1,passkey_id=$2,rule_id=$3 WHERE operation=$4")
             .bind(now).bind(&key).bind(id.as_str()).bind(op.scope().operation.as_str())
             .execute(&mut *tx).await?;
-        self.record(tx, event(op, &outcome, Some(key)), now, true)
-            .await?;
+        self.record(tx, event(op, &outcome, Some(key))).await?;
         Ok(true)
     }
 
@@ -126,13 +132,8 @@ impl Ledger<'_> {
             .await?;
         sqlx::query("UPDATE proxy_operations SET phase='approved',passkey_id=$1,rule_id=$2,changed=$3 WHERE operation=$4")
             .bind(&key).bind(&id).bind(now).bind(op.scope().operation.as_str()).execute(&mut *tx).await?;
-        self.record(
-            tx,
-            event(op, &format!("automatic {id}"), Some(key)),
-            now,
-            true,
-        )
-        .await?;
+        self.record(tx, event(op, &format!("automatic {id}"), Some(key)))
+            .await?;
 
         Ok(true)
     }
@@ -143,6 +144,16 @@ impl Ledger<'_> {
     }
 
     pub(crate) async fn remove_rule(self, rule: Id) -> Result<(), Error> {
+        let removed = end_access(&self.0.audit, |log| self.remove_rule_once(log, &rule)).await;
+        match removed {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(Error::Refused),
+            Err(_) => Err(Error::Unavailable),
+        }
+    }
+
+    /// Whether there was a rule to stop.
+    async fn remove_rule_once(self, log: Log, rule: &Id) -> Result<bool, RequestError> {
         let mut tx = begin(&self.0.pool).await?;
         let changed = sqlx::query(
             "UPDATE proxy_rules SET stopped=true WHERE id=$1 AND published AND NOT stopped",
@@ -151,13 +162,14 @@ impl Ledger<'_> {
         .execute(&mut *tx)
         .await?;
         if changed.rows_affected() != 1 {
-            return Err(Error::Refused);
+            return Ok(false);
         }
         let now = self.0.clock.now();
         sqlx::query("UPDATE proxy_operations SET stopped=true, changed=$1,
-            phase=CASE WHEN phase IN ('approved','approving') THEN 'revoked' ELSE phase END WHERE rule_id=$2")
-            .bind(now).bind(rule.as_str()).execute(&mut *tx).await?;
-        self.record(tx, AuditEvent::ProxyRuleStopped { rule }, now, false)
-            .await
+                phase=CASE WHEN phase IN ('approved','approving') THEN 'revoked' ELSE phase END WHERE rule_id=$2")
+                .bind(now).bind(rule.as_str()).execute(&mut *tx).await?;
+        let stopped = AuditEvent::ProxyRuleStopped { rule: rule.clone() };
+        commit_ending(&log, tx, vec![stopped], now).await?;
+        Ok(true)
     }
 }

@@ -8,8 +8,11 @@ use super::{
 };
 use crate::{
     AppState,
-    audit::AuditEvent,
-    requests::{Clock, begin, commit_recorded, revocation::commit_with_entries},
+    audit::{AuditEvent, Log},
+    requests::{
+        Clock, RequestError, StoredEntries, begin, commit_recorded,
+        revocation::{commit_ending, end_access},
+    },
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -288,23 +291,24 @@ pub(super) async fn decide(
     if d.choice == Choice::Approve {
         entry.verify(state, name).await?;
     }
-    let mut tx = begin(&state.pool).await?;
-    let now = state.clock.now();
     if d.choice == Choice::Approve {
+        let mut tx = begin(&state.pool).await?;
+        let now = state.clock.now();
         active(&mut tx, name, &entry.intent, entry.revision, now).await?;
-    }
-    let changed=sqlx::query("UPDATE native_requests SET state=$1,changed=$2 WHERE delegate=$3 AND nonce=$4 AND fingerprint=$5 AND
-            (state='pending' OR ($6 IN ('revoked','canceled') AND state IN ('approved','consumed')))")
-        .bind(target).bind(now).bind(name.as_str()).bind(id).bind(&d.fingerprint).bind(target).execute(&mut *tx).await?;
-    if changed.rows_affected() == 1 && d.choice == Choice::Approve {
-        let events = ["approve_attempt", target].map(|outcome| entry.intent.event(name, outcome));
-        commit_recorded(&state.audit, tx, events.into()).await?;
-    } else if changed.rows_affected() == 1 {
-        commit_with_entries(tx, vec![entry.intent.event(name, target)], now).await?;
-        state.requests.flush_waiting_entries().await;
+        if set_state(&mut tx, name, id, &entry, target, now).await? {
+            let events =
+                ["approve_attempt", target].map(|outcome| entry.intent.event(name, outcome));
+            commit_recorded(&state.audit, tx, events.into()).await?;
+        } else {
+            tx.rollback().await?;
+        }
     } else {
-        tx.rollback().await?;
+        let ended = end_access(&state.audit, |log| {
+            end_once(log, state, name, id, &entry, target)
+        });
+        state.requests.settle_entries(&ended.await?).await;
     }
+
     let after = get(state, name, id).await?;
     if after.state != target
         && !(matches!(d.choice, Choice::Cancel | Choice::Revoke)
@@ -326,12 +330,23 @@ pub(super) async fn close(
     if !uuid(generation) {
         return Err(Failure::Invalid);
     }
+    let closed = end_access(&state.audit, |log| close_once(log, state, name, generation));
+    state.requests.settle_entries(&closed.await?).await;
+    Ok(())
+}
+
+async fn close_once(
+    log: Log,
+    state: &AppState,
+    name: &DelegateName,
+    generation: &str,
+) -> Result<StoredEntries, RequestError> {
     let mut tx = begin(&state.pool).await?;
     let now = state.clock.now();
     let result=sqlx::query("INSERT INTO native_closed(delegate,generation,closed) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
         .bind(name.as_str()).bind(generation).bind(now).execute(&mut *tx).await?;
     if result.rows_affected() == 0 {
-        return Ok(());
+        return Ok(StoredEntries::default());
     }
     sqlx::query("UPDATE native_requests SET state='revoked',changed=$1 WHERE delegate=$2 AND generation=$3 AND state IN ('pending','approved','consumed')")
         .bind(now).bind(name.as_str()).bind(generation).execute(&mut *tx).await?;
@@ -339,9 +354,41 @@ pub(super) async fn close(
         delegate: name.clone(),
         generation: generation.into(),
     };
-    commit_with_entries(tx, vec![event], now).await?;
-    state.requests.flush_waiting_entries().await;
-    Ok(())
+    commit_ending(&log, tx, vec![event], now).await
+}
+
+/// Make the request `id` of `name`, which is `entry`, `target`, if it can still be. Whether
+/// it was.
+async fn set_state(
+    tx: &mut Tx,
+    name: &DelegateName,
+    id: &str,
+    entry: &Entry,
+    target: &str,
+    now: i64,
+) -> Result<bool, sqlx::Error> {
+    let changed=sqlx::query("UPDATE native_requests SET state=$1,changed=$2 WHERE delegate=$3 AND nonce=$4 AND fingerprint=$5 AND
+            (state='pending' OR ($6 IN ('revoked','canceled') AND state IN ('approved','consumed')))")
+        .bind(target).bind(now).bind(name.as_str()).bind(id).bind(&entry.fingerprint).bind(target).execute(&mut **tx).await?;
+    Ok(changed.rows_affected() == 1)
+}
+
+/// End `entry` as `target`. Returns its entry if that waits for the log.
+async fn end_once(
+    log: Log,
+    state: &AppState,
+    name: &DelegateName,
+    id: &str,
+    entry: &Entry,
+    target: &str,
+) -> Result<StoredEntries, RequestError> {
+    let mut tx = begin(&state.pool).await?;
+    let now = state.clock.now();
+    if !set_state(&mut tx, name, id, entry, target, now).await? {
+        tx.rollback().await?;
+        return Ok(StoredEntries::default());
+    }
+    commit_ending(&log, tx, vec![entry.intent.event(name, target)], now).await
 }
 
 /// Consume before dispatch. Loss of the response can never send the

@@ -36,9 +36,10 @@ use sqlx::{PgPool, Row as _};
 use warden_broker_proto::DelegateName;
 
 use crate::agents::key_hash;
+use crate::audit::Log;
 use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::requests::{RequestError, begin, begin_recorded, commit_recorded};
-use crate::requests::{StoredEntries, revocation::commit_with_entries};
+use crate::requests::{StoredEntries, revocation::commit_ending};
 
 /// Prefix of every delegate token.
 const TOKEN_PREFIX: &str = "wdd_";
@@ -221,7 +222,7 @@ pub async fn revoke(
     let event = AuditEvent::DelegateRevoked {
         delegate: name.clone(),
     };
-    commit_with_entries(tx, vec![event], now)
+    commit_ending(&Log::Waiting, tx, vec![event], now)
         .await
         .map_err(DelegateError::Revocation)
 }

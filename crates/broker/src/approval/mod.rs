@@ -412,6 +412,10 @@ fn request_error(e: &RequestError) -> Response {
         RequestError::GithubUnavailable => {
             json_error(StatusCode::SERVICE_UNAVAILABLE, GITHUB_UNAVAILABLE)
         }
+        RequestError::Audit(cause @ crate::audit::AuditError::CommitUnknown) => {
+            tracing::error!(error = %cause, "a change was not confirmed");
+            json_error(StatusCode::SERVICE_UNAVAILABLE, cause.to_string())
+        }
         RequestError::Audit(cause) => {
             tracing::error!(error = %cause, "could not write the audit log; change rolled back");
             json_error(StatusCode::SERVICE_UNAVAILABLE, AUDIT_UNAVAILABLE)

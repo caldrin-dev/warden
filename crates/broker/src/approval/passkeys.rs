@@ -625,16 +625,11 @@ impl Passkeys {
     /// backwards, and return the error that refuses the approval
     /// ([`PasskeyError::CounterRegressed`], or the audit failure).
     async fn counter_regressed(&self, passkey_id: &str) -> PasskeyError {
-        match self
-            .audit
-            .append(AuditEvent::PasskeyCounterRegressed {
-                passkey_id: passkey_id.to_owned(),
-            })
-            .await
-        {
-            Ok(()) => PasskeyError::CounterRegressed,
-            Err(error) => PasskeyError::Audit(error),
-        }
+        let regressed = AuditEvent::PasskeyCounterRegressed {
+            passkey_id: passkey_id.to_owned(),
+        };
+        self.audit.append_late(regressed).await;
+        PasskeyError::CounterRegressed
     }
 
     /// Every enrolled passkey with its id.

@@ -7,7 +7,7 @@ use warden_broker_proto::{
     Access, AgentName, CreateRequest, GrantAccess, GrantView, Id, ListedGrant, TargetName,
 };
 
-use super::revocation::{StoredEntries, commit_with_entries};
+use super::revocation::{StoredEntries, commit_ending, end_access};
 use super::transition::detached;
 use super::trimmed::grant_told;
 use super::{
@@ -16,6 +16,7 @@ use super::{
 };
 use crate::agents::{self, AgentError};
 use crate::audit::AuditEvent;
+use crate::audit::Log;
 
 /// Recorded as `by` for grants ended by revoking their agent.
 const AGENT_REVOKE: &str = "agent revoke";
@@ -195,13 +196,17 @@ impl Requests {
         let this = self.clone();
         let (grant_id, by) = (grant_id.clone(), by.to_owned());
         detached(&self.background, async move {
-            this.revoke_grant_now(&grant_id, &by).await
+            end_access(&this.audit, |log| {
+                this.revoke_grant_now(log, &grant_id, &by)
+            })
+            .await
         })
         .await
     }
 
     async fn revoke_grant_now(
         &self,
+        log: Log,
         grant_id: &Id,
         by: &str,
     ) -> Result<AuditOutcome, RequestError> {
@@ -235,7 +240,7 @@ impl Requests {
             grant_id: grant_id.clone(),
             by: by.to_owned(),
         };
-        let entries = commit_with_entries(tx, vec![revoked], now).await?;
+        let entries = commit_ending(&log, tx, vec![revoked], now).await?;
         self.sessions.revoke_grant(grant_id);
         self.proxy_calls.revoke_grant(grant_id);
         let outcome = self.settle_entries(&entries).await;
@@ -258,8 +263,10 @@ impl Requests {
         let this = self.clone();
         let name = name.clone();
         detached(&self.background, async move {
-            let AgentRevoked { affected, entries } =
-                revoke_agent(&this.pool, &name, this.clock.now()).await?;
+            let AgentRevoked { affected, entries } = end_access(&this.audit, |log| {
+                revoke_agent_to(log, &this.pool, &name, this.clock.now())
+            })
+            .await?;
             this.sessions.revoke_agent(&name);
             this.proxy_calls.revoke_agent(&name);
             let outcome = this.settle_entries(&entries).await;
@@ -569,6 +576,16 @@ pub async fn revoke_agent(
     name: &AgentName,
     now: i64,
 ) -> Result<AgentRevoked, RequestError> {
+    revoke_agent_to(Log::Waiting, pool, name, now).await
+}
+
+/// [`revoke_agent`], with its entries to `log`.
+async fn revoke_agent_to(
+    log: Log,
+    pool: &PgPool,
+    name: &AgentName,
+    now: i64,
+) -> Result<AgentRevoked, RequestError> {
     let mut tx = begin(pool).await?;
     agents::revoke(&mut *tx, name, now)
         .await
@@ -606,6 +623,6 @@ pub async fn revoke_agent(
         affected.extend(revoke_request_of(&mut tx, row).await?);
         events.push(revoked_entry(row, AGENT_REVOKE, name.as_str()));
     }
-    let entries = commit_with_entries(tx, events, now).await?;
+    let entries = commit_ending(&log, tx, events, now).await?;
     Ok(AgentRevoked { affected, entries })
 }

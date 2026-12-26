@@ -88,22 +88,6 @@ fn one_agent_being_refused_changes_nothing_for_another() {
 }
 
 #[test]
-fn a_tally_that_could_not_be_written_is_tried_again() {
-    let refusals = Refusals::default();
-    let bot = agent("bot");
-    let Some(lost) = refusals.note(&bot, RATE, 1000).audit else {
-        panic!("the first refusal is audited");
-    };
-    refusals.restore(&bot, lost);
-    // Not on every refusal, which would flood the server log during an outage.
-    assert_eq!(refusals.note(&bot, PENDING, 1001).audit, None);
-    assert_eq!(
-        refusals.note(&bot, PENDING, 1000 + AUDIT_EVERY_SECS).audit,
-        Some(tally(2, 1))
-    );
-}
-
-#[test]
 fn flush_takes_only_what_is_due_unless_asked_for_all() {
     let refusals = Refusals::default();
     let bot = agent("bot");

@@ -99,6 +99,15 @@ pub enum AuditError {
     /// The system clock is before 1970 or out of range.
     #[error("the server's clock is wrong, so the audit log cannot date an entry")]
     Clock,
+    /// A change that ends access was rolled back, for this reason. Nothing was changed.
+    #[error("the change was rolled back: {0}")]
+    RolledBack(String),
+    /// The database did not confirm a commit, so it is not known whether a change was made.
+    #[error(
+        "the database did not confirm the change, so it may have been made: look before \
+             repeating it"
+    )]
+    CommitUnknown,
     /// An import was refused because the database has a log.
     #[error("the database already has audit entries, so none was imported")]
     NotEmpty,
@@ -139,6 +148,16 @@ impl AuditError {
         e.as_database_error()
             .and_then(sqlx::error::DatabaseError::code)
             .is_some_and(|code| code.starts_with(INSUFFICIENT_RESOURCES))
+    }
+
+    /// Whether the database works, whatever it said: the connection can go on after this.
+    /// Otherwise it can only be closed.
+    pub(super) fn is_answer(&self) -> bool {
+        match self {
+            Self::Late => false,
+            Self::Database(e) => e.as_database_error().is_some(),
+            _ => true,
+        }
     }
 
     /// Whether the log is refused because it is not the one warden wrote: it was cut,

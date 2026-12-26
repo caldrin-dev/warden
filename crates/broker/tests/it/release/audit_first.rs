@@ -214,24 +214,22 @@ async fn a_result_that_waits_for_the_log_does_not_fail_the_step() {
 async fn a_result_that_cannot_be_recorded_is_told_to_the_agent() {
     let h = harness(Shape::TagAndManifest).await;
     execute(&h, KEEP_NO_ENTRY).await;
+    execute(
+        &h,
+        "CREATE TRIGGER refuse BEFORE INSERT ON audit_entries FOR EACH ROW \
+         WHEN (NEW.line LIKE '%\"release_tag_created\"%' \
+               OR NEW.line LIKE '%\"release_manifest_signed\"%') \
+         EXECUTE FUNCTION test_refuse()",
+    )
+    .await;
     let _release = approved(&h).await;
     let github = h.upstream.github_release();
     let _draft = github.add_release(&repo(REPO), TAG, true);
-    let tagged = without_result(
-        &h,
-        |event| matches!(event, AuditEvent::ReleaseTagCreated { .. }),
-        tag(&h),
-    )
-    .await;
+    let tagged = tag(&h).await;
     assert_says(&tagged, "the tag was created");
     assert_says(&tagged, "the step is used");
     assert!(github.ref_target(&repo(REPO), TAG).is_some());
-    let signed = without_result(
-        &h,
-        |event| matches!(event, AuditEvent::ReleaseManifestSigned { .. }),
-        sign_manifest(&h),
-    )
-    .await;
+    let signed = sign_manifest(&h).await;
     assert_says(&signed, "the manifest was signed and attached");
     assert_says(&signed, "the step is used");
 }

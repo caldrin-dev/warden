@@ -19,6 +19,8 @@ mod approval_refusals;
 #[cfg(test)]
 mod audit;
 #[cfg(test)]
+mod audit_cutover;
+#[cfg(test)]
 mod audit_gaps;
 #[cfg(test)]
 mod audit_offline;
@@ -46,6 +48,8 @@ mod doc_client;
 mod doctor;
 #[cfg(test)]
 mod e2e_server;
+#[cfg(test)]
+mod ended_anyway;
 #[cfg(test)]
 mod failed_server_logs;
 #[cfg(test)]

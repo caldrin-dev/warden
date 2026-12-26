@@ -1,17 +1,16 @@
 //! A change that ends access does not depend on the audit log: stopping access
 //! matters more than recording it.
 //!
-//! Revoking, denying, cancelling and expiring store their audit entries in
-//! `unwritten_audit`, in the transaction that makes the change. The end of a
-//! proxied call stopped because its grant ended is stored there too, and so is how a
-//! claimed release step ended, with what became of the owner's notice about it
-//! (`release_outcome`): GitHub was changed by then. The entries
-//! are then added to the log and removed from that table. So a log that takes no
-//! entry does not stop the change, and an entry it could not take is not lost: it
-//! waits in the database, and every sweep tries again. The grants page warns the owner for as
-//! long as any is waiting. A writer claims a row before writing it, so two
-//! processes do not both write it; a crash after an entry is written and before it
-//! is removed writes it twice, which overstates nothing.
+//! Revoking, denying, cancelling and expiring add their audit entries to the log in the
+//! transaction that makes the change (`commit_ending`). An entry that the log does not
+//! take is stored in `unwritten_audit` instead, in that same transaction, so it neither
+//! stops the change nor is lost. How a claimed release step ended is stored the same way,
+//! with what became of the owner's notice about it (`release_outcome`): GitHub was changed
+//! by then.
+//!
+//! The entries that wait are tried again at once, and by every sweep. Each is added to the
+//! log and removed from the table in one transaction, so it is there once, whatever stops
+//! that. The grants page warns the owner for as long as any is waiting.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -21,8 +20,8 @@ use sqlx::{PgPool, Row as _};
 use tokio::sync::Mutex;
 use warden_broker_proto::Id;
 
-use super::{Clock, FAR_FUTURE, RequestError, Requests};
-use crate::audit::{AuditError, AuditEvent, AuditLog};
+use super::{Clock, RequestError, Requests, WriteTx};
+use crate::audit::{AuditError, AuditEvent, AuditLog, Log, commit_waiting};
 use crate::background::Background;
 use crate::json_fault::JsonFault;
 use crate::notify::Doorbell;
@@ -31,17 +30,10 @@ use crate::store;
 /// Longest a change waits for its entries to be written.
 pub(crate) const WRITE_WAIT: Duration = Duration::from_secs(2);
 
-/// An entry written this many seconds after its change is noted as late.
-const LATE_SECS: i64 = 60;
-
-/// How long a claim on an entry lasts: after this its writer is taken to be gone.
-const CLAIM_SECS: i64 = 300;
-
 /// Whether a change that took effect is on record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditOutcome {
-    /// Every entry has been written to the audit log, or another process has
-    /// claimed it to do so.
+    /// Every entry has been written to the audit log.
     Recorded,
     /// Access has stopped, but entries are still waiting for the log.
     Missing,
@@ -60,7 +52,8 @@ pub struct EntriesWritten {
     pub stuck: Option<String>,
 }
 
-/// The audit entries one change stored in the database, to be written to the log.
+/// The audit entries of one change that wait in the database, because the log did not take
+/// them. None if it took them all.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StoredEntries(Vec<i64>);
 
@@ -89,23 +82,23 @@ impl StoredEntries {
         Ok(Self(ids))
     }
 
-    /// Whether any is still waiting. One that another writer has claimed is that
-    /// writer's to report, unless `with_claimed`: after a write that failed or did
-    /// not finish, the claim may be its own.
-    async fn are_waiting(&self, pool: &PgPool, with_claimed: bool) -> Result<bool, sqlx::Error> {
+    /// Whether any is still waiting.
+    async fn are_waiting(&self, pool: &PgPool) -> Result<bool, sqlx::Error> {
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM unwritten_audit \
-                         WHERE id IN (SELECT value::bigint FROM json_each($1)) AND ($2 OR claim IS NULL))",
+                             WHERE id IN (SELECT value::bigint FROM json_each($1)))",
         )
         .bind(serde_json::json!(self.0).to_string())
-        .bind(with_claimed)
         .fetch_one(pool)
         .await
     }
 
-    /// Whether these are on record, with `with_claimed` as in [`Self::are_waiting`].
-    async fn outcome(&self, pool: &PgPool, with_claimed: bool) -> AuditOutcome {
-        match self.are_waiting(pool, with_claimed).await {
+    /// Whether these are on record.
+    async fn outcome(&self, pool: &PgPool) -> AuditOutcome {
+        if self.0.is_empty() {
+            return AuditOutcome::Recorded;
+        }
+        match self.are_waiting(pool).await {
             Ok(false) => AuditOutcome::Recorded,
             Ok(true) => AuditOutcome::Missing,
             Err(e) => {
@@ -116,30 +109,52 @@ impl StoredEntries {
     }
 }
 
-/// Store `events` and commit the change `tx` of `now`. This never touches the
-/// audit log, so nothing about the log can delay or stop it. Returns which entries
-/// they are.
+/// Add `events` to `log` in `tx` and commit the change of `now` that `tx` made, which ends
+/// access. An entry that the chain does not take waits in the database, and the change is
+/// made all the same. Returns which entries wait.
+///
+/// Dropping the returned future does not interrupt the commit once it has begun. Call this
+/// in [`end_access`].
 ///
 /// # Errors
-/// Storage failures, which mean the change did not happen.
-pub(crate) async fn commit_with_entries(
-    mut tx: crate::requests::WriteTx,
+/// Storage failures, which mean the change did not happen, except
+/// [`AuditError::CommitUnknown`]: it is not known whether it did.
+pub(crate) async fn commit_ending(
+    log: &Log,
+    tx: WriteTx,
     events: Vec<AuditEvent>,
     now: i64,
 ) -> Result<StoredEntries, RequestError> {
-    let mut ids = Vec::with_capacity(events.len());
-    for event in events {
-        let stored = sqlx::query_scalar(
-            "INSERT INTO unwritten_audit (event, took_effect_at) VALUES ($1, $2) RETURNING id",
-        )
-        .bind(serde_json::to_string(&event)?)
-        .bind(now)
-        .fetch_one(&mut *tx)
-        .await?;
-        ids.push(stored);
+    let waiting = match log {
+        Log::Chain(audit) => audit
+            .commit_ending(tx, events, now)
+            .await
+            .map_err(|failed| failed.error)?,
+        Log::Waiting => commit_waiting(tx, &events, now).await?,
+    };
+    Ok(StoredEntries(waiting))
+}
+
+/// Do `change`, which makes one change that ends access and ends with [`commit_ending`]. If
+/// it was rolled back because the database stopped answering while the log was written, do
+/// it once more without the log. After a commit that was not confirmed it is not repeated.
+///
+/// # Errors
+/// Those of `change`.
+pub(crate) async fn end_access<T, F>(
+    audit: &AuditLog,
+    change: impl Fn(Log) -> F,
+) -> Result<T, RequestError>
+where
+    F: Future<Output = Result<T, RequestError>>,
+{
+    match change(Log::Chain(audit.clone())).await {
+        Err(RequestError::Audit(AuditError::RolledBack(why))) => {
+            tracing::error!(cause = why, "ending access again, without the audit log");
+            change(Log::Waiting).await
+        }
+        done => done,
     }
-    tx.commit().await?;
-    Ok(StoredEntries(ids))
 }
 
 /// The audit entries still waiting for the log, oldest first. For one that this
@@ -189,19 +204,16 @@ pub async fn count_waiting_read_only(db: &Path) -> Result<i64, String> {
     count
 }
 
-/// Write the waiting entries in order, each claimed first and removed once it is
-/// in the log. The time is read after each write, which may take
-/// long.
+/// Move the waiting entries to the log, in order.
 ///
-/// An entry that cannot be written whatever the state of the log is left waiting,
-/// so that it stays reported, and those after it are written: this returns why the
-/// first such entry cannot be. Any other failure is the log's, and ends the pass.
+/// An entry that cannot be written whatever the state of the log stays, so that it is
+/// reported, and those after it are written: this returns why the first such entry cannot
+/// be. Any other failure is the log's, and ends the pass.
 async fn write_waiting(
     pool: &PgPool,
     audit: &AuditLog,
-    clock: &dyn Clock,
+    clock: &Arc<dyn Clock>,
 ) -> Result<Option<String>, RequestError> {
-    let claim = Id::random();
     let mut left = None;
     let rows = sqlx::query("SELECT id, event, took_effect_at FROM unwritten_audit ORDER BY id")
         .fetch_all(pool)
@@ -216,77 +228,18 @@ async fn write_waiting(
                 continue;
             }
         };
-        // An unusable clock can date neither the entry nor a claim on it.
-        let now = clock.usable_now().ok_or(AuditError::Clock)?;
-        let claimed = sqlx::query(
-            "UPDATE unwritten_audit SET claim = $1, claimed_at = $2 \
-                         WHERE id = $3 AND (claim IS NULL OR claimed_at <= $4 OR claimed_at > $2)",
-        )
-        .bind(claim.as_str())
-        .bind(now)
-        .bind(id)
-        .bind(now.saturating_sub(CLAIM_SECS))
-        .execute(pool)
-        .await?;
-        if claimed.rows_affected() == 0 {
-            continue;
-        }
-        if let Err(e) = write_one(audit, event, took_effect_at, clock).await {
-            sqlx::query("UPDATE unwritten_audit SET claim = NULL WHERE id = $1")
-                .bind(id)
-                .execute(pool)
-                .await?;
-            if let AuditError::EntryTooLarge { .. } = e {
+        // An unusable clock can date no entry.
+        clock.usable_now().ok_or(AuditError::Clock)?;
+        let moved = audit.move_waiting(id, event, took_effect_at, Arc::clone(clock));
+        match moved.await {
+            Ok(()) => {}
+            Err(e @ AuditError::EntryTooLarge { .. }) => {
                 left.get_or_insert_with(|| format!("waiting entry {id}: {e}"));
-                continue;
             }
-            return Err(e.into());
+            Err(e) => return Err(e.into()),
         }
-        sqlx::query("DELETE FROM unwritten_audit WHERE id = $1")
-            .bind(id)
-            .execute(pool)
-            .await?;
     }
     Ok(left)
-}
-
-/// Longest entry quoted whole in the note that it is late. Real entries are far
-/// shorter. Quoting at most doubles one, so the note always fits in the log: if it
-/// did not, every sweep would write its entry again.
-const MAX_QUOTED_BYTES: usize = 64 * 1024;
-
-/// Write `event`, followed by a note when it is late: its own time is when it was
-/// written, not when the change took effect. The note holds the entry, or the
-/// length and SHA-256 of one over [`MAX_QUOTED_BYTES`], as another writer's entry
-/// can come between the two.
-async fn write_one(
-    audit: &AuditLog,
-    event: AuditEvent,
-    took_effect_at: i64,
-    clock: &dyn Clock,
-) -> Result<(), AuditError> {
-    let mut written = serde_json::to_string(&event)?;
-    audit.append(event).await?;
-    // A change made by an unusable clock has no date of its own.
-    let when = if took_effect_at >= FAR_FUTURE {
-        Some("while the server's clock was wrong".to_owned())
-    } else if clock.now().saturating_sub(took_effect_at) >= LATE_SECS {
-        Some(format!("at {took_effect_at}"))
-    } else {
-        None
-    };
-    if let Some(when) = when {
-        if written.len() > MAX_QUOTED_BYTES {
-            let digest = super::sha256_hex(&written);
-            written = format!("{} bytes, sha256 {digest}", written.len());
-        }
-        let note = AuditEvent::Error {
-            context: "audit".to_owned(),
-            message: format!("this entry was written late, it took effect {when}: {written}"),
-        };
-        audit.append(note).await?;
-    }
-    Ok(())
 }
 
 /// The tasks of a process that write waiting entries.
@@ -294,8 +247,7 @@ async fn write_one(
 struct Writers {
     /// Keeps two of them from queueing up behind a log that has stalled.
     gate: Arc<Mutex<()>>,
-    /// Where they run. A broker that stops waits for these: if one is cut after it wrote an
-    /// entry and before it removed the row, the next start writes the entry again.
+    /// Where they run. A broker that stops waits for these.
     tasks: Background,
 }
 
@@ -315,7 +267,7 @@ async fn write_bounded(
         let clock = Arc::clone(clock);
         writers.tasks.spawn(async move {
             let _writing = gate.lock_owned().await;
-            write_waiting(&pool, &audit, clock.as_ref()).await
+            write_waiting(&pool, &audit, &clock).await
         })
     };
     let (cause, stuck) = match tokio::time::timeout(wait, task).await {
@@ -327,7 +279,7 @@ async fn write_bounded(
             None,
         ),
     };
-    let outcome = own.outcome(pool, cause.is_some()).await;
+    let outcome = own.outcome(pool).await;
     EntriesWritten {
         outcome,
         cause,
@@ -379,12 +331,20 @@ impl Requests {
 
     /// Whether `entries`, which were to be written, are on record.
     pub(crate) async fn outcome_of(&self, entries: &StoredEntries) -> AuditOutcome {
-        entries.outcome(&self.pool, true).await
+        entries.outcome(&self.pool).await
     }
 
     /// Write the waiting entries, report loudly if any must stay waiting, and say
     /// whether `own`, those of the caller's change, are on record.
     pub(crate) async fn settle_entries(&self, own: &StoredEntries) -> AuditOutcome {
+        if own.0.is_empty() {
+            return AuditOutcome::Recorded;
+        }
+        self.write_waiting_entries(own).await
+    }
+
+    /// Write the waiting entries, and say whether `own` are on record.
+    async fn write_waiting_entries(&self, own: &StoredEntries) -> AuditOutcome {
         let written = write_bounded(
             &self.pool,
             &self.audit,
@@ -415,33 +375,15 @@ impl Requests {
     }
 
     /// Record how a proxied call that was stopped ended. Access is gone already, so
-    /// as for the change that ended it, the log cannot hold this up: the entry
-    /// waits in the database if the log does not take it within 2 s. An entry that cannot
-    /// be stored to wait goes straight to the log, which is in the same database: that
-    /// helps when only that store failed. When nothing can be written, as with the
-    /// database gone, only the server's log has the entry.
+    /// as for the change that ended it, the log cannot hold this up: after 2 s it goes on by
+    /// itself. See [`AuditLog::append_late`] for an entry that the log does not take.
     pub async fn record_stopped_call(&self, event: AuditEvent) {
-        let stored = async {
-            let row = serde_json::to_string(&event)?;
-            let query =
-                "INSERT INTO unwritten_audit (event, took_effect_at) VALUES ($1, $2) RETURNING id";
-            let stored = sqlx::query_scalar(query)
-                .bind(row)
-                .bind(self.clock.now())
-                .fetch_one(&self.pool)
-                .await?;
-            Ok::<_, RequestError>(StoredEntries(vec![stored]))
-        };
-        match stored.await {
-            Ok(own) => {
-                self.settle_entries(&own).await;
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "could not store the end of a stopped call; writing it to the log");
-                if let Err(e) = self.audit.append(event.clone()).await {
-                    tracing::error!(error = %e, ?event, "the end of a stopped call is not on record");
-                }
-            }
+        let recording = self.audit.record_ended(event);
+        if tokio::time::timeout(self.write_wait().await, recording)
+            .await
+            .is_err()
+        {
+            tracing::error!("the end of a stopped call is not on record yet");
         }
     }
 
@@ -451,7 +393,7 @@ impl Requests {
     pub async fn flush_waiting_entries(&self) {
         let is_writing = self.entry_writer.try_lock().is_err();
         if !is_writing {
-            self.settle_entries(&StoredEntries::default()).await;
+            self.write_waiting_entries(&StoredEntries::default()).await;
         }
     }
 

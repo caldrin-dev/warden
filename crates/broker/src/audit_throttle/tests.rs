@@ -47,13 +47,6 @@ async fn open() -> (Database, AuditLog) {
     (Database { _dir: dir, pool }, log)
 }
 
-/// A log whose database is gone.
-async fn broken() -> AuditLog {
-    let (database, log) = open().await;
-    database.pool.close().await;
-    log
-}
-
 struct Database {
     _dir: TempDir,
     pool: PgPool,
@@ -163,42 +156,34 @@ async fn aggregate_writes_one_summary_for_all_keys() {
 }
 
 #[tokio::test]
-async fn a_failed_flush_keeps_the_count() {
+async fn a_count_the_log_does_not_take_is_kept_once() {
     let (dir, log) = open().await;
-
-    let broken = broken().await;
     let t = per_key(1, None);
     let bot = agent("bot");
     for _ in 0..4 {
         record(&t, &log, &bot, 1000).await;
     }
-    t.flush(&broken, 1060, false).await;
+    crate::testkit::break_audit_log(&dir.pool).await;
+    t.flush(&log, 1060, false).await;
+    t.flush(&log, 1061, true).await;
     assert_eq!(of_type(&dir, "commit_signing_refusals_held").await.len(), 0);
-    t.flush(&log, 1061, false).await;
-    let summaries = of_type(&dir, "commit_signing_refusals_held").await;
-    assert_eq!(summaries.len(), 1);
-    assert_eq!(summaries[0]["count"], 3);
-    t.flush(&log, 1062, true).await;
-    assert_eq!(of_type(&dir, "commit_signing_refusals_held").await.len(), 1);
+    let waiting = crate::requests::unwritten_entries(&dir.pool).await.unwrap();
+    assert_eq!(waiting, [held(bot, 3)]);
 }
 
 #[tokio::test]
-async fn a_failed_aggregate_flush_keeps_the_tally() {
+async fn an_aggregate_the_log_does_not_take_is_kept_once() {
     let (dir, log) = open().await;
-
-    let broken = broken().await;
     let t = aggregate_throttle(4, 1, Some(2));
     for key in 0..100 {
         t.record(&log, &key, 1000, 1, aggregate(0, 0)).await;
     }
-    t.flush(&broken, 1060, false).await;
+    crate::testkit::break_audit_log(&dir.pool).await;
+    t.flush(&log, 1060, false).await;
+    t.flush(&log, 1061, true).await;
     assert_eq!(entries(&dir).await.len(), 2);
-    t.flush(&log, 1061, false).await;
-    let events = entries(&dir).await;
-    assert_eq!(events.len(), 3);
-    assert_eq!(events[2]["message"], "5 98");
-    t.flush(&log, 1062, true).await;
-    assert_eq!(entries(&dir).await.len(), 3);
+    let waiting = crate::requests::unwritten_entries(&dir.pool).await.unwrap();
+    assert_eq!(waiting, [aggregate(5, 98)]);
 }
 
 #[tokio::test]

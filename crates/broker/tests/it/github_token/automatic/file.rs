@@ -2,7 +2,7 @@ use super::{AGENT, REPO, create, enable_review, granted, input, parsed, resolved
 use axum::http::StatusCode;
 use serde_json::json;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+
 use std::time::Duration;
 use warden_broker::audit::AuditEvent;
 use warden_broker::requests::{Clock as _, sweep_loop};
@@ -185,7 +185,6 @@ async fn a_rule_that_cannot_be_cut_does_not_keep_the_next_one() {
 /// of the second alone.
 #[tokio::test]
 async fn the_owner_is_not_told_of_a_stop_that_is_recorded() {
-    static STOPS: AtomicUsize = AtomicUsize::new(0);
     let (broker, _upstream, _dir, path) = two_rules().await;
     // Nothing waits for this long: the write of the second entry fails at once.
     broker
@@ -193,12 +192,15 @@ async fn the_owner_is_not_told_of_a_stop_that_is_recorded() {
         .requests
         .set_audit_write_wait(wait::HANG)
         .await;
-    let _stall = broker.state().audit.stall_appends(|event| {
-        let is_second = matches!(event, AuditEvent::AutomaticRuleStopped { .. })
-            && STOPS.fetch_add(1, Ordering::SeqCst) == 1;
-        assert!(!is_second, "the test makes this write fail");
-        false
-    });
+    let refuse = format!(
+        "CREATE TRIGGER refuse BEFORE INSERT ON audit_entries FOR EACH ROW \
+         WHEN (NEW.line LIKE '%\"automatic_rule_stopped\"%{}%') EXECUTE FUNCTION test_refuse()",
+        rule_of(&broker, "other-agent").await
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(refuse))
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
     std::fs::write(&path, "github = []").unwrap();
     let page = broker.get("/automatic").await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);

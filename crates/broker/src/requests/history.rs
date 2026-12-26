@@ -7,9 +7,10 @@ use url::form_urlencoded::Serializer;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, CreateRequest, Id, fingerprint};
 
-use super::revocation::commit_with_entries;
+use super::revocation::{commit_ending, end_access};
 use super::{HistoryEntry, RequestError, Requests, begin, limits, parse};
 use crate::audit::AuditEvent;
+use crate::audit::Log;
 
 pub(crate) const OUTCOMES: [(&str, &str); 12] = [
     ("", "Any outcome"),
@@ -243,6 +244,21 @@ impl Requests {
         place: Option<limits::Place>,
         reason: &str,
     ) -> Result<(), RequestError> {
+        end_access(&self.audit, |log| {
+            self.remember_refusal_once(log, agent, request, slot, place, reason)
+        })
+        .await
+    }
+
+    async fn remember_refusal_once(
+        &self,
+        log: Log,
+        agent: &AgentName,
+        request: &CreateRequest,
+        slot: &str,
+        place: Option<limits::Place>,
+        reason: &str,
+    ) -> Result<(), RequestError> {
         let mut tx = begin(&self.pool).await?;
         let now = self.clock.now();
         let asker = limits::Asker::Agent(place);
@@ -255,7 +271,7 @@ impl Requests {
                 request_id: Some(id),
                 reason: reason.to_owned(),
             };
-            let entries = commit_with_entries(tx, vec![event], now).await?;
+            let entries = commit_ending(&log, tx, vec![event], now).await?;
             self.settle_entries(&entries).await;
         }
         Ok(())

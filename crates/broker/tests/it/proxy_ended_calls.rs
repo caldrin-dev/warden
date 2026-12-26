@@ -421,9 +421,7 @@ async fn a_database_that_is_gone_stops_the_call() {
         r#"{"error":"grant state unavailable during the call"}"#
     );
     within("the connection closing", s.upstream.wait_for_abandoned(1)).await;
-    let line = logs
-        .line_with("the end of a stopped call is not on record")
-        .unwrap();
+    let line = logs.line_with("an audit entry is not stored").unwrap();
     assert!(
         line.contains("ProxyCall") && line.contains(s.grant.as_str()),
         "{line}"
@@ -575,6 +573,14 @@ async fn an_answer_is_withheld_when_its_entry_cannot_be_written() {
     let (resp, ()) = tokio::join!(within("the call ending", get(&s, "/held")), async {
         reached(&s, 1).await;
         warden_broker::testkit::break_audit_log(pool).await;
+        // Nor can it wait in the database.
+        sqlx::raw_sql(
+            "CREATE TRIGGER refuse BEFORE INSERT ON unwritten_audit \
+             FOR EACH ROW EXECUTE FUNCTION test_refuse()",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
         s.upstream.release_held();
     });
     assert_eq!(
@@ -583,14 +589,36 @@ async fn an_answer_is_withheld_when_its_entry_cannot_be_written() {
         "{}",
         resp.body
     );
-    assert!(!resp.body.contains("late answer"), "{}", resp.body);
+    assert!(resp.body.contains("may have taken effect"), "{}", resp.body);
+    assert!(!resp.body.contains(&STANDARD.encode("late answer")));
     // The call was made, so the server's log says what came of it.
-    let line = logs.line_with("could not audit a proxy call").unwrap();
+    let line = logs.line_with("an audit entry is not stored").unwrap();
     assert!(line.contains("status: Some(200)"), "{line}");
     assert_clean(&line, "the server's log");
     warden_broker::testkit::repair_audit_log(pool).await;
     assert_eq!(audit_events(&s.broker, "proxy_call_started").await.len(), 1);
     assert_eq!(audit_events(&s.broker, "proxy_call").await.len(), 0);
+    // It waited in memory, and the next sweep writes it.
+    s.broker.state().requests.flush_refusals(false).await;
+    assert_eq!(audit_events(&s.broker, "proxy_call").await.len(), 1);
+}
+
+/// The entry is on record in the database, so the answer is given.
+#[tokio::test]
+async fn an_answer_is_given_when_its_entry_waits_in_the_database() {
+    let s = setup().await;
+    let pool = &s.broker.state().pool;
+    let (resp, ()) = tokio::join!(within("the call ending", get(&s, "/held")), async {
+        reached(&s, 1).await;
+        warden_broker::testkit::break_audit_log(pool).await;
+        s.upstream.release_held();
+    });
+    assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
+    assert!(resp.body.contains(&STANDARD.encode("late answer")));
+    warden_broker::testkit::repair_audit_log(pool).await;
+    assert_eq!(audit_events(&s.broker, "proxy_call").await.len(), 0);
+    s.broker.state().requests.flush_waiting_entries().await;
+    assert_eq!(audit_events(&s.broker, "proxy_call").await.len(), 1);
 }
 
 /// The scope of a call comes from the stored grant. One that can no longer be read

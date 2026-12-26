@@ -33,6 +33,9 @@ IDENTITIES = {
     "request_limit_history": "id",
 }
 
+# Which writer had claimed a waiting audit entry. The broker is stopped, so none has.
+DROPPED = {("unwritten_audit", "claim"), ("unwritten_audit", "claimed_at")}
+
 
 class Refusal(Exception):
     """Safe diagnostics only."""
@@ -72,7 +75,11 @@ def check_source(source):
 
 def copy_table(source, target, table):
     # Names come from the bundled reference schema, never an unverified source.
-    columns = [r[1] for r in source.execute(f'PRAGMA table_info("{table}")')]
+    columns = [
+        r[1]
+        for r in source.execute(f'PRAGMA table_info("{table}")')
+        if (table, r[1]) not in DROPPED
+    ]
     if table in ORDERED:
         columns.insert(0, "rowid")
     fields = ", ".join(f'"{name}"' for name in columns)
@@ -133,6 +140,9 @@ def stage(source, target):
     target.execute((BROKER / "postgres" / "0006_workflows.sql").read_text())
     target.execute((BROKER / "postgres" / "0007_proxy_rules.sql").read_text())
     target.execute((BROKER / "postgres" / "0008_audit_entries.sql").read_text())
+    # Before the copy, as both are empty here. The copy brings the last entry recorded and
+    # no entries, which the broker refuses until `warden-server audit import` adds them.
+    target.execute((BROKER / "postgres" / "0009_audit_cutover.sql").read_text())
     target.execute("ALTER TABLE requests DISABLE TRIGGER history_repository_on_request")
     counts = {name: copy_table(source, target, name) for name in tables}
     target.execute("ALTER TABLE requests ENABLE TRIGGER history_repository_on_request")

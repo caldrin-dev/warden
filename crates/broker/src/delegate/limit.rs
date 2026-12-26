@@ -13,9 +13,10 @@ mod provider;
 use super::Failure;
 use super::intent::{self, Action, Intent};
 use crate::AppState;
+use crate::audit::Log;
 use crate::audit::{AuditEvent, AuditLog};
 use crate::policy::GithubPermissionPolicy;
-use crate::requests::{StoredEntries, begin, commit_recorded, revocation::commit_with_entries};
+use crate::requests::{StoredEntries, begin, commit_recorded, revocation::commit_ending};
 pub(super) use provider::preview;
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -271,7 +272,7 @@ async fn replace(
         commit_recorded(audit, tx, vec![event]).await?;
         Ok(StoredEntries::default())
     } else {
-        Ok(commit_with_entries(tx, vec![event], now).await?)
+        Ok(commit_ending(&Log::Waiting, tx, vec![event], now).await?)
     }
 }
 

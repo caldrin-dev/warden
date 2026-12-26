@@ -2,8 +2,9 @@
 use super::{
     AgentName, AuditEvent, AuditOutcome, InstallationPermissions, PermissionSet, RepoName,
     RequestError, Requests, Rule, RuleInput, RuleScope, RuleTarget, StoredEntries, Window, begin,
-    commit_with_entries, detached, end_rule_grants, refused,
+    commit_ending, detached, end_access, end_rule_grants, refused,
 };
+use crate::audit::Log;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use tokio::io::AsyncReadExt as _;
@@ -313,11 +314,20 @@ impl Requests {
         rule: &Rule,
         limit: &InstallationPermissions,
     ) -> Result<Option<StoredEntries>, RequestError> {
+        end_access(&self.audit, |log| self.reduce_rule_once(log, rule, limit)).await
+    }
+
+    async fn reduce_rule_once(
+        &self,
+        log: Log,
+        rule: &Rule,
+        limit: &InstallationPermissions,
+    ) -> Result<Option<StoredEntries>, RequestError> {
         let mut tx = begin(&self.pool).await?;
         let now = self.clock.now();
         let raw = serde_json::to_string(limit)?;
         let changed = sqlx::query("UPDATE automatic_rules SET file_limit = $1, generation = generation + 1 WHERE id = $2 AND generation = $3 AND state = 'enabled'")
-            .bind(&raw).bind(rule.id.as_str()).bind(rule.generation).execute(&mut *tx).await?;
+                .bind(&raw).bind(rule.id.as_str()).bind(rule.generation).execute(&mut *tx).await?;
         // The caller holds `file_pass`, so no other pass reduced it meanwhile. It was
         // stopped since it was read, and there is nothing left to reduce, or the owner
         // approved it again, which checks the file itself.
@@ -330,7 +340,7 @@ impl Requests {
             permissions: raw,
         }];
         let affected = end_rule_grants(&mut tx, &rule.id, now, &mut events).await?;
-        let entries = commit_with_entries(tx, events, now).await?;
+        let entries = commit_ending(&log, tx, events, now).await?;
         self.end_rule_activity(affected);
         Ok(Some(entries))
     }

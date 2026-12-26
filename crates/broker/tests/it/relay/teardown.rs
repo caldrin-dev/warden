@@ -546,9 +546,7 @@ async fn a_database_that_is_gone_ends_the_session() {
         "{out:?}"
     );
     wait::within_hang("the relay stopping", s.broker.stop_relay()).await;
-    let line = logs
-        .line_with("relay: could not record a session end")
-        .unwrap();
+    let line = logs.line_with("an audit entry is not stored").unwrap();
     for part in [
         "RelaySessionEnded",
         "grant state unavailable",

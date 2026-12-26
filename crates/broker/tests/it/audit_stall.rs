@@ -217,7 +217,10 @@ async fn denying_commits_and_answers_with_appends_held() {
     let broker = TestBroker::new().await;
     broker.add_agent("bot").await;
     let (_, to_deny) = broker
-        .create_request("bot", TestBroker::pi_request("first", Window::M15))
+        .create_request(
+            "bot",
+            TestBroker::commit_signing_request("first", Window::D30),
+        )
         .await;
     until_recorded(&broker, "notified").await;
     broker

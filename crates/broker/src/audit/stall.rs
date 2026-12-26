@@ -15,10 +15,20 @@ use super::AuditEvent;
 type Filter = fn(&AuditEvent) -> bool;
 
 #[derive(Clone)]
-struct Stall {
+pub(super) struct Stall {
     filter: Filter,
     released: watch::Receiver<bool>,
     waiting: Arc<watch::Sender<usize>>,
+}
+
+impl Stall {
+    /// Wait until this is released.
+    pub(super) async fn wait(mut self) {
+        self.waiting.send_modify(|waiting| *waiting += 1);
+        // An error means the stall is gone, which also lets the append go.
+        drop(self.released.wait_for(|released| *released).await);
+        self.waiting.send_modify(|waiting| *waiting -= 1);
+    }
 }
 
 /// What an [`AuditLog`](super::AuditLog) checks before each append.
@@ -30,18 +40,16 @@ pub(super) struct Gate {
 impl Gate {
     /// Wait here if a stall holds `event`.
     pub(super) async fn pass(&self, event: &AuditEvent) {
-        let stall = self
-            .stall
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let Some(mut stall) = stall.filter(|stall| (stall.filter)(event)) else {
-            return;
-        };
-        stall.waiting.send_modify(|waiting| *waiting += 1);
-        // An error means the stall is gone, which also lets the append go.
-        drop(stall.released.wait_for(|released| *released).await);
-        stall.waiting.send_modify(|waiting| *waiting -= 1);
+        if let Some(stall) = self.on(event) {
+            stall.wait().await;
+        }
+    }
+
+    /// The stall that holds `event`, if any. The filter runs in the caller's task, so one
+    /// that panics breaks off what wanted the entry.
+    pub(super) fn on(&self, event: &AuditEvent) -> Option<Stall> {
+        let stall = self.stall.lock().unwrap_or_else(PoisonError::into_inner);
+        stall.clone().filter(|stall| (stall.filter)(event))
     }
 
     /// Hold every append whose entry `filter` picks, until the result is dropped.

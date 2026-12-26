@@ -270,6 +270,8 @@ async fn a_throttled_entry_that_cannot_be_written_is_in_the_server_s_log() {
         Summary::PerKey(held_by_the_test),
     );
     break_audit_log(&pool).await;
+    // Nor can the entry wait in the database.
+    change(&pool, "ALTER TABLE unwritten_audit RENAME TO away").await;
     let id = Id::random();
     let bot = AgentName::try_from("bot".to_owned()).unwrap();
     let event = AuditEvent::Denied { id: id.clone() };
@@ -278,5 +280,6 @@ async fn a_throttled_entry_that_cannot_be_written_is_in_the_server_s_log() {
         .await;
     assert_eq!(audit_text(&pool).await, "");
     let line = logs.line_with(id.as_str()).expect("the entry is logged");
-    assert!(line.contains("could not audit a test entry"), "{line}");
+    assert!(line.contains("an audit entry is not stored"), "{line}");
+    assert_eq!(audit.queued_entries(), 1);
 }

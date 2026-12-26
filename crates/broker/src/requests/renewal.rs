@@ -565,17 +565,17 @@ impl Requests {
                     .execute(&self.pool)
                     .await?;
                 self.audit
-                    .append(kind.notified(grant_id, channel.to_owned()))
-                    .await?;
+                    .append_late(kind.notified(grant_id, channel.to_owned()))
+                    .await;
             }
             Err(e) => {
                 tracing::warn!(grant = %grant_id, error = %e, "renewal notice failed");
                 self.audit
-                    .append(AuditEvent::Error {
+                    .append_late(AuditEvent::Error {
                         context: format!("{} renewal notice", kind.name()),
                         message: bounded_text(format!("grant {grant_id}: {e}")),
                     })
-                    .await?;
+                    .await;
             }
         }
         Ok(())

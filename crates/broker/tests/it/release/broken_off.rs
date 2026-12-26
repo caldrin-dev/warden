@@ -1,7 +1,7 @@
 //! A step whose task panics. Once the step was claimed, it still ends in one outcome in
 //! the audit log and in an answer that does not invite a repeat.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::http::StatusCode;
 use warden_broker::audit::AuditEvent;
@@ -161,20 +161,20 @@ async fn a_break_while_the_publish_waits_for_the_log_does_not_contradict_it() {
 /// a break there does not break the step off: it was done, and its entry is written later.
 #[tokio::test]
 async fn a_break_while_the_log_takes_a_stored_entry_does_not_fail_the_step() {
-    static BROKE: AtomicBool = AtomicBool::new(false);
+    static TRIED: AtomicUsize = AtomicUsize::new(0);
     let h = harness(Shape::PublishOnly).await;
     let _draft = ready(&h).await;
-    panic_at(&h, |event| {
-        panic_if(
-            matches!(event, AuditEvent::ReleasePublished { .. })
-                && !BROKE.swap(true, Ordering::SeqCst),
-        )
+    // The log does not answer the step, and the task that then moves the entry breaks.
+    let _stall = h.broker.state().audit.stall_appends(|event| {
+        matches!(event, AuditEvent::ReleasePublished { .. })
+            && match TRIED.fetch_add(1, Ordering::SeqCst) {
+                0 => true,
+                tried => panic_if(tried == 1),
+            }
     });
     let response = step(&h, "publish").await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
     assert_eq!(recorded(&h, "release_published").await, 0);
-    // The task that broke had claimed the entry, for 5 minutes.
-    h.broker.clock.advance(301);
     h.broker.state().requests.flush_waiting_entries().await;
     assert_eq!(recorded(&h, "release_published").await, 1);
     assert_eq!(recorded(&h, UNCONFIRMED).await, 0);

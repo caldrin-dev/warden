@@ -12,7 +12,7 @@ use warden_broker_proto::{
 use super::automatic::PreparedRules;
 use super::bus::next_change;
 use super::choice::{Choice, NOT_IN_PART};
-use super::revocation::commit_with_entries;
+use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::trimmed::{self, Checked, Extent};
 use super::{
@@ -21,6 +21,7 @@ use super::{
     sha256_hex,
 };
 use crate::audit::AuditEvent;
+use crate::audit::Log;
 use crate::ssh_ca;
 
 /// Longest a status long-poll may wait.
@@ -180,37 +181,42 @@ impl Requests {
     }
 
     async fn deny_now(&self, token: &str) -> Result<AuditOutcome, RequestError> {
+        end_access(&self.audit, |log| self.deny_once(log, token)).await
+    }
+
+    async fn deny_once(&self, log: Log, token: &str) -> Result<AuditOutcome, RequestError> {
         let hash = sha256_hex(token);
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let Some(row) = sqlx::query(
-            "UPDATE requests SET status = 'denied', decided_at = $1 \
-                         WHERE approval_token_hash = $2 AND status = 'pending' AND expires_at > $3 \
-                         RETURNING id",
-        )
-        .bind(now)
-        .bind(&hash)
-        .bind(over_by(now))
-        .fetch_optional(&mut *tx)
-        .await?
-        else {
-            drop(tx);
-            return Err(self.not_pending(&hash).await);
-        };
+                "UPDATE requests SET status = 'denied', decided_at = $1 \
+                             WHERE approval_token_hash = $2 AND status = 'pending' AND expires_at > $3 \
+                             RETURNING id",
+            )
+            .bind(now)
+            .bind(&hash)
+            .bind(over_by(now))
+            .fetch_optional(&mut *tx)
+            .await?
+            else {
+                drop(tx);
+                return Err(self.not_pending(&hash).await);
+            };
         let id: Id = parse(&row, "id")?;
-        self.finish_denial(tx, &id, now).await
+        self.finish_denial(&log, tx, &id, now).await
     }
 
     /// Commit the denial of `id` made in `tx`, with its audit entry, and tell
     /// whoever waits on the request.
     pub(super) async fn finish_denial(
         &self,
+        log: &Log,
         tx: crate::requests::WriteTx,
         id: &Id,
         now: i64,
     ) -> Result<AuditOutcome, RequestError> {
         let denied = AuditEvent::Denied { id: id.clone() };
-        let entries = commit_with_entries(tx, vec![denied], now).await?;
+        let entries = commit_ending(log, tx, vec![denied], now).await?;
         let outcome = self.settle_entries(&entries).await;
         self.bus.publish(id);
         Ok(outcome)
@@ -234,19 +240,23 @@ impl Requests {
     }
 
     async fn cancel_now(&self, agent: &AgentName, id: &Id) -> Result<(), RequestError> {
+        end_access(&self.audit, |log| self.cancel_once(log, agent, id)).await
+    }
+
+    async fn cancel_once(&self, log: Log, agent: &AgentName, id: &Id) -> Result<(), RequestError> {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let cancelled = sqlx::query(
-            "UPDATE requests SET status = 'cancelled', decided_at = $1 \
-                         WHERE id = $2 AND agent = $3 AND status = 'pending' AND expires_at > $4",
-        )
-        .bind(now)
-        .bind(id.as_str())
-        .bind(agent.as_str())
-        .bind(over_by(now))
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+                "UPDATE requests SET status = 'cancelled', decided_at = $1 \
+                             WHERE id = $2 AND agent = $3 AND status = 'pending' AND expires_at > $4",
+            )
+            .bind(now)
+            .bind(id.as_str())
+            .bind(agent.as_str())
+            .bind(over_by(now))
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
         if cancelled == 0 {
             drop(tx);
             // Existence is only revealed for the agent's own requests.
@@ -259,7 +269,7 @@ impl Requests {
             id: id.clone(),
             agent: agent.clone(),
         };
-        let entries = commit_with_entries(tx, vec![event], now).await?;
+        let entries = commit_ending(&log, tx, vec![event], now).await?;
         self.settle_entries(&entries).await;
         self.bus.publish(id);
         Ok(())

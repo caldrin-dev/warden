@@ -498,6 +498,7 @@ impl TestBroker {
         } = sources;
         let audit = AuditLog::open(&pool);
         let audit = Arc::new(audit.await.expect("open audit log"));
+        audit.set_clock(clock.clone());
         let host_key_path = db_path.with_file_name("relay_host_ed25519");
         let audience_path = db_path.with_file_name("audience");
         let mut config = Config::from_lookup(|var| match var {

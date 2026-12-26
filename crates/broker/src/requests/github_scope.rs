@@ -15,9 +15,10 @@ use super::choice::{Asked, Choice, Kept, LeftOut, named_once};
 use super::github_permissions::{
     InstallationCheck, StoredPermissions, left_out_of_default, refused_extras,
 };
-use super::revocation::commit_with_entries;
+use super::revocation::{commit_ending, end_access};
 use super::{RequestError, Requests, begin, begin_recorded, commit_recorded, over_by, parse};
 use crate::audit::AuditEvent;
+use crate::audit::Log;
 use crate::github_app::{self, MintError, ResolvedRepository};
 
 /// Why a request naming repositories of more than one account is refused: one
@@ -486,15 +487,19 @@ impl Requests {
     /// request and says what to do, if what an active grant or a pending request allows
     /// is not JSON. Nothing has changed then.
     pub async fn end_unscoped_github(&self) -> Result<usize, RequestError> {
+        end_access(&self.audit, |log| self.end_unscoped_once(log)).await
+    }
+
+    async fn end_unscoped_once(&self, log: Log) -> Result<usize, RequestError> {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         refuse_damaged(&mut tx, now).await?;
         let grants = sqlx::query(
             "UPDATE grants SET revoked_at = $1 \
-                         WHERE revoked_at IS NULL AND not_after > $2 \
-                         AND json_extract(view, '$.access.kind') = 'github_token' \
-                         AND COALESCE(json_array_length(view, '$.access.repositories'), 0) = 0 \
-                         RETURNING id, request_id",
+                             WHERE revoked_at IS NULL AND not_after > $2 \
+                             AND json_extract(view, '$.access.kind') = 'github_token' \
+                             AND COALESCE(json_array_length(view, '$.access.repositories'), 0) = 0 \
+                             RETURNING id, request_id",
         )
         .bind(now)
         .bind(over_by(now))
@@ -520,10 +525,10 @@ impl Requests {
         }
         let pending = sqlx::query(
             "UPDATE requests SET status = 'expired', decided_at = $1 \
-                         WHERE status = 'pending' \
-                         AND json_extract(body, '$.access.kind') = 'github_token' \
-                         AND COALESCE(json_array_length(body, '$.access.repositories'), 0) = 0 \
-                         RETURNING id",
+                             WHERE status = 'pending' \
+                             AND json_extract(body, '$.access.kind') = 'github_token' \
+                             AND COALESCE(json_array_length(body, '$.access.repositories'), 0) = 0 \
+                             RETURNING id",
         )
         .bind(now)
         .fetch_all(&mut *tx)
@@ -543,7 +548,7 @@ impl Requests {
             tx.rollback().await?;
             return Ok(0);
         }
-        let entries = commit_with_entries(tx, events, now).await?;
+        let entries = commit_ending(&log, tx, events, now).await?;
         self.settle_entries(&entries).await;
         for id in &changed {
             self.bus.publish(id);

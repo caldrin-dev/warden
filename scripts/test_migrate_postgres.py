@@ -72,6 +72,27 @@ class Migration(unittest.TestCase):
         with self.assertRaises(psycopg.errors.DuplicateSchema), self.pg.transaction():
             migration.stage(self.source, self.pg)
 
+    def test_a_waiting_audit_entry_is_copied_without_its_claim(self):
+        self.source.execute(
+            "INSERT INTO unwritten_audit(id,event,took_effect_at,claim,claimed_at)"
+            " VALUES(50,'{}',7,'writer',8)"
+        )
+        self.source.execute(
+            "INSERT INTO audit_head(id,seq,hash) VALUES(1,3,?)", ("a" * 64,)
+        )
+        self.assertEqual(migration.stage(self.source, self.pg)["unwritten_audit"], 1)
+        query = self.pg.execute
+        self.assertEqual(
+            query("SELECT * FROM unwritten_audit").fetchall(), [(50, "{}", 7)]
+        )
+        # The last entry recorded has no log until it is imported.
+        cutover = migration.BROKER / "postgres" / "0009_audit_cutover.sql"
+        with (
+            self.assertRaisesRegex(psycopg.errors.RaiseException, "audit import"),
+            self.pg.transaction(),
+        ):
+            query(cutover.read_text())
+
     def test_refuses_unknown_schema_and_damaged_history(self):
         for statement in ("CREATE TABLE unexpected(x)", "DELETE FROM _sqlx_migrations"):
             with self.subTest(statement=statement):

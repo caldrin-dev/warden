@@ -89,9 +89,7 @@ impl Requests {
             agent: agent.clone(),
             limit: self.commit_signing_per_day,
         };
-        if let Err(e) = self.audit.append(reached).await {
-            tracing::error!(grant = %grant, error = %e, "could not audit a signing limit");
-        }
+        self.audit.append_late(reached).await;
         let this = self.clone();
         let (agent, grant) = (agent.clone(), grant.clone());
         self.background
@@ -128,9 +126,7 @@ impl Requests {
                 }
             }
         };
-        if let Err(e) = self.audit.append(event).await {
-            tracing::error!(grant = %grant, error = %e, "could not audit a signing limit notice");
-        }
+        self.audit.append_late(event).await;
     }
 
     /// The commit signing policy, as [`Kept`] for a short time: reading it means

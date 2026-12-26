@@ -20,14 +20,17 @@ use crate::requests::{Clock, SystemClock, WriteTx, begin};
 
 mod accept;
 mod check;
+mod ending;
 mod error;
 mod file;
 mod import;
 mod known;
+mod late;
 mod limits;
 #[cfg(feature = "testkit")]
 mod stall;
 
+pub(crate) use self::ending::{Log, commit_waiting};
 pub(crate) use self::limits::Checkout;
 use self::limits::{STATEMENT_WAIT, limit_statements, within};
 
@@ -246,6 +249,8 @@ pub struct AuditLog {
     /// Read by each [`AuditLog::commit`] while it is under way. They wait for each other in
     /// the database, not here.
     changes: Arc<ChangeLock<()>>,
+    /// Entries that wait in memory while the database does not take them.
+    late: Arc<late::Queue>,
     #[cfg(feature = "testkit")]
     stall: Arc<stall::Gate>,
 }
@@ -256,13 +261,16 @@ fn join_error(e: tokio::task::JoinError) -> AuditError {
 
 /// The line of an entry that a transaction holds and has not committed yet.
 #[must_use = "the server's log gets the entry once it is committed"]
-pub(crate) struct Appended(String);
+pub(crate) struct Appended {
+    line: String,
+    entry: KnownEntry,
+}
 
 impl Appended {
     /// Write the entry to the server's log too. Call this once the transaction has
     /// committed, so that the log names no entry that was rolled back.
     pub(crate) fn log(self) {
-        tracing::info!(target: "audit", line = self.0);
+        tracing::info!(target: "audit", line = self.line);
     }
 }
 
@@ -276,10 +284,12 @@ enum Ending {
 }
 
 /// Why an entry was not written.
-struct NotWritten {
-    error: AuditError,
+pub(crate) struct NotWritten {
+    pub(crate) error: AuditError,
     /// Whether that was in the commit, so that the entry may be in the log all the same.
     in_commit: bool,
+    /// Its first entry, as it is in the log if it was committed after all.
+    attempted: Option<KnownEntry>,
 }
 
 impl From<AuditError> for NotWritten {
@@ -287,6 +297,7 @@ impl From<AuditError> for NotWritten {
         Self {
             error,
             in_commit: false,
+            attempted: None,
         }
     }
 }
@@ -315,6 +326,7 @@ impl AuditLog {
             })),
             turn: Arc::default(),
             changes: Arc::default(),
+            late: Arc::default(),
             #[cfg(feature = "testkit")]
             stall: Arc::default(),
         }
@@ -397,7 +409,9 @@ impl AuditLog {
         let log = self.clone();
         tokio::spawn(async move {
             let _under_way = under_way;
-            let written = log.end(tx, &events, Ending::Commit).await;
+            let written = log
+                .end(tx, &events, Ending::Commit, log.statement_wait())
+                .await;
             log.report(written)
         })
         .await
@@ -411,6 +425,7 @@ impl AuditLog {
             Ok(appended) => {
                 self.set_unwritable(None);
                 appended.into_iter().for_each(Appended::log);
+                self.drain_soon();
                 Ok(())
             }
             Err(failed) => {
@@ -423,7 +438,9 @@ impl AuditLog {
     /// Write `event` in a transaction of its own, which ends with `ending`.
     async fn write(&self, event: &AuditEvent, ending: Ending) -> Result<Vec<Appended>, NotWritten> {
         let tx = begin(&self.pool).await.map_err(AuditError::from)?;
-        self.end(tx, std::slice::from_ref(event), ending).await
+        let wait = self.statement_wait();
+        self.end(tx, std::slice::from_ref(event), ending, wait)
+            .await
     }
 
     /// Append `events` in `tx`, and end it with `ending`. Whatever goes wrong, `tx` is over
@@ -433,13 +450,13 @@ impl AuditLog {
         mut tx: WriteTx,
         events: &[AuditEvent],
         ending: Ending,
+        wait: Duration,
     ) -> Result<Vec<Appended>, NotWritten> {
-        let wait = self.statement_wait();
         let appending = async {
             within(wait, limit_statements(&mut tx, wait)).await?;
             let mut appended = Vec::with_capacity(events.len());
             for event in events {
-                appended.push(self.append_in(&mut tx, event).await?);
+                appended.push(self.append_within(&mut tx, event, wait).await?);
             }
             // Not the commit: a server that ends its wait for a standby reports success.
             within(wait, limit_statements(&mut tx, Duration::ZERO)).await?;
@@ -461,12 +478,15 @@ impl AuditLog {
             }
         };
         match ending {
-            Ending::Commit => within(wait, tx.commit())
-                .await
-                .map_err(|error| NotWritten {
-                    error,
-                    in_commit: true,
-                })?,
+            Ending::Commit => {
+                within(wait, tx.commit())
+                    .await
+                    .map_err(|error| NotWritten {
+                        error,
+                        in_commit: true,
+                        attempted: appended.first().map(|first| first.entry.clone()),
+                    })?;
+            }
             Ending::Rollback => within(wait, tx.rollback()).await?,
         }
         Ok(appended)
@@ -497,9 +517,10 @@ impl AuditLog {
 
     /// Remember for [`AuditLog::check_end`] why the database did not take an entry. The
     /// other errors come from the entry, the clock or the chain, and say nothing of that.
-    /// Call this with the turn.
     fn note_failed(&self, failed: &NotWritten) {
-        let NotWritten { error, in_commit } = failed;
+        let NotWritten {
+            error, in_commit, ..
+        } = failed;
         if !matches!(
             error,
             AuditError::Database(_) | AuditError::LockTimeout | AuditError::Late
@@ -562,8 +583,17 @@ impl AuditLog {
         conn: &mut PgConnection,
         event: &AuditEvent,
     ) -> Result<Appended, AuditError> {
+        self.append_within(conn, event, self.statement_wait()).await
+    }
+
+    /// [`AuditLog::append_in`], each statement taking `wait` at most.
+    async fn append_within(
+        &self,
+        conn: &mut PgConnection,
+        event: &AuditEvent,
+        wait: Duration,
+    ) -> Result<Appended, AuditError> {
         self.refuse_if_broken()?;
-        let wait = self.statement_wait();
         let last = within(wait, known::last(&mut *conn))
             .await
             .inspect_err(|e| {
@@ -581,7 +611,13 @@ impl AuditLog {
             .execute(&mut *conn);
         within(wait, insert).await?;
         within(wait, known::record(conn, &entry)).await?;
-        Ok(Appended(line))
+        Ok(Appended { line, entry })
+    }
+
+    /// The time now, by the clock that dates the entries.
+    fn now(&self) -> i64 {
+        let writing = self.writing.read().unwrap_or_else(PoisonError::into_inner);
+        writing.clock.now()
     }
 
     /// Wait for the appends under way, also those whose caller has given up on them.

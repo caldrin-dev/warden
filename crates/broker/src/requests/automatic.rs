@@ -12,13 +12,14 @@ use warden_broker_proto::{AgentName, Id, Window};
 
 use super::github_permissions::extras_slot;
 use super::grants::revoke_request_of;
-use super::revocation::{StoredEntries, commit_with_entries};
+use super::revocation::{StoredEntries, commit_ending, end_access};
 use super::transition::detached;
 use super::{
     AuditOutcome, RequestError, Requests, begin, begin_recorded, commit_recorded, over_by, parse,
     sha256_hex,
 };
 use crate::audit::AuditEvent;
+use crate::audit::Log;
 
 mod file;
 mod issue;
@@ -314,15 +315,28 @@ impl Requests {
         state: &'static str,
         generation: Option<i64>,
     ) -> Result<StoredEntries, RequestError> {
+        end_access(&self.audit, |log| {
+            self.stop_rule_once(log, id, state, generation)
+        })
+        .await
+    }
+
+    async fn stop_rule_once(
+        &self,
+        log: Log,
+        id: &Id,
+        state: &'static str,
+        generation: Option<i64>,
+    ) -> Result<StoredEntries, RequestError> {
         let mut tx = begin(&self.pool).await?;
         let now = self.clock.now();
         // A damaged revision must not keep the rule from ending: it is recorded as 0,
         // which no rule has.
         let revision = sqlx::query_scalar(
             "UPDATE automatic_rules SET state = $1, generation = generation + 1
-                         WHERE id = $2 AND state != 'deleted'
-                           AND ($3 IS NULL OR (generation = $3 AND state = 'enabled'))
-                         RETURNING revision",
+                             WHERE id = $2 AND state != 'deleted'
+                               AND ($3 IS NULL OR (generation = $3 AND state = 'enabled'))
+                             RETURNING revision",
         )
         .bind(state)
         .bind(id.as_str())
@@ -337,7 +351,7 @@ impl Requests {
             needs_review: state == "needs_review",
         }];
         let affected = end_rule_grants(&mut tx, id, now, &mut events).await?;
-        let entries = commit_with_entries(tx, events, now).await?;
+        let entries = commit_ending(&log, tx, events, now).await?;
         self.end_rule_activity(affected);
         Ok(entries)
     }
