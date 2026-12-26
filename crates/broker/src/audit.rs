@@ -24,14 +24,17 @@ mod error;
 mod file;
 mod import;
 mod known;
+mod limits;
 #[cfg(feature = "testkit")]
 mod stall;
+
+use self::limits::{STATEMENT_WAIT, limit_statements, within};
 
 pub use self::accept::last_recorded;
 pub use self::check::{export, verify};
 pub use self::error::AuditError;
 pub use self::file::verify_file;
-pub use self::import::import;
+pub use self::import::{analyze, import};
 pub use self::known::KnownEntry;
 #[cfg(feature = "testkit")]
 pub use self::stall::AppendStall;
@@ -218,6 +221,9 @@ struct Writing {
     /// What dates the entries: the system clock, unless [`AuditLog::set_clock`] set
     /// another.
     clock: Arc<dyn Clock>,
+    /// Longest one statement may take: [`STATEMENT_WAIT`], unless a test set another with
+    /// `AuditLog::set_statement_wait`.
+    statement_wait: Duration,
 }
 
 /// Handle to the append-only audit log in a database.
@@ -230,6 +236,8 @@ pub struct AuditLog {
     pool: PgPool,
     /// Why the chain was refused when it was last verified, if it was.
     refused: Arc<RwLock<Option<String>>>,
+    /// Why the database did not take the last entry, if it did not.
+    unwritable: Arc<RwLock<Option<String>>>,
     writing: Arc<RwLock<Writing>>,
     /// Held by each [`AuditLog::append`]: the write lock lets one through at a time
     /// anyway, and those that wait for it here take no connection.
@@ -260,9 +268,11 @@ impl AuditLog {
         Self {
             pool: pool.clone(),
             refused: Arc::default(),
+            unwritable: Arc::default(),
             writing: Arc::new(RwLock::new(Writing {
                 max_line: MAX_LINE_BYTES,
                 clock: Arc::new(SystemClock),
+                statement_wait: STATEMENT_WAIT,
             })),
             turn: Arc::default(),
             #[cfg(feature = "testkit")]
@@ -315,8 +325,9 @@ impl AuditLog {
     /// ([`AuditError::LockTimeout`]), the entry is longer than the log can read back
     /// ([`AuditError::EntryTooLarge`]), the clock cannot date it
     /// ([`AuditError::Clock`]), or the log is refused ([`AuditError::is_refusal`]). Or
-    /// the database failed ([`AuditError::Database`]): if that was during the commit,
-    /// the entry may be in the log all the same.
+    /// the database failed ([`AuditError::Database`]) or did not answer in time
+    /// ([`AuditError::Late`]): if that was during the commit, the entry may be in the log
+    /// all the same.
     pub async fn append(&self, event: AuditEvent) -> Result<(), AuditError> {
         #[cfg(feature = "testkit")]
         self.stall.pass(&event).await;
@@ -324,22 +335,61 @@ impl AuditLog {
         let log = self.clone();
         tokio::spawn(async move {
             let _turn = turn;
-            let mut tx = begin(&log.pool).await?;
-            let appended = match log.append_in(&mut tx, &event).await {
-                Ok(appended) => appended,
-                Err(e) => {
-                    // Now, and not whenever the connection is next used: it has the write
-                    // lock. A connection that cannot do this is closed, which frees it too.
-                    drop(tx.rollback().await);
-                    return Err(e);
-                }
-            };
-            tx.commit().await?;
-            appended.log();
-            Ok(())
+            let written = log.write(&event).await;
+            log.note_written(written.as_ref().err());
+            written.map(Appended::log)
         })
         .await
         .map_err(join_error)?
+    }
+
+    /// Write `event` in a transaction of its own.
+    async fn write(&self, event: &AuditEvent) -> Result<Appended, AuditError> {
+        let wait = self.statement_wait();
+        let mut tx = begin(&self.pool).await?;
+        let appending = async {
+            limit_statements(&mut tx, wait).await?;
+            let appended = self.append_in(&mut tx, event).await?;
+            // Not the commit: a server that ends its wait for a standby reports success.
+            limit_statements(&mut tx, Duration::ZERO).await?;
+            Ok(appended)
+        };
+        let appended = match appending.await {
+            Ok(appended) => appended,
+            Err(e) => {
+                // Now, and not whenever the connection is next used: it has the write
+                // lock. A connection that cannot do this is closed, which frees it too.
+                drop(tx.rollback().await);
+                return Err(e);
+            }
+        };
+        within(wait, tx.commit()).await?;
+        Ok(appended)
+    }
+
+    /// Remember for [`AuditLog::check_end`] whether the last entry was written, or why the
+    /// database did not take it. The other errors come from the entry, the clock or the
+    /// chain, and say nothing of that.
+    fn note_written(&self, failed: Option<&AuditError>) {
+        let why = match failed {
+            None => None,
+            Some(e @ (AuditError::Database(_) | AuditError::LockTimeout | AuditError::Late)) => {
+                Some(e.to_string())
+            }
+            Some(_) => return,
+        };
+        *self
+            .unwritable
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = why;
+    }
+
+    /// How long one statement may take.
+    fn statement_wait(&self) -> Duration {
+        self.writing
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .statement_wait
     }
 
     /// Append `event` in `tx`, which must come from [`begin`]: it is on record once that
@@ -387,6 +437,15 @@ impl AuditLog {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .max_line = bytes;
+    }
+
+    /// Give each statement from now on `wait` at most, instead of 30 s, so that a test of
+    /// a database that hangs does not wait that long.
+    pub(crate) fn set_statement_wait(&self, wait: Duration) {
+        self.writing
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .statement_wait = wait;
     }
 }
 

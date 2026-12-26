@@ -1,6 +1,9 @@
-//! Test support: hold audit appends until a test lets them go, as a log whose disk
-//! has stalled would, for as long as the test needs and with no time limit. Not
-//! built without the `testkit` feature.
+//! Test support: hold audit appends until a test lets them go, for as long as the test
+//! needs and with no time limit. A held append waits before its turn, with no connection
+//! and no lock, as one of many that queue does. One that hangs in the database holds the
+//! write lock as well, which stops every other writer, revocations included: for that, a
+//! test takes the lock with `testkit::hold_write_lock`. Not built without the `testkit`
+//! feature.
 
 use std::sync::{Arc, Mutex, PoisonError};
 

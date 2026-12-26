@@ -8,6 +8,7 @@ use warden_broker::testkit::upstream::{Gate, Scripted};
 use warden_broker::testkit::wait::within_hang;
 
 use super::{HEAD, Harness, PARENT, REPO, Shape, TAG, approved, harness, repo};
+use crate::common::logs::Logs;
 
 async fn publish(h: &Harness) -> TestResponse {
     h.broker
@@ -204,6 +205,7 @@ async fn a_moved_tag_rings_the_owner_when_the_publish_cannot_be_recorded() {
 /// again.
 #[tokio::test]
 async fn an_unrecorded_publish_is_reported_as_a_failure() {
+    let logs = Logs::capture();
     let h = harness(Shape::PublishOnly).await;
     let draft = ready(&h).await;
     super::publish_outcome::execute(&h, super::publish_outcome::KEEP_NO_ENTRY).await;
@@ -214,5 +216,13 @@ async fn an_unrecorded_publish_is_reported_as_a_failure() {
             && response.body.contains("do not call again"),
         "{}",
         response.body
+    );
+    // GitHub was changed, so the server's log keeps what the audit log could not.
+    let line = logs
+        .line_with("how a release step ended is not on record")
+        .unwrap();
+    assert!(
+        line.contains("ReleasePublished") && line.contains(TAG),
+        "{line}"
     );
 }

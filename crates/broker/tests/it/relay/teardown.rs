@@ -16,6 +16,7 @@ use super::{
     collect, events_of, hold_session, key_target, key_target_with, login, reply,
     reply_keeping_stderr, take_every_connection, text,
 };
+use crate::common::logs::Logs;
 
 /// How often the relay checks the state of grants in the tests of outages,
 /// instead of every second: the last successful check came about this long
@@ -522,6 +523,39 @@ async fn db_unreadable_fails_closed() {
     assert_eq!(refused[0]["reason"], "grant state unavailable");
 
     assert_ended_once_then_stop(&s, 1, "grant state unavailable").await;
+}
+
+/// With the whole database gone, the entry of how a session ended has nowhere to go: that
+/// holds up neither the end nor the relay's stop, and the server's log has the entry.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_that_is_gone_ends_the_session() {
+    let logs = Logs::capture();
+    let s = key_target_with(&RelayLimits {
+        fail_closed_after: FAIL_CLOSED_AFTER,
+        grant_check_every: CHECK_EVERY,
+        ..RelayLimits::default()
+    })
+    .await;
+    let agent = approved_agent(&s.broker, "bot").await;
+    let (c, mut channel) = hold_session(&s, &agent.key).await;
+    s.broker.state().pool.close().await;
+    assert_both_sides_closed(&s, &c, 0).await;
+    let out = collect(&mut channel).await;
+    assert!(
+        text(&out.stderr).contains("warden relay: access cannot be checked right now"),
+        "{out:?}"
+    );
+    wait::within_hang("the relay stopping", s.broker.stop_relay()).await;
+    let line = logs
+        .line_with("relay: could not record a session end")
+        .unwrap();
+    for part in [
+        "RelaySessionEnded",
+        "grant state unavailable",
+        "bytes_from_target",
+    ] {
+        assert!(line.contains(part), "{part}: {line}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

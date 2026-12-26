@@ -258,8 +258,8 @@ async fn audited_call(
         state.requests.record_proxy_refusal(&agent, event).await;
         return result;
     }
-    if let Err(e) = state.audit.append(event).await {
-        tracing::error!(grant = %grant_id, error = %e, "could not audit a proxy call");
+    if let Err(e) = state.audit.append(event.clone()).await {
+        tracing::error!(grant = %grant_id, error = %e, ?event, "could not audit a proxy call");
         let failure = Failure::Request(RequestError::Audit(e));
         return Err(if sent {
             may_have_taken_effect(failure)

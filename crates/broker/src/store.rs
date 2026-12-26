@@ -192,6 +192,14 @@ pub(crate) async fn open_read_only(path: &Path) -> Result<PgPool> {
     existing(path, true).await
 }
 
+/// Take, until the transaction on `conn` ends, the lock that a broker holds for as long as
+/// it runs. `false` if one is running.
+pub(crate) async fn claim_stopped(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema(),1))")
+        .fetch_one(conn)
+        .await
+}
+
 pub(crate) async fn has_table(pool: &PgPool, name: &str) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=$1)")
         .bind(name).fetch_one(pool).await

@@ -86,7 +86,9 @@ pub async fn wait_for_audit_kind(pool: &PgPool, kind: &str, count: usize) -> Vec
 }
 
 /// Make the log refuse every entry, as one that lost its last entry does, until
-/// [`repair_audit_log`].
+/// [`repair_audit_log`]. Only the entry recorded as the last one changes, so the log works
+/// again at once then, unless all of it was checked meanwhile: that refusal stays until
+/// the next check of the whole log.
 ///
 /// # Panics
 /// If the database cannot be changed.
@@ -103,12 +105,13 @@ pub async fn break_audit_log(pool: &PgPool) {
 /// Undo one [`break_audit_log`].
 ///
 /// # Panics
-/// If the database cannot be changed.
+/// If the database cannot be changed, or the log was not broken.
 pub async fn repair_audit_log(pool: &PgPool) {
-    sqlx::query("UPDATE audit_head SET seq = seq - 1")
+    let repaired = sqlx::query("UPDATE audit_head SET seq = seq - 1 WHERE seq > 0")
         .execute(pool)
         .await
         .expect("repair the audit log");
+    assert_eq!(repaired.rows_affected(), 1, "the audit log was not broken");
 }
 
 /// Hold the write lock of the database, as another writer does, until the result is

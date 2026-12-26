@@ -83,6 +83,23 @@ pub enum AuditError {
         /// The longest line the log takes.
         limit: usize,
     },
+    /// The last entry could not be written, for this reason, and none was since. The log can
+    /// be read.
+    #[error("the last audit entry could not be written, and none was since: {0}")]
+    Unwritable(String),
+    /// The database recorded entries and holds none: they are still in the file of an
+    /// earlier version, or all of them were lost.
+    #[error(
+        "the audit log is empty and does not end, as it should, with the last entry warden \
+         recorded: it ends at entry 0, not with entry {} (hash {}). If an earlier version of warden kept the log in a file, stop warden first and import it with \
+         `warden-server audit import`. Otherwise all entries were lost: run `warden-server audit \
+         accept` to see what is missing",
+        .0.seq, .0.hash
+    )]
+    NotImported(KnownEntry),
+    /// An import or an accepted log was refused because a broker uses the database.
+    #[error("a broker is running on this database: stop warden first")]
+    BrokerRunning,
     /// Another writer held a lock for too long.
     #[error("timed out waiting for the audit log lock")]
     LockTimeout,

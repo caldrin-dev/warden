@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
 use url::Url;
-use warden_broker::audit::{AuditError, AuditEvent, AuditLog, verify};
+use warden_broker::audit::{AuditError, AuditEvent, AuditLog, import, verify, verify_file};
 use warden_broker::notify::Doorbell;
 use warden_broker::requests::{AuditOutcome, Clock as _, Teller};
 use warden_broker::server_cli::{Wait, open_audit_or_tell};
@@ -213,6 +213,24 @@ async fn a_restart_does_not_shorten_the_hour() {
         broker.clock.advance(HOUR);
         assert_eq!(rung_after_check(&broker).await, 1, "{is_seen_whole}");
     }
+}
+
+/// A server that starts on the refused log its owner was told of goes on with the day's
+/// wait, however often it is restarted.
+#[tokio::test]
+async fn a_restart_on_a_refused_log_does_not_repeat_the_notice() {
+    let mut broker = broker().await;
+    cut(&broker).await;
+    assert_eq!(rung_after_check(&broker).await, 1);
+    for _ in 0..2 {
+        broker.clock.advance(HOUR);
+        broker = broker.restart().await;
+        assert_eq!(rung_after_check(&broker).await, 0);
+    }
+    broker.clock.advance(DAY - 2 * HOUR - 1);
+    assert_eq!(rung_after_check(&broker).await, 0);
+    broker.clock.advance(1);
+    assert_eq!(rung_after_check(&broker).await, 1);
 }
 
 /// Changing the database, as whoever changed the log can, does not silence it.
@@ -471,6 +489,31 @@ async fn a_log_that_never_finishes_opening_is_told_and_still_waited_for() {
     log.append(denied()).await.unwrap();
 }
 
+/// The entries that a sweep would store meanwhile would keep the import from being made, so
+/// the server does not start before it.
+#[tokio::test]
+async fn a_server_whose_old_log_was_not_imported_waits_for_that() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = new_database(&dir.path().join("warden.db")).await;
+    let file = dir.path().join("audit.jsonl");
+    std::fs::write(&file, include_str!("../fixtures/audit-0.34.0.jsonl")).unwrap();
+    let last = verify_file(&file).unwrap();
+    sqlx::query("INSERT INTO audit_head (id, seq, hash) VALUES (1, 5, $1)")
+        .bind(&last.hash)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let owner = CapturingNotifier::new();
+    let meanwhile = async |waited| {
+        if waited == 30 {
+            assert_eq!(import(&pool, &file).await.unwrap(), last);
+        }
+    };
+    let (log, waited) = start(&pool, &owner, true, meanwhile).await;
+    assert_eq!((waited, owner.rung().len()), (30, 0));
+    log.append(denied()).await.unwrap();
+}
+
 /// The first sweep tells the owner of it, so the start does not.
 #[tokio::test]
 async fn a_refused_log_does_not_hold_up_the_start() {
@@ -534,7 +577,15 @@ async fn a_server_on_a_refused_log_gives_no_access_and_still_ends_it() {
         (call.as_str(), body),
     ] {
         let refused = broker.api_post_json(&key, path, &body).await;
-        assert!(refused.status.is_server_error(), "{path}: {}", refused.body);
+        // Not the 502 of a call that was sent.
+        assert_eq!(
+            (refused.status, refused.body.as_str()),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                r#"{"error":"internal error"}"#
+            ),
+            "{path}"
+        );
     }
     let code = broker.state().passkeys.create_enrollment_code().await;
     assert!(code.is_err(), "a code would let in another passkey");

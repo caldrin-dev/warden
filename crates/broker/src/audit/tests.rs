@@ -144,6 +144,11 @@ async fn an_entry_exactly_as_long_as_the_bound_is_written_and_reads_back() {
     let longest = error_event_of_line_len(&KnownEntry::genesis(), MAX_LINE_BYTES);
     log.append(longest).await.unwrap();
     assert_eq!(verify(&pool).await.unwrap().seq, 1);
+    let stored: i32 = sqlx::query_scalar("SELECT octet_length(line) FROM audit_entries")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(usize::try_from(stored).unwrap(), MAX_LINE_BYTES);
     log.append(denied()).await.unwrap();
     let end = verify(&pool).await.unwrap();
     assert_eq!(end.seq, 2);
@@ -152,6 +157,139 @@ async fn an_entry_exactly_as_long_as_the_bound_is_written_and_reads_back() {
     let mut out = tokio::fs::File::create(&path).await.unwrap();
     assert_eq!(export(&pool, &mut out).await.unwrap(), end);
     assert_eq!(verify_file(&path).unwrap(), end);
+}
+
+/// Something else stored a row that warden could not have written.
+#[tokio::test]
+async fn a_stored_line_over_the_bound_is_refused() {
+    let (_dir, pool, _log) = log().await;
+    sqlx::query("INSERT INTO audit_entries VALUES (1, repeat('a', 64), repeat('x', $1))")
+        .bind(i32::try_from(MAX_LINE_BYTES + 1).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let refused = verify(&pool).await;
+    assert!(
+        matches!(&refused, Err(AuditError::Malformed { line: 1, reason })
+            if reason.starts_with("longer than")),
+        "{refused:?}"
+    );
+}
+
+/// What an entry or the clock is refused for is not trouble with the log.
+#[tokio::test]
+async fn only_a_database_that_does_not_take_an_entry_is_reported() {
+    let (_dir, pool, log) = log().await;
+    log.set_max_line(10);
+    log.append(denied()).await.unwrap_err();
+    log.set_max_line(MAX_LINE_BYTES);
+    log.set_clock(Arc::new(At(FAR_FUTURE)));
+    log.append(denied()).await.unwrap_err();
+    log.set_clock(Arc::new(At(5)));
+    log.check_end().await.unwrap();
+
+    let writing = crate::testkit::hold_write_lock(&pool).await;
+    let late = log.append(denied()).await;
+    assert!(matches!(late, Err(AuditError::LockTimeout)), "{late:?}");
+    writing.rollback().await.unwrap();
+    let found = log.check_end().await;
+    assert!(matches!(found, Err(AuditError::Unwritable(_))), "{found:?}");
+    log.append(denied()).await.unwrap();
+    log.check_end().await.unwrap();
+}
+
+/// Far less than the hour that a statement hangs for here.
+const SHORT_STATEMENT: Duration = Duration::from_millis(300);
+
+/// Make each insert of an entry hang, at once or, with `DEFERRABLE INITIALLY DEFERRED` as
+/// `when`, in its commit.
+async fn hang_inserts(pool: &PgPool, when: &str) {
+    let sql = format!(
+        "CREATE FUNCTION hang() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN PERFORM pg_sleep(3600); RETURN NULL; END $$;
+         CREATE CONSTRAINT TRIGGER hang AFTER INSERT ON audit_entries {when}
+             FOR EACH ROW EXECUTE FUNCTION hang()"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// End the sessions that hold the write lock, as a hung one does, and let inserts through.
+async fn end_the_hang(pool: &PgPool) {
+    let sql = "SELECT pg_terminate_backend(pid) FROM pg_locks, \
+               (SELECT hashtextextended(current_schema(), 0) AS key) AS k \
+               WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+               AND ((classid::bigint << 32) | objid::bigint) = k.key";
+    for sql in [sql, "DROP TRIGGER hang ON audit_entries"] {
+        sqlx::raw_sql(sql).execute(pool).await.unwrap();
+    }
+}
+
+async fn in_time<T>(work: impl Future<Output = T>) -> T {
+    crate::test_wait::within_hang("the database giving up", work).await
+}
+
+/// One statement or commit that hangs must not hold back every later entry.
+#[tokio::test]
+async fn an_append_that_hangs_gives_up_and_the_log_goes_on() {
+    for (when, is_expected) in [
+        (
+            "",
+            (|e| matches!(e, AuditError::Database(_))) as fn(&AuditError) -> bool,
+        ),
+        // Whether the commit was made is not known.
+        ("DEFERRABLE INITIALLY DEFERRED", |e| {
+            matches!(e, AuditError::Late)
+        }),
+    ] {
+        let (_dir, pool, log) = log().await;
+        log.append(denied()).await.unwrap();
+        hang_inserts(&pool, when).await;
+        log.set_statement_wait(SHORT_STATEMENT);
+        let hung = in_time(log.append(denied())).await.unwrap_err();
+        assert!(is_expected(&hung), "{when}: {hung:?}");
+        let found = log.check_end().await;
+        assert!(matches!(found, Err(AuditError::Unwritable(_))), "{found:?}");
+
+        log.set_statement_wait(STATEMENT_WAIT);
+        end_the_hang(&pool).await;
+        log.append(denied()).await.unwrap();
+        log.check_end().await.unwrap();
+        assert_eq!(verify(&pool).await.unwrap().seq, 2);
+    }
+}
+
+/// The short reads of a check give up too, but not the one of the whole log, which takes
+/// as long as the log is.
+#[tokio::test]
+async fn a_check_gives_up_on_a_short_read_and_not_on_a_long_log() {
+    let (_dir, pool, log) = log().await;
+    for _ in 0..3 {
+        log.append(denied()).await.unwrap();
+    }
+    log.set_statement_wait(SHORT_STATEMENT);
+    let mut busy = pool.begin().await.unwrap();
+    sqlx::raw_sql("LOCK TABLE audit_head IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+    for late in [in_time(log.check()).await, in_time(log.check_end()).await] {
+        assert!(matches!(late, Err(AuditError::Database(_))), "{late:?}");
+    }
+    busy.rollback().await.unwrap();
+
+    // Each row takes as long as a whole statement may.
+    sqlx::raw_sql(
+        "ALTER TABLE audit_entries RENAME TO entries;
+         CREATE VIEW audit_entries AS SELECT seq, hash, line FROM entries
+             WHERE pg_sleep(0.3) IS NOT NULL",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    in_time(log.check()).await.unwrap();
 }
 
 /// A log of 5,000 entries is over 100 times what a `BufReader` holds, so lines straddle

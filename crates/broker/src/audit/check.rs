@@ -3,6 +3,7 @@
 //! The whole log is read in one snapshot, without the write lock and one entry at a
 //! time, so its size holds up no writer and does not grow memory.
 
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use futures_util::TryStreamExt as _;
@@ -10,6 +11,7 @@ use sqlx::{PgConnection, PgPool, Postgres, Row as _, Transaction};
 use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 
 use super::known::{self, KnownEntry};
+use super::limits::{STATEMENT_WAIT, limit_statements, within};
 use super::{AuditError, AuditLog, next_entry};
 
 /// Longest wait for the next entry: a database that no longer answers gives no error.
@@ -33,22 +35,39 @@ pub async fn export(
     pool: &PgPool,
     out: &mut (impl AsyncWrite + Unpin),
 ) -> Result<KnownEntry, AuditError> {
-    let mut tx = snapshot(pool).await?;
-    read_chain(&mut tx, out).await
+    export_within(pool, out, STATEMENT_WAIT).await
 }
 
-/// A read-only transaction whose every statement sees the same moment.
-async fn snapshot(pool: &PgPool) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
-    pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .await
+/// [`export`], each statement but the one that reads the chain taking `wait` at most.
+async fn export_within(
+    pool: &PgPool,
+    out: &mut (impl AsyncWrite + Unpin),
+    wait: Duration,
+) -> Result<KnownEntry, AuditError> {
+    let mut tx = snapshot(pool, wait).await?;
+    read_chain(&mut tx, out, wait).await
 }
 
-/// [`export`] on `conn`, where nothing may change the log between two statements.
+/// A read-only transaction whose every statement sees the same moment. It is there within
+/// `wait`.
+async fn snapshot(
+    pool: &PgPool,
+    wait: Duration,
+) -> Result<Transaction<'static, Postgres>, AuditError> {
+    let begin = pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    within(wait, begin).await
+}
+
+/// [`export_within`] on `conn`, a transaction where nothing may change the log between two
+/// statements. Later statements in it have no limit.
 pub(super) async fn read_chain(
     conn: &mut PgConnection,
     out: &mut (impl AsyncWrite + Unpin),
+    wait: Duration,
 ) -> Result<KnownEntry, AuditError> {
+    limit_statements(&mut *conn, wait).await?;
     let recorded = known::recorded(&mut *conn).await?;
+    limit_statements(&mut *conn, Duration::ZERO).await?;
     let mut end = KnownEntry::genesis();
     let mut rows =
         sqlx::query("SELECT seq, hash, line FROM audit_entries ORDER BY seq").fetch(&mut *conn);
@@ -91,7 +110,9 @@ impl AuditLog {
     /// its entry first, so it is refused, and what ends access goes on.
     ///
     /// # Errors
-    /// The database cannot be read, or [`AuditError::NoFsync`].
+    /// The database cannot be read, [`AuditError::NoFsync`], or [`AuditError::NotImported`]:
+    /// whoever goes on with such a log stores entries that wait for it, and an import is
+    /// refused while any does.
     pub async fn open(pool: &PgPool) -> Result<Self, AuditError> {
         let fsync: String = sqlx::query_scalar("SELECT pg_catalog.current_setting('fsync')")
             .fetch_one(pool)
@@ -99,6 +120,9 @@ impl AuditLog {
         check_fsync(&fsync)?;
         let log = Self::unverified(pool);
         match log.check().await {
+            Err(AuditError::KnownEntryMissing { known, last: 0 }) => {
+                Err(AuditError::NotImported(known))
+            }
             Err(e) if !e.is_refusal() => Err(e),
             _ => Ok(log),
         }
@@ -111,7 +135,14 @@ impl AuditLog {
     /// What is wrong with the chain, or why it could not be read. That says nothing of
     /// the chain, so a log that was refused stays refused, and another stays usable.
     pub(crate) async fn check(&self) -> Result<(), AuditError> {
-        let found = verify(&self.pool).await.map(drop);
+        let mut nowhere = tokio::io::sink();
+        // Boxed, as it is large and part of everything that opens the log.
+        let checking = Box::pin(export_within(
+            &self.pool,
+            &mut nowhere,
+            self.statement_wait(),
+        ));
+        let found = checking.await.map(drop);
         match &found {
             Ok(()) => self.set_refused(None),
             Err(e) if e.is_refusal() => {
@@ -124,14 +155,30 @@ impl AuditLog {
     }
 
     /// Check only that the log ends with the last entry recorded, as each append does,
-    /// and that it was not refused when it was last verified.
+    /// that it was not refused when it was last verified, and that the database took the
+    /// last entry. This writes nothing, so a log that takes entries again is found only
+    /// once one was written.
+    ///
+    /// It waits for the appends under way first, and the caller limits that: an append that
+    /// hangs gives no error.
     ///
     /// # Errors
-    /// What an append would be refused for, or why the log could not be read.
+    /// What an append would be refused for, why the log could not be read, or
+    /// [`AuditError::Unwritable`].
     pub(crate) async fn check_end(&self) -> Result<(), AuditError> {
         self.refuse_if_broken()?;
-        known::last(&mut *self.pool.acquire().await?).await?;
-        Ok(())
+        self.settled().await;
+        let wait = self.statement_wait();
+        let mut tx = snapshot(&self.pool, wait).await?;
+        limit_statements(&mut tx, wait).await?;
+        known::last(&mut tx).await?;
+        let unwritable = self
+            .unwritable
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        unwritable
+            .clone()
+            .map_or(Ok(()), |why| Err(AuditError::Unwritable(why)))
     }
 }
 

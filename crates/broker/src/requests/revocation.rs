@@ -416,10 +416,10 @@ impl Requests {
 
     /// Record how a proxied call that was stopped ended. Access is gone already, so
     /// as for the change that ended it, the log cannot hold this up: the entry
-    /// waits in the database if the log does not take it within 2 s. A
-    /// call stopped because the database cannot be read may find it still cannot
-    /// store the entry, and then goes straight to the log. The entry is lost only if
-    /// both fail, which is logged.
+    /// waits in the database if the log does not take it within 2 s. An entry that cannot
+    /// be stored to wait goes straight to the log, which is in the same database: that
+    /// helps when only that store failed. When nothing can be written, as with the
+    /// database gone, only the server's log has the entry.
     pub async fn record_stopped_call(&self, event: AuditEvent) {
         let stored = async {
             let row = serde_json::to_string(&event)?;

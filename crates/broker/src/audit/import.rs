@@ -11,6 +11,7 @@ use super::file::read_entries;
 use super::known::{self, KnownEntry, stored_seq};
 use super::{AuditError, join_error};
 use crate::requests::begin;
+use crate::store;
 
 /// Entries stored with one statement, unless their lines reach [`BATCH_BYTES`] first.
 const BATCH_ENTRIES: usize = 1000;
@@ -89,16 +90,48 @@ fn read_file(
     }
 }
 
+/// Keep a broker from starting until the transaction on `conn` ends. Both commands hold the
+/// write lock for as long as reading the whole log takes, and a running broker would go on
+/// with what it knows of the old one.
+///
+/// # Errors
+/// [`AuditError::BrokerRunning`], or the database failed.
+pub(super) async fn require_stopped(conn: &mut PgConnection) -> Result<(), AuditError> {
+    if store::claim_stopped(conn).await? {
+        Ok(())
+    } else {
+        Err(AuditError::BrokerRunning)
+    }
+}
+
+/// Have the database count what an import stored, so that it reads the log by its index: a
+/// check gives up on one that is sorted first, once that takes over a minute. Whether it
+/// did: it only warns a role that does not own the table.
+///
+/// # Errors
+/// The database failed. The log is whole all the same.
+pub async fn analyze(pool: &PgPool) -> Result<bool, AuditError> {
+    sqlx::raw_sql("ANALYZE audit_entries").execute(pool).await?;
+    let is_counted = sqlx::query_scalar(
+        "SELECT reltuples >= 0 FROM pg_class WHERE oid = 'audit_entries'::regclass",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(is_counted)
+}
+
 /// Store the log in the file at `path` as the log of the database `pool`, which must
 /// have none, in one transaction. The file must hold the last entry that the database
 /// recorded, and may go on after it, as a crash between the two could leave it. Returns
 /// the last entry. The file is not changed.
 ///
 /// # Errors
-/// Nothing was imported: the database has a log or entries that wait for the file, the
-/// file does not verify or lacks the entry recorded, or either cannot be used.
+/// Nothing was imported: a broker is running, the database has a log or entries that wait
+/// for the file, the file does not verify or lacks the entry recorded, or either cannot be
+/// used.
 pub async fn import(pool: &PgPool, path: &Path) -> Result<KnownEntry, AuditError> {
     let mut tx = begin(pool).await?;
+    require_stopped(&mut tx).await?;
     let (has_entries, waiting): (bool, i64) = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM audit_entries), (SELECT COUNT(*) FROM unwritten_audit)",
     )

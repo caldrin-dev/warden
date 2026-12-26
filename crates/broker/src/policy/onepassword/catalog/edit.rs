@@ -117,11 +117,7 @@ fn read(file: PathBuf) -> Result<Catalog> {
 }
 
 async fn locked(db: &mut sqlx::PgConnection, pin: &str) -> Result<Catalog> {
-    let stopped: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema(),1))",
-    )
-    .fetch_one(&mut *db)
-    .await?;
+    let stopped = crate::store::claim_stopped(&mut *db).await?;
     ensure!(stopped, "stop the broker before editing policy");
     sqlx::raw_sql(
         "LOCK TABLE broker_identity, requests, grants, automatic_rules,

@@ -620,7 +620,9 @@ impl Requests {
     /// database `keeps` it. Whether it is on record: in the log, or in the database, where
     /// it waits for a log that did not take it in time.
     ///
-    /// Only an entry that the database cannot store goes straight to the log.
+    /// Only an entry that cannot be stored to wait goes straight to the log. That is in the
+    /// same database, so it helps when only that store failed. When nothing can be written,
+    /// the server's log has the entry.
     async fn record_end(&self, grant: &Id, keeps: Option<Kept<'_>>, event: &AuditEvent) -> bool {
         let now = self.clock.now();
         let stored = async {
@@ -650,7 +652,7 @@ impl Requests {
             Ok(Err(e)) => e.to_string(),
             Err(_) => "the audit log did not answer in time".to_owned(),
         };
-        tracing::error!(grant = %grant, cause, "how a release step ended is not on record");
+        tracing::error!(grant = %grant, cause, ?event, "how a release step ended is not on record");
         false
     }
 

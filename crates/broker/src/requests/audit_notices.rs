@@ -4,8 +4,9 @@
 //! changed may also mean that someone tampered with it, so the owner hears of it at
 //! once. Anything else, such as a full disk or a lock that is never released, is told
 //! once it has lasted [`PATIENCE_SECS`]. Every sweep checks the end of the log, and once
-//! a day all of it, so no agent has to ask for anything first. The notices hold fixed
-//! text only: nothing from the log or from an agent.
+//! a day all of it, so no agent has to ask for anything first. That only reads: a log that
+//! cannot be written is found by the last entry that failed or hangs, and is over once one
+//! is written. The notices hold fixed text only: nothing from the log or from an agent.
 //!
 //! A running server keeps in memory when it last told the owner, so changing the
 //! database does not silence it. The database has a copy, read when a server starts, so
@@ -305,14 +306,23 @@ struct Kept {
 
 impl Kept {
     /// Take from the database, unless that was done, when the owner was last told by an
-    /// earlier process. That one's trouble is over, as this server started, so all this
-    /// can hold back is a notice within the hour.
-    async fn load(&mut self, pool: &PgPool, trouble: Trouble) -> Result<(), sqlx::Error> {
+    /// earlier process. If this server started with the same trouble, which `lasts` says,
+    /// the notice of it that a channel took counts for the day. Otherwise that trouble is
+    /// over, and all this can hold back is a notice within the hour.
+    async fn load(
+        &mut self,
+        pool: &PgPool,
+        trouble: Trouble,
+        lasts: bool,
+    ) -> Result<(), sqlx::Error> {
         if self.stored.is_some() {
             return Ok(());
         }
         let stored = Notice::load(pool, trouble).await?;
-        self.notice.tried_at = self.notice.tried_at.or(stored.tried_at);
+        if self.notice.tried_at.is_none() {
+            self.notice.tried_at = stored.tried_at;
+            self.notice.delivered = lasts && stored.began_at.is_some() && stored.delivered;
+        }
         self.stored = Some(stored);
         Ok(())
     }
@@ -357,10 +367,16 @@ impl Default for LogWatch {
 }
 
 impl LogWatch {
-    async fn load(&mut self, pool: &PgPool) {
+    /// `is_refused` says whether the last check of the whole log, at first the one that
+    /// opened it, refused it. A log that could not be read did not open.
+    async fn load(&mut self, pool: &PgPool, is_refused: bool) {
         let loaded = async {
-            self.refused.load(pool, Trouble::Refused).await?;
-            self.unavailable.load(pool, Trouble::Unavailable).await
+            self.refused
+                .load(pool, Trouble::Refused, is_refused)
+                .await?;
+            self.unavailable
+                .load(pool, Trouble::Unavailable, false)
+                .await
         };
         in_time(loaded, "read").await;
     }
@@ -376,11 +392,13 @@ impl Requests {
             return;
         };
         let watch = &mut *watch;
-        watch.load(&self.pool).await;
+        let is_refused = self.audit.refuse_if_broken().is_err();
+        watch.load(&self.pool, is_refused).await;
         let mut end = tokio::time::timeout(watch.check_wait, self.audit.check_end()).await;
         let now = self.clock.now();
+        let is_unwritable = matches!(end, Ok(Err(AuditError::Unwritable(_))));
         let is_answering = match &end {
-            Ok(Ok(())) => true,
+            Ok(Ok(()) | Err(AuditError::Unwritable(_))) => true,
             Ok(Err(e)) => e.is_refusal(),
             Err(_) => false,
         };
@@ -391,7 +409,10 @@ impl Requests {
             if whole.as_ref().err().is_none_or(AuditError::is_refusal) {
                 watch.verified_at = Some(now);
             }
-            end = Ok(whole);
+            // Reading it says nothing of whether it can be written.
+            if whole.is_err() || !is_unwritable {
+                end = Ok(whole);
+            }
         }
         let found = match end {
             Ok(Ok(())) => None,

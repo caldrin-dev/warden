@@ -2,7 +2,9 @@
 //! [`begin`] opens.
 //!
 //! A change that must not happen without its entry commits the entry first, with
-//! [`record`], in a transaction of its own, and only then opens the change's. If it
+//! [`record`], in a transaction of its own, and only then opens the change's. Never the
+//! other way round: an append takes the write lock too, so one made while its caller has
+//! a write transaction open waits for that caller, until it gives up after 5 s. If it
 //! then cannot apply, [`note_if_not_applied`] says so on the record. A change that
 //! ends access does not depend on the log: see [`super::revocation`].
 

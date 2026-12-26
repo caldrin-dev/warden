@@ -9,7 +9,9 @@ use std::sync::Arc;
 use sqlx::PgPool;
 
 use super::check::read_chain;
+use super::import::require_stopped;
 use super::known::{self, KnownEntry};
+use super::limits::STATEMENT_WAIT;
 use super::{AuditError, AuditEvent, AuditLog, entry_time};
 use crate::requests::{Clock, SystemClock, begin};
 
@@ -30,8 +32,8 @@ impl AuditLog {
     /// [`AuditEvent::AuditLogAccepted`]. It takes the owner of the tables.
     ///
     /// # Errors
-    /// Nothing changed: the log verifies, `last_entry` is another one, the clock cannot
-    /// date the entry, or the database failed.
+    /// Nothing changed: a broker is running, the log verifies, `last_entry` is another one,
+    /// the clock cannot date the entry, or the database failed.
     pub async fn accept(pool: &PgPool, last_entry: u64) -> Result<(), AuditError> {
         Self::accept_at(pool, last_entry, Arc::new(SystemClock)).await
     }
@@ -44,8 +46,9 @@ impl AuditLog {
     ) -> Result<(), AuditError> {
         let now = entry_time(clock.as_ref())?;
         let mut tx = begin(pool).await?;
+        require_stopped(&mut tx).await?;
         // The write lock keeps the log as it is between these statements.
-        match read_chain(&mut tx, &mut tokio::io::sink()).await {
+        match read_chain(&mut tx, &mut tokio::io::sink(), STATEMENT_WAIT).await {
             Ok(_) => return Err(AuditError::NothingToAccept),
             Err(e) if e.is_refusal() => {}
             Err(e) => return Err(e),

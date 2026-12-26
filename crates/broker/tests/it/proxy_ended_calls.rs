@@ -18,6 +18,8 @@ use warden_broker::testkit::wait::HANG;
 use warden_broker::testkit::{HttpsUpstream, TestBroker, TestResponse};
 use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
 
+use crate::common::logs::Logs;
+
 const SECRET: &str = "pr0xy-Cred/+=en&tial~42";
 
 const WAIT: Duration = HANG;
@@ -389,6 +391,46 @@ async fn a_grant_state_that_stays_unreadable_stops_the_call() {
     within("the connection closing", s.upstream.wait_for_abandoned(1)).await;
 }
 
+/// The same with the whole database gone, where the entry of how the call ended has
+/// nowhere to go either: that holds up neither the end nor the answer, and the server's
+/// log has the entry.
+#[tokio::test]
+async fn a_database_that_is_gone_stops_the_call() {
+    let logs = Logs::capture();
+    let s = setup_with(ProxyLimits {
+        grant_checks: GrantChecks {
+            every: Duration::from_millis(20),
+            check_limit: Duration::from_millis(100),
+            lost_after: Duration::from_millis(300),
+        },
+        ..ProxyLimits::default()
+    })
+    .await;
+    let (resp, ()) = tokio::join!(within("the call ending", get(&s, "/hang")), async {
+        reached(&s, 1).await;
+        s.broker.state().pool.close().await;
+    });
+    assert_eq!(
+        resp.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        resp.body
+    );
+    assert_eq!(
+        resp.body,
+        r#"{"error":"grant state unavailable during the call"}"#
+    );
+    within("the connection closing", s.upstream.wait_for_abandoned(1)).await;
+    let line = logs
+        .line_with("the end of a stopped call is not on record")
+        .unwrap();
+    assert!(
+        line.contains("ProxyCall") && line.contains(s.grant.as_str()),
+        "{line}"
+    );
+    assert_clean(&line, "the server's log");
+}
+
 /// The call is told before the revocation goes near the log, which here does not
 /// answer, so a revocation can still be waiting for it when the slot hears. Polling
 /// the revocation first catches an order that tells the call only after the log:
@@ -527,6 +569,7 @@ async fn a_call_that_finishes_has_no_abort_in_its_entry() {
 /// a finished call cannot be written, the answer stays with the broker.
 #[tokio::test]
 async fn an_answer_is_withheld_when_its_entry_cannot_be_written() {
+    let logs = Logs::capture();
     let s = setup().await;
     let pool = &s.broker.state().pool;
     let (resp, ()) = tokio::join!(within("the call ending", get(&s, "/held")), async {
@@ -541,6 +584,10 @@ async fn an_answer_is_withheld_when_its_entry_cannot_be_written() {
         resp.body
     );
     assert!(!resp.body.contains("late answer"), "{}", resp.body);
+    // The call was made, so the server's log says what came of it.
+    let line = logs.line_with("could not audit a proxy call").unwrap();
+    assert!(line.contains("status: Some(200)"), "{line}");
+    assert_clean(&line, "the server's log");
     warden_broker::testkit::repair_audit_log(pool).await;
     assert_eq!(audit_events(&s.broker, "proxy_call_started").await.len(), 1);
     assert_eq!(audit_events(&s.broker, "proxy_call").await.len(), 0);

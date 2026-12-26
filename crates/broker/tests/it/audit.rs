@@ -76,7 +76,7 @@ const fn is_gap(e: &AuditError, before: u64, after: u64) -> bool {
 }
 
 /// Each change, with what a verification then finds.
-const CHANGES: [(&str, Expected); 12] = [
+const CHANGES: [(&str, Expected); 13] = [
     // An edited line.
     (
         "UPDATE audit_entries SET line = replace(line, 'original text', 'forged text!')",
@@ -107,6 +107,11 @@ const CHANGES: [(&str, Expected); 12] = [
     (
         "DELETE FROM audit_entries",
         |e| matches!(e, AuditError::KnownEntryMissing { known, last: 0 } if known.seq == 3),
+    ),
+    // Entries, and none recorded as the last one.
+    (
+        "DELETE FROM audit_head",
+        |e| matches!(e, AuditError::KnownEntryMissing { known, last: 3 } if known.seq == 0),
     ),
     // Swapped rows, and one with another number.
     (
@@ -146,9 +151,14 @@ async fn a_changed_log_is_refused_and_takes_no_entry() {
         assert!(is_expected(&found), "{sql}: {found:?} in {whole}");
         assert!(found.is_refusal(), "{sql}: {found:?}");
 
-        let reopened = AuditLog::open(&pool).await.unwrap();
-        let refused = reopened.append(denied()).await.unwrap_err();
-        assert!(refused.is_refusal(), "{sql}: {refused:?}");
+        match AuditLog::open(&pool).await {
+            Ok(reopened) => {
+                let refused = reopened.append(denied()).await.unwrap_err();
+                assert!(refused.is_refusal(), "{sql}: {refused:?}");
+            }
+            // One with no entry at all may still have to be imported.
+            Err(e) => assert!(left.is_empty(), "{sql}: {e:?}"),
+        }
         assert_eq!(audit_text(&pool).await, left, "{sql}");
     }
 }
@@ -164,6 +174,7 @@ async fn a_running_writer_adds_nothing_to_a_log_whose_end_changed() {
         "UPDATE audit_entries SET line = replace(line, 'denied', 'expired') WHERE seq = 3",
         "DELETE FROM audit_entries WHERE seq = 3",
         "INSERT INTO audit_entries SELECT 4, hash, line FROM audit_entries WHERE seq = 3",
+        "DELETE FROM audit_entries",
     ] {
         change(&pool, sql).await;
         let left = audit_text(&pool).await;
@@ -256,33 +267,39 @@ async fn a_commit_waits_for_the_disk_whatever_the_role_s_default() {
     let path = dir.path().join("warden.db");
     let admin = store::open(&path).await.unwrap();
     let socket = std::env::var("PGHOST").unwrap();
-    for (default, expected) in [
-        ("off", "on"),
-        ("local", "on"),
-        ("remote_apply", "remote_apply"),
-    ] {
-        let sql = format!("ALTER ROLE CURRENT_USER SET synchronous_commit = {default}");
-        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-            .execute(&admin)
-            .await
-            .unwrap();
-        let setting = "SELECT current_setting('synchronous_commit')";
-        let mut plain = PgConnectOptions::new()
-            .socket(&socket)
-            .connect()
-            .await
-            .unwrap();
-        let found: String = sqlx::query_scalar(setting)
-            .fetch_one(&mut plain)
-            .await
-            .unwrap();
-        assert_eq!(found, default, "the default a new connection starts with");
+    let role = admin.clone();
+    // On a task of its own: the role is every test's, so it is put right also when this fails.
+    let checked = tokio::spawn(async move {
+        for (default, expected) in [
+            ("off", "on"),
+            ("local", "on"),
+            ("remote_apply", "remote_apply"),
+        ] {
+            let sql = format!("ALTER ROLE CURRENT_USER SET synchronous_commit = {default}");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&role)
+                .await
+                .unwrap();
+            let setting = "SELECT current_setting('synchronous_commit')";
+            let mut plain = PgConnectOptions::new()
+                .socket(&socket)
+                .connect()
+                .await
+                .unwrap();
+            let found: String = sqlx::query_scalar(setting)
+                .fetch_one(&mut plain)
+                .await
+                .unwrap();
+            assert_eq!(found, default, "the default a new connection starts with");
 
-        let pool = store::open(&path).await.unwrap();
-        let found: String = sqlx::query_scalar(setting).fetch_one(&pool).await.unwrap();
-        assert_eq!(found, expected, "{default}");
-    }
+            let pool = store::open(&path).await.unwrap();
+            let found: String = sqlx::query_scalar(setting).fetch_one(&pool).await.unwrap();
+            assert_eq!(found, expected, "{default}");
+        }
+    })
+    .await;
     change(&admin, "ALTER ROLE CURRENT_USER RESET synchronous_commit").await;
+    checked.unwrap();
 }
 
 #[tokio::test]
