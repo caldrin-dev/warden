@@ -9,8 +9,9 @@ use warden_broker_proto::{ApiGrant, Id, RequestStatus, Window};
 use zeroize::Zeroizing;
 
 use super::{
-    CallError, GaveUp, check_scope_not_wider, leftover::revoke_unusable, next_retry_delay,
-    signing_line, wait_for_decision, withdraw_after_interrupt,
+    CallError, EXPIRES_UNANSWERED, GaveUp, check_scope_not_wider, decision_timeout,
+    leftover::revoke_unusable, next_retry_delay, signing_line, wait_for_decision,
+    withdraw_after_interrupt,
 };
 use crate::client::{Auth, Client};
 use crate::{EXIT_ERROR, EXIT_EXPIRED, EXIT_INTERRUPTED};
@@ -28,7 +29,7 @@ async fn interrupt_after_approval_revokes_the_grant() {
     assert!(approved.status.is_success(), "{}", approved.body);
 
     // The owner approved before the cancel: the grant is revoked, not left.
-    let exit = withdraw_after_interrupt(&client, &created.id).await;
+    let exit = withdraw_after_interrupt(&client, &created.id, EXPIRES_UNANSWERED).await;
     assert_eq!(exit.code, EXIT_INTERRUPTED);
     assert!(
         exit.message
@@ -49,7 +50,7 @@ async fn interrupt_after_approval_revokes_the_grant() {
     // A request decided otherwise is just reported.
     let again = client.create(&req).await.unwrap();
     assert_eq!(client.cancel(&again.id).await, Ok(()));
-    let exit = withdraw_after_interrupt(&client, &again.id).await;
+    let exit = withdraw_after_interrupt(&client, &again.id, EXPIRES_UNANSWERED).await;
     assert!(
         exit.message.contains("already cancelled"),
         "{}",
@@ -130,10 +131,6 @@ async fn deadline_ends_retries() {
     // The owner did not answer: the code of an expired request.
     assert_eq!(got, Err(GaveUp::NoDecision));
     assert_eq!(GaveUp::NoDecision.exit_code(), EXIT_EXPIRED);
-    assert_eq!(
-        GaveUp::NoDecision.to_string(),
-        "no decision within 11 minutes"
-    );
 
     let always_down = || std::future::ready(Err(CallError::Unavailable("down".to_owned())));
     let started = Instant::now();
@@ -141,14 +138,29 @@ async fn deadline_ends_retries() {
     // Nobody knows whether the owner answered: an error.
     let down = GaveUp::Unreachable("down".to_owned());
     assert_eq!(down.exit_code(), EXIT_ERROR);
-    assert_eq!(
-        down.to_string(),
-        "no decision seen within 11 minutes (down)"
-    );
     assert_eq!(got, Err(down));
     // The pause before a retry never runs past the deadline: a full pause would
     // last until HANG.
     assert!(started.elapsed() < HANG);
+}
+
+#[test]
+fn deadline_follows_the_brokers_expiry() {
+    for (expires_at, secs) in [
+        (Some(2_800), 1_860),
+        // An older broker sends none.
+        (None, 660),
+        // Already past by this clock: one margin, for the broker to say so.
+        (Some(10), 60),
+        // Longer than any broker keeps a request.
+        (Some(i64::MAX), 86_460),
+    ] {
+        assert_eq!(
+            decision_timeout(expires_at, 1_000),
+            Duration::from_secs(secs),
+            "{expires_at:?}"
+        );
+    }
 }
 
 /// The broker's fingerprint is printed without the characters that could rewrite

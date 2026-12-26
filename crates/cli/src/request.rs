@@ -32,18 +32,8 @@ use crate::{
 /// request being waited for.
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long `warden request` waits for a decision (pending requests expire
-/// on the server after 10 minutes).
-const DECISION_TIMEOUT: Duration = Duration::from_mins(11);
-
-/// How long the broker keeps a request pending, in seconds.
-pub(crate) const PENDING_EXPIRY_SECS: i64 = 600;
-
 /// First pause before retrying an unavailable broker.
 const FIRST_RETRY_DELAY: Duration = Duration::from_secs(1);
-
-/// Longest pause between retries.
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(15);
 
 /// The exit code for a request that reached `status`, or `None` while it is
 /// still pending.
@@ -422,7 +412,8 @@ async fn request_grant(
             Ok(Ok(created))
                 if made_here(&created, compare(&created.fingerprint, &config.agent, req)) =>
             {
-                withdraw_after_interrupt(client, &created.id).await
+                // Nothing has waited for it, so the broker keeps it until it expires.
+                withdraw_after_interrupt(client, &created.id, EXPIRES_UNANSWERED).await
             }
             Ok(Ok(created)) => Exit::new(EXIT_INTERRUPTED, left_pending(&created.id)),
             Ok(Err(_)) | Err(_) => Exit::new(
@@ -445,7 +436,7 @@ async fn request_grant(
     show_request_decision(&created);
 
     let created_at = unix_now();
-    let deadline = Instant::now() + DECISION_TIMEOUT;
+    let deadline = Instant::now() + decision_timeout(created.expires_at, created_at);
     let poll = || client.status(&created.id, MAX_WAIT_SECS);
     let waited = tokio::select! {
         waited = wait_for_decision(poll, deadline, FIRST_RETRY_DELAY) => Some(waited),
@@ -455,11 +446,12 @@ async fn request_grant(
         if !ours {
             return Err(Exit::new(EXIT_INTERRUPTED, left_pending(&created.id)).into());
         }
+        let left = if_left_pending(&created);
         exit_on_interrupt(
             interrupt,
             format!(
                 "interrupted again; request {} may still be pending or approved: check \
-                 `warden status` and revoke any grant",
+                 `warden status` and revoke any grant. If it is still pending, {left}",
                 created.id
             ),
         );
@@ -467,18 +459,14 @@ async fn request_grant(
             "warden: interrupted; withdrawing request {} (Ctrl-C again to stop at once)…",
             created.id
         ));
-        return Err(withdraw_after_interrupt(client, &created.id).await.into());
+        return Err(withdraw_after_interrupt(client, &created.id, left)
+            .await
+            .into());
     };
     let status = match waited {
         Ok(status) => status,
         Err(gave_up) => {
-            let message = format!(
-                "{gave_up}; request {} may still be pending on the broker, where it expires \
-                 unanswered at about {}",
-                created.id,
-                local_time(created_at.saturating_add(PENDING_EXPIRY_SECS))
-            );
-            return Err(Exit::new(gave_up.exit_code(), message).into());
+            return Err(gave_up_exit(&gave_up, &created, created_at).into());
         }
     };
     match status {
@@ -595,14 +583,14 @@ fn exit_on_interrupt(mut interrupt: Interruption, message: String) {
 
 /// Withdraw request `id` after Ctrl-C and say what came of it, within
 /// [`CANCEL_TIMEOUT`]. The exit is the same either way; a request that could
-/// not be cancelled is left to expire on its own, except one the owner
-/// approved first, whose grant is revoked.
-async fn withdraw_after_interrupt(client: &Client, id: &Id) -> Exit {
-    let message = tokio::time::timeout(CANCEL_TIMEOUT, cancel_or_revoke(client, id))
+/// not be cancelled is left on the broker, where `left` says what becomes of it,
+/// except one the owner approved first, whose grant is revoked.
+async fn withdraw_after_interrupt(client: &Client, id: &Id, left: &str) -> Exit {
+    let message = tokio::time::timeout(CANCEL_TIMEOUT, cancel_or_revoke(client, id, left))
         .await
         .unwrap_or_else(|_| {
             format!(
-                "interrupted; withdrawing request {id} timed out; its outcome is unknown: check `warden status` and revoke any grant"
+                "interrupted; withdrawing request {id} timed out; its outcome is unknown: check `warden status` and revoke any grant. If it is still pending, {left}"
             )
         });
     Exit::new(EXIT_INTERRUPTED, message)
@@ -611,13 +599,11 @@ async fn withdraw_after_interrupt(client: &Client, id: &Id) -> Exit {
 /// Cancel request `id`. If the broker refuses because it was decided in the
 /// meantime, look at how: an approval has produced a grant nobody will use,
 /// which is revoked.
-async fn cancel_or_revoke(client: &Client, id: &Id) -> String {
+async fn cancel_or_revoke(client: &Client, id: &Id, left: &str) -> String {
     let refused = match client.cancel(id).await {
         Ok(()) => return format!("interrupted; request {id} cancelled"),
         Err(e @ CallError::Unavailable(_)) => {
-            return format!(
-                "interrupted; could not cancel request {id} ({e}); it expires unanswered on the broker"
-            );
+            return format!("interrupted; could not cancel request {id} ({e}); {left}");
         }
         Err(e) => e,
     };
@@ -636,9 +622,7 @@ async fn cancel_or_revoke(client: &Client, id: &Id) -> String {
             "interrupted; request {id} was already {}; nothing to cancel",
             status_word(&other)
         ),
-        Err(_) => format!(
-            "interrupted; could not cancel request {id} ({refused}); it expires unanswered on the broker"
-        ),
+        Err(_) => format!("interrupted; could not cancel request {id} ({refused}); {left}"),
     }
 }
 
@@ -655,100 +639,18 @@ pub(crate) const fn status_word(status: &RequestStatus) -> &'static str {
     }
 }
 
-/// Why the wait for a decision ended without one.
-#[derive(Debug, PartialEq, Eq)]
-enum GaveUp {
-    /// The time ran out, and the broker last said the request was pending.
-    NoDecision,
-    /// The time ran out while the broker could not be reached, for this reason:
-    /// the owner may have decided.
-    Unreachable(String),
-    /// The broker refused to say, with this message.
-    Refused(String),
-}
-
-impl GaveUp {
-    /// Only an owner who did not answer is "no decision in time"; the rest is an
-    /// error to look into.
-    const fn exit_code(&self) -> u8 {
-        match self {
-            Self::NoDecision => EXIT_EXPIRED,
-            Self::Unreachable(_) | Self::Refused(_) => EXIT_ERROR,
-        }
-    }
-}
-
-impl std::fmt::Display for GaveUp {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let minutes = DECISION_TIMEOUT.as_secs() / 60;
-        match self {
-            Self::NoDecision => write!(f, "no decision within {minutes} minutes"),
-            Self::Unreachable(message) => {
-                write!(f, "no decision seen within {minutes} minutes ({message})")
-            }
-            Self::Refused(message) => f.write_str(message),
-        }
-    }
-}
-
-/// Long-poll until the request reaches a terminal status. Transport errors,
-/// 5xx answers and the 429 for too many waits are retried with exponential
-/// backoff (from `first_delay`,
-/// doubling, at most [`MAX_RETRY_DELAY`]) until `deadline`, with one note on
-/// stderr per failure. Returns why it gave up: a refusal (4xx) or the
-/// deadline.
-async fn wait_for_decision<F, Fut>(
-    mut poll: F,
-    deadline: Instant,
-    first_delay: Duration,
-) -> Result<RequestStatus, GaveUp>
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<RequestStatus, CallError>>,
-{
-    let mut delay = first_delay;
-    // Why the last poll failed, if it did.
-    let mut unreachable = None;
-    loop {
-        let Some(left) = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())
-        else {
-            return Err(unreachable.map_or(GaveUp::NoDecision, GaveUp::Unreachable));
-        };
-        match poll().await {
-            Ok(status) if terminal_exit_code(&status).is_some() => return Ok(status),
-            Ok(_) => {
-                delay = first_delay;
-                unreachable = None;
-            }
-            Err(
-                CallError::Refused(message)
-                | CallError::Revoked(message)
-                | CallError::Expired(message)
-                | CallError::CallStopped(message),
-            ) => return Err(GaveUp::Refused(message)),
-            Err(CallError::Unavailable(message)) => {
-                let pause = delay.min(left);
-                eprintln!("warden: {message}; retrying in {} ms", pause.as_millis());
-                tokio::time::sleep(pause).await;
-                delay = next_retry_delay(delay);
-                unreachable = Some(message);
-            }
-        }
-    }
-}
-
-/// The delay after `delay`: doubled, at most [`MAX_RETRY_DELAY`].
-fn next_retry_delay(delay: Duration) -> Duration {
-    delay.saturating_mul(2).min(MAX_RETRY_DELAY)
-}
-
 mod github;
 mod leftover;
+mod wait;
 
 pub(crate) use github::{request_github, request_github_for_tool};
 use leftover::{unrecorded, used_or_revoked};
+pub(crate) use wait::OLD_BROKER_PENDING_SECS;
+use wait::{
+    EXPIRES_UNANSWERED, decision_timeout, gave_up_exit, if_left_pending, wait_for_decision,
+};
+#[cfg(test)]
+use wait::{GaveUp, next_retry_delay};
 
 #[cfg(test)]
 mod tests;
