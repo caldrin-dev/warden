@@ -147,13 +147,15 @@ fn between(old: &RuleScope, new: &RuleScope) -> Changes {
             changes.compare("Address", &old.origin, &new.origin);
             if old.destination != new.destination {
                 changes.note_hidden(before, "The target's login or TLS settings");
-                changes.hidden = true;
+                let unshown = "Warden cannot show those settings. Check the target's item before \
+                               you enable the rule.";
+                changes.notes.push(unshown.to_owned());
             }
-            changes.compare(
-                "Version of the launcher policy",
-                old.policy_revision.to_string(),
-                new.policy_revision.to_string(),
-            );
+            if old.policy_revision != new.policy_revision {
+                let policy = "The launcher policy that allows these calls was replaced. Check that \
+                              you or your operator did that.";
+                changes.notes.push(policy.to_owned());
+            }
         }
         (
             RuleTarget::Installation {

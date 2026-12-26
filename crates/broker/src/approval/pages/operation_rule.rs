@@ -4,7 +4,7 @@ use maud::{Html, html};
 use warden_broker_proto::AgentName;
 
 use super::{icon, read_only_badge, warning_icon};
-use crate::operation::permission::{Reach, Warning};
+use crate::operation::permission::Reach;
 use crate::requests::automatic::OperationScope;
 
 /// The permission as one sentence, where it applies and the worst it can do.
@@ -53,14 +53,15 @@ pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
             },
             Reach::Namespace | Reach::Cluster => {}
         }
-        @if action.warning() == Warning::None {
-            (read_only_badge())
-        }
         @if let Some(danger) = action.danger() {
             p.danger-note {
-                strong { (icon(14, "2.4", &warning_icon())) span { (danger) } }
-                @if scope.logs { " Its logs can contain secrets." }
+                strong {
+                    (icon(14, "2.4", &warning_icon()))
+                    span { (danger) @if scope.logs { " Its logs can contain secrets." } }
+                }
             }
+        } @else {
+            (read_only_badge())
         }
     }
 }

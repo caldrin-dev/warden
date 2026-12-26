@@ -4,7 +4,8 @@
 `warden launch`, such as deploying one job or running commands, whatever its arguments. The
 rules of 0.36.0 ended after at most a day and 100 uses; these last as long as the owner chooses. Within such a rule, a compromised agent (risk 9 for a
 copied key) acts on Nomad with no prompt, and a rule for exec, logs or another call by ID reaches
-every namespace. The review says so in red. A call that could be read in two ways never matches
+every namespace. A rule for a list with a filter lets it find out stored secrets that the broker
+withholds, so a rule for the plain list does not cover one. The review says so in red. A call that could be read in two ways never matches
 a rule for a known action, a changed destination or launcher policy stops the rule, and
 removing it stops its running calls. No rule exists until the owner signs it, so the ratings do
 not change. See [the threat model](threat-model.md#automatic-approvals).

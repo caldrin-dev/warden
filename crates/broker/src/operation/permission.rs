@@ -25,39 +25,6 @@ pub enum Action {
     Nomad(nomad::Action),
 }
 
-/// The worst that an action can do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Warning {
-    /// It only reads, and returns no secret by itself.
-    None,
-    Write,
-    Delete,
-    Exec,
-    Logs,
-    /// Warden does not know what the call does.
-    Unclassified,
-}
-
-impl Warning {
-    /// It in one line, for an action that has none of its own.
-    const fn says(self) -> Option<&'static str> {
-        match self {
-            Self::None => None,
-            Self::Write => Some("The agent can change this whenever it wants."),
-            Self::Delete => Some("The agent can delete this for good."),
-            Self::Exec => Some("The agent can run any command in any job of any namespace."),
-            Self::Logs => Some(
-                "The agent can read the logs of any job of any namespace. Logs can contain \
-                 secrets.",
-            ),
-            Self::Unclassified => Some(
-                "Warden does not know what this call does. It can run code, keep access or \
-                 replace the broker.",
-            ),
-        }
-    }
-}
-
 /// Where an action that names a namespace takes effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
@@ -114,20 +81,12 @@ impl Action {
         action.unclassified()
     }
 
-    #[must_use]
-    pub const fn warning(&self) -> Warning {
-        let Self::Nomad(action) = self;
-        action.warning()
-    }
-
-    /// What the owner is warned of, in red. `None` for an action that only reads.
+    /// The worst it can do, which the owner is warned of in red. `None` for an action that only
+    /// reads, and returns no secret by itself.
     #[must_use]
     pub const fn danger(&self) -> Option<&'static str> {
         let Self::Nomad(action) = self;
-        match action.danger() {
-            Some(own) => Some(own),
-            None => self.warning().says(),
-        }
+        action.danger()
     }
 
     #[must_use]

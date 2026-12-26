@@ -259,7 +259,7 @@ background:var(--ground);color:var(--ink);font:inherit;font-size:17px}
 .access .rule-card h2{margin:0}
 
 .rule-card .btn{height:auto;min-height:44px;padding:8px 14px}
-.rule-review code,.rule-card code{overflow-wrap:anywhere}
+.rule-review code,.rule-card code{word-break:normal;overflow-wrap:anywhere}
 @media (max-width:719px){.history,.history tbody{display:flex;flex-direction:column;gap:14px}
 .history thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .history tr{display:grid;grid-template-columns:minmax(0,1fr);gap:12px 14px;padding:16px;

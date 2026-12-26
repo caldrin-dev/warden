@@ -266,12 +266,6 @@ fn rule_from_request(view: &PendingView, cap: Window, expires_at: Option<i64>) -
         Access::GithubToken(token) => (token.repositories.clone(), token.extra_permissions.clone()),
         _ => (Vec::new(), None),
     };
-    // Nothing shows one for a call, so none is part of what the owner signs.
-    let cap = if view.operation.is_some() {
-        Window::M15
-    } else {
-        cap
-    };
     RuleInput {
         installation: None,
         scheduled: None,

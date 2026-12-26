@@ -1,7 +1,7 @@
 use http::{HeaderName, HeaderValue, Method, uri::PathAndQuery};
 use warden_broker_proto::operation::{Provider, Transport};
 
-use super::super::{Classification, Error, classify};
+use super::super::{Classification, Error, classify, only_searches};
 use super::*;
 
 const NODE: &str = "01234567-89ab-cdef-0123-456789abcdef";
@@ -186,6 +186,12 @@ const KNOWN: &[(&str, &str, Action, Option<&str>)] = &[
         Action::ChangeDeployment,
         None,
     ),
+    (
+        "PUT /v1/deployment/allocation-health/d1",
+        r#"{"DeploymentID":"d1","HealthyAllocationIDs":["a1"]}"#,
+        Action::ChangeDeployment,
+        None,
+    ),
     ("GET /v1/vars?prefix=app", "", Action::ListVariables, None),
     (
         "GET /v1/var/app/web",
@@ -213,6 +219,53 @@ fn a_call_needs_the_permission_for_its_action_and_what_it_names() {
         let line = line.replace("{id}", NODE);
         let expected = Some((action.clone(), resource.map(str::to_owned)));
         assert_eq!(known(&line, body), expected, "{line} {body}");
+    }
+}
+
+/// Nomad compares what it stores with the filter, so what comes back tells more than the
+/// answer shows. However the filter is written, the call is not the plain list.
+#[test]
+fn a_list_with_a_filter_is_a_search() {
+    for (list, plain, search) in [
+        ("jobs", Action::ListJobs, Action::SearchJobs),
+        ("nodes", Action::ReadNodes, Action::SearchNodes),
+        (
+            "allocations",
+            Action::ListAllocations,
+            Action::SearchAllocations,
+        ),
+        (
+            "evaluations",
+            Action::ListEvaluations,
+            Action::SearchEvaluations,
+        ),
+        (
+            "deployments",
+            Action::ListDeployments,
+            Action::SearchDeployments,
+        ),
+        ("vars", Action::ListVariables, Action::SearchVariables),
+    ] {
+        for query in [
+            "filter=Meta.key+matches+%22%5Ea%22",
+            "namespace=*&filter=x",
+            "%66ilt%65r=x",
+            "filter=&filter=x",
+            "filter=x&filter=",
+            "filter",
+            "Filter=x",
+        ] {
+            let line = format!("GET /v1/{list}?{query}");
+            assert_eq!(known(&line, ""), Some((search.clone(), None)), "{line}");
+            let effects = call(&line, "").map(|policy| policy.stored_effects);
+            assert!(effects.is_ok_and(only_searches), "{line}");
+        }
+        for query in ["", "?prefix=filter", "?next_token=filter%3Dx"] {
+            let line = format!("GET /v1/{list}{query}");
+            assert_eq!(known(&line, ""), Some((plain.clone(), None)), "{line}");
+            let effects = call(&line, "").map(|policy| policy.stored_effects);
+            assert!(effects.is_ok_and(|said| !only_searches(said)), "{line}");
+        }
     }
 }
 

@@ -77,7 +77,8 @@ owner listener.
 Each operation is stored as an ordinary request, with the access kind `operation`. It rings
 the owner once, is listed in **Pending** and **History**, and is approved or denied on
 `/approve/{token}` like any other. **Review** in Pending gives it a new link. Its agent can
-cancel it, and it ends when nobody decides or nobody waits for it any more.
+cancel it, and it ends when nobody decides or nobody waits for it any more. One that a
+[rule](#always-approve-a-type-of-call) approves rings nobody and is never pending.
 
 The database keeps the provider, namespace, region, target, repository, project, method, path
 without its query, effects, launch and digest. It keeps no query, header or body: those are
@@ -109,6 +110,16 @@ the owner.
   the page says so. A Nomad agent that runs the allocation itself does not check the region
   either, so a rule to read, restart or signal an allocation, for its logs or for exec has no
   region.
+- **A list with a `filter`** is a search, and a rule for the plain list does not cover it. Nomad
+  runs the filter on everything it stores of a job, node, allocation, evaluation, deployment or
+  variable, also on what the [answer](#nomad-http-output) withholds. Whether something is found,
+  or the filter fails, tells the agent about that value, and repeated searches can read it
+  whole: a password in a job's environment, for example. Only the contents of variables are
+  encrypted when the filter runs. The page of a single search warns of this too.
+- **A rule to deploy a job** also lets the agent stop it, with a version that says so or that runs
+  nothing.
+- **A rule to change deployments** covers marking their allocations healthy or unhealthy, as well
+  as promoting, pausing, failing and unblocking them.
 - **A call that warden does not know, or that could be read in two ways,** is matched by its exact
   method and path only. Examples are an encoded or empty path part, a wildcard namespace for one
   job, a stop in every region and a body that names another object than the path. The
@@ -142,8 +153,10 @@ ended. In the audit log, the `outcome` and `by` of its `proxy_operation` entries
 | The owner revoked a deployment after its plan was answered | How far it went, and revoked by the owner | `revoked` | `completed` for the plan, then `revoked`, `by` |
 
 `by` is `owner`, `agent`, `launch closed`, `broker restarted` or `automatic approval rule
-stopped`. The `approved` entry of a call that a rule approved has `rule_id` and `revision`. A call whose approval was used
-never reads as revoked, whatever stopped it. One that expired stays expired when its launch
+stopped`. The `approved` entry of a call that a rule approved has `rule_id` and `revision`, and no
+`passkey_id`. So has the `deployment-approved` entry of each step of a deployment that a rule
+approved. A call whose approval was used
+reads as revoked, whatever stopped it. One that expired stays expired when its launch
 ends. When the owner revokes a deployment, each step that was under way or allowed has an entry
 of its own.
 

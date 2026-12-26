@@ -9,6 +9,7 @@ use super::deploy::{execute, propose};
 use super::requests::{PATH, answer};
 use super::{CapturingNotifier, Fixture, Id, STANDARD, Scripted, StatusCode, TEST_START};
 use super::{TestBroker, TestResponse, Value, device, json, request, token};
+use crate::policy::replace_single_item;
 
 const NODE: &str = "01234567-89ab-cdef-0123-456789abcdef";
 const ALLOC: &str = "22222222-2222-4222-8222-222222222222";
@@ -128,9 +129,13 @@ async fn state(f: &Fixture) -> String {
 
 /// Start another launch for `project` and `repository`.
 async fn relaunch(f: &mut Fixture, project: &str, repository: &str) {
+    relaunch_on(f, project, repository, "scheduler").await;
+}
+
+async fn relaunch_on(f: &mut Fixture, project: &str, repository: &str, target: &str) {
     f.generation = Id::random();
     let body = json!({"session":Id::random(),"generation":f.generation,"project":project,
-        "repository":repository,"target":"scheduler","goal":"check status"});
+        "repository":repository,"target":target,"goal":"check status"});
     let registered = f.post("register", &body).await;
     assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
 }
@@ -151,6 +156,11 @@ async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
             "list the jobs",
             request(),
             call("GET", "/v1/jobs?namespace=build&region=west&index=9", ""),
+        ),
+        (
+            "search the jobs by their stored values",
+            call("GET", "/v1/jobs?filter=Meta.key+matches+%22%5Ea%22", ""),
+            call("GET", "/v1/jobs?filter=Meta.key+matches+%22%5Eb%22", ""),
         ),
         (
             "deploy any version of job",
@@ -197,7 +207,8 @@ async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
         let same = proposal(&f, &same);
         assert_eq!(asked(&f, "create", &same).await, "approved", "{says}");
         assert_eq!(f.broker.capture.rung().len(), rung, "{says}");
-        assert!(history(&f).await.contains("Automatically approved"));
+        let decided = format!("href=\"/automatic/{rule}/versions/1\"");
+        assert_eq!(history(&f).await.matches(&decided).count(), 1, "{says}");
         let events = f.broker.audit_events("proxy_operation").await;
         let approved = events.last().unwrap();
         assert_eq!(approved["outcome"], "approved", "{says}");
@@ -291,6 +302,20 @@ async fn a_rule_for_a_job_matches_no_call_by_id() {
     }
 }
 
+/// Nomad tells through a filter what the answer withholds, so the owner of a rule to list the
+/// jobs has not allowed that.
+#[tokio::test]
+async fn a_rule_for_a_list_matches_no_search() {
+    let f = Fixture::new().await;
+    let list = call("GET", "/v1/jobs", "");
+    always(&f, "create", &proposal(&f, &list)).await;
+    for query in ["filter=x", "%66ilter=x", "filter=&filter=x"] {
+        let search = call("GET", &format!("/v1/jobs?{query}"), "");
+        let asked = asked(&f, "create", &proposal(&f, &search)).await;
+        assert_eq!(asked, "pending", "{query}");
+    }
+}
+
 #[tokio::test]
 async fn asks_outside_the_context() {
     let stop = |path: &str| call("DELETE", path, "");
@@ -333,6 +358,8 @@ async fn asks_outside_the_context() {
         relaunch(&mut f, project, repository).await;
         let asked = asked(&f, "create", &proposal(&f, &first)).await;
         assert_eq!(asked, "pending", "{project} {repository}");
+        // One that matched but for this would have been stopped for review.
+        assert_eq!(state(&f).await, "enabled", "{project} {repository}");
     }
     // The same call in the same checkout, by another agent.
     sqlx::query(
@@ -347,6 +374,25 @@ async fn asks_outside_the_context() {
     f.is_device = true;
     relaunch(&mut f, &project, "example/service").await;
     assert_eq!(asked(&f, "create", &proposal(&f, &first)).await, "pending");
+    assert_eq!(state(&f).await, "enabled");
+}
+
+/// Another target asks the owner, even one with the same address and credentials.
+#[tokio::test]
+async fn a_rule_for_one_target_matches_no_other() {
+    let mut f = Fixture::new().await;
+    let stop = call("DELETE", "/v1/job/web", "");
+    always(&f, "create", &proposal(&f, &stop)).await;
+    f.item["title"] = json!("another");
+    replace_single_item(&f.catalog, &f.item).await;
+    sqlx::query("UPDATE proxy_launcher_policy SET target='another'")
+        .execute(&f.broker.state().pool)
+        .await
+        .unwrap();
+    let project = project(&f).await;
+    relaunch_on(&mut f, &project, "example/service", "another").await;
+    assert_eq!(asked(&f, "create", &proposal(&f, &stop)).await, "pending");
+    assert_eq!(state(&f).await, "enabled");
 }
 
 #[tokio::test]
@@ -368,60 +414,76 @@ async fn a_deployment_with_a_log_needs_a_rule_that_allows_one() {
     }
 }
 
-/// Make the rule say `value` for `field` of what it is bound to, as if that was so when the
-/// owner saved it and changed since.
-async fn saved_with(f: &Fixture, rule: &Id, field: &str, value: Value) {
-    let pool = &f.broker.state().pool;
-    let scope: String = sqlx::query_scalar(
-        "SELECT v.scope FROM automatic_rule_versions v
-         JOIN automatic_rules r ON (r.id, r.revision) = (v.rule_id, v.revision)",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    let mut scope: Value = serde_json::from_str(&scope).unwrap();
-    scope["target"]["operation"][field] = value;
-    sqlx::query(
-        "INSERT INTO automatic_rule_versions (rule_id, revision, scope, passkey_id, created_at)
-         SELECT rule_id, revision + 1, $1, passkey_id, created_at FROM automatic_rule_versions
-         WHERE rule_id = $2",
-    )
-    .bind(scope.to_string())
-    .bind(rule.as_str())
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query("UPDATE automatic_rules SET revision = revision + 1")
-        .execute(pool)
-        .await
-        .unwrap();
+/// What a rule for calls is bound to and can change under it.
+#[derive(Clone, Copy, Debug)]
+enum Changed {
+    Login,
+    Address,
+    Policy,
+}
+
+impl Changed {
+    /// Make the change where the operator makes it.
+    async fn make(self, f: &mut Fixture) {
+        let pool = f.broker.state().pool.clone();
+        match self {
+            Self::Login => f.item["fields"][5]["value"] = json!("rotated"),
+            Self::Address => {
+                let moved = "https://moved.example:4646";
+                f.item["fields"][0]["value"] = json!(moved);
+                sqlx::query("UPDATE proxy_launcher_policy SET origin=$1")
+                    .bind(moved)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            Self::Policy => {
+                sqlx::query(
+                    "WITH old AS (DELETE FROM proxy_launcher_policy RETURNING *)
+                     INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+                     SELECT agent,fingerprint,project,repository,target,origin FROM old
+                     ON CONFLICT DO NOTHING",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        }
+        replace_single_item(&f.catalog, &f.item).await;
+    }
+
+    /// What the review says of it.
+    const fn said(self) -> &'static str {
+        match self {
+            Self::Login => "The target's login or TLS settings changed.",
+            Self::Address => "to <code><bdi>https://moved.example:4646</bdi></code>",
+            Self::Policy => "The launcher policy that allows these calls was replaced.",
+        }
+    }
 }
 
 #[tokio::test]
 async fn a_changed_destination_needs_review() {
-    for (field, old, shown) in [
-        (
-            "destination",
-            json!("9".repeat(64)),
-            "login or TLS settings changed",
-        ),
-        ("origin", json!("https://old.example:4646"), "Address"),
-        (
-            "policy_revision",
-            json!(0),
-            "Version of the launcher policy",
-        ),
-    ] {
-        let f = Box::pin(Fixture::new()).await;
+    for changed in [Changed::Login, Changed::Address, Changed::Policy] {
+        let mut f = Box::pin(Fixture::new()).await;
+        let (rule, ..) = always(&f, "create", &proposal(&f, &request())).await;
+        let project = project(&f).await;
+        changed.make(&mut f).await;
+        relaunch(&mut f, &project, "example/service").await;
         let body = proposal(&f, &request());
-        let (rule, ..) = always(&f, "create", &body).await;
-        saved_with(&f, &rule, field, old).await;
-        assert_eq!(asked(&f, "create", &body).await, "pending", "{field}");
-        assert_eq!(state(&f).await, "needs_review", "{field}");
+        assert_eq!(asked(&f, "create", &body).await, "pending", "{changed:?}");
+        assert_eq!(state(&f).await, "needs_review", "{changed:?}");
 
         let review = enable(&f, &rule, None).await;
-        assert!(review.contains(shown), "{field}: {review}");
-        assert_eq!(asked(&f, "create", &body).await, "approved", "{field}");
+        for other in [Changed::Login, Changed::Address, Changed::Policy] {
+            let is_said = std::mem::discriminant(&other) == std::mem::discriminant(&changed);
+            assert_eq!(
+                review.contains(other.said()),
+                is_said,
+                "{changed:?}: {review}"
+            );
+        }
+        assert_eq!(asked(&f, "create", &body).await, "approved", "{changed:?}");
     }
 }
 
@@ -477,6 +539,43 @@ async fn removing_a_rule_stops_its_running_call() {
     };
     assert_eq!(by("stopped"), ["automatic approval rule stopped"]);
     assert_eq!(by("revoked"), ["automatic approval rule stopped"]);
+}
+
+/// The step that changes the cluster is recorded with who approved its deployment: the owner,
+/// or a rule and no passkey.
+#[tokio::test]
+async fn a_step_of_a_deployment_names_the_rule_that_approved_it() {
+    let mut f = Fixture::new().await;
+    let mut body = deployment(&f, "one", false);
+    let (rule, _, first) = always(&f, "deploy", &body).await;
+    let mut root = first["operation_b64"].clone();
+    for by_rule in [false, true] {
+        if by_rule {
+            let project = project(&f).await;
+            relaunch(&mut f, &project, "example/service").await;
+            body = deployment(&f, "two", false);
+            let approved = f.post("deploy", &body).await.json();
+            assert_eq!(approved["status"], "approved");
+            root = approved["operation_b64"].clone();
+        }
+        let plan =
+            json!({"JobModifyIndex":8,"Diff":{"ID":"demo","Type":"Edited"},"FailedTGAllocs":null});
+        let planned = execute(&f, &root, &body["plan"], plan).await;
+        assert_eq!(planned, StatusCode::OK);
+        let registration = propose(&f, &body["run"]).await;
+        assert_eq!(registration.json()["status"], "approved");
+
+        let events = f.broker.audit_events("proxy_operation").await;
+        let step = events.last().unwrap();
+        let outcome = step["outcome"].as_str().unwrap();
+        assert!(outcome.starts_with("deployment-approved/"), "{step}");
+        assert_eq!(step["passkey_id"].is_null(), by_rule, "{step}");
+        let named = [json!(rule), json!(1)].map(|value| by_rule.then_some(value));
+        assert_eq!(
+            [step.get("rule_id"), step.get("revision")],
+            named.each_ref().map(Option::as_ref)
+        );
+    }
 }
 
 #[tokio::test]

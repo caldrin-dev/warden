@@ -5,8 +5,8 @@ use warden_broker_proto::operation::{OperationAccess, Provider};
 
 use super::super::{approve, history, pending as pending_page};
 use super::operation_fixtures::{
-    ANSWERED, Call, DEPLOY, EXEC, LOGS, READ, STOP, UNKNOWN, access, active, operation_pages, past,
-    stored, view, waiting,
+    ANSWERED, Call, DEPLOY, EXEC, LOGS, READ, SEARCH, STOP, UNKNOWN, access, active,
+    operation_pages, past, stored, view, waiting,
 };
 use super::{LinkHosts, NOW, goal, id};
 use crate::api::launch::Texts;
@@ -108,6 +108,7 @@ fn a_dangerous_call_is_marked_and_a_read_is_not() {
         (EXEC, Some("Runs a command in a task")),
         (LOGS, Some("can contain secrets")),
         (STOP, Some("Stops a job")),
+        (SEARCH, Some("repeated searches can find out secrets")),
         (UNKNOWN, Some("Unknown to warden")),
         (READ, None),
     ] {

@@ -1938,7 +1938,14 @@ the place and the job, node or variable, and never the query values, headers or 
 riskier than approving each call, where the owner sees the exact bytes:
 
 - A rule to deploy a job lets the agent change everything in it: image, commands, mounts and
-  privileges. Where Nomad allows privileged jobs, that can be control of its hosts.
+  privileges. Where Nomad allows privileged jobs, that can be control of its hosts. The agent can
+  also stop the job that way.
+- A rule for a list with a `filter` lets the agent read stored values that the broker withholds from
+  the answer, such as a password in a job's environment or the secret ID of a node: it asks again
+  and again whether a value starts with some text. Even a list that returns only the HTTP status
+  tells this, as a filter can be made to fail on a match. Only the request limits slow it. So such a
+  list is an action of its own with a red warning, and a rule for the plain list, marked
+  Read-only, does not cover it.
 - A rule to run commands, read logs or restart allocations reaches every job in every namespace that
   the management token reaches. The broker does not look up the namespace of an ID, so the rule and
   its page name none. Most of these can also act in another region than the call names, and then the
@@ -1946,8 +1953,15 @@ riskier than approving each call, where the owner sees the exact bytes:
   namespace of such a call.
 - A rule for a call that warden does not know allows whatever that method and path can do with
   any query and body.
+- The project and the repository of a rule are what the launcher says. The agent's key can register a
+  launch under any of its own launcher policies, so a rule for one repository does not
+  prove that the call comes from a checkout of it. The agent cannot name one without a policy.
+- A call that names no region counts as one for the region `global`. Nomad takes it for the region of
+  the server that it reaches. The two are the same only because the cluster [must use the region
+  `global`](proxy-operation.md#nomad-management-exchange), which the broker does not check. In
+  a cluster with another region, a page that says `global` can stand for a call in that region.
 
-The review says each of these in red, and nothing refuses the choice. The agent chooses the bytes
+The review says in red what the first four allow, and nothing refuses the choice. The agent chooses the bytes
 that decide the type, so a call that Nomad could read in another way than warden is never matched
 to a rule for a known action. That rests on how Nomad 2.1.1 reads a call: check it again before
 Nomad is upgraded. A rule stops for review when the address, the credentials, the TLS

@@ -710,7 +710,10 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   Omit `accept-encoding`, `sec-websocket-*`
   and [reserved headers](proxy-operation.md#request-and-operation-hashes).
   All base64 uses standard padding. The result contains `operation_b64`
-  and `status`. Except for approved deployment steps, the operation is an
+  and `status`. When an [automatic approval
+  rule](proxy-operation.md#always-approve-a-type-of-call) covers the operation, `create` and
+  `deploy` return `approved` at once and the owner is not notified. Except for that and for
+  approved deployment steps, the operation is an
   [ordinary request](proxy-operation.md#a-call-is-a-request) and the broker notifies the
   owner after it answered: if no notification can be delivered, the status becomes
   `cancelled`. The launcher

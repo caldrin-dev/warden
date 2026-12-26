@@ -11,12 +11,16 @@ use serde_json::value::RawValue;
 
 use super::disclosure::node_id;
 use super::{Request, Transport, identity, is_stream};
-use crate::operation::permission::{self, Permission, Reach, Warning};
+use crate::operation::permission::{self, Permission, Reach};
 
+/// Nomad runs the `filter` of a list on what it stores, before it leaves out what a list does
+/// not show. Whether an object comes back, or the filter fails on it, tells a value that the
+/// answer withholds. So a list with a filter is a search, and never the plain list.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     ListJobs,
+    SearchJobs,
     ReadJob,
     PlanJob,
     DeployJob,
@@ -28,9 +32,11 @@ pub enum Action {
     RevertJob,
     EvaluateJob,
     ReadNodes,
+    SearchNodes,
     DrainNode,
     SetNodeEligibility,
     ListAllocations,
+    SearchAllocations,
     ReadAllocation,
     RestartAllocation,
     SignalAllocation,
@@ -38,11 +44,14 @@ pub enum Action {
     Exec,
     ReadLogs,
     ListEvaluations,
+    SearchEvaluations,
     ReadEvaluation,
     ListDeployments,
+    SearchDeployments,
     ReadDeployment,
     ChangeDeployment,
     ListVariables,
+    SearchVariables,
     ReadVariable,
     WriteVariable,
     DeleteVariable,
@@ -58,6 +67,7 @@ impl Action {
     pub(in crate::operation) const fn words(&self) -> (&'static str, &'static str) {
         match self {
             Self::ListJobs => ("list the jobs", ""),
+            Self::SearchJobs => ("search the jobs by their stored values", ""),
             Self::ReadJob => ("read job", ""),
             Self::PlanJob => ("plan any version of job", ""),
             Self::DeployJob => ("deploy any version of job", ""),
@@ -69,9 +79,11 @@ impl Action {
             Self::RevertJob => ("take job", "back to any earlier version"),
             Self::EvaluateJob => ("have Nomad schedule job", "again"),
             Self::ReadNodes => ("read every node and the allocations on it", ""),
+            Self::SearchNodes => ("search the nodes by their stored values", ""),
             Self::DrainNode => ("start or stop draining node", ""),
             Self::SetNodeEligibility => ("set whether node", "takes new work"),
             Self::ListAllocations => ("list the allocations", ""),
+            Self::SearchAllocations => ("search the allocations by their stored values", ""),
             Self::ReadAllocation => ("read any allocation", ""),
             Self::RestartAllocation => ("restart any allocation", ""),
             Self::SignalAllocation => ("send any signal to any allocation", ""),
@@ -79,11 +91,17 @@ impl Action {
             Self::Exec => ("run any command in any job", ""),
             Self::ReadLogs => ("read the logs of any job", ""),
             Self::ListEvaluations => ("list the evaluations", ""),
+            Self::SearchEvaluations => ("search the evaluations by their stored values", ""),
             Self::ReadEvaluation => ("read any evaluation", ""),
             Self::ListDeployments => ("list the deployments", ""),
+            Self::SearchDeployments => ("search the deployments by their stored values", ""),
             Self::ReadDeployment => ("read any deployment", ""),
-            Self::ChangeDeployment => ("promote, pause, fail or unblock any deployment", ""),
+            Self::ChangeDeployment => (
+                "promote, pause, fail, unblock or set the health of any deployment",
+                "",
+            ),
             Self::ListVariables => ("list the variables", ""),
+            Self::SearchVariables => ("search the variables by their stored values", ""),
             Self::ReadVariable => ("read variable", ""),
             Self::WriteVariable => ("write anything to variable", ""),
             Self::DeleteVariable => ("delete variable", ""),
@@ -98,8 +116,9 @@ impl Action {
         }
     }
 
-    pub(in crate::operation) const fn warning(&self) -> Warning {
-        match self {
+    /// See [`permission::Action::danger`].
+    pub(in crate::operation) const fn danger(&self) -> Option<&'static str> {
+        Some(match self {
             Self::ListJobs
             | Self::ReadJob
             | Self::PlanJob
@@ -111,56 +130,65 @@ impl Action {
             | Self::ListDeployments
             | Self::ReadDeployment
             | Self::ListVariables
-            | Self::ReadVariable => Warning::None,
-            Self::DeployJob
-            | Self::StopJob
-            | Self::ScaleJob
-            | Self::DispatchJob
-            | Self::ForcePeriodic
-            | Self::RevertJob
-            | Self::EvaluateJob
-            | Self::DrainNode
-            | Self::SetNodeEligibility
-            | Self::RestartAllocation
-            | Self::SignalAllocation
-            | Self::StopAllocation
-            | Self::ChangeDeployment
-            | Self::WriteVariable => Warning::Write,
-            Self::PurgeJob | Self::DeleteVariable => Warning::Delete,
-            Self::Exec => Warning::Exec,
-            Self::ReadLogs => Warning::Logs,
-            Self::Unclassified { .. } => Warning::Unclassified,
-        }
-    }
-
-    /// What this action can do that its [`Warning`] does not say.
-    pub(in crate::operation) const fn danger(&self) -> Option<&'static str> {
-        match self {
-            Self::DeployJob => Some(
+            | Self::ReadVariable => return None,
+            Self::SearchJobs
+            | Self::SearchNodes
+            | Self::SearchAllocations
+            | Self::SearchEvaluations
+            | Self::SearchDeployments => {
+                "By repeating searches, the agent can find out any value stored in them, also \
+                 secrets that warden withholds."
+            }
+            // Nomad filters variables while their contents are encrypted.
+            Self::SearchVariables => {
+                "By repeating searches, the agent can find out the path and the lock ID of any \
+                 of them, which warden withholds. Their contents stay encrypted."
+            }
+            Self::DeployJob => {
                 "The agent can change everything in this job: image, commands, mounts and \
-                 privileges.",
-            ),
-            Self::StopJob => Some("The agent can stop this job whenever it wants."),
-            Self::PurgeJob => Some("The agent can stop this job and delete it from Nomad."),
-            Self::ScaleJob => Some("The agent can scale this job down to nothing."),
-            Self::DispatchJob => Some("The agent chooses the input of each run."),
-            Self::RevertJob => Some("An earlier version can bring back code that was replaced."),
-            Self::DrainNode => Some("Draining moves everything off this node."),
-            Self::WriteVariable => Some("Jobs that read this variable get what the agent writes."),
+                 privileges. It can also stop the job."
+            }
+            Self::StopJob => "The agent can stop this job whenever it wants.",
+            Self::PurgeJob => "The agent can stop this job and delete it from Nomad.",
+            Self::ScaleJob => "The agent can scale this job down to nothing.",
+            Self::DispatchJob => "The agent chooses the input of each run.",
+            Self::ForcePeriodic => {
+                "The agent can start runs of this job as often as it wants, outside its schedule."
+            }
+            Self::RevertJob => "An earlier version can bring back code that was replaced.",
+            Self::EvaluateJob => {
+                "The agent can make Nomad schedule this job again whenever it wants."
+            }
+            Self::DrainNode => "Draining moves everything off this node.",
+            Self::SetNodeEligibility => {
+                "The agent can keep new work off this node, or let it back on."
+            }
+            Self::WriteVariable => "Jobs that read this variable get what the agent writes.",
+            Self::DeleteVariable => "The agent can delete this variable for good.",
             Self::RestartAllocation => {
-                Some("The agent can restart any allocation of any job of any namespace.")
+                "The agent can restart any allocation of any job of any namespace."
             }
-            Self::SignalAllocation => {
-                Some("The agent can send any signal to any job of any namespace.")
-            }
+            Self::SignalAllocation => "The agent can send any signal to any job of any namespace.",
             Self::StopAllocation => {
-                Some("The agent can stop any allocation of any job of any namespace.")
+                "The agent can stop any allocation of any job of any namespace."
             }
-            Self::ChangeDeployment => Some(
-                "The agent can promote, pause, fail or unblock any deployment of any namespace.",
-            ),
-            _ => None,
-        }
+            Self::Exec => {
+                "The agent can run any command in any job of any namespace, read secrets and \
+                 keep access."
+            }
+            Self::ReadLogs => {
+                "The agent can read the logs of any job of any namespace. Logs can contain \
+                 secrets."
+            }
+            Self::ChangeDeployment => {
+                "The agent can decide whether any deployment of any namespace goes on, and can \
+                 mark its allocations healthy or unhealthy."
+            }
+            Self::Unclassified { .. } => {
+                "Warden does not know what this call does. It can run code, keep access or \
+                 replace the broker."
+            }
+        })
     }
 
     pub(in crate::operation) const fn reach(&self) -> Reach {
@@ -176,7 +204,9 @@ impl Action {
             | Self::ReadEvaluation
             | Self::ReadDeployment
             | Self::ChangeDeployment => Reach::ById,
-            Self::ReadNodes | Self::DrainNode | Self::SetNodeEligibility => Reach::Cluster,
+            Self::ReadNodes | Self::SearchNodes | Self::DrainNode | Self::SetNodeEligibility => {
+                Reach::Cluster
+            }
             Self::Unclassified { .. } => Reach::Unknown,
             _ => Reach::Namespace,
         }
@@ -191,6 +221,19 @@ impl Action {
                 | Self::ListEvaluations
                 | Self::ListDeployments
                 | Self::ListVariables
+        ) || self.searches()
+    }
+
+    /// Whether it finds objects by values that the answer may withhold.
+    pub(super) const fn searches(&self) -> bool {
+        matches!(
+            self,
+            Self::SearchJobs
+                | Self::SearchNodes
+                | Self::SearchAllocations
+                | Self::SearchEvaluations
+                | Self::SearchDeployments
+                | Self::SearchVariables
         )
     }
 
@@ -259,6 +302,12 @@ fn known<'a>(request: Request<'a>, job: Option<&'a str>) -> Option<(Action, Opti
         return None;
     }
     if request.method == Method::GET {
+        // Nomad takes the first `filter`, if it is not empty. Any at all makes it a search.
+        if names(request, |name| name.eq_ignore_ascii_case("filter"))
+            && let Some(search) = search(&parts)
+        {
+            return Some((search, None));
+        }
         return read(&parts, suffix);
     }
     if request.method == Method::DELETE {
@@ -299,6 +348,19 @@ fn known<'a>(request: Request<'a>, job: Option<&'a str>) -> Option<(Action, Opti
         ["var", ..] if !names(request, |name| name.starts_with("lock-")) => {
             (Action::WriteVariable, Some(variable(suffix)?))
         }
+        _ => return None,
+    })
+}
+
+/// What a list with a filter is. Nomad ignores a filter on the other reads that [`read`] knows.
+fn search(parts: &[&str]) -> Option<Action> {
+    Some(match parts {
+        ["jobs"] => Action::SearchJobs,
+        ["nodes"] => Action::SearchNodes,
+        ["allocations"] => Action::SearchAllocations,
+        ["evaluations"] => Action::SearchEvaluations,
+        ["deployments"] => Action::SearchDeployments,
+        ["vars"] => Action::SearchVariables,
         _ => return None,
     })
 }

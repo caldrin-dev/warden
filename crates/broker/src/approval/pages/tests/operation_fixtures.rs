@@ -15,7 +15,7 @@ use super::{
 };
 use crate::api::launch::{Extent, Review, Texts};
 use crate::operation::permission::Permission;
-use crate::requests::automatic::{RuleTarget, page_fixture};
+use crate::requests::automatic::{OperationScope, RuleTarget, page_fixture};
 use crate::requests::history::{CallOutcome, Details, Sent};
 use crate::requests::{
     ActiveGrants, ActiveOperation, ActiveOperations, FAR_FUTURE, OperationState, PendingView,
@@ -46,6 +46,22 @@ pub(super) const READ: Call = Call {
         disclosure: "HTTP status, query metadata, workload, group, pool and datacenter names, operational IDs, states, counts, timestamps and indexes.",
     },
     stored: "Read workload metadata with management access.",
+    deployment: false,
+};
+
+const SEARCH_EFFECTS: &str = "Search by stored values with management access. Whether something is found tells about values that warden withholds.";
+
+pub(super) const SEARCH: Call = Call {
+    transport: Transport::Http,
+    method: "GET",
+    path: "/v1/jobs",
+    texts: Texts {
+        line: "GET /v1/jobs?namespace=build&filter=Meta.password+matches+%22%5Ea%22",
+        details: "accept: application/json\nBody: ",
+        effects: SEARCH_EFFECTS,
+        disclosure: READ.texts.disclosure,
+    },
+    stored: SEARCH_EFFECTS,
     deployment: false,
 };
 
@@ -151,22 +167,27 @@ fn permission(call: &Call) -> Permission {
         let path = call.texts.line.rsplit(' ').next().unwrap();
         (call.method, path, b"")
     };
-    crate::operation::nomad::permission(Request {
+    let policy = crate::operation::nomad::classify(Request {
         transport: call.transport,
         method: &method.parse().unwrap(),
         path_and_query: &line.parse().unwrap(),
         headers: &[],
         body,
-    })
-    .unwrap()
+    });
+    policy.unwrap_or_else(|e| panic!("{e}")).permission
 }
 
 /// The review of a rule for `call`, with and without the request that it is made from, and
 /// the rule that it saves.
 fn rule_pages(call: &Call, log: Option<Log>) -> [Html; 3] {
     let asked = view(call, goal("Keep the staging service working"), false, log);
-    let (mut rule, mut plan) = page_fixture();
     let scope = asked.operation.as_ref().unwrap().rule_scope();
+    pages_of_rule(&asked, scope)
+}
+
+/// The pages of [`rule_pages`] for a rule with `scope`, made from `asked`.
+pub(super) fn pages_of_rule(asked: &PendingView, scope: OperationScope) -> [Html; 3] {
+    let (mut rule, mut plan) = page_fixture();
     rule.scope.target = RuleTarget::Operation(Box::new(scope));
     plan.scopes = vec![rule.scope.clone()];
     [
@@ -174,7 +195,7 @@ fn rule_pages(call: &Call, log: Option<Log>) -> [Html; 3] {
             &plan,
             "reviewed",
             "{}",
-            Some((Window::M15, &asked, "fixture")),
+            Some((Window::M15, asked, "fixture")),
         ),
         automatic::review(&plan, "reviewed", "{}", None),
         automatic::page(&[rule], &[], None, NOW, None),
@@ -207,8 +228,11 @@ pub(super) fn operation_rule_pages() -> Vec<(&'static str, Html)> {
     let [exec, _, exec_saved] = rule_pages(&EXEC, None);
     let [purge, _, purge_saved] = rule_pages(&STOP, None);
     let [read, read_edited, read_saved] = rule_pages(&READ, None);
+    let [search, _, search_saved] = rule_pages(&SEARCH, None);
     let [unknown, _, unknown_saved] = rule_pages(&UNKNOWN, None);
     vec![
+        ("operation-rule-search", search),
+        ("operation-rule-search-saved", search_saved),
         ("operation-rule-deploy", deploy),
         ("operation-rule-deploy-saved", deploy_saved),
         ("operation-rule-deploy-log", deploy_log),

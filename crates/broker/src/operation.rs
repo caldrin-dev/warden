@@ -454,7 +454,13 @@ impl<'a> Ledger<'a> {
         self.insert_approved(&mut tx, op, origin, &key, live_until)
             .await?;
         let outcome = format!("deployment-approved/{}", step.root().digest());
-        self.record(tx, event(op, &outcome, Some(key))).await
+        let approved = match by_rule::approver(&mut tx, &root.operation).await? {
+            Some((rule, revision)) => {
+                by_rule::with_rule(event(op, &outcome, None), (&rule, revision))
+            }
+            None => event(op, &outcome, Some(key)),
+        };
+        self.record(tx, approved).await
     }
 
     async fn advance(self, op: &Operation, from: &str, to: &str) -> Result<(), Error> {

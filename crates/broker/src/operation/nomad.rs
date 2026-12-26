@@ -5,6 +5,7 @@ use http::{HeaderValue, Method};
 use sha2::{Digest as _, Sha256};
 use std::time::Duration;
 use warden_broker_proto::operation::{Digest, Operation, Provider, Request, Transport};
+use warden_broker_proto::signing::MAX_TARGET_LEN;
 
 mod actions;
 mod disclosure;
@@ -43,6 +44,12 @@ pub struct Reply {
 const CHECK_NODE: &str = "Check one Nomad node's HTTP status with management access.";
 const READ_METADATA: &str = "Read workload metadata with management access.";
 const PLAN: &str = "Plan a job with management access. Planning can disclose cluster capacity.";
+const SEARCH: &str = "Search by stored values with management access. Whether something is found tells about values that warden withholds.";
+
+/// More than the parameters that a request target has room for. Go reads no parameter at all of
+/// a query with more than 10,000, so Nomad would take a longer one for a call in the default
+/// namespace and region, without a filter or a purge.
+const _: () = assert!(MAX_TARGET_LEN < 10_000);
 
 /// Whether a call with these stored effects changes nothing and returns no task output.
 /// Any other text, such as that of another version, says no.
@@ -53,6 +60,11 @@ pub(crate) fn only_reads(stored_effects: &str) -> bool {
 /// Whether a call with these stored effects only plans a job.
 pub(crate) fn only_plans(stored_effects: &str) -> bool {
     stored_effects == PLAN
+}
+
+/// Whether a call with these stored effects searches by values that its answer may withhold.
+pub(crate) fn only_searches(stored_effects: &str) -> bool {
+    stored_effects == SEARCH
 }
 
 fn identity(name: &str) -> bool {
@@ -118,7 +130,11 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
         return streams::classify(request, Provider::Nomad { namespace, region });
     }
     let projection = Projection::for_request(request);
-    let stored_effects = if projection == Projection::NodeStatus {
+    let permission = actions::permission(request, &namespace, &region, body.job.as_deref());
+    let super::permission::Action::Nomad(action) = &permission.action;
+    let stored_effects = if action.searches() {
+        SEARCH
+    } else if projection == Projection::NodeStatus {
         CHECK_NODE
     } else if request.method == Method::GET && projection != Projection::Status {
         READ_METADATA
@@ -133,7 +149,6 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
     };
     let effects = format!("{stored_effects}{}", body.note);
     let disclosure = projection.description();
-    let permission = actions::permission(request, &namespace, &region, body.job.as_deref());
     Ok(Classification {
         permission,
         provider: Provider::Nomad { namespace, region },
@@ -144,14 +159,6 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
         disclosure: disclosure.into(),
         projection,
     })
-}
-
-/// The type of permission that `request` needs.
-///
-/// # Errors
-/// Those of [`classify`].
-pub fn permission(request: Request<'_>) -> Result<Permission, Error> {
-    classify(request).map(|policy| policy.permission)
 }
 
 /// Rebuild the operation from actual bytes and trusted catalog state. Any

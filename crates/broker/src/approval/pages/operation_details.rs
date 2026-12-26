@@ -7,7 +7,7 @@ use warden_broker_proto::operation::{OperationAccess, Provider, Transport};
 
 use super::{icon, read_only_badge, warning_icon};
 use crate::api::launch::Review;
-use crate::operation::nomad::{only_plans, only_reads, reach};
+use crate::operation::nomad::{only_plans, only_reads, only_searches, reach};
 use crate::operation::permission::Reach;
 use crate::requests::history::{CallOutcome, Sent};
 
@@ -26,6 +26,8 @@ fn danger(call: &OperationAccess) -> Option<&'static str> {
         Some("Returns logs, which can contain secrets")
     } else if only_reads(&call.effects) || only_plans(&call.effects) {
         None
+    } else if only_searches(&call.effects) {
+        Some("Searches stored values: repeated searches can find out secrets")
     } else if stops {
         Some("Stops a job")
     } else if path.starts_with("/v1/job") {

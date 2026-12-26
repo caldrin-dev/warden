@@ -34,6 +34,8 @@ fn operation(encoded: &Value) -> Operation {
 
 pub(crate) struct Fixture {
     catalog: wiremock::MockServer,
+    /// The target's item in `catalog`.
+    item: Value,
     upstream: HttpsUpstream,
     pub(crate) broker: TestBroker,
     key: PrivateKey,
@@ -67,7 +69,7 @@ impl Fixture {
 
     pub(crate) async fn new() -> Self {
         let path = PathAndQuery::from_static("/v1/jobs");
-        let (catalog, upstream, broker, scope, _) = setup(jobs(&path)).await;
+        let (catalog, upstream, broker, scope, item) = setup(jobs(&path)).await;
         let key = broker
             .add_signing_agent("launcher", Algorithm::Ed25519)
             .await;
@@ -76,6 +78,7 @@ impl Fixture {
             .bind(scope.project.as_str()).bind(upstream.origin()).execute(&broker.state().pool).await.unwrap();
         let fixture = Self {
             catalog,
+            item,
             upstream,
             broker,
             key,
