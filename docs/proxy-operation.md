@@ -104,8 +104,12 @@ The tool can have a time limit of its own, shorter than the owner's time to answ
 closes its connection before the call is sent, the launcher tells the broker at once. The call
 then ends as a **caller timeout**: a waiting request can no longer be approved, and an approval
 that was not used is revoked. If the launcher itself dies, the request ends the same way two
-minutes after nothing [waits for it](configuration.md#how-long-a-request-waits). A call that was
-sent stays sent.
+minutes after nothing [waits for it](configuration.md#how-long-a-request-waits).
+
+A call that was sent stays sent. When the tool leaves one, the launcher takes no further call of
+it, waits at most 310 seconds for the outcome, and ends the launch with an error, even if the tool
+ended with success or still runs. The error says what the provider answered, or that the outcome
+is unknown, and to check what the call did before running the command again.
 
 A launcher from 0.36.0 or earlier cannot renew. Its calls wait only until its lease ends, at
 most 15 minutes after the launch started.

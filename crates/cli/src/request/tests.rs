@@ -16,6 +16,8 @@ use super::{
 use crate::client::{Auth, Client};
 use crate::{EXIT_ERROR, EXIT_EXPIRED, EXIT_INTERRUPTED};
 
+mod ended;
+
 #[tokio::test(flavor = "multi_thread")]
 async fn interrupt_after_approval_revokes_the_grant() {
     let broker = TestBroker::new().await;

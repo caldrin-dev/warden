@@ -740,7 +740,8 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
 - `POST /v1/launch/abandon` takes only `operation_b64` too, and says that the command which made
   the operation stopped waiting for it, for example because the tool closed its connection to
   the launcher. An operation that still waits becomes `cancelled`, and an approved one that was
-  not sent `revoked`, both with the cause `caller timeout`. One that was sent stays as it is.
+  not sent `revoked`, both with the cause `caller timeout`. One that was sent stays as it is: wait
+  for the reply to `use`, and tell the user what it was, or that the outcome is unknown.
   Saying it again changes nothing. A launcher that dies without saying it stops polling, which
   has the same result after the two minutes. Use `cancel` when the agent withdraws the
   operation, and `close` when the launch ends.

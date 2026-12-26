@@ -86,11 +86,15 @@ async fn another_agent_cannot_end_a_call() {
 async fn protocol_1_is_not_told_the_cause() {
     let f = Fixture::speaking(None).await;
     let create = json!({"generation":f.generation,"request":request()});
-    let created = f.post("create", &create).await;
-    let reference = json!({"operation_b64":created.json()["operation_b64"]});
-    let ended = abandon(&f, &reference).await;
-    assert_eq!(ended["status"], "cancelled");
-    assert_eq!(ended.get("ended"), None, "{ended}");
+    for end in ["abandon", "cancel"] {
+        let created = f.post("create", &create).await;
+        let reference = json!({"operation_b64":created.json()["operation_b64"]});
+        for action in [end, "status"] {
+            let told = f.post(action, &reference).await.json();
+            assert_eq!(told["status"], "cancelled", "{end}, {action}");
+            assert_eq!(told.get("ended"), None, "{end}, {action}: {told}");
+        }
+    }
 }
 
 #[tokio::test]
