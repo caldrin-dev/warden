@@ -56,7 +56,10 @@ class Migration(unittest.TestCase):
             query("SELECT counter FROM passkeys").fetchone(), (4294967295,)
         )
         self.assertEqual(query("SELECT count(*) FROM audit_entries").fetchone(), (0,))
-        self.assertEqual(query("SELECT rowid FROM requests").fetchone(), (17,))
+        # No client can be waiting for a request of the old broker.
+        self.assertEqual(
+            query("SELECT rowid,listened FROM requests").fetchone(), (17, False)
+        )
         self.assertEqual(
             query("SELECT repository FROM history_repositories").fetchall(),
             [("Org/Repo",)],

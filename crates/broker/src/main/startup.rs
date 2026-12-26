@@ -252,6 +252,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
         relay,
     )
     .with_limits(config.requests)
+    .with_pending_secs(config.request_pending_secs)
     .with_commit_signing_per_day(config.commit_signing_max_per_day)
     .with_proxy_calls_per_day(config.proxy_max_calls_per_day)
     .with_relay_sessions_per_day(config.relay_max_sessions_per_day)

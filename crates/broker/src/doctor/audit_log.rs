@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(check(AuditLogProbe::Whole).status, Status::Pass);
     }
 
-    /// Without 0009 the log itself is whole, and a server does not start.
+    /// Without 0009 or 0010 the log itself is whole, and a server does not start.
     #[tokio::test]
     async fn a_migration_that_was_not_applied_fails_and_is_named() {
         for (undo, file) in [
@@ -191,6 +191,10 @@ mod tests {
                 "0009_audit_cutover.sql",
             ),
             ("DROP TABLE audit_entries", "0008_audit_entries.sql"),
+            (
+                "ALTER TABLE requests DROP COLUMN listened",
+                "0010_one_approval_path.sql",
+            ),
         ] {
             let files = three_entries().await;
             sqlx::query(undo).execute(&files.pool).await.unwrap();

@@ -13,7 +13,7 @@ use super::limits::Place;
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{
-    PENDING_TTL_SECS, RELAY_NOT_CONFIGURED, ReleaseFacts, RequestError, Requests, Scope,
+    MAX_PENDING_SECS, RELAY_NOT_CONFIGURED, ReleaseFacts, RequestError, Requests, Scope,
     approval_token, begin, check_ed25519, github_scope, release,
 };
 use crate::audit::Log;
@@ -296,11 +296,11 @@ impl Requests {
     ) -> Result<Option<CreatedResponse>, RequestError> {
         let now = self.clock.now();
         let rows = sqlx::query(
-            "SELECT id, fingerprint, body FROM requests \
+            "SELECT id, fingerprint, body, expires_at FROM requests \
                          WHERE agent = $1 AND created_at > $2 AND status = 'pending' AND expires_at > $3",
         )
         .bind(agent.as_str())
-        .bind(now - PENDING_TTL_SECS)
+        .bind(now - i64::from(MAX_PENDING_SECS))
         .bind(now)
         .fetch_all(&self.pool)
         .await?;

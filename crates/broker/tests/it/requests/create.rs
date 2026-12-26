@@ -162,7 +162,7 @@ async fn create_notifies_with_link_and_no_secret() {
         panic!("expected an ssh destination, got {:?}", view.destination);
     };
     assert_eq!(target.name.as_str(), "pi");
-    assert_eq!(view.expires_at, START + 600);
+    assert_eq!(view.expires_at, START + 1800);
 }
 
 #[tokio::test]
@@ -368,7 +368,7 @@ async fn bound_key_freed_when_pending_request_expires() {
     let h = harness().await;
     let key = ed25519_public();
     create_notified(&h, "bot", ssh_request("pi", "alice", Window::M30, &key)).await;
-    h.clock.advance(600);
+    h.clock.advance(1800);
     // The stale pending row no longer binds the key.
     create_notified(&h, "other", ssh_request("pi", "alice", Window::M30, &key)).await;
 }
@@ -482,7 +482,7 @@ async fn duplicate_pending_returns_same_id() {
 async fn duplicate_of_stale_pending_expires_it_first() {
     let h = harness().await;
     let (first, _) = create_notified(&h, "bot", pi_request()).await;
-    h.clock.advance(600);
+    h.clock.advance(1800);
     let (second, _) = create_notified(&h, "bot", pi_request()).await;
     assert_ne!(second.id, first.id);
     let status = h

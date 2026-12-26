@@ -489,7 +489,8 @@ impl TestBroker {
             dir: self.dir.take(),
             db_path: self.db_path.clone(),
         };
-        let mut next = Self::build(
+        // Boxed, so that every test that restarts a broker stays small on the stack.
+        let mut next = Box::pin(Self::build(
             files,
             self.clock.clone(),
             PolicySources {
@@ -498,7 +499,7 @@ impl TestBroker {
             },
             self.limits.clone(),
             relay,
-        )
+        ))
         .await;
         *next.default_passkey.lock().await = passkey;
         next.ports = ports;
