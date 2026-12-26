@@ -116,15 +116,29 @@ still takes one of the agent's 10 new requests per 10 minutes.
   completed or unknown.
 - `/operation/*`, `/proxy-rules/*`, their page, their JavaScript and `ring_operation` are deleted.
 - If "Always approve…" cannot be offered, one line says why. One function decides this for every kind.
-  Two cases remain, because warden cannot enforce a rule there: an agent with a bearer token has no
-  key to bind the rule to, and a partial approval has no whole request to match.
+  One case remains: a partial approval has no whole request to match. An agent with a bearer key gets rules too,
+  bound to that key, with a warning that a copied key can use them.
 
 ### Rules
 
-- `RuleTarget` gains `Operation`: the exact request identity, or the variable one the owner chose
-  (polling index and wait; a new plan index), with destination, effects, output choice and a label
-  without query values.
-- The rule's slot is the agent, target, project, repository, provider scope and request identity. A changed
+- **A rule covers a type of permission: an action in a context.** It does not cover one identical call
+  (owner's decision). As pushing to a repository does not depend on the commit, deploying a job does not
+  depend on its image or arguments.
+- `RuleTarget` gains `Operation`: the action, the context, the destination and the output choice.
+  - **Action:** what the call does, named by the provider's adapter from the method and path, for example
+    read jobs, plan, deploy, stop, scale, exec, read logs, read or write variables. A path that the adapter
+    does not know is an action of its own: its method and its path without the query. It is shown as unclassified.
+  - **Context:** agent, target, namespace, region, project, repository and the resource that the call names,
+    such as the job. An action on all jobs of a namespace has no job in its context. Allocations,
+    evaluations and deployments have IDs that change each time, so their context is the namespace, and the
+    page says "in any job of this namespace". **[call]**
+  - Arguments are never part of it: body, headers, query values, polling position, IDs.
+  - The adapter returns the action and context beside the effects. Each provider supplies only this; the rule engine
+    does not know Nomad.
+- A deployment and a direct registration of the same job are one action. A rule covers its log only if the
+  reviewed deployment had one.
+- One approval still commits to the exact bytes. Only a rule covers the type.
+- The rule's slot is the agent, target, project, repository, action and context. A changed
   destination, credential or launcher policy marks the rule for review, as for other kinds. Today
   such a Nomad rule silently stops matching.
 - **Review and enable** on such a rule reads the current destination, shows what changed and saves
@@ -132,16 +146,42 @@ still takes one of the agent's 10 new requests per 10 minutes.
   the rule again. This is fixed for every kind that names an exact destination.
 - Same options as every rule: until removed or an end date, pause, edit, versions, history. There is no
   use counter, and no cap per grant, since each use is one call. **[call]**
-- Every operation can have a rule. The review page warns in red for writes, deletes, exec, logs
-  and unclassified calls, and says what repeating it can do. An interactive exec rule says that
-  the agent can type any command.
-- A rule matches exact bytes. A new launch, session or reason does not matter, as today.
+- Every operation can have a rule. The review page says in words what the rule will allow, such as
+  "build-agent can deploy any version of job web in namespace default". It warns in red for writes, deletes,
+  exec, logs and unclassified calls. A deploy rule says that the agent can change everything in the
+  job: image, commands, mounts and privileges. An exec rule says that the agent can run any command.
+- A new launch, session or reason does not matter, as today.
 - Rules already in `proxy_rules` are not converted. They last at most 24 hours. The migration runs
   with the broker stopped: it drops the table and empties `proxy_operations`. No operation can
   survive a restart anyway, and the audit log keeps their history. The upgrade notes say so.
 - Rules for all kinds lose the fixed one-hour cap per grant. Fifteen minutes stays the default, and
   the page warns above an hour. A limit that the operator set on a secret still applies: that is the
   owner's own choice.
+
+### Asking ahead
+
+An agent that knows what its task needs can check and ask before it starts, while the owner is there
+(owner's idea). It then does not stop in the middle of the night.
+
+- **Permissions, not calls.** What is asked ahead is a type of permission, in the same terms as a rule: push to a
+  repository, deploy a job in a namespace, SSH as a user on a target, methods under an API path.
+  `Access` gains `Permission` for operations. The other kinds can already be requested ahead.
+- **Check.** `POST /v1/permissions/check` takes a list and how long each is needed. For each it answers
+  allowed until a time, waiting for the owner, needs approval, or impossible with the reason. A permission that ends
+  before the asked time counts as needing approval. It only reads: no notification, no place in the
+  limits, no reserved access. An agent learns only about itself.
+- **Request.** `POST /v1/permissions/request` takes the same list and requests what is missing. Each is an ordinary
+  request with its own row, decision and History entry. They share a set ID, ring the owner once, and take one place in the limits.
+  At most 20 in a set. **[call]**
+- **The owner's page** lists the set. Each entry has its own warning, duration, and approve, always approve or leave out. One
+  passkey approves the chosen ones, and commits to exactly those. What is left out is denied. **[call]**
+- Approving a permission for operations for a time makes an ordinary rule with that end date. "Always" makes one without. A live
+  operation gets the same three choices: once, for a time, always.
+- **CLI.** `warden check` and `warden request` take the same words, or a JSON file with the list. `check` exits 0 only if all
+  is allowed for the asked time. `warden prime` tells agents to do this at the start of long work.
+- A set waits like any request and also ends when nobody listens.
+- A permission can still end or be revoked before it is used. The check is a snapshot, and says so.
+- `docs/design/advance-approval.md` proposed something narrower with fixed caps. It is removed.
 
 ### Limits
 
@@ -190,7 +230,8 @@ send.
 
 - Unchanged: exact-byte binding, single use, live launch checks, short-lived token, audit before
   dispatch, revocation, no request bytes at rest.
-- Riskier, by the owner's decision: a request can be approved 30 minutes after it was made; a forgotten rule can repeat a write, delete or command without end,
+- Riskier, by the owner's decision: a request can be approved 30 minutes after it was made; a rule covers calls that the owner never
+  saw, such as a deployment with another image, and a forgotten one does so without end,
   and a full response can give the agent secrets. The controls are the warnings, end dates, pause,
   History and the daily limit. `docs/threat-model.md` and `docs/security-assessment.md` say so.
 
@@ -206,6 +247,9 @@ Nomad calls ask every time until the third lands.
 4. `warden-49bn.3` The daily number per rule, and releasing finished reviews.
 5. `warden-49bn.4` Say why "Always approve…" is missing.
 6. `warden-49bn.5` From refusing to informing, broker and CLI.
+7. `warden-49bn.17` Asking ahead.
+
+The removal of other opinionated limits (owner's decision) is in the epic's other beads, from an inventory of the code.
 
 Then one release and the broker upgrade, after 0.36.0.
 
@@ -215,6 +259,7 @@ Then one release and the broker upgrade, after 0.36.0.
   replaced, it can be denied, expired and cancelled, and a rule can be saved, paused and removed.
 - Races: approve against close, deny, expiry and restart; two dispatches of one approval.
 - A request survives a short network loss and a broker restart, and ends two minutes after its client is killed.
+- A rule approves the same action with other arguments, and not another action, job, namespace or repository.
 - A rule-approved call takes no place among new requests.
 - Nothing from a query, header or body is in the database, logs or audit log.
 - Screenshots at the usual sizes, light and dark. The stock Nomad client against a disposable cluster.
