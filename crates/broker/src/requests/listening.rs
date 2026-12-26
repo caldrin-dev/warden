@@ -260,7 +260,7 @@ impl Requests {
     /// that a client could be heard now. That time begins again
     /// - for those listened to before a start, at the first call after it;
     /// - for all, when a client could not be heard, or when the last check that found it could
-    ///   is over [`CHECK_WITHIN`] ago: the sweep was stuck, or the process was suspended.
+    ///   is over 45 seconds ago: the sweep was stuck, or the process was suspended.
     ///
     /// # Errors
     /// Storage or audit failures.

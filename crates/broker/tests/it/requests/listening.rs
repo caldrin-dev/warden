@@ -271,11 +271,15 @@ async fn a_long_poll_listens_until_it_is_dropped_and_the_sweep_ends_the_request(
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let every = Duration::from_millis(10);
     let sweeper = tokio::spawn(sweep_loop(requests.clone(), every, stopped));
-    wait_for(&mut rx, &created.id).await;
-    assert_eq!(
-        status(&requests, &created.id).await,
-        RequestStatus::Cancelled
-    );
+    // The end of the owner's notification is on the bus too, maybe only now.
+    let ended = loop {
+        wait_for(&mut rx, &created.id).await;
+        let status = status(&requests, &created.id).await;
+        if status != RequestStatus::Pending {
+            break status;
+        }
+    };
+    assert_eq!(ended, RequestStatus::Cancelled);
     stop.send(true).unwrap();
     within_hang("the sweeper stopping", sweeper).await.unwrap();
 }
