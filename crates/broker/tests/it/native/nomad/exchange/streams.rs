@@ -40,52 +40,68 @@ fn stream_approval_pins_command_input_and_task() {
     }
 }
 
-async fn send(path: &str, reply: Scripted, stdin: &str) -> (bool, Vec<Frame>) {
-    let path: PathAndQuery = path.parse().unwrap();
-    let request = request(&path);
-    let (_server, upstream, broker, mut scope, _) = setup(request).await;
-    // warden-wnic.12: active streams outlive the initial dispatch deadline.
-    scope.dispatch_before = scope.issued + 60;
+// Share the database and enrollment inside one table only. Every row still
+// needs its own approval, dispatch deadline, and upstream response.
+async fn sender(initial: &str) -> impl AsyncFnMut(&str, Scripted, &str) -> (bool, Vec<Frame>) {
+    use warden_broker::requests::Clock as _;
+    let (server, upstream, broker, base, _) = setup(request(&initial.parse().unwrap())).await;
     let mut auth = broker.enroll_soft_passkey().await;
-    let ledger = Ledger::new(broker.state());
-    let op = ledger.create(&scope, request).await.unwrap();
-    let (id, options) = ledger.begin(&op).await.unwrap();
-    let assertion = auth
-        .do_authentication(TEST_ORIGIN.parse().unwrap(), options)
-        .unwrap();
-    ledger.approve(&op, &id, &assertion).await.unwrap();
-    upstream.script_route(
-        "/v1/acl/login",
-        Scripted::with_body(200, token().to_string()),
-    );
-    let revoke_after_head = reply.stall_body;
-    upstream.script_route(path.as_str().trim_end_matches("&stdin=true"), reply);
-    let dispatch = ledger.consume(&op, &scope, request).await.unwrap();
-    let (tx, input) = mpsc::channel(1);
-    let (output, mut rx) = mpsc::channel(2);
-    let run = dispatch.run(
-        || async { Some(scope.clone()) },
-        async |guard| stream(guard, request, input, output).await,
-    );
-    let receive = async {
-        let mut frames = Vec::new();
-        while let Some(frame) = rx.recv().await {
-            if revoke_after_head && matches!(frame, Frame::Head { .. }) {
-                ledger.revoke(&op).await.unwrap();
-            } else if matches!(frame, Frame::Head { status: 101, .. }) {
-                broker.clock.advance(60);
-                tx.send(stdin.as_bytes().to_vec()).await.unwrap();
+    async move |path: &str, reply: Scripted, stdin: &str| {
+        let _keep_alive = &server;
+        let path: PathAndQuery = path.parse().unwrap();
+        let request = request(&path);
+        let policy = classify(request).unwrap();
+        let mut scope = base.clone();
+        scope.operation = super::Id::random();
+        scope.nonce = super::Id::random();
+        scope.authority = policy.authority;
+        scope.output = policy.output;
+        scope.issued = broker.clock.now();
+        // warden-wnic.12: active streams outlive the initial dispatch deadline.
+        scope.dispatch_before = scope.issued + 60;
+        scope.end_before = scope.issued + 300;
+        let elapsed = scope.issued - base.issued;
+        let mut login = token();
+        login["CreateTime"] = super::time(elapsed).into();
+        login["ExpirationTime"] = super::time(elapsed + 120).into();
+        let ledger = Ledger::new(broker.state());
+        let op = ledger.create(&scope, request).await.unwrap();
+        let (id, options) = ledger.begin(&op).await.unwrap();
+        let assertion = auth
+            .do_authentication(TEST_ORIGIN.parse().unwrap(), options)
+            .unwrap();
+        ledger.approve(&op, &id, &assertion).await.unwrap();
+        upstream.script_route("/v1/acl/login", Scripted::with_body(200, login.to_string()));
+        let revoke_after_head = reply.stall_body;
+        upstream.script_route(path.as_str().trim_end_matches("&stdin=true"), reply);
+        let dispatch = ledger.consume(&op, &scope, request).await.unwrap();
+        let (tx, input) = mpsc::channel(1);
+        let (output, mut rx) = mpsc::channel(2);
+        let run = dispatch.run(
+            || async { Some(scope.clone()) },
+            async |guard| stream(guard, request, input, output).await,
+        );
+        let receive = async {
+            let mut frames = Vec::new();
+            while let Some(frame) = rx.recv().await {
+                if revoke_after_head && matches!(frame, Frame::Head { .. }) {
+                    ledger.revoke(&op).await.unwrap();
+                } else if matches!(frame, Frame::Head { status: 101, .. }) {
+                    broker.clock.advance(60);
+                    tx.send(stdin.as_bytes().to_vec()).await.unwrap();
+                }
+                frames.push(frame);
             }
-            frames.push(frame);
-        }
-        frames
-    };
-    let (result, frames) = tokio::join!(run, receive);
-    (result.is_ok(), frames)
+            frames
+        };
+        let (result, frames) = tokio::join!(run, receive);
+        (result.is_ok(), frames)
+    }
 }
 
 #[tokio::test]
 async fn revocation_stops_stalled_log_stream() {
+    let mut send = sender(LOGS).await;
     let mut response = Scripted::status(200);
     response.stall_body = true;
     // Boxed, as it is large.
@@ -108,6 +124,7 @@ async fn exec_requires_explicit_interactive_permission_before_sending_input() {
     let interactive = format!("{EXEC}&stdin=true");
     let tty = interactive.replace("tty=false", "tty=true");
     let resize = r#"{"tty_size":{"height":30,"width":100}}"#;
+    let mut send = sender(EXEC).await;
     for (url, data, ok) in [
         (EXEC, close, true),
         (EXEC, bytes, false),
@@ -159,6 +176,7 @@ async fn exec_requires_explicit_interactive_permission_before_sending_input() {
 async fn stock_nomad_omits_zero_exit_code_but_requires_the_terminal_result() {
     // warden-wnic.18: stock Nomad 2.1.1 uses the protobuf JSON zero value.
     let close = r#"{"stdin":{"close":true}}"#;
+    let mut send = sender(EXEC).await;
     let (ok, frames) = send(
         EXEC,
         Scripted::with_body(101, r#"{"exited":true,"result":{}}"#),
@@ -188,6 +206,7 @@ async fn exec_counts_all_upstream_frames_against_one_mib() {
     let exit = r#"{"exited":true,"result":{"exit_code":0}}"#;
     let close = r#"{"stdin":{"close":true}}"#;
     let script = heartbeat.repeat(16) + exit;
+    let mut send = sender(EXEC).await;
     let (ok, frames) = send(EXEC, Scripted::with_body(101, script), close).await;
     assert!(!ok);
     assert!(matches!(
@@ -203,6 +222,7 @@ async fn exec_refuses_bad_handshake_conflicting_operations_and_oversize_frames()
     let exit = r#"{"exited":true,"result":{"exit_code":0}}"#;
     let close = r#"{"stdin":{"close":true}}"#;
     let invalid = Scripted::with_body(101, exit).header("sec-websocket-accept", "incorrect");
+    let mut send = sender(EXEC).await;
     let (ok, frames) = send(EXEC, invalid, close).await;
     assert!(!ok && frames.is_empty());
     let large = format!("{exit}{}", " ".repeat(65536));
@@ -235,6 +255,7 @@ async fn exec_refuses_bad_handshake_conflicting_operations_and_oversize_frames()
 
 #[tokio::test]
 async fn logs_forward_only_bounded_data_and_reject_split_credentials() {
+    let mut send = sender(LOGS).await;
     let plain = format!("{LOGS}&plain=true");
     let (ok, frames) = send(&plain, Scripted::with_body(200, "hello"), "").await;
     assert!(ok);

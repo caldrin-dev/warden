@@ -23,6 +23,7 @@ All notable changes to this project are recorded here. The format follows
   log and an open approval page say that the agent stopped waiting. Time in which the broker or
   its database could not answer does not count. A request that no client ever waited for this way
   stays until it expires.
+- Build the [local demo](docs/demo.md) from source. Releases no longer include demo archives.
 - `warden request`, and the `git` and `gh` helpers that ask for a token, wait until the
   request's expiry instead of giving up after 11 minutes, and never give up sooner than that.
   With a broker that sends no expiry they still wait 11 minutes. What they say when they stop,
@@ -49,6 +50,8 @@ All notable changes to this project are recorded here. The format follows
   word per line.
 - The approval page says why when it does not offer **Always approve…**: you are approving part
   of the request, or no passkey is enrolled.
+- The approval page says why when it does not offer **Always approve…**: the agent uses a plain
+  token, you are approving part of the request, or no passkey is enrolled.
 - **Check your API secrets:** one whose item sets no `methods` now lets an agent ask for any
   HTTP method except `CONNECT` and `TRACE`, and the owner decides. It allowed only `GET`.
   Set `methods` to keep a secret read-only. Grants and rules made before keep their methods,
@@ -62,6 +65,18 @@ All notable changes to this project are recorded here. The format follows
   methods warden knows first, and call any other one unknown.
 - `max_window` on SSH targets and API secrets, which had no effect, is ignored: another value
   no longer makes the item unusable.
+
+### Fixed
+
+- **Review and enable** on a rule whose destination changed reads the current destination, lists
+  what changed and saves it with your passkey. Before, the rule kept the old destination and
+  stopped again at the next request. Where the old value was not kept, the page shows the current
+  one: SSH host key fingerprints, or an API's header format, allowed methods and path and pinned
+  CA; for a release, the signing key, tagger, manifest settings and release App ID; for GitHub
+  access, the App and installation IDs. A release rule needs a new request instead, unless only
+  the agent's key changed.
+- The review of an automatic approval rule for an API shows its access as one sentence, not one
+  word per line.
 
 ## [0.36.0] - 2026-12-26
 

@@ -13,7 +13,7 @@ archives did not exist.
 
 ## What must match
 
-| Input | Archives (CLI, server, demo) | Image |
+| Input | Archives (CLI and server) | Image |
 |---|---|---|
 | Source | The tag's commit | The tag's commit |
 | Rust | `rust-toolchain.toml`, an exact version | The Dockerfile's base image, by digest |
@@ -74,11 +74,11 @@ shasum -a 256 dist/*.tar.gz
 Compare the result with the hash in the release's `warden-<version>-SHA256SUMS`,
 if it has one, or with the archive you downloaded. Use Docker on a machine of
 the target architecture for Linux. For ARM64 use `aarch64-unknown-linux-musl`
-and `linux-arm64`. Replace `cli` with `server` or `demo` for those archives.
+and `linux-arm64`. Replace `cli` with `server` for the server archives.
 The script uses the Rust builder pinned in the Dockerfile and installs exact
 versions of Debian's musl packages. On macOS use Python 3, install the Rust
 toolchain with `rustup toolchain install` and use `aarch64-apple-darwin`
-and `macos-arm64` for the CLI or demo. For older tags use the instructions
+and `macos-arm64` for the CLI. For older tags use the instructions
 in that tag's checkout.
 
 The packaging script uses `/tmp/warden-package-build` to give

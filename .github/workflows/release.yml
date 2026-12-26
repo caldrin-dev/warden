@@ -7,12 +7,11 @@ name: release
 # build-provenance attestation, verifiable with
 #   gh attestation verify oci://ghcr.io/caldrin-dev/warden:<version> --owner caldrin-dev
 #
-# It also builds the `warden` CLI, `warden-server` and the local demo on native
+# It also builds the `warden` CLI and `warden-server` on native
 # runners, attests the archives, and leaves them on a draft GitHub release. They build
 # in that order, the crates each adds run only after the one before is attested, and
 # each is attested separately. The CLI's .deb and .rpm are made from its attested
-# archives. Those and the image are attested before the server and demo build.
-# The demo is never in the image, and its archive is named as a demo. If a later step
+# archives. Those and the image are attested before the server build. If a later step
 # fails, what came before exists but there is no draft: the last job says so. Rerun
 # the failed jobs, never all of them: the image would be rebuilt, and its tag, once set,
 # never moves (scripts/tag-image.sh). The workflow never publishes that draft:
@@ -80,7 +79,7 @@ jobs:
     # report-red-main (pushes to main and the daily run only) for issues: write:
     # neither runs for a tag, and every other job there keeps contents: read.
     permissions:
-      actions: read # for ci.yml's critical-path, which a tag skips
+      actions: read # for ci.yml's archive check and critical-path report
       contents: read
       issues: write # for ci.yml's report-red-main, which a tag skips
 
@@ -158,7 +157,7 @@ jobs:
       contents: read
 
   attest-cli:
-    # Attests the CLI archives before the demo's release build starts, so that a
+    # Attests the CLI archives before the server release build starts, so that a
     # change made after this job is unattested. This does not cover anything earlier:
     # the `ci` job already ran every workspace crate in this run, the demo's included
     # (see "Not covered yet" in docs/verifying-releases.md). Reads the builds'
@@ -396,8 +395,7 @@ jobs:
       contents: read
 
   attest-server:
-    # A separate attestation, of server-named files only, for the same reason as
-    # attest-demo below.
+    # Only the server archives are eligible for this attestation.
     needs: server
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -435,67 +433,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  demo:
-    # Last of the builds. Any job that runs dependencies could replace another job's
-    # artifact with a stolen runner token. By now the other archives and the image are
-    # attested, so a file replaced from here on would be unattested, and the draft job
-    # and scripts/sign-release.sh refuse it. `ci` must stay before attestation, so that
-    # nothing is published or attested until the tests pass, which leaves the gap
-    # "Not covered yet" in docs/verifying-releases.md describes.
-    needs: [merge, attest-cli, attest-packages, attest-server]
-    uses: $/.github/workflows/build-archives.yml
-    with:
-      product: demo
-    permissions:
-      contents: read
-
-  attest-demo:
-    # A separate attestation, of demo-named files only. So the demo's build can get
-    # its own archive attested but no file under another name, and
-    # scripts/sign-release.sh compares names as well as digests.
-    needs: demo
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    outputs:
-      sums: ${{ steps.sums.outputs.sums }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: archive-demo-*
-          path: "${{ runner.temp }}/artifacts"
-      - name: Check each artifact holds only its own archive
-        run: python3 -I .github/scripts/collect_archives.py collect demo "$RUNNER_TEMP/artifacts" dist
-      - id: sums
-        name: Record the digests
-        run: |
-          {
-            echo 'sums<<END_OF_SUMS'
-            (cd dist && sha256sum -- *.tar.gz)
-            echo END_OF_SUMS
-          } >> "$GITHUB_OUTPUT"
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: dist/warden-demo-*.tar.gz
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: attested-demo
-          path: dist/*.tar.gz
-          if-no-files-found: error
-          retention-days: 7
-
   draft-release:
     # Last, so a draft means that everything in this run succeeded. The only job
     # with write access to the repository: it runs no code from the build, only
     # gh, and it attaches files to a draft that nobody can download until the
     # owner publishes it.
-    needs: [merge, attest-cli, packages, attest-packages, attest-server, attest-demo]
+    needs: [merge, attest-cli, packages, attest-packages, attest-server]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -516,11 +459,10 @@ jobs:
           CLI_SUMS: ${{ needs.attest-cli.outputs.sums }}
           PACKAGE_SUMS: ${{ needs.packages.outputs.sums }}
           SERVER_SUMS: ${{ needs.attest-server.outputs.sums }}
-          DEMO_SUMS: ${{ needs.attest-demo.outputs.sums }}
         run: |
-          expected=$(printf '%s\n%s\n%s\n%s\n' "$CLI_SUMS" "$PACKAGE_SUMS" "$SERVER_SUMS" "$DEMO_SUMS" | LC_ALL=C sort)
+          expected=$(printf '%s\n%s\n%s\n' "$CLI_SUMS" "$PACKAGE_SUMS" "$SERVER_SUMS" | LC_ALL=C sort)
           found=$(cd dist && sha256sum -- * | LC_ALL=C sort)
-          if [ -z "$CLI_SUMS" ] || [ -z "$PACKAGE_SUMS" ] || [ -z "$SERVER_SUMS" ] || [ -z "$DEMO_SUMS" ] \
+          if [ -z "$CLI_SUMS" ] || [ -z "$PACKAGE_SUMS" ] || [ -z "$SERVER_SUMS" ] \
             || [ "$found" != "$expected" ]; then
             echo "::error::the archives to release are not the ones that were attested"
             diff <(echo "$expected") <(echo "$found") || true
@@ -536,8 +478,6 @@ jobs:
           if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
             echo "::warning::CHANGELOG.md has no section for $GITHUB_REF_NAME: write the notes on the draft"
           fi
-          printf '\n**The archives with `demo` in their name are a demo and are not secure for real use.** [What they are for](https://github.com/%s/blob/%s/docs/demo.md).\n' \
-            "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" >> "$RUNNER_TEMP/notes.md"
       # A rerun finds the draft of the failed attempt and replaces its files. A
       # published release is immutable, so that case stops here.
       - name: Create the draft release, with the binaries
@@ -568,7 +508,7 @@ jobs:
   report-incomplete:
     # The image and the attestations cannot be taken back, so a later failure leaves
     # the release half done. Say exactly how far it got.
-    needs: [build, cli, attest-cli, packages, attest-packages, merge, server, attest-server, demo, attest-demo, draft-release]
+    needs: [build, cli, attest-cli, packages, attest-packages, merge, server, attest-server, draft-release]
     if: ${{ failure() || cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -579,7 +519,6 @@ jobs:
           CLI_RESULT: ${{ needs.attest-cli.result }}
           PACKAGE_RESULT: ${{ needs.attest-packages.result }}
           SERVER_RESULT: ${{ needs.attest-server.result }}
-          DEMO_RESULT: ${{ needs.attest-demo.result }}
           DRAFT_RESULT: ${{ needs.draft-release.result }}
         run: |
           {
@@ -589,7 +528,6 @@ jobs:
             echo "- CLI archives attested: $CLI_RESULT"
             echo "- CLI packages attested: $PACKAGE_RESULT"
             echo "- Server archives attested: $SERVER_RESULT"
-            echo "- Demo archives attested: $DEMO_RESULT"
             echo "- Draft release: $DRAFT_RESULT"
             echo
             echo 'Do not publish anything from this run. Without a draft there is nothing to'

@@ -41,9 +41,12 @@ advisory with no fixed release yet fails no check.
    annotated tag with its release key, which `docs/release-signers` lists for
    `warden-release`. A tag cannot be replaced afterwards, and step 3 refuses one
    from another key. `.github/workflows/release.yml` refuses a tag that
-   does not match the version, reruns CI, builds the multi-arch image,
+   does not match the version and reruns CI. It reuses only the result of the
+   native archive checks from a successful push to main at the exact commit.
+   Without that evidence the checks run again. Release builds use no files
+   from those checks. The workflow builds the multi-arch image,
    pushes it to `ghcr.io/caldrin-dev/warden`, builds and attests the CLI archives and its
-   `.deb` and `.rpm`, then the server's archives, then the demo's, and leaves a draft release for the tag, with the archives attached
+   `.deb` and `.rpm`, then the server's archives, and leaves a draft release for the tag, with the archives attached
    and the changelog section as its notes. If a later step fails, what came before it
    exists but no draft does, and the run's summary says so: rerun the
    failed jobs, never all jobs. Do it the same day: GitHub keeps some of the
@@ -59,7 +62,9 @@ advisory with no fixed release yet fails no check.
    refusals exist only for releases after 0.27.0: a rerun uses the workflow as it
    was at its tag, so never rerun the release run of an older version. A refusal that the archives are not the ones attested is a possible
    compromise: investigate before rerunning.
-3. When the workflow has finished, the agent runs
+3. Use a clean worktree at the approved release commit. The signing script must
+   match the tag's asset list, including demo archives on older tags.
+   When the workflow has finished, the agent runs
    `token=$(warden github token) && GH_TOKEN=$token scripts/sign-release.sh vx.y.z`
    (the script refuses to run without `GH_TOKEN`, so that `gh` never falls back to a
    stored login). It checks the tag's signature, that GitHub holds that same tag, that

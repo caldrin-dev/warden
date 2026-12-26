@@ -1,0 +1,91 @@
+name: Coverage investigation
+
+# Run only on request. The report has no threshold and is never a merge check.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    env:
+      # Test helpers, which never ship, are not code to cover.
+      COVERAGE_IGNORE: crates/broker/src/testkit|/tests\.rs$
+      # Neither coverage nor the place of a panic comes from debug info, and building
+      # without it is faster. Manual runs leave the regular CI cache alone.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: |
+          command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
+          scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
+      # In the checkout, so the component lands on the toolchain
+      # rust-toolchain.toml selects, as the binaries job does for its target.
+      - name: Add llvm-tools
+        run: |
+          scripts/rustup-retry.sh toolchain install
+          scripts/rustup-retry.sh component add llvm-tools
+      # Prebuilt binaries, checked against the hashes in the action's manifest at this
+      # commit, and nothing else: no fallback to building or another source. Dependabot
+      # does not see these versions: raise them by hand, to releases at least 7 days old.
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.151
+          fallback: none
+      # The same setup as the test job, for the Linux-only relay tests: they
+      # fail without it, and the number means little without them. Keep the two
+      # in step. A shared composite action cannot hold it: zizmor refuses a
+      # GITHUB_ENV write there, where it cannot see the workflow's triggers.
+      - name: Install OpenSSH
+        run: |
+          scripts/apt-install.sh openssh-server openssh-client
+          sudo systemctl disable --now ssh.socket ssh.service
+          listeners=$(ss -Hltn 'sport = :22')
+          if [[ -n "$listeners" ]]; then
+            echo "something still listens on port 22" >&2
+            exit 1
+          fi
+      - name: Give the runner account a login password
+        run: |
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          echo "$USER:$password" | sudo chpasswd
+          echo "WARDEN_TEST_LOGIN_PASSWORD=$password" >> "$GITHUB_ENV"
+      - name: Bind-mount a single file
+        run: |
+          mounted="$(mktemp -d)"
+          printf 'policy\n' > "$mounted/source.toml"
+          chmod 600 "$mounted/source.toml"
+          touch "$mounted/mounted.toml"
+          sudo mount --bind "$mounted/source.toml" "$mounted/mounted.toml"
+          echo "WARDEN_TEST_BIND_MOUNT_SOURCE=$mounted/source.toml" >> "$GITHUB_ENV"
+          echo "WARDEN_TEST_BIND_MOUNTED_FILE=$mounted/mounted.toml" >> "$GITHUB_ENV"
+      - name: Run the tests with coverage
+        env:
+          NEXTEST_TEST_THREADS: "10"
+        run: bash scripts/postgres-test.sh cargo llvm-cov nextest --workspace --all-features --locked --no-report
+      # An explicit bash has pipefail on, so a broken report fails through the tee.
+      - name: Report coverage
+        shell: bash
+        run: |
+          cargo llvm-cov report --ignore-filename-regex "$COVERAGE_IGNORE" \
+            --json --summary-only --output-path "$RUNNER_TEMP/coverage.json"
+          cargo llvm-cov report --ignore-filename-regex "$COVERAGE_IGNORE" \
+            --lcov --output-path "$RUNNER_TEMP/coverage.lcov"
+          python3 -I .github/scripts/coverage_summary.py "$RUNNER_TEMP/coverage.json" \
+            --root "$GITHUB_WORKSPACE" | tee -a "$GITHUB_STEP_SUMMARY"
+      # Kept on GitHub, for finding the gaps line by line; nothing goes to a
+      # third party.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-lcov
+          path: ${{ runner.temp }}/coverage.lcov
+          if-no-files-found: error
+          retention-days: 14

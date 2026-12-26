@@ -159,8 +159,7 @@ Components, all in one Rust workspace:
 - **`warden-demo`** ([local demo](demo.md)): the broker's code with the Tailscale
   identity, 1Password and notifiers replaced, for trying the flow on one machine.
   Not secure for real use, never on a registry and never in the image, which
-  `scripts/check-demo-not-shipped.sh` enforces in CI. A release attaches it only as
-  its own attested archive, named as a demo.
+  `scripts/check-demo-not-shipped.sh` enforces in CI. Build the demo from source.
 - A shared crate for the protocol types and request signing.
 
 Backends/notifiers are traits (`SecretBackend`, `Notifier`) with the v1

@@ -508,7 +508,21 @@ async fn a_stalled_log_does_not_keep_a_call_going_or_lose_its_end() {
         audit_events(&s.broker, "proxy_call").await,
         [] as [Value; 0]
     );
-    let waiting = unwritten_entries(&s.broker.state().pool).await.unwrap();
+    // warden-8v6h: record_stopped_call bounds the wait for the response,
+    // but the recording task can still be writing to the database.
+    let waiting = within("the stopped call waiting for the log", async {
+        loop {
+            let entries = unwritten_entries(&s.broker.state().pool).await.unwrap();
+            if entries
+                .iter()
+                .any(|entry| matches!(entry, AuditEvent::ProxyCall { .. }))
+            {
+                break entries;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     assert!(
         waiting.iter().any(|entry| matches!(
             entry,
@@ -541,7 +555,7 @@ async fn a_stalled_log_does_not_keep_a_call_going_or_lose_its_end() {
             > 0
         {
             s.broker.state().requests.flush_waiting_entries().await;
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::task::yield_now().await;
         }
     })
     .await;
