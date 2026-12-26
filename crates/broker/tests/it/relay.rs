@@ -311,6 +311,17 @@ async fn await_events(broker: &TestBroker, kind: &str, count: usize) -> Vec<Valu
     broker.wait_for_audit_kind(kind, count).await
 }
 
+/// Every query of the grants waits until this is over, with no limit of its own. The
+/// audit log still works.
+async fn lock_grants(broker: &TestBroker) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut tx = broker.state().pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE grants IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx
+}
+
 /// Every connection of the broker's pool, so that a query now waits for one
 /// (sqlx's 30 s acquire timeout), as on a hung disk. Each is waited for, so
 /// none is left free however busy the pool was.

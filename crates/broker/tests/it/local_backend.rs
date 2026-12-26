@@ -287,7 +287,7 @@ async fn unsafe_files_refuse_the_call_and_are_audited() {
     chmod(&files.settings.policy_file, 0o600);
 
     assert_eq!(upstream.received().len(), sent_before);
-    assert!(backend_audit(&files).await.contains(CREDENTIAL));
+    assert!(!backend_audit(&files).await.contains(CREDENTIAL));
     assert_eq!(
         call(&broker, &key, &grant, &url).await.status,
         StatusCode::OK
@@ -332,11 +332,10 @@ impl Server {
             .unwrap()
             .close()
             .await;
-        for (file, contents) in [("audience", "0123456789abcdef0123456789abcdef")] {
-            let path = files.root.join(file);
-            fs::write(&path, contents).unwrap();
-            chmod(&path, 0o600);
-        }
+        let (file, contents) = ("audience", "0123456789abcdef0123456789abcdef");
+        let path = files.root.join(file);
+        fs::write(&path, contents).unwrap();
+        chmod(&path, 0o600);
         Self {
             files,
             api: TcpListener::bind("127.0.0.1:0").unwrap(),

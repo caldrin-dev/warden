@@ -39,11 +39,9 @@ impl Deployment {
             .unwrap()
             .close()
             .await;
-        for file in ["audience"] {
-            let path = dir.path().join(file);
-            fs::write(&path, "").unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        }
+        let audience = dir.path().join("audience");
+        fs::write(&audience, "").unwrap();
+        fs::set_permissions(&audience, fs::Permissions::from_mode(0o600)).unwrap();
         let connect = MockServer::start().await;
         let pem = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
             .unwrap()

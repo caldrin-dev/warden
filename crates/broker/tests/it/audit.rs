@@ -214,6 +214,25 @@ async fn an_append_gives_up_on_a_held_lock_and_the_log_stays_usable() {
     assert_eq!(verify(&pool).await.unwrap().seq, 4);
 }
 
+/// A refusal is recorded before it is answered, so a hung database must not hold up an
+/// append for the pool's own 30 s.
+#[tokio::test]
+async fn an_append_gives_up_when_no_connection_is_free() {
+    let (_dir, pool, log) = three_entries().await;
+    let mut taken = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        taken.push(pool.acquire().await.unwrap());
+    }
+    let asked = std::time::Instant::now();
+    let late = log.append(denied()).await;
+    assert!(matches!(late, Err(AuditError::Database(_))), "{late:?}");
+    let waited = asked.elapsed();
+    assert!(waited < std::time::Duration::from_secs(20), "{waited:?}");
+    taken.clear();
+    log.append(denied()).await.unwrap();
+    assert_eq!(verify(&pool).await.unwrap().seq, 4);
+}
+
 #[tokio::test]
 async fn an_append_nobody_waits_for_any_more_is_still_made() {
     let (_dir, pool, log) = three_entries().await;

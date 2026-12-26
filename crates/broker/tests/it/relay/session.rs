@@ -233,9 +233,8 @@ async fn session_audited_start_before_bytes_and_end() {
     let dir = tempfile::tempdir().unwrap();
     let (running, go) = (dir.path().join("running"), dir.path().join("go"));
     let command = format!(
-        "cat >/dev/null; touch '{}'; until [ -e '{}' ]; do sleep 0.05; done; echo done",
-        running.display(),
-        go.display()
+        "cat >/dev/null; cd '{}'; touch running; until [ -e go ]; do sleep 0.05; done; echo done",
+        dir.path().display()
     );
     let arguments = [command.as_str()];
     let (out, seen) = tokio::join!(ssh.run_as(TARGET, &[], &arguments, b"12345"), async {

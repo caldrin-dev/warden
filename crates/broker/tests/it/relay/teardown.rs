@@ -475,12 +475,16 @@ async fn db_unreadable_fails_closed() {
     let waiting = login(&s.broker, s.relay, TARGET, &agent.key).await;
     let mut waiting_channel = waiting.handle.channel_open_session().await.unwrap();
 
-    // Every query fails from now on: `close` marks the pool closed as it is
-    // called, and its future only waits for the connections still in use. So
-    // the outage is timed from before the call, and the session is watched
-    // while the pool closes, however long that takes.
+    // Every query of the grants fails from now on, while the log still works.
+    // The outage is timed from before the change, and the session is watched
+    // meanwhile, however long that takes.
     let lost = Instant::now();
-    let closing = s.broker.state().pool.close();
+    let closing = async {
+        sqlx::query("ALTER TABLE grants RENAME TO grants_away")
+            .execute(&s.broker.state().pool)
+            .await
+            .unwrap();
+    };
     // The session ends, both sides closed ...
     let ending = async {
         assert_both_sides_closed(&s, &running, 0).await;
@@ -546,9 +550,6 @@ async fn hung_grant_query_still_fails_closed_and_expires() {
     // `bot`'s window ends: expiry needs no query, so it is not held up.
     s.broker.clock.advance(15 * 60 - 600 + 1);
     assert_both_sides_closed(&s, &ending, 1).await;
-    let ended = await_events(&s.broker, "relay_session_ended", 1).await;
-    assert_eq!(ended[0]["grant_id"], expiring.grant_id.as_str());
-    assert_eq!(ended[0]["reason"], "expired");
 
     // `other`'s session ends once no query has succeeded for the window:
     // not before half the window after the queries started hanging.
@@ -558,11 +559,15 @@ async fn hung_grant_query_still_fails_closed_and_expires() {
         "failed closed too early: {:?}",
         hung.elapsed()
     );
+
+    // The log is in the database too, so the entries waited for a connection.
+    drop(held);
     let ended = await_events(&s.broker, "relay_session_ended", 2).await;
+    assert_eq!(ended[0]["grant_id"], expiring.grant_id.as_str());
+    assert_eq!(ended[0]["reason"], "expired");
     assert_eq!(ended[1]["grant_id"], other.grant_id.as_str());
     assert_eq!(ended[1]["reason"], "grant state unavailable");
 
-    drop(held);
     wait::within_hang("the relay stopping", s.broker.stop_relay()).await;
     assert_eq!(events_of(&s.broker, "relay_session_ended").await.len(), 2);
     assert_each_start_ended(&s.broker).await;

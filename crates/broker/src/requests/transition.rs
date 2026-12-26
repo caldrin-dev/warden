@@ -78,10 +78,12 @@ where
 }
 
 /// Start a write transaction that takes the write lock up front, so
-/// concurrent writers queue. Waiting over 5 s for any lock is an error, so that a
-/// writer that is stuck does not hang the others.
+/// concurrent writers queue. Waiting over 5 s for a connection or for any lock is an
+/// error, so that a writer that is stuck does not hang the others.
 pub(crate) async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = tokio::time::timeout(std::time::Duration::from_secs(5), pool.begin())
+        .await
+        .map_err(|_| sqlx::Error::PoolTimedOut)??;
     sqlx::raw_sql(
         "SET LOCAL lock_timeout = '5s'; \
          SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), 0))",

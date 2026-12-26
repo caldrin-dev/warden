@@ -12,9 +12,8 @@ use warden_broker::testkit::wait::{self, HANG};
 
 use super::{
     Agent, Collected, Connected, OpenSsh, Setup, TARGET, approved_agent, audit_events,
-    await_events, collect, connect, events_of, key_target, key_target_with, login, nas,
-    openssh_private, reply_keeping_stderr, russh_key, sshd_connections, take_every_connection,
-    text,
+    await_events, collect, connect, events_of, key_target, key_target_with, lock_grants, login,
+    nas, openssh_private, reply_keeping_stderr, russh_key, sshd_connections, text,
 };
 
 /// How long a slow secret backend takes to read a relay target: longer than
@@ -169,14 +168,14 @@ async fn revoke_during_slow_grant_lookup_refuses() {
     let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
     let mut channel = c.handle.channel_open_session().await.unwrap();
 
-    // Every connection of the pool taken: a grant lookup now waits for one
-    // (sqlx's 30 s acquire timeout), as on a hung disk. The grant is
-    // revoked meanwhile through one of them, as by another process.
-    let mut held = take_every_connection(&s.broker).await;
+    // The table of grants is locked: a grant lookup now waits, with no limit
+    // of its own, as on a hung disk. The grant is revoked meanwhile, as by
+    // another process.
+    let mut held = lock_grants(&s.broker).await;
     let revoked = sqlx::query("UPDATE grants SET revoked_at = $1 WHERE id = $2")
         .bind(s.broker.clock.now())
         .bind(agent.grant_id.as_str())
-        .execute(&mut *held[0])
+        .execute(&mut *held)
         .await
         .unwrap();
     assert_eq!(revoked.rows_affected(), 1);
@@ -187,9 +186,8 @@ async fn revoke_during_slow_grant_lookup_refuses() {
     assert!(reply_keeping_stderr(&mut channel, &mut stderr).await);
     let out = collect(&mut channel).await;
     stderr.extend_from_slice(&out.stderr);
-    // Bounded by the 1.5 s grant query timeout, not the pool's 30 s, which
-    // would give the same refusal: as long as a loaded machine could need,
-    // while still telling the two apart.
+    // Bounded by the 1.5 s grant query timeout, without which the lookup would
+    // not end: as long as a loaded machine could need.
     assert!(
         asked.elapsed() < Duration::from_secs(20),
         "{:?}",
@@ -202,7 +200,7 @@ async fn revoke_during_slow_grant_lookup_refuses() {
         "{}",
         text(&stderr)
     );
-    drop(held);
+    held.commit().await.unwrap();
     assert_refused_once(&s, "grant lookup failed").await;
 }
 
@@ -212,9 +210,9 @@ async fn login_grant_lookup_is_bounded() {
     let agent = approved_agent(&s.broker, "bot").await;
     let mut c = connect(&s.broker, s.relay).await;
 
-    // Every connection of the pool taken: the login's grant lookup waits
-    // for one (sqlx's 30 s acquire timeout), as on a hung disk.
-    let held = take_every_connection(&s.broker).await;
+    // The table of grants is locked: the login's grant lookup waits, with no
+    // limit of its own, as on a hung disk.
+    let held = lock_grants(&s.broker).await;
 
     let asked = Instant::now();
     let auth = c
@@ -253,7 +251,7 @@ async fn login_grant_lookup_is_bounded() {
     );
 
     // Once the database answers again, the same key logs in.
-    drop(held);
+    held.commit().await.unwrap();
     login(&s.broker, s.relay, TARGET, &agent.key).await;
 }
 

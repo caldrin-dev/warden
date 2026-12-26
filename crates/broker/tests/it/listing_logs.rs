@@ -120,5 +120,5 @@ async fn an_item_left_out_is_logged_with_its_reason_and_no_value() {
     ));
     assert!(backend.list_api_secrets().await.unwrap().is_empty());
     assert_reason_only(&logs.take());
-    assert!(backend_audit(&files).await.contains(CREDENTIAL));
+    assert!(!backend_audit(&files).await.contains(CREDENTIAL));
 }

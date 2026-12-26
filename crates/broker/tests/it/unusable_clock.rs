@@ -8,7 +8,7 @@ use serde_json::json;
 use ssh_key::Algorithm;
 use warden_broker::approval::passkeys::PasskeyError;
 use warden_broker::requests::{self, Clock as _, FAR_FUTURE};
-use warden_broker::testkit::wait::within_hang;
+
 use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::{AgentName, CreateRequest, Id, RequestStatus, Window};
 
@@ -144,20 +144,8 @@ async fn access_ends_on_a_refused_log_an_unusable_clock_and_both() {
         let (denied, _) = broker.create_request("bot", signing()).await;
         let (cancelled, _) = broker.create_request("bot", ssh()).await;
         // The last entries the broker writes on its own.
-        let notified = async || {
-            broker
-                .audit_types()
-                .await
-                .iter()
-                .filter(|t| *t == "notified")
-                .count()
-        };
-        within_hang("every notification recorded", async {
-            while notified().await < 3 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
+
+        broker.wait_for_audit_kind("notified", 3).await;
         let whole = warden_broker::testkit::audit_text(&broker.state().pool).await;
 
         let now = broker.clock.now();

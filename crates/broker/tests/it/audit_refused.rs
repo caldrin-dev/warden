@@ -502,10 +502,16 @@ async fn a_server_on_a_refused_log_gives_no_access_and_still_ends_it() {
     let key = broker.add_agent("bot").await;
     let bot = AgentName::try_from("bot".to_owned()).unwrap();
     let request = TestBroker::api_request("github", "list issues", Window::M15);
-    let (approved, token) = broker.create_request("bot", request.clone()).await;
+    let (approved, token) = broker.create_request("bot", request).await;
     let done = broker.approve(&token, Window::M15).await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
-    let (waiting, _) = broker.create_request("bot", request.clone()).await;
+
+    let (waiting, _) = broker
+        .create_request(
+            "bot",
+            TestBroker::commit_signing_request("sign my commits", Window::D30),
+        )
+        .await;
     broker.wait_for_audit_kind("notified", 2).await;
     change(&broker.state().pool, FORGE).await;
     let left = audit_text(&broker.state().pool).await;
@@ -518,10 +524,13 @@ async fn a_server_on_a_refused_log_gives_no_access_and_still_ends_it() {
     };
     let call = format!("/v1/grants/{}/http", grant.grant_id);
     let body = json!({
-        "method": "GET", "url": "https://api.github.com/issues", "headers": [], "body_b64": null,
+        "method": "GET", "url": "https://api.example.com/issues", "headers": [], "body_b64": null,
     });
     for (path, body) in [
-        ("/v1/requests", serde_json::to_value(&request).unwrap()),
+        (
+            "/v1/requests",
+            serde_json::to_value(TestBroker::pi_request("restart the job", Window::M15)).unwrap(),
+        ),
         (call.as_str(), body),
     ] {
         let refused = broker.api_post_json(&key, path, &body).await;

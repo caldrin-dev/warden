@@ -366,7 +366,11 @@ async fn a_grant_state_that_stays_unreadable_stops_the_call() {
     .await;
     let (resp, ()) = tokio::join!(within("the call ending", get(&s, "/hang")), async {
         reached(&s, 1).await;
-        s.broker.state().pool.close().await;
+        // Only the grants: the audit log is in the database as well.
+        sqlx::query("ALTER TABLE grants RENAME TO grants_away")
+            .execute(&s.broker.state().pool)
+            .await
+            .unwrap();
     });
     assert_eq!(
         resp.status,

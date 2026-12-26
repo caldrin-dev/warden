@@ -205,8 +205,12 @@ fn public_url() -> Result<Url> {
     }
 }
 
+/// The log, for a command that may change nothing when no entry can be made: it stops
+/// here if the log is refused.
 async fn open_audit(pool: &PgPool) -> Result<AuditLog> {
-    server_cli::open_audit(pool).await
+    let audit = server_cli::open_audit(pool).await?;
+    audit.refuse_if_broken().context("opening the audit log")?;
+    Ok(audit)
 }
 
 fn main() -> Result<ExitCode> {

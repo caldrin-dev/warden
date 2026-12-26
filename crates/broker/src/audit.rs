@@ -274,7 +274,11 @@ impl AuditLog {
         *self.refused.write().unwrap_or_else(PoisonError::into_inner) = why;
     }
 
-    fn refuse_if_broken(&self) -> Result<(), AuditError> {
+    /// Whether the last check of the whole log refused it.
+    ///
+    /// # Errors
+    /// [`AuditError::Refused`], with what that check found.
+    pub fn refuse_if_broken(&self) -> Result<(), AuditError> {
         let refused = self.refused.read().unwrap_or_else(PoisonError::into_inner);
         refused
             .clone()

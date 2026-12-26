@@ -124,19 +124,22 @@ fn revoking_an_agent_is_on_record_when_the_log_works() {
 fn verifying_fails_when_the_database_cannot_be_read() {
     let server = Server::new();
     server.succeeds(&["agent", "add", "build-agent"]);
-    let database = server.path("db.sqlite");
-    // With its WAL and SHM files, which `SQLite` would still read it from.
-    for suffix in ["", "-wal", "-shm"] {
-        match std::fs::remove_file(server.path(&format!("db.sqlite{suffix}"))) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("{suffix}: {e}"),
-            _ => {}
-        }
-    }
-    let missing = server.run(&["audit", "verify"]);
-    assert!(!database.exists());
-    std::fs::write(&database, "not a database. ".repeat(16)).unwrap();
-    let unreadable = server.run(&["audit", "verify"]);
-    for (case, output) in [("missing", missing), ("unreadable", unreadable)] {
+    // Without the entries, then without the last one recorded.
+    for table in ["audit_entries", "audit_head"] {
+        let (away, back) = match table {
+            "audit_entries" => (
+                "ALTER TABLE audit_entries RENAME TO away",
+                "ALTER TABLE away RENAME TO audit_entries",
+            ),
+            _ => (
+                "ALTER TABLE audit_head RENAME TO away",
+                "ALTER TABLE away RENAME TO audit_head",
+            ),
+        };
+        server.change(away);
+        let output = server.run(&["audit", "verify"]);
+        server.change(back);
+        let case = table;
         assert!(
             !output.status.success(),
             "{case}: {}{}",
@@ -149,7 +152,7 @@ fn verifying_fails_when_the_database_cannot_be_read() {
             stdout(&output)
         );
         let said = stderr(&output);
-        assert!(said.contains("against the database"), "{said}");
+        assert!(said.contains("does not exist"), "{said}");
     }
 }
 
@@ -184,6 +187,7 @@ fn nothing_is_lost_when_an_agent_is_revoked_on_a_cut_log_that_is_then_restored()
     }
     let agents = stdout(&server.succeeds(&["agent", "list"]));
     assert_eq!(agents.matches("revoked@").count(), 3, "{agents}");
+    assert!(!agents.contains("another"), "{agents}");
 
     server.change("INSERT INTO audit_entries TABLE whole");
     server.succeeds(&["agent", "add", "fourth"]);
@@ -360,7 +364,7 @@ async fn a_passkey_stays_when_the_audit_log_cannot_be_opened() {
     let output = server.run(&["passkey", "remove", "passkey-1"]);
     assert!(!output.status.success());
     assert!(
-        stderr(&output).contains("opening audit log"),
+        stderr(&output).contains("opening the audit log"),
         "{}",
         stderr(&output)
     );
