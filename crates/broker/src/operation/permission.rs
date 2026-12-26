@@ -34,6 +34,8 @@ pub struct Words {
     /// What one call does. It names nothing of the call, as it is also said where only the
     /// action is known.
     pub call: &'static str,
+    /// The same of a call whose body names a job, before the name of that job.
+    pub job: Option<&'static str>,
     /// What a rule allows any number of times: the words before what the rule names, and those
     /// after it.
     pub rule: (&'static str, &'static str),
@@ -111,6 +113,17 @@ impl Action {
         action.words()
     }
 
+    /// What one call does, and the name that ends these words if the call registers or plans
+    /// `job`. The name is the agent's text.
+    #[must_use]
+    pub fn does<'a>(&self, job: Option<&'a str>) -> (&'static str, Option<&'a str>) {
+        let words = self.words();
+        match (words.job, job) {
+            (Some(said), Some(job)) => (said, Some(job)),
+            _ => (words.call, None),
+        }
+    }
+
     /// The method and path of an action that warden does not know.
     #[must_use]
     pub fn unclassified(&self) -> Option<(&str, &str)> {
@@ -133,9 +146,11 @@ impl Action {
     }
 }
 
-/// The call in one line, for the notification, the audit log and the lists.
+/// The call in one line, for the notification, the audit log and the lists. A phone cuts it
+/// short, so what the call does comes before the names that the agent chose.
 #[must_use]
 pub fn summary(call: &OperationAccess) -> String {
-    let does = Action::of(call).words().call;
-    format!("{} to {does}: {}", call.kind(), call.line())
+    let (does, job) = Action::of(call).does(call.job.as_deref());
+    let job = job.map_or_else(String::new, |job| format!(" {job}"));
+    format!("{} to {does}{job}: {}", call.kind(), call.line())
 }

@@ -9,11 +9,13 @@ use warden_broker_proto::{Access, CreateRequest};
 
 use super::super::{approve, history, pending as pending_page};
 use super::operation_fixtures::{
-    ANSWERED, DEPLOY, READ, access, active, pages_of_rule, past, stored, view, waiting,
+    ANSWERED, DEPLOY, READ, access, active, longest_name, pages_of_rule, past, registration,
+    stored, view, waiting,
 };
-use super::{LinkHosts, NOW, goal};
+use super::{LinkHosts, NOW, agent, goal};
+use crate::notify::doorbell;
 use crate::operation::nomad::{KNOWN, NODE, call};
-use crate::operation::permission::{Permission, summary};
+use crate::operation::permission::{Action, Permission, summary};
 use crate::requests::{ActiveOperations, OperationState};
 
 const UNKNOWN: &str = "Unknown to warden: can run code, keep access or replace the broker.";
@@ -52,6 +54,7 @@ fn shown(line: &str, body: &str) -> Shown {
     let mut kept = stored(&READ);
     kept.provider = policy.provider;
     kept.action = policy.permission.action.stored();
+    kept.job.clone_from(&policy.job);
     kept.path = target.split('?').next().expect("a path").to_owned();
     if method == "WS" {
         kept.transport = Transport::WebSocket;
@@ -64,6 +67,7 @@ fn shown(line: &str, body: &str) -> Shown {
     let review = review.expect("the only holder of the call");
     review.permission = policy.permission.clone();
     review.line.clone_from(&line);
+    review.job = policy.job;
     let scope = review.rule_scope();
     let rule = pages_of_rule(&asked, scope);
     let page = approve(&asked, &LinkHosts::default(), NOW).into_string();
@@ -83,12 +87,16 @@ fn every_page_says_the_same_of_a_call() {
         let (permission, kept, pages, rule) = shown(line, body);
         let action = &permission.action;
         let words = action.words();
-        let (first, rest) = words.call.split_at(1);
-        let does = format!("<span>{}{rest}</span>", first.to_uppercase());
+        let (said, job) = action.does(kept.job.as_deref());
+        assert_eq!(job, kept.job.as_deref(), "{line}");
+        let (first, rest) = said.split_at(1);
+        let named = job.map_or_else(String::new, |job| format!(" <bdi>{job}</bdi>"));
+        let does = format!("<span>{}{rest}{named}</span>", first.to_uppercase());
         for (name, page) in &pages {
             assert_eq!(page.matches(&does).count(), 1, "{line} {name}: {page}");
         }
-        assert!(summary(&kept).contains(&format!(" to {}: ", words.call)));
+        let named = job.map_or_else(String::new, |job| format!(" {job}"));
+        assert!(summary(&kept).contains(&format!(" to {said}{named}: ")));
         for page in &rule {
             assert!(page.contains(words.rule.0), "{line}: {page}");
             assert!(page.contains(words.rule.1), "{line}: {page}");
@@ -166,6 +174,54 @@ fn what_only_the_query_tells_is_said_in_words() {
         let said = "repeated plans can confirm a guess of a stored value, also a secret.";
         assert!(page.contains(said), "{name}: {page}");
     }
+}
+
+/// `nomad job run` sends the same method and path for every job.
+#[test]
+fn a_registration_names_its_job_wherever_it_is_listed() {
+    let job = |id: &str| format!(r#"{{"Job":{{"ID":"{id}"}}}}"#);
+    for (line, does) in [
+        ("PUT /v1/jobs", "Deploy a version of job"),
+        ("PUT /v1/job/web/plan", "Plan a version of job"),
+        // No job is registered in every namespace, so warden does not know this one.
+        (
+            "PUT /v1/jobs?namespace=*",
+            "Send a call that warden does not know, for job",
+        ),
+    ] {
+        let (_, mut kept, pages, _) = shown(line, &job("web"));
+        for (name, page) in pages {
+            let said = format!("<span>{does} <bdi>web</bdi></span>");
+            assert!(page.contains(&said), "{line} {name}: {page}");
+        }
+        // A request that was stored without the name.
+        kept.job = None;
+        let danger = Action::of(&kept).danger().expect("a warning");
+        for (name, page) in lists(&kept) {
+            assert!(!page.contains(does), "{line} {name}: {page}");
+            assert!(page.contains(danger), "{line} {name}: {page}");
+        }
+    }
+}
+
+/// The names in it are as long as they get, and a phone shows its start only.
+#[test]
+fn the_notification_says_what_a_call_does_before_the_name_of_its_job() {
+    let job = longest_name("job");
+    let request = view(&registration(&job), goal("why"), false, None).request;
+    let Access::Operation(kept) = &request.access else {
+        panic!("it asks for a call")
+    };
+    let url = "https://warden.example.ts.net/approve/x".parse();
+    let rung = doorbell(
+        &agent("build-agent"),
+        &summary(kept),
+        &request,
+        url.unwrap(),
+    );
+    let start = "warden: build-agent wants Nomad call on cluster to deploy a version of job ";
+    assert_eq!(rung.title, format!("{start}{job}: PUT /v1/jobs"));
+    assert_eq!(rung.message, "why");
 }
 
 /// The names that a call has are shown as its limit only where they are one.

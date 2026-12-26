@@ -8,13 +8,31 @@ use crate::operation::permission::{Reach, Words};
 const fn both(said: &'static str) -> Words {
     Words {
         call: said,
+        job: None,
         rule: (said, ""),
     }
 }
 
 /// `call` for one call, and `rule` around the job, the node or the variable that a rule names.
 const fn words(call: &'static str, rule: (&'static str, &'static str)) -> Words {
-    Words { call, rule }
+    Words {
+        call,
+        job: None,
+        rule,
+    }
+}
+
+/// [`words`] of an action whose body can name a job, with `job` before that name.
+const fn job_words(
+    call: &'static str,
+    job: &'static str,
+    rule: (&'static str, &'static str),
+) -> Words {
+    Words {
+        call,
+        job: Some(job),
+        rule,
+    }
 }
 
 impl Action {
@@ -24,9 +42,14 @@ impl Action {
             Self::ListJobs => both("list the jobs"),
             Self::SearchJobs => both("search the jobs by their stored values"),
             Self::ReadJob => words("read a job", ("read job", "")),
-            Self::PlanJob => words("plan a version of a job", ("plan any version of job", "")),
-            Self::DeployJob => words(
+            Self::PlanJob => job_words(
+                "plan a version of a job",
+                "plan a version of job",
+                ("plan any version of job", ""),
+            ),
+            Self::DeployJob => job_words(
                 "deploy a version of a job",
+                "deploy a version of job",
                 ("deploy any version of job", ""),
             ),
             Self::StopJob => words("stop a job", ("stop job", "")),
@@ -106,8 +129,9 @@ impl Action {
             Self::ReadVariable => words("read a variable", ("read variable", "")),
             Self::WriteVariable => words("write a variable", ("write anything to variable", "")),
             Self::DeleteVariable => words("delete a variable", ("delete variable", "")),
-            Self::Unclassified { .. } => words(
+            Self::Unclassified { .. } => job_words(
                 "send a call that warden does not know",
+                "send a call that warden does not know, for job",
                 ("send", "with any query and content"),
             ),
         }

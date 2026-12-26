@@ -82,11 +82,16 @@ cancel it, and it ends when nobody decides or nobody waits for it any more. One 
 
 The database keeps the provider, namespace, region, target, repository, project, method, path
 without its query, type of call, launch and digest. The type says what the query decides, such as
-a stop that also deletes the job, or that a list has a filter. It keeps no query, header or body:
-those are only in the broker's memory, and on the approval page. The approval page, Pending,
-Access, History, the notification and the page of a rule all say what a call does and the worst it
-can do from that type. A stored type that the broker cannot read counts as a call that warden does
-not know. At most 128 calls and 16 MiB of
+a stop that also deletes the job, or that a list has a filter. Of the body it keeps one thing: the
+ID of the job that a registration, a plan or a deployment names, because `nomad job run` sends
+`PUT /v1/jobs` for every job. The broker keeps only an ID that it could check: at most 128 letters,
+digits, `-`, `_` and `.`. The rest of the body, the query and the headers are only in the broker's
+memory, and on the approval page.
+
+The approval page, Pending, Access, History and the page of a rule say what a call does and the
+worst it can do from that type, and name that job. The notification and the audit log say what the
+call does and name the job, without the warning. A stored type that the broker cannot read counts
+as a call that warden does not know. At most 128 calls and 16 MiB of
 escaped details are held at once, of which one agent can have 40 calls and 12 MiB. A call is
 forgotten when its request ends without an approval, when it was answered or cancelled, when
 its launch ends, when its agent is revoked, or when its time is over. A deployment is held

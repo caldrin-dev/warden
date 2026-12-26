@@ -213,6 +213,9 @@ fn a_long_agent_or_target_name_unpins_the_decision_too() {
         (&longest, "cluster", false),
         ("build-agent", &longest, true),
         (&longest, &longest, true),
+        // An `m` and a `w` count as two: 52 characters with the namespace and the region, then 53.
+        ("mmmmmmmmmm", "wwwwwwwwaaaaa", false),
+        ("mmmmmmmmmm", "wwwwwwwwaaaaaa", true),
     ] {
         let page = approve(&purge_by(agent, target), &LinkHosts::default(), NOW).into_string();
         assert_eq!(page.contains("unpinned"), unpinned, "{agent} {target}");
@@ -542,6 +545,7 @@ fn hostile_text_is_escaped() {
     const HOSTILE: &str = "/v1/job/<script>\u{202e}\nx";
     let mut access = stored(&DEPLOY);
     access.path = HOSTILE.to_owned();
+    access.job = Some(HOSTILE.to_owned());
     access.provider = Provider::Nomad {
         namespace: HOSTILE.to_owned(),
         region: HOSTILE.to_owned(),
@@ -561,21 +565,21 @@ fn hostile_text_is_escaped() {
     reviewed.request = waiting(2, access.clone(), "why").request;
     let safe = "&lt;script&gt;\u{202e}\nx";
     for (name, page, shown) in [
-        ("approve", approve(&reviewed, &hosts, NOW).into_string(), 6),
+        ("approve", approve(&reviewed, &hosts, NOW).into_string(), 7),
         (
             "pending",
             pending_page(&[waiting(2, access.clone(), "why")], &hosts, NOW).into_string(),
-            3,
+            4,
         ),
         (
             "access",
             access_with(access.clone(), OperationState::Running),
-            3,
+            4,
         ),
         (
             "history",
             history(&[past(access, "why", "approved", Some(ANSWERED))], &hosts).into_string(),
-            3,
+            4,
         ),
     ] {
         assert!(!page.contains("<script>"), "{name}: {page}");

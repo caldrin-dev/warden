@@ -358,6 +358,7 @@ async fn propose(
         method: bytes.method.to_string(),
         path: bytes.path.path().to_owned(),
         action: policy.permission.action.stored(),
+        job: policy.job.clone(),
         digest,
         generation: generation.clone(),
         deployment: workflow.is_some(),

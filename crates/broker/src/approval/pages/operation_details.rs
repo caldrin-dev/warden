@@ -43,11 +43,16 @@ pub(super) fn past_warning(call: &OperationAccess) -> Html {
     }
 }
 
-/// What one call of `action` does, as a line of its own.
-fn does(action: &Action) -> Html {
-    let said = action.words().call;
+/// What one call of `action` does, to `job` if its body names one, as a line of its own.
+fn does(action: &Action, job: Option<&str>) -> Html {
+    let (said, job) = action.does(job);
     let (first, rest) = said.split_at(1);
-    html! { span { (first.to_ascii_uppercase()) (rest) } }
+    html! {
+        span {
+            (first.to_ascii_uppercase()) (rest)
+            @if let Some(job) = job { " " bdi { (job) } }
+        }
+    }
 }
 
 /// The namespace and the region that a call names, unless it is not held to them at all.
@@ -93,15 +98,21 @@ const REGISTRATION: &str = "PUT /v1/jobs";
 /// Characters by which both limits are lower when [`unchecked`] adds its lines to [`target`].
 const UNCHECKED: usize = 8;
 
+/// Characters of the name of an agent or a target. The question has them in large type, where an
+/// `m` or a `w` is about as wide as two others. Neither name has capitals.
+fn asked(name: &str) -> usize {
+    name.len() + name.matches(['m', 'w']).count()
+}
+
 /// Characters of the names above the call, of its agent and what it targets, with the room
 /// that the note of [`unchecked`] takes there.
 fn names(access: &OperationAccess, review: &Review) -> usize {
     let Provider::Nomad { namespace, region } = &access.provider;
     let job = review.job.as_deref().unwrap_or_default();
     let note = unchecked(review.permission.action.reach()).map_or(0, |_| UNCHECKED);
-    let (agent, target) = (review.agent().as_str(), access.target.as_str());
-    let names = [agent, target, namespace, region, job].map(|name| name.chars().count());
-    names.iter().sum::<usize>() + note
+    let question = asked(review.agent().as_str()) + asked(access.target.as_str());
+    let names = [namespace, region, job].map(|name| name.chars().count());
+    question + names.iter().sum::<usize>() + note
 }
 
 /// Whether the names are so long that a pinned decision panel could cover them, or the line
@@ -192,7 +203,7 @@ pub(super) fn access(call: &OperationAccess) -> Html {
         @if shortened.is_some() { "…" }
     };
     html! {
-        (does(&action))
+        (does(&action, call.job.as_deref()))
         (lines(&line, call.deployment))
         @if shortened.is_some() {
             span.detail { "This path is shortened. The details have all of it." }
@@ -231,7 +242,7 @@ fn call(review: &Review) -> Html {
 fn consequences(access: &OperationAccess, review: &Review) -> Html {
     html! {
         div.field.tight {
-            (does(&review.permission.action))
+            (does(&review.permission.action, review.job.as_deref()))
             @if !review.effects.is_empty() { span { bdi { (review.effects) } } }
             span.detail { "Repo " bdi { (access.repository) } }
         }

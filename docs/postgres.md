@@ -179,7 +179,9 @@ PostgreSQL that you made before the upgrade into a new database, as
 [0010_one_approval_path.sql](../crates/broker/postgres/0010_one_approval_path.sql) adds the
 column `listened` to the table `requests`. It records that a client waited for the request, so
 that the broker can cancel the request when nobody waits any more. It also makes each
-[operation of `warden launch`](proxy-operation.md#a-call-is-a-request) an ordinary request:
+[operation of `warden launch`](proxy-operation.md#a-call-is-a-request) an ordinary request,
+whose `body` holds the method, the path without its query, the type of call and the ID of the job
+that it registers or plans, and nothing else of what the agent sends:
 it drops the table `proxy_rules`, with every saved rule for operations, and empties
 `proxy_operations`, whose rows now belong to requests. Each row has the HTTP status that the
 provider answered (`http_status`, empty without an answer) and who or what ended the operation

@@ -6,8 +6,9 @@ ends access does not wait for the log. The
 [security assessment](security-assessment.md) has the risks that moved.
 
 [Launcher request tests](../crates/broker/tests/it/native/nomad/exchange/launch/requests.rs)
-check that nothing of a query, header or body is stored, that one decision wins against a
-closure, denial, expiry or cancellation at the same time, and that an approval is sent once.
+check that nothing of a query, a header or a body is stored except the ID of the job that a
+registration or a plan names, that one decision wins against a closure, denial, expiry or
+cancellation at the same time, and that an approval is sent once.
 [Launcher time tests](../crates/broker/tests/it/native/nomad/exchange/launch/times.rs)
 check that an approval ends after five minutes, and with its launch, its lease or its agent.
 

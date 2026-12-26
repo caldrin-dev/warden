@@ -506,6 +506,7 @@ def check_decisions(browser, origin, check):
                           ("approve-operation-longer-query", True),
                           ("approve-operation-long-names", True),
                           ("approve-operation-long-agent", True),
+                          ("approve-operation-wide-names", True),
                           ("approve-operation-longest-fingerprint", True),
                           ("approve-operation-every-region", True),
                           ("approve-operation-plan", False),

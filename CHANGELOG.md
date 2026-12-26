@@ -37,9 +37,11 @@ and nothing else stops you. In a public repository, such a commit can come from 
   says who or what revoked one, and when. The agent reads the same words, and the
   audit log has the HTTP status.
 - The pages of an operation say in red the worst it can do, and mark one that only reads. The
-  approval page, Pending, Access, History, the notification and the page of a rule say the same
+  approval page, Pending, Access, History and the page of a rule say the same
   about the same call, also what only its query tells: that a stop deletes the job for good or
-  reaches every region, or that a list has a filter. A plan has a warning too, because repeated
+  reaches every region, or that a list has a filter. The notification says what the call does,
+  without the warning. All of them name the job of a registration, which `nomad job run` puts in
+  the body only. A plan has a warning too, because repeated
   plans can confirm a guess of a stored value. The
   approval page then says what the call targets, before the call and the reason, which the agent
   writes, and says so when the call is too long to fit on a small phone.
@@ -88,7 +90,8 @@ and nothing else stops you. In a public repository, such a commit can come from 
   request](docs/proxy-operation.md#a-call-is-a-request). It is listed in Pending and History,
   is approved on the same page as the others, and counts against the same limits. `warden
   status` shows one that waits, and `warden request cancel` withdraws it. Its method, path,
-  namespace, region and type of call are stored with it, and never its query, headers or body. The page of
+  namespace, region and type of call are stored with it, and the ID of the job that it registers or
+  plans. Its query, its headers and the rest of its body never are. The page of
   its own, at `/operation/`, is gone.
 - **Breaking:** upgrade the broker before the CLI. `warden launch` of the new CLI does not work
   with an older broker, and says so. An older CLI works with the new broker as before.
