@@ -62,7 +62,9 @@ the call through.
 default instead of 10, and the operator can choose from one minute to a day. An approval
 link therefore works for longer, but it still approves nothing without the owner's passkey.
 In return, the broker cancels a request two minutes after the last client that waited for it
-with a long poll is gone, so the owner is less likely to approve what nobody waits for. A
+with a long poll is gone, so the owner is less likely to approve what nobody waits for. It ends
+an operation of `warden launch` at once when the launcher says that its tool hung up, and an open
+page then says so and offers no approval any more. A
 request that no client ever waited for that way stays until it expires. Risk 1 names this and
 its rating stays. An agent at the limit on pending requests can wait longer for a free place,
 which holds back only that agent: risk 13 keeps its rating. What remains is in [the threat

@@ -97,14 +97,21 @@ used in time is worth nothing, and the agent has to ask again.
 
 All of this needs a live launch. The launcher renews the launch's lease every five minutes, and
 each renewal lasts 15. When the lease is over nothing of the launch is sent any more, and the
-broker soon cancels its waiting requests, with the reason `the launch ended`, revokes its
+broker soon cancels its waiting requests, with the cause `launch not renewed`, revokes its
 approved calls and cuts those in progress. A lease that is over cannot be renewed.
+
+The tool can have a time limit of its own, shorter than the owner's time to answer. When it
+closes its connection before the call is sent, the launcher tells the broker at once. The call
+then ends as a **caller timeout**: a waiting request can no longer be approved, and an approval
+that was not used is revoked. If the launcher itself dies, the request ends the same way two
+minutes after nothing [waits for it](configuration.md#how-long-a-request-waits). A call that was
+sent stays sent.
 
 A launcher from 0.36.0 or earlier cannot renew. Its calls wait only until its lease ends, at
 most 15 minutes after the launch started.
 
 Only the broker process that holds a call can have it approved. A broker that starts cancels
-every request for a call that still waits, with the reason `the broker restarted`. It revokes
+every request for a call that still waits, with the cause `broker restarted`. It revokes
 every approved call that was not sent and every deployment with steps left, and stops every call
 that was sent and has no answer, whose outcome stays unknown.
 
@@ -144,8 +151,8 @@ say it:
 | Its approval was used and no answer came | Outcome unknown | `error`: it may have been carried out | `consumed`, then `stopped`, `by`, if something ended it |
 | The owner revoked a deployment after its plan was answered, its agent was revoked or the broker restarted | How far it went, and revoked, by whom | `revoked` | `completed` for the plan, then `revoked`, `by` |
 
-`by` is `owner`, `agent`, `launch closed`, `launch not renewed`, `agent revoked` or `broker
-restarted`. A single call whose approval was used never reads as revoked, whatever stopped it. One
+`by` is `owner`, `agent`, `caller timeout`, `launch closed`, `launch not renewed`, `agent revoked`
+or `broker restarted`. A single call whose approval was used never reads as revoked, whatever stopped it. One
 whose time is over ended by that, and nothing that happens later changes its record, except that
 the owner can still revoke one that was not sent. When a deployment is revoked, each step that was
 under way or allowed has an entry of its own.
