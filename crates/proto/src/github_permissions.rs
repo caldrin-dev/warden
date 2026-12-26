@@ -485,6 +485,17 @@ impl PermissionSet {
         self.iter().filter(Permission::is_sensitive)
     }
 
+    /// The sensitive entries by what they allow, `admin` first, then `write`, then `read`,
+    /// and by name within each. A list that is cut off, or longer than a screen, then hides
+    /// only the weakest.
+    #[must_use]
+    pub fn sensitive_strongest_first(&self) -> Vec<Permission> {
+        let mut sensitive: Vec<Permission> = self.sensitive().collect();
+        // Stable, so the name order of `sensitive` holds within a level.
+        sensitive.sort_by_key(|permission| std::cmp::Reverse(permission.level));
+        sensitive
+    }
+
     /// Whether `metadata:read` is all it holds.
     #[must_use]
     pub fn is_only_metadata(&self) -> bool {

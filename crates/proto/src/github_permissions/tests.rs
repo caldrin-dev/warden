@@ -94,6 +94,29 @@ fn sensitive_names_parse() {
 }
 
 #[test]
+fn the_strongest_sensitive_names_come_first() {
+    let parsed = set(
+        "actions_variables:read,contents:write,workflows:write,secrets:read,\
+         environments:write,repository_hooks:admin",
+    );
+    let names: Vec<_> = parsed
+        .sensitive_strongest_first()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "repository_hooks:admin",
+            "environments:write",
+            "workflows:write",
+            "actions_variables:read",
+            "secrets:read",
+        ]
+    );
+}
+
+#[test]
 fn actions_variables_is_known_and_sensitive() {
     for level in ["read", "write"] {
         let permission = permission(&format!("actions_variables:{level}"));

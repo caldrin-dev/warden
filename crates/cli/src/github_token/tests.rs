@@ -57,7 +57,7 @@ fn response(token: &str, expires_at: i64, repository: &str, id: u64) -> GithubTo
     }
 }
 
-/// A token that lost what a push needs is worth a word; one that lost anything else is not.
+/// A token without what a push needs is worth a word; one that lacks anything else is not.
 #[test]
 fn a_token_that_cannot_push_says_why() {
     let mut answer = response(FRESH, NOW + 3600, REPO, 1001);
@@ -66,7 +66,13 @@ fn a_token_that_cannot_push_says_why() {
     assert_eq!(cannot_push(&answer, &repo(REPO)), None);
     answer.lost.push("contents:write".to_owned());
     let hint = cannot_push(&answer, &repo(REPO)).unwrap();
-    for says in [REPO, "will fail", "contents:write", "ask the owner"] {
+    for says in [
+        REPO,
+        "will fail",
+        "GitHub did not give contents:write",
+        "may no longer hold it",
+        "ask the owner",
+    ] {
         assert!(hint.contains(says), "{says}: {hint}");
     }
     assert!(!hint.contains(FRESH), "{hint}");

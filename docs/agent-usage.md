@@ -950,8 +950,8 @@ same syntax as `--permissions`:
 WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push
 ```
 
-If warden prints `a push to <owner/name> will fail: the grant holds contents:write, but the GitHub
-App no longer does`, do not push: ask the owner to give the permission back to the App. Then
+If warden prints `a push to <owner/name> will fail: GitHub did not give contents:write; the GitHub
+App may no longer hold it`, do not push: ask the owner to check the App's permissions. Then
 run `warden github token --repo <owner/name> --fresh >/dev/null` once, as the reduced token can stay
 in the cache for up to an hour. The warning comes with a new token, not with one that the CLI
 serves from its cache.

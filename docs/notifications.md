@@ -14,8 +14,10 @@ permissions](github-app.md#sensitive-permissions) of the request, the session la
 agent stated one (worded as its statement), the goal (truncated to 200 characters,
 with `…` appended when cut) and the approval link. It never contains secrets, or a
 link stated in the request, which a notifier could preview. The sensitive permissions are the first
-line of the message (`Sensitive: administration:write, workflows:write`), up to five by name and
-then the number of others, so that a long title or goal cannot hide them. The approval link opens the passkey approval page, which is
+line of the message (`2 sensitive: workflows:write, secrets:read`), so that a long title or goal
+cannot hide them. They are sorted by what they allow, `admin` first, then `write`, then `read`, and by
+name within each. The line starts with their number when there is more than one, and names up to
+five, then the number of others. The approval link opens the passkey approval page, which is
 only reachable over the tailnet.
 
 warden also tells you a few days before a commit signing or [GitHub token](github-app.md)

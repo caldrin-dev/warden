@@ -228,7 +228,11 @@ fn doorbell_names_sensitive_permissions_first() {
     assert_eq!(naming("checks:read,contents:write"), rest);
     assert_eq!(
         naming("checks:read,secrets:read,workflows:write"),
-        format!("Sensitive: secrets:read, workflows:write\n{rest}")
+        format!("2 sensitive: workflows:write, secrets:read\n{rest}")
+    );
+    assert_eq!(
+        naming("checks:read,workflows:write"),
+        format!("Sensitive: workflows:write\n{rest}")
     );
     assert_eq!(
         naming(
@@ -236,8 +240,8 @@ fn doorbell_names_sensitive_permissions_first() {
              environments:write,repository_hooks:write,secrets:read,workflows:write"
         ),
         format!(
-            "Sensitive: actions_variables:read, administration:write, dependabot_secrets:read, \
-             environments:write, repository_hooks:write and 2 more\n{rest}"
+            "7 sensitive: administration:write, environments:write, repository_hooks:write, \
+             workflows:write, actions_variables:read and 2 more\n{rest}"
         )
     );
 }

@@ -35,6 +35,15 @@ const NOTIFY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Connect timeout for notifier HTTP clients.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// What a list of `count` sensitive permissions starts with, here and on the pages.
+pub(crate) fn sensitive_heading(count: usize) -> String {
+    if count > 1 {
+        format!("{count} sensitive")
+    } else {
+        "Sensitive".to_owned()
+    }
+}
+
 /// A notification asking the owner to approve a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Doorbell {
@@ -47,15 +56,21 @@ pub struct Doorbell {
 }
 
 impl Doorbell {
-    /// This notification with the sensitive permissions of `set` named first in its body.
+    /// This notification with the sensitive permissions of `set` named first in its body,
+    /// the strongest first, after their number when there is more than one.
     /// The title names them last, after the repositories, and a phone cuts it short: how
     /// many repositories a request names is the agent's choice.
     #[must_use]
     pub fn naming_sensitive(mut self, set: &PermissionSet) -> Self {
-        let names: Vec<String> = set.sensitive().map(|p| p.to_string()).collect();
+        let names: Vec<String> = set
+            .sensitive_strongest_first()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
         let shown = names.len().min(SENSITIVE_LIMIT);
         if shown > 0 {
-            let mut line = format!("Sensitive: {}", names[..shown].join(", "));
+            let heading = sensitive_heading(names.len());
+            let mut line = format!("{heading}: {}", names[..shown].join(", "));
             if names.len() > shown {
                 line = format!("{line} and {} more", names.len() - shown);
             }

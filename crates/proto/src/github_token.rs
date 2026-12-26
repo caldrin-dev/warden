@@ -540,9 +540,9 @@ pub struct GithubTokenResponse {
     /// this version does not know is kept as text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<GrantedPermissions>,
-    /// What the grant holds and this token lacks, each as `name:level`, because the App's
-    /// installation no longer holds it. Only the answer to a request that names no
-    /// permissions has any; absent when empty, and from brokers before this field.
+    /// What was asked for and GitHub did not give, each as `name:level`, usually because the
+    /// App's installation no longer holds it. Absent when empty, and from brokers before
+    /// this field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lost: Vec<String>,
 }

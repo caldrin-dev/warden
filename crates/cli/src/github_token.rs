@@ -179,13 +179,14 @@ fn checked_entry(
     Ok(entry)
 }
 
-/// Why a push with the token of `response` fails, when the App lost what a push needs:
-/// GitHub's own answer to it does not say.
+/// Why a push with the token of `response` fails, when GitHub did not give what a push
+/// needs: GitHub's own answer to the push does not say.
 fn cannot_push(response: &GithubTokenResponse, repository: &RepoName) -> Option<String> {
     response.lost.iter().any(|p| p == PUSH).then(|| {
         format!(
-            "a push to {repository} will fail: the grant holds {PUSH}, but the GitHub App no \
-             longer does. Do not retry: ask the owner to give it back to the App on GitHub"
+            "a push to {repository} will fail: GitHub did not give {PUSH}; the GitHub App may \
+             no longer hold it. Do not retry: ask the owner to check the App's permissions on \
+             GitHub"
         )
     })
 }

@@ -265,8 +265,24 @@ pub(super) fn extras_view(extras: &str) -> crate::requests::PendingView {
 /// The longest request an agent can file for a sensitive permission: ten repositories, and
 /// ordinary extras that sort before it. It also ends a grant.
 pub(super) fn sensitive_many_view() -> crate::requests::PendingView {
-    let mut view =
-        extras_view("actions:read,checks:read,deployments:write,packages:write,workflows:write");
+    over_ten_repositories(
+        "actions:read,checks:read,deployments:write,packages:write,workflows:write",
+    )
+}
+
+/// [`sensitive_many_view`] with ten sensitive permissions, those that sort first by name
+/// among the weakest.
+pub(super) fn sensitive_ten_view() -> crate::requests::PendingView {
+    over_ten_repositories(
+        "actions_variables:read,administration:write,dependabot_secrets:read,\
+         environments:write,organization_events:read,organization_plan:read,\
+         organization_projects:admin,repository_hooks:write,secrets:write,workflows:write",
+    )
+}
+
+/// A request for `extras` on ten repositories that also ends a grant.
+fn over_ten_repositories(extras: &str) -> crate::requests::PendingView {
+    let mut view = extras_view(extras);
     let repositories: Vec<_> = (0..10)
         .map(|n| scoped(2001 + n, &format!("example-owner/service-{n}"), None))
         .collect();
@@ -280,9 +296,8 @@ pub(super) fn sensitive_many_view() -> crate::requests::PendingView {
     view
 }
 
-/// The review of the rule that approves [`sensitive_many_view`] from now on.
-pub(super) fn sensitive_many_review() -> Html {
-    let view = sensitive_many_view();
+/// The review of the rule that approves `view` from now on.
+pub(super) fn review_of(view: &crate::requests::PendingView) -> Html {
     let github = view.github.as_ref().unwrap();
     let Access::GithubToken(asked) = &view.request.access else {
         panic!("expected a GitHub request");
@@ -295,7 +310,7 @@ pub(super) fn sensitive_many_review() -> Html {
         permissions: github.permissions.full.clone(),
         extras: asked.extra_permissions.clone(),
     });
-    let approval = Some((Window::M30, &view, "example-approval-token"));
+    let approval = Some((Window::M30, view, "example-approval-token"));
     super::super::automatic::review(&plan, "reviewed", "{}", approval)
 }
 
@@ -542,7 +557,18 @@ pub(super) fn github_extras_pages() -> Vec<(&'static str, Html)> {
             "approve-github-token-sensitive-many",
             approve(&sensitive_many_view(), &lnk, NOW),
         ),
-        ("automatic-review-sensitive-many", sensitive_many_review()),
+        (
+            "automatic-review-sensitive-many",
+            review_of(&sensitive_many_view()),
+        ),
+        (
+            "approve-github-token-sensitive-ten",
+            approve(&sensitive_ten_view(), &lnk, NOW),
+        ),
+        (
+            "automatic-review-sensitive-ten",
+            review_of(&sensitive_ten_view()),
+        ),
         (
             "approve-github-token-unknown",
             approve(

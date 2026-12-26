@@ -14,6 +14,7 @@ use warden_broker_proto::{Access, AgentName};
 
 use super::github_also_live::also_live;
 use super::{icon, warning_icon};
+use crate::notify::sensitive_heading;
 use crate::policy::GithubTokenPolicy;
 use crate::requests::{GithubPending, InstallationCheck, PendingView, ReplacedGrant, Resolution};
 
@@ -102,12 +103,12 @@ pub(super) fn permission(permission: &Permission, extras: &[Permission]) -> Html
 /// of a page that gives them. The agent chooses how many repositories, extras and grants
 /// the page lists, so what follows can be longer than the screen.
 pub(super) fn sensitive_line(set: &PermissionSet) -> Html {
-    let sensitive: Vec<Permission> = set.sensitive().collect();
+    let sensitive = set.sensitive_strongest_first();
     html! {
         @if !sensitive.is_empty() {
             p.sensitive-line {
                 (icon(14, "2.4", &warning_icon()))
-                span { "Sensitive: " (listed(sensitive.into_iter(), &[])) }
+                span { (sensitive_heading(sensitive.len())) ": " (listed(sensitive.into_iter(), &[])) }
             }
         }
     }

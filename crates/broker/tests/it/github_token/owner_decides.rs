@@ -182,7 +182,7 @@ async fn the_notification_names_the_sensitive_permissions_first() {
     let bell = broker.capture.next().await;
     assert!(
         bell.message
-            .starts_with("Sensitive: administration:write, workflows:write\n"),
+            .starts_with("2 sensitive: administration:write, workflows:write\n"),
         "{}",
         bell.message
     );

@@ -338,7 +338,8 @@ async fn attempt(
             }
         }
     };
-    // Only a call that names nothing gets a token with less than it was approved.
+    // What was asked for and GitHub did not give, usually because the installation no longer
+    // holds it.
     let lost = permissions.missing_from(&minted.granted);
     let ActiveGithubToken {
         grant_id,

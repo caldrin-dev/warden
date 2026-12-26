@@ -6,8 +6,8 @@ use warden_broker_proto::github_token::GithubTokenAccess;
 use warden_broker_proto::github_token::GrantScope;
 
 use super::github_fixtures::{
-    REPO, extras_view, github_view, grant_with_extras, name, page, resolved, scope_of, scoped,
-    sensitive_many_review, sensitive_many_view,
+    REPO, extras_view, github_view, grant_with_extras, name, page, resolved, review_of, scope_of,
+    scoped, sensitive_many_view, sensitive_ten_view,
 };
 use crate::approval::pages::grants;
 use crate::requests::LinkHosts;
@@ -87,6 +87,41 @@ fn whose_tokens_get_the_extras_is_said_before_what_the_sensitive_ones_allow() {
     assert!(at("Every session of ") < at("Sensitive permissions"));
 }
 
+/// A line longer than a phone's screen hides its end: the weakest are there, and the number
+/// says how many there are in all.
+#[test]
+fn the_red_line_counts_the_sensitive_names_and_puts_the_strongest_first() {
+    let view = sensitive_ten_view();
+    for html in [page(&view), review_of(&view).into_string()] {
+        let line = html
+            .split(r#"<p class="sensitive-line">"#)
+            .nth(1)
+            .and_then(|rest| rest.split("</p>").next())
+            .unwrap_or_else(|| panic!("no red line: {html}"));
+        assert!(line.contains("10 sensitive: "), "{line}");
+        let names: Vec<&str> = line
+            .split(r#"<code class="perm sensitive">"#)
+            .skip(1)
+            .filter_map(|rest| rest.split("</code>").next())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "organization_projects: admin",
+                "administration: write",
+                "environments: write",
+                "repository_hooks: write",
+                "secrets: write",
+                "workflows: write",
+                "actions_variables: read",
+                "dependabot_secrets: read",
+                "organization_events: read",
+                "organization_plan: read",
+            ]
+        );
+    }
+}
+
 /// The agent chooses how many repositories, extras and replaced grants the page lists, so
 /// none of them comes before the red line, on the approval page and the review of a rule.
 #[test]
@@ -94,7 +129,7 @@ fn the_sensitive_names_come_before_all_that_the_agent_can_lengthen() {
     const LINE: &str = r#"<p class="sensitive-line">"#;
     const NAMED: &str = r#"Sensitive: <code class="perm sensitive">workflows: write</code></span>"#;
     let approval = page(&sensitive_many_view());
-    let review = sensitive_many_review().into_string();
+    let review = review_of(&sensitive_many_view()).into_string();
     for (html, order) in [
         (
             &approval,

@@ -41,7 +41,8 @@ if you want one.
   `contents:write`.
 - The approval page and the review of a rule name the sensitive permissions in red directly under
   the heading, before the repositories, and the notification names them in its first line. A long
-  request could push them out of view.
+  request could push them out of view. Both count them when there is more than one, and name
+  `admin` and `write` before `read`.
 - When an agent has an Allow all rule and a Selected only rule for one installation, a request uses
   the one that covers it. A rule for a repository that has reached its end date no longer keeps a
   request from the rule for the whole installation.
