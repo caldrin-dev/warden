@@ -164,19 +164,16 @@ async fn launch_rejects_unregistered_tools_inputs_and_checkouts_before_registeri
 }
 
 #[tokio::test]
-async fn device_or_bearer_profiles_cannot_register_a_launch() {
+async fn ambiguous_or_bearer_profiles_cannot_register_a_launch() {
     let cli = SignedCli::new(&warden_broker::test_keys::random_key(Algorithm::Ed25519));
     let broker = HttpsUpstream::start().await;
     let checkout = setup(&cli, &broker);
-    for device in [true, false] {
-        fs::write(
-            cli.config_path(),
-            format!(
-                "server = '{}'\nagent = 'build-agent'\ndevice = {device}\n",
-                broker.origin()
-            ),
-        )
-        .unwrap();
+    let signed = fs::read_to_string(cli.config_path()).unwrap();
+    for config in [
+        format!("device = true\n{signed}"),
+        format!("server = '{}'\nagent = 'build-agent'\n", broker.origin()),
+    ] {
+        fs::write(cli.config_path(), config).unwrap();
         let output = tokio::process::Command::from(cli.command())
             .current_dir(&checkout)
             .env("WARDEN_AGENT_KEY", format!("wdn_{}", "a".repeat(43)))
@@ -186,6 +183,73 @@ async fn device_or_bearer_profiles_cannot_register_a_launch() {
             .unwrap();
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(broker.received().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn device_launch_uses_serve_and_checks_the_audience_before_dispatch() {
+    for (audience, matches) in [
+        ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true),
+        ("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", false),
+    ] {
+        let cli = SignedCli::new(&warden_broker::test_keys::random_key(Algorithm::Ed25519));
+        let broker = HttpsUpstream::start().await;
+        let checkout = setup(&cli, &broker);
+        fs::write(
+            cli.config_path(),
+            format!(
+                "server = '{}'\nagent = 'build-agent'\ndevice = true\n",
+                broker.origin()
+            ),
+        )
+        .unwrap();
+        broker.script_route(
+            "/v1/info",
+            Scripted::with_body(200, json!({"protocols":[],"audience":audience}).to_string()),
+        );
+        let gate = Gate::new();
+        let end = now() + 300;
+        broker.script_route(
+            "/v1/launch/register",
+            Scripted::with_body(
+                200,
+                json!({"origin":"https://cluster.invalid","end_before":end}).to_string(),
+            )
+            .held_by(&gate),
+        );
+        let mut command = launch_command(&cli, &checkout, Scenario::RepeatedHeaders);
+        command.env_remove("SSH_AUTH_SOCK");
+        let output = command.output();
+        tokio::pin!(output);
+        let registered = tokio::select! {
+            result = &mut output => panic!("registration failed: {:?}",result.unwrap()),
+            req = tokio::time::timeout(HANG,wait_for_registration(&broker))=>req.unwrap(),
+        };
+        let operation = approved(
+            serde_json::from_slice(&registered.body).unwrap(),
+            end,
+            Scenario::RepeatedHeaders,
+        );
+        script_result(&broker, Scenario::RepeatedHeaders, &operation);
+        broker.script_route("/v1/launch/close", Scripted::status(204));
+        gate.open();
+        let result = tokio::time::timeout(HANG, output).await.unwrap().unwrap();
+        assert_eq!(result.status.success(), matches, "{result:?}");
+        let calls = broker.received();
+        assert_eq!(calls[0].path_and_query, "/v1/info");
+        assert!(!calls[0].headers.contains_key("authorization"));
+        let mut routes = vec!["/v1/launch/register", "/v1/launch/create"];
+        if matches {
+            routes.extend(["/v1/launch/status", "/v1/launch/use"]);
+            assert_eq!(result.stdout, b"[]");
+        }
+        routes.push("/v1/launch/close");
+        assert_eq!(calls.len(), 1 + routes.len());
+        for (call, path) in calls[1..].iter().zip(routes) {
+            assert_eq!(call.path_and_query, path);
+            assert_eq!(call.headers["authorization"], "WardenDevice build-agent");
+            assert!(!call.headers.contains_key("warden-signature"));
+        }
     }
 }
 
@@ -289,7 +353,11 @@ async fn exercise(scenario: Scenario) -> (std::process::Output, Vec<String>) {
 async fn wait_for_registration(broker: &HttpsUpstream) -> warden_broker::testkit::Received {
     let mut poll = tokio::time::interval(std::time::Duration::from_millis(5));
     loop {
-        if let Some(first) = broker.received().first() {
+        if let Some(first) = broker
+            .received()
+            .iter()
+            .find(|r| r.path_and_query != "/v1/info")
+        {
             return first.clone();
         }
         poll.tick().await;

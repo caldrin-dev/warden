@@ -187,7 +187,7 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
             read(path, 16384)
         })
         .transpose()?;
-    let broker = Broker::new(&config::load()?, registration, ca.as_deref(), control)?;
+    let broker = Broker::new(&config::load()?, registration, ca.as_deref(), control).await?;
     let mut termination =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;

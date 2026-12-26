@@ -1,5 +1,5 @@
-//! A launcher authenticates exclusively with its enrolled signer. No
-//! device login, bearer fallback, ambient HTTP proxy, redirects or retries.
+//! Use the enrolled device or signer. No bearer fallback, ambient HTTP
+//! proxy, redirects or retries.
 
 use std::time::Duration;
 
@@ -10,12 +10,13 @@ use reqwest::{Client, StatusCode};
 use serde::{Serialize, de::DeserializeOwned};
 use url::Url;
 use warden_broker_proto::{
-    AgentName,
+    AgentName, InfoResponse,
     launch::{
         Close, Create, Deploy, Entry, Execute, Reference, Register, Registered, Reply, Request,
         Status, Transport,
     },
     operation::{self, Operation, Principal},
+    signing::Audience,
 };
 use zeroize::Zeroizing;
 
@@ -27,30 +28,38 @@ mod tests;
 
 const USE_PATH: &str = "/v1/launch/use";
 
+enum Login {
+    Device(Audience),
+    Signed(Box<Signer>),
+}
+
+impl Login {
+    fn audience(&self) -> &Audience {
+        match self {
+            Self::Device(audience) => audience,
+            Self::Signed(signer) => signer.audience(),
+        }
+    }
+}
+
 pub(super) struct Broker {
     http: Client,
     server: Url,
-    signer: Signer,
+    login: Login,
     agent: AgentName,
     controller: Option<Channel>,
     pub(super) registration: Register,
 }
 
 impl Broker {
-    pub(super) fn new(
+    pub(super) async fn new(
         config: &Config,
         registration: Register,
         ca: Option<&[u8]>,
         controller: Option<Channel>,
     ) -> Result<Self> {
-        ensure!(
-            !config.device && config.server.scheme() == "https",
-            "signed launcher over HTTPS required"
-        );
+        ensure!(config.server.scheme() == "https", "launcher requires HTTPS");
         crate::config::check_root_url(&config.server)?;
-        let signer = config
-            .signer()?
-            .context("launcher requires an enrolled signing key")?;
         let mut builder = Client::builder();
         if let Some(pem) = ca {
             builder = builder.tls_certs_only([reqwest::Certificate::from_pem(pem)?]);
@@ -63,10 +72,23 @@ impl Broker {
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30))
             .build()?;
+        let login = if config.device {
+            ensure!(config.ssh_key.is_none(), "ambiguous device authentication");
+            // Device login has no signing profile. Bind this launch to the
+            // audience reported over the same trusted HTTPS transport.
+            let response = http.get(config.server.join("/v1/info")?).send().await?;
+            Login::Device(Self::decode::<InfoResponse>(response).await?.audience)
+        } else {
+            Login::Signed(Box::new(
+                config
+                    .signer()?
+                    .context("launcher requires an enrolled device or signing key")?,
+            ))
+        };
         Ok(Self {
             http,
             server: config.server.clone(),
-            signer,
+            login,
             agent: config.agent.clone(),
             controller,
             registration,
@@ -81,9 +103,26 @@ impl Broker {
         }
     }
 
+    async fn authenticate(
+        &self,
+        mut req: reqwest::RequestBuilder,
+        method: &str,
+        path: &str,
+        body: &[u8],
+    ) -> Result<reqwest::RequestBuilder> {
+        match &self.login {
+            Login::Device(_) => Ok(crate::client::device_request(req, &self.agent)),
+            Login::Signed(signer) => {
+                for (name, value) in signer.sign_request(method, path, body).await? {
+                    req = req.header(name, value);
+                }
+                Ok(req)
+            }
+        }
+    }
+
     async fn post(&self, path: &str, body: &impl Serialize) -> Result<reqwest::Response> {
         let bytes = serde_json::to_vec(body)?;
-        let signed = self.signer.sign_request("POST", path, &bytes).await?;
         let mut req = self
             .http
             .post(self.server.join(path)?)
@@ -93,9 +132,7 @@ impl Broker {
             // delivery. Leave room for a gateway's 305s read deadline.
             req = req.timeout(Duration::from_secs(310));
         }
-        for (name, value) in signed {
-            req = req.header(name, value);
-        }
+        let req = self.authenticate(req, "POST", path, &bytes).await?;
         if path != "/v1/launch/close"
             && let Some(channel) = &self.controller
         {
@@ -114,9 +151,12 @@ impl Broker {
     }
 
     async fn exchange<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize) -> Result<T> {
-        let mut res = self.post(path, body).await?;
+        Self::decode(self.post(path, body).await?).await
+    }
+
+    async fn decode<T: DeserializeOwned>(mut res: reqwest::Response) -> Result<T> {
         ensure!(
-            res.status() == StatusCode::OK,
+            res.status() == StatusCode::OK && !res.headers().contains_key("content-encoding"),
             "broker refused the launch operation"
         );
         let mut bytes = Zeroizing::new(Vec::new());
@@ -187,7 +227,7 @@ impl Broker {
         let op = Operation::parse(&STANDARD.decode(&reference.operation_b64)?, unix_now())?;
         let scope = op.scope();
         ensure!(
-            scope.audience == *self.signer.audience()
+            scope.audience == *self.login.audience()
                 && scope.principal == Principal::Agent(self.agent.clone())
                 && scope.session == self.registration.session
                 && scope.generation == self.registration.generation

@@ -15,6 +15,7 @@ use tokio_rustls::{
     rustls::{ServerConfig, crypto::aws_lc_rs, pki_types::PrivatePkcs8KeyDer},
 };
 use warden_broker::testkit::TestBroker;
+use warden_broker_proto::AgentName;
 use zeroize::Zeroizing;
 
 type Fields = HashMap<String, Zeroizing<String>>;
@@ -24,13 +25,16 @@ struct Relay {
     listener: tokio::task::JoinHandle<()>,
 }
 
-async fn serve(broker: &TestBroker, cli: &SignedCli) -> (std::path::PathBuf, Relay) {
-    let internal = broker
-        .spawn_behind_serve()
-        .await
-        .api
-        .socket_addrs(|| None)
-        .unwrap()[0];
+async fn serve(
+    broker: &TestBroker,
+    cli: &SignedCli,
+    device: Option<&AgentName>,
+) -> (std::path::PathBuf, Relay) {
+    let urls = match device {
+        Some(agent) => broker.spawn_for_device(agent).await,
+        None => broker.spawn_behind_serve().await,
+    };
+    let internal = urls.api.socket_addrs(|| None).unwrap()[0];
     // Exercise the macOS resolver in the real launcher before it spawns Nomad.
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
     let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
@@ -50,10 +54,13 @@ async fn serve(broker: &TestBroker, cli: &SignedCli) -> (std::path::PathBuf, Rel
     let acceptor = TlsAcceptor::from(Arc::new(config));
     let checkout = profile(cli, &origin, cert.cert.pem().as_bytes());
     let config = cli.config_path();
-    let actual = fs::read_to_string(&config).unwrap().replace(
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        broker.state().audience.as_str(),
-    );
+    let actual = match device {
+        Some(agent) => format!("server = '{origin}'\nagent = '{agent}'\ndevice = true\n"),
+        None => fs::read_to_string(&config).unwrap().replace(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            broker.state().audience.as_str(),
+        ),
+    };
     fs::write(&config, actual).unwrap();
     let tools = config.parent().unwrap().join("launch.toml");
     let nomad = Path::new(&std::env::var("NOMAD_DARWIN").unwrap())
@@ -91,16 +98,28 @@ async fn serve(broker: &TestBroker, cli: &SignedCli) -> (std::path::PathBuf, Rel
 #[tokio::test]
 #[ignore = "requires the pinned Nomad binaries, uv and Docker on macOS arm64"]
 async fn real_nomad_approval_and_delivery() {
-    disposable(false).await;
+    disposable(Rehearsal::Delivery).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned Nomad binaries, uv and Docker on macOS arm64"]
+async fn real_nomad_approval_with_device_login() {
+    disposable(Rehearsal::Device).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the pinned Nomad binaries, uv and Docker on macOS arm64"]
 async fn real_nomad_approval_and_exec() {
-    disposable(true).await;
+    disposable(Rehearsal::Exec).await;
 }
 
-async fn disposable(exec: bool) {
+enum Rehearsal {
+    Delivery,
+    Device,
+    Exec,
+}
+
+async fn disposable(case: Rehearsal) {
     let mut fixture = Command::new("uv")
         .args([
             "run",
@@ -115,7 +134,7 @@ async fn disposable(exec: bool) {
     let mut output = fixture.stdout.take().unwrap();
     let run = tokio::spawn(async move {
         let fields = read_fields(&mut output).await;
-        rehearse(fields, exec, input, output).await;
+        rehearse(fields, case, input, output).await;
     })
     .await;
     let exit = fixture.wait().await.unwrap();
@@ -133,6 +152,7 @@ async fn read_fields(output: &mut ChildStdout) -> Fields {
 
 struct Launch {
     broker: TestBroker,
+    device: bool,
     cli: SignedCli,
     checkout: std::path::PathBuf,
     auth: warden_broker::testkit::SoftAuthenticator,
@@ -140,6 +160,10 @@ struct Launch {
 
 impl Launch {
     fn command(&self) -> Command {
+        self.launch_command(false)
+    }
+
+    fn launch_command(&self, upfront: bool) -> Command {
         // The in-process test broker may open inherited OS descriptors
         // during DNS resolution. Give the CLI only standard descriptors.
         let template = self.cli.command();
@@ -153,9 +177,14 @@ impl Launch {
         }
         command.args(["-I","-c","import os,sys; os.closerange(3,os.sysconf('SC_OPEN_MAX')); os.execv(sys.argv[1],sys.argv[1:])"])
             .arg(template.get_program()).args(template.get_args())
-            .current_dir(&self.checkout)
-            .args(["launch","--goal","Check deployment in disposable cluster"])
-            .kill_on_drop(true);
+            .current_dir(&self.checkout).kill_on_drop(true);
+        if self.device {
+            command.env_remove("SSH_AUTH_SOCK");
+        }
+        if upfront {
+            command.arg("request");
+        }
+        command.args(["launch", "--goal", "Check deployment in disposable cluster"]);
         command
     }
 
@@ -227,6 +256,29 @@ impl Launch {
         assert_eq!(finished.status, 200);
     }
 
+    async fn upfront(&mut self, jobs: &str) {
+        fs::write(self.checkout.join("jobs.json"),
+            r#"{"transport":"http","method":"GET","path_and_query":"/v1/jobs","headers":[],"body_b64":""}"#).unwrap();
+        let args = [
+            "--operation",
+            "jobs.json",
+            "--",
+            "curl",
+            "-q",
+            "-fsS",
+            "-H",
+            "Accept:",
+            "-H",
+            "User-Agent:",
+            jobs,
+        ];
+        let output = self.check(&args, &[JOBS], false).await;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+            json!([])
+        );
+    }
+
     async fn saved_rule(&mut self, jobs: &str) {
         let args = ["--", "curl", "-q", "-fsS", jobs];
         let child = self
@@ -285,7 +337,7 @@ impl Launch {
         expected: &[&str],
         deny: bool,
     ) -> std::process::Output {
-        let mut command = self.command();
+        let mut command = self.launch_command(args.first() == Some(&"--operation"));
         command.args(args);
         let run = command.output();
         tokio::pin!(run);
@@ -331,20 +383,40 @@ const PLAN: &str = "PUT /v1/job/demo/plan";
 const STOP: [&str; 3] = ["GET /v1/jobs?", "GET /v1/job/demo?", "DELETE /v1/job/demo?"];
 const JOBS: &str = "GET /v1/jobs";
 
-async fn rehearse(fields: Fields, exec: bool, input: ChildStdin, output: ChildStdout) {
+async fn rehearse(fields: Fields, case: Rehearsal, input: ChildStdin, output: ChildStdout) {
     let origin = fields["origin"].as_str().to_owned();
     let broker = TestBroker::new().await;
     broker.clock.follow_system();
-    let cli = SignedCli::new(&broker.enroll_nomad_launcher(fields).await);
+    let (cli, device) = match case {
+        Rehearsal::Device => (
+            // The shared fixture's signer is neither enrolled nor exposed to this CLI.
+            SignedCli::new(&warden_broker::test_keys::random_key(
+                ssh_key::Algorithm::Ed25519,
+            )),
+            Some(broker.enroll_nomad_device(fields).await),
+        ),
+        Rehearsal::Delivery | Rehearsal::Exec => (
+            SignedCli::new(&broker.enroll_nomad_launcher(fields).await),
+            None,
+        ),
+    };
     let auth = broker.enroll_soft_passkey().await;
-    let (checkout, relay) = serve(&broker, &cli).await;
+    let (checkout, relay) = serve(&broker, &cli, device.as_ref()).await;
     let session = Launch {
         broker,
+        device: device.is_some(),
         cli,
         checkout,
         auth,
     };
-    let run = tokio::spawn(exercise(session, origin, exec, input, output)).await;
+    let run = tokio::spawn(exercise(
+        session,
+        origin,
+        matches!(case, Rehearsal::Exec),
+        input,
+        output,
+    ))
+    .await;
     drop(relay.stop);
     relay.listener.await.unwrap();
     run.unwrap();
@@ -427,6 +499,9 @@ async fn exercise(
             .check(&["--", "nomad", "status"], &[JOBS], false)
             .await;
         assert!(String::from_utf8_lossy(&out.stdout).contains("No running jobs"));
+        if session.device {
+            session.upfront(&jobs).await;
+        }
         session.interrupt(&jobs).await;
         session
             .check(&["--", "curl", "-q", "-fsS", &jobs], &[JOBS], true)
