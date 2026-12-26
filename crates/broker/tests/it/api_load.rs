@@ -27,6 +27,8 @@ use warden_broker::testkit::wait::HANG;
 use warden_broker::testkit::{FakeBackend, TestBroker};
 use warden_broker_proto::{AgentName, Window};
 
+use crate::common::still::StillClock;
+
 fn agent(name: &str) -> AgentName {
     AgentName::try_from(name.to_owned()).unwrap()
 }
@@ -116,10 +118,9 @@ async fn a_refused_long_poll_keeps_a_request_that_was_waited_for() {
         .map(|_| waits.try_acquire(&agent("build-agent")).unwrap())
         .collect();
     let mut cancelled = Vec::new();
+    let _still = StillClock::new();
     for sweep in 1..=16 {
-        tokio::time::pause();
         tokio::time::advance(Duration::from_secs(15)).await;
-        tokio::time::resume();
         if sweep == 7 {
             let poll = format!("/v1/requests/{}?wait=30", created.id);
             let resp = broker.api_get(&key, &poll).await;

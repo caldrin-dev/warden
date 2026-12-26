@@ -157,13 +157,13 @@ impl Listening {
             .collect()
     }
 
-    /// The broker can hear clients now. If the last time is too long ago, everyone's quiet
-    /// time begins again.
+    /// The broker can hear clients now. At the first such check, and if the last one is too
+    /// long ago, everyone's quiet time begins again.
     fn checked(&self) {
         let mut all = locked(&self.heard);
         let now = Instant::now();
         let last = all.checked.replace(now);
-        if last.is_some_and(|last| now.duration_since(last) > CHECK_WITHIN) {
+        if last.is_none_or(|last| now.duration_since(last) > CHECK_WITHIN) {
             all.begin_again();
         }
     }
@@ -257,27 +257,44 @@ impl Requests {
 
     /// Cancel the pending requests that somebody listened to and nobody has for
     /// [`UNHEARD_AFTER`]. Returns how many. Call it every few seconds: each call first checks
-    /// that a client could be heard now. That time begins again
-    /// - for those listened to before a start, at the first call after it;
-    /// - for all, when a client could not be heard, or when the last check that found it could
-    ///   is over 45 seconds ago: the sweep was stuck, or the process was suspended.
+    /// that a client could be heard now. That time begins again for all
+    /// - at the first call after a start;
+    /// - when a client could not be heard, or when the last check that found it could is over
+    ///   45 seconds ago: the sweep was stuck, or the process was suspended.
+    ///
+    /// A cancellation that fails is logged and holds up no other. The next call tries it
+    /// again.
     ///
     /// # Errors
-    /// Storage or audit failures.
+    /// Storage failures that leave unknown whether a client could be heard.
     pub async fn cancel_unheard(&self) -> Result<usize, RequestError> {
         // By an unusable clock every signed call is refused.
         if self.clock.usable_now().is_none() {
             self.listening.begin_again();
             return Ok(0);
         }
-        let cancelled = self.cancel_each_unheard().await;
-        if cancelled.is_err() {
+        if let Err(e) = self.check_hearing().await {
             self.listening.begin_again();
+            return Err(e);
         }
-        cancelled
+        let mut cancelled = 0;
+        for id in self.listening.unheard() {
+            let (this, one) = (self.clone(), id.clone());
+            let ended = detached(&self.background, async move {
+                this.cancel_if_unheard(&one).await
+            });
+            match ended.await {
+                Ok(ended) => cancelled += usize::from(ended),
+                Err(e) => {
+                    tracing::error!(id = %id, error = %e, "a request nobody waits for was not cancelled");
+                }
+            }
+        }
+        Ok(cancelled)
     }
 
-    async fn cancel_each_unheard(&self) -> Result<usize, RequestError> {
+    /// Record that a client could be heard now, or fail.
+    async fn check_hearing(&self) -> Result<(), RequestError> {
         // What a long poll needs of the database: to record its nonce and read its request.
         // It changes nothing, and a database that only reads refuses it.
         sqlx::query(
@@ -292,15 +309,7 @@ impl Requests {
             .get_or_try_init(|| self.read_back());
         read_back.await?;
         self.listening.checked();
-        let mut cancelled = 0;
-        for id in self.listening.unheard() {
-            let this = self.clone();
-            let ended = detached(&self.background, async move {
-                this.cancel_if_unheard(&id).await
-            });
-            cancelled += usize::from(ended.await?);
-        }
-        Ok(cancelled)
+        Ok(())
     }
 
     /// Begin the time again for the requests that were listened to before this start.

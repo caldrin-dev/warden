@@ -980,8 +980,9 @@ These were recorded during implementation and are accepted for this release.
     could not hear a client does not count: the two minutes begin again when it starts, and
     after its database did not answer, its clock was unusable, or it was suspended or stuck
     for over 45 seconds. It checks this every 15 seconds, before it cancels anything. While
-    such trouble keeps coming back, a request nobody waits for stays until it expires. An
-    approval and this cancellation cannot both happen.
+    such trouble keeps coming back, a request nobody waits for stays until it expires. A
+    cancellation that fails is logged and tried again at the next check. An approval and this
+    cancellation cannot both happen.
 
     An owner can still approve a request nobody waits for: in those two minutes, or when no
     client ever waited with a long poll, such as a renewal the owner started or a client that

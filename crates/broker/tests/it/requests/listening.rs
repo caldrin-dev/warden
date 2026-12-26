@@ -11,12 +11,18 @@ use warden_broker_proto::{CreatedResponse, Id, RequestStatus, Window};
 use super::{
     START, agent, assertion, create_notified, grant_for, harness, pi_request, row_count, wait_for,
 };
+use crate::common::still::StillClock;
 
-/// Have the time that listening is measured with pass, and no other.
+/// Have the time that listening is measured with pass. Needs a [`StillClock`].
 async fn pass(secs: u64) {
-    tokio::time::pause();
     tokio::time::advance(Duration::from_secs(secs)).await;
-    tokio::time::resume();
+}
+
+/// Stop the clock and make the first check, as the sweep does when the server starts.
+async fn start_sweeping(requests: &Requests) -> StillClock {
+    let still = StillClock::new();
+    assert_eq!(requests.cancel_unheard().await.unwrap(), 0);
+    still
 }
 
 /// Have that time pass while the sweep runs every 15 seconds, as in the server. Returns how
@@ -84,6 +90,7 @@ async fn ends_when_the_last_listener_leaves() {
     const WHY: &str = "the agent stopped waiting";
     let (broker, created, token) = pending().await;
     let requests = &broker.state().requests;
+    let _still = start_sweeping(requests).await;
     let first = requests.listen(&created.id).await;
     let second = requests.listen(&created.id).await;
     drop(first);
@@ -147,6 +154,7 @@ async fn only_a_listener_keeps_a_request_that_was_listened_to() {
     for (case, steps, expected) in cases {
         let (broker, created, _) = pending().await;
         let requests = &broker.state().requests;
+        let _still = start_sweeping(requests).await;
         for step in steps {
             match step {
                 ListenAndLeave => drop(requests.listen(&created.id).await),
@@ -189,6 +197,7 @@ async fn time_in_which_no_client_could_be_heard_is_not_silence() {
                 .await
                 .unwrap();
         };
+        let _still = StillClock::new();
         drop(requests.listen(&created.id).await);
         assert_eq!(requests.cancel_unheard().await.unwrap(), 0);
         let now = broker.clock.now();
@@ -232,10 +241,58 @@ async fn a_wait_that_cannot_be_recorded_counts_all_the_same() {
     .execute(&broker.state().pool)
     .await
     .unwrap();
+    let _still = start_sweeping(requests).await;
     let listening = requests.listen(&created.id).await;
     assert_eq!(pass_sweeping(requests, 135).await, 0);
     drop(listening);
     assert_eq!(pass_sweeping(requests, 120).await, 1);
+}
+
+/// The process stood still before it could make its first check.
+#[tokio::test]
+async fn time_before_the_first_check_is_not_silence() {
+    let (broker, created, _) = pending().await;
+    let requests = &broker.state().requests;
+    let _still = StillClock::new();
+    drop(requests.listen(&created.id).await);
+    pass(121).await;
+    assert_eq!(requests.cancel_unheard().await.unwrap(), 0);
+    assert_eq!(pass_sweeping(requests, 120).await, 1);
+}
+
+/// It neither holds up the others nor gives them, or itself, more time.
+#[tokio::test]
+async fn a_cancellation_that_fails_is_tried_again_at_the_next_check() {
+    let (broker, _, _) = pending().await;
+    broker.add_agent("other").await;
+    let request = TestBroker::pi_request("read the disk usage", Window::M15);
+    broker.create_request("other", request).await;
+    let pool = &broker.state().pool;
+    // Whichever is cancelled first is refused, once: a sequence is not rolled back.
+    sqlx::raw_sql(
+        "CREATE SEQUENCE cancellations;
+         CREATE FUNCTION refuse_first() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF nextval('cancellations') = 1 THEN RAISE EXCEPTION 'refused'; END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER refuse BEFORE UPDATE ON requests
+         FOR EACH ROW WHEN (NEW.status = 'cancelled') EXECUTE FUNCTION refuse_first()",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let requests = &broker.state().requests;
+    let _still = start_sweeping(requests).await;
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM requests")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    for id in ids {
+        drop(requests.listen(&id.parse().unwrap()).await);
+    }
+    assert_eq!(pass_sweeping(requests, 120).await, 1);
+    assert_eq!(requests.cancel_unheard().await.unwrap(), 1);
 }
 
 /// As when a client's connection is lost: its call is dropped halfway.
@@ -291,12 +348,15 @@ async fn restart_begins_the_period_again() {
     broker.add_agent("other").await;
     let request = TestBroker::pi_request("read the disk usage", Window::M15);
     let (never_listened, _) = broker.create_request("other", request).await;
+    let still = StillClock::new();
     pass(121).await;
+    // A restart waits on timers, which a clock that stands still would not end.
+    drop(still);
     let broker = broker.restart().await;
     drop(listening);
 
     let requests = &broker.state().requests;
-    assert_eq!(requests.cancel_unheard().await.unwrap(), 0);
+    let _still = start_sweeping(requests).await;
     assert_eq!(pass_sweeping(requests, 110).await, 0);
     assert_eq!(pass_sweeping(requests, 10).await, 1);
     assert_eq!(
