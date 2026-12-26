@@ -92,6 +92,7 @@ fn reused(row: &PgRow) -> Result<CreatedResponse, RequestError> {
         fingerprint: parse(row, "fingerprint")?,
         created: Some(false),
         automatic: Some(AutomaticApproval::Reused),
+        expires_at: None,
     })
 }
 
@@ -221,6 +222,7 @@ impl Requests {
             fingerprint: fp,
             created: Some(true),
             automatic: Some(AutomaticApproval::Granted),
+            expires_at: None,
         };
         self.store_read(read, &response, &grant, duration, events)
             .await?;

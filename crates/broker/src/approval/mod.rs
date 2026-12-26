@@ -30,7 +30,7 @@ use crate::requests::{
 
 pub(crate) use self::decision::api_scope;
 use self::decision::{
-    approve_begin, approve_finish, check_policy, deny, not_approved, revoke_grant,
+    approve_begin, approve_finish, check_policy, deny, not_approved, not_reviewable, revoke_grant,
 };
 use self::passkeys::PasskeyError;
 
@@ -516,9 +516,9 @@ async fn approve_page(
 /// The page behind an approval link whose request could not be read, because of `error`.
 async fn no_page(state: &AppState, token: &str, error: RequestError) -> Response {
     match error {
-        RequestError::NotFound => match state.requests.is_cancelled(token).await {
-            Ok(true) => (StatusCode::NOT_FOUND, pages::cancelled()).into_response(),
-            Ok(false) => (StatusCode::NOT_FOUND, pages::not_pending()).into_response(),
+        RequestError::NotFound => match state.requests.cancellation(token).await {
+            Ok(Some(how)) => (StatusCode::NOT_FOUND, pages::cancelled(&how)).into_response(),
+            Ok(None) => (StatusCode::NOT_FOUND, pages::not_pending()).into_response(),
             Err(e) => internal_page("approve page", &e),
         },
         RequestError::Unavailable(detail) => {

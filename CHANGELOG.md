@@ -6,22 +6,79 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `WARDEN_REQUEST_PENDING_SECS` sets [how long a request
+  waits](docs/configuration.md#how-long-a-request-waits), from 60 to 86400 seconds.
+- The answer to `POST /v1/requests` has `expires_at`, when the pending request expires.
+
+### Changed
+
+- **Breaking:** apply migration 0010, which adds a column to `requests`. Without it the broker
+  does not start, and the commands that give access or change it refuse. See
+  [the upgrade steps](docs/upgrading.md#how-long-a-request-waits).
+- A request waits for the owner for 30 minutes by default, not 10.
+- A request ends as `cancelled` two minutes after the last client that waited for it with a long
+  poll is gone, so that the owner does not approve what nobody waits for. The history, the audit
+  log and an open approval page say that the agent stopped waiting. Time in which the broker or
+  its database could not answer does not count. A request that no client ever waited for this way
+  stays until it expires.
+- `warden request`, and the `git` and `gh` helpers that ask for a token, wait until the
+  request's expiry instead of giving up after 11 minutes, and never give up sooner than that.
+  With a broker that sends no expiry they still wait 11 minutes. What they say when they stop,
+  and about a request already pending, gives the broker's expiry.
+- An [automatic approval rule](docs/github-app.md#automatic-approvals) can give grants of more
+  than one hour. The review page warns. The default stays 15 minutes, and the operator's limit
+  on a secret still applies.
+- **Always approve…** on a new request replaces the rule that needs review for the same access.
+
+### Fixed
+
+- **Review and enable** on a rule whose destination changed reads the current destination, lists
+  what changed and saves it with your passkey. Before, the rule kept the old destination and
+  stopped again at the next request. Where the old value was not kept, the page shows the current
+  one: SSH host key fingerprints, or an API's header format, allowed methods and path and pinned
+  CA; for a release, the signing key, tagger, manifest settings and release App ID; for GitHub
+  access, the App and installation IDs. A release rule needs a new request instead, unless only
+  the agent's key changed.
+- The review of an automatic approval rule for an API shows its access as one sentence, not one
+  word per line.
+
+## [0.36.0] - 2026-12-26
+
 **Schedule a stopped upgrade.** The broker keeps no local files any more: its state and
 audit log are in PostgreSQL, and its data volume goes. Back up the database and the volume
 together, then follow the [upgrade
-steps](docs/upgrading.md#the-audit-log-moves-to-postgresql) in order. An earlier release
-cannot use the database afterwards: to go back, restore the backup.
+steps](https://github.com/caldrin-dev/warden/blob/v0.36.0/docs/upgrading.md#the-audit-log-moves-to-postgresql)
+in order. The new release needs migrations 0008 and 0009 and an import of the old log. It
+refuses to run while `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH`, `WARDEN_AUDIENCE_PATH` or
+`WARDEN_RELAY_HOST_KEY_PATH` is set. Set `WARDEN_DEPLOYMENT` and, with the relay on,
+`WARDEN_RELAY_HOST_KEY_FILE` with your existing key. An earlier release cannot use the database
+afterwards: to go back, restore the backup.
 
 **The audit log has no witness outside the database.** A database administrator can rewrite
 all of it, and a restored older copy brings back an older log and access that was ended
-since. warden reports neither. [Export the log](docs/deployment.md#archive-the-audit-log)
+since. warden reports neither. [Export the
+log](https://github.com/caldrin-dev/warden/blob/v0.36.0/docs/deployment.md#archive-the-audit-log)
 regularly to somewhere those administrators cannot change.
+
+### Added
+
+- `warden-server doctor` has two new checks. `audit.access` fails when the server's database
+  role could change or delete an audit entry, or lacks a documented grant on the audit log's
+  tables, and names the statements that repair it. It also fails when the role could create
+  something in the state schema, or a trigger on any table of the state or catalog schema, or
+  owns one of these, because that would run with the rights of the schema's owner. A server
+  that logs in as a superuser or as the schema owner fails it: [give it a role of its
+  own](https://github.com/caldrin-dev/warden/blob/v0.36.0/docs/postgres.md#isolation-and-provisioning).
+  `audit.size` shows how much space the log takes and how many entries it has.
 
 ### Changed
 
 - **Breaking:** the server and `doctor` refuse to run while `WARDEN_DB_PATH`,
   `WARDEN_AUDIT_PATH`, `WARDEN_AUDIENCE_PATH` or `WARDEN_RELAY_HOST_KEY_PATH` is set, and
-  name [what replaces it](docs/configuration.md#settings-that-are-gone).
+  name [what replaces
+  it](https://github.com/caldrin-dev/warden/blob/v0.36.0/docs/configuration.md#settings-that-are-gone).
 - **Breaking:** the image has no `/data` directory and declares no volume, and its user can
   write nothing in it: `/tmp`, `/var/tmp`, `/var/lock` and `/home/nonroot` are read-only too.
   CI refuses an image with a file or directory that its user could write, and
@@ -34,15 +91,16 @@ regularly to somewhere those administrators cannot change.
   log. `passkey remove` needs 0008 only.
 - **Breaking:** once migration 0009 is applied, the database refuses every release up to 0.35.0:
   its server and its commands stop with `relation "broker_identity" does not exist`. To go back,
-  [restore the backup](docs/upgrading.md#going-back-to-0350).
+  [restore the
+  backup](https://github.com/caldrin-dev/warden/blob/v0.36.0/docs/upgrading.md#going-back-to-0350).
 - **Breaking:** `WARDEN_DEPLOYMENT` replaces `WARDEN_DB_PATH` and the marker file: its value
   is that file's content. `warden-server init-database` prints it, and so does the offline
   importer, which has no `--marker` any more.
 - **Breaking:** `WARDEN_RELAY_HOST_KEY_FILE` replaces `WARDEN_RELAY_HOST_KEY_PATH`: a [secret
-  file](docs/configuration.md#the-relays-host-key) that warden only reads, required when the
-  relay is on. It belongs to root or to warden's user. Its mode is 0400, or 0440 for a group:
-  a file that others can read is refused.
-  It may be a symbolic link, as in Kubernetes. Keep your existing key, which is in
+  file](https://github.com/caldrin-dev/warden/blob/v0.36.0/docs/configuration.md#the-relays-host-key)
+  that warden only reads, required when the relay is on. It belongs to root or to warden's user.
+  Its mode is 0400, or 0440 for a group: a file that others can read is refused. It may be a
+  symbolic link, as in Kubernetes. Keep your existing key, which is in
   `/data/relay_host_ed25519` if you never set the old variable: a new one ends the grants that
   are pinned to the old one. warden no longer makes a key: `warden-server relay-key` prints a
   new one and its fingerprint.
@@ -65,7 +123,8 @@ regularly to somewhere those administrators cannot change.
   a note that they did not check the database, and go on. The first import does not need the
   setting.
 - After a database failover, [the old primary must be stopped or cut
-  off](docs/deployment.md#after-a-database-failover): a broker that still reaches it goes on.
+  off](https://github.com/caldrin-dev/warden/blob/v0.36.0/docs/deployment.md#after-a-database-failover):
+  a broker that still reaches it goes on.
 - A change that gives access is committed in one transaction with its audit entries. If
   the log takes no entry, nothing is changed.
 - What a passkey approves, a request, an operation or a rule, is recorded only if that
@@ -89,34 +148,9 @@ regularly to somewhere those administrators cannot change.
 - The server exits with an error when a request, an approval, the periodic sweep or the
   writing of waiting audit entries has made no progress for about 10 minutes, as when one
   connection to the database died silently. Before, that lasted until a restart by hand.
-  Run warden under a [supervisor that starts it again](docs/deployment.md#what-restarts-warden),
+  Run warden under a [supervisor that starts it
+  again](https://github.com/caldrin-dev/warden/blob/v0.36.0/docs/deployment.md#what-restarts-warden),
   as the Compose file and the systemd unit do.
-
-### Added
-
-- `warden-server doctor` has two new checks. `audit.access` fails when the server's database
-  role could change or delete an audit entry, or lacks a documented grant on the audit log's
-  tables, and names the statements that repair it. It also fails when the role could create
-  something in the state schema, or a trigger on any table of the state or catalog schema, or
-  owns one of these, because that would run with the rights of the schema's owner. A server that logs in as a superuser or as the schema owner
-  fails it: [give it a role of its own](docs/postgres.md#isolation-and-provisioning).
-  `audit.size` shows how much space the log takes and how many entries it has.
-- An [automatic approval rule](docs/github-app.md#automatic-approvals) can give grants of more
-  than one hour. The review page warns. The default stays 15 minutes, and the operator's limit
-  on a secret still applies.
-- **Always approve…** on a new request replaces the rule that needs review for the same access.
-
-### Fixed
-
-- **Review and enable** on a rule whose destination changed reads the current destination, lists
-  what changed and saves it with your passkey. Before, the rule kept the old destination and
-  stopped again at the next request. Where the old value was not kept, the page shows the current
-  one: SSH host key fingerprints, or an API's header format, allowed methods and path and pinned
-  CA; for a release, the signing key, tagger, manifest settings and release App ID; for GitHub
-  access, the App and installation IDs. A release rule needs a new request instead, unless only
-  the agent's key changed.
-- The review of an automatic approval rule for an API shows its access as one sentence, not one
-  word per line.
 
 ## [0.35.0] - 2026-12-25
 

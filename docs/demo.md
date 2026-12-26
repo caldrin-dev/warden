@@ -26,7 +26,7 @@ Set `platform` from what `uname -sm` prints: `linux-amd64` (`Linux x86_64`),
 In a first terminal:
 
 ```sh
-version=0.35.0
+version=0.36.0
 publisher=caldrin-dev
 platform=linux-amd64
 base="https://github.com/caldrin-dev/warden/releases/download/v$version"
@@ -73,8 +73,8 @@ Copy each command from the demo's output, which has the real ports and paths.
 
 1. **Enroll a passkey.** Open the printed `http://localhost:<port>/enroll`, keeping
     `localhost`, then enter the printed code and any name. The code lasts 10
-    minutes: restart the demo if it expires. A request (step 2) also expires after
-    10 minutes.
+    minutes: restart the demo if it expires. A request (step 2) expires
+    after 30 minutes, or about two minutes after its command stops waiting.
 
     To avoid saving a real passkey, first add a virtual authenticator in Chrome's
     DevTools (More tools, WebAuthn). It works only in that tab while DevTools is
