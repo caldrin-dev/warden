@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 use warden_broker::audience;
-use warden_broker::testkit::create_database;
+use warden_broker::testkit::{break_audit_log, create_database, repair_audit_log, with_database};
 
 const PUBLIC_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOh0zJ+xlPfFH6uwtZmJ2O9GrkMxjqMwPQTsBVmbbBrE bot@host";
@@ -43,7 +43,6 @@ impl Server {
         Command::new(env!("CARGO_BIN_EXE_warden-server"))
             .args(args)
             .env("WARDEN_DB_PATH", self.path("db.sqlite"))
-            .env("WARDEN_AUDIT_PATH", self.path("audit.log"))
             .env("WARDEN_AUDIENCE_PATH", self.audience_path())
             .output()
             .unwrap()
@@ -75,15 +74,13 @@ fn agent_revoke_works_with_a_broken_audit_log_and_exits_with_an_error() {
     let server = Server::new();
     let added = server.run(&["agent", "add", "build-agent"]);
     assert!(added.status.success(), "{}", text(&added.stderr));
-    let log = server.path("audit.log");
-    let mut bytes = std::fs::read(&log).unwrap();
-    bytes.extend_from_slice(b"not an audit line\n");
-    std::fs::write(&log, &bytes).unwrap();
+    let db = server.path("db.sqlite");
+    with_database(&db, async |pool| break_audit_log(pool).await);
 
     let revoked = server.run(&["agent", "revoke", "build-agent"]);
     let stderr = text(&revoked.stderr);
     assert!(!revoked.status.success(), "{stderr}");
-    assert!(stderr.contains("opening audit log"), "{stderr}");
+    assert!(stderr.contains("the audit log ends at entry 1"), "{stderr}");
     assert!(stderr.contains("is revoked"), "{stderr}");
     assert!(stderr.contains("NOT in the audit log"), "{stderr}");
     // With no server log here, what is missing is printed.
@@ -92,8 +89,7 @@ fn agent_revoke_works_with_a_broken_audit_log_and_exits_with_an_error() {
     assert!(server.agents().contains("revoked@"), "{}", server.agents());
 
     // With the log repaired, verifying it says it is not the whole story.
-    bytes.truncate(bytes.len() - b"not an audit line\n".len());
-    std::fs::write(&log, &bytes).unwrap();
+    with_database(&db, async |pool| repair_audit_log(pool).await);
     let verified = server.run(&["audit", "verify"]);
     assert!(verified.status.success(), "{}", text(&verified.stderr));
     assert!(

@@ -187,6 +187,6 @@ async fn active_for(
 }
 
 /// Every audit entry of type `kind`, oldest first.
-fn entries(broker: &TestBroker, kind: &str) -> Vec<Value> {
-    broker.audit_events(kind)
+async fn entries(broker: &TestBroker, kind: &str) -> Vec<Value> {
+    broker.audit_events(kind).await
 }

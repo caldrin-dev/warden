@@ -1,50 +1,41 @@
 use warden_broker_proto::Id;
 
+use super::file::read_entries;
 use super::*;
 use crate::requests::FAR_FUTURE;
+use crate::store;
 
-/// Pins the exact on-disk format and hash of one line: changing either
+mod dead_connection;
+
+/// Verify the JSON lines `text`.
+fn read(text: &str) -> Result<KnownEntry, AuditError> {
+    read_entries(text.as_bytes(), |_, _| Ok(()))
+}
+
+/// Pins the exact stored format and hash of one line: changing either
 /// breaks verification of every existing log.
 #[test]
 fn canonical_line_golden() {
     let event = AuditEvent::Denied {
         id: Id::try_from("00112233445566778899aabbccddeeff".to_owned()).unwrap(),
     };
-    let (seq, ts) = (1, 1_800_000_000);
-    let hash = compute_hash(
-        GENESIS,
-        &Body {
-            seq,
-            ts,
-            event: &event,
-        },
+    let (json, entry) = encode_line(
+        &KnownEntry::genesis(),
+        &event,
+        1_800_000_000,
+        MAX_LINE_BYTES,
     )
     .unwrap();
-    let line = Line {
-        seq,
-        ts,
-        prev: GENESIS.to_owned(),
-        event,
-        hash,
-    };
-    let json = serde_json::to_string(&line).unwrap();
     assert_eq!(
         json,
         r#"{"seq":1,"ts":1800000000,"prev":"0000000000000000000000000000000000000000000000000000000000000000","event":{"type":"denied","id":"00112233445566778899aabbccddeeff"},"hash":"c6eb8215a82f820edf38173bbbf9328156ba10a3caabedf2713f026a5a726c68"}"#
     );
     // Independently: printf '%s\n%s' <64 zeros> '{"seq":1,"ts":1800000000,"event":{…}}' | shasum -a 256
     assert_eq!(
-        line.hash,
+        entry.hash,
         "c6eb8215a82f820edf38173bbbf9328156ba10a3caabedf2713f026a5a726c68"
     );
-    let mut head = Head::genesis();
-    open::verify_lines(
-        &mut format!("{json}\n").as_bytes(),
-        &mut head,
-        &mut Search::new(None),
-    )
-    .unwrap();
-    assert_eq!((head.seq, head.hash), (1, line.hash));
+    assert_eq!(read(&format!("{json}\n")).unwrap(), entry);
 }
 
 /// A log written by 0.12.0 holds mints with no repository. It must still open,
@@ -54,27 +45,14 @@ fn a_v0_12_0_github_token_minted_line_still_verifies() {
     let event_json = r#"{"type":"github_token_minted","grant_id":"00112233445566778899aabbccddeeff","agent":"build-agent","installation_id":42,"permissions":["contents:write"],"expires_at":1800003600}"#;
     let event: AuditEvent = serde_json::from_str(event_json).unwrap();
     assert_eq!(serde_json::to_string(&event).unwrap(), event_json);
-    let (seq, ts) = (1, 1_800_000_000);
-    let hash = compute_hash(
-        GENESIS,
-        &Body {
-            seq,
-            ts,
-            event: &event,
-        },
+    let (json, entry) = encode_line(
+        &KnownEntry::genesis(),
+        &event,
+        1_800_000_000,
+        MAX_LINE_BYTES,
     )
     .unwrap();
-    let line = Line {
-        seq,
-        ts,
-        prev: GENESIS.to_owned(),
-        event,
-        hash: hash.clone(),
-    };
-    let text = format!("{}\n", serde_json::to_string(&line).unwrap());
-    let mut head = Head::genesis();
-    open::verify_lines(&mut text.as_bytes(), &mut head, &mut Search::new(None)).unwrap();
-    assert_eq!((head.seq, head.hash), (1, hash));
+    assert_eq!(read(&format!("{json}\n")).unwrap(), entry);
 }
 
 #[test]
@@ -87,58 +65,12 @@ fn unknown_fields_are_rejected_on_parse() {
     assert!(serde_json::from_str::<Line>(&line).is_err());
 }
 
-#[tokio::test]
-async fn append_after_write_error_is_poisoned() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("audit.jsonl");
-    std::fs::write(&path, "").unwrap();
-    // A read-only handle makes every write fail without any test hook in production code.
-    let read_only = File::open(&path).unwrap();
-    let log = AuditLog::from_parts(read_only, path.clone(), Head::genesis());
-    let event = || AuditEvent::Denied { id: Id::random() };
-
-    assert!(matches!(log.append(event()).await, Err(AuditError::Io(_))));
-    assert!(matches!(
-        log.append(event()).await,
-        Err(AuditError::Poisoned)
-    ));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
-}
-
 struct At(i64);
 
 impl Clock for At {
     fn now(&self) -> i64 {
         self.0
     }
-}
-
-/// Cutting a torn line and recording that go together: without a date for the
-/// record the file stays as it is, and the log works again with the clock.
-#[tokio::test]
-async fn an_unusable_clock_leaves_a_torn_line_for_later() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("audit.jsonl");
-    let log = AuditLog::open(&path).await.unwrap();
-    let event = || AuditEvent::Denied { id: Id::random() };
-    log.append(event()).await.unwrap();
-    let mut torn = std::fs::read_to_string(&path).unwrap();
-    torn.push_str("{\"seq\":2,");
-    std::fs::write(&path, &torn).unwrap();
-
-    log.set_clock(Arc::new(At(FAR_FUTURE))).await;
-    for _ in 0..2 {
-        let got = log.append(event()).await;
-        assert!(matches!(got, Err(AuditError::Clock)), "{got:?}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), torn);
-    }
-
-    log.set_clock(Arc::new(At(5))).await;
-    log.append(event()).await.unwrap();
-    // The first entry, the record of the cut and the new entry.
-    assert_eq!(verify(&path).unwrap(), 3);
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains("discarded torn tail"), "{text}");
 }
 
 #[test]
@@ -150,96 +82,310 @@ fn an_unusable_clock_dates_no_entry() {
     ));
 }
 
-/// An `Error` event whose line after `head` is exactly `bytes` long,
-/// newline excluded, when written with the current clock.
-fn error_event_of_line_len(head: &Head, bytes: usize) -> AuditEvent {
+async fn log() -> (tempfile::TempDir, PgPool, AuditLog) {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
+    let log = AuditLog::open(&pool).await.unwrap();
+    (dir, pool, log)
+}
+
+fn denied() -> AuditEvent {
+    AuditEvent::Denied { id: Id::random() }
+}
+
+/// The log works again with the clock.
+#[tokio::test]
+async fn an_unusable_clock_adds_no_entry() {
+    let (_dir, pool, log) = log().await;
+    log.append(denied()).await.unwrap();
+    log.set_clock(Arc::new(At(FAR_FUTURE)));
+    for _ in 0..2 {
+        let got = log.append(denied()).await;
+        assert!(matches!(got, Err(AuditError::Clock)), "{got:?}");
+        assert_eq!(verify(&pool).await.unwrap().seq, 1);
+    }
+    log.set_clock(Arc::new(At(5)));
+    log.append(denied()).await.unwrap();
+    assert_eq!(verify(&pool).await.unwrap().seq, 2);
+}
+
+/// An `Error` event whose line after `last`, dated 5, is exactly `bytes` long.
+fn error_event_of_line_len(last: &KnownEntry, bytes: usize) -> AuditEvent {
     let event = |message: String| AuditEvent::Error {
         context: "test".to_owned(),
         message,
     };
-    let line = Line {
-        seq: head.seq + 1,
-        ts: SystemClock.now(),
-        prev: head.hash.clone(),
-        event: event(String::new()),
-        hash: GENESIS.to_owned(),
-    };
-    let empty = serde_json::to_vec(&line).unwrap().len();
-    event("x".repeat(bytes - empty))
+    let (empty, _) = encode_line(last, &event(String::new()), 5, MAX_LINE_BYTES).unwrap();
+    event("x".repeat(bytes - empty.len()))
 }
 
 #[tokio::test]
 async fn an_entry_longer_than_the_log_can_read_back_is_refused_unwritten() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("audit.jsonl");
-    let log = AuditLog::open(&path).await.unwrap();
-    log.append(AuditEvent::Denied { id: Id::random() })
-        .await
-        .unwrap();
-    let before = std::fs::read(&path).unwrap();
-    let head = log.state.lock().await.head.clone();
+    let (_dir, pool, log) = log().await;
+    log.set_clock(Arc::new(At(5)));
+    log.append(denied()).await.unwrap();
+    let before = verify(&pool).await.unwrap();
 
-    let too_long = error_event_of_line_len(&head, MAX_LINE_BYTES + 1);
+    let too_long = error_event_of_line_len(&before, MAX_LINE_BYTES + 1);
     assert!(matches!(
         log.append(too_long).await,
         Err(AuditError::EntryTooLarge { ref kind, bytes, .. })
             if kind == "error" && bytes == MAX_LINE_BYTES + 1
     ));
-    // Not a byte was written, and the log is not poisoned.
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    log.append(AuditEvent::Denied { id: Id::random() })
-        .await
-        .unwrap();
-    assert_eq!(verify(&path).unwrap(), 2);
-    drop(log);
-    AuditLog::open(&path).await.unwrap();
+    // Nothing was written, and the log goes on.
+    assert_eq!(verify(&pool).await.unwrap(), before);
+    log.append(denied()).await.unwrap();
+    assert_eq!(verify(&pool).await.unwrap().seq, 2);
 }
 
-/// A file mounted on its own is still found at its path after the host deleted
-/// it, as the one open: only its link count tells.
-#[test]
-fn a_deleted_file_is_not_the_log_even_if_its_path_still_leads_to_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("audit.jsonl");
-    std::fs::write(&path, "").unwrap();
-    let file = File::open(&path).unwrap();
-    let at_path = file.metadata().unwrap();
-    assert!(is_still_at_path(&file.metadata().unwrap(), &at_path));
-
-    std::fs::remove_file(&path).unwrap();
-    let at_path = file.metadata().unwrap();
-    assert!(!is_still_at_path(&file.metadata().unwrap(), &at_path));
-}
-
+/// The bound is per line, not per log: an entry after one of 16 MiB is read too.
 #[tokio::test]
 async fn an_entry_exactly_as_long_as_the_bound_is_written_and_reads_back() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("audit.jsonl");
-    let log = AuditLog::open(&path).await.unwrap();
-
-    let longest = error_event_of_line_len(&Head::genesis(), MAX_LINE_BYTES);
+    let (dir, pool, log) = log().await;
+    log.set_clock(Arc::new(At(5)));
+    let longest = error_event_of_line_len(&KnownEntry::genesis(), MAX_LINE_BYTES);
     log.append(longest).await.unwrap();
-    assert_eq!(
-        std::fs::metadata(&path).unwrap().len(),
-        len_u64(MAX_LINE_BYTES) + 1
-    );
-    assert_eq!(verify(&path).unwrap(), 1);
-
-    // The bound is per line, not per file: the log is now over 16 MiB, and an
-    // entry after it must still be read and verified. A reader capped at
-    // `MAX_LINE_BYTES` for the whole file would stop after the first line and
-    // succeed without ever seeing the second.
-    log.append(AuditEvent::Denied { id: Id::random() })
+    assert_eq!(verify(&pool).await.unwrap().seq, 1);
+    let stored: i32 = sqlx::query_scalar("SELECT octet_length(line) FROM audit_entries")
+        .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(verify(&path).unwrap(), 2);
-    let expected = log.state.lock().await.head.clone();
-    assert_eq!(expected.seq, 2);
-    drop(log);
-    let reopened = AuditLog::open(&path).await.unwrap();
-    let head = reopened.state.lock().await.head.clone();
-    assert_eq!(
-        (head.seq, head.hash, head.len),
-        (expected.seq, expected.hash, expected.len)
+    assert_eq!(usize::try_from(stored).unwrap(), MAX_LINE_BYTES);
+    log.append(denied()).await.unwrap();
+    let end = verify(&pool).await.unwrap();
+    assert_eq!(end.seq, 2);
+
+    let path = dir.path().join("export.jsonl");
+    let mut out = tokio::fs::File::create(&path).await.unwrap();
+    assert_eq!(export(&pool, &mut out).await.unwrap(), end);
+    assert_eq!(verify_file(&path).unwrap(), end);
+}
+
+/// Something else stored a row that warden could not have written.
+#[tokio::test]
+async fn a_stored_line_over_the_bound_is_refused() {
+    let (_dir, pool, _log) = log().await;
+    sqlx::query("INSERT INTO audit_entries VALUES (1, repeat('a', 64), repeat('x', $1))")
+        .bind(i32::try_from(MAX_LINE_BYTES + 1).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let refused = verify(&pool).await;
+    assert!(
+        matches!(&refused, Err(AuditError::Malformed { line: 1, reason })
+            if reason.starts_with("longer than")),
+        "{refused:?}"
     );
+}
+
+/// What an entry or the clock is refused for is not trouble with the log.
+#[tokio::test]
+async fn only_a_database_that_does_not_take_an_entry_is_reported() {
+    let (_dir, pool, log) = log().await;
+    log.set_max_line(10);
+    log.append(denied()).await.unwrap_err();
+    log.set_max_line(MAX_LINE_BYTES);
+    log.set_clock(Arc::new(At(FAR_FUTURE)));
+    log.append(denied()).await.unwrap_err();
+    log.set_clock(Arc::new(At(5)));
+    log.check_end().await.unwrap();
+
+    let writing = crate::testkit::hold_write_lock(&pool).await;
+    let late = log.append(denied()).await;
+    assert!(matches!(late, Err(AuditError::LockTimeout)), "{late:?}");
+    let found = log.check_end().await;
+    assert!(matches!(found, Err(AuditError::Unwritable(_))), "{found:?}");
+    writing.rollback().await.unwrap();
+    log.check_end().await.unwrap();
+    log.append(denied()).await.unwrap();
+    log.check_end().await.unwrap();
+}
+
+/// Refuse each entry with the `SQLSTATE` `code`, at once or, as in [`hang_inserts`], in its
+/// commit, until [`take_entries`].
+async fn refuse_entries(pool: &PgPool, code: &str, when: &str) {
+    let sql = format!(
+        "CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'refused by the test' USING ERRCODE = '{code}'; END $$;
+         CREATE CONSTRAINT TRIGGER refuse AFTER INSERT ON audit_entries {when}
+             FOR EACH ROW EXECUTE FUNCTION refuse()"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn take_entries(pool: &PgPool) {
+    sqlx::raw_sql("DROP TRIGGER refuse ON audit_entries")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// What an entry that is rolled back cannot show to be over: a lack of resources, such as a
+/// full disk, and what went wrong in a commit.
+#[tokio::test]
+async fn only_an_entry_ends_what_a_rolled_back_one_does_not_meet() {
+    for (code, when) in [
+        ("53100", ""),
+        ("53400", ""),
+        ("42501", "DEFERRABLE INITIALLY DEFERRED"),
+    ] {
+        let (_dir, pool, log) = log().await;
+        refuse_entries(&pool, code, when).await;
+        log.append(denied()).await.unwrap_err();
+        take_entries(&pool).await;
+        // Another failure since then says nothing of the first.
+        refuse_entries(&pool, "42501", "").await;
+        log.append(denied()).await.unwrap_err();
+        take_entries(&pool).await;
+        for _ in 0..2 {
+            let found = log.check_end().await;
+            assert!(
+                matches!(found, Err(AuditError::Unwritable(_))),
+                "{code}: {found:?}"
+            );
+        }
+        log.append(denied()).await.unwrap();
+        log.check_end().await.unwrap();
+        assert_eq!(verify(&pool).await.unwrap().seq, 1);
+    }
+}
+
+/// The disk may fill up after the entry that failed.
+#[tokio::test]
+async fn a_full_disk_that_only_the_check_meets_is_over_with_an_entry_too() {
+    let (_dir, pool, log) = log().await;
+    for code in ["42501", "53100"] {
+        refuse_entries(&pool, code, "").await;
+        if code == "42501" {
+            log.append(denied()).await.unwrap_err();
+        }
+        log.check_end().await.unwrap_err();
+        take_entries(&pool).await;
+    }
+    log.check_end().await.unwrap_err();
+    log.append(denied()).await.unwrap();
+    log.check_end().await.unwrap();
+}
+
+/// Far less than the hour that a statement hangs for here.
+const SHORT_STATEMENT: Duration = Duration::from_millis(300);
+
+/// Make each insert of an entry hang, at once or, with `DEFERRABLE INITIALLY DEFERRED` as
+/// `when`, in its commit.
+async fn hang_inserts(pool: &PgPool, when: &str) {
+    let sql = format!(
+        "CREATE FUNCTION hang() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN PERFORM pg_sleep(3600); RETURN NULL; END $$;
+         CREATE CONSTRAINT TRIGGER hang AFTER INSERT ON audit_entries {when}
+             FOR EACH ROW EXECUTE FUNCTION hang()"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// End the sessions that hold the write lock, as a hung one does, and let inserts through.
+async fn end_the_hang(pool: &PgPool) {
+    let sql = "SELECT pg_terminate_backend(pid) FROM pg_locks, \
+               (SELECT hashtextextended(current_schema(), 0) AS key) AS k \
+               WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+               AND ((classid::bigint << 32) | objid::bigint) = k.key";
+    for sql in [sql, "DROP TRIGGER hang ON audit_entries"] {
+        sqlx::raw_sql(sql).execute(pool).await.unwrap();
+    }
+}
+
+async fn in_time<T>(work: impl Future<Output = T>) -> T {
+    crate::test_wait::within_hang("the database giving up", work).await
+}
+
+/// One statement or commit that hangs must not hold back every later entry.
+#[tokio::test]
+async fn an_append_that_hangs_gives_up_and_the_log_goes_on() {
+    for (when, is_expected) in [
+        (
+            "",
+            (|e| matches!(e, AuditError::Database(_))) as fn(&AuditError) -> bool,
+        ),
+        // Whether the commit was made is not known.
+        ("DEFERRABLE INITIALLY DEFERRED", |e| {
+            matches!(e, AuditError::Late)
+        }),
+    ] {
+        let (_dir, pool, log) = log().await;
+        log.append(denied()).await.unwrap();
+        hang_inserts(&pool, when).await;
+        log.set_statement_wait(SHORT_STATEMENT);
+        let hung = in_time(log.append(denied())).await.unwrap_err();
+        assert!(is_expected(&hung), "{when}: {hung:?}");
+        let found = log.check_end().await;
+        assert!(matches!(found, Err(AuditError::Unwritable(_))), "{found:?}");
+
+        log.set_statement_wait(STATEMENT_WAIT);
+        end_the_hang(&pool).await;
+        log.append(denied()).await.unwrap();
+        log.check_end().await.unwrap();
+        assert_eq!(verify(&pool).await.unwrap().seq, 2);
+    }
+}
+
+/// The short reads of a check give up too, but not the one of the whole log, which takes
+/// as long as the log is.
+#[tokio::test]
+async fn a_check_gives_up_on_a_short_read_and_not_on_a_long_log() {
+    let (_dir, pool, log) = log().await;
+    for _ in 0..3 {
+        log.append(denied()).await.unwrap();
+    }
+    log.set_statement_wait(SHORT_STATEMENT);
+    let mut busy = pool.begin().await.unwrap();
+    sqlx::raw_sql("LOCK TABLE audit_head IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+    for late in [in_time(log.check()).await, in_time(log.check_end()).await] {
+        assert!(matches!(late, Err(AuditError::Database(_))), "{late:?}");
+    }
+    busy.rollback().await.unwrap();
+
+    // Each row takes as long as a whole statement may.
+    sqlx::raw_sql(
+        "ALTER TABLE audit_entries RENAME TO entries;
+         CREATE VIEW audit_entries AS SELECT seq, hash, line FROM entries
+             WHERE pg_sleep(0.3) IS NOT NULL",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    in_time(log.check()).await.unwrap();
+}
+
+/// A log of 5,000 entries is over 100 times what a `BufReader` holds, so lines straddle
+/// its refills many times over.
+#[test]
+fn a_file_is_read_whole_and_a_line_over_the_bound_refused() {
+    const ENTRIES: u64 = 5_000;
+    let mut text = String::new();
+    let mut last = KnownEntry::genesis();
+    for _ in 0..ENTRIES {
+        let (line, next) = encode_line(&last, &denied(), 5, MAX_LINE_BYTES).unwrap();
+        text.push_str(&line);
+        text.push('\n');
+        last = next;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.jsonl");
+    std::fs::write(&path, &text).unwrap();
+    assert_eq!(verify_file(&path).unwrap(), last);
+
+    text.push_str(&"x".repeat(MAX_LINE_BYTES + 1));
+    text.push('\n');
+    assert!(matches!(
+        read(&text),
+        Err(AuditError::Malformed { line, .. }) if line == ENTRIES + 1
+    ));
 }

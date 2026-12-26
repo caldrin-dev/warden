@@ -1,7 +1,6 @@
 //! What is under way when the broker stops is finished first, within a time limit: a
 //! notice to the owner, and a proxied call whose agent has left.
 
-use std::fs::File;
 use std::future::poll_fn;
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -47,7 +46,6 @@ impl Server {
             // Only `cargo llvm-cov` sets this: without it, this process reports no coverage.
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
             .env("WARDEN_DB_PATH", dir.join("warden.db"))
-            .env("WARDEN_AUDIT_PATH", dir.join("audit.jsonl"))
             .env("WARDEN_AUDIENCE_PATH", dir.join("audience"))
             .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
             .env("WARDEN_OWNER_LOGIN", "alice@example.com")
@@ -138,7 +136,7 @@ async fn stopped_while_telling_the_owner() -> bool {
 
     let ntfy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let url = format!("http://{}/warden", ntfy.local_addr().unwrap());
-    let mut server = Server::spawn(broker.audit_path().parent().unwrap(), &url);
+    let mut server = Server::spawn(broker.directory(), &url);
     let mut held = notified(&ntfy).await;
 
     server.terminate();
@@ -157,7 +155,7 @@ async fn stopped_while_telling_the_owner() -> bool {
     }
     answered.unwrap();
     assert!(log.contains(finishing), "{log}");
-    let told = audit_events(broker.audit_path(), "github_token_renewal_notified");
+    let told = audit_events(&broker.state().pool, "github_token_renewal_notified").await;
     assert_eq!(told.len(), 1, "{log}");
     true
 }
@@ -203,12 +201,14 @@ async fn tells_of_the_cut_publish(
     told.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
         .await
         .unwrap();
-    let recorded = |kind| audit_events(broker.audit_path(), kind);
-    until("the notice in the audit log", || {
-        !recorded("release_publish_unconfirmed_notified").is_empty()
-    })
+
+    warden_broker::testkit::wait_for_audit_kind(
+        &broker.state().pool,
+        "release_publish_unconfirmed_notified",
+        1,
+    )
     .await;
-    let outcome = recorded("release_publish_unconfirmed");
+    let outcome = audit_events(&broker.state().pool, "release_publish_unconfirmed").await;
     assert_eq!(outcome.len(), 1);
     assert_eq!(outcome[0]["grant_id"], grant.as_str());
     assert_eq!(outcome[0]["agent"], "bot");
@@ -223,7 +223,7 @@ async fn tells_of_the_cut_publish(
 #[tokio::test]
 async fn a_started_server_tells_the_owner_of_a_publish_that_was_cut() {
     let (broker, grant) = with_a_cut_publish().await;
-    let dir = broker.audit_path().parent().unwrap();
+    let dir = broker.directory();
     let ntfy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let url = format!("http://{}/warden", ntfy.local_addr().unwrap());
     let mut killed = Server::spawn(dir, &url);
@@ -238,7 +238,7 @@ async fn a_started_server_tells_the_owner_of_a_publish_that_was_cut() {
 #[tokio::test]
 async fn a_server_that_cannot_start_does_not_report_a_cut_publish() {
     let (broker, grant) = with_a_cut_publish().await;
-    let dir = broker.audit_path().parent().unwrap();
+    let dir = broker.directory();
     let ntfy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let url = format!("http://{}/warden", ntfy.local_addr().unwrap());
     let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -329,7 +329,7 @@ async fn a_stop_waits_for_the_audit_entry_of_a_revocation() {
     }
     drop(stall);
     within_hang("the stop", stopping).await;
-    assert_eq!(broker.audit_events("grant_revoked").len(), 1);
+    assert_eq!(broker.audit_events("grant_revoked").await.len(), 1);
     assert_eq!(requests.unwritten_entry_count().await.unwrap(), 0);
 }
 
@@ -337,15 +337,15 @@ async fn a_stop_waits_for_the_audit_entry_of_a_revocation() {
 async fn a_stop_waits_for_an_audit_entry_nobody_waits_for() {
     let broker = TestBroker::new().await;
     let state = broker.state();
-    state.audit.set_lock_wait(HANG).await;
-    // Another writer has the log's lock, so the entry is on its way for now.
-    let log = File::open(broker.audit_path()).unwrap();
-    log.lock().unwrap();
+
+    // Another writer has the write lock, so the entry is on its way for now.
+    let writing = warden_broker::testkit::hold_write_lock(&state.pool).await;
+
     let id = Id::random();
     {
         let mut appending = pin!(state.audit.append(AuditEvent::Denied { id }));
         let first = poll_fn(|cx| Poll::Ready(appending.as_mut().poll(cx))).await;
-        assert!(first.is_pending(), "the log is locked");
+        assert!(first.is_pending(), "the write lock is held");
     }
 
     let mut stopping = pin!(state.requests.finish_at_shutdown(Instant::now() + HANG));
@@ -354,9 +354,9 @@ async fn a_stop_waits_for_an_audit_entry_nobody_waits_for() {
         () = &mut stopping => panic!("it did not wait for the entry"),
         () = tokio::task::yield_now() => {}
     }
-    log.unlock().unwrap();
+    writing.rollback().await.unwrap();
     within_hang("the stop", stopping).await;
-    assert_eq!(broker.audit_events("denied").len(), 1);
+    assert_eq!(broker.audit_events("denied").await.len(), 1);
 }
 
 /// A broker with a proxied call that the upstream holds until the gate opens, and whose
@@ -402,7 +402,7 @@ async fn a_stop_finishes_a_proxied_call_whose_agent_left() {
         async { gate.open() }
     );
     // Without waiting for it: the process would be gone.
-    assert_eq!(broker.audit_events("proxy_call").len(), 1);
+    assert_eq!(broker.audit_events("proxy_call").await.len(), 1);
 }
 
 #[tokio::test]
@@ -415,6 +415,6 @@ async fn a_call_that_does_not_end_cannot_outlast_the_time_allowed() {
         Instant::now() >= deadline,
         "it waits for the call until then"
     );
-    assert_eq!(broker.audit_events("proxy_call_started").len(), 1);
-    assert_eq!(broker.audit_events("proxy_call").len(), 0);
+    assert_eq!(broker.audit_events("proxy_call_started").await.len(), 1);
+    assert_eq!(broker.audit_events("proxy_call").await.len(), 0);
 }

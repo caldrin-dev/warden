@@ -33,13 +33,31 @@ pub async fn new_database(path: &Path) -> PgPool {
 /// # Panics
 /// As for [`new_database`].
 pub fn create_database(path: &Path) {
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("start a runtime")
-                .block_on(async { new_database(path).await.close().await });
-        });
-    });
+    on_own_runtime(async || new_database(path).await.close().await);
+}
+
+/// Run `work` on the database at `path`, made if it is not there. Like
+/// [`create_database`], it needs no runtime, and it may be called from inside one.
+///
+/// # Panics
+/// If the database cannot be opened, or `work` panics.
+pub fn with_database<T: Send>(path: &Path, work: impl AsyncFnOnce(&PgPool) -> T + Send) -> T {
+    on_own_runtime(async || {
+        let pool = crate::store::open(path).await.expect("open test database");
+        let done = work(&pool).await;
+        pool.close().await;
+        done
+    })
+}
+
+/// Run `work` on a thread and a runtime of its own.
+fn on_own_runtime<T: Send>(work: impl AsyncFnOnce() -> T + Send) -> T {
+    let run = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("start a runtime")
+            .block_on(work())
+    };
+    std::thread::scope(|scope| scope.spawn(run).join().expect("work on a test database"))
 }

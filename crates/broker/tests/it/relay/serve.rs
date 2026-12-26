@@ -69,7 +69,6 @@ impl Server {
             .envs(warden_broker::testkit::postgres_env())
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
             .env("WARDEN_DB_PATH", dir.join("warden.db"))
-            .env("WARDEN_AUDIT_PATH", dir.join("audit.jsonl"))
             .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
             .env("WARDEN_OWNER_LOGIN", "alice@example.com")
             .env("WARDEN_SECRET_BACKEND", "local")

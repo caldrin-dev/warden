@@ -133,8 +133,10 @@ async fn enable_review(
         )
         .await;
     assert_eq!(finish.status, StatusCode::OK, "{}", finish.body);
-    serde_json::from_value(broker.audit_events("automatic_rule_enabled")[0]["rule_id"].clone())
-        .unwrap()
+    serde_json::from_value(
+        broker.audit_events("automatic_rule_enabled").await[0]["rule_id"].clone(),
+    )
+    .unwrap()
 }
 
 #[tokio::test]
@@ -443,7 +445,7 @@ async fn automatic_rule_reuses_live_grants_and_survives_revoke_expiry_and_restar
     let grant = granted(&broker, &decisions[0].id).await;
     assert_eq!(grant, granted(&broker, &decisions[1].id).await);
     assert_eq!(grant.not_after, broker.clock.now() + 900);
-    assert_eq!(broker.audit_events("notified"), [] as [Value; 0]);
+    assert_eq!(broker.audit_events("notified").await, [] as [Value; 0]);
     broker.clock.advance(700);
     broker.state().requests.notify_ending_grants().await;
     assert_eq!(broker.capture.rung().len(), 0);
@@ -519,7 +521,7 @@ async fn request_and_rule_share_one_bound_approval() {
     assert_eq!(finish.status, StatusCode::OK, "{}", finish.body);
     let grant = granted(&broker, &created.id).await;
     assert_eq!(grant.not_after - grant.not_before, 900);
-    assert_eq!(broker.audit_events("automatic_rule_enabled").len(), 1);
+    assert_eq!(broker.audit_events("automatic_rule_enabled").await.len(), 1);
 }
 
 /// The grant to end is revoked once the approval is recorded, so what the
@@ -601,9 +603,8 @@ async fn enabling_a_rule_for_an_agent_revoked_meanwhile_says_so() {
 async fn automatic_approval_cannot_issue_a_grant_without_its_audit_entry() {
     let (broker, upstream, key) = start().await;
     enable(&broker, &upstream).await;
-    let audited = std::fs::read(broker.audit_path()).unwrap();
-    let corrupt = [audited.as_slice(), b"not an audit entry\n"].concat();
-    std::fs::write(broker.audit_path(), corrupt).unwrap();
+    warden_broker::testkit::break_audit_log(&broker.state().pool).await;
+
     resolved(&broker, &upstream, 1001);
     let request = TestBroker::github_token_request("Push the fix", Window::M15, &[REPO]);
     let response = create(&broker, &key, &request).await;
@@ -614,7 +615,7 @@ async fn automatic_approval_cannot_issue_a_grant_without_its_audit_entry() {
         response.body
     );
     assert!(active_for(&broker, AGENT, REPO).await.is_none());
-    std::fs::write(broker.audit_path(), audited).unwrap();
+    warden_broker::testkit::repair_audit_log(&broker.state().pool).await;
     resolved(&broker, &upstream, 1001);
     let retry = parsed(&create(&broker, &key, &request).await);
     assert_eq!(retry.automatic, Some(AutomaticApproval::Granted));
@@ -753,7 +754,7 @@ async fn automatic_rule_for_a_set_requires_the_whole_set() {
         .await;
     assert_eq!(finish.status, StatusCode::OK, "{}", finish.body);
     let grant = granted(&broker, &first.id).await;
-    assert_eq!(broker.audit_events("automatic_rule_enabled").len(), 1);
+    assert_eq!(broker.audit_events("automatic_rule_enabled").await.len(), 1);
     broker.clock.advance(grant.not_after - broker.clock.now());
     resolve();
     let again = TestBroker::github_token_request_with_extras(

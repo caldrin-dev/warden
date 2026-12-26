@@ -8,7 +8,7 @@ use serde_json::json;
 use ssh_key::Algorithm;
 use warden_broker::approval::passkeys::PasskeyError;
 use warden_broker::requests::{self, Clock as _, FAR_FUTURE};
-use warden_broker::testkit::wait::within_hang;
+
 use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::{AgentName, CreateRequest, Id, RequestStatus, Window};
 
@@ -144,25 +144,18 @@ async fn access_ends_on_a_refused_log_an_unusable_clock_and_both() {
         let (denied, _) = broker.create_request("bot", signing()).await;
         let (cancelled, _) = broker.create_request("bot", ssh()).await;
         // The last entries the broker writes on its own.
-        let notified = || {
-            broker
-                .audit_types()
-                .iter()
-                .filter(|t| *t == "notified")
-                .count()
-        };
-        within_hang("every notification recorded", async {
-            while notified() < 3 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
-        let whole = std::fs::read_to_string(broker.audit_path()).unwrap();
-        let last = whole.lines().last().unwrap();
-        let cut = whole.strip_suffix(&format!("{last}\n")).unwrap();
+
+        broker.wait_for_audit_kind("notified", 3).await;
+        let whole = warden_broker::testkit::audit_text(&broker.state().pool).await;
+
         let now = broker.clock.now();
         if log_refused {
-            std::fs::write(broker.audit_path(), cut).unwrap();
+            sqlx::query(
+                "DELETE FROM audit_entries WHERE seq = (SELECT max(seq) FROM audit_entries)",
+            )
+            .execute(&broker.state().pool)
+            .await
+            .unwrap();
         }
         if clock_wrong {
             broker.clock.set(FAR_FUTURE);
@@ -180,10 +173,25 @@ async fn access_ends_on_a_refused_log_an_unusable_clock_and_both() {
 
         requests.flush_waiting_entries().await;
         assert_eq!(requests.unwritten_entry_count().await.unwrap(), 3, "{case}");
-        let left = std::fs::read_to_string(broker.audit_path()).unwrap();
-        assert_eq!(left, if log_refused { cut } else { &whole }, "{case}");
+        let left = warden_broker::testkit::audit_text(&broker.state().pool).await;
+        let last = whole.lines().last().unwrap();
+        let expected = if log_refused {
+            whole.strip_suffix(&format!("{last}\n")).unwrap()
+        } else {
+            &whole
+        };
+        assert_eq!(left, expected, "{case}");
 
-        std::fs::write(broker.audit_path(), &whole).unwrap();
+        if log_refused {
+            sqlx::query(
+                "INSERT INTO audit_entries (seq, hash, line) \
+                         SELECT ($1::json->>'seq')::bigint, $1::json->>'hash', $1",
+            )
+            .bind(last)
+            .execute(&broker.state().pool)
+            .await
+            .unwrap();
+        }
         broker.clock.set(now);
         for (id, expected) in [
             (&revoked, RequestStatus::Revoked),
@@ -199,6 +207,7 @@ async fn access_ends_on_a_refused_log_an_unusable_clock_and_both() {
 
         let events: Vec<_> = broker
             .audit_entries()
+            .await
             .iter()
             .skip(whole.lines().count())
             .map(|entry| entry["event"].clone())
@@ -218,7 +227,10 @@ async fn access_ends_on_a_refused_log_an_unusable_clock_and_both() {
             assert_eq!(types, ended, "{case}");
         }
         let known: i64 = count(&broker, "SELECT seq FROM audit_head").await;
-        let entries = warden_broker::audit::verify(broker.audit_path()).unwrap();
+        let entries = warden_broker::audit::verify(&broker.state().pool)
+            .await
+            .unwrap()
+            .seq;
         assert_eq!(u64::try_from(known).unwrap(), entries, "{case}");
     }
 }

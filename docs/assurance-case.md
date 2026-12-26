@@ -116,7 +116,7 @@ its guarantees hold only under the
 | R4 | The agent never receives a reusable secret: no CA key, API secret, relay credential, signing key, release key or GitHub App key (the agent's or the release App's). It keeps only its own identity key, which can ask and use active grants, and [can be copied](security-assessment.md#ranked-risks) unless held in hardware. **The one exception is a GitHub token**: a bearer secret the agent holds for an hour, that neither revoking nor the grant's expiry recalls ([threat model](threat-model.md#github-tokens)). | Grant types in [`proto/src/grant.rs`](../crates/proto/src/grant.rs) carry no secret field. The token is returned only by `POST /v1/github-token` ([`api/github_token.rs`](../crates/broker/src/api/github_token.rs)), under an active grant. [`proxy/client.rs`](../crates/broker/src/proxy/client.rs) adds the secret itself and [`proxy/redact.rs`](../crates/broker/src/proxy/redact.rs) redacts answers. |
 | R5 | A secret reaches only the place the owner configured. | Exact origin match in `check_url` ([`proxy/rules.rs`](../crates/broker/src/proxy/rules.rs)); no redirects and no proxy in `client_for` ([`proxy/client.rs`](../crates/broker/src/proxy/client.rs)); pinned host keys in `check_server_key` ([`relay/onward.rs`](../crates/broker/src/relay/onward.rs)). |
 | R6 | Secrets are not logged, audited, sent to notifiers or put in errors. | `Debug` of secret types prints `<redacted>` ([`policy/mod.rs`](../crates/broker/src/policy/mod.rs), [`agents.rs`](../crates/broker/src/agents.rs), [`config.rs`](../crates/broker/src/config.rs)); fixed upstream errors in `ProxyError` ([`proxy/client.rs`](../crates/broker/src/proxy/client.rs)); the `Scrubber` in [`doctor/mod.rs`](../crates/broker/src/doctor/mod.rs). |
-| R7 | Every request, decision and grant is recorded, and every use that passes through warden: relay sessions and proxied calls. A change to the record can be detected unless the whole file is rewritten. **warden does not see certificate logins** (B9 below): it records the issue, and only the target's `sshd` logs the login. | [`audit.rs`](../crates/broker/src/audit.rs) (hash chain), `record` in [`requests/transition.rs`](../crates/broker/src/requests/transition.rs). Exceptions: finding [F15](security-assessment.md#findings-of-this-review), and revocation, which [does not wait for the log](threat-model.md#what-the-audit-log-can-miss) ([`requests/revocation.rs`](../crates/broker/src/requests/revocation.rs)). |
+| R7 | Every request, decision and grant is recorded, and every use that passes through warden: relay sessions and proxied calls. A change to the record can be detected, unless someone who can write the database's tables, such as its administrator, rewrites the chain and the last entry recorded: only a backup or an `audit export` kept elsewhere shows that. **warden does not see certificate logins** (B9 below): it records the issue, and only the target's `sshd` logs the login. | [`audit.rs`](../crates/broker/src/audit.rs) (hash chain), `record` in [`requests/transition.rs`](../crates/broker/src/requests/transition.rs). Exceptions: finding [F15](security-assessment.md#findings-of-this-review), and revocation, which [does not wait for the log](threat-model.md#what-the-audit-log-can-miss) ([`requests/revocation.rs`](../crates/broker/src/requests/revocation.rs)). |
 | R8 | When state cannot be read, warden refuses. | Fail-closed paths are listed under [Fail-safe defaults](#3-secure-design-principles). |
 | R9 | An agent always gets an explicit outcome. | `RequestStatus` in [`proto/src/lib.rs`](../crates/proto/src/lib.rs). |
 | R10 | The demo cannot reach a real deployment. | [`scripts/check-demo-not-shipped.sh`](../scripts/check-demo-not-shipped.sh), run in CI, also against the built image. |
@@ -179,8 +179,9 @@ Three more lines matter:
 The Saltzer and Schroeder principles, with how each applies, and where warden
 falls short.
 
-- **Economy of mechanism.** One broker, PostgreSQL, one independent append-only log, no
-  plugin system. The approval UI is server-rendered with one script. A separate
+- **Economy of mechanism.** One broker, and PostgreSQL for its state and its audit log, a
+  table to which the service role can only add. Outside it are three small files: the
+  deployment marker, the audience and the relay host key. No plugin system. The approval UI is server-rendered with one script. A separate
   question is size: the relay and its dependencies are the largest part of the
   attack surface, and it can be left off (`WARDEN_RELAY_PUBLIC_ADDR` unset).
 - **Fail-safe defaults.** Access is denied unless a grant says otherwise, and:
@@ -251,7 +252,7 @@ Also:
 - **Defence in depth.** Redaction backs up the destination rules, and passkey
   approval backs up the tailnet policy. Neither is treated as enough on its own.
 - **Audit before action.** For proxied calls, relay sessions and changes that give
-  access, the entry is written first, before any database write (`record` in
+  access, the entry is committed first, before the change itself is stored (`record` in
   [`requests/transition.rs`](../crates/broker/src/requests/transition.rs)). A change
   that ends access [does not wait for the log](threat-model.md#what-the-audit-log-can-miss):
   its entry is stored with it and written after

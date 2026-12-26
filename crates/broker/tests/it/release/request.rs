@@ -130,7 +130,7 @@ async fn creates_a_pending_release_request() {
     };
     assert_eq!(key, format!("build-agent|release|{REPO}|{TAG}"));
     assert!(subject.contains(r#""kind":"release""#));
-    let summaries = h.broker.audit_summaries();
+    let summaries = h.broker.audit_summaries().await;
     assert!(
         summaries
             .iter()

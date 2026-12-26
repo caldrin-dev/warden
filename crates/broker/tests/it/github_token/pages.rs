@@ -45,7 +45,7 @@ async fn a_request_beside_a_damaged_grant_can_be_denied_on_its_page() {
         .await
         .unwrap();
     assert_eq!(stored, "denied");
-    let entries = broker.audit_events("denied");
+    let entries = broker.audit_events("denied").await;
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert_eq!(entries[0]["id"], json!(created.id));
     let active: i64 =

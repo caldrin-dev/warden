@@ -263,10 +263,10 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     let pool = server_cli::open_database_or_tell(config, teller, pause, || began.elapsed()).await?;
     let lease = BrokerLease::claim(&pool, config).await?;
     let (audience, initial_pin) = check_binding(config, &pool).await?;
-    let audit =
-        Arc::new(server_cli::open_audit_or_tell(&config.audit_path, &pool, teller, pause).await?);
+    let audit = server_cli::open_audit_or_tell(&pool, teller, pause, || began.elapsed()).await;
+    let audit = Arc::new(audit);
     let (backend, backend_throttle) = secret_backend(config, &audit).await?;
-    // Bind only after the audit chain and the complete credential catalog have passed.
+    // Bind only after the audit chain was read and the complete credential catalog has passed.
     if let Some(pin) = initial_pin {
         let updated = sqlx::query(
             "UPDATE broker_identity SET audience=$1, catalog=$2 WHERE version=1 AND audience IS NULL AND current_schema() <> 'warden'"
@@ -348,15 +348,14 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
 }
 
 /// [`build_app`], ending the process at once if it is told to stop meanwhile: a server
-/// waits for as long as it cannot open its database, and may wait an hour for its audit
-/// log.
+/// waits for as long as it cannot open its database or read its audit log.
 async fn build_app_or_stop(config: &Arc<Config>, termination: &mut Termination) -> Result<App> {
     tokio::select! {
         app = build_app(config) => app,
         () = termination.requested() => {
             tracing::info!(target: TARGET, "shutdown requested before the server started");
-            // Not by returning: `run_server` gives blocking work 2 seconds, and a large
-            // audit log may still be being read, which nothing needs any more.
+            // Not by returning: `run_server` gives blocking work 2 seconds, which nothing
+            // needs any more.
             std::process::exit(0);
         }
     }

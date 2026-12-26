@@ -1,7 +1,5 @@
 //! Looking into a [`TestBroker`]: its state, live sessions and calls, and audit log.
 
-use std::path::Path;
-
 use serde_json::Value;
 use warden_broker_proto::{AgentName, Id, TargetName, UnixUser};
 
@@ -23,6 +21,15 @@ impl TestBroker {
     #[must_use]
     pub const fn state(&self) -> &AppState {
         &self.state
+    }
+
+    /// The directory with the broker's files, for a server started on them.
+    ///
+    /// # Panics
+    /// Never: the files are in a directory of their own.
+    #[must_use]
+    pub fn directory(&self) -> &std::path::Path {
+        self.db_path.parent().expect("the directory of the files")
     }
 
     /// The bounds the agent API counts against: hold its slots to see the
@@ -112,20 +119,13 @@ impl TestBroker {
         }
     }
 
-    /// Path of the audit log.
-    #[must_use]
-    pub fn audit_path(&self) -> &Path {
-        &self.audit_path
-    }
-
-    /// Every complete audit entry, parsed, oldest first. A half-written last
-    /// line is not an entry yet and is left out.
+    /// Every audit entry, parsed, oldest first.
     ///
     /// # Panics
-    /// If the log cannot be read or a complete line is not JSON.
+    /// If the log cannot be read or a line is not JSON.
     #[must_use]
-    pub fn audit_entries(&self) -> Vec<Value> {
-        crate::testkit::audit_entries(&self.audit_path)
+    pub async fn audit_entries(&self) -> Vec<Value> {
+        crate::testkit::audit_entries(&self.state.pool).await
     }
 
     /// The `event` of every complete audit entry of type `kind`, oldest first.
@@ -133,8 +133,8 @@ impl TestBroker {
     /// # Panics
     /// As [`TestBroker::audit_entries`].
     #[must_use]
-    pub fn audit_events(&self, kind: &str) -> Vec<Value> {
-        crate::testkit::audit_events(&self.audit_path, kind)
+    pub async fn audit_events(&self, kind: &str) -> Vec<Value> {
+        crate::testkit::audit_events(&self.state.pool, kind).await
     }
 
     /// Wait until at least `count` audit entries of type `kind` are written,
@@ -144,7 +144,7 @@ impl TestBroker {
     /// # Panics
     /// After the hang guard in [`crate::test_wait`].
     pub async fn wait_for_audit_kind(&self, kind: &str, count: usize) -> Vec<Value> {
-        crate::testkit::wait_for_audit_kind(&self.audit_path, kind, count).await
+        crate::testkit::wait_for_audit_kind(&self.state.pool, kind, count).await
     }
 
     /// Wait until `count` device calls wait for a GitHub token another call is minting.
@@ -165,8 +165,9 @@ impl TestBroker {
     /// # Panics
     /// If the log cannot be read.
     #[must_use]
-    pub fn audit_types(&self) -> Vec<String> {
+    pub async fn audit_types(&self) -> Vec<String> {
         self.audit_entries()
+            .await
             .iter()
             .map(|v| v["event"]["type"].as_str().expect("event type").to_owned())
             .collect()
@@ -177,8 +178,9 @@ impl TestBroker {
     /// # Panics
     /// If the log cannot be read.
     #[must_use]
-    pub fn audit_summaries(&self) -> Vec<String> {
+    pub async fn audit_summaries(&self) -> Vec<String> {
         self.audit_events("request_created")
+            .await
             .iter()
             .map(|e| e["summary"].as_str().expect("summary").to_owned())
             .collect()

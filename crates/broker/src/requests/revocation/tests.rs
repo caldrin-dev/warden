@@ -13,6 +13,7 @@ use super::{
 use crate::requests::{FAR_FUTURE, begin};
 use crate::store;
 use crate::test_wait::HANG;
+use crate::testkit::{audit_entries, audit_text, break_audit_log, repair_audit_log};
 
 /// A clock a test moves by hand.
 struct TestClock(AtomicI64);
@@ -32,13 +33,11 @@ fn event() -> AuditEvent {
     AuditEvent::Denied { id: Id::random() }
 }
 
-/// A database, and an audit log with its path.
-async fn setup(dir: &tempfile::TempDir) -> (sqlx::PgPool, Arc<AuditLog>, std::path::PathBuf) {
+/// A database, and its audit log.
+async fn setup(dir: &tempfile::TempDir) -> (sqlx::PgPool, Arc<AuditLog>) {
     let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
-    let path = dir.path().join("audit.jsonl");
-    let audit = AuditLog::open_with_database(&path, &pool).await.unwrap();
-    let audit = Arc::new(audit);
-    (pool, audit, path)
+    let audit = AuditLog::open(&pool).await.unwrap();
+    (pool, Arc::new(audit))
 }
 
 /// How long a write whose log is held by another writer is given: the lock is
@@ -89,10 +88,10 @@ async fn commit_one(pool: &sqlx::PgPool, now: i64) -> AuditEvent {
 #[tokio::test]
 async fn an_entry_waits_in_the_database_until_it_is_in_the_log() {
     let dir = tempfile::tempdir().unwrap();
-    let (pool, audit, path) = setup(&dir).await;
+    let (pool, audit) = setup(&dir).await;
     let entry = commit_one(&pool, 1000).await;
     assert_eq!(unwritten_entries(&pool).await.unwrap(), [entry]);
-    assert_eq!(crate::audit::verify(&path).unwrap(), 0);
+    assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 0);
     let db = dir.path().join("warden.db");
     assert_eq!(count_waiting_read_only(&db).await.unwrap(), 1);
 
@@ -101,15 +100,15 @@ async fn an_entry_waits_in_the_database_until_it_is_in_the_log() {
     assert_eq!(written.outcome, AuditOutcome::Recorded);
     assert_eq!(written.cause, None);
     assert_eq!(unwritten_entries(&pool).await.unwrap(), []);
-    assert_eq!(crate::audit::verify(&path).unwrap(), 1);
+    assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 1);
     assert_eq!(count_waiting_read_only(&db).await.unwrap(), 0);
 }
 
 #[tokio::test]
 async fn an_entry_the_log_refuses_stays_and_is_written_later_with_a_note() {
     let dir = tempfile::tempdir().unwrap();
-    let (pool, audit, path) = setup(&dir).await;
-    std::fs::write(&path, b"not an audit line\n").unwrap();
+    let (pool, audit) = setup(&dir).await;
+    break_audit_log(&pool).await;
     let entry = commit_one(&pool, 1000).await;
     let named = serde_json::to_string(&serde_json::to_string(&entry).unwrap()).unwrap();
 
@@ -119,11 +118,11 @@ async fn an_entry_the_log_refuses_stays_and_is_written_later_with_a_note() {
     assert!(written.cause.is_some());
     assert_eq!(unwritten_entries(&pool).await.unwrap(), [entry]);
 
-    std::fs::write(&path, b"").unwrap();
+    repair_audit_log(&pool).await;
     time.0.store(1060, Ordering::SeqCst);
     let written = write_entries(&pool, &audit, &clock).await;
     assert_eq!(written.outcome, AuditOutcome::Recorded);
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = audit_text(&pool).await;
     assert!(
         text.contains("written late, it took effect at 1000"),
         "{text}"
@@ -157,8 +156,8 @@ async fn an_entry_that_can_never_be_written_does_not_hold_back_those_after_it() 
         (too_long.as_str(), "not written"),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let (pool, audit, path) = setup(&dir).await;
-        audit.set_max_line(4096).await;
+        let (pool, audit) = setup(&dir).await;
+        audit.set_max_line(4096);
         store_raw(&pool, stored).await;
         let AuditEvent::Denied { id } = commit_one(&pool, 1000).await else {
             panic!("a denial was stored");
@@ -168,12 +167,8 @@ async fn an_entry_that_can_never_be_written_does_not_hold_back_those_after_it() 
         for _ in 0..2 {
             let written = write_within(&pool, &audit, &clock, HANG).await;
             // The one after it is in the log, once, and it is still waiting.
-            assert_eq!(crate::audit::verify(&path).unwrap(), 1);
-            assert!(
-                std::fs::read_to_string(&path)
-                    .unwrap()
-                    .contains(id.as_str())
-            );
+            assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 1);
+            assert!(audit_text(&pool).await.contains(id.as_str()));
             assert_eq!(unwritten_entries(&pool).await.unwrap().len(), 1);
             assert_eq!(written.outcome, AuditOutcome::Missing);
             // The log is not at fault, and the entry says why.
@@ -189,7 +184,7 @@ async fn an_entry_that_can_never_be_written_does_not_hold_back_those_after_it() 
         let written = write_bounded(&pool, &audit, &writers, &own, &clock, HANG).await;
         assert_eq!(written.outcome, AuditOutcome::Recorded);
         assert!(written.stuck.unwrap().contains("entry 1"));
-        assert_eq!(crate::audit::verify(&path).unwrap(), 2);
+        assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 2);
     }
 }
 
@@ -197,7 +192,7 @@ async fn an_entry_that_can_never_be_written_does_not_hold_back_those_after_it() 
 #[tokio::test]
 async fn the_waiting_entry_of_a_revoked_grant_is_found_among_others() {
     let dir = tempfile::tempdir().unwrap();
-    let (pool, _, _) = setup(&dir).await;
+    let (pool, _) = setup(&dir).await;
     store_raw(&pool, "not json").await;
     let (grant, other) = (Id::random(), Id::random());
     let revoked = AuditEvent::GrantRevoked {
@@ -223,7 +218,7 @@ async fn the_waiting_entry_of_a_revoked_grant_is_found_among_others() {
 #[tokio::test]
 async fn a_late_entry_too_long_to_quote_is_noted_by_its_digest() {
     let dir = tempfile::tempdir().unwrap();
-    let (pool, audit, path) = setup(&dir).await;
+    let (pool, audit) = setup(&dir).await;
     let entry = serde_json::to_string(&error_event("x".repeat(64 * 1024))).unwrap();
     store_raw(&pool, &entry).await;
 
@@ -231,8 +226,8 @@ async fn a_late_entry_too_long_to_quote_is_noted_by_its_digest() {
     let written = write_within(&pool, &audit, &clock, HANG).await;
     assert_eq!(written.cause, None);
     assert_eq!(written.outcome, AuditOutcome::Recorded);
-    assert_eq!(crate::audit::verify(&path).unwrap(), 2);
-    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 2);
+    let text = audit_text(&pool).await;
     let note = text.lines().nth(1).unwrap();
     assert!(note.contains(&crate::requests::sha256_hex(&entry)));
 }
@@ -241,12 +236,12 @@ async fn a_late_entry_too_long_to_quote_is_noted_by_its_digest() {
 #[tokio::test]
 async fn an_entry_of_an_unusable_clock_is_noted_once_written() {
     let dir = tempfile::tempdir().unwrap();
-    let (pool, audit, path) = setup(&dir).await;
+    let (pool, audit) = setup(&dir).await;
     commit_one(&pool, FAR_FUTURE).await;
     let (_, clock) = clock_at(1000);
     let written = write_entries(&pool, &audit, &clock).await;
     assert_eq!(written.outcome, AuditOutcome::Recorded);
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = audit_text(&pool).await;
     assert!(
         text.contains("written late, it took effect while the server's clock was wrong"),
         "{text}"
@@ -260,50 +255,47 @@ async fn an_entry_of_an_unusable_clock_is_noted_once_written() {
 async fn entries_wait_out_a_refused_log_and_an_unusable_clock_at_once() {
     for clock_first in [true, false] {
         let dir = tempfile::tempdir().unwrap();
-        let (pool, audit, path) = setup(&dir).await;
-        audit.append_known(event()).await.unwrap();
-        let whole = std::fs::read(&path).unwrap();
-        // Cut at the end of an entry: only the database tells.
-        std::fs::write(&path, b"").unwrap();
+        let (pool, audit) = setup(&dir).await;
+        audit.append(event()).await.unwrap();
+        break_audit_log(&pool).await;
         let (time, clock) = clock_at(FAR_FUTURE);
-        audit.set_clock(Arc::clone(&clock)).await;
+        audit.set_clock(Arc::clone(&clock));
         let entries = [
             commit_one(&pool, FAR_FUTURE).await,
             commit_one(&pool, FAR_FUTURE).await,
         ];
         let repair_clock = || time.0.store(1000, Ordering::SeqCst);
-        let repair_log = || std::fs::write(&path, &whole).unwrap();
 
         for repaired in 0..2 {
             if repaired == 1 && clock_first {
                 repair_clock();
             } else if repaired == 1 {
-                repair_log();
+                repair_audit_log(&pool).await;
             }
-            let before = std::fs::read(&path).unwrap();
+            let before = audit_text(&pool).await;
             let written = write_within(&pool, &audit, &clock, HANG).await;
             assert_eq!(written.outcome, AuditOutcome::Missing);
             assert!(written.cause.is_some());
             assert_eq!(unwritten_entries(&pool).await.unwrap(), entries);
-            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(audit_text(&pool).await, before);
         }
 
-        repair_clock();
-        repair_log();
+        if clock_first {
+            repair_audit_log(&pool).await;
+        } else {
+            repair_clock();
+        }
         for _ in 0..2 {
             let written = write_within(&pool, &audit, &clock, HANG).await;
             assert_eq!(written.outcome, AuditOutcome::Recorded);
             assert_eq!(written.cause, None);
         }
         assert_eq!(unwritten_entries(&pool).await.unwrap(), []);
-        let text = std::fs::read_to_string(&path).unwrap();
-        let events: Vec<AuditEvent> = text
-            .lines()
+        let events: Vec<AuditEvent> = audit_entries(&pool)
+            .await
+            .into_iter()
             .skip(1)
-            .map(|line| {
-                let line: serde_json::Value = serde_json::from_str(line).unwrap();
-                serde_json::from_value(line["event"].clone()).unwrap()
-            })
+            .map(|mut line| serde_json::from_value(line["event"].take()).unwrap())
             .collect();
         let note = |entry: &AuditEvent| AuditEvent::Error {
             context: "audit".to_owned(),
@@ -318,40 +310,38 @@ async fn entries_wait_out_a_refused_log_and_an_unusable_clock_at_once() {
             events,
             [first.clone(), note(first), second.clone(), note(second)]
         );
-        let db = dir.path().join("warden.db");
-        let known = crate::audit::known_entry_read_only(&db).await.unwrap();
-        assert_eq!(known.unwrap().seq, 5);
+        assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 5);
     }
 }
 
 #[tokio::test]
 async fn an_entry_written_at_once_has_no_note() {
     let dir = tempfile::tempdir().unwrap();
-    let (pool, audit, path) = setup(&dir).await;
+    let (pool, audit) = setup(&dir).await;
     commit_one(&pool, 1000).await;
     let (_, clock) = clock_at(1059);
     write_entries(&pool, &audit, &clock).await;
-    assert!(!std::fs::read_to_string(&path).unwrap().contains("late"));
+    assert!(!audit_text(&pool).await.contains("late"));
 }
 
 #[tokio::test]
 async fn an_entry_that_waited_on_a_stalled_write_is_noted_as_late() {
     let dir = tempfile::tempdir().unwrap();
-    let (pool, audit, path) = setup(&dir).await;
+    let (pool, audit) = setup(&dir).await;
     commit_one(&pool, 1000).await;
-    let holder = std::fs::File::open(&path).unwrap();
-    holder.lock().unwrap();
+    let stall = audit.stall_appends(|_| true);
+
     let (time, clock) = clock_at(1000);
     let written = write_within(&pool, &audit, &clock, STALL_WAIT).await;
     assert_eq!(written.outcome, AuditOutcome::Missing);
 
     // The write under way finishes an hour later, by this clock.
     time.0.store(4600, Ordering::SeqCst);
-    drop(holder);
+    drop(stall);
     while !unwritten_entries(&pool).await.unwrap().is_empty() {
         write_entries(&pool, &audit, &clock).await;
     }
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = audit_text(&pool).await;
     assert!(
         text.contains("written late, it took effect at 1000"),
         "{text}"
@@ -361,9 +351,9 @@ async fn an_entry_that_waited_on_a_stalled_write_is_noted_as_late() {
 #[tokio::test]
 async fn two_processes_writing_at_once_write_each_entry_once() {
     let dir = tempfile::tempdir().unwrap();
-    let (pool, audit, path) = setup(&dir).await;
+    let (pool, audit) = setup(&dir).await;
     // Separate handles and separate gates, as in two processes.
-    let other = AuditLog::open_with_database(&path, &pool).await.unwrap();
+    let other = AuditLog::open(&pool).await.unwrap();
     let other = Arc::new(other);
     for _ in 0..40 {
         commit_one(&pool, 1000).await;
@@ -380,13 +370,13 @@ async fn two_processes_writing_at_once_write_each_entry_once() {
     // Neither reports a failure because the other holds some entries.
     assert_eq!(first.outcome, AuditOutcome::Recorded);
     assert_eq!(second.outcome, AuditOutcome::Recorded);
-    assert_eq!(crate::audit::verify(&path).unwrap(), 40);
+    assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 40);
 }
 
 #[tokio::test]
 async fn a_claim_left_by_a_crash_is_taken_over_only_after_it_lapses() {
     let dir = tempfile::tempdir().unwrap();
-    let (pool, audit, path) = setup(&dir).await;
+    let (pool, audit) = setup(&dir).await;
     commit_one(&pool, 1000).await;
     sqlx::query("UPDATE unwritten_audit SET claim = 'gone', claimed_at = 1000")
         .execute(&pool)
@@ -394,18 +384,18 @@ async fn a_claim_left_by_a_crash_is_taken_over_only_after_it_lapses() {
         .unwrap();
     let (time, clock) = clock_at(1299);
     write_entries(&pool, &audit, &clock).await;
-    assert_eq!(crate::audit::verify(&path).unwrap(), 0);
+    assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 0);
     time.0.store(1300, Ordering::SeqCst);
     let written = write_entries(&pool, &audit, &clock).await;
     assert_eq!(written.outcome, AuditOutcome::Recorded);
     // The entry, and the note that it is late.
-    assert_eq!(crate::audit::verify(&path).unwrap(), 2);
+    assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 2);
 }
 
 #[tokio::test]
 async fn a_claim_stamped_ahead_of_the_clock_is_taken_over() {
     let dir = tempfile::tempdir().unwrap();
-    let (pool, audit, path) = setup(&dir).await;
+    let (pool, audit) = setup(&dir).await;
     commit_one(&pool, 1000).await;
     sqlx::query("UPDATE unwritten_audit SET claim = 'gone', claimed_at = 5000")
         .execute(&pool)
@@ -413,18 +403,18 @@ async fn a_claim_stamped_ahead_of_the_clock_is_taken_over() {
         .unwrap();
     let (_, clock) = clock_at(1000);
     write_entries(&pool, &audit, &clock).await;
-    assert_eq!(crate::audit::verify(&path).unwrap(), 1);
+    assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 1);
 }
 
 #[tokio::test]
 async fn a_stalled_log_does_not_hold_up_the_answer() {
     let dir = tempfile::tempdir().unwrap();
-    let (pool, audit, path) = setup(&dir).await;
+    let (pool, audit) = setup(&dir).await;
     commit_one(&pool, 1000).await;
-    // Another writer holds the lock throughout, so the write cannot succeed,
-    // whether it gives up first or this does.
-    let holder = std::fs::File::open(&path).unwrap();
-    holder.lock().unwrap();
+    // The append is held throughout, so the write cannot succeed, however long it is
+    // waited for.
+    let _stall = audit.stall_appends(|_| true);
+
     let (_, clock) = clock_at(1000);
     let written = write_within(&pool, &audit, &clock, STALL_WAIT).await;
     assert_eq!(written.outcome, AuditOutcome::Missing);

@@ -75,12 +75,12 @@ async fn approving_new_grant_ends_previous() {
     let theirs = broker.api_get(&other_key, "/v1/grants").await.json();
     assert_eq!(theirs[0]["grant_id"], other.as_str());
 
-    let ended = entries(&broker, "grant_revoked");
+    let ended = entries(&broker, "grant_revoked").await;
     assert_eq!(ended.len(), 1, "{ended:?}");
     assert_eq!(ended[0]["grant_id"], old.as_str());
     // The new grant covers the same repository, so it replaces the old one.
     assert_eq!(ended[0]["by"], "replaced");
-    let replaced = entries(&broker, "github_token_grant_replaced");
+    let replaced = entries(&broker, "github_token_grant_replaced").await;
     assert_eq!(replaced.len(), 1, "{replaced:?}");
     assert_eq!(replaced[0]["grant_id"], old.as_str());
     assert_eq!(replaced[0]["by_grant"], new.as_str());

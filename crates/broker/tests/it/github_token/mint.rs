@@ -83,11 +83,11 @@ fn asked_ids(call: &Received) -> Value {
     serde_json::from_slice::<Value>(&call.body).unwrap()["repository_ids"].clone()
 }
 
-fn assert_refused(broker: &TestBroker, resp: &TestResponse, status: StatusCode, says: &str) {
+async fn assert_refused(broker: &TestBroker, resp: &TestResponse, status: StatusCode, says: &str) {
     assert_eq!(resp.status, status, "{}", resp.body);
     assert!(resp.body.contains(says), "{}", resp.body);
     assert!(!resp.body.contains("ghs_"), "{}", resp.body);
-    let refused = entries(broker, "github_token_refused");
+    let refused = entries(broker, "github_token_refused").await;
     let last = refused.last().expect("a refusal entry");
     assert!(
         last["reason"].as_str().unwrap().contains(says),
@@ -129,13 +129,13 @@ async fn mints_are_capped_per_agent_per_hour() {
         assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
     }
     let resp = mint(&broker, &key).await;
-    assert_refused(&broker, &resp, StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT);
+    assert_refused(&broker, &resp, StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT).await;
     assert_eq!(
         mint_calls(&upstream).len(),
         2,
         "a refused mint costs GitHub nothing"
     );
-    assert_eq!(entries(&broker, "github_token_minted").len(), 2);
+    assert_eq!(entries(&broker, "github_token_minted").await.len(), 2);
 
     // The next hour starts afresh.
     let now = broker.clock.now();
@@ -172,7 +172,7 @@ async fn mint_returns_token_under_grant() {
         format!("/app/installations/{INSTALLATION_ID}/access_tokens")
     );
 
-    let minted = entries(&broker, "github_token_minted");
+    let minted = entries(&broker, "github_token_minted").await;
     assert_eq!(minted.len(), 1);
     assert_eq!(minted[0]["grant_id"], grant);
     assert_eq!(minted[0]["agent"], "bot");
@@ -187,18 +187,24 @@ async fn mint_returns_token_under_grant() {
         ])
     );
     assert_eq!(minted[0]["expires_at"], token["expires_at"]);
-    assert_eq!(entries(&broker, "github_token_refused"), [] as [Value; 0]);
+    assert_eq!(
+        entries(&broker, "github_token_refused").await,
+        [] as [Value; 0]
+    );
 }
 
 #[tokio::test]
 async fn mint_without_grant_is_403_and_audited() {
     let (broker, key) = configured(TestBroker::new().await).await;
     let resp = mint(&broker, &key).await;
-    assert_refused(&broker, &resp, StatusCode::FORBIDDEN, NO_ACTIVE_GRANT);
-    let refused = entries(&broker, "github_token_refused");
+    assert_refused(&broker, &resp, StatusCode::FORBIDDEN, NO_ACTIVE_GRANT).await;
+    let refused = entries(&broker, "github_token_refused").await;
     assert_eq!(refused[0]["agent"], "bot");
     assert_eq!(refused[0]["grant_id"], Value::Null);
-    assert_eq!(entries(&broker, "github_token_minted"), [] as [Value; 0]);
+    assert_eq!(
+        entries(&broker, "github_token_minted").await,
+        [] as [Value; 0]
+    );
 }
 
 #[tokio::test]
@@ -206,7 +212,7 @@ async fn mint_after_revoke_is_403() {
     let (broker, upstream, key, grant) = granted().await;
     revoke(&broker, &grant).await;
     let resp = mint(&broker, &key).await;
-    assert_refused(&broker, &resp, StatusCode::FORBIDDEN, NO_ACTIVE_GRANT);
+    assert_refused(&broker, &resp, StatusCode::FORBIDDEN, NO_ACTIVE_GRANT).await;
     assert!(mint_calls(&upstream).is_empty(), "GitHub was never asked");
 }
 
@@ -215,7 +221,7 @@ async fn mint_after_the_window_is_403() {
     let (broker, upstream, key, _) = granted().await;
     broker.clock.advance(30 * 86_400);
     let resp = mint(&broker, &key).await;
-    assert_refused(&broker, &resp, StatusCode::FORBIDDEN, NO_ACTIVE_GRANT);
+    assert_refused(&broker, &resp, StatusCode::FORBIDDEN, NO_ACTIVE_GRANT).await;
     assert!(mint_calls(&upstream).is_empty());
 }
 
@@ -237,7 +243,8 @@ async fn a_body_that_does_not_name_a_repository_is_refused_and_audited() {
             &resp,
             StatusCode::BAD_REQUEST,
             "the request body is not valid",
-        );
+        )
+        .await;
         assert!(!resp.body.contains("repositories"), "{}", resp.body);
         assert!(!resp.body.contains("extra"), "{}", resp.body);
     }
@@ -256,10 +263,11 @@ async fn revoked_during_mint_not_returned() {
         &resp,
         StatusCode::CONFLICT,
         "grant revoked during the call",
-    );
+    )
+    .await;
     // The token existed, so it is on record, and so is that it was not given out.
-    assert_eq!(entries(&broker, "github_token_minted").len(), 1);
-    let refused = entries(&broker, "github_token_refused");
+    assert_eq!(entries(&broker, "github_token_minted").await.len(), 1);
+    let refused = entries(&broker, "github_token_refused").await;
     assert_eq!(refused[0]["grant_id"], grant);
 }
 
@@ -275,8 +283,9 @@ async fn expired_during_mint_not_returned() {
         &resp,
         StatusCode::CONFLICT,
         "grant expired during the call",
-    );
-    assert_eq!(entries(&broker, "github_token_minted").len(), 1);
+    )
+    .await;
+    assert_eq!(entries(&broker, "github_token_minted").await.len(), 1);
 }
 
 #[tokio::test]
@@ -292,8 +301,12 @@ async fn replaced_during_mint_not_returned() {
         &resp,
         StatusCode::CONFLICT,
         "grant revoked during the call",
+    )
+    .await;
+    assert_eq!(
+        entries(&broker, "github_token_refused").await[0]["grant_id"],
+        old
     );
-    assert_eq!(entries(&broker, "github_token_refused")[0]["grant_id"], old);
 }
 
 #[tokio::test]
@@ -307,7 +320,8 @@ async fn app_changed_since_approval_is_409() {
         &resp,
         StatusCode::CONFLICT,
         "the GitHub App changed; request a new grant",
-    );
+    )
+    .await;
     assert!(mint_calls(&upstream).is_empty(), "no token for another App");
 }
 
@@ -324,14 +338,18 @@ async fn upstream_failure_is_503_without_echo_and_audited() {
         &resp,
         StatusCode::SERVICE_UNAVAILABLE,
         "GitHub could not issue a token",
-    );
+    )
+    .await;
     assert!(!resp.body.contains("echoed"), "{}", resp.body);
     assert!(!resp.body.contains("bad credentials"), "{}", resp.body);
     assert_eq!(
-        entries(&broker, "github_token_refused")[0]["grant_id"],
+        entries(&broker, "github_token_refused").await[0]["grant_id"],
         grant
     );
-    assert_eq!(entries(&broker, "github_token_minted"), [] as [Value; 0]);
+    assert_eq!(
+        entries(&broker, "github_token_minted").await,
+        [] as [Value; 0]
+    );
 }
 
 #[tokio::test]
@@ -346,9 +364,10 @@ async fn backend_failure_is_503_with_a_fixed_message() {
         &resp,
         StatusCode::SERVICE_UNAVAILABLE,
         "secret backend unavailable",
-    );
+    )
+    .await;
     assert!(!resp.body.contains("vault"), "{}", resp.body);
-    let log = warden_broker::testkit::audit_text(broker.audit_path());
+    let log = warden_broker::testkit::audit_text(&broker.state().pool).await;
     assert!(!log.contains("vault.internal"), "{log}");
     assert!(mint_calls(&upstream).is_empty());
 }
@@ -375,7 +394,7 @@ async fn audit_never_contains_token_or_jwt() {
             .unwrap()
             .contains("eyJ")
     }));
-    let log = warden_broker::testkit::audit_text(broker.audit_path());
+    let log = warden_broker::testkit::audit_text(&broker.state().pool).await;
     assert!(!log.contains("ghs_test"), "{log}");
     assert!(!log.contains("eyJ"), "{log}");
 }
@@ -389,7 +408,7 @@ async fn client_disconnect_still_audits() {
     assert!(call.await.unwrap_err().is_cancelled());
     gate.open();
     tokio::time::timeout(HANG, async {
-        while entries(&broker, "github_token_minted").is_empty() {
+        while entries(&broker, "github_token_minted").await.is_empty() {
             tokio::task::yield_now().await;
         }
     })
@@ -403,9 +422,9 @@ async fn refusals_past_the_limit_are_counted_instead_of_listed() {
     for _ in 0..33 {
         assert_eq!(mint(&broker, &key).await.status, StatusCode::FORBIDDEN);
     }
-    assert_eq!(entries(&broker, "github_token_refused").len(), 30);
+    assert_eq!(entries(&broker, "github_token_refused").await.len(), 30);
     broker.state().requests.flush_refusals(true).await;
-    let held = entries(&broker, "github_token_refusals_held");
+    let held = entries(&broker, "github_token_refusals_held").await;
     assert_eq!(held.len(), 1);
     assert_eq!(held[0]["agent"], "bot");
     assert_eq!(held[0]["count"], 3);
@@ -430,9 +449,9 @@ async fn hourly_limit_survives_restart() {
     }
     let broker = broker.restart().await;
     let resp = mint(&broker, &key).await;
-    assert_refused(&broker, &resp, StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT);
+    assert_refused(&broker, &resp, StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT).await;
     assert_eq!(mint_calls(&upstream).len(), 2);
-    let minted = entries(&broker, "github_token_minted");
+    let minted = entries(&broker, "github_token_minted").await;
     assert_eq!(minted.len(), 2);
     assert_eq!(minted[0]["repository"], "example-owner/example-repo");
     assert_eq!(minted[0]["repository_id"], 1001);
@@ -466,7 +485,7 @@ async fn mints_for_the_named_repository() {
     let calls = mint_calls(&upstream);
     assert_eq!(calls.len(), 1);
     assert_eq!(asked_ids(&calls[0]), json!([1001]));
-    let minted = entries(&broker, "github_token_minted");
+    let minted = entries(&broker, "github_token_minted").await;
     assert_eq!(minted[0]["repository"], REPO_A);
     assert_eq!(minted[0]["repository_id"], 1001);
 }
@@ -488,7 +507,7 @@ async fn mint_finds_grant_in_any_case() {
 async fn mint_refuses_repository_without_grant() {
     let (broker, upstream, key, _) = granted().await;
     let resp = mint_for(&broker, &key, REPO_B).await;
-    assert_refused(&broker, &resp, StatusCode::FORBIDDEN, NO_ACTIVE_GRANT);
+    assert_refused(&broker, &resp, StatusCode::FORBIDDEN, NO_ACTIVE_GRANT).await;
     assert!(mint_calls(&upstream).is_empty(), "nothing went to GitHub");
 }
 
@@ -513,7 +532,7 @@ async fn mint_uses_the_right_grant_of_two() {
     let calls = mint_calls(&upstream);
     assert_eq!(asked_ids(&calls[0]), json!([1002]));
     assert_eq!(asked_ids(&calls[1]), json!([1001]));
-    let minted = entries(&broker, "github_token_minted");
+    let minted = entries(&broker, "github_token_minted").await;
     assert_eq!(minted[0]["grant_id"], grant_b);
     assert_eq!(minted[1]["grant_id"], grant_a);
 }
@@ -526,10 +545,13 @@ async fn mint_refuses_two_grants_covering_one_id() {
         .insert_scoped_github_grant("bot", &[(REPO_A, 1001)])
         .await;
     let resp = mint(&broker, &key).await;
-    assert_refused(&broker, &resp, StatusCode::CONFLICT, AMBIGUOUS_GRANT);
+    assert_refused(&broker, &resp, StatusCode::CONFLICT, AMBIGUOUS_GRANT).await;
     assert!(mint_calls(&upstream).is_empty(), "nothing went to GitHub");
-    assert_eq!(entries(&broker, "github_token_minted"), [] as [Value; 0]);
-    let refused = entries(&broker, "github_token_refused");
+    assert_eq!(
+        entries(&broker, "github_token_minted").await,
+        [] as [Value; 0]
+    );
+    let refused = entries(&broker, "github_token_refused").await;
     assert!(refused[0]["grant_id"].is_string(), "{refused:?}");
 }
 
@@ -540,14 +562,17 @@ async fn mint_refuses_github_answer_for_other_id() {
     // answers for another one. The token is discarded and not retried.
     upstream.script_github_token(created_for(&broker, TOKEN, 1002, REPO_B));
     let resp = mint(&broker, &key).await;
-    assert_refused(&broker, &resp, StatusCode::CONFLICT, REPOSITORY_UNREACHABLE);
+    assert_refused(&broker, &resp, StatusCode::CONFLICT, REPOSITORY_UNREACHABLE).await;
     assert_eq!(mint_calls(&upstream).len(), 1, "no retry");
-    assert_eq!(entries(&broker, "github_token_minted"), [] as [Value; 0]);
     assert_eq!(
-        entries(&broker, "github_token_refused")[0]["grant_id"],
+        entries(&broker, "github_token_minted").await,
+        [] as [Value; 0]
+    );
+    assert_eq!(
+        entries(&broker, "github_token_refused").await[0]["grant_id"],
         grant
     );
-    let log = warden_broker::testkit::audit_text(broker.audit_path());
+    let log = warden_broker::testkit::audit_text(&broker.state().pool).await;
     assert!(!log.contains("ghs_"), "{log}");
 }
 
@@ -559,12 +584,15 @@ async fn mint_reports_unreachable_repository() {
         r#"{"message":"repository ghs_test_echoed is gone"}"#,
     ));
     let resp = mint(&broker, &key).await;
-    assert_refused(&broker, &resp, StatusCode::CONFLICT, REPOSITORY_UNREACHABLE);
+    assert_refused(&broker, &resp, StatusCode::CONFLICT, REPOSITORY_UNREACHABLE).await;
     assert!(!resp.body.contains("echoed"), "{}", resp.body);
     assert_eq!(mint_calls(&upstream).len(), 1, "no retry");
-    assert_eq!(entries(&broker, "github_token_minted"), [] as [Value; 0]);
     assert_eq!(
-        entries(&broker, "github_token_refused")[0]["grant_id"],
+        entries(&broker, "github_token_minted").await,
+        [] as [Value; 0]
+    );
+    assert_eq!(
+        entries(&broker, "github_token_refused").await[0]["grant_id"],
         grant
     );
 }
@@ -590,13 +618,17 @@ async fn mint_names_the_permissions_the_installation_lost() {
         &resp,
         StatusCode::CONFLICT,
         &format!("{INSTALLATION_LOST}contents:write,issues:write"),
-    );
+    )
+    .await;
     assert!(!resp.body.contains("echoed"), "{}", resp.body);
     assert!(!resp.body.contains(REPOSITORY_UNREACHABLE), "{}", resp.body);
     assert_eq!(mint_calls(&upstream).len(), 1, "no retry");
-    assert_eq!(entries(&broker, "github_token_minted"), [] as [Value; 0]);
     assert_eq!(
-        entries(&broker, "github_token_refused")[0]["grant_id"],
+        entries(&broker, "github_token_minted").await,
+        [] as [Value; 0]
+    );
+    assert_eq!(
+        entries(&broker, "github_token_refused").await[0]["grant_id"],
         grant
     );
 }
@@ -609,7 +641,7 @@ async fn mint_refused_with_an_unreadable_installation_stays_general() {
     upstream.script_github_token(Scripted::with_body(422, r#"{"message":"gone"}"#));
     upstream.script_github_installation(Scripted::with_body(500, "{}"));
     let resp = mint(&broker, &key).await;
-    assert_refused(&broker, &resp, StatusCode::CONFLICT, REPOSITORY_UNREACHABLE);
+    assert_refused(&broker, &resp, StatusCode::CONFLICT, REPOSITORY_UNREACHABLE).await;
     assert_eq!(mint_calls(&upstream).len(), 1, "no retry");
 }
 
@@ -649,9 +681,9 @@ async fn unreachable_repository_costs_the_hourly_budget() {
     approve(&broker, &upstream, "bot", Window::D30).await;
     upstream.script_github_token(Scripted::with_body(422, r#"{"message":"gone"}"#));
     let resp = mint(&broker, &key).await;
-    assert_refused(&broker, &resp, StatusCode::CONFLICT, REPOSITORY_UNREACHABLE);
+    assert_refused(&broker, &resp, StatusCode::CONFLICT, REPOSITORY_UNREACHABLE).await;
     let resp = mint(&broker, &key).await;
-    assert_refused(&broker, &resp, StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT);
+    assert_refused(&broker, &resp, StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT).await;
     assert_eq!(mint_calls(&upstream).len(), 1);
 }
 
@@ -675,7 +707,7 @@ async fn mints_over_the_hourly_limit_read_no_app() {
     ] {
         let before = broker.backend.github_item_reads();
         let resp = broker.api_post_json(&key, "/v1/github-token", &body).await;
-        assert_refused(&broker, &resp, StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT);
+        assert_refused(&broker, &resp, StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT).await;
         assert_eq!(broker.backend.github_item_reads() - before, reads, "{body}");
     }
     assert_eq!(broker.backend.github_app_reads(), keys);
@@ -725,7 +757,7 @@ async fn old_cli_body_says_upgrade() {
     let resp = broker
         .api_post_json(&key, "/v1/github-token", &json!({}))
         .await;
-    assert_refused(&broker, &resp, StatusCode::BAD_REQUEST, OLD_CLIENT);
+    assert_refused(&broker, &resp, StatusCode::BAD_REQUEST, OLD_CLIENT).await;
     assert!(mint_calls(&upstream).is_empty());
 }
 
@@ -747,7 +779,7 @@ async fn hourly_limit_is_per_agent_across_grants() {
     let paid = upstream.received().len();
     for repository in [REPO_A, REPO_B] {
         let resp = mint_for(&broker, &key, repository).await;
-        assert_refused(&broker, &resp, StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT);
+        assert_refused(&broker, &resp, StatusCode::TOO_MANY_REQUESTS, HOURLY_LIMIT).await;
     }
     // warden-47s. A narrower rank normally needs an extra GitHub lookup.
     let narrowed = broker
@@ -762,7 +794,8 @@ async fn hourly_limit_is_per_agent_across_grants() {
         &narrowed,
         StatusCode::TOO_MANY_REQUESTS,
         HOURLY_LIMIT,
-    );
+    )
+    .await;
     assert_eq!(upstream.received().len(), paid);
     assert_eq!(mint_calls(&upstream).len(), 2);
 }

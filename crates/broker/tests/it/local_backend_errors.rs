@@ -21,11 +21,11 @@ async fn errors_beyond_ten_a_minute_are_counted() {
     files.policy(&api_entry(&upstream, ""));
     files.secret("svc-token", CREDENTIAL);
     let audit = Arc::new(
-        AuditLog::open(&files.root.join("backend-audit.jsonl"))
+        AuditLog::open(&local_backend_support::backend_database(&files).await)
             .await
             .unwrap(),
     );
-    // In production the backend and the broker share one audit log; this test uses two files.
+    // In production the backend and the broker share one audit log; this test uses two.
     let backend = Arc::new(LocalBackend::open(&files.settings, audit).await.unwrap());
     let broker = TestBroker::with_secret_backend(backend.clone()).await;
     broker
@@ -49,7 +49,7 @@ async fn errors_beyond_ten_a_minute_are_counted() {
         broker.clock.advance(5);
     }
 
-    let written = backend_audit(&files);
+    let written = backend_audit(&files).await;
     assert_eq!(
         written.matches("\"type\":\"error\"").count(),
         10,
@@ -58,11 +58,12 @@ async fn errors_beyond_ten_a_minute_are_counted() {
     assert!(
         !broker
             .audit_types()
+            .await
             .contains(&"local_backend_errors_held".to_owned())
     );
 
     broker.state().requests.flush_refusals(true).await;
-    let log = warden_broker::testkit::audit_text(broker.audit_path());
+    let log = warden_broker::testkit::audit_text(&broker.state().pool).await;
     let held: Vec<serde_json::Value> = log
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["event"].clone())

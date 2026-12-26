@@ -284,8 +284,6 @@ impl BackendSettings {
 pub struct Config {
     /// `WARDEN_DB_PATH`.
     pub db_path: PathBuf,
-    /// `WARDEN_AUDIT_PATH`.
-    pub audit_path: PathBuf,
     /// `WARDEN_AUDIENCE_PATH`, default `/data/audience`: the file holding
     /// the broker's audience id, created on first start and never changed.
     pub audience_path: PathBuf,
@@ -643,7 +641,6 @@ impl Config {
 
         Ok(Self {
             db_path: required("WARDEN_DB_PATH")?.into(),
-            audit_path: required("WARDEN_AUDIT_PATH")?.into(),
             audience_path: get("WARDEN_AUDIENCE_PATH")
                 .unwrap_or_else(|| DEFAULT_AUDIENCE_PATH.to_owned())
                 .into(),

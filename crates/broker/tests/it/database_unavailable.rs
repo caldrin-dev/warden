@@ -90,7 +90,6 @@ impl Start {
     fn settings(&self) -> Vec<(&'static str, String)> {
         let paths = [
             ("WARDEN_DB_PATH", "data/warden.db"),
-            ("WARDEN_AUDIT_PATH", "audit.jsonl"),
             ("WARDEN_AUDIENCE_PATH", "audience"),
         ];
         let paths = paths.map(|(name, file)| (name, self.path(file).to_str().unwrap().to_owned()));

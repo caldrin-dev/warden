@@ -51,17 +51,17 @@ async fn a_cut_publish_is_recorded_and_the_owner_told_once() {
             && message.contains("Check the release on GitHub"),
         "{message}"
     );
-    let outcome = h.broker.audit_events(UNCONFIRMED);
+    let outcome = h.broker.audit_events(UNCONFIRMED).await;
     assert_eq!(outcome.len(), 1);
     assert_eq!(outcome[0]["agent"], "build-agent");
     assert_eq!(outcome[0]["repository"], REPO);
     assert_eq!(outcome[0]["tag"], TAG);
-    assert_eq!(recorded(&h, NOTIFIED), 1);
+    assert_eq!(recorded(&h, NOTIFIED).await, 1);
 
     let h = restarted(h).await;
     report(&h).await;
-    assert_eq!(recorded(&h, UNCONFIRMED), 1);
-    assert_eq!(recorded(&h, NOTIFIED), 1);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 1);
+    assert_eq!(recorded(&h, NOTIFIED).await, 1);
 }
 
 /// Which release was cut cannot be read, or is in doubt: the owner is told to check the one
@@ -87,8 +87,8 @@ async fn a_cut_publish_whose_grant_cannot_be_read_is_reported_without_its_text()
         let h = restarted(h).await;
         h.broker.capture.set_outage(true);
         report(&h).await;
-        assert_eq!(recorded(&h, NOTIFIED), 0, "{damage}");
-        let errors = h.broker.audit_events("error");
+        assert_eq!(recorded(&h, NOTIFIED).await, 0, "{damage}");
+        let errors = h.broker.audit_events("error").await;
         let cut: Vec<_> = errors
             .iter()
             .filter(|entry| entry["context"] == "cut release publish")
@@ -107,12 +107,12 @@ async fn a_cut_publish_whose_grant_cannot_be_read_is_reported_without_its_text()
         assert!(message.contains(release.grant_id().as_str()), "{message}");
         assert!(message.contains("on GitHub"), "{message}");
         assert!(!message.contains("planted"), "{message}");
-        assert_eq!(recorded(&h, NOTIFIED), 1, "{damage}");
+        assert_eq!(recorded(&h, NOTIFIED).await, 1, "{damage}");
 
         let h = restarted(h).await;
         report(&h).await;
         assert_eq!(h.broker.capture.rung().len(), 0, "{damage}");
-        assert_eq!(recorded(&h, UNCONFIRMED), 0, "{damage}");
+        assert_eq!(recorded(&h, UNCONFIRMED).await, 0, "{damage}");
     }
 }
 
@@ -130,7 +130,7 @@ async fn a_cut_publish_of_a_revoked_grant_is_reported() {
         .unwrap();
     let h = restarted(h).await;
     report(&h).await;
-    assert_eq!(recorded(&h, UNCONFIRMED), 1);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 1);
 }
 
 /// The log takes no entry: the owner is told all the same, once, and the entry waits in
@@ -138,21 +138,19 @@ async fn a_cut_publish_of_a_revoked_grant_is_reported() {
 #[tokio::test]
 async fn a_cut_publish_is_reported_once_with_a_log_that_takes_nothing() {
     let h = restarted(cut_after_the_claim().await).await;
-    let good = std::fs::read(h.broker.audit_path()).unwrap();
-    let mut broken = good.clone();
-    broken.extend_from_slice(b"not an audit line\n");
-    std::fs::write(h.broker.audit_path(), broken).unwrap();
+    warden_broker::testkit::break_audit_log(&h.broker.state().pool).await;
+
     report(&h).await;
     let _message = notice(&h, "may have been published").await;
-    std::fs::write(h.broker.audit_path(), good).unwrap();
+    warden_broker::testkit::repair_audit_log(&h.broker.state().pool).await;
 
     let h = restarted(h).await;
     let requests = &h.broker.state().requests;
     assert_eq!(requests.unwritten_entry_count().await.unwrap(), 2);
     requests.flush_waiting_entries().await;
     report(&h).await;
-    assert_eq!(recorded(&h, UNCONFIRMED), 1);
-    assert_eq!(recorded(&h, NOTIFIED), 1);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 1);
+    assert_eq!(recorded(&h, NOTIFIED).await, 1);
 }
 
 /// Neither the database nor the log takes the outcome: the owner is told, and the next
@@ -161,19 +159,17 @@ async fn a_cut_publish_is_reported_once_with_a_log_that_takes_nothing() {
 async fn a_report_that_cannot_be_stored_is_made_again() {
     let h = restarted(cut_after_the_claim().await).await;
     execute(&h, KEEP_NO_ENTRY).await;
-    let good = std::fs::read(h.broker.audit_path()).unwrap();
-    let mut broken = good.clone();
-    broken.extend_from_slice(b"not an audit line\n");
-    std::fs::write(h.broker.audit_path(), broken).unwrap();
+    warden_broker::testkit::break_audit_log(&h.broker.state().pool).await;
+
     report(&h).await;
     let _message = notice(&h, "may have been published").await;
-    std::fs::write(h.broker.audit_path(), good).unwrap();
-    assert_eq!(recorded(&h, UNCONFIRMED), 0);
+    warden_broker::testkit::repair_audit_log(&h.broker.state().pool).await;
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
     execute(&h, "DROP TRIGGER refuse ON unwritten_audit").await;
     let h = restarted(h).await;
     report(&h).await;
     let _message = notice(&h, "may have been published").await;
-    assert_eq!(recorded(&h, UNCONFIRMED), 1);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 1);
 }
 
 /// A stop after the outcome was stored and before the owner was told: the next start tells
@@ -216,12 +212,12 @@ async fn a_notice_that_was_cut_is_sent_at_the_next_start() {
         report(&h).await;
         let message = notice(&h, title).await;
         assert!(message.contains(says), "{message}");
-        assert_eq!(recorded(&h, event), 1);
+        assert_eq!(recorded(&h, event).await, 1);
 
         let h = restarted(h).await;
         report(&h).await;
         assert_eq!(h.broker.capture.rung().len(), 0);
-        assert_eq!(recorded(&h, event), 1);
+        assert_eq!(recorded(&h, event).await, 1);
     }
 }
 
@@ -258,9 +254,9 @@ async fn a_publish_cut_before_the_comparison_is_reported_as_not_compared() {
     // The broker that is gone had claimed this entry, for 5 minutes.
     h.broker.clock.advance(301);
     h.broker.state().requests.flush_waiting_entries().await;
-    assert_eq!(recorded(&h, "release_published"), 1);
-    assert_eq!(recorded(&h, "release_published_changed"), 1);
-    assert_eq!(recorded(&h, UNCONFIRMED), 0);
+    assert_eq!(recorded(&h, "release_published").await, 1);
+    assert_eq!(recorded(&h, "release_published_changed").await, 1);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
 }
 
 /// A publish with an outcome of any kind is not reported again.
@@ -280,9 +276,14 @@ async fn a_publish_with_an_outcome_is_not_reported() {
         let response = step(&h, "publish").await;
         assert_eq!(response.status, status, "{}", response.body);
         let h = restarted(h).await;
-        let before = h.broker.audit_entries().len();
+        let before = h.broker.audit_entries().await.len();
         report(&h).await;
-        assert_eq!(h.broker.audit_entries().len(), before, "{}", response.body);
+        assert_eq!(
+            h.broker.audit_entries().await.len(),
+            before,
+            "{}",
+            response.body
+        );
     }
 }
 
@@ -292,10 +293,8 @@ async fn a_publish_with_an_outcome_is_not_reported() {
 async fn a_publish_that_was_not_started_is_not_reported_as_cut() {
     let h = harness(Shape::PublishOnly).await;
     let _draft = ready(&h).await;
-    let good = std::fs::read(h.broker.audit_path()).unwrap();
-    let mut broken = good.clone();
-    broken.extend_from_slice(b"not an audit line\n");
-    std::fs::write(h.broker.audit_path(), broken).unwrap();
+    warden_broker::testkit::break_audit_log(&h.broker.state().pool).await;
+
     let target = json!({"repository": REPO, "tag": TAG});
     let response = h
         .broker
@@ -306,10 +305,10 @@ async fn a_publish_that_was_not_started_is_not_reported_as_cut() {
         "{}",
         response.body
     );
-    std::fs::write(h.broker.audit_path(), good).unwrap();
+    warden_broker::testkit::repair_audit_log(&h.broker.state().pool).await;
     let h = restarted(h).await;
     h.broker.state().requests.flush_waiting_entries().await;
     report(&h).await;
-    assert_eq!(recorded(&h, "release_step_failed"), 1);
-    assert_eq!(recorded(&h, UNCONFIRMED), 0);
+    assert_eq!(recorded(&h, "release_step_failed").await, 1);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
 }

@@ -223,7 +223,6 @@ WARDEN_OWNER_LOGIN=owner@example.com
 WARDEN_OP_CONNECT_URL=http://127.0.0.1:18080
 WARDEN_NOTIFY=ntfy
 WARDEN_DB_PATH=/var/lib/warden/connect.marker
-WARDEN_AUDIT_PATH=/var/lib/warden/connect.jsonl
 WARDEN_AUDIENCE_PATH=/var/lib/warden/connect.audience
 EOF
 cat /etc/warden/postgres.conf >> /etc/warden/credential.conf

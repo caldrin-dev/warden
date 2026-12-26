@@ -231,7 +231,7 @@ async fn relay_not_configured_rejected_without_notifying() {
     assert_eq!(message(&err), "target nas: relay is not configured");
     assert_eq!(row_count(&h.pool, "requests").await, 0);
     assert_eq!(h.capture.rung(), [] as [warden_broker::notify::Doorbell; 0]);
-    assert_eq!(audit_types(&h), [] as [String; 0]);
+    assert_eq!(audit_types(&h).await, [] as [String; 0]);
 
     // Cert targets are unaffected.
     create_notified(&h, "bot", pi_request()).await;
@@ -512,7 +512,7 @@ async fn notify_failure_ends_in_error() {
     assert!(message.contains("failing returned HTTP 503"), "{message}");
     // The change that ended the request comes first; its entry follows.
     tokio::time::timeout(HANG, async {
-        while !audit_types(&h).contains(&"notify_failed".to_owned()) {
+        while !audit_types(&h).await.contains(&"notify_failed".to_owned()) {
             tokio::task::yield_now().await;
         }
     })
@@ -546,7 +546,7 @@ async fn a_long_notification_error_is_cut_in_its_entry() {
         message.contains(&reason),
         "the request keeps the whole error"
     );
-    let entry = warden_broker::testkit::wait_for_audit_kind(&h.audit_path, "notify_failed", 1)
+    let entry = warden_broker::testkit::wait_for_audit_kind(&h.pool, "notify_failed", 1)
         .await
         .remove(0);
     let recorded = entry["reason"].as_str().unwrap();
@@ -579,12 +579,11 @@ async fn notified_audit_names_the_channel_that_delivered() {
     wait_for(&mut rx, &created.id).await;
     capture.next().await;
     // The capturing notifier answered, but the `notified` entry follows it.
-    let channels: Vec<String> =
-        warden_broker::testkit::wait_for_audit_kind(&h.audit_path, "notified", 1)
-            .await
-            .iter()
-            .map(|event| event["channel"].to_string())
-            .collect();
+    let channels: Vec<String> = warden_broker::testkit::wait_for_audit_kind(&h.pool, "notified", 1)
+        .await
+        .iter()
+        .map(|event| event["channel"].to_string())
+        .collect();
     assert_eq!(channels, [r#""capture""#]);
 }
 
@@ -618,7 +617,7 @@ async fn dropped_deny_future_leaves_log_usable() {
     let (_, token) = create_notified(&h, "bot", pi_request()).await;
     h.requests.deny(&token).await.unwrap();
     assert_eq!(
-        audit_types(&h),
+        audit_types(&h).await,
         [
             "request_created",
             "notified",
@@ -628,7 +627,7 @@ async fn dropped_deny_future_leaves_log_usable() {
             "denied"
         ]
     );
-    audit::verify(&h.audit_path).unwrap();
+    audit::verify(&h.pool).await.unwrap();
 }
 
 /// The value of the bad `default_permissions` field: never in a refusal.

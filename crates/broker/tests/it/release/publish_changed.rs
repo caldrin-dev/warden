@@ -8,6 +8,7 @@ use warden_broker::testkit::upstream::{Gate, Scripted};
 use warden_broker::testkit::wait::within_hang;
 
 use super::{HEAD, Harness, PARENT, REPO, Shape, TAG, approved, harness, repo};
+use crate::common::logs::Logs;
 
 async fn publish(h: &Harness) -> TestResponse {
     h.broker
@@ -19,9 +20,10 @@ async fn publish(h: &Harness) -> TestResponse {
         .await
 }
 
-fn reasons(h: &Harness) -> Vec<String> {
+async fn reasons(h: &Harness) -> Vec<String> {
     h.broker
         .audit_events("release_published_changed")
+        .await
         .iter()
         .map(|e| e["reason"].as_str().unwrap().to_owned())
         .collect()
@@ -45,7 +47,7 @@ async fn a_publish_as_checked_records_no_change() {
     let _draft = ready(&h).await;
     let response = publish(&h).await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
-    assert_eq!(reasons(&h), [] as [String; 0]);
+    assert_eq!(reasons(&h).await, [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -63,9 +65,10 @@ async fn a_tag_moved_before_the_publish_is_recorded_and_refused() {
     assert!(
         h.broker
             .audit_types()
+            .await
             .contains(&"release_published".to_owned())
     );
-    assert_eq!(reasons(&h), ["its tag is not the one checked"]);
+    assert_eq!(reasons(&h).await, ["its tag is not the one checked"]);
 }
 
 #[tokio::test]
@@ -93,7 +96,7 @@ async fn a_manifest_replaced_before_the_publish_is_recorded_and_refused() {
     let response = publish(&h).await;
     assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
     assert_eq!(
-        reasons(&h),
+        reasons(&h).await,
         ["its manifest or signature is not the one signed"]
     );
 }
@@ -109,7 +112,7 @@ async fn one_failed_tag_read_after_the_publish_is_retried() {
         .fail_tag_reads_after_publish(&repo(REPO), 1);
     let response = publish(&h).await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
-    assert_eq!(reasons(&h), [] as [String; 0]);
+    assert_eq!(reasons(&h).await, [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -128,7 +131,7 @@ async fn a_tag_that_cannot_be_read_back_is_recorded_and_refused() {
         "{}",
         response.body
     );
-    assert_eq!(reasons(&h), ["its tag could not be read back"]);
+    assert_eq!(reasons(&h).await, ["its tag could not be read back"]);
 }
 
 /// Publish while GitHub holds its answer; once GitHub has the call, make every
@@ -155,9 +158,8 @@ async fn publish_with_broken_audit_log(
         {
             tokio::task::yield_now().await;
         }
-        let mut log = std::fs::read(h.broker.audit_path()).unwrap();
-        log.extend_from_slice(b"not an audit line\n");
-        std::fs::write(h.broker.audit_path(), log).unwrap();
+        warden_broker::testkit::break_audit_log(&h.broker.state().pool).await;
+
         meanwhile();
         gate.open();
     };
@@ -203,6 +205,7 @@ async fn a_moved_tag_rings_the_owner_when_the_publish_cannot_be_recorded() {
 /// again.
 #[tokio::test]
 async fn an_unrecorded_publish_is_reported_as_a_failure() {
+    let logs = Logs::capture();
     let h = harness(Shape::PublishOnly).await;
     let draft = ready(&h).await;
     super::publish_outcome::execute(&h, super::publish_outcome::KEEP_NO_ENTRY).await;
@@ -213,5 +216,13 @@ async fn an_unrecorded_publish_is_reported_as_a_failure() {
             && response.body.contains("do not call again"),
         "{}",
         response.body
+    );
+    // GitHub was changed, so the server's log keeps what the audit log could not.
+    let line = logs
+        .line_with("how a release step ended is not on record")
+        .unwrap();
+    assert!(
+        line.contains("ReleasePublished") && line.contains(TAG),
+        "{line}"
     );
 }

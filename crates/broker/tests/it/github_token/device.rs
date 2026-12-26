@@ -61,7 +61,7 @@ async fn concurrent_helpers_share_the_last_mint_but_cannot_cross_scopes_or_revoc
         assert_eq!(response.status, StatusCode::OK, "{}", response.body);
         assert_eq!(response.json()["token"], "ghs_device_0123456789");
     }
-    assert_eq!(broker.audit_events("github_token_minted").len(), 1);
+    assert_eq!(broker.audit_events("github_token_minted").await.len(), 1);
     for (path, body) in [
         (REUSE, json!({"repository": other})),
         (
@@ -120,7 +120,7 @@ async fn failed_device_mint_releases_its_reservation_and_blocks_overlapping_refr
         &[(1001, REPO)],
     ));
     assert_eq!(get().await.status, StatusCode::OK);
-    assert_eq!(broker.audit_events("github_token_minted").len(), 1);
+    assert_eq!(broker.audit_events("github_token_minted").await.len(), 1);
 }
 
 /// A call that waits for another's mint is told why that mint was refused. It neither
@@ -146,7 +146,7 @@ async fn a_waiting_call_gets_the_refusal_it_waited_for() {
         ),
     ] {
         let calls = super::github_calls(&upstream).len();
-        let refusals = broker.audit_events("github_token_refused").len();
+        let refusals = broker.audit_events("github_token_refused").await.len();
         let gate = Gate::new();
         upstream.script_github_token(answer.held_by(&gate));
         let get = || ask(&broker, REUSE, json!({"repository": REPO}));
@@ -165,7 +165,7 @@ async fn a_waiting_call_gets_the_refusal_it_waited_for() {
             assert_eq!(response.json()["error"], error);
         }
         assert_eq!(super::github_calls(&upstream).len(), calls + 1);
-        let refused = broker.audit_events("github_token_refused");
+        let refused = broker.audit_events("github_token_refused").await;
         assert_eq!(refused.len(), refusals + 2, "{refused:?}");
         for entry in &refused[refusals..] {
             assert_eq!(entry["reason"], error);
@@ -242,7 +242,7 @@ async fn cached_answers_are_limited_per_agent_before_the_app_is_read() {
         assert_eq!(limited.json()["error"], says);
     }
     assert_eq!(broker.backend.github_item_reads(), reads);
-    let refused = broker.audit_events("github_token_refused");
+    let refused = broker.audit_events("github_token_refused").await;
     assert_eq!(refused.len(), 2, "{refused:?}");
     assert_eq!(refused[0]["reason"], says);
 

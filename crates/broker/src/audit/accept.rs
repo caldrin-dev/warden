@@ -1,103 +1,88 @@
-//! Accepting a log that does not hold the last entry the database knows: a new one
-//! after the old was archived, or what is left after a real loss.
+//! Starting a new log when the one there does not verify and no whole copy is left.
 //!
-//! Only `warden-server audit accept` comes here, on the owner's word. The log then
-//! starts, or goes on, with an entry naming the one that is missing, so that the
-//! break is on record.
+//! Only `warden-server audit accept` comes here, on the owner's word and with warden
+//! stopped. The damaged rows are kept in a table of their own, and the new log starts
+//! with an entry naming the last one of the old, so that the break is on record.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use sqlx::PgPool;
 
-use super::{AuditError, AuditEvent, AuditLog, KnownEntry, entry_time, known, verify_holding};
-use crate::requests::{Clock, SystemClock};
+use super::check::read_chain;
+use super::import::require_stopped;
+use super::known::{self, KnownEntry};
+use super::limits::STATEMENT_WAIT;
+use super::{AuditError, AuditEvent, AuditLog, entry_time};
+use crate::requests::{Clock, SystemClock, begin};
 
-/// How the log at a path compares with the last entry the database knows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Standing {
-    /// The database knows no entry yet: any log that verifies is taken as it is.
-    NothingKnown,
-    /// The log holds the entry, so there is nothing to accept.
-    Holds(KnownEntry),
-    /// It does not.
-    Missing {
-        /// The entry that is missing.
-        known: KnownEntry,
-        /// How many entries the log has, or `None` if there is no file.
-        entries: Option<u64>,
-    },
+/// The last entry that the database `pool` recorded, number 0 if it never did.
+///
+/// # Errors
+/// The database cannot be read.
+pub async fn last_recorded(pool: &PgPool) -> Result<KnownEntry, AuditError> {
+    let recorded = known::recorded(&mut *pool.acquire().await?).await?;
+    Ok(recorded.unwrap_or_else(KnownEntry::genesis))
 }
 
 impl AuditLog {
-    /// Compare the log at `path` with the last entry the database knows. Changes
-    /// nothing.
+    /// Start a new log in place of the one in the database `pool`, which does not
+    /// verify. `last_entry` is the number of the last entry recorded, which shows that
+    /// the owner knows what is given up. The old rows move to
+    /// `audit_entries_archive_<unix time>`, and entry 1 of the new log is an
+    /// [`AuditEvent::AuditLogAccepted`]. It takes the owner of the tables.
     ///
     /// # Errors
-    /// The database cannot be read, or the log does not verify on its own.
-    pub async fn standing(path: &Path, pool: &PgPool) -> Result<Standing, AuditError> {
-        let Some(known) = known::load(pool).await? else {
-            return Ok(Standing::NothingKnown);
-        };
-        let (path, wanted) = (path.to_owned(), known.clone());
-        let verified = tokio::task::spawn_blocking(move || verify_holding(&path, Some(&wanted)))
-            .await
-            .map_err(super::join_error)?;
-        match verified {
-            Ok(_) => Ok(Standing::Holds(known)),
-            Err(AuditError::KnownEntryMissing { known, last }) => Ok(Standing::Missing {
-                known,
-                entries: Some(last),
-            }),
-            Err(AuditError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                Ok(Standing::Missing {
-                    known,
-                    entries: None,
-                })
-            }
-            Err(e) => Err(e),
-        }
-    }
-
-    /// Take the log at `path`, created if there is none, although it does not hold
-    /// `missing`, the last entry the database knows. The log gets an
-    /// [`AuditEvent::AuditLogAccepted`] entry, which then becomes the last one known.
-    /// If this fails halfway the log is still refused, and it can be run again.
-    ///
-    /// # Errors
-    /// The clock cannot date the entry (nothing is then changed), the log does not
-    /// verify on its own or cannot be written, or `missing` is no longer the last
-    /// entry the database knows.
-    pub async fn accept(
-        path: &Path,
-        pool: &PgPool,
-        missing: &KnownEntry,
-    ) -> Result<(), AuditError> {
-        Self::accept_at(path, pool, missing, Arc::new(SystemClock)).await
+    /// Nothing changed: a broker is running, the log verifies, `last_entry` is another one,
+    /// the clock cannot date the entry, or the database failed.
+    pub async fn accept(pool: &PgPool, last_entry: u64) -> Result<(), AuditError> {
+        Self::accept_at(pool, last_entry, Arc::new(SystemClock)).await
     }
 
     /// [`AuditLog::accept`], the entry dated by `clock`.
     async fn accept_at(
-        path: &Path,
         pool: &PgPool,
-        missing: &KnownEntry,
+        last_entry: u64,
         clock: Arc<dyn Clock>,
     ) -> Result<(), AuditError> {
-        // Before a missing file is created.
-        entry_time(clock.as_ref())?;
-        // Not tied to the database yet, which would refuse it.
-        let log = Self::open_any(path).await?;
-        log.state.lock().await.clock = clock;
-        let after = KnownEntry::from(&log.state.lock().await.head);
-        log.append(AuditEvent::AuditLogAccepted {
-            missing_seq: missing.seq,
-            missing_hash: missing.hash.clone(),
-            after_seq: after.seq,
-            after_hash: after.hash,
-        })
+        let now = entry_time(clock.as_ref())?;
+        let mut tx = begin(pool).await?;
+        require_stopped(&mut tx).await?;
+        // The write lock keeps the log as it is between these statements.
+        match read_chain(&mut tx, &mut tokio::io::sink(), STATEMENT_WAIT).await {
+            Ok(_) => return Err(AuditError::NothingToAccept),
+            Err(e) if e.is_refusal() => {}
+            Err(e) => return Err(e),
+        }
+        let missing = known::recorded(&mut tx)
+            .await?
+            .unwrap_or_else(KnownEntry::genesis);
+        if missing.seq != last_entry {
+            return Err(AuditError::OtherLastEntry {
+                recorded: missing.seq,
+                named: last_entry,
+            });
+        }
+        // `now` is a number, so nothing in this needs quoting.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE TABLE audit_entries_archive_{now} AS TABLE audit_entries; \
+             TRUNCATE audit_entries"
+        )))
+        .execute(&mut *tx)
         .await?;
-        let accepted = KnownEntry::from(&log.state.lock().await.head);
-        known::replace(pool, missing, &accepted).await
+        let start = KnownEntry::genesis();
+        known::record(&mut tx, &start).await?;
+        let log = Self::unverified(pool);
+        log.set_clock(clock);
+        let accepted = AuditEvent::AuditLogAccepted {
+            missing_seq: missing.seq,
+            missing_hash: missing.hash,
+            after_seq: start.seq,
+            after_hash: start.hash,
+        };
+        let appended = log.append_in(&mut tx, &accepted).await?;
+        tx.commit().await?;
+        appended.log();
+        Ok(())
     }
 }
 
@@ -107,7 +92,8 @@ mod tests {
 
     use warden_broker_proto::Id;
 
-    use super::{AuditError, AuditEvent, AuditLog, Clock, Standing};
+    use super::{AuditError, AuditEvent, AuditLog, Clock, last_recorded};
+    use crate::audit::verify;
     use crate::requests::FAR_FUTURE;
     use crate::store;
 
@@ -123,27 +109,25 @@ mod tests {
     async fn an_unusable_clock_accepts_no_log_and_says_why() {
         let dir = tempfile::tempdir().unwrap();
         let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
-        let path = dir.path().join("audit.jsonl");
-        let log = AuditLog::open_with_database(&path, &pool).await.unwrap();
+        let log = AuditLog::open(&pool).await.unwrap();
         let entry = AuditEvent::Denied { id: Id::random() };
         log.append(entry).await.unwrap();
-        drop(log);
-        std::fs::remove_file(&path).unwrap();
-        let before = AuditLog::standing(&path, &pool).await.unwrap();
-        let Standing::Missing { known, .. } = &before else {
-            panic!("the log is gone: {before:?}");
-        };
-
-        let refused = AuditLog::accept_at(&path, &pool, known, Arc::new(At(FAR_FUTURE))).await;
-        let why = refused.unwrap_err();
-        assert!(matches!(why, AuditError::Clock), "{why:?}");
-        assert!(why.to_string().contains("the server's clock is wrong"));
-        assert!(!path.exists());
-        assert_eq!(AuditLog::standing(&path, &pool).await.unwrap(), before);
-
-        AuditLog::accept_at(&path, &pool, known, Arc::new(At(5)))
+        sqlx::query("DELETE FROM audit_entries")
+            .execute(&pool)
             .await
             .unwrap();
-        AuditLog::open_with_database(&path, &pool).await.unwrap();
+        let known = last_recorded(&pool).await.unwrap();
+
+        let why = AuditLog::accept_at(&pool, 1, Arc::new(At(FAR_FUTURE)))
+            .await
+            .unwrap_err();
+        assert!(matches!(why, AuditError::Clock), "{why:?}");
+        assert!(why.to_string().contains("the server's clock is wrong"));
+        assert_eq!(last_recorded(&pool).await.unwrap(), known);
+
+        AuditLog::accept_at(&pool, 1, Arc::new(At(5)))
+            .await
+            .unwrap();
+        assert_eq!(verify(&pool).await.unwrap().seq, 1);
     }
 }

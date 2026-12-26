@@ -2,9 +2,9 @@
 
 The broker needs a dedicated PostgreSQL 16 or later database. Broker state
 includes authentication verifiers, nonces, grants, requests, approvals, limits,
-audit checkpoints and queued events. The credential catalog is a separate
-schema. Keep the append-only audit log, audience, deployment marker and relay
-host key on a private volume outside PostgreSQL.
+the [audit log](#audit-log) and queued events. The credential catalog is a separate
+schema. Keep the audience, deployment marker and relay host key on a private
+volume outside PostgreSQL.
 
 Connect holds secret values. Warden looks them up by vault, item and field
 ID. It never writes to the vault. Policy, including host pins, destinations,
@@ -55,7 +55,6 @@ env {
   PGSSLKEY                = "/secrets/client.key"
   WARDEN_DB_PATH          = "/data/warden.marker"
   WARDEN_AUDIENCE_PATH    = "/data/audience"
-  WARDEN_AUDIT_PATH       = "/data/audit.jsonl"
   WARDEN_CATALOG_REVISION = "<approved digest>"
 }
 ```
@@ -71,6 +70,7 @@ and volume. Example grants for an imported installation follow.
 ```sql
 GRANT USAGE ON SCHEMA warden TO run_warden;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA warden TO run_warden;
+REVOKE UPDATE, DELETE, TRUNCATE ON warden.audit_entries FROM run_warden;
 REVOKE DELETE ON warden.proxy_operations FROM run_warden;
 REVOKE DELETE ON warden.proxy_rules FROM run_warden;
 REVOKE UPDATE, DELETE ON warden.proxy_closed FROM run_warden;
@@ -89,6 +89,26 @@ For a fresh installation only, allow UPDATE of the audience and catalog
 columns on broker_identity for the first controlled startup, then revoke
 that permission. A migrated database already has both values. A local-file
 deployment omits the two catalog grants and the catalog revision setting.
+
+## Audit log
+
+The audit log is the table `audit_entries`, one hash-chained line per row. Fresh
+installations and offline SQLite imports create it. For an existing PostgreSQL
+installation, stop the broker and back up the database. As the schema owner, with the
+state schema first on the search path, apply
+[0008_audit_entries.sql](../crates/broker/postgres/0008_audit_entries.sql) once. In the
+same transaction, give the service role SELECT and INSERT only:
+
+```sql
+GRANT SELECT, INSERT ON warden.audit_entries TO run_warden;
+REVOKE UPDATE, DELETE, TRUNCATE ON warden.audit_entries FROM run_warden;
+```
+
+A grant on all tables in the schema also covers this one. Always follow it with the
+`REVOKE`. Then [import the old log](upgrading.md#the-audit-log-moves-to-postgresql).
+`audit import` and `audit accept` run as the schema owner. Entries that waited in the
+database stay there during an import, and the broker writes them afterwards. One can then be
+in the log twice, or wait up to 5 minutes more, as the import steps explain.
 
 ## Proxy operation records
 
@@ -246,6 +266,9 @@ On a lost connection, inspect the recorded revision before retrying.
    import. If interrupted, reconcile the database, marker and catalog before
    retrying against a clean destination.
 4. Apply restricted grants. Check the independent pin, audience and marker.
+   The copied database holds only the last entry's number and hash. As the schema
+   owner, run `warden-server audit import FILE` with the old audit log file.
+   Entries that wait in `unwritten_audit` are written after it, by the new broker.
    Run `warden-server audit verify`, `warden-server stage-catalog --verify DIGEST`
    for Connect, and `warden-server doctor` under the runtime identity.
    Audit and catalog verification must pass. While stopped, expect doctor

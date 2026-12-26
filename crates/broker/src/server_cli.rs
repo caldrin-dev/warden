@@ -13,17 +13,19 @@ use tracing_subscriber::EnvFilter;
 use warden_broker_proto::AgentName;
 use warden_broker_proto::output::{self, Log, Stream, eprintln, println};
 
-use crate::audit::{AuditError, AuditLog, Standing};
+use crate::audit::{self, AuditLog};
 use crate::config::{Config, UrlTransport};
 use crate::private_files::{self, DirectoryState};
-use crate::requests::{
-    self, AuditOutcome, Clock, NotStarted, StoredEntries, SystemClock, TRY_AGAIN, Teller, Trouble,
-};
+use crate::requests::{self, AuditOutcome, Clock, StoredEntries, SystemClock, Teller};
 use crate::store;
 
 /// Longest a revocation command waits to open the audit log, which verifies
 /// all of it.
 const AUDIT_OPEN_WAIT: Duration = Duration::from_secs(30);
+
+/// How long a server that stays up without its database or its log waits before it opens
+/// it again, and how often one that is still opening its log looks at how long that takes.
+const TRY_AGAIN: Duration = Duration::from_secs(15);
 
 /// How long the server cannot open its database before the owner is told.
 const DATABASE_PATIENCE: Duration = Duration::from_mins(5);
@@ -40,6 +42,14 @@ const DATABASE_UNAVAILABLE: &str = "\
     tokens already issued work until they end. The disk may be full, or the file may be \
     missing, damaged, locked or unreadable. Look at the server's log, and follow \"If the database \
     cannot be opened\" in docs/deployment.md.";
+
+const LOG_UNAVAILABLE: &str = "\
+    warden has not started, because it cannot read the audit log in its database. This began \
+    at least 5 minutes ago. Nothing works until it can, revoking included. SSH certificates \
+    and GitHub tokens already issued work until they end. The database may be down or slow, a \
+    migration or a grant on the log's table may be missing, or the database server may run \
+    with fsync off. Look at the server's log, and follow \"If the audit log cannot be \
+    written\" in docs/deployment.md.";
 
 /// What [`open_audit_or_tell`] and [`open_database_or_tell`] wait for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,14 +129,12 @@ pub fn show_key(name: &AgentName, key: &str) -> Result<()> {
     })
 }
 
-/// Open the audit log at `path`, which must hold the last entry `pool` knows.
+/// Open the audit log in `pool`. One that does not verify opens and takes no entry.
 ///
 /// # Errors
-/// The log cannot be opened, does not verify or does not hold that entry.
-pub async fn open_audit(path: &Path, pool: &PgPool) -> Result<AuditLog> {
-    AuditLog::open_with_database(path, pool)
-        .await
-        .with_context(|| format!("opening audit log {}", path.display()))
+/// The log cannot be read.
+pub async fn open_audit(pool: &PgPool) -> Result<AuditLog> {
+    AuditLog::open(pool).await.context("opening the audit log")
 }
 
 /// Make the data directory private if it is clearly warden's, and say what
@@ -140,10 +148,9 @@ async fn check_directories(
     before: Option<&DirectoryState>,
 ) -> Result<DirectoryState> {
     let directory = private_files::directory_of(&config.db_path);
-    let audit = config.audit_path.as_path();
     let audience = config.audience_path.as_path();
     let relay_key = config.relay.host_key_path.as_path();
-    let others = [audit, audience, relay_key];
+    let others = [audience, relay_key];
     let state = private_files::tighten_data_directory(&config.db_path, &others).await?;
     match &state {
         // Each time, as it is something warden did.
@@ -164,12 +171,50 @@ async fn check_directories(
         ),
         DirectoryState::Private => {}
     }
-    // The audit log's is checked when the log is opened, so that the owner is told.
     private_files::check_directories(&[audience]).await?;
     if config.relay.public_addr.is_some() {
         private_files::check_directories(&[relay_key]).await?;
     }
     Ok(state)
+}
+
+/// Tells the owner, once it has lasted some minutes and then once a day, that the server
+/// does not start.
+struct NotStarted<'a> {
+    teller: Teller<'a>,
+    title: &'static str,
+    message: &'static str,
+    /// How long it has to last before the owner is told next.
+    tell_at: Duration,
+}
+
+impl<'a> NotStarted<'a> {
+    const fn new(teller: Teller<'a>, title: &'static str, message: &'static str) -> Self {
+        Self {
+            teller,
+            title,
+            message,
+            tell_at: DATABASE_PATIENCE,
+        }
+    }
+
+    /// It has lasted for `waited`: tell the owner if that is due.
+    async fn lasted(&mut self, waited: Duration) {
+        if waited < self.tell_at {
+            return;
+        }
+        let again = match self.teller.ring(self.title.to_owned(), self.message).await {
+            Ok(channel) => {
+                tracing::warn!(channel, title = self.title, "told the owner");
+                DATABASE_TOLD_AGAIN
+            }
+            Err(e) => {
+                tracing::error!(error = %e, title = self.title, "could not tell the owner");
+                DATABASE_RETRY
+            }
+        };
+        self.tell_at = waited + again;
+    }
 }
 
 /// Open the database for the server. While it cannot be opened, the server stays up,
@@ -196,7 +241,8 @@ pub async fn open_database_or_tell(
     pause: impl AsyncFn(Wait),
     elapsed: impl Fn() -> Duration,
 ) -> Result<PgPool> {
-    let mut tell_at = DATABASE_PATIENCE;
+    let title = "warden: not started, database unavailable";
+    let mut not_started = NotStarted::new(teller, title, DATABASE_UNAVAILABLE);
     let mut directory = None;
     loop {
         directory = Some(check_directories(config, directory.as_ref()).await?);
@@ -210,153 +256,184 @@ pub async fn open_database_or_tell(
             seconds = TRY_AGAIN.as_secs(),
             "warden has not started: it cannot open its database. It stays up and tries again"
         );
-        let waited = elapsed();
-        if waited >= tell_at {
-            let title = "warden: not started, database unavailable".to_owned();
-            let again = match teller.ring(title, DATABASE_UNAVAILABLE).await {
-                Ok(channel) => {
-                    tracing::warn!(channel, "told the owner of the database");
-                    DATABASE_TOLD_AGAIN
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "could not tell the owner of the database");
-                    DATABASE_RETRY
-                }
-            };
-            tell_at = waited + again;
-        }
+        not_started.lasted(elapsed()).await;
         pause(Wait::ToTryAgain(TRY_AGAIN)).await;
     }
 }
 
-/// [`open_audit`] for the server, which does not start without its log, nor if someone
-/// else can replace the files in the log's directory. The owner is told first, through
-/// `teller`: at once if the log was cut, replaced or changed, and once it has lasted some
-/// minutes, over several starts, if it could not be opened for another reason. That is
-/// once a day at most, however often the server is started. An opening that takes some
-/// minutes, as on a disk that no longer answers, is told too, and goes on.
+/// [`open_audit`] for the server. A log that was cut, replaced or changed opens: the
+/// server starts, serves what ends access, and tells the owner at its first sweep. While
+/// the log cannot be read at all, the server stays up and tries again every few seconds,
+/// as [`open_database_or_tell`] does and for the same reason. The owner is told through
+/// `teller` once that has lasted some minutes, and once a day after that. So they are when
+/// opening it just takes that long, which goes on: a database that no longer answers gives
+/// no error.
 ///
-/// If the database cannot store what the next start has to know, this opens the log again
-/// every few seconds instead of returning, until an hour after the owner was last told:
-/// a supervisor would otherwise start a server that tells the owner each time.
-///
-/// Every wait goes through `pause`.
-///
-/// # Errors
-/// As for [`open_audit`], or the directory cannot be used.
+/// Every wait goes through `pause`. `elapsed` says how long ago the start began, by a
+/// clock that nobody can set.
 pub async fn open_audit_or_tell(
-    path: &Path,
     pool: &PgPool,
     teller: Teller<'_>,
     pause: impl AsyncFn(Wait),
-) -> Result<AuditLog> {
-    let mut not_started = NotStarted::new(pool, teller);
+    elapsed: impl Fn() -> Duration,
+) -> AuditLog {
+    let title = "warden: not started, audit log unavailable";
+    let mut not_started = NotStarted::new(teller, title, LOG_UNAVAILABLE);
+    let began = elapsed();
     loop {
-        let began = teller.clock.now();
-        let mut opening = pin!(open_audit_for_server(path, pool));
+        let mut opening = pin!(AuditLog::open(pool));
         let opened = loop {
             tokio::select! {
                 biased;
                 opened = &mut opening => break opened,
-                () = pause(Wait::ForOpening(TRY_AGAIN)) => not_started.still_opening(began).await,
+                () = pause(Wait::ForOpening(TRY_AGAIN)) => {
+                    not_started.lasted(elapsed().saturating_sub(began)).await;
+                }
             }
         };
         let e = match opened {
-            Ok(audit) => return Ok(audit),
+            Ok(audit) => return audit,
             Err(e) => e,
         };
-        let trouble = e
-            .downcast_ref::<AuditError>()
-            .map_or(Trouble::Unavailable, Trouble::from);
-        let Some(wait) = not_started.failed(trouble, began).await else {
-            return Err(e);
-        };
         tracing::error!(
-            error = %format_args!("{e:#}"),
-            seconds = wait.as_secs(),
-            "warden has not started: it cannot open the audit log, and the database cannot store \
-             what it told the owner. It stays up, as each restart could tell them again, and \
-             tries again"
+            error = %e,
+            seconds = TRY_AGAIN.as_secs(),
+            "warden has not started: it cannot read the audit log. It stays up and tries again"
         );
-        pause(Wait::ToTryAgain(wait)).await;
+        not_started.lasted(elapsed().saturating_sub(began)).await;
+        pause(Wait::ToTryAgain(TRY_AGAIN)).await;
     }
 }
 
-async fn open_audit_for_server(path: &Path, pool: &PgPool) -> Result<AuditLog> {
-    private_files::check_directories(&[path]).await?;
-    open_audit(path, pool).await
-}
-
-/// `warden-server audit accept`: take the log at `path` although it does not hold
-/// the last entry `pool` knows. Without that entry's number as `last_entry`, only say
-/// what is missing.
+/// `warden-server audit accept`: start a new log in `pool` in place of one that does not
+/// verify. Without the number of the last entry recorded as `last_entry`, only say what is
+/// wrong and what is missing.
 ///
 /// # Errors
 /// Nothing was accepted, for the reason given.
-pub async fn accept_audit(path: &Path, pool: &PgPool, last_entry: Option<u64>) -> Result<()> {
-    let standing = AuditLog::standing(path, pool).await.with_context(|| {
-        format!(
-            "checking {}: a log that does not verify cannot be accepted, so move it away, keep \
-             it and run this again",
-            path.display()
-        )
-    })?;
-    let (known, entries) = match standing {
-        Standing::NothingKnown => {
-            println!("the database knows no audit entry yet: nothing to accept");
-            return Ok(());
-        }
-        Standing::Holds(known) => {
+pub async fn accept_audit(pool: &PgPool, last_entry: Option<u64>) -> Result<()> {
+    let why = match audit::verify(pool).await {
+        Ok(end) => {
             println!(
-                "the audit log holds entry {}, the last one the database knows: nothing to accept",
-                known.seq
+                "the audit log verifies and ends with entry {}, the last one recorded: nothing \
+                 to accept",
+                end.seq
             );
             return Ok(());
         }
-        Standing::Missing { known, entries } => (known, entries),
+        Err(e) if e.is_refusal() => e,
+        Err(e) => return Err(e).context("checking the audit log"),
     };
-    match entries {
-        Some(n) => eprintln!("the audit log {} has {n} entries.", path.display()),
-        None => eprintln!("there is no audit log at {}.", path.display()),
-    }
-    eprintln!(
-        "entry {} (hash {}), the last one the database knows, is not in it. If you archived the \
-         log, the archive must hold that entry. If the log was cut, the entries after its last \
-         one, up to that number at least, are lost from it.",
-        known.seq, known.hash
-    );
-    match last_entry {
-        Some(n) if n == known.seq => {}
-        Some(n) => bail!(
-            "nothing changed: the last entry the database knows is {}, not {n}",
-            known.seq
-        ),
-        None => bail!(
-            "nothing changed. To go on without what is missing, stop warden and run \
-             `warden-server audit accept --last-entry {}`",
-            known.seq
-        ),
-    }
-    AuditLog::accept(path, pool, &known)
+    let recorded = audit::last_recorded(pool)
         .await
-        .with_context(|| format!("accepting {}", path.display()))?;
-    println!("audit log accepted: it now has an entry naming the missing one");
+        .context("reading the last entry recorded")?;
+    eprintln!("the audit log is refused: {why}.");
+    eprintln!(
+        "the last entry warden recorded is {} (hash {}). A whole copy of the log ends with it: \
+         look for one in the backups of the database first. If this database had its log in a \
+         file until now, import that instead with `warden-server audit import`.",
+        recorded.seq, recorded.hash
+    );
+    let Some(last_entry) = last_entry else {
+        bail!(
+            "nothing changed. To start a new log and keep the damaged one in a table of its own, \
+             stop warden and run `warden-server audit accept --last-entry {}`",
+            recorded.seq
+        );
+    };
+    AuditLog::accept(pool, last_entry)
+        .await
+        .context("nothing changed")?;
+    println!(
+        "audit log accepted: a new one starts with an entry naming the old one's last entry, and \
+         the old one is in a table audit_entries_archive_<time>"
+    );
+    Ok(())
+}
+
+/// `warden-server audit verify`: verify the log in the database that the marker `db` names,
+/// and say if entries wait there to be written to it. Changes nothing.
+///
+/// # Errors
+/// The log does not verify, or the database cannot be read.
+pub async fn verify_audit(db: &Path) -> Result<()> {
+    let pool = store::open_read_only(db).await?;
+    let end = audit::verify(&pool)
+        .await
+        .context("verifying the audit log")?;
+    println!("audit log ok: {} entries, last hash {}", end.seq, end.hash);
+    let waiting = requests::unwritten_entries(&pool)
+        .await
+        .context("the chain is intact, but the entries waiting for it cannot be read")?;
+    if !waiting.is_empty() {
+        eprintln!(
+            "warning: {} entries are waiting in the database and are not in the log yet: a \
+             running server writes them once the log works",
+            waiting.len()
+        );
+    }
+    Ok(())
+}
+
+/// `warden-server audit verify --from`: verify the log exported to, or once written to, the
+/// file at `path`.
+///
+/// # Errors
+/// The file cannot be read or does not verify.
+pub fn verify_audit_file(path: &Path) -> Result<()> {
+    let end = audit::verify_file(path).with_context(|| format!("verifying {}", path.display()))?;
+    println!("audit log ok: {} entries, last hash {}", end.seq, end.hash);
+    eprintln!(
+        "note: a file cut at the end of an entry verifies too: compare that hash with the one \
+         expected"
+    );
+    Ok(())
+}
+
+/// `warden-server audit import`: move the log in the file at `path` into `pool`.
+///
+/// # Errors
+/// Nothing was imported, for the reason given.
+pub async fn import_audit(pool: &PgPool, path: &Path) -> Result<()> {
+    let end = audit::import(pool, path)
+        .await
+        .with_context(|| format!("importing {}: nothing was imported", path.display()))?;
+    println!("imported {} entries, last hash {}", end.seq, end.hash);
+    // The log is in place, so this fails nothing.
+    let why = match audit::analyze(pool).await {
+        Ok(true) => return Ok(()),
+        Ok(false) => "this role may not".to_owned(),
+        Err(e) => e.to_string(),
+    };
+    eprintln!(
+        "warning: the database has no statistics of the imported entries ({why}), so a check of a \
+         large log can be slow. Run `ANALYZE audit_entries` as the owner of the table"
+    );
+    Ok(())
+}
+
+/// `warden-server audit export`: write the log in the database that the marker `db` names to
+/// standard output, as JSON lines.
+///
+/// # Errors
+/// The log does not verify, or it cannot be read or written: the output is then not whole.
+pub async fn export_audit(db: &Path) -> Result<()> {
+    let pool = store::open_read_only(db).await?;
+    let mut out = tokio::io::BufWriter::new(tokio::io::stdout());
+    let end = audit::export(&pool, &mut out)
+        .await
+        .context("exporting the audit log: the output is not whole")?;
+    eprintln!("exported {} entries, last hash {}", end.seq, end.hash);
     Ok(())
 }
 
 /// Write `entries`, those of a revocation of `subject` (such as `agent build-agent`)
-/// that has taken effect to the audit log at `audit_path`. If that fails, print
+/// that has taken effect to the audit log in `pool`. If that fails, print
 /// what is missing, as an operator command has no server log, and end the
 /// process with status 1. A running server writes those entries once the log
 /// works.
-pub async fn record_revocation(
-    pool: &PgPool,
-    audit_path: Result<std::path::PathBuf>,
-    entries: &StoredEntries,
-    subject: &str,
-) {
-    let open = async { open_audit(&audit_path?, pool).await };
-    let cause = match tokio::time::timeout(AUDIT_OPEN_WAIT, open).await {
+pub async fn record_revocation(pool: &PgPool, entries: &StoredEntries, subject: &str) {
+    let cause = match tokio::time::timeout(AUDIT_OPEN_WAIT, open_audit(pool)).await {
         Ok(Ok(audit)) => {
             let clock: Arc<dyn Clock> = Arc::new(SystemClock);
             let written = requests::write_entries(pool, &Arc::new(audit), entries, &clock).await;
@@ -386,7 +463,6 @@ pub async fn record_revocation(
         }
         Err(e) => eprintln!("the waiting entries cannot be read: {e}"),
     }
-    // Not by returning: the runtime waits for blocking work when it shuts down,
-    // so an audit volume that has stalled would keep this process from ending.
+    // Not by returning, so that every command that revokes reports this the same way.
     std::process::exit(1);
 }

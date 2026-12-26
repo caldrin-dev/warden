@@ -154,10 +154,10 @@ async fn the_sweep_expires_a_request_with_a_damaged_id_and_the_others() {
         .await
         .unwrap();
     assert_eq!(left, 0);
-    let expired = broker.audit_events("expired");
+    let expired = broker.audit_events("expired").await;
     assert_eq!(expired.len(), 1, "{expired:?}");
     assert_eq!(expired[0]["id"], json!(good));
-    let noted = broker.audit_events("error");
+    let noted = broker.audit_events("error").await;
     assert_eq!(noted.len(), 1, "{noted:?}");
     let noted = noted[0]["message"].as_str().unwrap();
     assert!(noted.contains("its id is damaged"), "{noted}");

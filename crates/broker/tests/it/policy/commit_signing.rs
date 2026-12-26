@@ -125,7 +125,11 @@ async fn a_remembered_public_key_never_lets_a_changed_key_item_sign() {
         assert_eq!(refused.status, status, "{change}: {}", refused.body);
         assert!(!refused.body.contains("SSH SIGNATURE"), "{change}");
         assert_eq!(asked(&server).await.0, lists + 1, "{change}: one item list");
-        assert_eq!(broker.audit_events("commit_signed").len(), 0, "{change}");
+        assert_eq!(
+            broker.audit_events("commit_signed").await.len(),
+            0,
+            "{change}"
+        );
     }
 
     // The refusals are not remembered either: the next signature reads the item again.

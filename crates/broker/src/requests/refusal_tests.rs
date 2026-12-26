@@ -3,7 +3,6 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use serde_json::Value;
 use warden_broker_proto::AgentName;
 
 use super::Requests;
@@ -13,7 +12,7 @@ use crate::testkit::{CapturingNotifier, FakeBackend, ManualClock};
 
 async fn open(dir: &Path) -> Requests {
     let pool = store::open(&dir.join("warden.db")).await.unwrap();
-    let audit = Arc::new(AuditLog::open(&dir.join("audit.jsonl")).await.unwrap());
+    let audit = Arc::new(AuditLog::open(&pool).await.unwrap());
     Requests::new(
         pool,
         audit,
@@ -26,11 +25,11 @@ async fn open(dir: &Path) -> Requests {
 }
 
 /// The `reason` of every entry in the log, oldest first, by type.
-fn reasons(dir: &Path) -> Vec<(String, String)> {
-    std::fs::read_to_string(dir.join("audit.jsonl"))
-        .unwrap()
-        .lines()
-        .map(|l| serde_json::from_str::<Value>(l).unwrap()["event"].clone())
+async fn reasons(requests: &Requests) -> Vec<(String, String)> {
+    crate::testkit::audit_entries(&requests.pool)
+        .await
+        .iter()
+        .map(|entry| &entry["event"])
         .map(|e| {
             (
                 e["type"].as_str().unwrap().to_owned(),
@@ -56,7 +55,7 @@ async fn a_long_refusal_reason_is_cut_in_its_entry() {
     requests
         .record_release_refusal(&agent, None, "tag", reason.clone())
         .await;
-    let recorded = reasons(dir.path());
+    let recorded = reasons(&requests).await;
     let types: Vec<&str> = recorded.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(
         types,

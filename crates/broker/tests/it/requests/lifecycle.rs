@@ -124,7 +124,7 @@ async fn revoking_agent_cancels_pending_and_wakes_waiters() {
         h.requests.create(&agent("bot"), pi_request()).await,
         Err(RequestError::AgentRevoked)
     ));
-    let types = audit_types(&h);
+    let types = audit_types(&h).await;
     assert!(types.contains(&"agent_revoked".to_owned()));
     assert!(types.contains(&"grant_revoked".to_owned()));
     assert!(matches!(
@@ -158,7 +158,7 @@ async fn every_transition_is_audited() {
     h.requests.revoke_agent(&agent("bot")).await.unwrap();
 
     assert_eq!(
-        audit_types(&h),
+        audit_types(&h).await,
         [
             "request_created",
             "notified",
@@ -176,7 +176,7 @@ async fn every_transition_is_audited() {
             "agent_revoked",
         ]
     );
-    assert_eq!(audit::verify(&h.audit_path).unwrap(), 14);
+    assert_eq!(audit::verify(&h.pool).await.unwrap().seq, 14);
 }
 
 #[tokio::test]

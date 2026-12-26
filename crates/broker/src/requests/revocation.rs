@@ -1,4 +1,4 @@
-//! A change that ends access does not wait for the audit log: stopping access
+//! A change that ends access does not depend on the audit log: stopping access
 //! matters more than recording it.
 //!
 //! Revoking, denying, cancelling and expiring store their audit entries in
@@ -6,9 +6,9 @@
 //! proxied call stopped because its grant ended is stored there too, and so is how a
 //! claimed release step ended, with what became of the owner's notice about it
 //! (`release_outcome`): GitHub was changed by then. The entries
-//! are then written to the log and removed from that table. So the log cannot delay
-//! the change, and an entry it could not take is not lost: it waits in the
-//! database, and every sweep tries again. The grants page warns the owner for as
+//! are then added to the log and removed from that table. So a log that takes no
+//! entry does not stop the change, and an entry it could not take is not lost: it
+//! waits in the database, and every sweep tries again. The grants page warns the owner for as
 //! long as any is waiting. A writer claims a row before writing it, so two
 //! processes do not both write it; a crash after an entry is written and before it
 //! is removed writes it twice, which overstates nothing.
@@ -190,7 +190,7 @@ pub async fn count_waiting_read_only(db: &Path) -> Result<i64, String> {
 }
 
 /// Write the waiting entries in order, each claimed first and removed once it is
-/// in the log and known to be. The time is read after each write, which may take
+/// in the log. The time is read after each write, which may take
 /// long.
 ///
 /// An entry that cannot be written whatever the state of the log is left waiting,
@@ -258,8 +258,7 @@ const MAX_QUOTED_BYTES: usize = 64 * 1024;
 /// Write `event`, followed by a note when it is late: its own time is when it was
 /// written, not when the change took effect. The note holds the entry, or the
 /// length and SHA-256 of one over [`MAX_QUOTED_BYTES`], as another writer's entry
-/// can come between the two. The caller then deletes the entry, so the database must
-/// know by then that the log has to hold it.
+/// can come between the two.
 async fn write_one(
     audit: &AuditLog,
     event: AuditEvent,
@@ -267,7 +266,7 @@ async fn write_one(
     clock: &dyn Clock,
 ) -> Result<(), AuditError> {
     let mut written = serde_json::to_string(&event)?;
-    audit.append_known(event).await?;
+    audit.append(event).await?;
     // A change made by an unusable clock has no date of its own.
     let when = if took_effect_at >= FAR_FUTURE {
         Some("while the server's clock was wrong".to_owned())
@@ -285,7 +284,7 @@ async fn write_one(
             context: "audit".to_owned(),
             message: format!("this entry was written late, it took effect {when}: {written}"),
         };
-        audit.append_known(note).await?;
+        audit.append(note).await?;
     }
     Ok(())
 }
@@ -417,10 +416,10 @@ impl Requests {
 
     /// Record how a proxied call that was stopped ended. Access is gone already, so
     /// as for the change that ended it, the log cannot hold this up: the entry
-    /// waits in the database if the log does not take it within 2 s. A
-    /// call stopped because the database cannot be read may find it still cannot
-    /// store the entry, and then goes straight to the log. The entry is lost only if
-    /// both fail, which is logged.
+    /// waits in the database if the log does not take it within 2 s. An entry that cannot
+    /// be stored to wait goes straight to the log, which is in the same database: that
+    /// helps when only that store failed. When nothing can be written, as with the
+    /// database gone, only the server's log has the entry.
     pub async fn record_stopped_call(&self, event: AuditEvent) {
         let stored = async {
             let row = serde_json::to_string(&event)?;
@@ -481,7 +480,7 @@ impl Requests {
                 title: "warden: revoked, but the audit log failed".to_owned(),
                 message: format!(
                     "{what} took effect, but is not in the audit log yet. Check the server's log \
-                     and the disk that holds the audit log."
+                     and the database that holds the audit log."
                 ),
                 url,
             };

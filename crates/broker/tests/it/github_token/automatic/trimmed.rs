@@ -113,7 +113,7 @@ async fn a_rule_reuses_no_grant_whose_left_out_cannot_be_read() {
     );
     assert_eq!(refused.json(), json!({"error": "internal error"}));
     assert_eq!(
-        broker.audit_events("automatically_approved"),
+        broker.audit_events("automatically_approved").await,
         [] as [Value; 0]
     );
 }
@@ -148,7 +148,7 @@ async fn a_rule_beside_a_grant_approved_in_part_asks_the_owner() {
             "renewed: {renew}"
         );
         assert_eq!(
-            broker.audit_events("automatically_approved"),
+            broker.audit_events("automatically_approved").await,
             [] as [Value; 0]
         );
         let live = active_for(&broker, AGENT, REPO).await.unwrap();

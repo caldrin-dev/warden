@@ -44,7 +44,7 @@ struct Harness {
     pool: PgPool,
     clock: Arc<ManualClock>,
     capture: Arc<CapturingNotifier>,
-    audit_path: std::path::PathBuf,
+
     audit: Arc<AuditLog>,
     bot_key: String,
     _connect: MockServer,
@@ -174,8 +174,8 @@ async fn harness_with_relay(
         .expose()
         .to_owned();
     agents::add(&pool, &agent("other")).await.unwrap();
-    let audit_path = dir.path().join("audit.jsonl");
-    let audit = Arc::new(AuditLog::open(&audit_path).await.unwrap());
+
+    let audit = Arc::new(AuditLog::open(&pool).await.unwrap());
     let backend = Arc::new(
         OnePasswordConnect::new(
             Url::parse(&connect.uri()).unwrap(),
@@ -201,7 +201,7 @@ async fn harness_with_relay(
         pool,
         clock,
         capture,
-        audit_path,
+
         audit,
         bot_key,
         _connect: connect,
@@ -248,8 +248,9 @@ async fn row_count(pool: &PgPool, table: &str) -> i64 {
     sqlx::query(sql).fetch_one(pool).await.unwrap().get("n")
 }
 
-fn audit_types(h: &Harness) -> Vec<String> {
-    warden_broker::testkit::audit_entries(&h.audit_path)
+async fn audit_types(h: &Harness) -> Vec<String> {
+    warden_broker::testkit::audit_entries(&h.pool)
+        .await
         .iter()
         .map(|v| v["event"]["type"].as_str().unwrap().to_owned())
         .collect()
@@ -258,7 +259,7 @@ fn audit_types(h: &Harness) -> Vec<String> {
 /// Wait until the audit log holds an entry of `kind`.
 async fn wait_for_audit_entry(h: &Harness, kind: &str) {
     tokio::time::timeout(HANG, async {
-        while !audit_types(h).iter().any(|t| t == kind) {
+        while !audit_types(h).await.iter().any(|t| t == kind) {
             tokio::task::yield_now().await;
         }
     })

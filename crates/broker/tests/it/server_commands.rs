@@ -11,7 +11,7 @@ use rustix::process::{Pid, Signal, kill_process};
 use tempfile::TempDir;
 use warden_broker::audit::verify;
 use warden_broker::store;
-use warden_broker::testkit::create_database;
+use warden_broker::testkit::{audit_text, break_audit_log, create_database, with_database};
 
 const PUBLIC_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOh0zJ+xlPfFH6uwtZmJ2O9GrkMxjqMwPQTsBVmbbBrE bot@host";
@@ -37,7 +37,6 @@ impl Server {
         command
             .args(args)
             .env("WARDEN_DB_PATH", self.path("db.sqlite"))
-            .env("WARDEN_AUDIT_PATH", self.path("audit.log"))
             .env_remove("WARDEN_PUBLIC_URL");
         command
     }
@@ -60,12 +59,21 @@ impl Server {
     }
 
     fn audit(&self) -> String {
-        std::fs::read_to_string(self.path("audit.log")).unwrap_or_default()
+        with_database(&self.path("db.sqlite"), async |pool| audit_text(pool).await)
+    }
+
+    /// Change the database behind the commands' back.
+    fn change(&self, sql: &'static str) {
+        with_database(&self.path("db.sqlite"), async |pool| {
+            sqlx::raw_sql(sql).execute(pool).await.unwrap();
+        });
     }
 
     /// The audit log's entries of `kind`, after checking its chain.
     fn audited(&self, kind: &str) -> usize {
-        verify(&self.path("audit.log")).unwrap();
+        with_database(&self.path("db.sqlite"), async |pool| {
+            verify(pool).await.unwrap()
+        });
         self.audit()
             .lines()
             .filter(|line| line.contains(&format!(r#""type":"{kind}""#)))
@@ -116,19 +124,22 @@ fn revoking_an_agent_is_on_record_when_the_log_works() {
 fn verifying_fails_when_the_database_cannot_be_read() {
     let server = Server::new();
     server.succeeds(&["agent", "add", "build-agent"]);
-    let database = server.path("db.sqlite");
-    // With its WAL and SHM files, which `SQLite` would still read it from.
-    for suffix in ["", "-wal", "-shm"] {
-        match std::fs::remove_file(server.path(&format!("db.sqlite{suffix}"))) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("{suffix}: {e}"),
-            _ => {}
-        }
-    }
-    let missing = server.run(&["audit", "verify"]);
-    assert!(!database.exists());
-    std::fs::write(&database, "not a database. ".repeat(16)).unwrap();
-    let unreadable = server.run(&["audit", "verify"]);
-    for (case, output) in [("missing", missing), ("unreadable", unreadable)] {
+    // Without the entries, then without the last one recorded.
+    for table in ["audit_entries", "audit_head"] {
+        let (away, back) = match table {
+            "audit_entries" => (
+                "ALTER TABLE audit_entries RENAME TO away",
+                "ALTER TABLE away RENAME TO audit_entries",
+            ),
+            _ => (
+                "ALTER TABLE audit_head RENAME TO away",
+                "ALTER TABLE away RENAME TO audit_head",
+            ),
+        };
+        server.change(away);
+        let output = server.run(&["audit", "verify"]);
+        server.change(back);
+        let case = table;
         assert!(
             !output.status.success(),
             "{case}: {}{}",
@@ -141,25 +152,8 @@ fn verifying_fails_when_the_database_cannot_be_read() {
             stdout(&output)
         );
         let said = stderr(&output);
-        assert!(said.contains("against the database"), "{said}");
+        assert!(said.contains("does not exist"), "{said}");
     }
-}
-
-#[test]
-fn verifying_says_when_the_database_knows_no_entry() {
-    let server = Server::new();
-    server.succeeds(&["agent", "list"]);
-    std::fs::write(server.path("audit.log"), "").unwrap();
-    let said = stdout(&server.succeeds(&["audit", "verify"]));
-    assert!(said.contains("knows no entry yet"), "{said}");
-    server.succeeds(&["agent", "add", "build-agent"]);
-    let said = stdout(&server.succeeds(&["audit", "verify"]));
-    assert!(!said.contains("knows no entry yet"), "{said}");
-}
-
-/// The first `n` lines of `log`.
-fn first_lines(log: &str, n: usize) -> String {
-    log.split_inclusive('\n').take(n).collect()
 }
 
 /// A command must not write waiting entries to a log that was cut, or they would go
@@ -171,35 +165,31 @@ fn nothing_is_lost_when_an_agent_is_revoked_on_a_cut_log_that_is_then_restored()
         server.succeeds(&["agent", "add", name]);
     }
     let whole = server.audit();
-    let log = server.path("audit.log");
+    server.change("CREATE TABLE whole AS TABLE audit_entries");
     let cuts = [
-        ("first", Some(first_lines(&whole, 1))),
-        ("second", Some(String::new())),
-        ("third", None),
+        ("first", "DELETE FROM audit_entries WHERE seq = 3"),
+        ("second", "DELETE FROM audit_entries WHERE seq > 1"),
+        ("third", "DELETE FROM audit_entries"),
     ];
-    for (agent, cut) in &cuts {
-        match cut {
-            Some(cut) => std::fs::write(&log, cut).unwrap(),
-            None => std::fs::remove_file(&log).unwrap(),
-        }
+    for (agent, cut) in cuts {
+        server.change(cut);
+        let left = server.audit();
         // It takes effect, and says that it is not on record and why.
         let revoked = server.run(&["agent", "revoke", agent]);
         assert!(!revoked.status.success());
         let said = stderr(&revoked);
-        assert!(said.contains("does not hold entry 3"), "{said}");
+        assert!(said.contains("not with entry 3"), "{said}");
         assert!(said.contains("agent_revoked"), "{said}");
-        // The log is as it was, a missing one is not created, and nothing else that
-        // writes to it goes on, nor does it verify.
-        assert_eq!(std::fs::read_to_string(&log).ok().as_ref(), cut.as_ref());
+        // Nothing else that writes to the log goes on, nor does it verify.
         assert!(!server.run(&["agent", "add", "another"]).status.success());
         assert!(!server.run(&["audit", "verify"]).status.success());
-        assert_eq!(std::fs::read_to_string(&log).ok().as_ref(), cut.as_ref());
+        assert_eq!(server.audit(), left);
     }
     let agents = stdout(&server.succeeds(&["agent", "list"]));
     assert_eq!(agents.matches("revoked@").count(), 3, "{agents}");
     assert!(!agents.contains("another"), "{agents}");
 
-    std::fs::write(&log, &whole).unwrap();
+    server.change("INSERT INTO audit_entries TABLE whole");
     server.succeeds(&["agent", "add", "fourth"]);
     server.succeeds(&["agent", "revoke", "fourth"]);
     assert!(server.audit().starts_with(&whole));
@@ -213,12 +203,18 @@ fn another_log_is_accepted_only_by_naming_the_entry_it_lacks() {
     let server = Server::new();
     server.succeeds(&["agent", "add", "first"]);
     server.succeeds(&["agent", "add", "second"]);
-    let held = server.succeeds(&["audit", "accept"]);
-    assert!(stdout(&held).contains("nothing to accept"));
     let whole = server.audit();
-    let log = server.path("audit.log");
-    let archived = server.path("archived.log");
-    std::fs::rename(&log, &archived).unwrap();
+    // One that verifies is not given up, even when its last entry is named.
+    for args in [
+        &["audit", "accept"][..],
+        &["audit", "accept", "--last-entry", "2"],
+    ] {
+        let held = server.succeeds(args);
+        assert!(stdout(&held).contains("nothing to accept"));
+        assert_eq!(server.audit(), whole);
+    }
+    server.change("DELETE FROM audit_entries WHERE seq = 1");
+    let damaged = server.audit();
 
     let asked = server.run(&["audit", "accept"]);
     assert!(!asked.status.success());
@@ -229,7 +225,7 @@ fn another_log_is_accepted_only_by_naming_the_entry_it_lacks() {
     );
     let wrong = server.run(&["audit", "accept", "--last-entry", "1"]);
     assert!(!wrong.status.success());
-    assert!(!log.exists());
+    assert_eq!(server.audit(), damaged);
 
     server.succeeds(&["audit", "accept", "--last-entry", "2"]);
     assert_eq!(server.audited("audit_log_accepted"), 1);
@@ -238,11 +234,22 @@ fn another_log_is_accepted_only_by_naming_the_entry_it_lacks() {
     assert_eq!(entry["event"]["missing_seq"], 2);
     assert_eq!(entry["event"]["missing_hash"], last["hash"]);
     assert_eq!(entry["event"]["after_seq"], 0);
+    // The damaged rows are kept.
+    let kept = with_database(&server.path("db.sqlite"), async |pool| {
+        let table: String = sqlx::query_scalar(
+            "SELECT table_name FROM information_schema.tables \
+             WHERE table_schema = current_schema() AND table_name LIKE 'audit_entries_archive_%'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let lines = sqlx::AssertSqlSafe(format!("SELECT line FROM {table} ORDER BY seq"));
+        let lines: Vec<String> = sqlx::query_scalar(lines).fetch_all(pool).await.unwrap();
+        lines
+    });
+    assert_eq!(kept, damaged.lines().collect::<Vec<_>>());
     server.succeeds(&["agent", "revoke", "first"]);
     server.succeeds(&["audit", "verify"]);
-    // Now the archived one is the log that lacks an entry.
-    std::fs::rename(&archived, &log).unwrap();
-    assert!(!server.run(&["audit", "verify"]).status.success());
 }
 
 #[test]
@@ -353,11 +360,11 @@ async fn removing_an_unknown_passkey_fails_and_records_nothing() {
 async fn a_passkey_stays_when_the_audit_log_cannot_be_opened() {
     let server = Server::new();
     server.add_passkey("passkey-1").await;
-    std::fs::write(server.path("audit.log"), "not an audit line\n").unwrap();
+    break_audit_log(&store::open(&server.path("db.sqlite")).await.unwrap()).await;
     let output = server.run(&["passkey", "remove", "passkey-1"]);
     assert!(!output.status.success());
     assert!(
-        stderr(&output).contains("opening audit log"),
+        stderr(&output).contains("opening the audit log"),
         "{}",
         stderr(&output)
     );
@@ -452,7 +459,6 @@ fn only_a_starting_server_creates_a_database() {
             let output = Command::new(env!("CARGO_BIN_EXE_warden-server"))
                 .args(args)
                 .env("WARDEN_DB_PATH", &path)
-                .env("WARDEN_AUDIT_PATH", dir.path().join("audit.log"))
                 .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
                 .stdin(Stdio::null())
                 .output()

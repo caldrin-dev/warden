@@ -1,42 +1,41 @@
-//! Append-only, hash-chained JSONL audit log.
+//! Append-only, hash-chained audit log, one row of `audit_entries` per entry.
 //!
-//! Each line is `{"seq","ts","prev","event","hash"}` where
+//! Each row's line is `{"seq","ts","prev","event","hash"}` where
 //! `hash = hex(sha256(prev ‖ "\n" ‖ json({seq,ts,event})))` and the first
 //! line's `prev` is 64 zeros. Every line must be byte-for-byte the canonical
 //! serialization of the record it parses to (field order as written, no extra
-//! whitespace, no unknown fields), so the bytes on disk are exactly what the
+//! whitespace, no unknown fields), so the bytes stored are exactly what the
 //! hash covers. Events carry only ids, names, fingerprints and free-text
 //! summaries; they must never contain secrets.
 
-use std::fs::{File, Metadata};
-use std::io::Write as _;
-use std::os::unix::fs::MetadataExt as _;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{Connection as _, PgConnection, PgPool};
 use tokio::sync::Mutex;
 
-use self::known::{Missed, Search};
-use self::tail::{FileLock, LOCK_WAIT, discard_tail, read_last_link, repair_tail};
-use crate::requests::{Clock, SystemClock};
+use crate::requests::{Clock, LOCK_WAIT, SystemClock, lock_writes};
 
 mod accept;
 mod check;
 mod error;
+mod file;
+mod import;
 mod known;
-mod open;
+mod limits;
 #[cfg(feature = "testkit")]
 mod stall;
-mod tail;
 
-pub use self::accept::Standing;
+use self::limits::{Checkout, STATEMENT_WAIT, limit_statements, within};
+
+pub use self::accept::last_recorded;
+pub use self::check::{export, verify};
 pub use self::error::AuditError;
-pub use self::known::{KnownEntry, known_entry_read_only};
-pub use self::open::{verify, verify_holding};
+pub use self::file::verify_file;
+pub use self::import::{analyze, import};
+pub use self::known::KnownEntry;
 #[cfg(feature = "testkit")]
 pub use self::stall::AppendStall;
 
@@ -77,57 +76,79 @@ fn compute_hash(prev: &str, body: &Body<'_>) -> Result<String, serde_json::Error
     Ok(hex::encode(hasher.finalize()))
 }
 
-/// Parse `raw` as a line, requiring it to be exactly the canonical
+/// Parse `raw`, entry number `seq`, as a line, requiring it to be exactly the canonical
 /// serialization of the parsed record. Errors describe what is wrong.
-fn parse_canonical(raw: &[u8]) -> Result<Line, String> {
-    let text = std::str::from_utf8(raw).map_err(|e| e.to_string())?;
-    let line: Line = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let canonical = serde_json::to_vec(&line).map_err(|e| e.to_string())?;
+fn parse_canonical(seq: u64, raw: &[u8]) -> Result<Line, AuditError> {
+    let malformed = |reason| AuditError::Malformed { line: seq, reason };
+    if raw.len() > MAX_LINE_BYTES {
+        return Err(malformed(format!("longer than {MAX_LINE_BYTES} bytes")));
+    }
+    let text = std::str::from_utf8(raw).map_err(|e| malformed(e.to_string()))?;
+    let line: Line = serde_json::from_str(text).map_err(|e| malformed(e.to_string()))?;
+    let canonical = serde_json::to_vec(&line).map_err(|e| malformed(e.to_string()))?;
     if canonical != raw {
-        return Err("not in canonical form".to_owned());
+        return Err(malformed("not in canonical form".to_owned()));
     }
     Ok(line)
 }
 
+/// Check that `raw`, a line without its newline, is the entry that follows `last`, and
+/// return that entry.
+fn next_entry(last: &KnownEntry, raw: &[u8]) -> Result<KnownEntry, AuditError> {
+    let seq = last.seq + 1;
+    let line = parse_canonical(seq, raw)?;
+    if line.seq != seq {
+        return Err(AuditError::SeqGap {
+            expected: seq,
+            found: line.seq,
+        });
+    }
+    if line.prev != last.hash {
+        return Err(AuditError::BrokenChain { seq });
+    }
+    checked(line)
+}
+
+/// Check that `raw`, a line without its newline, is entry `seq` and matches its own
+/// hash, and return that entry. This says nothing of the entries before it.
+fn parse_link(seq: u64, raw: &[u8]) -> Result<KnownEntry, AuditError> {
+    checked(parse_canonical(seq, raw)?)
+}
+
+/// The entry on `line`, if its hash is the one of its content.
+fn checked(line: Line) -> Result<KnownEntry, AuditError> {
+    let Line {
+        seq,
+        ts,
+        prev,
+        event,
+        hash,
+    } = line;
+    let body = Body {
+        seq,
+        ts,
+        event: &event,
+    };
+    if compute_hash(&prev, &body)? != hash {
+        return Err(AuditError::BrokenChain { seq });
+    }
+    Ok(KnownEntry { seq, hash })
+}
+
 /// Longest line, newline excluded, that the log reads back, and so the
-/// longest it writes. Reading refuses a complete line longer than this as
-/// malformed, so that one line cannot make memory grow with the file; writing
-/// refuses an entry whose line would be longer with
-/// [`AuditError::EntryTooLarge`], before any byte reaches the file, so that
-/// warden never writes a log it could not open again.
+/// longest it writes. Reading refuses a longer one as malformed, so that one line
+/// cannot make memory grow with the log; writing refuses an entry whose line would be
+/// longer with [`AuditError::EntryTooLarge`], so that warden never writes a log it could
+/// not open again.
 const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 
-/// How long an append waits for the database, before and again after it writes. A
-/// database that hangs must not hold up the log: refusals and the ends of sessions
-/// are recorded while it does. Waiting for a connection alone could otherwise take
-/// 30 s.
+/// How long storing or reading what the owner was told of the log waits for the
+/// database: one that hangs must not keep the owner from being told. Waiting for a
+/// connection alone could otherwise take 30 s.
 pub(crate) const DATABASE_WAIT: Duration = Duration::from_secs(2);
 
-/// Why an entry could not be read or stored within [`DATABASE_WAIT`].
+/// Why something was not read or stored within [`DATABASE_WAIT`].
 pub(crate) const DATABASE_LATE: &str = "the database did not answer in time";
-
-/// A chain position: the last line's seq and hash, and the file length up to
-/// and including that line's newline.
-#[derive(Debug, Clone)]
-struct Head {
-    seq: u64,
-    hash: String,
-    len: u64,
-}
-
-impl Head {
-    fn genesis() -> Self {
-        Self {
-            seq: 0,
-            hash: GENESIS.to_owned(),
-            len: 0,
-        }
-    }
-}
-
-fn len_u64(n: usize) -> u64 {
-    u64::try_from(n).unwrap_or(u64::MAX)
-}
 
 /// The time of a new entry. An unusable clock dates none, so whatever gives access,
 /// and writes its entry first, does not happen.
@@ -135,29 +156,29 @@ fn entry_time(clock: &dyn Clock) -> Result<i64, AuditError> {
     clock.usable_now().ok_or(AuditError::Clock)
 }
 
-/// Serialize `event`, dated `ts`, as the line after `head`, newline included, and
-/// return it with the head after it. Writes nothing.
+/// Serialize `event`, dated `ts`, as the line after `last`, and return it with its
+/// entry. Writes nothing.
 ///
 /// # Errors
 /// [`AuditError::EntryTooLarge`] if the line would be longer than `limit`
 /// ([`MAX_LINE_BYTES`] outside tests), which the log could not read back; or if
 /// serialization fails.
 fn encode_line(
-    head: &Head,
+    last: &KnownEntry,
     event: &AuditEvent,
     ts: i64,
     limit: usize,
-) -> Result<(Vec<u8>, Head), AuditError> {
-    let seq = head.seq + 1;
-    let hash = compute_hash(&head.hash, &Body { seq, ts, event })?;
+) -> Result<(String, KnownEntry), AuditError> {
+    let seq = last.seq + 1;
+    let hash = compute_hash(&last.hash, &Body { seq, ts, event })?;
     let line = Line {
         seq,
         ts,
-        prev: head.hash.clone(),
+        prev: last.hash.clone(),
         event: event.clone(),
         hash: hash.clone(),
     };
-    let mut json = serde_json::to_vec(&line)?;
+    let json = serde_json::to_string(&line)?;
     if json.len() > limit {
         let kind = event_kind(&json);
         // The event's content may hold secrets or be huge: only its type and size.
@@ -173,18 +194,12 @@ fn encode_line(
             limit,
         });
     }
-    json.push(b'\n');
-    let next = Head {
-        seq,
-        hash,
-        len: head.len + len_u64(json.len()),
-    };
-    Ok((json, next))
+    Ok((json, KnownEntry { seq, hash }))
 }
 
 /// The event type named on the serialized line `json`, for reporting a line
 /// that is not written.
-fn event_kind(json: &[u8]) -> &str {
+fn event_kind(json: &str) -> &str {
     #[derive(Deserialize)]
     struct Tagged<'a> {
         #[serde(borrow)]
@@ -195,213 +210,38 @@ fn event_kind(json: &[u8]) -> &str {
         #[serde(rename = "type")]
         kind: &'a str,
     }
-    serde_json::from_slice::<Tagged<'_>>(json).map_or("unknown", |t| t.event.kind)
+    serde_json::from_str::<Tagged<'_>>(json).map_or("unknown", |t| t.event.kind)
 }
 
-/// Write the encoded line `json` and fsync it.
-fn write_line(file: &File, json: &[u8]) -> Result<(), AuditError> {
-    let mut writer = file;
-    writer.write_all(json)?;
-    file.sync_data()?;
-    tracing::info!(target: "audit", line = %String::from_utf8_lossy(json).trim_end());
-    Ok(())
-}
-
-/// Write `event`, dated `ts`, as the line after `head` and fsync it.
-fn write_event(file: &File, head: &Head, event: &AuditEvent, ts: i64) -> Result<Head, AuditError> {
-    let (json, next) = encode_line(head, event, ts, MAX_LINE_BYTES)?;
-    write_line(file, &json)?;
-    Ok(next)
-}
-
-/// Why a blocking append failed.
-enum Failure {
-    /// Nothing was written: the lock could not be taken, the file could not
-    /// be read to re-sync, the clock cannot date the entry, or it could not be
-    /// encoded or is too long to read back. A later append simply tries again.
-    NotWritten(AuditError),
-    /// A write or fsync failed; the file tail is untrustworthy.
-    Write(AuditError),
-}
-
-/// Append `event` under the file lock, first re-syncing from the file, and return
-/// the position after it. Blocking.
-fn append_blocking(
-    state: &State,
-    missed: &mut Option<Missed>,
-    event: &AuditEvent,
-) -> Result<Head, Failure> {
-    let file = &state.file;
-    let _lock = FileLock::acquire_within(file, state.lock_wait).map_err(Failure::NotWritten)?;
-    let (head, rest) = read_since(state, missed).map_err(|e| {
-        tracing::error!(
-            target: "audit",
-            last_entry = state.head.seq,
-            error = %e,
-            "the audit log does not follow the last entry known here; new entry refused"
-        );
-        Failure::NotWritten(e)
-    })?;
-    // Before a repair, which changes the file and must be able to record that.
-    let ts = entry_time(state.clock.as_ref()).map_err(Failure::NotWritten)?;
-    let head = open::repair(file, head, rest, ts).map_err(Failure::Write)?;
-    let (json, next) =
-        encode_line(&head, event, ts, state.max_line).map_err(Failure::NotWritten)?;
-    write_line(file, &json).map_err(Failure::Write)?;
-    Ok(next)
-}
-
-/// Whether the file open as `open` is the one at the log's path, `at_path`. A file
-/// mounted on its own stays at its path after the host deleted or replaced it, but
-/// then has no name left.
-fn is_still_at_path(open: &Metadata, at_path: &Metadata) -> bool {
-    open.nlink() > 0 && (at_path.dev(), at_path.ino()) == (open.dev(), open.ino())
-}
-
-/// Verify what other writers added since this process's last known entry, after
-/// checking that the log is still the file at its path and still holds that entry,
-/// and check that it holds the last entry the database knows. Changes nothing in the
-/// file, and keeps in `missed` a search of all of it that failed. Blocking; call under
-/// the file lock.
-fn read_since(
-    state: &State,
-    missed: &mut Option<Missed>,
-) -> Result<(Head, open::Rest), AuditError> {
-    let open = state.file.metadata()?;
-    // Not following a link, which is not the file warden opened wherever it leads.
-    match std::fs::symlink_metadata(&state.path) {
-        Ok(at_path) if is_still_at_path(&open, &at_path) => {}
-        Ok(_) => return Err(AuditError::Replaced),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(AuditError::Replaced),
-        Err(e) => return Err(e.into()),
-    }
-    if open.len() != state.head.len {
-        // A last line that is no valid entry is reported as that.
-        read_last_link(&state.file, open.len())?;
-    }
-    if state.holds_known {
-        return open::read_on(&state.file, state.head.clone(), &mut Search::new(None));
-    }
-    let mut search = Search::new(state.known.as_ref());
-    search.see(&state.head);
-    let (head, rest) = open::read_on(&state.file, state.head.clone(), &mut search)?;
-    if let Err(missing) = search.finish(head.seq)
-        && let Some(known) = &state.known
-    {
-        // Neither the last entry known here nor a later one. An earlier one has an
-        // earlier number.
-        if known.seq >= state.head.seq {
-            return Err(missing);
-        }
-        let this_search = Some(Missed::new(known, &open));
-        if *missed == this_search {
-            return Err(missing);
-        }
-        open::verify_prefix(&state.file, &mut search)?;
-        if let Err(missing) = search.finish(head.seq) {
-            *missed = this_search;
-            return Err(missing);
-        }
-    }
-    Ok((head, rest))
-}
-
-struct State {
-    file: File,
-    /// Where `file` was opened, and must still be.
-    path: PathBuf,
-    /// The last entry this process verified or wrote.
-    head: Head,
-    /// Set when a write or fsync failed; the file tail is untrustworthy until
-    /// the log is reopened.
-    poisoned: bool,
-    /// How long an append waits for the file lock: [`LOCK_WAIT`], unless a
-    /// test set another with [`AuditLog::set_lock_wait`].
-    lock_wait: Duration,
-    /// Longest line an append writes: [`MAX_LINE_BYTES`], unless a test set another
-    /// with `AuditLog::set_max_line`.
+/// What each entry is written with.
+struct Writing {
+    /// Longest line: [`MAX_LINE_BYTES`], unless a test set another with
+    /// `AuditLog::set_max_line`.
     max_line: usize,
-    /// What dates the entries: the system clock, unless a test set another with
-    /// `AuditLog::set_clock`.
+    /// What dates the entries: the system clock, unless [`AuditLog::set_clock`] set
+    /// another.
     clock: Arc<dyn Clock>,
-    /// The database that keeps the last entry known, for every process. `None` in
-    /// [`AuditLog::open_any`].
-    database: Option<PgPool>,
-    /// The last entry the database knew when last asked.
-    known: Option<KnownEntry>,
-    /// Whether the log was seen to hold `known`.
-    holds_known: bool,
-    /// The last search of the whole log for `known`, if it failed.
-    missed: Option<Missed>,
+    /// Longest one statement may take: [`STATEMENT_WAIT`], unless a test set another with
+    /// `AuditLog::set_statement_wait`.
+    statement_wait: Duration,
 }
 
-impl State {
-    /// The log open as `file`, verified up to `head`, with no database.
-    fn new(file: File, path: PathBuf, head: Head) -> Self {
-        Self {
-            file,
-            path,
-            head,
-            poisoned: false,
-            lock_wait: LOCK_WAIT,
-            max_line: MAX_LINE_BYTES,
-            clock: Arc::new(SystemClock),
-            database: None,
-            known: None,
-            holds_known: true,
-            missed: None,
-        }
-    }
-
-    /// Ask the database again which entry the log must hold: another process may
-    /// have added entries, or accepted another log.
-    ///
-    /// If the database does not answer, the last answer and what this process wrote
-    /// itself still stand. Refusing the entry would only lose it: whatever gives
-    /// access needs the database too, and the next answer is checked in full.
-    async fn ask_known(&mut self) {
-        let Some(database) = &self.database else {
-            return;
-        };
-        let known = tokio::time::timeout(DATABASE_WAIT, known::load(database))
-            .await
-            .unwrap_or_else(|_| Err(AuditError::KnownEntryUnreadable(DATABASE_LATE.to_owned())));
-        match known {
-            Ok(known) if known == self.known => {}
-            Ok(known) => {
-                self.known = known;
-                self.holds_known = false;
-            }
-            Err(e) => tracing::error!(
-                target: "audit",
-                error = %e,
-                "checking the log against the last entry read earlier instead"
-            ),
-        }
-    }
-
-    /// Store the last entry written as the last one known.
-    async fn store_known(&mut self) -> Result<(), AuditError> {
-        let Some(database) = &self.database else {
-            return Ok(());
-        };
-        let written = KnownEntry::from(&self.head);
-        tokio::time::timeout(DATABASE_WAIT, known::advance(database, &written))
-            .await
-            .map_err(|_| AuditError::KnownEntryNotStored(DATABASE_LATE.to_owned()))??;
-        self.known = Some(written);
-        self.holds_known = true;
-        Ok(())
-    }
-}
-
-/// Handle to the append-only audit log.
+/// Handle to the append-only audit log in a database.
 ///
-/// Several handles, in this process or others, may append to the same file:
-/// each append holds an exclusive file lock and first re-syncs its chain
-/// position from the file if someone else wrote since.
+/// Several handles, in this process or others, may append to the same log: each append
+/// holds the write lock of the database and goes on from the last entry stored there.
+/// Clones share what this handle knows of the log.
+#[derive(Clone)]
 pub struct AuditLog {
-    state: Arc<Mutex<State>>,
+    pool: PgPool,
+    /// Why the chain was refused when it was last verified, if it was.
+    refused: Arc<RwLock<Option<String>>>,
+    /// Why the database did not take the last entry, if it did not and still would not.
+    unwritable: Arc<RwLock<Option<Unwritable>>>,
+    writing: Arc<RwLock<Writing>>,
+    /// Held by each [`AuditLog::append`] and [`AuditLog::try_again`]: the write lock lets
+    /// one through at a time anyway, and those that wait for it here take no connection.
+    turn: Arc<Mutex<()>>,
     #[cfg(feature = "testkit")]
     stall: Arc<stall::Gate>,
 }
@@ -410,88 +250,92 @@ fn join_error(e: tokio::task::JoinError) -> AuditError {
     AuditError::Io(std::io::Error::other(e))
 }
 
-impl AuditLog {
-    fn from_parts(file: File, path: PathBuf, head: Head) -> Self {
-        Self::from_state(State::new(file, path, head))
-    }
+/// The line of an entry that a transaction holds and has not committed yet.
+#[must_use = "the server's log gets the entry once it is committed"]
+pub(crate) struct Appended(String);
 
-    fn from_state(state: State) -> Self {
+impl Appended {
+    /// Write the entry to the server's log too. Call this once the transaction has
+    /// committed, so that the log names no entry that was rolled back.
+    pub(crate) fn log(self) {
+        tracing::info!(target: "audit", line = self.0);
+    }
+}
+
+/// How the transaction of an entry ends.
+#[derive(Clone, Copy)]
+enum Ending {
+    /// The entry is on record.
+    Commit,
+    /// It only shows that the database would take one.
+    Rollback,
+}
+
+/// Why an entry was not written.
+struct NotWritten {
+    error: AuditError,
+    /// Whether that was in the commit, so that the entry may be in the log all the same.
+    in_commit: bool,
+}
+
+impl From<AuditError> for NotWritten {
+    fn from(error: AuditError) -> Self {
         Self {
-            state: Arc::new(Mutex::new(state)),
+            error,
+            in_commit: false,
+        }
+    }
+}
+
+/// Why the database does not take entries.
+#[derive(Clone)]
+struct Unwritable {
+    why: String,
+    /// Whether only an entry that is written shows that it is over. One that is rolled back
+    /// does not meet what goes wrong in a commit, such as a standby that does not answer,
+    /// and may not meet a lack of resources, such as a full disk.
+    needs_entry: bool,
+}
+
+impl AuditLog {
+    /// The log of the database `pool`, not looked at yet.
+    fn unverified(pool: &PgPool) -> Self {
+        Self {
+            pool: pool.clone(),
+            refused: Arc::default(),
+            unwritable: Arc::default(),
+            writing: Arc::new(RwLock::new(Writing {
+                max_line: MAX_LINE_BYTES,
+                clock: Arc::new(SystemClock),
+                statement_wait: STATEMENT_WAIT,
+            })),
+            turn: Arc::default(),
             #[cfg(feature = "testkit")]
             stall: Arc::default(),
         }
     }
 
-    /// Open the log at `path` as every process of a deployment must: it has to hold
-    /// the last entry that `database` knows, and each append is checked against that
-    /// entry and moves it forward. The first time, `database` knows none, and takes
-    /// the last entry of the log once the log is verified.
-    ///
-    /// A log that was cut, emptied, replaced or restored from an older copy is
-    /// refused and not changed, and a missing one is not created, unless the database
-    /// knows no entry. A log ahead of the database, as a crash or an older database
-    /// leaves it, is fine. [`AuditLog::accept`] takes another log on purpose.
-    ///
-    /// A new log is created with mode 0600. An existing
-    /// log is fully verified first, streaming: up to its last
-    /// complete line without the file lock, so other writers keep appending
-    /// meanwhile, then under the lock only what they appended since. A log
-    /// with corruption in a complete line or a broken chain is refused, and so
-    /// is one whose verified part changed before the lock was taken. A torn
-    /// final line (crash mid-append) is repaired under the lock: a valid one is
-    /// newline-terminated, a partial one is truncated and the repair is
-    /// recorded on the chain.
-    ///
-    /// # Errors
-    /// [`AuditError::KnownEntryMissing`]; as for a log that does not verify; or if
-    /// the database cannot be read or written.
-    pub async fn open_with_database(path: &Path, database: &PgPool) -> Result<Self, AuditError> {
-        // Read before the log: an entry added in between is then in what is read.
-        let known = known::load(database).await?;
-        let opened = path.to_owned();
-        let (file, head) =
-            tokio::task::spawn_blocking(move || open::open_blocking(&opened, known.as_ref()))
-                .await
-                .map_err(join_error)??;
-        let mut state = State::new(file, path.to_owned(), head);
-        state.database = Some(database.clone());
-        state.store_known().await?;
-        Ok(Self::from_state(state))
+    fn set_refused(&self, why: Option<String>) {
+        *self.refused.write().unwrap_or_else(PoisonError::into_inner) = why;
     }
 
-    /// Open the log at `path`, whatever a database knows of it. For tests of the log
-    /// alone: only they can build this, and what ships uses
-    /// [`AuditLog::open_with_database`].
+    /// Whether the last check of the whole log refused it.
     ///
     /// # Errors
-    /// As for [`AuditLog::open_with_database`], without the database's.
-    #[cfg(any(test, feature = "testkit"))]
-    pub async fn open(path: &Path) -> Result<Self, AuditError> {
-        Self::open_any(path).await
+    /// [`AuditError::Refused`], with what that check found.
+    pub fn refuse_if_broken(&self) -> Result<(), AuditError> {
+        let refused = self.refused.read().unwrap_or_else(PoisonError::into_inner);
+        refused
+            .clone()
+            .map_or(Ok(()), |why| Err(AuditError::Refused(why)))
     }
 
-    /// Open (creating with mode 0600 if absent) and resume the chain, without
-    /// checking what the database knows.
-    ///
-    /// An existing log is fully verified first, streaming: up to its last
-    /// complete line without the file lock, so other writers keep appending
-    /// meanwhile, then under the lock only what they appended since. A log
-    /// with corruption in a complete line or a broken chain is refused, and so
-    /// is one whose verified part changed before the lock was taken. A torn
-    /// final line (crash mid-append) is repaired under the lock: a valid one is
-    /// newline-terminated, a partial one is truncated and the repair is
-    /// recorded on the chain.
-    ///
-    /// # Errors
-    /// Returns an [`AuditError`] on I/O failure, lock timeout, if the existing
-    /// log is invalid, or [`AuditError::PrefixChanged`].
-    async fn open_any(path: &Path) -> Result<Self, AuditError> {
-        let opened = path.to_owned();
-        let (file, head) = tokio::task::spawn_blocking(move || open::open_blocking(&opened, None))
-            .await
-            .map_err(join_error)??;
-        Ok(Self::from_parts(file, path.to_owned(), head))
+    /// Date each entry from now on by `clock` instead of the system clock.
+    pub(crate) fn set_clock(&self, clock: Arc<dyn Clock>) {
+        self.writing
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clock = clock;
     }
 
     /// Hold every append whose entry `filter` picks, with no time limit, until the
@@ -503,77 +347,38 @@ impl AuditLog {
         self.stall.hold(filter)
     }
 
-    /// Make each append from now on wait at most `wait` for another writer's
-    /// file lock, instead of the 5 s it waits otherwise, so that a test of a
-    /// held lock does not wait out the real limit. Only the `testkit` feature
-    /// builds it, so no configuration reaches it.
-    #[cfg(feature = "testkit")]
-    pub async fn set_lock_wait(&self, wait: Duration) {
-        self.state.lock().await.lock_wait = wait;
-    }
-
-    /// Append `event`, fsyncing before returning, and store it as the last entry
-    /// known. If only that last step fails, the entry is on record: this succeeds
-    /// and logs an error, and the next append stores a later one.
+    /// Append `event`, which is on the disk of the database when this returns.
     ///
-    /// Call this with no write transaction open on the database: it writes to it.
+    /// Call this with no write transaction open on the database: it takes the write
+    /// lock, and would wait for that transaction until it gives up.
     ///
-    /// Cancel-safe: the write runs on a task that owns this
-    /// handle's state, so dropping the returned future neither interrupts the
-    /// write nor loses its effect on the chain position.
+    /// Cancel-safe: the write runs on a task of its own, so dropping the returned
+    /// future once it has its turn does not interrupt it.
     ///
     /// # Errors
-    /// Returns an [`AuditError`] if the lock cannot be taken within 5 s
-    /// ([`AuditError::LockTimeout`]), the entry is longer than the log can
-    /// read back ([`AuditError::EntryTooLarge`], nothing written), the clock cannot
-    /// date it ([`AuditError::Clock`], nothing written), the log no longer
-    /// holds the last entry known here or in the database (nothing written), or the
-    /// line cannot be written durably; after a failed write or fsync the log is
-    /// poisoned.
+    /// Nothing was written, because another writer held the write lock for 5 s
+    /// ([`AuditError::LockTimeout`]), the entry is longer than the log can read back
+    /// ([`AuditError::EntryTooLarge`]), the clock cannot date it
+    /// ([`AuditError::Clock`]), or the log is refused ([`AuditError::is_refusal`]). Or
+    /// the database failed ([`AuditError::Database`]) or did not answer in time
+    /// ([`AuditError::Late`]): if that was during the commit, the entry may be in the log
+    /// all the same.
     pub async fn append(&self, event: AuditEvent) -> Result<(), AuditError> {
-        match self.append_known(event).await {
-            Err(e @ AuditError::KnownEntryNotStored(_)) => {
-                tracing::error!(target: "audit", error = %e, "the entry is in the log");
-                Ok(())
-            }
-            result => result,
-        }
-    }
-
-    /// [`AuditLog::append`], failing also if the entry is in the log but could not be
-    /// stored as the last one known. For an entry whose only other copy is deleted
-    /// once this succeeds: until then a cut that removes it could go unnoticed.
-    ///
-    /// # Errors
-    /// As for [`AuditLog::append`], and [`AuditError::KnownEntryNotStored`].
-    pub(crate) async fn append_known(&self, event: AuditEvent) -> Result<(), AuditError> {
         #[cfg(feature = "testkit")]
         self.stall.pass(&event).await;
-        let mut state = Arc::clone(&self.state).lock_owned().await;
-        if state.poisoned {
-            return Err(AuditError::Poisoned);
-        }
+        let turn = Arc::clone(&self.turn).lock_owned().await;
+        let log = self.clone();
         tokio::spawn(async move {
-            // Before the log is read, as when opening it.
-            state.ask_known().await;
-            let (mut state, written) = tokio::task::spawn_blocking(move || {
-                let mut missed = state.missed.take();
-                let written = append_blocking(&state, &mut missed, &event);
-                state.missed = missed;
-                (state, written)
-            })
-            .await
-            .map_err(join_error)?;
-            match written {
-                Ok(head) => {
-                    state.head = head;
-                    state.holds_known = true;
-                    state.store_known().await
+            let _turn = turn;
+            match log.write(&event, Ending::Commit).await {
+                Ok(appended) => {
+                    log.set_unwritable(None);
+                    appended.log();
+                    Ok(())
                 }
-                Err(Failure::NotWritten(e)) => Err(e),
-                Err(Failure::Write(e)) => {
-                    state.poisoned = true;
-                    Err(e)
+                Err(failed) => {
+                    log.note_failed(&failed);
+                    Err(failed.error)
                 }
             }
         })
@@ -581,31 +386,174 @@ impl AuditLog {
         .map_err(join_error)?
     }
 
+    /// Write `event` in a transaction of its own, which ends with `ending`.
+    async fn write(&self, event: &AuditEvent, ending: Ending) -> Result<Appended, NotWritten> {
+        let wait = self.statement_wait();
+        let mut conn = Checkout::new(&self.pool).await?;
+        let mut tx = within(LOCK_WAIT, conn.begin()).await?;
+        let appending = async {
+            within(LOCK_WAIT, lock_writes(&mut tx)).await?;
+            within(wait, limit_statements(&mut tx, wait)).await?;
+            let appended = self.append_in(&mut tx, event).await?;
+            // Not the commit: a server that ends its wait for a standby reports success.
+            within(wait, limit_statements(&mut tx, Duration::ZERO)).await?;
+            Ok(appended)
+        };
+        let appended = match appending.await {
+            Ok(appended) => appended,
+            Err(e) => {
+                // Now, and not whenever the connection is next used: it has the write
+                // lock. A connection that cannot do this, or that already did not answer,
+                // is closed, which frees it too.
+                if !matches!(e, AuditError::Late) && within(wait, tx.rollback()).await.is_ok() {
+                    conn.give_back();
+                }
+                return Err(e.into());
+            }
+        };
+        match ending {
+            Ending::Commit => {
+                within(wait, tx.commit())
+                    .await
+                    .map_err(|error| NotWritten {
+                        error,
+                        in_commit: true,
+                    })?;
+            }
+            Ending::Rollback => within(wait, tx.rollback()).await?,
+        }
+        conn.give_back();
+        Ok(appended)
+    }
+
+    fn set_unwritable(&self, why: Option<Unwritable>) {
+        *self
+            .unwritable
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = why;
+    }
+
+    /// Why the database does not take entries, as far as is known.
+    fn unwritable(&self) -> Option<Unwritable> {
+        self.unwritable
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Remember for [`AuditLog::check_end`] why the database did not take an entry. The
+    /// other errors come from the entry, the clock or the chain, and say nothing of that.
+    /// Call this with the turn.
+    fn note_failed(&self, failed: &NotWritten) {
+        let NotWritten { error, in_commit } = failed;
+        if !matches!(
+            error,
+            AuditError::Database(_) | AuditError::LockTimeout | AuditError::Late
+        ) {
+            return;
+        }
+        // This failure does not show that the one before is over.
+        let needed_entry = self.unwritable().is_some_and(|before| before.needs_entry);
+        self.set_unwritable(Some(Unwritable {
+            why: error.to_string(),
+            needs_entry: needed_entry || *in_commit || error.is_out_of_resources(),
+        }));
+    }
+
+    /// If the database did not take the last entry, find out whether it would take one now:
+    /// append one in a transaction that is always rolled back, so that it is on no record.
+    /// Without this, one failure would count until something else has to be recorded.
+    ///
+    /// Dropping the returned future closes the connection, which rolls back too.
+    ///
+    /// # Errors
+    /// [`AuditError::Unwritable`] if it would not, or if only a real entry can show it.
+    async fn try_again(&self) -> Result<(), AuditError> {
+        let _turn = self.turn.lock().await;
+        let Some(before) = self.unwritable() else {
+            return Ok(());
+        };
+        if !before.needs_entry {
+            let event = AuditEvent::Error {
+                context: "audit log check".to_owned(),
+                message: "tries whether the log takes an entry; always rolled back".to_owned(),
+            };
+            match self.write(&event, Ending::Rollback).await {
+                Ok(Appended(_)) => self.set_unwritable(None),
+                Err(failed) => self.note_failed(&failed),
+            }
+        }
+        self.unwritable()
+            .map_or(Ok(()), |now| Err(AuditError::Unwritable(now.why)))
+    }
+
+    /// How long one statement may take.
+    fn statement_wait(&self) -> Duration {
+        self.writing
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .statement_wait
+    }
+
+    /// Append `event` in the transaction on `conn`, which must hold the write lock: it is on
+    /// record once that commits, and the caller then gives it to the server's log with
+    /// [`Appended::log`].
+    ///
+    /// # Errors
+    /// As for [`AuditLog::append`]. After [`AuditError::Database`] or
+    /// [`AuditError::LockTimeout`], the transaction can only be rolled back. After
+    /// [`AuditError::Late`], the connection can only be closed.
+    pub(crate) async fn append_in(
+        &self,
+        conn: &mut PgConnection,
+        event: &AuditEvent,
+    ) -> Result<Appended, AuditError> {
+        self.refuse_if_broken()?;
+        let wait = self.statement_wait();
+        let last = within(wait, known::last(&mut *conn))
+            .await
+            .inspect_err(|e| {
+                tracing::error!(target: "audit", error = %e, "new audit entry refused");
+            })?;
+        let (line, entry) = {
+            let writing = self.writing.read().unwrap_or_else(PoisonError::into_inner);
+            let ts = entry_time(writing.clock.as_ref())?;
+            encode_line(&last, event, ts, writing.max_line)?
+        };
+        let insert = sqlx::query("INSERT INTO audit_entries (seq, hash, line) VALUES ($1, $2, $3)")
+            .bind(known::stored_seq(entry.seq)?)
+            .bind(&entry.hash)
+            .bind(&line)
+            .execute(&mut *conn);
+        within(wait, insert).await?;
+        within(wait, known::record(conn, &entry)).await?;
+        Ok(Appended(line))
+    }
+
     /// Wait for the appends under way, also those whose caller has given up on them.
     pub(crate) async fn settled(&self) {
-        drop(self.state.lock().await);
+        drop(self.turn.lock().await);
     }
 }
 
 #[cfg(test)]
 impl AuditLog {
-    /// A log whose every append fails, on a read-only handle to the empty file at
-    /// `path`, for tests of what a caller does when a write fails. Test only.
-    pub(crate) fn unwritable(path: &Path) -> Self {
-        std::fs::write(path, "").unwrap();
-        let read_only = File::open(path).unwrap();
-        Self::from_parts(read_only, path.to_owned(), Head::genesis())
-    }
-
     /// Refuse each entry from now on whose line is over `bytes`, instead of the
     /// 16 MiB the log reads back, so that a test need not write that much.
-    pub(crate) async fn set_max_line(&self, bytes: usize) {
-        self.state.lock().await.max_line = bytes;
+    pub(crate) fn set_max_line(&self, bytes: usize) {
+        self.writing
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .max_line = bytes;
     }
 
-    /// Date each entry from now on by `clock` instead of the system clock.
-    pub(crate) async fn set_clock(&self, clock: Arc<dyn Clock>) {
-        self.state.lock().await.clock = clock;
+    /// Give each statement from now on `wait` at most, instead of 30 s, so that a test of
+    /// a database that hangs does not wait that long.
+    pub(crate) fn set_statement_wait(&self, wait: Duration) {
+        self.writing
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .statement_wait = wait;
     }
 }
 

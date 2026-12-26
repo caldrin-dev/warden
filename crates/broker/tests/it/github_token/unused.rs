@@ -112,7 +112,7 @@ async fn a_token_from_the_brokers_cache_starts_the_count_again() {
     start_counting(&broker).await;
     assert_eq!(check(&broker, days(13)).await, 0);
     assert_eq!(get().await.status, StatusCode::OK);
-    assert_eq!(entries(&broker, "github_token_minted").len(), 1);
+    assert_eq!(entries(&broker, "github_token_minted").await.len(), 1);
     assert_eq!(check(&broker, days(1)).await, 0);
     assert_eq!(check(&broker, days(14)).await, 1);
 }
@@ -150,7 +150,7 @@ async fn a_sensitive_grant_ends_after_three_days_and_a_plain_one_does_not() {
         Some("unused")
     );
     assert_eq!(ended_by(&broker, &plain).await, None);
-    let ended = entries(&broker, "github_grant_unused_ended");
+    let ended = entries(&broker, "github_grant_unused_ended").await;
     assert_eq!(ended[0]["limit_secs"], 3 * DAY_SECS);
 
     for (permissions, why) in [("workflows:write", UNUSED_GRANT_ENDED), ("checks:read", "")] {
@@ -205,7 +205,7 @@ async fn a_stalled_audit_log_does_not_put_the_end_off() {
     let again = within_hang("revoking it", requests.revoke_grant(&grant, "owner")).await;
     assert_eq!(again.unwrap(), AuditOutcome::Missing);
     assert_eq!(
-        entries(&broker, "github_grant_unused_ended"),
+        entries(&broker, "github_grant_unused_ended").await,
         [] as [Value; 0]
     );
 

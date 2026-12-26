@@ -218,8 +218,8 @@ impl Environment for Live {
         }
     }
 
-    async fn audit_log(&self, db: &Path, audit: &Path) -> AuditLogProbe {
-        audit_log::probe(db, audit).await
+    async fn audit_log(&self, db: &Path) -> AuditLogProbe {
+        audit_log::probe(db).await
     }
 
     async fn listener(&self, addr: SocketAddr) -> ListenerProbe {

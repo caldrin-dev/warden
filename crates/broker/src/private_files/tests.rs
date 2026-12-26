@@ -3,11 +3,11 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use super::{
     DirectoryState, FILE_MODE, File, OsStr, Path, Permissions, PrivateFileError, check_directory,
     directory_of, fs, io, is_own_file, make_existing_private, make_private, make_private_with,
-    open_error, open_private_log, prepare_database, tighten_directory,
+    open_error, prepare_database, tighten_directory,
 };
 
-fn own() -> [&'static OsStr; 4] {
-    ["warden.db", "audit.jsonl", "audience", "relay_host_ed25519"].map(OsStr::new)
+fn own() -> [&'static OsStr; 3] {
+    ["warden.db", "audience", "relay_host_ed25519"].map(OsStr::new)
 }
 
 fn euid() -> u32 {
@@ -139,7 +139,6 @@ fn a_link_in_place_of_a_file_is_refused_and_its_target_untouched() {
     symlink(&outside, &link).unwrap();
     for error in [
         prepare_database(&link).unwrap_err(),
-        open_private_log(&link).unwrap_err(),
         make_existing_private(&link).unwrap_err(),
     ] {
         assert!(
@@ -213,7 +212,6 @@ fn warden_s_own_files_are_told_from_others() {
         "warden.db-wal",
         "warden.db-shm",
         "warden.db-journal",
-        "audit.jsonl",
         "audience",
         "relay_host_ed25519",
         ".audience.00112233aabbccdd.tmp",
@@ -255,10 +253,7 @@ fn non_root_owner(dir: &Path) -> u32 {
 
 #[test]
 fn a_directory_holding_only_warden_s_files_is_tightened() {
-    for files in [
-        &[][..],
-        &["warden.db", "warden.db-wal", "audit.jsonl", "audience"][..],
-    ] {
+    for files in [&[][..], &["warden.db", "warden.db-wal", "audience"][..]] {
         let dir = directory_with_mode(0o755, files);
         let warden = non_root_owner(dir.path());
         let state = tighten_directory(dir.path(), &own(), warden).unwrap();
@@ -374,7 +369,7 @@ fn another_file_s_directory_is_refused_only_if_someone_else_can_replace_the_file
         (0o757, owner, false),
         (0o1777, owner, false),
     ] {
-        let dir = directory_with_mode(loose, &["audit.jsonl"]);
+        let dir = directory_with_mode(loose, &["audience"]);
         let checked = check_directory(dir.path(), euid);
         assert_eq!(checked.is_ok(), accepted, "{loose:o}: {checked:?}");
         let after = fs::metadata(dir.path()).unwrap().permissions().mode() & 0o7777;

@@ -256,8 +256,8 @@ where
         if !self.note(key, now, tally) {
             return;
         }
-        if let Err(e) = audit.append(event).await {
-            tracing::error!(error = %e, key = ?key, "could not audit {}", self.what);
+        if let Err(e) = audit.append(event.clone()).await {
+            tracing::error!(error = %e, key = ?key, ?event, "could not audit {}", self.what);
         }
     }
 

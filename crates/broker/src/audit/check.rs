@@ -1,231 +1,189 @@
-//! Looking at the log between entries, so that a cut is found without one.
+//! Verifying the log: whole, when it is opened and once a day, or only its end.
+//!
+//! The whole log is read in one snapshot, without the write lock and one entry at a
+//! time, so its size holds up no writer and does not grow memory.
 
-use std::sync::Arc;
+use std::time::Duration;
 
-use super::known::Missed;
-use super::{AuditError, AuditLog, FileLock, Head, State, join_error, read_since};
-use crate::private_files::PrivateFileError;
+use futures_util::TryStreamExt as _;
+use sqlx::{Connection as _, PgConnection, PgPool, Row as _};
+use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 
-impl AuditError {
-    /// Whether the log is refused because it is not the one warden wrote: it was cut,
-    /// replaced or changed. The others say that it could not be read or written, which
-    /// says nothing of what it holds.
-    #[must_use]
-    pub const fn is_refusal(&self) -> bool {
-        matches!(
-            self,
-            Self::Malformed { .. }
-                | Self::BrokenChain { .. }
-                | Self::SeqGap { .. }
-                | Self::PrefixChanged { .. }
-                | Self::Replaced
-                | Self::KnownEntryMissing { .. }
-                | Self::UnreadableLastLine { .. }
-                | Self::Private(
-                    PrivateFileError::SymbolicLink { .. } | PrivateFileError::NotRegular { .. }
-                )
-        )
+use super::known::{self, KnownEntry};
+use super::limits::{Checkout, STATEMENT_WAIT, limit_statements, within};
+use super::{AuditError, AuditLog, next_entry};
+
+/// Longest wait for the next entry: a database that no longer answers gives no error.
+const ENTRY_WAIT: Duration = Duration::from_secs(60);
+
+/// Verify the whole chain that the database `pool` holds, and that it ends with the last
+/// entry recorded. Changes nothing. Returns its last entry.
+///
+/// # Errors
+/// [`AuditError`] naming the entry at fault, or why the database could not be read.
+pub async fn verify(pool: &PgPool) -> Result<KnownEntry, AuditError> {
+    export(pool, &mut tokio::io::sink()).await
+}
+
+/// Write the chain to `out` as JSON lines, verifying it on the way, and return its last
+/// entry. What was written before an error is not the whole log.
+///
+/// # Errors
+/// As for [`verify`], or `out` cannot be written.
+pub async fn export(
+    pool: &PgPool,
+    out: &mut (impl AsyncWrite + Unpin),
+) -> Result<KnownEntry, AuditError> {
+    export_within(pool, out, STATEMENT_WAIT).await
+}
+
+/// [`export`], each statement but the one that reads the chain taking `wait` at most.
+async fn export_within(
+    pool: &PgPool,
+    out: &mut (impl AsyncWrite + Unpin),
+    wait: Duration,
+) -> Result<KnownEntry, AuditError> {
+    let mut conn = Checkout::new(pool).await?;
+    let mut tx = within(wait, conn.begin_with(SNAPSHOT)).await?;
+    let end = read_chain(&mut tx, out, wait).await?;
+    if within(wait, tx.rollback()).await.is_ok() {
+        conn.give_back();
     }
+    Ok(end)
+}
+
+/// Starts a read-only transaction whose every statement sees the same moment.
+const SNAPSHOT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
+
+/// [`export_within`] on `conn`, a transaction where nothing may change the log between two
+/// statements. Later statements in it have no limit.
+pub(super) async fn read_chain(
+    conn: &mut PgConnection,
+    out: &mut (impl AsyncWrite + Unpin),
+    wait: Duration,
+) -> Result<KnownEntry, AuditError> {
+    within(wait, limit_statements(&mut *conn, wait)).await?;
+    let recorded = within(wait, known::recorded(&mut *conn)).await?;
+    within(wait, limit_statements(&mut *conn, Duration::ZERO)).await?;
+    let mut end = KnownEntry::genesis();
+    let mut rows =
+        sqlx::query("SELECT seq, hash, line FROM audit_entries ORDER BY seq").fetch(&mut *conn);
+    while let Some(row) = tokio::time::timeout(ENTRY_WAIT, rows.try_next())
+        .await
+        .map_err(|_| AuditError::Late)??
+    {
+        let line: &str = row.try_get("line")?;
+        let next = next_entry(&end, line.as_bytes())?;
+        let stored = KnownEntry::stored(row.try_get("seq")?, row.try_get("hash")?);
+        if stored.seq != next.seq {
+            return Err(AuditError::SeqGap {
+                expected: next.seq,
+                found: stored.seq,
+            });
+        }
+        if stored.hash != next.hash {
+            return Err(AuditError::BrokenChain { seq: next.seq });
+        }
+        out.write_all(line.as_bytes()).await?;
+        out.write_all(b"\n").await?;
+        end = next;
+    }
+    out.flush().await?;
+    end.is_end(recorded.unwrap_or_else(KnownEntry::genesis))?;
+    Ok(end)
+}
+
+/// Refuse a server whose `fsync` is `setting` and loses what it said it stored.
+fn check_fsync(setting: &str) -> Result<(), AuditError> {
+    if setting == "off" {
+        return Err(AuditError::NoFsync);
+    }
+    Ok(())
 }
 
 impl AuditLog {
-    /// Check the log as each append does before it writes, and write nothing. A log
-    /// that a failed write left unusable is checked too, as it may also have been cut,
-    /// and otherwise reported as [`AuditError::Poisoned`]: a full disk shows only when
-    /// something is written.
+    /// Open the log that the database `pool` holds, verifying the whole chain. A chain
+    /// that does not verify still opens, but takes no entry: whatever gives access writes
+    /// its entry first, so it is refused, and what ends access goes on.
     ///
     /// # Errors
-    /// What an append would be refused for, or why the log could not be checked.
+    /// The database cannot be read, or [`AuditError::NoFsync`].
+    pub async fn open(pool: &PgPool) -> Result<Self, AuditError> {
+        let fsync: String = sqlx::query_scalar("SELECT pg_catalog.current_setting('fsync')")
+            .fetch_one(pool)
+            .await?;
+        check_fsync(&fsync)?;
+        let log = Self::unverified(pool);
+        match log.check().await {
+            Err(e) if !e.is_refusal() => Err(e),
+            _ => Ok(log),
+        }
+    }
+
+    /// Verify the whole chain again, without the write lock. While it does not verify,
+    /// the log takes no entry.
+    ///
+    /// # Errors
+    /// What is wrong with the chain, or why it could not be read. That says nothing of
+    /// the chain, so a log that was refused stays refused, and another stays usable.
     pub(crate) async fn check(&self) -> Result<(), AuditError> {
-        let mut state = Arc::clone(&self.state).lock_owned().await;
-        // On its own task, as an append: dropping this future must not lose the state.
-        tokio::spawn(async move {
-            state.ask_known().await;
-            let (mut state, read) = tokio::task::spawn_blocking(move || {
-                let mut missed = state.missed.take();
-                let read = check_blocking(&state, &mut missed);
-                state.missed = missed;
-                (state, read)
-            })
-            .await
-            .map_err(join_error)?;
-            // Together: once the log is known to hold the database's entry, only this
-            // later position is looked for.
-            state.head = read?;
-            state.holds_known = true;
-            if state.poisoned {
-                return Err(AuditError::Poisoned);
+        let mut nowhere = tokio::io::sink();
+        // Boxed, as it is large and part of everything that opens the log.
+        let checking = Box::pin(export_within(
+            &self.pool,
+            &mut nowhere,
+            self.statement_wait(),
+        ));
+        let found = checking.await.map(drop);
+        match &found {
+            Ok(()) => self.set_refused(None),
+            Err(e) if e.is_refusal() => {
+                tracing::error!(target: "audit", error = %e, "the audit log is refused");
+                self.set_refused(Some(e.to_string()));
             }
-            Ok(())
-        })
-        .await
-        .map_err(join_error)?
+            Err(_) => {}
+        }
+        found
     }
 
-    /// Keep the log busy until the result is dropped, as a write to a disk that no
-    /// longer answers does. Only the `testkit` feature builds it.
-    #[cfg(feature = "testkit")]
-    pub async fn hold(&self) -> impl Send + use<> {
-        Arc::clone(&self.state).lock_owned().await
+    /// Check only that the log ends with the last entry recorded, as each append does,
+    /// that it was not refused when it was last verified, and that the database took the
+    /// last entry, or would take one now ([`AuditLog::try_again`]). No entry is written.
+    ///
+    /// It waits for the appends under way first, and the caller limits that: an append that
+    /// hangs gives no error.
+    ///
+    /// # Errors
+    /// What an append would be refused for, why the log could not be read, or
+    /// [`AuditError::Unwritable`].
+    pub(crate) async fn check_end(&self) -> Result<(), AuditError> {
+        self.refuse_if_broken()?;
+        self.settled().await;
+        self.read_end().await?;
+        self.try_again().await
     }
-}
 
-/// The position after the last complete line, if the log is still the one known here.
-fn check_blocking(state: &State, missed: &mut Option<Missed>) -> Result<Head, AuditError> {
-    let _lock = FileLock::acquire_within(&state.file, state.lock_wait)?;
-    read_since(state, missed).map(|(head, _)| head)
+    /// Check that the log ends with the last entry recorded.
+    async fn read_end(&self) -> Result<(), AuditError> {
+        let wait = self.statement_wait();
+        let mut conn = Checkout::new(&self.pool).await?;
+        let mut tx = within(wait, conn.begin_with(SNAPSHOT)).await?;
+        within(wait, limit_statements(&mut tx, wait)).await?;
+        within(wait, known::last(&mut tx)).await?;
+        if within(wait, tx.rollback()).await.is_ok() {
+            conn.give_back();
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{File, OpenOptions};
-    use std::io::Write as _;
-    use std::os::unix::fs::symlink;
-    use std::path::{Path, PathBuf};
-    use std::time::Duration;
+    use super::{AuditError, check_fsync};
 
-    use sqlx::PgPool;
-    use warden_broker_proto::Id;
-
-    use super::{AuditError, AuditLog};
-    use crate::audit::AuditEvent;
-    use crate::store;
-
-    fn event() -> AuditEvent {
-        AuditEvent::Denied { id: Id::random() }
-    }
-
-    /// A log of three entries that the database knows.
-    async fn three_entries(dir: &Path) -> (AuditLog, PgPool, PathBuf) {
-        let pool = store::open(&dir.join("warden.db")).await.unwrap();
-        let path = dir.join("audit.jsonl");
-        let log = AuditLog::open_with_database(&path, &pool).await.unwrap();
-        for _ in 0..3 {
-            log.append(event()).await.unwrap();
-        }
-        (log, pool, path)
-    }
-
-    /// The hash of the entry on `line`.
-    fn hash_of(line: &str) -> String {
-        let entry: serde_json::Value = serde_json::from_str(line).unwrap();
-        entry["hash"].as_str().unwrap().to_owned()
-    }
-
-    async fn make_known(pool: &PgPool, seq: i64, hash: &str) {
-        sqlx::query("UPDATE audit_head SET seq = $1, hash = $2")
-            .bind(seq)
-            .bind(hash)
-            .execute(pool)
-            .await
-            .unwrap();
-    }
-
-    /// Write `content` over the file from its start, keeping its length.
-    fn overwrite(path: &Path, content: &str) -> File {
-        let mut file = OpenOptions::new().write(true).open(path).unwrap();
-        file.write_all(content.as_bytes()).unwrap();
-        file
-    }
-
-    /// Only a write finds a full disk, and nothing is written to look for one.
-    #[tokio::test]
-    async fn a_failed_write_is_remembered_and_is_no_refusal() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("audit.jsonl");
-        let log = AuditLog::unwritable(&path);
-        log.check().await.unwrap();
-        log.append(event()).await.unwrap_err();
-        let found = log.check().await.unwrap_err();
-        assert!(matches!(found, AuditError::Poisoned), "{found:?}");
-        assert!(!found.is_refusal());
-        // Such a log can be cut too, which is worse.
-        std::fs::remove_file(&path).unwrap();
-        assert!(log.check().await.unwrap_err().is_refusal());
-    }
-
-    #[tokio::test]
-    async fn anything_but_a_file_in_place_of_the_log_is_a_refusal() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("audit.jsonl");
-        let elsewhere = dir.path().join("moved.jsonl");
-        let log = AuditLog::open(&path).await.unwrap();
-        log.append(event()).await.unwrap();
-        std::fs::rename(&path, &elsewhere).unwrap();
-        // To the file itself, to nothing, and to itself.
-        for target in [&elsewhere, &dir.path().join("gone"), &path] {
-            symlink(target, &path).unwrap();
-            let running = log.check().await.unwrap_err();
-            assert!(running.is_refusal(), "{target:?}: {running:?}");
-            let Err(starting) = AuditLog::open(&path).await else {
-                panic!("{target:?} was opened");
-            };
-            assert!(starting.is_refusal(), "{target:?}: {starting:?}");
-            std::fs::remove_file(&path).unwrap();
-        }
-        std::fs::create_dir(&path).unwrap();
-        assert!(log.check().await.unwrap_err().is_refusal());
-        let Err(starting) = AuditLog::open(&path).await else {
-            panic!("a directory was opened");
-        };
-        assert!(starting.is_refusal(), "{starting:?}");
-    }
-
-    /// Reading a whole log at each check would hold up every entry meanwhile.
-    #[tokio::test]
-    async fn a_search_that_failed_is_not_repeated_until_something_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        let (log, pool, path) = three_entries(dir.path()).await;
-        let whole = std::fs::read_to_string(&path).unwrap();
-        let first = hash_of(whole.lines().next().unwrap());
-        make_known(&pool, 1, &first).await;
-        overwrite(&path, &whole.replacen("denied", "secret", 1));
-        let written = std::fs::metadata(&path).unwrap().modified().unwrap();
-        log.check().await.unwrap_err();
-
-        // As it was, dated as if nothing had changed: only a search could tell.
-        overwrite(&path, &whole).set_modified(written).unwrap();
-        for _ in 0..2 {
-            let found = log.check().await.unwrap_err();
-            assert!(
-                matches!(found, AuditError::KnownEntryMissing { .. }),
-                "{found:?}"
-            );
-        }
-        log.append(event()).await.unwrap_err();
-
-        let later = written + Duration::from_secs(1);
-        overwrite(&path, &whole).set_modified(later).unwrap();
-        log.check().await.unwrap();
-        log.append(event()).await.unwrap();
-    }
-
-    /// Every entry after the last one known here was just read, so an entry with a
-    /// later number, or with that number and another hash, is in no earlier part.
-    #[tokio::test]
-    async fn an_entry_that_cannot_be_earlier_in_the_log_is_not_searched_for() {
-        let dir = tempfile::tempdir().unwrap();
-        let (log, pool, _) = three_entries(dir.path()).await;
-        for (seq, is_searched) in [(9, false), (3, false), (2, true)] {
-            make_known(&pool, seq, "another").await;
-            let found = log.check().await.unwrap_err();
-            assert!(
-                matches!(found, AuditError::KnownEntryMissing { .. }),
-                "{found:?}"
-            );
-            assert_eq!(log.state.lock().await.missed.is_some(), is_searched);
-        }
-    }
-
-    /// Another entry to look for is another search.
-    #[tokio::test]
-    async fn a_failed_search_says_nothing_of_another_entry() {
-        let dir = tempfile::tempdir().unwrap();
-        let (log, pool, path) = three_entries(dir.path()).await;
-        make_known(&pool, 2, "another").await;
-        log.check().await.unwrap_err();
-        let whole = std::fs::read_to_string(&path).unwrap();
-        make_known(&pool, 2, &hash_of(whole.lines().nth(1).unwrap())).await;
-        log.check().await.unwrap();
+    #[test]
+    fn a_server_that_can_lose_what_it_stored_is_refused() {
+        assert!(matches!(check_fsync("off"), Err(AuditError::NoFsync)));
+        check_fsync("on").unwrap();
     }
 }

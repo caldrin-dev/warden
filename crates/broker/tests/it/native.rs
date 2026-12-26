@@ -92,8 +92,8 @@ async fn use_once(b: &TestBroker, key: &str, e: &Value, payload: &[u8]) -> TestR
     b.api_send(use_request(key, e, payload)).await
 }
 
-fn assert_outcome(b: &TestBroker, entry: &Value, outcome: &str) {
-    let events = b.audit_events("native_operation");
+async fn assert_outcome(b: &TestBroker, entry: &Value, outcome: &str) {
+    let events = b.audit_events("native_operation").await;
     assert!(
         events
             .iter()
@@ -181,7 +181,7 @@ async fn one_shot_commit_never_appears_as_a_machine_grant() {
         (second, first)
     };
     assert_eq!(ok.status, 200);
-    assert_outcome(&b, &e, "completed");
+    assert_outcome(&b, &e, "completed").await;
     assert_eq!(refused.status, 409);
     let sig = ssh_key::SshSig::from_pem(ok.json()["signature"].as_str().unwrap()).unwrap();
     b.backend
@@ -199,8 +199,8 @@ async fn one_shot_commit_never_appears_as_a_machine_grant() {
         b.api_post_json(&key, CREATE, &i).await.json()["state"],
         "consumed"
     );
-    let log = serde_json::to_string(&b.audit_entries()).unwrap();
-    let signed = b.audit_events("native_commit_signed");
+    let log = serde_json::to_string(&b.audit_entries().await).unwrap();
+    let signed = b.audit_events("native_commit_signed").await;
     assert_eq!(signed.len(), 1);
     assert_eq!(signed[0]["payload_sha256"], i["digest"]);
     assert_eq!(
@@ -464,7 +464,7 @@ async fn api_grant_is_pinned_redacted_and_stops_while_waiting() {
     let echo = approve(&b, &key, &call(2, "/echo")).await;
     check_body_limit(&b, &key, &echo, 2 * 1024 * 1024).await;
     let result = use_once(&b, &key, &echo, data).await;
-    assert_outcome(&b, &echo, "http_200");
+    assert_outcome(&b, &echo, "http_200").await;
     assert_eq!(result.status, 200, "{}", result.body);
     assert_eq!(result.json()["status"], 200);
     assert!(result.json()["redactions"].as_u64().unwrap() > 0);
@@ -507,7 +507,7 @@ async fn api_grant_is_pinned_redacted_and_stops_while_waiting() {
     assert_eq!(upstream.received().len(), 3);
     assert!(other.received().is_empty());
     assert!(
-        !serde_json::to_string(&b.audit_entries())
+        !serde_json::to_string(&b.audit_entries().await)
             .unwrap()
             .contains(canary)
     );

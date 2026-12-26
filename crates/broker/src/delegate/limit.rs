@@ -213,7 +213,6 @@ pub async fn configure(
 
 pub(super) async fn configure_local(
     pool: &PgPool,
-    audit_path: anyhow::Result<std::path::PathBuf>,
     name: &DelegateName,
     input: &[u8],
     now: i64,
@@ -223,13 +222,12 @@ pub(super) async fn configure_local(
         let entries = replace(pool, None, name, &scopes, now).await?;
         crate::server_cli::record_revocation(
             pool,
-            audit_path,
             &entries,
             &format!("access for delegate {name}"),
         )
         .await;
     } else {
-        let audit = crate::server_cli::open_audit(&audit_path?, pool).await?;
+        let audit = crate::server_cli::open_audit(pool).await?;
         replace(pool, Some(&audit), name, &scopes, now).await?;
     }
     Ok(())
@@ -250,7 +248,7 @@ async fn replace(
         digest: hex::encode(Sha256::digest(policy.as_bytes())),
         scopes: scopes.len(),
     };
-    // Clearing policy must work even when the audit volume is offline.
+    // Clearing policy must work even when the audit log takes no entry.
     if !scopes.is_empty() {
         audit
             .ok_or_else(|| anyhow::anyhow!("audit is unavailable"))?

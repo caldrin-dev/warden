@@ -13,29 +13,18 @@ use warden_broker::agents;
 use warden_broker::approval::passkeys::{self, PasskeyError};
 use warden_broker::requests::{AuditOutcome, Clock as _, RequestError, RequestLimits, sha256_hex};
 use warden_broker::testkit::wait::{HANG, within_hang};
-use warden_broker::testkit::{FakeBackend, SoftAuthenticator, TestBroker, TestResponse};
+use warden_broker::testkit::{
+    FakeBackend, SoftAuthenticator, TestBroker, TestResponse, break_audit_log, repair_audit_log,
+};
 use warden_broker_proto::{
     AgentName, CreatedResponse, GrantAccess, GrantView, Id, RequestStatus, SshGrant, UnixUser,
     Window,
 };
 
-/// Make every append to the audit log fail until the returned bytes are put
-/// back.
-fn break_audit_log(broker: &TestBroker) -> Vec<u8> {
-    let good = std::fs::read(broker.audit_path()).unwrap();
-    let mut corrupt = good.clone();
-    corrupt.extend_from_slice(b"not an audit line\n");
-    std::fs::write(broker.audit_path(), &corrupt).unwrap();
-    good
-}
-
-fn repair_audit_log(broker: &TestBroker, good: &[u8]) {
-    std::fs::write(broker.audit_path(), good).unwrap();
-}
-
-fn audit_events(broker: &TestBroker) -> Vec<Value> {
+async fn audit_events(broker: &TestBroker) -> Vec<Value> {
     broker
         .audit_entries()
+        .await
         .iter()
         .map(|entry| entry["event"].clone())
         .collect()
@@ -45,7 +34,7 @@ fn audit_events(broker: &TestBroker) -> Vec<Value> {
 /// writes on its own, so that the log stays as a test saves it.
 async fn notification_recorded(broker: &TestBroker) {
     tokio::time::timeout(HANG, async {
-        while !broker.audit_types().iter().any(|t| t == "notified") {
+        while !broker.audit_types().await.iter().any(|t| t == "notified") {
             tokio::task::yield_now().await;
         }
     })
@@ -101,7 +90,7 @@ async fn row_count(broker: &TestBroker, table: &str) -> i64 {
 #[tokio::test]
 async fn no_certificate_leaves_the_broker_without_its_audit_entry() {
     let (broker, mut auth, created, token) = pending(Window::M30).await;
-    let good = break_audit_log(&broker);
+    break_audit_log(&broker.state().pool).await;
 
     let refused = approve(&broker, &mut auth, &token).await;
     assert_eq!(
@@ -118,7 +107,7 @@ async fn no_certificate_leaves_the_broker_without_its_audit_entry() {
     assert_eq!(status(&broker, &created).await, RequestStatus::Pending);
 
     // Once the log works, the owner approves again and all of it is recorded.
-    repair_audit_log(&broker, &good);
+    repair_audit_log(&broker.state().pool).await;
     let approved = approve(&broker, &mut auth, &token).await;
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
     let RequestStatus::Approved(view) = status(&broker, &created).await else {
@@ -127,7 +116,7 @@ async fn no_certificate_leaves_the_broker_without_its_audit_entry() {
     let GrantAccess::Ssh(ssh) = &view.access else {
         panic!("expected an ssh grant");
     };
-    let events = audit_events(&broker);
+    let events = audit_events(&broker).await;
     let approved_at = events
         .iter()
         .position(|e| e["type"] == "approved")
@@ -139,7 +128,9 @@ async fn no_certificate_leaves_the_broker_without_its_audit_entry() {
     // What is recorded is what the certificate says.
     let cert = Certificate::from_openssh(&ssh.certificate).unwrap();
     assert_eq!(issued["key_id"], cert.key_id());
-    warden_broker::audit::verify(broker.audit_path()).unwrap();
+    warden_broker::audit::verify(&broker.state().pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -150,6 +141,7 @@ async fn one_certificate_gets_one_entry() {
     assert_eq!(
         broker
             .audit_types()
+            .await
             .iter()
             .filter(|t| *t == "cert_issued")
             .count(),
@@ -164,7 +156,7 @@ async fn one_certificate_gets_one_entry() {
 #[tokio::test]
 async fn denying_takes_effect_and_says_so_when_the_log_cannot_be_written() {
     let (broker, _auth, created, token) = pending(Window::M15).await;
-    let good = break_audit_log(&broker);
+    break_audit_log(&broker.state().pool).await;
     let denied = broker.deny(&token).await;
     assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
     let message = denied.json()["message"].as_str().unwrap().to_owned();
@@ -172,9 +164,9 @@ async fn denying_takes_effect_and_says_so_when_the_log_cannot_be_written() {
     assert_eq!(status(&broker, &created).await, RequestStatus::Denied);
     assert!(grants_page(&broker).await.contains("Not in the audit log"));
 
-    repair_audit_log(&broker, &good);
+    repair_audit_log(&broker.state().pool).await;
     broker.state().requests.flush_waiting_entries().await;
-    assert!(broker.audit_types().iter().any(|t| t == "denied"));
+    assert!(broker.audit_types().await.iter().any(|t| t == "denied"));
     assert!(!grants_page(&broker).await.contains("Not in the audit log"));
 }
 
@@ -182,24 +174,24 @@ async fn denying_takes_effect_and_says_so_when_the_log_cannot_be_written() {
 async fn a_request_expires_when_the_log_cannot_be_written() {
     let (broker, _auth, created, _token) = pending(Window::M15).await;
     broker.clock.advance(601);
-    let good = break_audit_log(&broker);
+    break_audit_log(&broker.state().pool).await;
     assert_eq!(status(&broker, &created).await, RequestStatus::Expired);
-    repair_audit_log(&broker, &good);
+    repair_audit_log(&broker.state().pool).await;
     broker.state().requests.flush_waiting_entries().await;
-    assert!(broker.audit_types().iter().any(|t| t == "expired"));
+    assert!(broker.audit_types().await.iter().any(|t| t == "expired"));
 }
 
 #[tokio::test]
 async fn the_first_sweep_after_a_start_writes_what_a_crash_left_waiting() {
     let (broker, _key, created, grant) = api_grant().await;
-    let good = break_audit_log(&broker);
+    break_audit_log(&broker.state().pool).await;
     broker
         .state()
         .requests
         .revoke_grant(&grant, "owner")
         .await
         .unwrap();
-    repair_audit_log(&broker, &good);
+    repair_audit_log(&broker.state().pool).await;
     let broker = broker.restart().await;
     // A sweep period no test waits for: only the first tick can do this.
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -224,7 +216,13 @@ async fn the_first_sweep_after_a_start_writes_what_a_crash_left_waiting() {
     .expect("the entry was written");
     stop.send(true).unwrap();
     sweeper.await.unwrap();
-    assert!(broker.audit_types().iter().any(|t| t == "grant_revoked"));
+    assert!(
+        broker
+            .audit_types()
+            .await
+            .iter()
+            .any(|t| t == "grant_revoked")
+    );
     assert_eq!(status(&broker, &created).await, RequestStatus::Revoked);
 }
 
@@ -232,11 +230,11 @@ async fn the_first_sweep_after_a_start_writes_what_a_crash_left_waiting() {
 async fn making_an_enrollment_code_is_audited_without_the_code() {
     let broker = TestBroker::new().await;
     let code = broker.enrollment_code().await;
-    let events = audit_events(&broker);
+    let events = audit_events(&broker).await;
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["type"], "enrollment_code_created");
     assert_eq!(events[0]["expires_at"], broker.clock.now() + 600);
-    let log = warden_broker::testkit::audit_text(broker.audit_path());
+    let log = warden_broker::testkit::audit_text(&broker.state().pool).await;
     assert!(!log.contains(&code), "{log}");
     assert!(!log.contains(&sha256_hex(&code)), "{log}");
 }
@@ -244,12 +242,12 @@ async fn making_an_enrollment_code_is_audited_without_the_code() {
 #[tokio::test]
 async fn no_enrollment_code_exists_without_its_audit_entry() {
     let broker = TestBroker::new().await;
-    let good = break_audit_log(&broker);
+    break_audit_log(&broker.state().pool).await;
     let got = broker.state().passkeys.create_enrollment_code().await;
     assert!(matches!(got, Err(PasskeyError::Audit(_))), "{got:?}");
     assert_eq!(row_count(&broker, "enrollment_codes").await, 0);
 
-    repair_audit_log(&broker, &good);
+    repair_audit_log(&broker.state().pool).await;
     broker.enrollment_code().await;
     assert_eq!(row_count(&broker, "enrollment_codes").await, 1);
 }
@@ -261,17 +259,22 @@ async fn no_passkey_is_removed_without_its_audit_entry() {
     let state = broker.state();
     let id = passkeys::list(&state.pool).await.unwrap()[0].id.clone();
 
-    let good = break_audit_log(&broker);
+    break_audit_log(&broker.state().pool).await;
     let got = passkeys::remove(&state.pool, &state.audit, &id).await;
     assert!(matches!(got, Err(PasskeyError::Audit(_))), "{got:?}");
     assert_eq!(passkeys::list(&state.pool).await.unwrap().len(), 1);
 
-    repair_audit_log(&broker, &good);
+    repair_audit_log(&broker.state().pool).await;
     passkeys::remove(&state.pool, &state.audit, &id)
         .await
         .unwrap();
     assert_eq!(passkeys::list(&state.pool).await.unwrap().len(), 0);
-    assert!(broker.audit_types().contains(&"passkey_removed".to_owned()));
+    assert!(
+        broker
+            .audit_types()
+            .await
+            .contains(&"passkey_removed".to_owned())
+    );
 }
 
 // --- revocation works without the log ---------------------------------------
@@ -313,8 +316,8 @@ async fn call(broker: &TestBroker, key: &str, grant: &Id) -> TestResponse {
 #[tokio::test]
 async fn the_owner_can_revoke_an_api_grant_when_the_log_cannot_be_written() {
     let (broker, key, created, grant) = api_grant().await;
-    let entries = broker.audit_types().len();
-    break_audit_log(&broker);
+    let entries = broker.audit_types().await.len();
+    break_audit_log(&broker.state().pool).await;
 
     let revoked = broker
         .post_json(&format!("/grants/{grant}/revoke"), &json!({}))
@@ -342,15 +345,15 @@ async fn the_owner_can_revoke_an_api_grant_when_the_log_cannot_be_written() {
     assert_eq!(bell.url.path(), "/grants");
 
     // Nothing was added to the log: the entry really is missing.
-    let good = warden_broker::testkit::audit_text(broker.audit_path());
+    let good = warden_broker::testkit::audit_text(&broker.state().pool).await;
     let lines = good.lines().count();
-    assert_eq!(lines, entries + 1, "only the line added to break it");
+    assert_eq!(lines, entries, "nothing was added to it");
 }
 
 #[tokio::test]
 async fn an_agent_can_revoke_its_own_grant_and_the_owner_is_told() {
     let (broker, key, _created, grant) = api_grant().await;
-    break_audit_log(&broker);
+    break_audit_log(&broker.state().pool).await;
     let revoked = broker
         .api_post(&key, &format!("/v1/grants/{grant}/revoke"))
         .await;
@@ -373,6 +376,7 @@ async fn revoking_an_agent_stops_its_key_grants_and_requests_when_the_log_fails(
     tokio::time::timeout(HANG, async {
         while broker
             .audit_types()
+            .await
             .iter()
             .filter(|t| *t == "notified")
             .count()
@@ -383,7 +387,7 @@ async fn revoking_an_agent_stops_its_key_grants_and_requests_when_the_log_fails(
     })
     .await
     .expect("notifications recorded");
-    break_audit_log(&broker);
+    break_audit_log(&broker.state().pool).await;
 
     let outcome = broker.state().requests.revoke_agent(&bot).await.unwrap();
     assert_eq!(outcome, AuditOutcome::Missing);
@@ -405,7 +409,7 @@ async fn revoking_an_ssh_grant_works_when_the_log_cannot_be_written() {
     let RequestStatus::Approved(view) = status(&broker, &created).await else {
         panic!("expected approved");
     };
-    break_audit_log(&broker);
+    break_audit_log(&broker.state().pool).await;
     let outcome = broker
         .state()
         .requests
@@ -424,7 +428,13 @@ async fn a_revocation_the_log_accepts_is_recorded_as_before() {
         .await;
     assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
     assert_eq!(revoked.json()["message"], "Revoked.");
-    assert!(broker.audit_types().iter().any(|t| t == "grant_revoked"));
+    assert!(
+        broker
+            .audit_types()
+            .await
+            .iter()
+            .any(|t| t == "grant_revoked")
+    );
     assert_eq!(status(&broker, &created).await, RequestStatus::Revoked);
     assert!(
         broker
@@ -446,7 +456,7 @@ async fn grants_page(broker: &TestBroker) -> String {
 async fn the_warning_stays_on_the_page_until_the_entry_is_in_the_log() {
     let (broker, _key, _created, grant) = api_grant().await;
     assert!(!grants_page(&broker).await.contains("Not in the audit log"));
-    let good = break_audit_log(&broker);
+    break_audit_log(&broker.state().pool).await;
     let revoked = broker
         .post_json(&format!("/grants/{grant}/revoke"), &json!({}))
         .await;
@@ -462,10 +472,10 @@ async fn the_warning_stays_on_the_page_until_the_entry_is_in_the_log() {
 
     // Once the log works, the sweep writes the entry, noting it is late.
     broker.clock.advance(120);
-    repair_audit_log(&broker, &good);
+    repair_audit_log(&broker.state().pool).await;
     broker.state().requests.flush_waiting_entries().await;
     assert!(!grants_page(&broker).await.contains("Not in the audit log"));
-    let events = audit_events(&broker);
+    let events = audit_events(&broker).await;
     let at = events
         .iter()
         .position(|e| e["type"] == "grant_revoked")
@@ -474,7 +484,9 @@ async fn the_warning_stays_on_the_page_until_the_entry_is_in_the_log() {
     let note = events[at + 1]["message"].as_str().unwrap();
     assert!(note.contains("written late"), "{note}");
     assert!(note.contains(grant.as_str()), "{note}");
-    warden_broker::audit::verify(broker.audit_path()).unwrap();
+    warden_broker::audit::verify(&broker.state().pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -486,8 +498,7 @@ async fn an_audit_log_that_has_stalled_does_not_stop_a_revocation() {
         .requests
         .set_audit_write_wait(SHORT_WRITE_WAIT)
         .await;
-    let holder = std::fs::File::open(broker.audit_path()).unwrap();
-    holder.lock().unwrap();
+    let holder = broker.state().audit.stall_appends(|_| true);
 
     let outcome = broker
         .state()
@@ -517,7 +528,13 @@ async fn an_audit_log_that_has_stalled_does_not_stop_a_revocation() {
     })
     .await
     .expect("the entry was written");
-    assert!(broker.audit_types().iter().any(|t| t == "grant_revoked"));
+    assert!(
+        broker
+            .audit_types()
+            .await
+            .iter()
+            .any(|t| t == "grant_revoked")
+    );
 }
 
 /// How long a revocation waits for its entry while another writer holds the log's
@@ -693,8 +710,8 @@ async fn a_revocation_goes_through_while_another_writer_waits_for_the_log() {
         .requests
         .set_audit_write_wait(SHORT_WRITE_WAIT)
         .await;
-    let holder = std::fs::File::open(broker.audit_path()).unwrap();
-    holder.lock().unwrap();
+    let holder = broker.state().audit.stall_appends(|_| true);
+
     // A writer that must have its entry first, waiting for the log.
     let passkeys = broker.state().passkeys.clone();
     let other = tokio::spawn(async move { passkeys.create_enrollment_code().await });
@@ -733,8 +750,8 @@ async fn the_sweep_goes_on_expiring_while_the_log_has_stalled() {
         let got = broker.state().requests.create(&bot, refused).await;
         assert!(matches!(got, Err(RequestError::Limited(_))));
     }
-    let holder = std::fs::File::open(broker.audit_path()).unwrap();
-    holder.lock().unwrap();
+    let holder = broker.state().audit.stall_appends(|_| true);
+
     // Those refusals are due, and the request past its time.
     broker.clock.advance(601);
     let (stop, stopped) = tokio::sync::watch::channel(false);

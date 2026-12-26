@@ -86,8 +86,8 @@ fn writes(h: &Harness) -> usize {
         .count()
 }
 
-fn types(h: &Harness) -> Vec<String> {
-    h.broker.audit_types()
+async fn types(h: &Harness) -> Vec<String> {
+    h.broker.audit_types().await
 }
 
 fn verifies(h: &Harness, signature: &[u8], namespace: &str, data: &[u8]) -> bool {
@@ -161,7 +161,11 @@ async fn manifest_step_uploads_manifest_and_signature() {
         row.get::<String, _>("signature_sha256"),
         hex::encode(Sha256::digest(&signature))
     );
-    assert!(types(&h).contains(&"release_manifest_signed".to_owned()));
+    assert!(
+        types(&h)
+            .await
+            .contains(&"release_manifest_signed".to_owned())
+    );
     assert!(claimed(&h, release.grant_id()).await);
 }
 
@@ -193,7 +197,7 @@ async fn manifest_step_refuses_without_draft_and_keeps_step() {
     assert_eq!(error(&response), "the tag has no draft release");
     assert!(!claimed(&h, release.grant_id()).await);
     assert_eq!(writes(&h), 0);
-    assert!(types(&h).contains(&"release_refused".to_owned()));
+    assert!(types(&h).await.contains(&"release_refused".to_owned()));
     let _id = h
         .upstream
         .github_release()
@@ -250,7 +254,7 @@ async fn manifest_step_refuses_without_grant() {
     let response = call(&h).await;
     assert_eq!(response.status, StatusCode::FORBIDDEN);
     assert_eq!(error(&response), NO_ACTIVE_GRANT);
-    assert!(types(&h).contains(&"release_refused".to_owned()));
+    assert!(types(&h).await.contains(&"release_refused".to_owned()));
 }
 
 #[tokio::test]
@@ -364,7 +368,7 @@ async fn manifest_step_that_fails_at_github_after_the_claim_stays_used() {
     assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
     assert!(error(&response).contains("the step is used; do not call again"));
     assert!(claimed(&h, release.grant_id()).await);
-    assert!(types(&h).contains(&"release_step_failed".to_owned()));
+    assert!(types(&h).await.contains(&"release_step_failed".to_owned()));
     github.answer_normally();
     let again = call(&h).await;
     assert_eq!(again.status, StatusCode::CONFLICT);

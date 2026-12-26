@@ -121,7 +121,7 @@ async fn response_echoes_granted() {
     assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
     let granted = set(resp.json()["permissions"].as_str().unwrap());
     assert!(!granted.to_string().contains("checks"), "{granted}");
-    let minted = entries(&broker, "github_token_minted");
+    let minted = entries(&broker, "github_token_minted").await;
     assert_eq!(
         minted[0]["permissions"],
         json!([
@@ -194,7 +194,8 @@ async fn adding_an_account_keeps_the_old_grant_and_routes_the_same_repo_name() {
         &limited,
         StatusCode::TOO_MANY_REQUESTS,
         HOURLY_LIMIT,
-    );
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -210,7 +211,8 @@ async fn changing_installation_during_mint_withholds_the_token() {
         &call.await.unwrap(),
         StatusCode::CONFLICT,
         "the GitHub App changed",
-    );
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -227,5 +229,6 @@ async fn same_repository_id_under_a_new_owner_requires_new_approval() {
         &mint(&broker, &key).await,
         StatusCode::CONFLICT,
         REPOSITORY_UNREACHABLE,
-    );
+    )
+    .await;
 }

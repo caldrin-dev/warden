@@ -35,7 +35,7 @@ fn host_key_line() -> String {
 /// A broker reading `files`, opened as the server opens it, and an agent.
 async fn broker_on(files: &Files) -> (TestBroker, String) {
     let audit = Arc::new(
-        AuditLog::open(&files.root.join("backend-audit.jsonl"))
+        AuditLog::open(&local_backend_support::backend_database(files).await)
             .await
             .unwrap(),
     );
@@ -97,7 +97,7 @@ async fn api_flow_request_approve_call_redact() {
         format!("Bearer {CREDENTIAL}").as_str()
     );
 
-    let audit = warden_broker::testkit::audit_text(broker.audit_path());
+    let audit = warden_broker::testkit::audit_text(&broker.state().pool).await;
     assert!(audit.contains("proxy_call"), "{audit}");
     assert!(!audit.contains(CREDENTIAL), "{audit}");
 }
@@ -208,7 +208,11 @@ async fn a_policy_file_not_matching_its_digest_refuses_a_proxied_call() {
     assert_ne!(refused.status, StatusCode::OK, "{}", refused.body);
     assert_eq!(upstream.received().len(), sent_before);
     assert!(!refused.body.contains(CREDENTIAL), "{}", refused.body);
-    assert!(backend_audit(&files).contains("does not match the digest"));
+    assert!(
+        backend_audit(&files)
+            .await
+            .contains("does not match the digest")
+    );
 
     fs::write(policy_file, sealed).unwrap();
     assert_eq!(
@@ -241,7 +245,7 @@ async fn unsafe_files_refuse_the_call_and_are_audited() {
         StatusCode::CONFLICT,
         call(&broker, &key, &grant, &url).await,
     );
-    assert!(backend_audit(&files).contains("group or others"));
+    assert!(backend_audit(&files).await.contains("group or others"));
     chmod(&token, 0o600);
 
     let outside = files.root.join("outside");
@@ -253,14 +257,14 @@ async fn unsafe_files_refuse_the_call_and_are_audited() {
         StatusCode::CONFLICT,
         call(&broker, &key, &grant, &url).await,
     );
-    assert!(backend_audit(&files).contains("symbolic link"));
+    assert!(backend_audit(&files).await.contains("symbolic link"));
     fs::remove_file(&token).unwrap();
 
     refused(
         StatusCode::CONFLICT,
         call(&broker, &key, &grant, &url).await,
     );
-    assert!(backend_audit(&files).contains("does not exist"));
+    assert!(backend_audit(&files).await.contains("does not exist"));
     files.secret("svc-token", CREDENTIAL);
 
     chmod(&files.settings.secrets_dir, 0o750);
@@ -275,11 +279,15 @@ async fn unsafe_files_refuse_the_call_and_are_audited() {
         StatusCode::SERVICE_UNAVAILABLE,
         call(&broker, &key, &grant, &url).await,
     );
-    assert!(backend_audit(&files).contains("written by group or others"));
+    assert!(
+        backend_audit(&files)
+            .await
+            .contains("written by group or others")
+    );
     chmod(&files.settings.policy_file, 0o600);
 
     assert_eq!(upstream.received().len(), sent_before);
-    assert!(!backend_audit(&files).contains(CREDENTIAL));
+    assert!(!backend_audit(&files).await.contains(CREDENTIAL));
     assert_eq!(
         call(&broker, &key, &grant, &url).await.status,
         StatusCode::OK
@@ -306,7 +314,7 @@ async fn an_unsafe_secret_refuses_the_request_before_any_notification() {
         .await;
     assert_ne!(answer.status, StatusCode::CREATED, "{}", answer.body);
     assert_eq!(broker.capture.rung().len(), 0);
-    assert!(backend_audit(&files).contains("svc"));
+    assert!(backend_audit(&files).await.contains("svc"));
 }
 
 /// The real binary, with its files in a temporary directory.
@@ -324,14 +332,10 @@ impl Server {
             .unwrap()
             .close()
             .await;
-        for (file, contents) in [
-            ("audit.jsonl", ""),
-            ("audience", "0123456789abcdef0123456789abcdef"),
-        ] {
-            let path = files.root.join(file);
-            fs::write(&path, contents).unwrap();
-            chmod(&path, 0o600);
-        }
+        let (file, contents) = ("audience", "0123456789abcdef0123456789abcdef");
+        let path = files.root.join(file);
+        fs::write(&path, contents).unwrap();
+        chmod(&path, 0o600);
         Self {
             files,
             api: TcpListener::bind("127.0.0.1:0").unwrap(),
@@ -350,7 +354,6 @@ impl Server {
             .env("WARDEN_LOCAL_POLICY_FILE", &self.files.settings.policy_file)
             .env("WARDEN_LOCAL_SECRETS_DIR", &self.files.settings.secrets_dir)
             .env("WARDEN_DB_PATH", path("warden.db"))
-            .env("WARDEN_AUDIT_PATH", path("audit.jsonl"))
             .env("WARDEN_AUDIENCE_PATH", path("audience"))
             .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
             .env("WARDEN_OWNER_LOGIN", "owner@example.com")
@@ -369,8 +372,13 @@ impl Server {
         cmd
     }
 
-    fn audit(&self) -> String {
-        warden_broker::testkit::audit_text(&self.files.root.join("audit.jsonl"))
+    async fn audit(&self) -> String {
+        warden_broker::testkit::audit_text(
+            &store::open(&self.files.root.join("warden.db"))
+                .await
+                .unwrap(),
+        )
+        .await
     }
 }
 
@@ -407,7 +415,7 @@ async fn the_server_refuses_to_start_on_loose_permissions_and_audits_it() {
     let shown = format!("{}{}", stdout(&output), stderr(&output));
     assert!(shown.contains("group or others"), "{shown}");
     assert!(!shown.contains(CREDENTIAL), "{shown}");
-    let audit = server.audit();
+    let audit = server.audit().await;
     assert!(audit.contains("local secret backend"), "{audit}");
     assert!(!audit.contains(CREDENTIAL), "{audit}");
 }
@@ -431,7 +439,7 @@ async fn the_server_refuses_to_start_on_an_invalid_policy() {
         assert!(!output.status.success(), "{name}");
         let shown = format!("{}{}", stdout(&output), stderr(&output));
         assert!(!shown.contains(CREDENTIAL), "{name}: {shown}");
-        assert!(!server.audit().contains(CREDENTIAL), "{name}");
+        assert!(!server.audit().await.contains(CREDENTIAL), "{name}");
     }
 }
 
@@ -451,7 +459,11 @@ async fn doctor_passes_a_good_setup_and_says_what_is_lost() {
     );
     assert!(!text.contains("connect."), "{text}");
     assert!(!text.contains(CREDENTIAL), "{text}");
-    assert_eq!(server.audit(), "", "doctor writes nothing to the audit log");
+    assert_eq!(
+        server.audit().await,
+        "",
+        "doctor writes nothing to the audit log"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -469,7 +481,7 @@ async fn doctor_fails_loose_permissions_and_a_missing_policy() {
     );
     assert!(text.contains("group or others"), "{text}");
     assert!(!text.contains(CREDENTIAL), "{text}");
-    assert_eq!(server.audit(), "", "doctor audits no refusal");
+    assert_eq!(server.audit().await, "", "doctor audits no refusal");
 
     fs::remove_file(&server.files.settings.policy_file).unwrap();
     let output = server.command(&["doctor"]).output().unwrap();
@@ -585,7 +597,11 @@ async fn the_server_refuses_to_start_on_a_policy_cut_short() {
     let output = server.command(&["serve"]).output().unwrap();
     assert!(!output.status.success());
     assert!(stderr(&output).contains("cut short"), "{}", stderr(&output));
-    assert!(server.audit().contains("cut short"), "{}", server.audit());
+    assert!(
+        server.audit().await.contains("cut short"),
+        "{}",
+        server.audit().await
+    );
 }
 
 /// The whole hand edit through the real binary: an edit that was not sealed stops
@@ -618,9 +634,9 @@ async fn a_hand_edit_is_refused_until_seal_policy_runs() {
         stderr(&serve)
     );
     assert!(
-        server.audit().contains("does not match the digest"),
+        server.audit().await.contains("does not match the digest"),
         "{}",
-        server.audit()
+        server.audit().await
     );
 
     // Needs none of warden's settings, and shows the file before sealing it.

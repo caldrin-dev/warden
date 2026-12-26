@@ -3,15 +3,17 @@
 //! Both stop everything that has to be recorded first. A log that was cut, replaced or
 //! changed may also mean that someone tampered with it, so the owner hears of it at
 //! once. Anything else, such as a full disk or a lock that is never released, is told
-//! once it has lasted [`PATIENCE_SECS`]. Every sweep checks the log, so no agent has to
-//! ask for anything first. The notices hold fixed text only: nothing from the log or
-//! from an agent.
+//! once it has lasted [`PATIENCE_SECS`]. Every sweep checks the end of the log, and once
+//! a day all of it, so no agent has to ask for anything first. A log that cannot be written
+//! is found by the last entry that failed or hangs. Each sweep then tries one that it rolls
+//! back, and it is over once that works. After a full disk or a failed commit, which such
+//! an entry may not meet, it is over once a real one is written. The notices hold fixed text
+//! only: nothing from the log or from an agent.
 //!
 //! A running server keeps in memory when it last told the owner, so changing the
 //! database does not silence it. The database has a copy, read when a server starts, so
 //! that one restarted over and over does not tell the owner each time, and for
-//! `warden-server doctor`. A server that cannot open its log and cannot store that copy
-//! stays up for [`HOLD_SECS`] after a notice instead: see [`NotStarted`].
+//! `warden-server doctor`.
 
 use std::path::Path;
 use std::time::Duration;
@@ -36,16 +38,11 @@ const RETRY_SECS: i64 = 3_600;
 /// How long the log cannot be checked or written before the owner is told.
 const PATIENCE_SECS: i64 = 300;
 
-/// How long a server that does not start stays up after a notice it could not store, so
-/// that what restarts it when it exits cannot make it tell the owner more often than that.
-const HOLD_SECS: i64 = RETRY_SECS;
+/// How long after the whole log was verified that is done again.
+const VERIFY_SECS: i64 = 86_400;
 
-/// How long a server that stays up without its log waits before it opens it again, and
-/// how often one that is still opening it looks at how long that takes.
-pub(crate) const TRY_AGAIN: Duration = Duration::from_secs(15);
-
-/// Longest a check of the log may take before it counts as one that failed: a disk that
-/// no longer answers returns no error.
+/// Longest a check of the log's end may take before it counts as one that failed: a
+/// database that no longer answers returns no error.
 const CHECK_WAIT: Duration = Duration::from_secs(60);
 
 /// What can be wrong with the audit log.
@@ -87,10 +84,10 @@ impl Trouble {
             Self::Unavailable => {
                 "warden cannot check or write its audit log. This began at least 5 minutes ago. \
                  Whatever must be recorded first has stopped: requests, approvals, API calls, \
-                 relay sessions, signatures and tokens. Revoking still works. The disk may be \
-                 full, or the file may be locked or unreadable. Look at the server's log, run \
-                 warden-server doctor on the host, and follow \"If the audit log cannot be \
-                 written\" in docs/deployment.md."
+                 relay sessions, signatures and tokens. Revoking still works if the database \
+                 does. The database may be down, slow, or missing a grant on the log's table. \
+                 Look at the server's log, run warden-server doctor on the host, and follow \
+                 \"If the audit log cannot be written\" in docs/deployment.md."
             }
         }
     }
@@ -149,7 +146,7 @@ impl Notice {
 
     /// Store it, and return whether that worked.
     ///
-    /// `SQLite` goes on with a statement that is no longer waited for. In a transaction,
+    /// The database goes on with a statement that is no longer waited for. In a transaction,
     /// that one is then rolled back, so it cannot replace what is stored after it. A
     /// commit that is no longer waited for has the write lock, so it comes first.
     async fn store(&self, pool: &PgPool, trouble: Trouble) -> bool {
@@ -272,98 +269,6 @@ impl Teller<'_> {
     }
 }
 
-/// Telling the owner that the server does not start because of its log.
-///
-/// A supervisor starts such a server again within seconds, so what limits the notices
-/// has to outlast the process: the database, or if that takes nothing, as on a full
-/// disk, the process itself, which then stays and tries again.
-pub(crate) struct NotStarted<'a> {
-    pool: &'a PgPool,
-    teller: Teller<'a>,
-    refused: Kept,
-    unavailable: Kept,
-    /// When this process last told the owner.
-    told_at: Option<i64>,
-}
-
-impl<'a> NotStarted<'a> {
-    pub(crate) fn new(pool: &'a PgPool, teller: Teller<'a>) -> Self {
-        Self {
-            pool,
-            teller,
-            refused: Kept::default(),
-            unavailable: Kept::default(),
-            told_at: None,
-        }
-    }
-
-    /// Opening the log failed because of `trouble`, after it began at `began`: tell the
-    /// owner if they are due a notice, and return after how long to open it again, or
-    /// `None` to exit. That is once the next start would know what this one does, or an
-    /// hour after this process last told the owner, but not before `trouble` has lasted
-    /// long enough to tell them of it.
-    pub(crate) async fn failed(&mut self, trouble: Trouble, began: i64) -> Option<Duration> {
-        // The one time all of this goes by: storing takes a while, and a notice that was
-        // not due before it could otherwise be found overdue after it, and never be sent.
-        let now = self.teller.clock.now();
-        self.note(trouble, began, now).await;
-        if self.refused.is_known_to_next() && self.unavailable.is_known_to_next() {
-            return None;
-        }
-        let until_told = trouble.patience() - self.kept(trouble).notice.lasted(now);
-        // A clock set back does not make the hour longer.
-        let told_at = self.told_at.filter(|told| *told <= now);
-        let hold = told_at.map_or(0, |told| HOLD_SECS - now.saturating_sub(told));
-        let left = u64::try_from(until_told.max(hold)).ok();
-        let left = left.filter(|left| *left > 0)?;
-        Some(TRY_AGAIN.min(Duration::from_secs(left)))
-    }
-
-    /// The log has been opening since `began`. That returns no error on a disk that no
-    /// longer answers, so tell the owner once it lasts.
-    pub(crate) async fn still_opening(&mut self, began: i64) {
-        let now = self.teller.clock.now();
-        let lasted = now.saturating_sub(began);
-        if lasted < Trouble::Unavailable.patience() {
-            return;
-        }
-        tracing::error!(seconds = lasted, "the audit log is still being opened");
-        self.note(Trouble::Unavailable, began, now).await;
-    }
-
-    const fn kept(&mut self, trouble: Trouble) -> &mut Kept {
-        match trouble {
-            Trouble::Refused => &mut self.refused,
-            Trouble::Unavailable => &mut self.unavailable,
-        }
-    }
-
-    /// There has been `trouble` since `began`: tell the owner if they are due a notice at
-    /// `now`.
-    async fn note(&mut self, trouble: Trouble, began: i64, now: i64) {
-        let (pool, teller) = (self.pool, self.teller);
-        let loaded = async {
-            self.refused.resume(pool, Trouble::Refused).await?;
-            self.unavailable.resume(pool, Trouble::Unavailable).await
-        };
-        in_time(loaded, "read").await;
-        if trouble == Trouble::Refused {
-            // It could be read.
-            self.unavailable.notice.end();
-        }
-        let kept = self.kept(trouble);
-        kept.notice.begin(began.min(now));
-        if kept.notice.is_due(trouble, now) {
-            let title = format!("warden: not started, audit log {}", trouble.name());
-            teller.tell(pool, trouble, title, kept, now).await;
-            self.told_at = Some(now);
-        }
-        for trouble in [Trouble::Refused, Trouble::Unavailable] {
-            self.kept(trouble).store_changes(pool, trouble).await;
-        }
-    }
-}
-
 /// What the server that uses the database file `db` found wrong with its log when it
 /// last looked, read without changing it. A database from before this was stored says
 /// nothing.
@@ -403,31 +308,22 @@ struct Kept {
 
 impl Kept {
     /// Take from the database, unless that was done, when the owner was last told by an
-    /// earlier process. That one's trouble is over, as this server started, so all this
-    /// can hold back is a notice within the hour.
-    async fn load(&mut self, pool: &PgPool, trouble: Trouble) -> Result<(), sqlx::Error> {
+    /// earlier process. If this server started with the same trouble, which `lasts` says,
+    /// the notice of it that a channel took counts for the day. Otherwise that trouble is
+    /// over, and all this can hold back is a notice within the hour.
+    async fn load(
+        &mut self,
+        pool: &PgPool,
+        trouble: Trouble,
+        lasts: bool,
+    ) -> Result<(), sqlx::Error> {
         if self.stored.is_some() {
             return Ok(());
         }
         let stored = Notice::load(pool, trouble).await?;
-        self.notice.tried_at = self.notice.tried_at.or(stored.tried_at);
-        self.stored = Some(stored);
-        Ok(())
-    }
-
-    /// Go on from what the database has, unless that was done, for a server that does not
-    /// start: the trouble of the start before is the same one.
-    async fn resume(&mut self, pool: &PgPool, trouble: Trouble) -> Result<(), sqlx::Error> {
-        if self.stored.is_some() {
-            return Ok(());
-        }
-        let stored = Notice::load(pool, trouble).await?;
-        if let Some(began) = stored.began_at {
-            self.notice.begin(began);
-        }
         if self.notice.tried_at.is_none() {
             self.notice.tried_at = stored.tried_at;
-            self.notice.delivered = stored.delivered;
+            self.notice.delivered = lasts && stored.began_at.is_some() && stored.delivered;
         }
         self.stored = Some(stored);
         Ok(())
@@ -448,13 +344,6 @@ impl Kept {
             self.store(pool, trouble).await;
         }
     }
-
-    /// Whether another process would know from the database what limits its notices:
-    /// since when the trouble lasts and when the owner was last told.
-    fn is_known_to_next(&self) -> bool {
-        let stored = self.stored.unwrap_or_default();
-        stored.began_at == self.notice.began_at && stored.tried_at == self.notice.tried_at
-    }
 }
 
 /// What a running server knows of the trouble with its log.
@@ -462,6 +351,8 @@ impl Kept {
 pub(super) struct LogWatch {
     refused: Kept,
     unavailable: Kept,
+    /// When this process last read the whole log, in Unix seconds.
+    verified_at: Option<i64>,
     /// [`CHECK_WAIT`], unless a test shortened it.
     check_wait: Duration,
 }
@@ -471,32 +362,63 @@ impl Default for LogWatch {
         Self {
             refused: Kept::default(),
             unavailable: Kept::default(),
+            verified_at: None,
             check_wait: CHECK_WAIT,
         }
     }
 }
 
 impl LogWatch {
-    async fn load(&mut self, pool: &PgPool) {
+    /// `is_refused` says whether the last check of the whole log, at first the one that
+    /// opened it, refused it. A log that could not be read did not open.
+    async fn load(&mut self, pool: &PgPool, is_refused: bool) {
         let loaded = async {
-            self.refused.load(pool, Trouble::Refused).await?;
-            self.unavailable.load(pool, Trouble::Unavailable).await
+            self.refused
+                .load(pool, Trouble::Refused, is_refused)
+                .await?;
+            self.unavailable
+                .load(pool, Trouble::Unavailable, false)
+                .await
         };
         in_time(loaded, "read").await;
     }
 }
 
 impl Requests {
-    /// Check the audit log, and tell the owner if it is refused, or could not be checked
-    /// or written for some minutes: once when that begins, and once a day while it
-    /// lasts. Does nothing while an earlier call is still at it.
+    /// Check the end of the audit log, or all of it if that was not done for a day, and
+    /// tell the owner if it is refused, or could not be checked for some minutes: once
+    /// when that begins, and once a day while it lasts. Does nothing while an earlier call
+    /// is still at it.
     pub async fn check_audit_log(&self) {
         let Ok(mut watch) = self.log_watch.try_lock() else {
             return;
         };
         let watch = &mut *watch;
-        watch.load(&self.pool).await;
-        let found = match tokio::time::timeout(watch.check_wait, self.audit.check()).await {
+        let is_refused = self.audit.refuse_if_broken().is_err();
+        watch.load(&self.pool, is_refused).await;
+        let mut end = tokio::time::timeout(watch.check_wait, self.audit.check_end()).await;
+        let now = self.clock.now();
+        let is_unwritable = matches!(end, Ok(Err(AuditError::Unwritable(_))));
+        let is_answering = match &end {
+            Ok(Ok(()) | Err(AuditError::Unwritable(_))) => true,
+            Ok(Err(e)) => e.is_refusal(),
+            Err(_) => false,
+        };
+        // Also for a log that was refused: only this finds that it was put right. It
+        // limits the wait for each entry itself, as a long log takes its time.
+        if is_answering && due(watch.verified_at, now, VERIFY_SECS) {
+            let whole = self.audit.check().await;
+            if whole.as_ref().err().is_none_or(AuditError::is_refusal) {
+                watch.verified_at = Some(now);
+            }
+            // Reading it says nothing of whether it can be written.
+            if whole.is_err() || !is_unwritable {
+                end = Ok(whole);
+            }
+        }
+        // Its end was right, and so was the rest when it was last read.
+        let is_whole = matches!(end, Ok(Ok(()) | Err(AuditError::Unwritable(_))));
+        let found = match end {
             Ok(Ok(())) => None,
             Ok(Err(e)) => {
                 let trouble = Trouble::from(&e);
@@ -509,17 +431,17 @@ impl Requests {
             }
         };
         let (refused, unavailable) = (&mut watch.refused, &mut watch.unavailable);
+        // Otherwise, whether an earlier refusal is over is not known.
+        if is_whole {
+            self.note_over(refused, Trouble::Refused).await;
+        }
         match found {
-            None => {
-                self.note_over(refused, Trouble::Refused).await;
-                self.note_over(unavailable, Trouble::Unavailable).await;
-            }
+            None => self.note_over(unavailable, Trouble::Unavailable).await,
             Some(Trouble::Refused) => {
                 // It could be read.
                 self.note_over(unavailable, Trouble::Unavailable).await;
                 self.note_trouble(refused, Trouble::Refused).await;
             }
-            // Whether an earlier refusal is over is not known.
             Some(Trouble::Unavailable) => {
                 self.note_trouble(unavailable, Trouble::Unavailable).await;
             }

@@ -128,7 +128,7 @@ async fn approve_applies_window_chosen_at_begin() {
     cert.validate_at(u64::try_from(now).unwrap(), &[ca])
         .unwrap();
 
-    let types = broker.audit_types();
+    let types = broker.audit_types().await;
     assert!(types.contains(&"approved".to_owned()), "{types:?}");
     assert!(types.contains(&"cert_issued".to_owned()), "{types:?}");
     // The signature counter was stored back.
@@ -322,6 +322,7 @@ async fn approve_is_single_use_under_concurrency() {
     ));
     let approved = broker
         .audit_types()
+        .await
         .iter()
         .filter(|t| *t == "approved")
         .count();
@@ -354,7 +355,7 @@ async fn decided_request_refused_before_passkey_check() {
         RequestStatus::Approved(_)
     ));
     assert_eq!(stored_counters(&broker).await, [2]);
-    let types = broker.audit_types();
+    let types = broker.audit_types().await;
     assert!(
         !types.contains(&"passkey_counter_regressed".to_owned()),
         "{types:?}"

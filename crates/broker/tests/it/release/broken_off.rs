@@ -54,8 +54,8 @@ async fn a_publish_that_breaks_off_is_recorded_and_the_owner_told() {
     ] {
         assert!(said.contains(part), "{said}");
     }
-    assert_eq!(recorded(&h, UNCONFIRMED), 1);
-    assert_eq!(recorded(&h, "release_step_failed"), 0);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 1);
+    assert_eq!(recorded(&h, "release_step_failed").await, 0);
     let message = notice(&h, "may have been published").await;
     assert!(message.contains("Check the release on GitHub"), "{message}");
     // Not "another call is still running": the place of the step is free again.
@@ -81,7 +81,7 @@ async fn a_tag_or_manifest_that_breaks_off_is_recorded() {
             said.contains("may have taken effect") && said.contains("do not call again"),
             "{said}"
         );
-        let failed = h.broker.audit_events("release_step_failed");
+        let failed = h.broker.audit_events("release_step_failed").await;
         assert_eq!(failed.len(), done + 1, "{failed:?}");
         assert_eq!(failed[done]["step"], name);
         assert_eq!(failed[done]["reason"], said.as_str());
@@ -112,9 +112,9 @@ async fn a_break_after_the_publish_was_recorded_does_not_contradict_it() {
         said.contains("the release was published") && said.contains("could not be compared"),
         "{said}"
     );
-    assert_eq!(recorded(&h, "release_published"), 1);
-    assert_eq!(recorded(&h, UNCONFIRMED), 0);
-    let changed = h.broker.audit_events("release_published_changed");
+    assert_eq!(recorded(&h, "release_published").await, 1);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
+    let changed = h.broker.audit_events("release_published_changed").await;
     assert_eq!(changed.len(), 1, "{changed:?}");
     assert_eq!(
         changed[0]["reason"],
@@ -152,9 +152,9 @@ async fn a_break_while_the_publish_waits_for_the_log_does_not_contradict_it() {
     let deadline = tokio::time::Instant::now() + HANG;
     let finished = h.broker.state().requests.finish_at_shutdown(deadline);
     within_hang("the entries", finished).await;
-    assert_eq!(recorded(&h, "release_published"), 1);
-    assert_eq!(recorded(&h, "release_published_changed"), 1);
-    assert_eq!(recorded(&h, UNCONFIRMED), 0);
+    assert_eq!(recorded(&h, "release_published").await, 1);
+    assert_eq!(recorded(&h, "release_published_changed").await, 1);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
 }
 
 /// With a working database, it is not the step's task that writes the entry to the log. So
@@ -172,13 +172,13 @@ async fn a_break_while_the_log_takes_a_stored_entry_does_not_fail_the_step() {
     });
     let response = step(&h, "publish").await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
-    assert_eq!(recorded(&h, "release_published"), 0);
+    assert_eq!(recorded(&h, "release_published").await, 0);
     // The task that broke had claimed the entry, for 5 minutes.
     h.broker.clock.advance(301);
     h.broker.state().requests.flush_waiting_entries().await;
-    assert_eq!(recorded(&h, "release_published"), 1);
-    assert_eq!(recorded(&h, UNCONFIRMED), 0);
-    assert_eq!(recorded(&h, "release_step_failed"), 0);
+    assert_eq!(recorded(&h, "release_published").await, 1);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
+    assert_eq!(recorded(&h, "release_step_failed").await, 0);
 }
 
 /// The answer does not depend on the outcome being recorded.
@@ -228,7 +228,7 @@ async fn a_publish_that_breaks_off_after_the_agent_left_is_recorded() {
     .await;
     gate.open();
     let _message = notice(&h, "may have been published").await;
-    assert_eq!(recorded(&h, UNCONFIRMED), 1);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 1);
 }
 
 /// A call that breaks off before its claim used nothing: it is an internal error, and
@@ -249,7 +249,7 @@ async fn a_call_that_breaks_off_before_its_claim_uses_nothing() {
         "{}",
         response.body
     );
-    assert_eq!(recorded(&h, "release_step_failed"), 0);
+    assert_eq!(recorded(&h, "release_step_failed").await, 0);
     let _draft = h
         .upstream
         .github_release()

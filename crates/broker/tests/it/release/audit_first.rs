@@ -65,31 +65,19 @@ fn github_writes(h: &Harness) -> Vec<String> {
 }
 
 /// The audit entries, oldest first.
-fn events(h: &Harness) -> Vec<Value> {
+async fn events(h: &Harness) -> Vec<Value> {
     h.broker
         .audit_entries()
+        .await
         .iter()
         .map(|entry| entry["event"].clone())
         .collect()
 }
 
-/// Make every append to the audit log fail until the returned bytes are put back.
-fn break_audit_log(h: &Harness) -> Vec<u8> {
-    let good = std::fs::read(h.broker.audit_path()).unwrap();
-    let mut corrupt = good.clone();
-    corrupt.extend_from_slice(b"not an audit line\n");
-    std::fs::write(h.broker.audit_path(), &corrupt).unwrap();
-    good
-}
-
-fn repair_audit_log(h: &Harness, good: &[u8]) {
-    std::fs::write(h.broker.audit_path(), good).unwrap();
-}
-
 /// The `release_step_started` entry of `step`, followed later by an entry of type
 /// `done`.
-fn started_before(h: &Harness, step: &str, done: &str) -> Value {
-    let events = events(h);
+async fn started_before(h: &Harness, step: &str, done: &str) -> Value {
+    let events = events(h).await;
     let started = events
         .iter()
         .position(|e| e["type"] == "release_step_started" && e["step"] == step)
@@ -114,28 +102,28 @@ async fn every_step_records_its_start_with_what_was_signed() {
     let published = publish(&h).await;
     assert_eq!(published.status, StatusCode::OK, "{}", published.body);
 
-    let start = started_before(&h, "tag", "release_tag_created");
+    let start = started_before(&h, "tag", "release_tag_created").await;
     assert_eq!(start["grant_id"], release.grant_id().as_str());
     assert_eq!(start["repository"], REPO);
     assert_eq!(start["tag"], TAG);
     assert_eq!(start["signed"], tagged.json()["object"]);
-    let start = started_before(&h, "manifest", "release_manifest_signed");
+    let start = started_before(&h, "manifest", "release_manifest_signed").await;
     assert_eq!(
         start["signed"],
         hex::encode(Sha256::digest(manifest().as_bytes()))
     );
-    let start = started_before(&h, "publish", "release_published");
+    let start = started_before(&h, "publish", "release_published").await;
     assert!(start.get("signed").is_none(), "{start}");
-    audit::verify(h.broker.audit_path()).unwrap();
+    audit::verify(&h.broker.state().pool).await.unwrap();
 }
 
 #[tokio::test]
 async fn the_tag_is_not_created_when_its_start_cannot_be_recorded() {
     let h = harness(Shape::Everything).await;
     let _release = approved(&h).await;
-    let good = break_audit_log(&h);
+    warden_broker::testkit::break_audit_log(&h.broker.state().pool).await;
     let response = tag(&h).await;
-    repair_audit_log(&h, &good);
+    warden_broker::testkit::repair_audit_log(&h.broker.state().pool).await;
     assert_says(&response, "GitHub was not changed, and the step is used");
     assert_eq!(github_writes(&h), [] as [String; 0]);
     assert!(
@@ -158,9 +146,9 @@ async fn the_manifest_is_not_attached_when_its_start_cannot_be_recorded() {
         .upstream
         .github_release()
         .add_release(&repo(REPO), TAG, true);
-    let good = break_audit_log(&h);
+    warden_broker::testkit::break_audit_log(&h.broker.state().pool).await;
     let response = sign_manifest(&h).await;
-    repair_audit_log(&h, &good);
+    warden_broker::testkit::repair_audit_log(&h.broker.state().pool).await;
     assert_says(&response, "GitHub was not changed, and the step is used");
     assert_eq!(github_writes(&h), [] as [String; 0]);
 }
@@ -177,9 +165,9 @@ async fn the_draft_is_not_published_when_its_start_cannot_be_recorded() {
         .upstream
         .github_release()
         .add_release(&repo(REPO), TAG, true);
-    let good = break_audit_log(&h);
+    warden_broker::testkit::break_audit_log(&h.broker.state().pool).await;
     let response = publish(&h).await;
-    repair_audit_log(&h, &good);
+    warden_broker::testkit::repair_audit_log(&h.broker.state().pool).await;
     assert_says(&response, "GitHub was not changed, and the step is used");
     assert_eq!(github_writes(&h), [] as [String; 0]);
 }
@@ -194,12 +182,11 @@ async fn without_result(
     let stall = h.broker.state().audit.stall_appends(result);
     let break_log = async {
         stall.until_holding(1).await;
-        let good = break_audit_log(h);
+        warden_broker::testkit::break_audit_log(&h.broker.state().pool).await;
         drop(stall);
-        good
     };
-    let (response, good) = tokio::join!(call, break_log);
-    repair_audit_log(h, &good);
+    let (response, ()) = tokio::join!(call, break_log);
+    warden_broker::testkit::repair_audit_log(&h.broker.state().pool).await;
     response
 }
 
@@ -217,8 +204,8 @@ async fn a_result_that_waits_for_the_log_does_not_fail_the_step() {
     .await;
     assert_eq!(tagged.status, StatusCode::OK, "{}", tagged.body);
     h.broker.state().requests.flush_waiting_entries().await;
-    assert_eq!(h.broker.audit_events("release_tag_created").len(), 1);
-    assert_eq!(h.broker.audit_events("release_step_failed").len(), 0);
+    assert_eq!(h.broker.audit_events("release_tag_created").await.len(), 1);
+    assert_eq!(h.broker.audit_events("release_step_failed").await.len(), 0);
 }
 
 /// A step that was done, and whose result neither the database nor the log takes, says
@@ -274,7 +261,7 @@ async fn revoked_while_the_start_is_recorded_changes_nothing() {
     let (response, ()) = tokio::join!(call, revoke);
     assert_eq!(response.status, StatusCode::FORBIDDEN, "{}", response.body);
     assert_eq!(github_writes(&h), [] as [String; 0]);
-    let failed = h.broker.audit_events("release_step_failed");
+    let failed = h.broker.audit_events("release_step_failed").await;
     assert_eq!(failed.len(), 1, "the start has an outcome");
     assert_eq!(failed[0]["step"], "tag");
 }

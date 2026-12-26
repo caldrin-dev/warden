@@ -1,8 +1,7 @@
 //! Keeping warden's files private to its user, whatever the directory's mode.
 //!
-//! The deployment marker, the audit log and the audience are
-//! created 0600, and an existing one with group or other bits is corrected
-//! when it is opened. A symbolic link in place of one is refused, so a mode is
+//! The deployment marker and the audience are created 0600, and an existing one
+//! with group or other bits is corrected when it is opened. A symbolic link in place of one is refused, so a mode is
 //! never changed on a file somewhere else. The relay's host key is stricter:
 //! `relay::host_key` refuses a loose one, as `ssh` does.
 //!
@@ -20,9 +19,8 @@
 //! and sizes but not their contents, so warden warns, and `warden-server doctor`
 //! fails it.
 //!
-//! **The audit log, the audience and the relay's host key may be in other
-//! directories.** warden never changes those, and refuses to start on the same
-//! two conditions.
+//! **The audience and the relay's host key may be in other directories.** warden
+//! never changes those, and refuses to start on the same two conditions.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Permissions};
@@ -282,22 +280,6 @@ fn make_private_with(
 pub(crate) fn make_existing_private(path: &Path) -> Result<(), PrivateFileError> {
     let file = open(path, OFlags::RDONLY, Mode::empty())?;
     make_private(&file, path)
-}
-
-/// Open the audit log at `path` for reading and appending, creating it if it is
-/// missing, and make it private. A new file's name is synced too.
-pub(crate) fn open_private_log(path: &Path) -> Result<File, PrivateFileError> {
-    let flags = OFlags::RDWR | OFlags::APPEND;
-    let file = match open(path, flags, Mode::empty()) {
-        Err(PrivateFileError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-            let file = open(path, flags | OFlags::CREATE, Mode::RUSR | Mode::WUSR)?;
-            sync_parent(path).map_err(io_error(directory_of(path)))?;
-            file
-        }
-        other => other?,
-    };
-    make_private(&file, path)?;
-    Ok(file)
 }
 
 /// Create the database file 0600 if it is missing, and make it and the files

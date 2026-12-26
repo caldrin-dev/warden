@@ -90,13 +90,14 @@ async fn opened_token(broker: &TestBroker, id: &Id) -> String {
     token.to_owned()
 }
 
-fn audit_text(broker: &TestBroker) -> String {
-    warden_broker::testkit::audit_text(broker.audit_path())
+async fn audit_text(broker: &TestBroker) -> String {
+    warden_broker::testkit::audit_text(&broker.state().pool).await
 }
 
-fn replacements(broker: &TestBroker) -> usize {
+async fn replacements(broker: &TestBroker) -> usize {
     broker
         .audit_types()
+        .await
         .iter()
         .filter(|t| *t == "approval_link_replaced")
         .count()
@@ -111,9 +112,7 @@ async fn until_notified(broker: &TestBroker) {
 /// Make every append to the audit log fail, once nothing else is writing to it.
 async fn break_audit_log(broker: &TestBroker) {
     until_notified(broker).await;
-    let mut corrupt = std::fs::read(broker.audit_path()).unwrap();
-    corrupt.extend_from_slice(b"not an audit line\n");
-    std::fs::write(broker.audit_path(), &corrupt).unwrap();
+    warden_broker::testkit::break_audit_log(&broker.state().pool).await;
 }
 
 // --- who can reach it -------------------------------------------------------
@@ -190,7 +189,7 @@ async fn an_agent_cannot_reach_the_screen() {
 
     assert_eq!(status(&broker, &created.id).await, RequestStatus::Pending);
     assert_eq!(stored_hash(&broker, &created.id).await, hash);
-    assert_eq!(replacements(&broker), 0);
+    assert_eq!(replacements(&broker).await, 0);
 }
 
 #[tokio::test]
@@ -343,7 +342,7 @@ async fn refreshing_the_list_changes_nothing_and_shows_no_token() {
     until_notified(&broker).await;
     broker.clock.advance(30);
     let hash = stored_hash(&broker, &created.id).await;
-    let log = audit_text(&broker);
+    let log = audit_text(&broker).await;
 
     for path in ["/pending", "/pending/live", "/pending", "/pending/live"] {
         let resp = broker.get(path).await;
@@ -353,7 +352,7 @@ async fn refreshing_the_list_changes_nothing_and_shows_no_token() {
         assert!(!resp.body.contains(&hash), "{path}: {}", resp.body);
     }
     assert_eq!(stored_hash(&broker, &created.id).await, hash);
-    assert_eq!(audit_text(&broker), log, "reading writes nothing");
+    assert_eq!(audit_text(&broker).await, log, "reading writes nothing");
     assert_eq!(status(&broker, &created.id).await, RequestStatus::Pending);
     let page = broker.get(&format!("/approve/{token}")).await;
     assert_eq!(page.status, StatusCode::OK, "the link still works");
@@ -450,14 +449,16 @@ async fn opening_replaces_the_link_and_the_old_one_dies() {
 
     // On the record, without any token, and with no decision made. The request
     // keeps its id, fingerprint and expiry, and nobody was notified again.
-    assert_eq!(replacements(&broker), 2);
-    let log = audit_text(&broker);
+    assert_eq!(replacements(&broker).await, 2);
+    let log = audit_text(&broker).await;
     for token in [&old, &new, &newest] {
         assert!(!log.contains(token.as_str()), "{log}");
         assert!(!log.contains(&sha256_hex(token)), "{log}");
     }
     assert!(!log.contains(r#""type":"approved""#), "{log}");
-    warden_broker::audit::verify(broker.audit_path()).unwrap();
+    warden_broker::audit::verify(&broker.state().pool)
+        .await
+        .unwrap();
     assert_eq!(broker.capture.rung().len(), 1);
     assert!(
         page.body.contains(r#"data-remaining="600""#),
@@ -499,6 +500,7 @@ async fn a_page_open_on_the_old_link_fails_safely() {
     assert!(
         !broker
             .audit_types()
+            .await
             .contains(&"passkey_counter_regressed".to_owned()),
     );
 
@@ -593,7 +595,7 @@ async fn an_approval_past_its_check_does_not_apply_on_a_replaced_token() {
     );
     assert_eq!(grant_count(&broker).await, 0);
     assert_eq!(status(&broker, &created.id).await, RequestStatus::Pending);
-    assert!(audit_text(&broker).contains("did not take effect"));
+    assert!(audit_text(&broker).await.contains("did not take effect"));
 }
 
 #[tokio::test]
@@ -614,7 +616,7 @@ async fn a_replacement_waits_for_an_approval_past_its_check() {
         Err(RequestError::NotFound)
     ));
     assert_eq!(grant_count(&broker).await, 1);
-    assert_eq!(replacements(&broker), 0);
+    assert_eq!(replacements(&broker).await, 0);
 }
 
 #[tokio::test]
@@ -725,7 +727,7 @@ async fn approving_from_the_screen_still_needs_the_passkey() {
         status(&broker, &created.id).await,
         RequestStatus::Approved(_)
     ));
-    assert!(audit_text(&broker).contains(r#""passkey_id":""#));
+    assert!(audit_text(&broker).await.contains(r#""passkey_id":""#));
 }
 
 // --- denying ----------------------------------------------------------------
@@ -737,12 +739,14 @@ async fn deny_behaves_like_the_existing_deny() {
     assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
     assert_eq!(denied.json()["message"], "Denied.");
     assert_eq!(status(&broker, &created.id).await, RequestStatus::Denied);
-    assert!(broker.audit_types().contains(&"denied".to_owned()));
+    assert!(broker.audit_types().await.contains(&"denied".to_owned()));
     assert!(
-        audit_text(&broker).contains(&format!(r#""type":"denied","id":"{}""#, created.id)),
+        audit_text(&broker)
+            .await
+            .contains(&format!(r#""type":"denied","id":"{}""#, created.id)),
         "the same entry as from the approval page"
     );
-    assert_eq!(replacements(&broker), 0, "denying needs no new link");
+    assert_eq!(replacements(&broker).await, 0, "denying needs no new link");
     let page = broker.get(&format!("/approve/{token}")).await;
     assert_eq!(page.status, StatusCode::NOT_FOUND);
     let list = broker.get("/pending").await;

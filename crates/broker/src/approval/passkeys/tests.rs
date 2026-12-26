@@ -10,15 +10,11 @@ use crate::requests::SystemClock;
 /// A passkey service over a fresh database holding one row `p1` whose
 /// credential text is `"c0"` and whose counter is `counter`. `store_counter`
 /// treats the credential as opaque text, so no real passkey is needed.
-async fn service_with_passkey(
-    dir: &tempfile::TempDir,
-    counter: i64,
-) -> (Passkeys, std::path::PathBuf) {
+async fn service_with_passkey(dir: &tempfile::TempDir, counter: i64) -> Passkeys {
     let pool = crate::store::open(&dir.path().join("warden.db"))
         .await
         .unwrap();
-    let audit_path = dir.path().join("audit.jsonl");
-    let audit = Arc::new(AuditLog::open(&audit_path).await.unwrap());
+    let audit = Arc::new(AuditLog::open(&pool).await.unwrap());
     sqlx::query(
         "INSERT INTO passkeys (id, label, credential, created_at, counter) \
                  VALUES ('p1', 'l', 'c0', 1, $1)",
@@ -28,8 +24,7 @@ async fn service_with_passkey(
     .await
     .unwrap();
     let url = Url::parse("https://warden.example.test/").unwrap();
-    let service = Passkeys::new(pool, audit, &url, Arc::new(SystemClock)).unwrap();
-    (service, audit_path)
+    Passkeys::new(pool, audit, &url, Arc::new(SystemClock)).unwrap()
 }
 
 async fn row(service: &Passkeys) -> (String, i64) {
@@ -43,7 +38,7 @@ async fn row(service: &Passkeys) -> (String, i64) {
 #[tokio::test]
 async fn counter_not_lowered_by_late_finish() {
     let dir = tempfile::tempdir().unwrap();
-    let (service, audit_path) = service_with_passkey(&dir, 0).await;
+    let service = service_with_passkey(&dir, 0).await;
     // Two finishes verified against the same old credential; 5 lands
     // first, 3 arrives late.
     service.store_counter("p1", "c5", 5).await.unwrap();
@@ -60,14 +55,14 @@ async fn counter_not_lowered_by_late_finish() {
     // A higher one still lands, and each refusal was audited.
     service.store_counter("p1", "c6", 6).await.unwrap();
     assert_eq!(row(&service).await, ("c6".to_owned(), 6));
-    let log = std::fs::read_to_string(audit_path).unwrap();
+    let log = crate::testkit::audit_text(&service.pool).await;
     assert_eq!(log.matches("passkey_counter_regressed").count(), 2, "{log}");
 }
 
 #[tokio::test]
 async fn counter_regression_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let (service, _) = service_with_passkey(&dir, 4).await;
+    let service = service_with_passkey(&dir, 4).await;
     // A non-zero authenticator reporting 0 is a regression as well.
     for counter in [0, 3, 4] {
         let refused = service.store_counter("p1", "bad", counter).await;
@@ -85,7 +80,7 @@ async fn counter_regression_refused() {
 #[tokio::test]
 async fn zero_counter_authenticators_still_work() {
     let dir = tempfile::tempdir().unwrap();
-    let (service, audit_path) = service_with_passkey(&dir, 0).await;
+    let service = service_with_passkey(&dir, 0).await;
     // Platform passkeys report 0 forever: accepted every time, with the
     // credential (backup flags) still stored.
     service.store_counter("p1", "c-a", 0).await.unwrap();
@@ -95,8 +90,8 @@ async fn zero_counter_authenticators_still_work() {
     service.store_counter("p1", "c-c", 1).await.unwrap();
     assert_eq!(row(&service).await, ("c-c".to_owned(), 1));
     assert!(
-        !std::fs::read_to_string(audit_path)
-            .unwrap()
+        !crate::testkit::audit_text(&service.pool)
+            .await
             .contains("passkey_counter_regressed")
     );
 }

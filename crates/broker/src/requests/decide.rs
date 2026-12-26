@@ -771,6 +771,6 @@ mod tests {
             matches!(refused, Err(RequestError::AlreadyDecided)),
             "{refused:?}"
         );
-        assert!(!broker.audit_types().contains(&"approved".to_owned()));
+        assert!(!broker.audit_types().await.contains(&"approved".to_owned()));
     }
 }

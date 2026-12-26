@@ -226,7 +226,7 @@ async fn listing_notifies_nobody_records_nothing_and_uses_up_no_limit() {
     // it is written: only then does the log stand still.
     while changes.recv().await.unwrap() != created.id {}
     let rung = broker.capture.rung().len();
-    let audit = warden_broker::testkit::audit_text(broker.audit_path());
+    let audit = warden_broker::testkit::audit_text(&broker.state().pool).await;
 
     for _ in 0..5 {
         assert_eq!(list(&broker, &key).await.len(), 1);
@@ -234,7 +234,7 @@ async fn listing_notifies_nobody_records_nothing_and_uses_up_no_limit() {
 
     assert_eq!(broker.capture.rung().len(), rung);
     assert_eq!(
-        warden_broker::testkit::audit_text(broker.audit_path()),
+        warden_broker::testkit::audit_text(&broker.state().pool).await,
         audit
     );
     // Both limits are 2 and one is used: the second request still goes through.

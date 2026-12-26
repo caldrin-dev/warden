@@ -54,12 +54,13 @@ async fn a_grant_stops_at_its_daily_limit_and_the_owner_hears_once() {
         &resp,
         StatusCode::TOO_MANY_REQUESTS,
         "limit of signatures",
-    );
+    )
+    .await;
     assert_eq!(broker.backend.commit_signing_reads(), reads, "no key read");
     let bell = broker.capture.next().await;
     assert_eq!(bell.title, "warden: bot reached its commit signing limit");
     assert!(bell.url.path().ends_with("/grants"));
-    assert_eq!(entries(&broker, "commit_signed").len(), 2);
+    assert_eq!(entries(&broker, "commit_signed").await.len(), 2);
     assert_eq!(
         sign(&broker, &key).await.status,
         StatusCode::TOO_MANY_REQUESTS
@@ -84,7 +85,10 @@ async fn a_grant_stops_at_its_daily_limit_and_the_owner_hears_once() {
         sign(&broker, &key).await.status,
         StatusCode::TOO_MANY_REQUESTS
     );
-    assert_eq!(entries(&broker, "commit_signing_limit_reached").len(), 2);
+    assert_eq!(
+        entries(&broker, "commit_signing_limit_reached").await.len(),
+        2
+    );
 }
 
 #[tokio::test]

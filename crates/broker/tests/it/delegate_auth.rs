@@ -94,7 +94,7 @@ async fn a_delegate_token_is_refused_on_agent_routes() {
         )
         .await;
     assert_unauthorized(&created);
-    assert_eq!(broker.audit_events("request_created").len(), 0);
+    assert_eq!(broker.audit_events("request_created").await.len(), 0);
 }
 
 #[tokio::test]
@@ -220,10 +220,10 @@ async fn adding_a_delegate_is_audited_without_its_token() {
     drop(stall);
     assert_eq!(controllers, []);
     let token = enrollment.await;
-    let added = broker.audit_events("delegate_added");
+    let added = broker.audit_events("delegate_added").await;
     assert_eq!(added.len(), 1, "{added:?}");
     assert_eq!(added[0]["delegate"], "phone-cards");
-    let log = std::fs::read_to_string(broker.audit_path()).unwrap();
+    let log = warden_broker::testkit::audit_text(&broker.state().pool).await;
     assert!(!log.contains(&token));
 }
 
@@ -245,7 +245,7 @@ async fn enrollment_reports_a_racing_operator_separately_from_storage_failure() 
         _ = &mut adding => panic!("enrollment completed before audit"),
     }
     // A second operator can finish while the first log handle is stalled.
-    let other = AuditLog::open(broker.audit_path()).await.unwrap();
+    let other = AuditLog::open(&state.pool).await.unwrap();
     add_audited(&state.pool, &other, &name, &"b".repeat(64), 10)
         .await
         .unwrap();
@@ -265,5 +265,5 @@ async fn enrollment_reports_a_racing_operator_separately_from_storage_failure() 
     let active = list(&state.pool).await.unwrap();
     assert_eq!(active.len(), 1);
     assert_eq!(active[0].created, 10);
-    assert_eq!(broker.audit_events("error").len(), 2);
+    assert_eq!(broker.audit_events("error").await.len(), 2);
 }

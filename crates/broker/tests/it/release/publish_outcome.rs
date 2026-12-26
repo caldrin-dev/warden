@@ -50,8 +50,8 @@ pub(super) async fn ready(h: &Harness) -> u64 {
         .add_release(&repo(REPO), TAG, true)
 }
 
-pub(super) fn recorded(h: &Harness, event: &str) -> usize {
-    h.broker.audit_events(event).len()
+pub(super) async fn recorded(h: &Harness, event: &str) -> usize {
+    h.broker.audit_events(event).await.len()
 }
 
 /// Make the database keep no entry that waits for the log, whatever it is. The broker then
@@ -133,8 +133,8 @@ async fn a_release_published_under_another_tag_name_is_recorded_and_refused() {
     );
     let response = step(&h, "publish").await;
     assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
-    assert_eq!(recorded(&h, "release_published"), 1);
-    let changed = h.broker.audit_events("release_published_changed");
+    assert_eq!(recorded(&h, "release_published").await, 1);
+    let changed = h.broker.audit_events("release_published_changed").await;
     assert_eq!(changed[0]["reason"], "its tag name is not the one approved");
     assert!(
         notice(&h, "published unlike it was checked")
@@ -162,8 +162,8 @@ async fn a_publish_whose_answer_is_lost_is_found_and_recorded() {
         let response = step(&h, "publish").await;
         assert_eq!(response.status, StatusCode::OK, "{}", response.body);
         assert!(!github.release(&repo(REPO), draft).unwrap().draft);
-        assert_eq!(recorded(&h, "release_published"), 1);
-        assert_eq!(recorded(&h, UNCONFIRMED), 0);
+        assert_eq!(recorded(&h, "release_published").await, 1);
+        assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
         assert!(!is_active(&h).await, "the last step ended the grant");
     }
 }
@@ -178,7 +178,7 @@ async fn a_lost_answer_does_not_skip_the_comparison() {
     github.answer_next_publish_with(&repo(REPO), Scripted::status(502));
     let response = step(&h, "publish").await;
     assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
-    let changed = h.broker.audit_events("release_published_changed");
+    let changed = h.broker.audit_events("release_published_changed").await;
     assert_eq!(changed[0]["reason"], "its tag is not the one checked");
 }
 
@@ -196,8 +196,8 @@ async fn a_publish_that_cannot_be_read_back_is_recorded_and_the_owner_told() {
         said.contains("may have been published") && said.contains("do not call again"),
         "{said}"
     );
-    assert_eq!(recorded(&h, UNCONFIRMED), 1);
-    assert_eq!(recorded(&h, "release_published"), 0);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 1);
+    assert_eq!(recorded(&h, "release_published").await, 0);
     let message = notice(&h, "may have been published").await;
     assert!(message.contains("Check the release on GitHub"), "{message}");
 }
@@ -236,8 +236,8 @@ async fn a_release_that_is_still_a_draft_was_not_published() {
             .filter(|call| call.method == "GET" && call.path_and_query.ends_with(&path))
             .count();
         assert_eq!(read, reads, "{status}");
-        assert_eq!(recorded(&h, UNCONFIRMED), 0);
-        assert_eq!(recorded(&h, "release_published"), 0);
+        assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
+        assert_eq!(recorded(&h, "release_published").await, 0);
         let again = step(&h, "publish").await;
         assert_eq!(again.status, StatusCode::CONFLICT);
         assert_eq!(error(&again), STEP_USED);
@@ -285,7 +285,7 @@ async fn a_step_that_starts_too_late_is_not_used() {
         }
     }
     assert_eq!(writes(&h), 0);
-    assert_eq!(recorded(&h, "release_step_failed"), 0);
+    assert_eq!(recorded(&h, "release_step_failed").await, 0);
 }
 
 /// A step whose time is over sends GitHub nothing more, and says that it is used.
@@ -307,7 +307,7 @@ async fn a_step_out_of_time_ends_with_its_outcome() {
         assert!(error(&ended).contains("the step is used"), "{}", ended.body);
     }
     assert_eq!(writes(&h), 0);
-    assert_eq!(recorded(&h, "release_step_failed"), 2);
+    assert_eq!(recorded(&h, "release_step_failed").await, 2);
 }
 
 /// A publish whose time is over before it is sent did nothing: nobody is told that the
@@ -327,8 +327,8 @@ async fn a_publish_that_was_never_sent_is_not_reported_as_maybe_public() {
         "{said}"
     );
     assert_eq!(writes(&h), 0);
-    assert_eq!(recorded(&h, UNCONFIRMED), 0);
-    let failed = h.broker.audit_events("release_step_failed");
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
+    let failed = h.broker.audit_events("release_step_failed").await;
     assert_eq!(failed.len(), 1, "{failed:?}");
     assert_eq!(failed[0]["reason"], said.as_str());
 }
@@ -368,7 +368,7 @@ async fn held_past(after_claim: Duration) -> bool {
         "{}",
         response.body
     );
-    assert_eq!(recorded(&h, UNCONFIRMED), 1);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 1);
     gate.open();
     true
 }
@@ -395,7 +395,7 @@ async fn a_stalled_log_holds_back_neither_the_notice_nor_the_answer() {
         response.body
     );
     let _message = notice(&h, "may have been published").await;
-    assert_eq!(recorded(&h, UNCONFIRMED), 0);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
     let waiting = unwritten_entries(&h.broker.state().pool).await.unwrap();
     assert!(
         waiting
@@ -405,7 +405,7 @@ async fn a_stalled_log_holds_back_neither_the_notice_nor_the_answer() {
     );
     settled(&h, stall).await;
     assert_eq!(requests.unwritten_entry_count().await.unwrap(), 0);
-    assert_eq!(recorded(&h, UNCONFIRMED), 1);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 1);
 }
 
 /// Let the log take what `stall` holds, and wait until every entry is written.
@@ -445,10 +445,10 @@ async fn a_stalled_log_does_not_fail_a_step_that_was_done() {
         });
         let response = within_hang("the answer", step(&h, name)).await;
         assert_eq!(response.status, StatusCode::OK, "{}", response.body);
-        assert_eq!(recorded(&h, done), 0);
+        assert_eq!(recorded(&h, done).await, 0);
         settled(&h, stall).await;
-        assert_eq!(recorded(&h, done), 1);
-        assert_eq!(recorded(&h, "release_step_failed"), 0);
+        assert_eq!(recorded(&h, done).await, 1);
+        assert_eq!(recorded(&h, "release_step_failed").await, 0);
     }
 }
 
@@ -473,7 +473,7 @@ async fn a_stalled_log_does_not_hold_back_the_comparison() {
     );
     let _message = notice(&h, "published unlike it was checked").await;
     settled(&h, stall).await;
-    assert_eq!(recorded(&h, "release_published"), 1);
+    assert_eq!(recorded(&h, "release_published").await, 1);
 }
 
 /// A publish that GitHub does not answer leaves time to read the release again. GitHub
@@ -500,7 +500,7 @@ async fn a_publish_without_an_answer_leaves_time_to_read_the_release() {
         "{}",
         response.body
     );
-    assert_eq!(recorded(&h, UNCONFIRMED), 0);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
     gate.open();
 }
 
@@ -511,7 +511,7 @@ async fn the_outcome_of_a_used_step_is_not_throttled() {
     let h = harness(Shape::PublishOnly).await;
     let _draft = ready(&h).await;
     let other = json!({"repository": "example-owner/other", "tag": TAG});
-    while recorded(&h, "release_refused") < 30 {
+    while recorded(&h, "release_refused").await < 30 {
         let refused = h
             .broker
             .api_post_json(&h.agent_key, "/v1/release/publish", &other)
@@ -524,13 +524,13 @@ async fn the_outcome_of_a_used_step_is_not_throttled() {
     let response = step(&h, "publish").await;
     assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
     assert_eq!(error(&step(&h, "publish").await), STEP_USED);
-    let failed = h.broker.audit_events("release_step_failed");
+    let failed = h.broker.audit_events("release_step_failed").await;
     assert_eq!(failed.len(), 1, "{failed:?}");
     assert_eq!(failed[0]["step"], "publish");
     assert_eq!(failed[0]["repository"], REPO);
     assert_eq!(failed[0]["tag"], TAG);
     assert_eq!(failed[0]["reason"], error(&response).as_str());
-    assert_eq!(recorded(&h, "release_refused"), 30);
+    assert_eq!(recorded(&h, "release_refused").await, 30);
 }
 
 /// While one step runs, another is refused with nothing used, so the end of one never

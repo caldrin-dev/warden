@@ -159,12 +159,18 @@ impl Asked {
     async fn assert_nothing_granted(&self) {
         assert_eq!(self.status().await["status"], "pending");
         assert_eq!(self.records().await, 0);
-        assert!(!self.broker.audit_types().contains(&"approved".to_owned()));
+        assert!(
+            !self
+                .broker
+                .audit_types()
+                .await
+                .contains(&"approved".to_owned())
+        );
     }
 
     /// The only `approved` entry of the audit log.
-    fn approved_entry(&self) -> Value {
-        let log = std::fs::read_to_string(self.broker.audit_path()).unwrap();
+    async fn approved_entry(&self) -> Value {
+        let log = warden_broker::testkit::audit_text(&self.broker.state().pool).await;
         let mut entries = log
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap()["event"].take())
@@ -202,7 +208,7 @@ async fn a_method_left_out_is_refused_by_the_proxy() {
     }
     assert_eq!(asked.upstream.received().len(), 1);
 
-    let entry = asked.approved_entry();
+    let entry = asked.approved_entry().await;
     assert_eq!(entry["methods"], json!(["GET"]), "{entry}");
     assert_eq!(
         entry["asked_methods"],
@@ -372,7 +378,7 @@ async fn keeping_every_method_is_approving_the_whole_request() {
     let status = asked.status().await;
     assert_eq!(status.get("withheld"), None, "{status}");
     assert_eq!(asked.records().await, 0);
-    let entry = asked.approved_entry();
+    let entry = asked.approved_entry().await;
     assert_eq!(entry["methods"], entry["asked_methods"], "{entry}");
 }
 

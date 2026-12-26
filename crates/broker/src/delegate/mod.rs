@@ -252,16 +252,15 @@ mod tests {
         let pool = crate::store::open(&dir.path().join("db.sqlite"))
             .await
             .unwrap();
-        let audit = AuditLog::unwritable(&dir.path().join("audit.jsonl"));
+        let audit = AuditLog::open(&pool).await.unwrap();
+        audit.set_max_line(1);
         let name = DelegateName::try_from("controller".to_owned()).unwrap();
         let bearer = random_token(TOKEN_PREFIX).unwrap();
         let digest = key_hash(bearer.expose_secret());
         let result = add_audited(&pool, &audit, &name, &digest, 10).await;
         assert!(matches!(result, Err(DelegateError::Unaudited(_))));
         assert_eq!(list(&pool).await.unwrap(), []);
-        let repaired = AuditLog::open(&dir.path().join("audit.jsonl"))
-            .await
-            .unwrap();
+        let repaired = AuditLog::open(&pool).await.unwrap();
         add_audited(&pool, &repaired, &name, &digest, 11)
             .await
             .unwrap();

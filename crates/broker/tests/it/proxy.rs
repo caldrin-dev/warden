@@ -213,17 +213,18 @@ fn assert_response_clean(resp: &TestResponse, secret: &str) {
 }
 
 /// Audit events of the given types, oldest first.
-fn audit_events(broker: &TestBroker, types: &[&str]) -> Vec<Value> {
+async fn audit_events(broker: &TestBroker, types: &[&str]) -> Vec<Value> {
     broker
         .audit_entries()
+        .await
         .iter()
         .map(|entry| entry["event"].clone())
         .filter(|event| types.iter().any(|t| event["type"] == *t))
         .collect()
 }
 
-fn proxy_calls(broker: &TestBroker) -> Vec<Value> {
-    audit_events(broker, &["proxy_call"])
+async fn proxy_calls(broker: &TestBroker) -> Vec<Value> {
+    audit_events(broker, &["proxy_call"]).await
 }
 
 async fn device_post(broker: &TestBroker, path: &str, body: &Value) -> TestResponse {
@@ -304,7 +305,7 @@ async fn device_reads_require_exact_url_and_never_authorize_writes() {
     let result = device_post(&broker, &path, &ok).await;
     assert_eq!(proxied(&result).1, b"hello from upstream");
     assert_eq!(upstream.received().len(), 1);
-    assert_eq!(broker.audit_events("device_read_approved").len(), 1);
+    assert_eq!(broker.audit_events("device_read_approved").await.len(), 1);
     request["access"]["methods"] = json!(["POST"]);
     let pending = device_post(&broker, "/v1/requests", &request).await;
     let id = serde_json::from_value(pending.json()["id"].clone()).unwrap();
@@ -467,11 +468,11 @@ async fn device_get_falls_through_to_owner_rule_only_without_an_operator_read() 
         };
         assert_ne!(view.grant_id, original.grant_id);
         assert_eq!(
-            broker.audit_events("device_read_approved").len(),
+            broker.audit_events("device_read_approved").await.len(),
             usize::from(enrolled)
         );
         assert_eq!(
-            broker.audit_events("automatically_approved").len(),
+            broker.audit_events("automatically_approved").await.len(),
             usize::from(!enrolled)
         );
         let path = format!("/v1/grants/{}/http", view.grant_id);

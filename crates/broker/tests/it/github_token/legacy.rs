@@ -50,7 +50,7 @@ async fn startup_ends_unscoped_grants() {
         .unwrap();
     assert_eq!(status(&granted).await, "revoked");
 
-    let ended = entries(&broker, "github_unscoped_ended");
+    let ended = entries(&broker, "github_unscoped_ended").await;
     assert_eq!(ended.len(), 2, "{ended:?}");
     assert!(
         ended
@@ -102,7 +102,7 @@ async fn startup_names_a_grant_or_request_that_is_not_json_and_ends_nothing() {
         );
         assert!(!refused.contains("planted"), "{refused}");
         assert_eq!(
-            entries(&broker, "github_unscoped_ended"),
+            entries(&broker, "github_unscoped_ended").await,
             Vec::<serde_json::Value>::new()
         );
 
@@ -192,10 +192,10 @@ async fn ending_unscoped_is_idempotent() {
     let (broker, _key, _grant, _pending) = upgraded().await;
     let requests = broker.state().requests.clone();
     assert_eq!(requests.end_unscoped_github().await.unwrap(), 2);
-    let written = warden_broker::testkit::audit_text(broker.audit_path());
+    let written = warden_broker::testkit::audit_text(&broker.state().pool).await;
     assert_eq!(requests.end_unscoped_github().await.unwrap(), 0);
     assert_eq!(
-        warden_broker::testkit::audit_text(broker.audit_path()),
+        warden_broker::testkit::audit_text(&broker.state().pool).await,
         written,
         "nothing more is written"
     );
@@ -213,7 +213,7 @@ async fn a_scoped_grant_survives_the_startup_step() {
         .expect("still active");
     assert_eq!(active.grant_id, grant);
     assert_eq!(
-        entries(&broker, "github_unscoped_ended"),
+        entries(&broker, "github_unscoped_ended").await,
         Vec::<serde_json::Value>::new()
     );
 }
@@ -269,7 +269,7 @@ async fn legacy_grant_not_offered_for_renewal() {
     };
     requests.notify_ending_grants().await;
     assert_eq!(ends_soon(), 1, "only the scoped grant is noticed");
-    let notified = entries(&broker, "github_token_renewal_notified");
+    let notified = entries(&broker, "github_token_renewal_notified").await;
     assert_eq!(notified.len(), 1, "{notified:?}");
     assert!(
         notified.iter().all(|e| e["grant_id"] != grant.as_str()),

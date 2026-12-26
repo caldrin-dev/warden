@@ -48,7 +48,7 @@ async fn grants_for_other_repositories_stay() {
     assert!(!revoked(&broker, &second).await);
     assert_eq!(active_covering(&broker, 1001).await, 1);
     assert_eq!(active_covering(&broker, 1002).await, 1);
-    assert_eq!(entries(&broker, "grant_revoked"), [] as [Value; 0]);
+    assert_eq!(entries(&broker, "grant_revoked").await, [] as [Value; 0]);
 }
 
 #[tokio::test]
@@ -59,11 +59,11 @@ async fn overlapping_grant_is_replaced() {
     assert!(revoked(&broker, &first).await);
     assert!(!revoked(&broker, &second).await);
 
-    let ended = entries(&broker, "grant_revoked");
+    let ended = entries(&broker, "grant_revoked").await;
     assert_eq!(ended.len(), 1, "{ended:?}");
     assert_eq!(ended[0]["grant_id"], first.as_str());
     assert_eq!(ended[0]["by"], "replaced");
-    let replaced = entries(&broker, "github_token_grant_replaced");
+    let replaced = entries(&broker, "github_token_grant_replaced").await;
     assert_eq!(replaced.len(), 1, "{replaced:?}");
     assert_eq!(replaced[0]["grant_id"], first.as_str());
     assert_eq!(replaced[0]["by_grant"], second.as_str());
@@ -125,7 +125,7 @@ async fn grant_with_other_permissions_stays() {
     assert!(!revoked(&broker, &everyday).await);
     assert!(!revoked(&broker, &sensitive).await);
     assert_eq!(active_covering(&broker, 1001).await, 2);
-    assert_eq!(entries(&broker, "grant_revoked"), [] as [Value; 0]);
+    assert_eq!(entries(&broker, "grant_revoked").await, [] as [Value; 0]);
 }
 
 /// The approval page of a sensitive request lists the everyday grant that stays.
@@ -244,7 +244,7 @@ async fn same_extras_under_a_changed_default_is_replaced() {
     let second = approve_repositories(&broker, &upstream, "bot", Window::D7, &[A]).await;
     assert!(revoked(&broker, &first).await);
     assert!(!revoked(&broker, &second).await);
-    let ended = entries(&broker, "grant_revoked");
+    let ended = entries(&broker, "grant_revoked").await;
     assert_eq!(ended.len(), 1, "{ended:?}");
     assert_eq!(ended[0]["grant_id"], first.as_str());
     assert_eq!(ended[0]["by"], "replaced");
@@ -257,7 +257,7 @@ async fn legacy_grant_is_replaced_by_any() {
     let grant = approve_repositories(&broker, &upstream, "bot", Window::D7, &[A]).await;
     assert!(revoked(&broker, &legacy).await);
     assert!(!revoked(&broker, &grant).await);
-    let replaced = entries(&broker, "github_token_grant_replaced");
+    let replaced = entries(&broker, "github_token_grant_replaced").await;
     assert_eq!(replaced.len(), 1, "{replaced:?}");
     assert_eq!(replaced[0]["grant_id"], legacy.as_str());
     assert_eq!(replaced[0]["repository_ids"], serde_json::json!([]));
@@ -386,7 +386,7 @@ async fn a_replaced_grant_ending_while_the_approval_is_recorded_refuses_it() {
         .await
         .unwrap();
     assert_eq!(status, warden_broker_proto::RequestStatus::Pending);
-    let errors = entries(&broker, "error");
+    let errors = entries(&broker, "error").await;
     assert!(
         errors.iter().any(|e| e["message"]
             .as_str()
@@ -441,11 +441,11 @@ async fn grant_for_a_recreated_repository_replaces_the_stale_one() {
     assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
 
     assert!(revoked(&broker, &old).await);
-    let ended = entries(&broker, "grant_revoked");
+    let ended = entries(&broker, "grant_revoked").await;
     assert_eq!(ended.len(), 1, "{ended:?}");
     assert_eq!(ended[0]["grant_id"], old.as_str());
     assert_eq!(ended[0]["by"], "replaced");
-    let replaced = entries(&broker, "github_token_grant_replaced");
+    let replaced = entries(&broker, "github_token_grant_replaced").await;
     assert_eq!(replaced.len(), 1, "{replaced:?}");
     assert_eq!(replaced[0]["grant_id"], old.as_str());
     // Only the name overlaps, and the entry still names the ended grant's repository.
@@ -476,7 +476,7 @@ async fn two_grants_for_one_name_under_different_ids_are_ambiguous() {
     assert_eq!(resp.status, StatusCode::CONFLICT, "{}", resp.body);
     assert!(resp.body.contains(AMBIGUOUS_GRANT), "{}", resp.body);
     assert_eq!(mint_calls(&upstream), 0, "nothing went to GitHub");
-    let refused = entries(&broker, "github_token_refused");
+    let refused = entries(&broker, "github_token_refused").await;
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert!(
         refused[0]["reason"]
@@ -488,5 +488,8 @@ async fn two_grants_for_one_name_under_different_ids_are_ambiguous() {
         refused[0]["grant_id"].is_string(),
         "names a conflicting grant: {refused:?} {second}"
     );
-    assert_eq!(entries(&broker, "github_token_minted"), [] as [Value; 0]);
+    assert_eq!(
+        entries(&broker, "github_token_minted").await,
+        [] as [Value; 0]
+    );
 }

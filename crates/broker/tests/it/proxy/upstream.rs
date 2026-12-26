@@ -35,7 +35,7 @@ async fn oversized_response_is_refused_whole() {
         );
         assert_eq!(resp.body, format!(r#"{{"error":"{MESSAGE}"}}"#));
     }
-    let calls = proxy_calls(&s.broker);
+    let calls = proxy_calls(&s.broker).await;
     assert_eq!(calls.len(), 2);
     for call in &calls {
         assert_eq!(call["outcome"], MESSAGE);
@@ -61,7 +61,7 @@ async fn compressed_response_is_refused() {
     let resp = get(&s, "/gzip").await;
     assert_eq!(resp.status, StatusCode::BAD_GATEWAY, "{}", resp.body);
     assert_eq!(resp.body, format!(r#"{{"error":"{MESSAGE}"}}"#));
-    let call = &proxy_calls(&s.broker)[0];
+    let call = &proxy_calls(&s.broker).await[0];
     assert_eq!(call["outcome"], MESSAGE);
     assert_eq!(call["status"], 200);
 }
@@ -74,7 +74,7 @@ async fn response_in_an_unreadable_charset_is_refused() {
     let resp = get(&s, "/ebcdic").await;
     assert_eq!(resp.status, StatusCode::BAD_GATEWAY, "{}", resp.body);
     assert_eq!(resp.body, format!(r#"{{"error":"{MESSAGE}"}}"#));
-    let call = &proxy_calls(&s.broker)[0];
+    let call = &proxy_calls(&s.broker).await[0];
     assert_eq!(call["outcome"], MESSAGE);
     assert_eq!(call["status"], 200);
 }
@@ -87,7 +87,7 @@ async fn partial_response_is_refused() {
     let resp = get(&s, "/status/206").await;
     assert_eq!(resp.status, StatusCode::BAD_GATEWAY, "{}", resp.body);
     assert_eq!(resp.body, format!(r#"{{"error":"{MESSAGE}"}}"#));
-    let call = &proxy_calls(&s.broker)[0];
+    let call = &proxy_calls(&s.broker).await[0];
     assert_eq!(call["outcome"], MESSAGE);
     assert_eq!(call["status"], 206);
 }
@@ -113,7 +113,7 @@ async fn a_timeout_after_sending_says_the_call_may_have_taken_effect() {
         });
         assert_eq!(resp.status, StatusCode::GATEWAY_TIMEOUT, "{}", resp.body);
         assert_eq!(resp.body, format!(r#"{{"error":"{MESSAGE}"}}"#), "{path}");
-        let calls = proxy_calls(&s.broker);
+        let calls = proxy_calls(&s.broker).await;
         assert_eq!(calls.len(), 1, "{path}");
         assert_eq!(calls[0]["outcome"], MESSAGE, "{path}");
         assert_eq!(calls[0]["status"], status, "{path}");
@@ -152,7 +152,7 @@ async fn a_connection_lost_after_sending_says_the_call_may_have_taken_effect() {
         });
         assert_eq!(resp.status, StatusCode::BAD_GATEWAY, "{}", resp.body);
         assert_eq!(resp.body, format!(r#"{{"error":"{MESSAGE}"}}"#), "{path}");
-        let calls = proxy_calls(broker);
+        let calls = proxy_calls(broker).await;
         assert_eq!(calls.len(), 1, "{path}");
         assert_eq!(calls[0]["outcome"], MESSAGE, "{path}");
         assert_eq!(calls[0]["status"], status, "{path}");
@@ -246,12 +246,15 @@ async fn a_timeout_before_sending_does_not_say_the_call_may_have_taken_effect() 
             .expect("the timeout never fired");
         assert_eq!(resp.status, StatusCode::GATEWAY_TIMEOUT, "{}", resp.body);
         assert_eq!(resp.body, r#"{"error":"upstream timed out"}"#);
-        let calls = proxy_calls(&s.broker);
+        let calls = proxy_calls(&s.broker).await;
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0]["status"], Value::Null);
         assert_eq!(calls[0]["outcome"], "upstream timed out");
-        assert_eq!(audit_events(&s.broker, &["proxy_call_started"]).len(), 1);
-        audit::verify(s.broker.audit_path()).unwrap();
+        assert_eq!(
+            audit_events(&s.broker, &["proxy_call_started"]).await.len(),
+            1
+        );
+        audit::verify(&s.broker.state().pool).await.unwrap();
         assert_clean(&resp.body, SECRET, "timeout response");
     }
 }
@@ -264,7 +267,10 @@ async fn a_refused_connection_does_not_say_the_call_may_have_taken_effect() {
     let resp = get_from(&s, port).await;
     assert_eq!(resp.status, StatusCode::BAD_GATEWAY, "{}", resp.body);
     assert_eq!(resp.body, r#"{"error":"upstream unreachable"}"#);
-    assert_eq!(proxy_calls(&s.broker)[0]["outcome"], "upstream unreachable");
+    assert_eq!(
+        proxy_calls(&s.broker).await[0]["outcome"],
+        "upstream unreachable"
+    );
 }
 
 /// A call stopped while it still connects never went out: the agent is told what a
@@ -289,7 +295,7 @@ async fn a_call_stopped_before_it_was_sent_is_answered_like_one_refused() {
     });
     assert_eq!(resp.status, StatusCode::CONFLICT, "{}", resp.body);
     assert_eq!(resp.body, r#"{"error":"grant revoked"}"#);
-    let call = &proxy_calls(&s.broker)[0];
+    let call = &proxy_calls(&s.broker).await[0];
     assert_eq!(call["outcome"], "grant revoked");
     assert_eq!(call["aborted"], "revoked");
     assert_eq!(call["status"], Value::Null);

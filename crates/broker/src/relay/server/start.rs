@@ -31,8 +31,8 @@ pub(super) async fn record_end(audit: &AuditLog, grant_id: &Id, outcome: &Outcom
         bytes_from_target: outcome.bytes_from_target,
         exit_status: outcome.exit_status,
     };
-    if let Err(e) = audit.append(event).await {
-        tracing::error!(grant = %grant_id, error = %e, "relay: could not record a session end");
+    if let Err(e) = audit.append(event.clone()).await {
+        tracing::error!(grant = %grant_id, error = %e, ?event, "relay: could not record a session end");
     }
 }
 

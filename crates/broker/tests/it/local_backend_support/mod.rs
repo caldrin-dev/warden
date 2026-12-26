@@ -76,6 +76,14 @@ ca_pem = """
 }
 
 /// What the backend wrote to the audit log.
-pub(crate) fn backend_audit(files: &Files) -> String {
-    warden_broker::testkit::audit_text(&files.root.join("backend-audit.jsonl"))
+pub(crate) async fn backend_audit(files: &Files) -> String {
+    warden_broker::testkit::audit_text(&backend_database(files).await).await
+}
+
+/// The database with the backend's audit log. In production the backend and the broker
+/// share one log; these tests keep them apart.
+pub(crate) async fn backend_database(files: &Files) -> sqlx::PgPool {
+    warden_broker::store::open(&files.root.join("backend.db"))
+        .await
+        .unwrap()
 }

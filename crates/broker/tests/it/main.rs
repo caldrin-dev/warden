@@ -21,9 +21,13 @@ mod audit;
 #[cfg(test)]
 mod audit_gaps;
 #[cfg(test)]
+mod audit_offline;
+#[cfg(test)]
 mod audit_refused;
 #[cfg(test)]
 mod audit_stall;
+#[cfg(test)]
+mod audit_unwritable;
 #[cfg(test)]
 mod commit_signing;
 #[cfg(test)]

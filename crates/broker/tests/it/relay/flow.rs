@@ -50,7 +50,10 @@ async fn large_transfers_both_ways() {
     }
     for transfer in transfers {
         if let Err(e) = transfer.await {
-            panic!("{e}: {:?}", events_of(&s.broker, "relay_session_ended"));
+            panic!(
+                "{e}: {:?}",
+                events_of(&s.broker, "relay_session_ended").await
+            );
         }
     }
     for ended in await_events(&s.broker, "relay_session_ended", 8).await {
@@ -253,9 +256,9 @@ async fn agent_disconnect_with_stalled_target_ends_quickly() {
     // Still running: nothing but the agent leaving ends it, which the reason
     // below shows.
     assert!(
-        events_of(&s.broker, "relay_session_ended").is_empty(),
+        events_of(&s.broker, "relay_session_ended").await.is_empty(),
         "{:?}",
-        audit_events(&s.broker)
+        audit_events(&s.broker).await
     );
     child.kill().await.unwrap();
     drop(stdout);
@@ -268,7 +271,7 @@ async fn agent_disconnect_with_stalled_target_ends_quickly() {
         gone.elapsed()
     );
     assert_each_start_ended(&s.broker).await;
-    assert_eq!(events_of(&s.broker, "relay_session_ended").len(), 1);
+    assert_eq!(events_of(&s.broker, "relay_session_ended").await.len(), 1);
 }
 
 /// A session whose input has been held for longer than the agent-left
@@ -290,15 +293,20 @@ async fn held_session_ended_by_relay(end: impl AsyncFnOnce(&Setup, &Agent), reas
     // and not a wait on a condition.
     tokio::time::sleep(GRACE.saturating_mul(2)).await;
     assert!(
-        events_of(&s.broker, "relay_session_ended").is_empty(),
+        events_of(&s.broker, "relay_session_ended").await.is_empty(),
         "{:?}",
-        audit_events(&s.broker)
+        audit_events(&s.broker).await
     );
     end(&s, &agent).await;
     let ended = await_events(&s.broker, "relay_session_ended", 1).await;
-    assert_eq!(ended[0]["reason"], reason, "{:?}", audit_events(&s.broker));
+    assert_eq!(
+        ended[0]["reason"],
+        reason,
+        "{:?}",
+        audit_events(&s.broker).await
+    );
     wait::within_hang("the relay stopping", s.broker.stop_relay()).await;
-    assert_eq!(events_of(&s.broker, "relay_session_ended").len(), 1);
+    assert_eq!(events_of(&s.broker, "relay_session_ended").await.len(), 1);
     assert_each_start_ended(&s.broker).await;
 }
 
@@ -341,8 +349,8 @@ async fn stop_relay_completes_with_wedged_session() {
     let ssh = OpenSsh::new(&s.broker, s.relay, &agent.key);
     let (_child, _stdout, _) = wedge(&ssh).await;
     wait::within_hang("the relay stopping", s.broker.stop_relay()).await;
-    let ended = events_of(&s.broker, "relay_session_ended");
-    assert_eq!(ended.len(), 1, "{:?}", audit_events(&s.broker));
+    let ended = events_of(&s.broker, "relay_session_ended").await;
+    assert_eq!(ended.len(), 1, "{:?}", audit_events(&s.broker).await);
     assert_eq!(ended[0]["reason"], "relay shutting down");
     assert_each_start_ended(&s.broker).await;
 }
@@ -503,5 +511,5 @@ async fn every_started_session_has_exactly_one_end() {
     s.broker.stop_relay().await;
     let _ = held.kill().await;
     assert_each_start_ended(&s.broker).await;
-    assert_eq!(events_of(&s.broker, "relay_session_ended").len(), 7);
+    assert_eq!(events_of(&s.broker, "relay_session_ended").await.len(), 7);
 }

@@ -41,16 +41,17 @@ async fn unconfirmed_and_untold() -> Harness {
     let response = step(&h, "publish").await;
     assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
     finished(&h).await;
-    assert_eq!(recorded(&h, UNCONFIRMED), 1);
-    assert_eq!(failures(&h), 1);
-    assert_eq!(recorded(&h, NOTIFIED), 0);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 1);
+    assert_eq!(failures(&h).await, 1);
+    assert_eq!(recorded(&h, NOTIFIED).await, 0);
     h
 }
 
 /// How many entries say that a release notice failed.
-fn failures(h: &Harness) -> usize {
+async fn failures(h: &Harness) -> usize {
     h.broker
         .audit_events("error")
+        .await
         .iter()
         .filter(|entry| entry["context"] == "unconfirmed publish notice")
         .count()
@@ -61,8 +62,8 @@ async fn a_notice_no_channel_took_is_sent_at_the_next_start() {
     let h = restarted(unconfirmed_and_untold().await).await;
     report(&h).await;
     let _message = notice(&h, "may have been published").await;
-    assert_eq!(recorded(&h, UNCONFIRMED), 1);
-    assert_eq!(recorded(&h, NOTIFIED), 1);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 1);
+    assert_eq!(recorded(&h, NOTIFIED).await, 1);
 
     let h = restarted(h).await;
     report(&h).await;
@@ -85,8 +86,8 @@ async fn a_notice_no_channel_took_is_sent_by_the_sweep_an_hour_later() {
     stop.send(true).unwrap();
     within_hang("the sweep", sweeper).await.unwrap();
     finished(&h).await;
-    assert_eq!(recorded(&h, UNCONFIRMED), 1);
-    assert_eq!(recorded(&h, NOTIFIED), 1);
+    assert_eq!(recorded(&h, UNCONFIRMED).await, 1);
+    assert_eq!(recorded(&h, NOTIFIED).await, 1);
 }
 
 /// The channels stay out for hours: a try an hour, and one entry for all that fail.
@@ -97,7 +98,7 @@ async fn a_notice_is_tried_once_an_hour_and_its_failure_recorded_once() {
         h.broker.clock.advance(HOUR);
         retried(&h).await;
     }
-    assert_eq!(failures(&h), 1);
+    assert_eq!(failures(&h).await, 1);
 
     h.broker.capture.set_outage(false);
     let before = h.broker.capture.rung().len();
@@ -110,7 +111,7 @@ async fn a_notice_is_tried_once_an_hour_and_its_failure_recorded_once() {
     h.broker.clock.advance(HOUR);
     retried(&h).await;
     assert_eq!(h.broker.capture.rung().len(), before + 1);
-    assert_eq!(recorded(&h, NOTIFIED), 1);
+    assert_eq!(recorded(&h, NOTIFIED).await, 1);
 }
 
 /// One notice that panics costs the others nothing, and stays to be sent.
@@ -126,21 +127,21 @@ async fn a_notice_that_panics_does_not_hold_back_the_others() {
     let h = restarted(h).await;
     h.broker.capture.set_outage(true);
     report(&h).await;
-    assert_eq!(failures(&h), 2);
+    assert_eq!(failures(&h).await, 2);
     h.broker.capture.set_outage(false);
 
     h.broker.capture.panic_next();
     h.broker.clock.advance(HOUR);
     retried(&h).await;
     assert_eq!(h.broker.capture.rung().len(), 1);
-    assert_eq!(recorded(&h, NOTIFIED), 1);
+    assert_eq!(recorded(&h, NOTIFIED).await, 1);
 
     h.broker.clock.advance(HOUR);
     retried(&h).await;
     let rung = h.broker.capture.rung();
     assert_eq!(rung.len(), 2);
     assert_ne!(rung[0].title, rung[1].title);
-    assert_eq!(recorded(&h, NOTIFIED), 2);
+    assert_eq!(recorded(&h, NOTIFIED).await, 2);
 }
 
 /// While the clock is unusable a kept notice is tried once, not hourly. The repair of the
@@ -181,7 +182,7 @@ async fn a_notice_that_is_being_sent_is_not_sent_again_by_a_clock_set_back() {
     h.broker.capture.set_held(false);
     finished(&h).await;
     assert_eq!(h.broker.capture.rung().len(), before);
-    assert_eq!(recorded(&h, NOTIFIED), 1);
+    assert_eq!(recorded(&h, NOTIFIED).await, 1);
 }
 
 /// The outcome that was kept and the grant name different releases, or the grant cannot be
@@ -211,7 +212,7 @@ async fn an_outcome_of_another_release_than_the_grant_is_not_told_as_right() {
         ),
     ] {
         let h = unconfirmed_and_untold().await;
-        let outcome = h.broker.audit_events(UNCONFIRMED);
+        let outcome = h.broker.audit_events(UNCONFIRMED).await;
         let grant = outcome[0]["grant_id"].as_str().unwrap();
         execute(&h, damage).await;
 
@@ -227,7 +228,7 @@ async fn an_outcome_of_another_release_than_the_grant_is_not_told_as_right() {
         for named in ["planted", "v9.9.9", TAG, REPO] {
             assert!(!message.contains(named), "{message}");
         }
-        assert_eq!(recorded(&h, NOTIFIED), 1, "{damage}");
+        assert_eq!(recorded(&h, NOTIFIED).await, 1, "{damage}");
     }
 }
 
@@ -252,7 +253,7 @@ async fn an_outcome_that_cannot_be_trusted_gives_a_notice_without_its_text() {
         let response = step(&h, "publish").await;
         assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
         finished(&h).await;
-        let outcome = h.broker.audit_events("release_published_changed");
+        let outcome = h.broker.audit_events("release_published_changed").await;
         let grant = outcome[0]["grant_id"].as_str().unwrap();
         execute(&h, damage).await;
 

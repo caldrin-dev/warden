@@ -619,7 +619,6 @@ services:
       PGUSER: warden_runtime
       WARDEN_CATALOG_REVISION: "<approved digest>"
       WARDEN_DB_PATH: /data/warden.marker
-      WARDEN_AUDIT_PATH: /data/audit.jsonl
       WARDEN_AUDIENCE_PATH: /data/audience
       WARDEN_API_LISTEN: 172.31.250.10:8080
       WARDEN_APPROVAL_LISTEN: 172.31.250.10:8081
@@ -945,7 +944,6 @@ Back up PostgreSQL, the independent catalog revision and `/data` (`./data` on th
 | File | Holds | If lost |
 |------|-------|---------|
 | PostgreSQL and deployment marker | Broker state and credential catalog | Restore with the matching volume and approved revision. |
-| `audit.jsonl` | The hash-chained audit log | The history is gone. |
 | `audience` | The broker's audience id | Key-signed agents must log in again with the new one. |
 | `relay_host_ed25519` | The relay's SSH host key | Agents see a new relay host key (they get it with each grant). |
 
@@ -966,7 +964,7 @@ takes up to 2 s to write the refusals it had only counted and any audit entry
 under way, closes the database (12.5 s after the stop began at the latest), and gives up
 to 2 s to a system call that is stuck, such as the lookup of a name. Keep the 15 s
 of `stop_grace_period`: a shorter one can cut this. Also ship the audit log somewhere the warden host cannot modify:
-the hash chain detects edits, but whoever can rewrite the whole file can
+the hash chain detects edits, but whoever can rewrite the whole table can
 rewrite the chain too.
 
 The Connect data directory (`connect-data`) is a cache that Connect
@@ -975,114 +973,99 @@ rebuilds; the credentials file can be reissued with
 
 ### Archive the audit log
 
-warden never rotates `audit.jsonl`, and refuses a log that was moved,
-emptied or cut, also after a restart, so **keep `logrotate` and similar tools away from
-it**, `copytruncate` included. To start a new file, stop warden first, and check the log
-once nothing adds to it any more:
+The log is the PostgreSQL table `audit_entries`. warden never rotates or trims it. The
+service role can only read it and add to it. To keep a copy off the host, export it:
 
 ```sh
-docker compose stop warden
-docker compose run --rm warden audit verify
-sudo mv ./data/audit.jsonl /backup/audit-2026-01-31.jsonl
-docker compose run --rm warden audit accept
-docker compose run --rm warden audit accept --last-entry <number>
-docker compose start warden
+docker compose exec -T warden /warden-server audit export > audit-2026-01-31.jsonl
+docker compose exec warden /warden-server audit verify
 ```
 
-Note the number of entries that `audit verify` prints. The first `audit accept` shows the
-last entry and changes nothing. The number is the one `audit verify` counted: if it is
-not, stop and find out why. One case is normal: after a crash between the write to the
-log and the write to the database, the log is one entry ahead. Then put the file back,
-start and stop warden once, which brings them level, and begin again.
-
-`audit accept` creates the new file, whose chain starts again at entry 1. That entry,
-`audit_log_accepted`, holds the number and hash of the archive's last entry. Keep the
-archives somewhere the warden host cannot modify.
-
-Mount the data directory into the container, as this guide does, not `audit.jsonl` on its
-own: a file mounted alone stays in the container when the host moves or replaces it. The
-server then notices a file that was deleted or replaced, but not one that was only renamed.
+The export verifies the chain as it writes. If it fails, the file is not the whole log.
+`warden-server audit verify --from FILE` checks a copy without a database. Its last entry
+and hash should match what `audit verify` printed at the time. Keep the copies somewhere
+the warden host cannot modify.
 
 ### If the audit log was cut or replaced
 
-The database keeps the number and hash of the last entry in the log. The server and the
-`warden-server` commands that write to the log check, when they open it and before each
-entry they add, that it holds that entry. A running server also checks that the file at
-`WARDEN_AUDIT_PATH` is still the one it opened.
-If not, it adds nothing. No request can be created or approved, and no proxied call or
-relay session can start; [revoking still works](threat-model.md#what-the-audit-log-can-miss),
-also with `warden-server agent revoke`, and its entries wait in the database. The grants
-page then warns that entries are not in the log. The server's log has
-an error, `the audit log does not follow the last entry known here`, with the reason and
-that entry's number in `last_entry`. A server that is restarted does not start, and says
-which entry is missing.
+The database keeps the number and hash of the last entry in `audit_head`. Before each
+entry, the server and the `warden-server` commands check that the log ends with it. A
+running server also checks this every 15 s. It verifies the whole chain when it starts and
+once a day. `audit verify` and `doctor` also verify the whole chain.
 
-warden sends you a notification when this begins, within about 15 s, and once a day while it
-lasts, also from a server that does not start. `warden-server doctor` fails `audit.log` and says
-why. If the server does not start, run it with `docker compose run --rm warden doctor`.
+A log that fails these checks is refused and takes no entry. The server still starts and
+runs. No request can be created or approved, and no proxied call or relay session can
+start. [Revoking still works](threat-model.md#what-the-audit-log-can-miss), also with
+`warden-server agent revoke`, and its entries wait in the database. The grants page warns
+that entries are not in the log. The server's log has the reason.
 
-A running server rereads only the last entry it knows and what follows it. An earlier entry
-that was edited in place is found at the next start, or by `warden-server audit verify` or
-`warden-server doctor`, which read the whole log. Run one of them from time to time.
+warden sends you a notification when this begins, and once a day while it lasts.
+`warden-server doctor` fails `audit.log` and says why. An earlier entry that was edited in
+place is found by the daily check, at a restart, or by `audit verify` or `doctor`.
 
 **Do not run `audit accept` to clear it** before you know what happened: it gives up what
 is missing. Instead:
 
-1. Save the server's log, which has every entry it wrote, and a copy of the file as it is
-   now. If the file was moved, save that one too.
-2. Find what changed it: a rotation tool, a restored backup, a person. If you just went back to an
-   older version of warden and the reason is a line that `is malformed`, that version cannot read
-   what the later one wrote: restore the log
-   [from the same backup as the database](upgrading.md#audit-entries). If nothing explains
-   it, treat the host as compromised: whoever can write this file can also read warden's
-   database.
-3. Stop warden and put the whole log back: the file that was moved, or the copy that was
-    shipped off the host. A restored copy must belong to warden's user, 65532 in the image,
-    and be private to it:
-
-    ```sh
-    sudo chown 65532:65532 ./data/audit.jsonl
-    sudo chmod 0600 ./data/audit.jsonl
-    ```
-
-4. `docker compose run --rm warden audit verify` must pass: it checks the chain and that the
-   log holds the last entry the database knows.
+1. Save the server's log, which has every entry it wrote. Back up the database as it is
+   now, with `pg_dump`.
+2. Find what changed it: a partial restore, a person, a script. If you went back to an
+   older version of warden and the reason is a line that `is malformed`, that version
+   cannot read what the later one wrote: restore the matching
+   [database backup](upgrading.md#audit-entries). If nothing explains it, treat the
+   database as compromised.
+3. Find a whole copy of the log that holds the entry in `audit_head`: a file written by
+   `audit export`, or one exported from a PostgreSQL backup restored elsewhere. Before you
+   change the table, run `warden-server audit verify --from FILE` on it: it must pass, and
+   the last entry it prints must have the number and hash in `audit_head`. An import
+   refuses any other copy. Then stop warden. As the schema owner, empty the
+   `audit_entries` table and run `warden-server audit import FILE`.
+4. `docker compose run --rm warden audit verify` must pass.
 5. Start warden. It writes the entries that waited in the database, with a note that they
    are late.
 
-If no whole copy is left, keep these together, off the host: the damaged file, the server's
-log, the number in `last_entry` and the date. The server's log is then the only place that
-has the missing entries. Then move the damaged file away and accept a new log, as in
-[Archive the audit log](#archive-the-audit-log).
+If no whole copy is left, keep the database backup, the server's log and the date together,
+off the host. Then accept a new log, with warden stopped and the schema owner's database
+settings, not the service role's:
+
+```sh
+docker compose stop warden
+docker compose run --rm -e PGUSER=<schema owner> warden audit accept
+docker compose run --rm -e PGUSER=<schema owner> warden audit accept --last-entry <number>
+docker compose start warden
+```
+
+Mount whatever credential the owner role needs for these two commands. The first one
+changes nothing and shows the number. The second copies the damaged rows to
+`audit_entries_archive_<unix time>`, empties the log and starts a new one. Its first
+entry, `audit_log_accepted`, names the old last entry and its hash.
 
 ### If the audit log cannot be written
 
-A full disk, a disk that no longer answers, a file that another program keeps locked, or
-wrong permissions stop the same things as a log that was cut, but say nothing of what the log
-holds. warden notifies you once this has lasted 5 minutes, and once a day while it lasts. A
-server that does not start because of it does the same, counting from its first failed start,
-so something must restart it, as `restart: unless-stopped` does. warden finds a full disk
-only when it has something to write.
+A database that is down or slow, a full disk on the database server, another writer that
+holds the write lock, a missing migration or grant, or `fsync` turned off stop the same
+things as a refused log. They say nothing of what the log holds. A wrong server clock also
+stops every entry. warden notifies you once this has lasted 5 minutes, and once a day
+while it lasts.
 
-1. Read the server's log, which has the reason, and run `warden-server doctor`.
-2. Repair the cause: free some space, stop the program that holds the lock, or give the file
-   back to warden's user with mode 0600.
-3. Restart warden. After a failed write it adds nothing until then. It repairs an entry that
-   was cut short by the failure, records that, and writes the entries that waited in the
-   database.
+1. Read the server's log, which has the reason, and run `warden-server doctor`. What had
+   already happened when its entry failed, such as the end of a relay session, is in the
+   server's log in full.
+2. Repair the cause. For a missing table or grant, see
+   [the audit table](postgres.md#audit-log).
+3. A running server goes on by itself once the log can be written again, and writes the
+   entries that waited in the database. It looks every 15 s, by adding an entry in a
+   transaction that it always rolls back, and doctor then passes. Such an entry does not
+   show that a full disk has room again or that a commit works. After one of these, the
+   trouble counts as over once the next real entry is written.
 
-If the database cannot be written either, a server that does not start cannot remember since when
-the trouble lasts, or that it told you. It then stays up, for 5 minutes until it tells you and up
-to an hour after that, so that its own exits do not notify you each time. Its log says so. It
-tries the log again every 15 s and starts by itself once the log opens and the database can be
-written too, so repair both; you need not restart it. If you do stop it, that takes effect at
-once.
+A server that cannot read the log when it starts does not exit. It tries again every 15 s,
+starts by itself once the log opens, and notifies you after 5 minutes and then daily.
 
-A server that waits for its log serves nothing, and answers no health check. `docker ps` shows
-the container as running and then unhealthy, and systemd shows the service as `active`, although
-warden has not started. Docker and systemd leave it alone. A tool that restarts whatever fails
-its health check cuts the wait short, and each start can then notify you again: have it wait
-longer than an hour, or only alert you.
+A server that waits for its log serves nothing, and answers no health check. `docker ps`
+shows the container as running and then unhealthy, and systemd shows the service as
+`active`, although warden has not started. Docker and systemd leave it alone. A tool that
+restarts whatever fails its health check cuts the wait short: have it wait longer than an
+hour, or only alert you.
 
 ### If the database cannot be opened
 
@@ -1138,6 +1121,9 @@ Verify the audit chain and credential bindings before restoring service.
 Never roll back an entire shared cluster for one app.
 
 ### Upgrades
+
+A release that moves the audit log into PostgreSQL needs an
+[offline import](upgrading.md#the-audit-log-moves-to-postgresql).
 
 For [0.35.0](upgrading.md#upgrading-to-0350), upgrade the broker and CLI
 together before enabling device launches. A 0.34.0 database needs no
@@ -1317,7 +1303,6 @@ services:
       PGUSER: warden_runtime
       WARDEN_CATALOG_REVISION: "<approved digest>"
       WARDEN_DB_PATH: /data/warden.marker
-      WARDEN_AUDIT_PATH: /data/audit.jsonl
       WARDEN_AUDIENCE_PATH: /data/audience
       WARDEN_PUBLIC_URL: https://warden.example.ts.net
       WARDEN_OWNER_LOGIN: owner@example.com

@@ -80,7 +80,7 @@ async fn narrowed_mint_asks_for_the_subset() {
         asked_permissions(&upstream),
         json!({"contents": "write", "metadata": "read"})
     );
-    let minted = entries(&broker, "github_token_minted");
+    let minted = entries(&broker, "github_token_minted").await;
     assert_eq!(
         minted.last().unwrap()["permissions"],
         json!(["contents:write", "metadata:read"])
@@ -127,7 +127,7 @@ async fn narrowing_outside_grant_is_403_and_audited() {
         resp.body
     );
     assert_eq!(upstream.received().len(), before, "GitHub was not asked");
-    let refused = entries(&broker, "github_token_refused");
+    let refused = entries(&broker, "github_token_refused").await;
     assert!(
         refused.last().unwrap()["reason"]
             .as_str()
@@ -163,7 +163,7 @@ async fn missing_permissions_are_forbidden_and_malformed_sets_are_bad_requests()
         assert_eq!(resp.status, status, "{wanted}: {}", resp.body);
         assert!(!resp.body.contains("new_thing"), "{}", resp.body);
     }
-    let audit = entries(&broker, "github_token_refused");
+    let audit = entries(&broker, "github_token_refused").await;
     assert_eq!(audit.len(), 3);
     assert!(!json!(audit).to_string().contains("new_thing"));
 }
@@ -204,7 +204,7 @@ async fn a_stored_grant_with_an_out_of_range_duration_does_not_mint() {
         resp.body
     );
     assert_eq!(upstream.received().len(), calls, "GitHub was not asked");
-    let refused = entries(&broker, "github_token_refused");
+    let refused = entries(&broker, "github_token_refused").await;
     assert!(
         refused.last().unwrap()["reason"]
             .as_str()
@@ -232,7 +232,7 @@ async fn a_stored_grant_whose_not_after_column_alone_was_pushed_out_does_not_min
     ));
     let resp = mint_with(&broker, &key, sensitive_mint()).await;
     assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
-    let refusals = entries(&broker, "github_token_refused").len();
+    let refusals = entries(&broker, "github_token_refused").await.len();
     // Only the column that decides whether the grant is active, by more than a year.
     sqlx::query("UPDATE grants SET not_after = not_after + $1")
         .bind(366 * 24 * 3600_i64)
@@ -248,7 +248,7 @@ async fn a_stored_grant_whose_not_after_column_alone_was_pushed_out_does_not_min
         resp.body
     );
     assert_eq!(upstream.received().len(), calls, "GitHub was not asked");
-    let refused = entries(&broker, "github_token_refused");
+    let refused = entries(&broker, "github_token_refused").await;
     assert_eq!(refused.len(), refusals + 1, "{refused:?}");
     assert!(
         refused.last().unwrap()["reason"]

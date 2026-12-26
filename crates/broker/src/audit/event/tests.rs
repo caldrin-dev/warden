@@ -1,7 +1,7 @@
 //! Entries of older versions are read, and written again, byte for byte.
 
 use super::AuditEvent;
-use crate::audit::verify;
+use crate::audit::verify_file;
 
 /// Two chained lines as 0.27.0 wrote them, before `by` and `committer`. The
 /// hashes were computed apart from this code.
@@ -16,7 +16,7 @@ fn a_v0_27_0_log_still_verifies() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("audit.jsonl");
     std::fs::write(&path, V0_27_0).unwrap();
-    assert_eq!(verify(&path).unwrap(), 2);
+    assert_eq!(verify_file(&path).unwrap().seq, 2);
 }
 
 /// 0.28.0 wrote the approval of an API grant without its methods.

@@ -3,12 +3,11 @@
 
 use std::fs::{self, Permissions};
 use std::net::TcpListener;
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use warden_broker::audit::{self, AuditError, AuditLog};
-use warden_broker::private_files::{DirectoryState, PrivateFileError, tighten_data_directory};
+use warden_broker::private_files::{DirectoryState, tighten_data_directory};
 use warden_broker::store;
 
 fn mode(path: &Path) -> u32 {
@@ -73,39 +72,8 @@ async fn an_existing_loose_database_is_made_private_and_keeps_its_data() {
 }
 
 #[tokio::test]
-async fn an_existing_loose_audit_log_is_made_private_and_still_verifies() {
-    let dir = open_directory();
-    let path = dir.path().join("audit.jsonl");
-    let log = AuditLog::open(&path).await.unwrap();
-    assert_eq!(mode(&path), 0o600);
-    drop(log);
-    fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
-    AuditLog::open(&path).await.unwrap();
-    assert_eq!(mode(&path), 0o600);
-    audit::verify(&path).unwrap();
-}
-
-#[tokio::test]
-async fn a_symbolic_link_for_the_audit_log_is_refused_and_its_target_untouched() {
-    let dir = open_directory();
-    let target = dir.path().join("target");
-    fs::write(&target, "").unwrap();
-    fs::set_permissions(&target, Permissions::from_mode(0o644)).unwrap();
-    let link = dir.path().join("audit.jsonl");
-    symlink(&target, &link).unwrap();
-    let Err(err) = AuditLog::open(&link).await else {
-        panic!("a symbolic link was opened as the audit log");
-    };
-    assert!(
-        matches!(&err, AuditError::Private(PrivateFileError::SymbolicLink { path }) if path == &link),
-        "{err:?}"
-    );
-    assert_eq!(mode(&target), 0o644);
-}
-
-#[tokio::test]
 async fn only_a_data_directory_that_is_clearly_warden_s_is_tightened() {
-    let others = [Path::new("audit.jsonl"), Path::new("audience")];
+    let others = [Path::new("audience")];
     let dir = open_directory();
     let db = dir.path().join("warden.db");
     store::open(&db).await.unwrap().close().await;
@@ -148,7 +116,6 @@ fn serve(data: &Path, audience: &Path, relay_key: &Path, relay: bool) -> String 
         .envs(warden_broker::testkit::postgres_env())
         .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
         .env("WARDEN_DB_PATH", data.join("warden.db"))
-        .env("WARDEN_AUDIT_PATH", data.join("audit.jsonl"))
         .env("WARDEN_AUDIENCE_PATH", audience)
         .env("WARDEN_RELAY_HOST_KEY_PATH", relay_key)
         .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")

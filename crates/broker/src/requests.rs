@@ -47,7 +47,9 @@ pub use self::revocation::write_entries_within;
 pub use self::revocation::{
     AuditOutcome, EntriesWritten, StoredEntries, unwritten_entries, write_entries,
 };
-pub(crate) use self::transition::{begin, detached, note_if_not_applied, record};
+pub(crate) use self::transition::{
+    LOCK_WAIT, begin, detached, lock_writes, note_if_not_applied, record,
+};
 
 mod audit_notices;
 pub(crate) mod automatic;
@@ -78,7 +80,7 @@ mod trimmed;
 mod unused;
 
 pub use self::audit_notices::Teller;
-pub(crate) use self::audit_notices::{NotStarted, TRY_AGAIN, Trouble, trouble_read_only};
+pub(crate) use self::audit_notices::{Trouble, trouble_read_only};
 pub use self::bus::StatusBus;
 pub use self::choice::{ALL_REPOSITORIES, Choice, LEAVE_ONE, LeftOut, NOT_ASKED};
 pub(crate) use self::choice::{LEAVE_A_METHOD, NOT_IN_PART, NOT_RESOLVED};

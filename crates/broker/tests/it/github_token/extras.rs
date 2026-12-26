@@ -124,7 +124,7 @@ async fn extra_outside_allowlist_refused() {
     assert!(broker.capture.rung().is_empty(), "nobody is rung");
     assert_eq!(pending_count(&broker).await, 0);
     // The refusal is in the audit log, with the known permission name only.
-    let refused = entries(&broker, "github_token_refused");
+    let refused = entries(&broker, "github_token_refused").await;
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert_eq!(
         refused[0]["reason"],
@@ -239,7 +239,10 @@ async fn requests_for_other_permissions_wait_side_by_side() {
     assert_eq!(status, StatusCode::CREATED, "{automatic}");
     assert_eq!(created_id(&automatic), created_id(&plain));
     assert_eq!(pending_count(&broker).await, 3);
-    assert_eq!(entries(&broker, "github_token_refused"), [] as [Value; 0]);
+    assert_eq!(
+        entries(&broker, "github_token_refused").await,
+        [] as [Value; 0]
+    );
 }
 
 #[tokio::test]
@@ -265,7 +268,7 @@ async fn summary_names_extras() {
     broker
         .create_request("bot", with_extras(Window::D7, "checks:read,actions:read"))
         .await;
-    let created = entries(&broker, "request_created");
+    let created = entries(&broker, "request_created").await;
     let summary = created[0]["summary"].as_str().unwrap();
     assert!(
         summary.starts_with(&format!(

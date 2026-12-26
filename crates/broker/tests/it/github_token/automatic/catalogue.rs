@@ -22,7 +22,7 @@ async fn warden_47s_reference_outage_keeps_the_live_rule_and_recovers() {
     let blocked = super::create(&broker, &key, &request).await;
     assert_eq!(blocked.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
-        broker.audit_events("automatic_rule_stopped"),
+        broker.audit_events("automatic_rule_stopped").await,
         [] as [serde_json::Value; 0]
     );
     broker.clock.advance(121);
@@ -33,7 +33,7 @@ async fn warden_47s_reference_outage_keeps_the_live_rule_and_recovers() {
         super::granted(&broker, &first.id).await,
         super::granted(&broker, &retry.id).await
     );
-    let enabled = broker.audit_events("automatic_rule_enabled");
+    let enabled = broker.audit_events("automatic_rule_enabled").await;
     assert_eq!(enabled.len(), 1);
     assert_eq!(enabled[0]["rule_id"], rule.as_str());
 }
@@ -90,7 +90,7 @@ async fn warden_47s_changing_inventory_requires_review_at_each_passkey_step() {
             }
         }
         assert_eq!(
-            broker.audit_events("automatic_rule_enabled").len(),
+            broker.audit_events("automatic_rule_enabled").await.len(),
             usize::from(change_at == "unchanged")
         );
     }

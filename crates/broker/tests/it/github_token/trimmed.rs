@@ -168,7 +168,7 @@ impl Asked {
             assert_eq!(rows(&self.broker, table).await, 0, "{table}");
         }
         assert_eq!(self.status().await["status"], "pending");
-        assert_eq!(entries(&self.broker, "approved"), [] as [Value; 0]);
+        assert_eq!(entries(&self.broker, "approved").await, [] as [Value; 0]);
     }
 }
 
@@ -250,7 +250,7 @@ async fn the_audit_log_holds_what_was_asked_and_what_was_granted() {
     ] {
         let mut asked = Asked::new().await;
         asked.approve(&choice).await;
-        let approved = &entries(&asked.broker, "approved")[0];
+        let approved = &entries(&asked.broker, "approved").await[0];
         assert_eq!(approved["permissions"], granted);
         assert_eq!(approved["repository_ids"], ids);
         assert_eq!(approved["asked_permissions"], FULL);
@@ -435,12 +435,11 @@ async fn a_failed_audit_write_grants_nothing() {
     let begun = asked.begin(&part).await;
     // The last entry the broker writes on its own, so that the log stays as saved here.
     asked.broker.wait_for_audit_kind("notified", 1).await;
-    let good = std::fs::read(asked.broker.audit_path()).unwrap();
-    let corrupt = [good.as_slice(), b"not an audit entry\n"].concat();
-    std::fs::write(asked.broker.audit_path(), corrupt).unwrap();
+    warden_broker::testkit::break_audit_log(&asked.broker.state().pool).await;
+
     let done = asked.finish(&begun).await;
     assert!(done.status.is_server_error(), "{}", done.body);
-    std::fs::write(asked.broker.audit_path(), good).unwrap();
+    warden_broker::testkit::repair_audit_log(&asked.broker.state().pool).await;
     asked.assert_nothing_granted().await;
     let grant = asked.approve(&part).await;
     assert_eq!(grant["withheld"]["repositories"], json!([REPO_B]));
