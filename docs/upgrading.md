@@ -17,7 +17,7 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## The audit log moves to PostgreSQL
 
-**The release after 0.35.0 keeps no local files.** The audit log and the audience are in
+**0.36.0 keeps no local files.** The audit log and the audience are in
 PostgreSQL, the deployment marker becomes a setting, and the relay's host key becomes a
 secret that you provide. Schedule downtime. These are all the steps from 0.34.0 or 0.35.0.
 From an older version, first follow [its section](#upgrading-to-0340).
