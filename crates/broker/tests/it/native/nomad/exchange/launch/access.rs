@@ -24,7 +24,7 @@ async fn listed(f: &Fixture) -> Vec<(String, bool)> {
         .collect()
 }
 
-async fn assert_none_listed(f: &Fixture) {
+pub(super) async fn assert_none_listed(f: &Fixture) {
     assert_eq!(listed(f).await, Vec::new());
 }
 
@@ -223,6 +223,36 @@ async fn a_call_leaves_access_when_its_time_or_its_launch_ends() {
     close(&f).await;
     assert_none_listed(&f).await;
     assert!(history(&f).await.contains("Planned, job never registered"));
+}
+
+/// A wrong clock lists at most 100 calls, and finished ones do not take their places.
+#[tokio::test]
+async fn finished_calls_hide_no_live_one_while_the_clock_is_wrong() {
+    let f = Fixture::new().await;
+    let call = approved(&f).await;
+    approved(&f).await;
+    answer(&f);
+    assert_eq!(f.post("use", &call).await.status, StatusCode::OK);
+    // Copies of the finished one, which end later than the live one.
+    sqlx::raw_sql(
+        "INSERT INTO requests (id,agent,fingerprint,dedupe_key,body,approval_token_hash,
+                               status,created_at,expires_at,decided_at)
+         SELECT md5(n::text),agent,fingerprint,md5(n::text),body,md5(n::text),
+                status,created_at,expires_at,decided_at
+         FROM requests, generate_series(1,100) n
+         WHERE id = (SELECT request_id FROM proxy_operations WHERE phase = 'completed');
+         INSERT INTO proxy_operations (operation,nonce,principal,generation,revision,envelope,
+                                       digest,phase,changed,passkey_id,request_id,live_until,
+                                       deployment,http_status)
+         SELECT md5(n::text),md5(n::text),principal,generation,revision,envelope,
+                digest,phase,changed,passkey_id,md5(n::text),live_until+1,deployment,http_status
+         FROM proxy_operations, generate_series(1,100) n WHERE phase = 'completed';",
+    )
+    .execute(&f.broker.state().pool)
+    .await
+    .unwrap();
+    f.broker.clock.set(FAR_FUTURE);
+    assert!(!only_call(&f).await.1);
 }
 
 #[tokio::test]

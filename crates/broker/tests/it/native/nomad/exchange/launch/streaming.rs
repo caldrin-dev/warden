@@ -121,14 +121,33 @@ async fn ordinary_approval_cannot_be_spent_on_a_stream() {
     listener.shutdown().await;
 }
 
+/// What ends a stream that the provider keeps open.
+#[derive(Debug, Clone, Copy)]
+enum End {
+    Revoked,
+    TimeOver,
+}
+
 #[tokio::test]
 async fn revoking_a_stalled_stream_after_head_closes_without_end() {
+    stalled_stream_ends_with(End::Revoked).await;
+}
+
+#[tokio::test]
+async fn a_stream_ends_5_minutes_after_approval() {
+    stalled_stream_ends_with(End::TimeOver).await;
+}
+
+async fn stalled_stream_ends_with(end: End) {
     let f = Fixture::new().await;
     let (addr, listener) = listener(&f).await;
     let (_, execute) = approved(&f, "http", LOGS).await;
+    if matches!(end, End::TimeOver) {
+        f.broker.clock.advance(299);
+    }
     f.upstream.script_route(
         "/v1/acl/login",
-        Scripted::with_body(200, token().to_string()),
+        Scripted::with_body(200, f.token().to_string()),
     );
     let mut stalled = Scripted::with_body(200, "");
     stalled.stall_body = true;
@@ -137,7 +156,10 @@ async fn revoking_a_stalled_stream_after_head_closes_without_end() {
     let mut ws = open(&f, addr, &exact).await;
     ws.send(Message::Text(exact.into())).await.unwrap();
     assert_eq!(control(&mut ws).await["status"], 200);
-    f.revoke(&execute["operation_b64"]).await;
+    match end {
+        End::Revoked => f.revoke(&execute["operation_b64"]).await,
+        End::TimeOver => f.broker.clock.advance(1),
+    }
     let closed = tokio::time::timeout(warden_broker::test_wait::HANG, ws.next())
         .await
         .unwrap();
@@ -199,6 +221,7 @@ async fn signed_upgrade_requires_exact_first_frame_and_confirms_completion() {
                     f.post("status", &reference).await.json()["status"],
                     "completed"
                 );
+                assert!(!f.broker.holds_calls());
                 listener.shutdown().await;
                 return;
             }
@@ -206,6 +229,29 @@ async fn signed_upgrade_requires_exact_first_frame_and_confirms_completion() {
         }
     }
     panic!("missing stream confirmation")
+}
+
+#[tokio::test]
+async fn history_says_that_nomad_refused_a_stream() {
+    let f = Fixture::new().await;
+    let (addr, listener) = listener(&f).await;
+    let (_, execute) = approved(&f, "http", LOGS).await;
+    f.upstream.script_route(
+        "/v1/acl/login",
+        Scripted::with_body(200, token().to_string()),
+    );
+    f.upstream.script_route(LOGS, Scripted::status(403));
+    let exact = execute.to_string();
+    let mut ws = open(&f, addr, &exact).await;
+    ws.send(Message::Text(exact.into())).await.unwrap();
+    assert_eq!(control(&mut ws).await["status"], 403);
+    assert_eq!(control(&mut ws).await["kind"], "end");
+    let page = super::access::history(&f).await;
+    assert!(
+        page.contains("<span>Nomad refused it (403)</span>"),
+        "{page}"
+    );
+    listener.shutdown().await;
 }
 
 #[tokio::test]

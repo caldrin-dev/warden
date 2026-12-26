@@ -374,7 +374,7 @@ pub(in crate::approval) fn review(
                     p { "Approves now: " strong { (operation_details::extent(access)) } }
                     details.disclosure {
                         summary { "What this request sends" }
-                        (operation_details::call(access, call))
+                        (operation_details::sent(access, call))
                     }
                 } @else {
                     p { "Approve this request for " strong { (window_words(window)) } "." }

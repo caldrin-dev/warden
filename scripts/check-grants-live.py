@@ -22,8 +22,10 @@ Usage: scripts/playwright-run.sh scripts/check-grants-live.py <out-dir>
   And the "grants-operations" fixture: an approved call follows the answer, loses its card
   when it is over, brings a reload when it is new, and is revoked by its own route.
 
-  Also check Duo layouts and the receipt after a simulated approval or denial, and that
-  approving part of a GitHub token request sends what the page keeps.
+  Also check that a phone shows what an operation targets without scrolling, and all of the
+  call or a line saying that it goes on, and check Duo layouts and the receipt after a
+  simulated approval or denial, and that approving part of a GitHub token request sends what
+  the page keeps.
 
   And the "pending" and "pending-empty" fixtures, with a mocked GET /pending/live
   and GET /pending:
@@ -491,8 +493,34 @@ def check_decisions(browser, origin, check):
     page.locator(".receipt-status").wait_for()
     check("the receipt of a call leads to History and promises no grant",
           page.locator('a[href="/history"].btn').count() == 1
-          and not page.locator('a[href="/grants"].btn').count(),
+          and not page.locator('a[href="/grants"].btn').count()
+          and "One call" not in page.locator("main").inner_text()
+          and page.locator(".disclosure").count() == 1,
           page.locator("main").inner_text())
+    # The agent writes the call, the names in it and the reason: none may push what the call
+    # targets off a phone, or hide a part of the call without the line that says so.
+    for name, scrolls in [("approve-operation", False), ("approve-operation-exec", True),
+                          ("approve-operation-unknown", False),
+                          ("approve-operation-long-path", True),
+                          ("approve-operation-long-query", True),
+                          ("approve-operation-longer-query", True),
+                          ("approve-operation-long-names", True),
+                          ("approve-deployment", True), ("approve-deployment-log", True)]:
+        for width, height in [(320, 568), (390, 844)]:
+            page.set_viewport_size({"width": width, "height": height})
+            page.goto(f"{origin}/{name}.html")
+            column = page.locator("#approval > .col").first
+            target = column.locator(":scope > .target")
+            call = column.locator(":scope > .field.tight").first
+            boxes = [box.bounding_box() for box in
+                     (target, call, page.locator("#approval > .col").last)]
+            target_end, call_end = (box["y"] + box["height"] for box in boxes[:2])
+            panel = min(boxes[2]["y"], height)
+            check(f"{name} shows the target above the decision at {width}x{height}",
+                  boxes[0]["y"] >= 0 and target_end <= panel
+                  and target.get_by_text(re.compile("^Namespace ")).count() == 1
+                  and target.get_by_text("Scroll to read").count() == scrolls
+                  and (scrolls or call_end <= panel), str(boxes))
     page.goto(origin + "/approve-deployment.html")
     page.locator("#approve").click()
     page.locator(".receipt-status").wait_for()

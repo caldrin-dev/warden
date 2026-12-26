@@ -18,8 +18,8 @@ use super::limits::{self, Place};
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{
-    MAX_PENDING_SECS, RequestError, Requests, Scope, WriteTx, approval_token, begin,
-    begin_recorded, commit_recorded, parse, sha256_hex,
+    MAX_PENDING_SECS, RequestError, Requests, Scope, approval_token, begin, begin_recorded,
+    commit_recorded, parse, sha256_hex,
 };
 use crate::AppState;
 use crate::api::launch::Review;
@@ -27,9 +27,6 @@ use crate::approval::passkeys::Assertion;
 use crate::audit::{AuditEvent, Log};
 use crate::notify::doorbell;
 use crate::operation::{Ledger, Status, approved_by_rule, approved_event, status_of_request};
-
-/// Why the requests of a closed launch are cancelled.
-const LAUNCH_ENDED: &str = "the launch ended";
 
 /// Why the requests for calls that wait when the broker starts are cancelled.
 const RESTARTED: &str = "the broker restarted";
@@ -44,13 +41,9 @@ const APPROVED: &str = "the owner approved this call, which gives no grant: only
                         `warden launch` that asked for it can use the approval";
 
 /// What an agent is told of a call whose approval was used, which comes just before it is
-/// sent, and that has no answer: it is under way, never left the broker or lost its reply.
-const UNKNOWN: &str = "the owner approved this call and `warden launch` used the approval, but \
-                       its outcome is not known: it may have been carried out. It gave no grant";
-
-/// What an agent is told of a call that the provider answered.
-const ANSWERED: &str = "the owner approved this call, it was sent and the provider answered the \
-                        `warden launch` that asked for it. It gave no grant";
+/// sent. What became of it follows, in the words of History.
+const USED: &str = "the owner approved this call, which gives no grant, and `warden launch` used \
+                    the approval.";
 
 /// SQL for whether a row of `requests` is for a call: whether [`slot`] made its slot.
 macro_rules! is_operation {
@@ -176,15 +169,16 @@ impl Requests {
         .bind(serde_json::to_string(request)?)
         .bind(&hash)
         .bind(now)
-        .bind(self.pending_until(now).min(scope.dispatch_before))
+        .bind(review.waits_until)
         .execute(&mut *tx)
         .await?;
         approve_row(&mut tx, id, &hash, now).await?;
-        Ledger::new(state)
+        let live_until = Ledger::new(state)
             .approve_in(&mut tx, id, &review, &passkey, rule.scope.expires_at)
             .await?;
         store_decision(&mut tx, id, version, &scope.operation).await?;
         commit_recorded(&self.audit, tx, events).await?;
+        review.approved_until(live_until);
         Ok(Some(CreatedResponse {
             id: id.clone(),
             fingerprint: fp,
@@ -217,7 +211,7 @@ impl Requests {
             call: Some(Call {
                 request: id,
                 generation: &scope.generation,
-                ends: scope.dispatch_before,
+                waits_until: review.waits_until,
             }),
             ..Attached::default()
         };
@@ -340,7 +334,7 @@ impl Requests {
                 .await?;
             let now = this.clock.now();
             approve_row(&mut tx, &id, &hash, now).await?;
-            Ledger::new(&state)
+            let live_until = Ledger::new(&state)
                 .approve_in(&mut tx, &id, &review, passkey.id(), None)
                 .await?;
             if let Some(prepared) = &prepared {
@@ -349,6 +343,7 @@ impl Requests {
                 prepared.link_operation(&mut tx, &id, operation).await?;
             }
             commit_recorded(&this.audit, tx, events).await?;
+            review.approved_until(live_until);
             this.bus.publish(&id);
             Ok(())
         })
@@ -357,26 +352,28 @@ impl Requests {
 
     /// The state of request `id` for a call, which the owner approved, as its agent is told
     /// it. A call that was not sent and can no longer be is `expired` or `revoked`. A deployment
-    /// that the owner revoked after its plan was answered is `revoked` too. The rest is an
-    /// `error` whose message says it: `approved` has a grant, and an earlier client knows no
-    /// other word.
+    /// that the owner or a restart ended after its plan was answered is `revoked` too. The rest
+    /// is an `error` whose message says it: `approved` has a grant, and an earlier client knows
+    /// no other word.
     ///
     /// # Errors
     /// Storage failures, and [`RequestError::Corrupt`] if the approval has no record.
     pub(super) async fn approved_call(&self, id: &Id) -> Result<RequestStatus, RequestError> {
-        let says = |message: &str| RequestStatus::Error {
-            message: message.to_owned(),
-        };
-        match status_of_request(&self.pool, &*self.clock, id).await? {
-            Some(Status::Approved) => Ok(says(APPROVED)),
-            Some(Status::Uncertain) => Ok(says(UNKNOWN)),
-            Some(Status::Completed) => Ok(says(ANSWERED)),
-            Some(Status::Expired) => Ok(RequestStatus::Expired),
-            Some(Status::Revoked) => Ok(RequestStatus::Revoked),
-            None => Err(RequestError::Corrupt(
-                "an approved call has no record".to_owned(),
-            )),
-        }
+        let no_record = || RequestError::Corrupt("an approved call has no record".to_owned());
+        let status = status_of_request(&self.pool, &*self.clock, id).await?;
+        Ok(match status.ok_or_else(no_record)? {
+            Status::Approved => RequestStatus::Error {
+                message: APPROVED.to_owned(),
+            },
+            Status::Uncertain | Status::Completed => {
+                let became = self.call_words(id).await?.ok_or_else(no_record)?;
+                RequestStatus::Error {
+                    message: format!("{USED} {became}"),
+                }
+            }
+            Status::Expired => RequestStatus::Expired,
+            Status::Revoked => RequestStatus::Revoked,
+        })
     }
 
     /// Cancel, as the broker starts, every request for a call: its bytes are gone, so nobody
@@ -423,35 +420,4 @@ impl Requests {
         self.settle_entries(&entries).await;
         Ok(rows.len())
     }
-}
-
-/// Cancel in `tx` the pending requests of `agent`'s launch `generation`. Returns them.
-///
-/// # Errors
-/// Storage failures.
-pub(crate) async fn cancel_launch(
-    tx: &mut WriteTx,
-    agent: &AgentName,
-    generation: &Id,
-    now: i64,
-) -> Result<Vec<Id>, RequestError> {
-    let rows = sqlx::query(concat!(
-        "UPDATE requests SET status = 'cancelled', error = $1, decided_at = $2 \
-         WHERE agent = $3 AND status = 'pending' AND ",
-        is_operation!(),
-        " AND ",
-        super::grants::access_field!("body", "generation"),
-        " = $4 RETURNING id"
-    ))
-    .bind(LAUNCH_ENDED)
-    .bind(now)
-    .bind(agent.as_str())
-    .bind(generation.as_str())
-    .fetch_all(&mut **tx)
-    .await?;
-    // Nobody waits for a request whose id is damaged.
-    Ok(rows
-        .iter()
-        .filter_map(|row| parse(row, "id").ok())
-        .collect())
 }

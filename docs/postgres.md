@@ -181,11 +181,13 @@ column `listened` to the table `requests`. It records that a client waited for t
 that the broker can cancel the request when nobody waits any more. It also makes each
 [operation of `warden launch`](proxy-operation.md#a-call-is-a-request) an ordinary request:
 it drops the table `proxy_rules`, with every saved rule for operations, and empties
-`proxy_operations`, whose rows now belong to requests. Each row says whether the provider
-answered (`answered`) and who or what ended the operation (`ended_by`, at the time in
-`changed`), and the table refuses a row that contradicts itself. The audit log keeps what
-became of the earlier operations. The table `automatic_decisions` can then name an operation in
-place of a grant (`operation`), for the ordinary rules that approve operations. Last, it adds the column
+`proxy_operations`, whose rows now belong to requests. Each row has the HTTP status that the
+provider answered (`http_status`, empty without an answer) and who or what ended the operation
+(`ended_by`, at the time in `changed`), and the table refuses a row that contradicts itself. The audit log keeps what
+became of the earlier operations. The column `protocol` of `proxy_launches` records which
+launch protocol a launcher speaks. The table `automatic_decisions` can then name an operation in
+place of a grant (`operation`), for the ordinary rules that approve operations. Last, the
+migration adds the column
 `rule_identity` to the view `agent_identities`, which ties an automatic approval rule to an
 agent's present key, and makes the trigger that stops an agent's rules notice a changed bearer
 key too. Fresh installations and

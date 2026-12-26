@@ -87,6 +87,9 @@ fn job_scope_includes_body_routing_and_fails_closed_on_conflict() {
         br#"{"Job":{"ID":"service"},"EnforceIndex":true,"JobModifyIndex":91}"#,
     )
     .unwrap();
+    assert_eq!(registration.job.as_deref(), Some("service"));
+    let planned = classify_job(&query, br#"{"Job":{"ID":"demo"}}"#).unwrap();
+    assert_eq!(planned.job.as_deref(), Some("demo"));
     assert!(registration.effects.contains("service"));
     assert!(registration.effects.contains("91"));
     for (path, body) in [
@@ -217,7 +220,12 @@ async fn setup(
 }
 
 fn token() -> serde_json::Value {
-    json!({"Type":"management","Global":false,"SecretID":TOKEN,"CreateTime":time(0),"ExpirationTime":time(120)})
+    token_at(0)
+}
+
+/// The token of a login `seconds` after the start of the test.
+fn token_at(seconds: i64) -> serde_json::Value {
+    json!({"Type":"management","Global":false,"SecretID":TOKEN,"CreateTime":time(seconds),"ExpirationTime":time(seconds + 120)})
 }
 
 #[tokio::test]

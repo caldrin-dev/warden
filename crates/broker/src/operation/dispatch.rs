@@ -11,6 +11,7 @@ use warden_broker_proto::operation::{Digest, Operation, Request, Scope};
 pub struct Guard<'a> {
     ledger: Ledger<'a>,
     op: &'a Operation,
+    live_until: i64,
     live: &'a (dyn Fn() -> BoxFuture<'a, Option<Scope>> + Sync),
 }
 
@@ -23,6 +24,12 @@ impl<'a> Guard<'a> {
     #[must_use]
     pub fn digest(&self) -> Digest {
         self.op.digest()
+    }
+
+    /// When the call is over. Nothing for it may outlive this.
+    #[must_use]
+    pub const fn live_until(&self) -> i64 {
+        self.live_until
     }
 
     /// Recheck after credential exchange, immediately before sending.
@@ -43,7 +50,7 @@ impl<'a> Guard<'a> {
     }
 
     pub(super) async fn check_active(&self) -> Result<(), Error> {
-        self.check_before(self.scope().end_before).await
+        self.check_before(self.live_until).await
     }
 
     async fn check_before(&self, deadline: i64) -> Result<(), Error> {
@@ -65,11 +72,25 @@ impl<'a> Guard<'a> {
     }
 }
 
+/// What an adapter returns once the provider answered.
+pub trait Answer {
+    /// The HTTP status of the provider's answer, which the ledger keeps.
+    fn http_status(&self) -> u16;
+}
+
+/// The answer of a stream, whose content was passed on already.
+impl Answer for u16 {
+    fn http_status(&self) -> u16 {
+        *self
+    }
+}
+
 /// A single use. Dropping it cannot make another dispatch possible.
 #[must_use]
 pub struct Dispatch<'a> {
     ledger: Ledger<'a>,
     op: Operation,
+    live_until: i64,
 }
 
 impl<'a> Ledger<'a> {
@@ -87,8 +108,8 @@ impl<'a> Ledger<'a> {
     ) -> Result<Dispatch<'a>, Error> {
         op.verify(live, request, self.now()?)
             .map_err(|_| Error::Refused)?;
-        self.advance(op, "approved", "consumed").await?;
         Ok(Dispatch {
+            live_until: self.spend(op).await?,
             ledger: self,
             op: op.clone(),
         })
@@ -102,7 +123,8 @@ impl Dispatch<'_> {
             return Err(Error::Refused);
         }
         let mut db = self.ledger.0.pool.acquire().await?;
-        self.ledger.check(&mut db, &self.op, "consumed").await
+        self.ledger.check(&mut db, &self.op, "consumed").await?;
+        Ok(())
     }
 
     /// Send once and supervise the entire exchange. The adapter supplies
@@ -115,7 +137,7 @@ impl Dispatch<'_> {
     /// Refuses stale authorization before send. Once a send may have begun,
     /// cancellation, lost replies and storage errors all leave an uncertain
     /// result. Reconcile with a separate read, never by repeating the write.
-    pub async fn run<T, F>(
+    pub async fn run<T: Answer, F>(
         self,
         live: impl Fn() -> F + Sync,
         send: impl AsyncFnOnce(Guard<'_>) -> Option<T>,
@@ -131,7 +153,7 @@ impl Dispatch<'_> {
         if now < scope.issued || now >= scope.dispatch_before {
             return Err(Error::Refused);
         }
-        let seconds = u64::try_from(scope.end_before - now).map_err(|_| Error::Refused)?;
+        let seconds = u64::try_from(self.live_until - now).map_err(|_| Error::Refused)?;
         let end = Instant::now()
             .checked_add(Duration::from_secs(seconds))
             .ok_or(Error::Refused)?;
@@ -151,14 +173,14 @@ impl Dispatch<'_> {
             biased;
             () = tokio::time::sleep_until(end) => return Err(Error::Uncertain),
             () = watch => return Err(Error::Uncertain),
-            result = send(Guard { ledger: self.ledger, op: &self.op, live: &recheck }) => result.ok_or(Error::Uncertain)?,
+            result = send(Guard { ledger: self.ledger, op: &self.op, live_until: self.live_until, live: &recheck }) => result.ok_or(Error::Uncertain)?,
         };
         timeout(Duration::from_secs(1), self.check(live()))
             .await
             .map_err(|_| Error::Uncertain)?
             .map_err(|_| Error::Uncertain)?;
         self.ledger
-            .complete(&self.op)
+            .complete(&self.op, value.http_status())
             .await
             .map_err(|_| Error::Uncertain)?;
         Ok(value)

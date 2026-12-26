@@ -100,7 +100,7 @@ stable API for other clients. The code is in
 | `GET /pending/live` | | The pending requests' ids and seconds left, as JSON, for the page to refresh. Changes nothing. |
 | `POST /pending/{id}/open` | `{}` | Gives a pending request a new approval link, returned as `{"link"}`; the old link stops working. Approves nothing. 404 if the request is no longer pending. |
 | `POST /pending/{id}/deny` | `{}` | Denies a pending request, as `POST /approve/{token}/deny` does. Takes no passkey. 404 if the request is no longer pending. |
-| `GET /grants` | | Access page with live grants, automatic approval status and saved rules, including rules with no active grants. |
+| `GET /grants` | | Access page with live grants, approved launcher operations, automatic approval status and saved rules, including rules with no active grants. |
 | `GET /grants/live` | | Live grants and approved launcher operations, as JSON, for the page to refresh. |
 | `POST /grants/{id}/revoke` | `{}` | Revokes a grant. Takes no passkey. |
 | `POST /requests/{id}/revoke` | `{}` | Revokes the [launcher operation](proxy-operation.md#a-call-is-a-request) approved by that request, with the steps a deployment has left. Takes no passkey. 404 if none was approved, 409 if it is over already. |

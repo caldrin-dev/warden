@@ -149,10 +149,13 @@
       approval.querySelector('.choice-links')?.remove();
       approval.querySelector('.already-held')?.remove();
       if (!approved) approval.querySelector('.left-out')?.remove();
+      // What approving would allow: the decision is made, and a denial allows nothing.
+      approval.querySelector('.receipt-row')?.remove();
 
       const panel = approval.lastElementChild;
+      // A call of `warden launch` has its details in the other column, where they stay.
       const details = panel.querySelector('.disclosure');
-      details.open = false;
+      if (details) details.open = false;
       const actions = el('div', 'actions');
       const link = (href, label, style) => {
         const anchor = el('a', 'btn ' + style, label);
@@ -171,7 +174,8 @@
         else link('/grants', 'View access', 'approve');
       }
       link('/pending', 'Back to requests', approved ? 'ghost' : 'approve');
-      panel.append(details, actions);
+      if (details) panel.append(details);
+      panel.append(actions);
       panel.scrollTop = 0;
       status.focus();
       window.scrollTo(0, 0);

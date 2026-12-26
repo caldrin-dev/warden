@@ -1,8 +1,8 @@
 //! How long a request waits for the owner, and ending one that nobody waits for any more.
 //!
-//! A long poll on a request counts as somebody listening. Once one has listened, the
-//! request ends when nobody has for [`UNHEARD_AFTER`]. One that nobody ever listened to
-//! waits until its deadline.
+//! A long poll on a request counts as somebody listening, and so does a launcher that asks
+//! what became of its operation. Once one has listened, the request ends when nobody has for
+//! [`UNHEARD_AFTER`]. One that nobody ever listened to waits until its deadline.
 //!
 //! Only time in which a client could have been heard counts: see [`Requests::cancel_unheard`].
 
@@ -219,7 +219,7 @@ impl Requests {
     }
 
     /// When a request made at `now` expires.
-    pub(super) fn pending_until(&self, now: i64) -> i64 {
+    pub(crate) fn pending_until(&self, now: i64) -> i64 {
         now.saturating_add(i64::from(self.pending_secs))
     }
 

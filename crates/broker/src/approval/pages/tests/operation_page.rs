@@ -5,12 +5,12 @@ use warden_broker_proto::operation::{OperationAccess, Provider};
 
 use super::super::{approve, history, pending as pending_page};
 use super::operation_fixtures::{
-    ANSWERED, Call, DEPLOY, EXEC, LOGS, READ, SEARCH, STOP, UNKNOWN, access, active,
-    operation_pages, past, stored, view, waiting,
+    ANSWERED, Call, DEPLOY, EXEC, LOGS, LONG, READ, SEARCH, STOP, UNKNOWN, access, active,
+    long_names, long_query, operation_pages, past, stored, view, waiting,
 };
 use super::{LinkHosts, NOW, goal, id};
 use crate::api::launch::Texts;
-use crate::requests::history::{CallOutcome, Sent};
+use crate::requests::call_outcome::{CallOutcome, Sent};
 use crate::requests::{ActiveOperations, OperationState};
 
 fn approval(call: &Call, log: Option<Log>) -> String {
@@ -44,8 +44,9 @@ fn a_call_shows_everything_once_and_in_order() {
         &page,
         &[
             "Read-only",
-            "the reason",
+            "Namespace <bdi>build</bdi> · region <bdi>global</bdi>",
             READ.texts.line,
+            "the reason",
             READ.texts.effects,
             "The agent gets back",
             READ.texts.disclosure,
@@ -87,16 +88,143 @@ fn a_deployment_says_that_it_registers_and_for_how_long() {
         &page,
         &[
             "Can run code",
-            "It also returns a log",
-            "the reason",
+            "The returned log can contain secrets.",
+            "Namespace <bdi>default</bdi> · region <bdi>global</bdi> · job <bdi>worker</bdi>",
             DEPLOY.texts.line,
             "PUT /v1/jobs",
+            "the reason",
             "modify index 8",
             "<bdi>stderr</bdi> log of task <bdi>app</bdi>",
             "One deployment, up to 5 minutes from approval",
         ],
     );
-    assert!(!approval(&DEPLOY, None).contains("returns a log"));
+    assert!(!approval(&DEPLOY, None).contains("returned log"));
+}
+
+/// What a call targets and how long it is come before all that its agent wrote.
+#[test]
+fn a_call_that_can_be_out_of_sight_says_so_above_it() {
+    // The namespace and the region of the fixture have 11 characters.
+    let line = |length: usize| -> &'static str {
+        Box::leak(format!("DELETE /v1/job/{}", "a".repeat(length - 15)).into_boxed_str())
+    };
+    let call = |length| Call {
+        texts: Texts {
+            line: line(length),
+            ..STOP.texts
+        },
+        ..STOP
+    };
+    assert!(!approval(&call(35), None).contains("Scroll to read"));
+    for (call, said) in [
+        (
+            call(36),
+            "This call has 36 characters. Scroll to read all of it.",
+        ),
+        (
+            long_query(600),
+            "This call has 648 characters. Scroll to read all of it.",
+        ),
+    ] {
+        in_order(
+            &approval(&call, None),
+            &[
+                "Stops a job",
+                "Namespace <bdi>build</bdi>",
+                said,
+                "<code><bdi",
+                "the reason",
+            ],
+        );
+    }
+    let deployment = Call {
+        texts: Texts {
+            line: line(100),
+            ..DEPLOY.texts
+        },
+        ..DEPLOY
+    };
+    assert!(
+        approval(&deployment, None)
+            .contains("These calls have 112 characters. Scroll to read all of them.")
+    );
+}
+
+/// Names that leave no room above a pinned panel unpin it.
+#[test]
+fn long_names_put_the_decision_after_everything_else() {
+    let page = approve(&long_names(), &LinkHosts::default(), NOW).into_string();
+    assert!(page.contains(r#"class="split unpinned""#), "{page}");
+    in_order(
+        &page,
+        &[
+            "Namespace <bdi>namespace-",
+            " · region <bdi>region-",
+            " · job <bdi>job-",
+        ],
+    );
+    for call in [READ, EXEC, STOP, LONG, DEPLOY, long_query(600)] {
+        assert!(!approval(&call, None).contains("unpinned"));
+    }
+}
+
+/// The pages that list calls, each with one that stores `kept`.
+fn lists(kept: &OperationAccess) -> [String; 3] {
+    let hosts = LinkHosts::default();
+    [
+        pending_page(&[waiting(2, kept.clone(), "why")], &hosts, NOW).into_string(),
+        access_with(kept.clone(), OperationState::Ready),
+        history(
+            &[past(kept.clone(), "why", "approved", Some(ANSWERED))],
+            &hosts,
+        )
+        .into_string(),
+    ]
+}
+
+/// Two jobs with the same start of a long name must not look the same everywhere.
+#[test]
+fn a_list_says_that_a_path_is_shortened_and_has_all_of_it_in_the_details() {
+    let mut kept = stored(&LONG);
+    for page in lists(&kept) {
+        in_order(
+            &page,
+            &[
+                "DELETE /v1/job/nightly-build",
+                "</bdi>…</code>",
+                "This path is shortened.",
+                "etails</summary>",
+                "Whole path",
+                &format!("{}</bdi>", LONG.path),
+            ],
+        );
+        assert_eq!(page.matches(LONG.path).count(), 1, "{page}");
+    }
+    kept.path.truncate(120);
+    for page in lists(&kept) {
+        assert!(page.contains(&format!("{}</bdi></code>", kept.path)));
+        assert!(!page.contains("hortened"), "{page}");
+        assert!(!page.contains("Whole path"), "{page}");
+    }
+}
+
+/// A list names the calls that approving allows as the approval page does.
+#[test]
+fn the_lists_show_both_calls_of_a_deployment() {
+    for page in lists(&stored(&DEPLOY)) {
+        in_order(
+            &page,
+            &[
+                "PUT /v1/job/worker/plan</bdi></code>",
+                "<code>PUT /v1/jobs</code>",
+            ],
+        );
+        assert!(page.contains("<bdi>cluster</bdi>"), "{page}");
+    }
+    for page in lists(&stored(&EXEC)) {
+        assert!(page.contains("WebSocket GET /v1/client/"), "{page}");
+        assert!(!page.contains("PUT /v1/jobs"), "{page}");
+    }
 }
 
 /// The worst a call can do is in red on every page that offers to allow or end it.
@@ -207,6 +335,10 @@ fn history_says_what_became_of_a_call() {
         reads,
         ..ANSWERED
     };
+    let restarted = |call| CallOutcome {
+        restarted: true,
+        ..call
+    };
     let live = |call| CallOutcome {
         over: false,
         ..call
@@ -241,13 +373,18 @@ fn history_says_what_became_of_a_call() {
         ),
         (
             DEPLOY,
-            registered(Sent::Answered, 1),
+            registered(Sent::Answered(200), 1),
             "Registration completed, then 1 read<",
         ),
         (
             DEPLOY,
-            registered(Sent::Answered, 7),
+            registered(Sent::Answered(200), 7),
             "Registration completed, then 7 reads<",
+        ),
+        (
+            DEPLOY,
+            restarted(unanswered),
+            "Plan outcome unknown, the broker restarted, job never registered",
         ),
     ] {
         let entry = past(stored(&call), "why", "approved", Some(outcome));
@@ -268,6 +405,56 @@ fn history_says_what_became_of_a_call() {
             "Revoked 2027-01-15 08:00:00 UTC · owner",
         ],
     );
+}
+
+#[test]
+fn history_says_what_the_status_of_an_answer_means() {
+    let answered = |status| CallOutcome {
+        sent: Sent::Answered(status),
+        ..ANSWERED
+    };
+    let registered = CallOutcome {
+        registration: Sent::Answered(307),
+        ..ANSWERED
+    };
+    for (call, outcome, said) in [
+        (READ, answered(299), "Completed"),
+        (
+            READ,
+            answered(300),
+            "Nomad answered with a redirect (300), which warden does not follow",
+        ),
+        (
+            READ,
+            answered(399),
+            "Nomad answered with a redirect (399), which warden does not follow",
+        ),
+        (
+            DEPLOY,
+            answered(307),
+            "Plan: Nomad answered with a redirect (307), which warden does not follow, job never \
+             registered",
+        ),
+        (
+            DEPLOY,
+            registered,
+            "Registration: Nomad answered with a redirect (307), which warden does not follow",
+        ),
+        (READ, answered(400), "Nomad refused it (400)"),
+        (READ, answered(499), "Nomad refused it (499)"),
+        (
+            READ,
+            answered(500),
+            "Nomad answered with an error (500): it may have been carried out",
+        ),
+    ] {
+        let entry = past(stored(&call), "why", "approved", Some(outcome));
+        let page = history(&[entry], &LinkHosts::default()).into_string();
+        assert!(
+            page.contains(&format!("<span>{said}</span>")),
+            "{said}: {page}"
+        );
+    }
 }
 
 #[test]
@@ -293,6 +480,7 @@ fn hostile_text_is_escaped() {
     let call = Call {
         texts: Texts {
             line: HOSTILE,
+            job: Some(HOSTILE),
             details: HOSTILE,
             effects: HOSTILE,
             disclosure: DEPLOY.texts.disclosure,
@@ -304,7 +492,7 @@ fn hostile_text_is_escaped() {
     reviewed.request = waiting(2, access.clone(), "why").request;
     let safe = "&lt;script&gt;\u{202e}\nx";
     for (name, page, shown) in [
-        ("approve", approve(&reviewed, &hosts, NOW).into_string(), 5),
+        ("approve", approve(&reviewed, &hosts, NOW).into_string(), 6),
         (
             "pending",
             pending_page(&[waiting(2, access.clone(), "why")], &hosts, NOW).into_string(),

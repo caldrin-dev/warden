@@ -17,13 +17,18 @@ use serde::Deserialize;
 use tokio::{net::TcpStream, time::timeout};
 use warden_broker_proto::{
     Goal, Id, TargetName,
-    launch::{Reference, Register, Request},
+    launch::{LAUNCH_PROTOCOL, Reference, Register, Request},
     release::RepoName,
 };
 
 use crate::{config, unix_now};
 
-use super::{Launch, broker::Broker, tls::Route};
+use super::{
+    Launch,
+    broker::Broker,
+    lease::{self, Periods},
+    tls::Route,
+};
 
 pub(super) mod controller;
 mod deploy;
@@ -167,6 +172,7 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
         .transpose()?
         .or_else(|| control.as_mut().and_then(|peer| peer.upfront.take()));
     let registration = Register {
+        protocol: Some(LAUNCH_PROTOCOL),
         session: control
             .as_ref()
             .map_or_else(Id::random, |peer| peer.session.clone()),
@@ -218,7 +224,6 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
 
 struct Generation<'a> {
     broker: &'a Broker,
-    end: i64,
     step: Step<'a>,
     started: AtomicBool,
     sending: &'a AtomicUsize,
@@ -245,7 +250,6 @@ struct Tool<'a> {
 struct Session<'a> {
     broker: &'a Broker,
     tool: Tool<'a>,
-    end: i64,
     origin: url::Url,
     sending: &'a AtomicUsize,
 }
@@ -260,13 +264,12 @@ async fn supervise(
     let registration = broker.register().await?;
     let origin = registration.origin.parse()?;
     let end = registration.end_before;
-    let duration = u64::try_from(end.saturating_sub(unix_now()))?;
-    ensure!((1..=900).contains(&duration), "invalid launch deadline");
-    timeout(Duration::from_secs(duration), async {
+    let lease = end.saturating_sub(unix_now());
+    ensure!((1..=900).contains(&lease), "invalid launch deadline");
+    let work = async {
         let session = Session {
             broker,
             tool,
-            end,
             origin,
             sending,
         };
@@ -274,15 +277,15 @@ async fn supervise(
             return workflow.run(&session).await;
         }
         let upfront = match upfront {
-            Some(request) => Some(broker.approve(&request, end, None).await?),
+            Some(request) => Some(broker.approve(&request, None).await?),
             None => None,
         };
         session
             .command(session.tool.args, Step::Ordinary(upfront))
             .await
-    })
-    .await
-    .context("launch expired")?
+    };
+    let renew = async || broker.renew().await;
+    lease::hold(end, Periods::default(), unix_now, renew, Box::pin(work)).await
 }
 
 impl Session<'_> {
@@ -329,7 +332,6 @@ impl Session<'_> {
         let mut launch = self.spawn(args).await?;
         let generation = Generation {
             broker: self.broker,
-            end: self.end,
             step,
             started: AtomicBool::new(false),
             sending: self.sending,

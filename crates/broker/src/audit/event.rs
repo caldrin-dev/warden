@@ -743,6 +743,11 @@ pub enum AuditEvent {
         rule_id: Option<Id>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<i64>,
+        /// The HTTP status that the provider answered, for the outcome `completed`: from 400
+        /// on the provider refused the call or failed. Left out otherwise, and by brokers from
+        /// before operations were requests.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        http_status: Option<u16>,
     },
     /// Owner removed a saved proxy decision. No longer written: kept to read the logs of
     /// earlier brokers.
@@ -756,7 +761,8 @@ pub enum AuditEvent {
         revision: i64,
         end_before: i64,
     },
-    /// A launch was closed, including any operations still in flight.
+    /// A launch ended, including any operations still in flight: its launcher closed it, or
+    /// its lease was over.
     ProxyLaunchClosed {
         principal: warden_broker_proto::operation::Principal,
         generation: Id,

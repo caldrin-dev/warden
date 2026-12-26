@@ -3,7 +3,7 @@
 //! request nonce is consumed before switching protocols.
 use super::{
     AppState, Bytes, Digest, Execute, Failure, Identity, Launcher, Request, Transport, consume,
-    denied, nomad, unavailable,
+    denied, nomad, release, unavailable,
 };
 use crate::{load::WaitSlots, operation::Guard, requests::sha256_hex, serve::Connection};
 use axum::{
@@ -134,13 +134,14 @@ async fn run(
             result = &mut spend => break result.ok()?,
         }
     };
-    dispatch
+    let sent = dispatch
         .run(
             || review.live(state),
             async |guard| exchange(guard, request, socket).await,
         )
-        .await
-        .ok()?;
+        .await;
+    release(state, &review);
+    sent.ok()?;
     // End means both the upstream exchange and the ledger completed.
     timeout(OPEN, control(socket, &Control::End)).await.ok()?
 }
@@ -152,16 +153,16 @@ async fn control(socket: &mut WebSocket, msg: &Control) -> Option<()> {
         .ok()
 }
 
-async fn exchange(guard: Guard<'_>, request: Request<'_>, socket: &mut WebSocket) -> Option<()> {
+async fn exchange(guard: Guard<'_>, request: Request<'_>, socket: &mut WebSocket) -> Option<u16> {
     let (input, rx) = mpsc::channel(2);
     let (tx, output) = mpsc::channel(2);
     let exec = matches!(request.transport, Transport::WebSocket);
-    tokio::try_join!(
+    let (status, ()) = tokio::try_join!(
         async { nomad::stream(guard, request, rx, tx).await.ok_or(()) },
         async { relay(socket, exec, input, output).await.ok_or(()) },
     )
     .ok()?;
-    Some(())
+    Some(status)
 }
 
 async fn relay(

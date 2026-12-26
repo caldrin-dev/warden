@@ -19,11 +19,12 @@ const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql")
 /// after this.
 const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened; \
      ALTER TABLE automatic_decisions DROP COLUMN operation, ALTER COLUMN grant_id SET NOT NULL; \
+     DROP INDEX proxy_operations_running; ALTER TABLE proxy_launches DROP COLUMN protocol; \
      ALTER TABLE automatic_checks ADD COLUMN proxy_operation TEXT, ADD COLUMN proxy_deadline BIGINT; \
      CREATE INDEX automatic_checks_proxy_pending ON automatic_checks(agent, proxy_deadline) \
          WHERE proxy_deadline IS NOT NULL; \
      ALTER TABLE proxy_operations DROP COLUMN request_id, DROP COLUMN live_until, \
-         DROP COLUMN answered, DROP COLUMN ended_by, \
+         DROP COLUMN deployment, DROP COLUMN http_status,DROP COLUMN ended_by, \
          ALTER COLUMN passkey_id DROP NOT NULL, \
          DROP CONSTRAINT proxy_operations_phase_check, \
          ADD CONSTRAINT proxy_operations_phase_check CHECK (phase IN ('pending','approving', \

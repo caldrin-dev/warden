@@ -1,15 +1,17 @@
-use super::{Broker, Config, Duration, Execute, Register, Request, Transport};
+use super::{
+    Broker, Config, Duration, Execute, HeaderValue, LAUNCH_PROTOCOL, Operation, Register, Request,
+    STANDARD, Transport, operation, unix_now,
+};
 use crate::{config::SshKeyConfig, sign::testing::TestAgent};
+use base64::Engine as _;
 use warden_broker::testkit::{
     HttpsUpstream,
     upstream::{Gate, Scripted},
 };
 use warden_broker_proto::{Id, signing::Audience};
 
-// warden-wnic.21: a blocking use can outlive an ordinary broker POST.
-#[tokio::test]
-async fn signed_use_waits_for_one_delayed_reply() {
-    let server = HttpsUpstream::start().await;
+/// The client of a launch at `server`, with the agent that holds its key.
+async fn client(server: &HttpsUpstream) -> (Broker, TestAgent) {
     let agent = TestAgent::start();
     let key = warden_broker::test_keys::random_key(ssh_key::Algorithm::Ed25519);
     agent.add(&key);
@@ -25,6 +27,7 @@ async fn signed_use_waits_for_one_delayed_reply() {
         hook: None,
     };
     let registration = Register {
+        protocol: Some(LAUNCH_PROTOCOL),
         session: Id::random(),
         generation: Id::random(),
         project: Id::random(),
@@ -40,6 +43,127 @@ async fn signed_use_waits_for_one_delayed_reply() {
     )
     .await
     .unwrap();
+    (broker, agent)
+}
+
+#[tokio::test]
+async fn a_broker_that_is_too_old_is_to_be_upgraded_first() {
+    // One of 0.36.0 does not say which protocol it speaks.
+    for (protocol, too_old) in [(None, true), (Some(1), true), (Some(2), false)] {
+        let server = HttpsUpstream::start().await;
+        let (broker, _agent) = client(&server).await;
+        let mut info = serde_json::json!({"protocols":[],"audience":Audience::random()});
+        if let Some(protocol) = protocol {
+            info["launch_protocol"] = protocol.into();
+        }
+        server.script_route("/v1/launch/register", Scripted::status(403));
+        server.script_route("/v1/info", Scripted::with_body(200, info.to_string()));
+        let refused = format!("{:#}", broker.register().await.err().unwrap());
+        assert_eq!(refused.contains("upgrade the broker"), too_old, "{refused}");
+        assert!(refused.contains("403"), "{refused}");
+    }
+}
+
+/// What the launcher makes of a broker that answers its status polls with `polls`, in turn,
+/// and how many it sent.
+async fn polled(polls: Vec<Scripted>) -> (Result<(), String>, usize) {
+    let server = HttpsUpstream::start().await;
+    let (mut broker, _agent) = client(&server).await;
+    broker.poll = Duration::from_millis(1);
+    let created = serde_json::json!({"operation_b64":proposed(&broker),"status":"pending"});
+    server.script_route(
+        "/v1/launch/create",
+        Scripted::with_body(200, created.to_string()),
+    );
+    for mut poll in polls {
+        // One that answers with a status answers about this operation.
+        if let Ok(status) = String::from_utf8(poll.body.clone())
+            && poll.status == 200
+            && !poll.cut
+        {
+            let mut entry = created.clone();
+            entry["status"] = status.into();
+            poll.body = entry.to_string().into_bytes();
+        }
+        server.script_route("/v1/launch/status", poll);
+    }
+    let request = Request {
+        transport: Transport::Http,
+        method: "GET".into(),
+        path_and_query: "/v1/jobs".into(),
+        headers: vec![("accept".into(), STANDARD.encode("*/*"))],
+        body_b64: String::new(),
+    };
+    let decided = broker.approve(&request, None).await;
+    let sent = server.received().len() - 1;
+    (decided.map(|_| ()).map_err(|e| format!("{e:#}")), sent)
+}
+
+/// The operation that a broker makes of `GET /v1/jobs` for the launch of `broker`.
+fn proposed(broker: &Broker) -> String {
+    let seed = include_str!("../../../../../fuzz/seeds/proxy_operation/nomad");
+    let seed: serde_json::Value = serde_json::from_str(seed).unwrap();
+    let mut scope: operation::Scope = serde_json::from_value(seed["scope"].clone()).unwrap();
+    let launch = &broker.registration;
+    scope.audience = broker.login.audience().clone();
+    scope.session = launch.session.clone();
+    scope.generation = launch.generation.clone();
+    scope.project = launch.project.clone();
+    scope.issued = unix_now() - 1;
+    scope.dispatch_before = unix_now() + 2100;
+    scope.end_before = scope.dispatch_before;
+    let accept = (&hyper::header::ACCEPT, &HeaderValue::from_static("*/*"));
+    let request = operation::Request {
+        transport: operation::Transport::Http,
+        method: &hyper::Method::GET,
+        path_and_query: &"/v1/jobs".parse().unwrap(),
+        headers: &[accept],
+        body: b"",
+    };
+    let op = Operation::bind(&scope, request, unix_now()).unwrap();
+    STANDARD.encode(op.encode())
+}
+
+#[tokio::test]
+async fn a_poll_that_got_no_answer_is_repeated_and_a_refused_one_is_not() {
+    let (decided, sent) = polled(vec![
+        Scripted::status(503),
+        Scripted::status(429),
+        Scripted::with_body(200, "{").cut(),
+        Scripted::with_body(200, "approved"),
+    ])
+    .await;
+    assert_eq!((decided, sent), (Ok(()), 4));
+
+    let (decided, sent) = polled(vec![
+        Scripted::status(403),
+        Scripted::with_body(200, "approved"),
+    ])
+    .await;
+    assert!(decided.unwrap_err().contains("403"));
+    assert_eq!(sent, 1);
+}
+
+#[tokio::test]
+async fn an_operation_that_ended_says_what_to_do_next() {
+    for (status, next) in [
+        ("denied", "Ask the owner"),
+        ("expired", "when the owner is there"),
+        ("cancelled", "Run the command again"),
+        ("revoked", "Run the command again"),
+        ("uncertain", "Find out what it did"),
+    ] {
+        let (decided, _) = polled(vec![Scripted::with_body(200, status)]).await;
+        let said = decided.unwrap_err();
+        assert!(said.contains(next), "{status}: {said}");
+    }
+}
+
+// warden-wnic.21: a blocking use can outlive an ordinary broker POST.
+#[tokio::test]
+async fn signed_use_waits_for_one_delayed_reply() {
+    let server = HttpsUpstream::start().await;
+    let (broker, _agent) = client(&server).await;
     let request = Execute {
         operation_b64: "AQ==".into(),
         request: Request {

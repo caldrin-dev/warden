@@ -9,7 +9,6 @@ use super::{icon, read_only_badge, warning_icon};
 use crate::api::launch::Review;
 use crate::operation::nomad::{only_plans, only_reads, only_searches, reach};
 use crate::operation::permission::Reach;
-use crate::requests::history::{CallOutcome, Sent};
 
 /// The worst a call can do, in one line. `None` for one that only reads or plans.
 fn danger(call: &OperationAccess) -> Option<&'static str> {
@@ -44,7 +43,8 @@ pub(super) fn warning(call: &OperationAccess, returns_log: bool) -> Html {
         @if let Some(danger) = danger(call) {
             p.sensitive-note {
                 strong { (icon(14, "2.4", &warning_icon())) (danger) }
-                @if returns_log { br; "It also returns a log, which can contain secrets." }
+                // One line on the smallest phone, which has no room for more.
+                @if returns_log { br; "The returned log can contain secrets." }
             }
         } @else if only_reads(&call.effects) {
             (read_only_badge())
@@ -52,34 +52,148 @@ pub(super) fn warning(call: &OperationAccess, returns_log: bool) -> Html {
     }
 }
 
-/// Where a call goes and which checkout asks for it.
-fn scope(call: &OperationAccess) -> Html {
+/// The namespace and the region of a call.
+fn place(call: &OperationAccess) -> Html {
     let Provider::Nomad { namespace, region } = &call.provider;
-    let reach = reach(call.transport, &call.method, &call.path);
     html! {
-        span.detail {
-            @if namespace == "*" { "All namespaces" } @else { "Namespace " bdi { (namespace) } }
-            " · region " bdi { (region) } " · repo " bdi { (call.repository) }
+        @if namespace == "*" { "All namespaces" } @else { "Namespace " bdi { (namespace) } }
+        " · region " bdi { (region) }
+    }
+}
+
+/// What does not limit a call although [`place`] names it.
+fn unchecked(call: &OperationAccess) -> Html {
+    let said = match reach(call.transport, &call.method, &call.path) {
+        Reach::ById => "Nomad finds it by ID and does not check this namespace.",
+        Reach::ByIdInAnyRegion => {
+            "Nomad finds it by ID and does not check this namespace, nor always the region."
         }
-        @match reach {
-            Reach::ById => span.detail {
-                "Nomad finds it by ID and does not check this namespace: it can be in any."
-            },
-            Reach::ByIdInAnyRegion => span.detail {
-                "Nomad finds it by ID and does not check this namespace: it can be in any. It \
-                 can also be in another region."
-            },
-            Reach::Namespace | Reach::Cluster | Reach::Unknown => {}
+        Reach::Namespace | Reach::Cluster | Reach::Unknown => return Html::default(),
+    };
+    html! { span.detail { (said) } }
+}
+
+/// Characters of the names in [`target`] and of the call that surely fit above the decision
+/// panel together, on a screen of 320 × 568 and under the longest warning.
+const SEEN_WHOLE: usize = 46;
+
+/// Characters of these names alone that leave room above that panel for the line that says how
+/// long the call is.
+const SEEN_NAMES: usize = 40;
+
+/// The method and path of the registration that follows the plan of a deployment.
+const REGISTRATION: &str = "PUT /v1/jobs";
+
+/// Characters of the names that the agent chose for [`target`].
+fn names(access: &OperationAccess, review: &Review) -> usize {
+    let Provider::Nomad { namespace, region } = &access.provider;
+    let job = review.job.as_deref().unwrap_or_default();
+    [namespace, region, job]
+        .map(|name| name.chars().count())
+        .iter()
+        .sum()
+}
+
+/// Whether the names are so long that a pinned decision panel could cover them, or the line
+/// below them. The panel then follows the rest of the page instead.
+pub(super) fn unpins(access: &OperationAccess, review: &Review) -> bool {
+    names(access, review) > SEEN_NAMES
+}
+
+/// What approving allows, with the `reason` for it. The agent writes the call and the reason,
+/// and a long one pushes what follows off a phone's screen: warden's own words come first.
+pub(super) fn request(access: &OperationAccess, review: &Review, reason: &Html) -> Html {
+    html! {
+        (warning(access, review.deployment_log().is_some()))
+        (target(access, review))
+        (call(review))
+        (reason)
+        (consequences(access, review))
+        p.receipt-row { "Approves" strong { (extent(access)) } }
+    }
+}
+
+/// What a request sends, on the review of a rule that is made from it. That page has its own
+/// warning and reason.
+pub(super) fn sent(access: &OperationAccess, review: &Review) -> Html {
+    html! {
+        (target(access, review))
+        (call(review))
+        (consequences(access, review))
+    }
+}
+
+/// What the call targets, as warden reads it, and how long the call is if a part of it can be
+/// out of sight.
+fn target(access: &OperationAccess, review: &Review) -> Html {
+    let registration = if review.deployment() {
+        REGISTRATION.len()
+    } else {
+        0
+    };
+    let length = review.line.chars().count() + registration;
+    html! {
+        div.field.target {
+            span {
+                (place(access))
+                @if let Some(job) = &review.job { " · job " bdi { (job) } }
+            }
+            (unchecked(access))
+            @if names(access, review) + length > SEEN_WHOLE {
+                strong {
+                    @if review.deployment() { "These calls have " } @else { "This call has " }
+                    (length) " characters. Scroll to read all of "
+                    @if review.deployment() { "them." } @else { "it." }
+                }
+            }
         }
     }
 }
 
-/// What is stored of the call.
-pub(super) fn access(call: &OperationAccess) -> Html {
+/// Where a call goes and which checkout asks for it.
+fn scope(call: &OperationAccess) -> Html {
     html! {
-        code { bdi.said { (call.summary()) } }
+        span.detail { (place(call)) " · repo " bdi { (call.repository) } }
+        (unchecked(call))
+    }
+}
+
+/// The calls that approving allows, one line each: `line`, and the registration that follows
+/// the plan of a deployment. Its reads are in the effects.
+fn lines(line: &Html, deployment: bool) -> Html {
+    html! {
+        code { (line) }
+        @if deployment { code { (REGISTRATION) } }
+    }
+}
+
+/// What is stored of the call. A long path is shortened, and [`whole_path`] has the rest.
+pub(super) fn access(call: &OperationAccess) -> Html {
+    let kind = match call.transport {
+        Transport::Http => "",
+        Transport::WebSocket => "WebSocket ",
+    };
+    let shortened = call.shortened_path();
+    let line = html! {
+        bdi.said { (kind) (call.method) " " (shortened.unwrap_or(&call.path)) }
+        @if shortened.is_some() { "…" }
+    };
+    html! {
+        (lines(&line, call.deployment))
+        @if shortened.is_some() {
+            span.detail { "This path is shortened. The details have all of it." }
+        }
         span { bdi { (call.effects) } }
         (scope(call))
+    }
+}
+
+/// The whole path, for the details of a list whose [`access`] shows the start of it.
+pub(super) fn whole_path(call: &OperationAccess) -> Html {
+    html! {
+        @if call.shortened_path().is_some() {
+            div { "Whole path " code { bdi.said { (call.path) } } }
+        }
     }
 }
 
@@ -92,45 +206,20 @@ pub(super) fn extent(call: &OperationAccess) -> &'static str {
     }
 }
 
-/// What became of an approved call, for History. Unanswered means that nobody knows whether
-/// it took effect once nothing more can happen to it.
-pub(super) fn outcome(call: &CallOutcome, deployment: bool) -> Html {
-    let unanswered = if call.over {
-        "outcome unknown: it may have been carried out"
-    } else {
-        "started, no answer yet"
-    };
-    let said = match (call.sent, call.registration) {
-        (_, Sent::Unanswered) => format!("Registration {unanswered}"),
-        (_, Sent::Answered) => {
-            let unit = if call.reads == 1 { "read" } else { "reads" };
-            format!("Registration completed, then {} {unit}", call.reads)
-        }
-        (Sent::No, _) if call.over => "Never sent".to_owned(),
-        (Sent::No, _) => "Not sent yet".to_owned(),
-        // Only an answered plan allows the registration. A plan itself changes nothing.
-        (Sent::Unanswered, _) if deployment && call.over => {
-            "Plan outcome unknown, job never registered".to_owned()
-        }
-        (Sent::Unanswered, _) if deployment => format!("Plan {unanswered}"),
-        (Sent::Unanswered, _) => format!("Call {unanswered}"),
-        (Sent::Answered, _) if deployment && call.over => {
-            "Planned, job never registered".to_owned()
-        }
-        (Sent::Answered, _) if deployment => "Planned, not registered yet".to_owned(),
-        (Sent::Answered, _) => "Completed".to_owned(),
-    };
-    html! { span { (said) } }
+/// The call as it will be sent, with its query.
+fn call(review: &Review) -> Html {
+    let line = html! { bdi.said { (review.line) } };
+    html! {
+        div.field.tight { (lines(&line, review.deployment())) }
+    }
 }
 
-/// The call as it will be sent, what it does and what the agent gets back.
-pub(super) fn call(access: &OperationAccess, review: &Review) -> Html {
+/// What the call does and what the agent gets back.
+fn consequences(access: &OperationAccess, review: &Review) -> Html {
     html! {
         div.field.tight {
-            code { bdi.said { (review.line) } }
-            @if review.deployment() { code { "PUT /v1/jobs" } }
             span { bdi { (review.effects) } }
-            (scope(access))
+            span.detail { "Repo " bdi { (access.repository) } }
         }
         div.field.tight {
             strong { "The agent gets back" }
@@ -152,7 +241,7 @@ pub(super) fn call(access: &OperationAccess, review: &Review) -> Html {
     }
 }
 
-/// Every byte that is not in [`call`], and the identities the approval is bound to.
+/// Every byte that is not in [`call()`], and the identities the approval is bound to.
 pub(super) fn details(review: &Review) -> Html {
     let scope = review.op.scope();
     html! {

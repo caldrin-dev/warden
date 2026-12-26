@@ -94,6 +94,21 @@ pub(super) async fn planned(f: &Fixture) -> Value {
     body["run"].clone()
 }
 
+/// Send `raw`, which Nomad answers with the HTTP status `status`.
+pub(super) async fn answered_with(f: &Fixture, encoded: &Value, raw: &Value, status: u16) {
+    let reply = scripted(f, encoded, raw, Scripted::status(status)).await;
+    assert_eq!(reply.json()["status"], status, "{}", reply.body);
+}
+
+/// Approve a deployment, whose plan Nomad answers with the HTTP status `status`.
+pub(super) async fn unplanned(f: &Fixture, status: u16) {
+    let body = deploy(f);
+    let encoded = approve(f, &body).await;
+    answered_with(f, &encoded, &body["plan"], status).await;
+    let next = propose(f, &body["run"]).await;
+    assert_eq!(next.status, StatusCode::FORBIDDEN, "{}", next.body);
+}
+
 #[tokio::test]
 async fn revoking_the_deployment_after_planning_blocks_registration() {
     let f = Fixture::new().await;
@@ -154,7 +169,7 @@ async fn revocation_after_launch_check_stops_the_registration_before_send() {
             async |guard| {
                 ledger.revoke(&root).await.unwrap();
                 assert!(matches!(guard.before_send().await, Err(Error::Refused)));
-                None::<()>
+                None::<u16>
             },
         )
         .await;
@@ -527,6 +542,23 @@ async fn ambiguous_or_failed_lookup_cannot_advance_cleanup() {
             StatusCode::FORBIDDEN
         );
         assert_eq!(propose(&f, &purge()).await.status, StatusCode::FORBIDDEN);
+    }
+}
+
+#[tokio::test]
+async fn a_launch_can_deploy_again_once_its_deployment_is_over() {
+    for cancelled in [true, false] {
+        let f = Fixture::new().await;
+        let body = deploy(&f);
+        let root = approve(&f, &body).await;
+        assert_ne!(f.post("deploy", &body).await.status, StatusCode::OK);
+        if cancelled {
+            let ended = f.post("cancel", &json!({"operation_b64":root})).await;
+            assert_eq!(ended.status, StatusCode::OK, "{}", ended.body);
+        } else {
+            f.broker.clock.advance(300);
+        }
+        approve(&f, &body).await;
     }
 }
 

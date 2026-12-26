@@ -5,12 +5,14 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row as _};
 use url::form_urlencoded::Serializer;
 use warden_broker_proto::release::RepoName;
-use warden_broker_proto::{AgentName, CreateRequest, Id, fingerprint};
+use warden_broker_proto::{Access, AgentName, CreateRequest, Id, fingerprint};
 
+use super::call_outcome::CallOutcome;
 use super::revocation::{commit_refusal, end_access};
 use super::{HistoryEntry, RequestError, Requests, begin, limits, parse};
 use crate::audit::AuditEvent;
 use crate::audit::Log;
+use crate::operation::is_over;
 
 pub(crate) const OUTCOMES: [(&str, &str); 12] = [
     ("", "Any outcome"),
@@ -88,69 +90,6 @@ pub(crate) struct Details {
     pub call: Option<CallOutcome>,
 }
 
-/// What became of an approved call.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct CallOutcome {
-    pub sent: Sent,
-    /// Whether nothing more can happen to it.
-    pub over: bool,
-    /// The registration of a deployment. The call itself is the plan before it.
-    pub registration: Sent,
-    /// The reads that a deployment sent after its registration.
-    pub reads: i64,
-}
-
-/// How far one call to the provider went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Sent {
-    No,
-    /// Its approval was used, which comes just before the call is sent. No answer is on
-    /// record, so it may or may not have been sent and have taken effect.
-    Unanswered,
-    Answered,
-}
-
-impl Sent {
-    fn of(phase: &str) -> Result<Self, RequestError> {
-        match phase {
-            "approved" | "revoked" => Ok(Self::No),
-            "consumed" => Ok(Self::Unanswered),
-            "completed" => Ok(Self::Answered),
-            _ => Err(RequestError::Internal("unknown phase of a call")),
-        }
-    }
-}
-
-impl CallOutcome {
-    /// Read from a row of [`SELECT_HISTORY`]. `None` if no call was approved.
-    fn read(row: &PgRow) -> Result<Option<Self>, RequestError> {
-        let Some(phase) = row.try_get::<Option<&str>, _>("call_phase")? else {
-            return Ok(None);
-        };
-        // The first step of a deployment is its registration, and the ledger takes another
-        // only once that one was answered.
-        let steps: i64 = row.try_get("steps")?;
-        let registration = match row.try_get::<Option<&str>, _>("last_step")? {
-            None => Sent::No,
-            Some(phase) if steps == 1 => Sent::of(phase)?,
-            Some(_) => Sent::Answered,
-        };
-        let steps_sent: i64 = row.try_get("steps_sent")?;
-        // A deployment that was revoked after its plan was answered keeps that.
-        let sent = if row.try_get("answered")? {
-            Sent::Answered
-        } else {
-            Sent::of(phase)?
-        };
-        Ok(Some(Self {
-            sent,
-            over: row.try_get("call_over")?,
-            registration,
-            reads: (steps_sent - 1).max(0),
-        }))
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct AutomaticDecision {
     pub rule: Id,
@@ -166,12 +105,13 @@ pub(crate) struct Limited {
     pub rate: i64,
 }
 
-const SELECT_HISTORY: &str = "
+// `e.ended` says how a call ended that was approved and not sent.
+const SELECT_HISTORY: &str = concat!(
+    "
     SELECT r.device_read=1 AS device_read, r.id, r.agent, r.fingerprint, r.body, r.created_at, r.decided_at,
            CASE WHEN f.request_id IS NOT NULL THEN 'refused'
-                WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL OR o.phase = 'revoked' THEN 'revoked'
-                WHEN o.phase = 'approved' AND o.live_until <= $6 THEN 'expired'
-                ELSE r.status END AS outcome,
+                WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL THEN 'revoked'
+                ELSE COALESCE(e.ended, r.status) END AS outcome,
            CASE WHEN r.status = 'cancelled' THEN r.error END AS cancelled,
            CASE WHEN r.approval_token_hash LIKE 'automatic:%' THEN d.rule_id END AS rule_id,
            d.revision, d.reused=1 AS reused, f.reason, g.id AS grant_id, g.request_id AS grant_request, g.window_secs,
@@ -181,10 +121,9 @@ const SELECT_HISTORY: &str = "
            CASE WHEN json_valid(g.view) THEN json_extract(g.view, '$.access.permissions') END
                AS permissions,
            NOT json_valid(g.view) AS view_damaged, t.withheld,
-           o.phase AS call_phase, o.answered, s.steps, s.steps_sent, s.last_step,
-           o.stopped OR o.live_until <= $6
-               OR EXISTS (SELECT 1 FROM proxy_closed c
-                          WHERE (c.principal, c.generation) = (o.principal, o.generation)) AS call_over
+           o.phase AS call_phase, o.http_status, e.is_over AS call_over,
+           o.ended_by IS NOT DISTINCT FROM 'broker restarted' AS restarted,
+           s.steps, s.steps_answered, s.last_step, s.step_status
     FROM requests r
     LEFT JOIN automatic_decisions d ON d.request_id = r.id
     LEFT JOIN grants g ON g.agent = r.agent AND
@@ -194,8 +133,16 @@ const SELECT_HISTORY: &str = "
     LEFT JOIN proxy_operations o ON o.request_id = r.id
     LEFT JOIN LATERAL (
         SELECT count(*) AS steps, max(c.phase) AS last_step,
-               count(*) FILTER (WHERE c.phase IN ('consumed', 'completed')) AS steps_sent
+               max(c.http_status) AS step_status, count(c.http_status) AS steps_answered
         FROM proxy_operations c WHERE c.parent = o.operation) s ON true
+    LEFT JOIN LATERAL (
+        SELECT over.is_over,
+               CASE WHEN o.phase = 'revoked' THEN 'revoked'
+                    WHEN o.phase = 'approved' AND o.live_until <= $6 THEN 'expired'
+                    WHEN o.phase = 'approved' AND over.is_over THEN 'revoked' END AS ended
+        FROM (SELECT ",
+    is_over!("$6"),
+    " AS is_over) over) e ON true
     WHERE ($1 IS NULL OR r.agent = $1)
       AND ($2 IS NULL OR r.id IN (SELECT request_id FROM history_repositories WHERE repository_folded = lower($2 COLLATE \"C\")))
       AND ($3 IS NULL OR d.rule_id = $3)
@@ -206,13 +153,14 @@ const SELECT_HISTORY: &str = "
         WHEN 'automatic' THEN r.device_read=1 OR (d.rule_id IS NOT NULL AND d.reused=0 AND r.approval_token_hash LIKE 'automatic:%')
         WHEN 'reused' THEN d.reused=1
         WHEN 'expired' THEN r.status = 'expired' OR (g.revoked_at IS NULL AND g.not_after <= $6)
-            OR (o.phase = 'approved' AND o.live_until <= $6)
+            OR e.ended = 'expired'
         WHEN 'approved' THEN r.status IN ('approved', 'revoked') AND (g.id IS NOT NULL OR o.operation IS NOT NULL)
         ELSE (CASE WHEN f.request_id IS NOT NULL THEN 'refused'
-                   WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL OR o.phase = 'revoked' THEN 'revoked'
-                   ELSE r.status END) = $5 END
+                   WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL THEN 'revoked'
+                   ELSE COALESCE(e.ended, r.status) END) = $5 END
       AND ($8 IS NULL OR r.id = $8)
-    ORDER BY r.created_at DESC, r.id DESC LIMIT $7";
+    ORDER BY r.created_at DESC, r.id DESC LIMIT $7"
+);
 
 /// A stored request as History shows it: its entry, or for one that cannot be read back,
 /// its id if that can be told.
@@ -228,6 +176,27 @@ impl Requests {
     pub async fn history(&self, limit: u32) -> Result<Vec<HistoryEntry>, RequestError> {
         let (rows, now) = self.history_rows(&Filter::default(), limit).await?;
         rows.iter().map(|row| read_entry(row, now)).collect()
+    }
+
+    /// What History says became of the approved call of request `id`. `None` if `id` is not
+    /// the request of one.
+    ///
+    /// # Errors
+    /// An unreadable stored row or database failures.
+    pub(super) async fn call_words(&self, id: &Id) -> Result<Option<String>, RequestError> {
+        let filter = Filter {
+            request: Some(id.clone()),
+            ..Filter::default()
+        };
+        let (rows, now) = self.history_rows(&filter, 1).await?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let entry = read_entry(row, now)?;
+        Ok(match (&entry.request.access, &entry.details.call) {
+            (Access::Operation(access), Some(call)) => Some(call.words(access)),
+            _ => None,
+        })
     }
 
     /// As [`Requests::history`], filtered. A row that cannot be read back takes its

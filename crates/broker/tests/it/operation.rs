@@ -3,6 +3,7 @@
 use http::{Method, uri::PathAndQuery};
 use warden_broker::{
     operation::{Error, Ledger, Status},
+    requests::{Clock as _, FAR_FUTURE},
     testkit::{TEST_START, TestBroker},
 };
 use warden_broker_proto::{
@@ -89,11 +90,11 @@ async fn only_one_consumer_can_dispatch_the_approved_bytes() {
             || async { Some(scope.clone()) },
             async |guard| {
                 guard.before_send().await.unwrap();
-                Some(42)
+                Some(200)
             },
         )
         .await;
-    assert_eq!(result.unwrap(), 42);
+    assert_eq!(result.unwrap(), 200);
     assert_eq!(ledger.status(&op).await.unwrap(), Some(Status::Completed));
     assert!(consume().await.is_err());
     broker.state().requests.flush_waiting_entries().await;
@@ -127,7 +128,7 @@ async fn restart_cannot_repeat_a_write_with_a_lost_reply() {
                 || async { Some(scope.clone()) },
                 async |guard| {
                     guard.before_send().await.unwrap();
-                    None::<()>
+                    None::<u16>
                 }
             )
             .await,
@@ -175,6 +176,48 @@ async fn an_expired_call_of_a_closed_launch_stays_unusable() {
     assert!(ledger.consume(&op, scope, request()).await.is_err());
 }
 
+/// A start with a wrong clock cannot tell which calls expired, so it calls none revoked.
+#[tokio::test]
+async fn a_restart_with_a_wrong_clock_ends_no_call() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    broker.clock.advance(900);
+    let now = broker.clock.now();
+    broker.clock.set(FAR_FUTURE);
+    let broker = broker.restart().await;
+    broker.clock.set(now);
+    let status = Ledger::new(broker.state()).status(&op).await.unwrap();
+    assert_eq!(status, Some(Status::Expired));
+    broker.state().requests.flush_waiting_entries().await;
+    assert_eq!(broker.audit_events("proxy_operation").await.len(), 1);
+}
+
+/// As a grant, a call that was not sent can be revoked whatever the time. One that was sent
+/// and whose time is over is left alone: nothing of it runs.
+#[tokio::test]
+async fn the_owner_revokes_an_unsent_call_whatever_the_time() {
+    for sent in [false, true] {
+        let (broker, op) = pending().await;
+        approve(&broker, &op).await;
+        let ledger = Ledger::new(broker.state());
+        if sent {
+            drop(ledger.consume(&op, op.scope(), request()).await.unwrap());
+        }
+        broker.clock.advance(900);
+        assert!(ledger.cancel(&op).await.is_err());
+        assert_eq!(ledger.revoke(&op).await.is_err(), sent);
+        // The clock was wrong, and is set right.
+        broker.clock.set(TEST_START);
+        let status = if sent {
+            Status::Uncertain
+        } else {
+            Status::Revoked
+        };
+        assert_eq!(ledger.status(&op).await.unwrap(), Some(status));
+        assert!(ledger.consume(&op, op.scope(), request()).await.is_err());
+    }
+}
+
 /// The database refuses a record that says two things about the end of an operation.
 #[tokio::test]
 async fn the_ledger_holds_no_contradiction() {
@@ -184,12 +227,21 @@ async fn the_ledger_holds_no_contradiction() {
     let (answered, ended) = ("proxy_operations_answered", "proxy_operations_ended");
     for (change, constraint) in [
         ("phase='completed'", answered),
-        ("answered=true", answered),
-        ("phase='consumed', answered=true", answered),
-        // Only the owner ends a deployment whose plan was answered.
+        ("http_status=200", answered),
+        ("phase='consumed', http_status=200", answered),
+        // A single call is over once it was answered.
         (
-            "phase='revoked', stopped=true, ended_by='agent', answered=true",
+            "phase='revoked', stopped=true, ended_by='owner', http_status=200",
             answered,
+        ),
+        // The agent and the end of a launch leave a deployment whose plan was answered.
+        (
+            "deployment=true, phase='revoked', stopped=true, ended_by='agent', http_status=200",
+            answered,
+        ),
+        (
+            "phase='completed', http_status=0",
+            "proxy_operations_http_status_check",
         ),
         ("phase='revoked'", ended),
         ("stopped=true", ended),
@@ -205,9 +257,11 @@ async fn the_ledger_holds_no_contradiction() {
         let refused = error.as_database_error().unwrap().constraint();
         assert_eq!(refused, Some(constraint), "{change}: {error}");
     }
-    let revoked = "UPDATE proxy_operations
-                   SET phase='revoked', stopped=true, ended_by='owner', answered=true";
-    sqlx::query(revoked).execute(pool).await.unwrap();
+    for by in ["owner", "automatic approval rule stopped"] {
+        let revoked = "UPDATE proxy_operations SET deployment=true, phase='revoked',
+                               stopped=true, ended_by=$1, http_status=200";
+        sqlx::query(revoked).bind(by).execute(pool).await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -226,7 +280,7 @@ async fn closing_generation_stops_active_stream_and_future_requests() {
                     .close(&scope.principal, &scope.generation)
                     .await
                     .unwrap();
-                std::future::pending::<Option<()>>().await
+                std::future::pending::<Option<u16>>().await
             },
         )
         .await;
@@ -271,7 +325,7 @@ async fn delayed_dispatch_checks_deadline() {
     let dispatch = ledger.consume(&op, scope, request()).await.unwrap();
     broker.clock.advance(300);
     let result = dispatch
-        .run(|| async { Some(scope.clone()) }, async |_| Some(()))
+        .run(|| async { Some(scope.clone()) }, async |_| Some(200))
         .await;
     assert!(matches!(result, Err(Error::Refused)));
     ledger.revoke(&op).await.unwrap();
@@ -291,7 +345,7 @@ async fn revocation_during_exchange_prevents_the_application_request() {
             async |guard| {
                 ledger.revoke(&op).await.unwrap();
                 assert!(matches!(guard.before_send().await, Err(Error::Refused)));
-                None::<()>
+                None::<u16>
             },
         )
         .await;
@@ -308,7 +362,7 @@ async fn changed_policy_after_consumption_refuses_dispatch() {
     let mut changed = scope.clone();
     changed.authority = "1".repeat(64).parse().unwrap();
     let result = dispatch
-        .run(|| async { Some(changed.clone()) }, async |_| Some(()))
+        .run(|| async { Some(changed.clone()) }, async |_| Some(200))
         .await;
     assert!(matches!(result, Err(Error::Refused)));
 }
@@ -365,7 +419,7 @@ async fn revocation_during_final_launch_check_blocks_send() {
             async |guard| {
                 exchanged.store(true, Ordering::SeqCst);
                 assert!(matches!(guard.before_send().await, Err(Error::Refused)));
-                None::<()>
+                None::<u16>
             },
         )
         .await;
@@ -392,7 +446,7 @@ async fn lost_launch_during_exchange_blocks_application_send() {
             async |guard| {
                 active.store(false, std::sync::atomic::Ordering::SeqCst);
                 assert!(matches!(guard.before_send().await, Err(Error::Refused)));
-                None::<()>
+                None::<u16>
             },
         )
         .await;

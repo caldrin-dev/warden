@@ -1,6 +1,6 @@
 //! A broker-derived Nomad policy bound to one owner decision.
 use super::permission::Permission;
-use super::{Error, Guard};
+use super::{Answer, Error, Guard};
 use http::{HeaderValue, Method};
 use sha2::{Digest as _, Sha256};
 use std::time::Duration;
@@ -21,6 +21,8 @@ pub use streams::{Frame, is_stream, stream};
 /// The owner reviews these effects and disclosures alongside the exact request.
 pub struct Classification {
     pub provider: Provider,
+    /// The job that a registration or a plan names, which its path may not.
+    pub job: Option<String>,
     pub authority: Digest,
     pub output: Digest,
     /// Can quote the query and the body, so it is held in memory only.
@@ -39,6 +41,12 @@ pub struct Reply {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl Answer for Reply {
+    fn http_status(&self) -> u16 {
+        self.status
+    }
 }
 
 const CHECK_NODE: &str = "Check one Nomad node's HTTP status with management access.";
@@ -152,6 +160,7 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
     Ok(Classification {
         permission,
         provider: Provider::Nomad { namespace, region },
+        job: body.job,
         authority: digest(&format!("nomad-management-v1/{effects}"))?,
         output: digest(&format!("nomad-response-v2/{projection:?}/{disclosure}"))?,
         effects,

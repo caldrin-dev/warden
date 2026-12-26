@@ -23,6 +23,7 @@ mod operation_rule_page;
 mod release_fixtures;
 mod release_page;
 mod self_contained;
+mod signing_fixtures;
 mod stacked_text;
 mod wrong_clock_page;
 
@@ -33,8 +34,8 @@ use http::{HeaderName, Method};
 use maud::Html;
 use url::Url;
 use warden_broker_proto::{
-    Access, AgentName, ApiGrant, CommitSigningGrant, CreateRequest, Fingerprint, Goal, GrantAccess,
-    Id, RelayGrant, SecretName, SshGrant, TargetName, UnixUser, Window,
+    Access, AgentName, ApiGrant, CreateRequest, Fingerprint, Goal, GrantAccess, Id, RelayGrant,
+    SecretName, SshGrant, TargetName, UnixUser, Window,
 };
 
 use super::super::{LiveGrant, LiveProxyCall, LiveRelaySession};
@@ -42,9 +43,7 @@ use super::{
     approve, cancelled, enroll, grants, history, internal_error, not_found, not_pending,
     unavailable, unreadable_grant,
 };
-use crate::policy::{
-    AllowedMethods, ApiSecretPolicy, CommitSigningPolicy, Listing, SshMode, SshTarget, ValueFormat,
-};
+use crate::policy::{AllowedMethods, ApiSecretPolicy, Listing, SshMode, SshTarget, ValueFormat};
 use crate::requests::{
     ActiveGrant, Cancellation, Destination, HistoryEntry, LinkHosts, PendingEntry, PendingView,
 };
@@ -156,36 +155,6 @@ fn any_method_destination() -> Destination {
         policy.methods = AllowedMethods::Any;
     }
     destination
-}
-
-fn signing_request() -> CreateRequest {
-    CreateRequest {
-        goal: goal("Sign my commits on the warden repository"),
-        access: Access::CommitSigning {},
-        window: Window::D30,
-        session: None,
-        link: None,
-    }
-}
-
-fn signing_destination() -> Destination {
-    Destination::CommitSigning(CommitSigningPolicy {
-        public_key: "ssh-ed25519 AAAA".to_owned(),
-        key_fingerprint: "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8".to_owned(),
-    })
-}
-
-fn signing_grants() -> Vec<ActiveGrant> {
-    let mut grant = active(
-        9,
-        signing_request(),
-        GrantAccess::CommitSigning(CommitSigningGrant {
-            key_fingerprint: "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8".to_owned(),
-            digest: "0".repeat(64),
-        }),
-    );
-    grant.not_after = NOW + 26 * 86_400;
-    vec![grant]
 }
 
 fn pending(agent: AgentName, request: CreateRequest, destination: Destination) -> PendingView {
@@ -461,50 +430,6 @@ fn stated_pages() -> Vec<(&'static str, Html)> {
     ]
 }
 
-/// The pages of a commit signing grant.
-fn commit_signing_pages() -> Vec<(&'static str, Html)> {
-    vec![
-        (
-            "approve-commit-signing",
-            approve(
-                &pending(
-                    agent("build-agent"),
-                    signing_request(),
-                    signing_destination(),
-                ),
-                &LinkHosts::default(),
-                NOW,
-            ),
-        ),
-        (
-            "grants-commit-signing",
-            grants(
-                &signing_grants(),
-                &idle(&signing_grants()),
-                &LinkHosts::default(),
-                NOW,
-                0,
-            ),
-        ),
-        (
-            "history-commit-signing",
-            history(
-                &[HistoryEntry {
-                    id: id(9),
-                    agent: agent("build-agent"),
-                    fingerprint: fingerprint(9),
-                    request: signing_request(),
-                    status: "approved".to_owned(),
-                    created_at: NOW - 600,
-                    granted_secs: Some(2_592_000),
-                    details: crate::requests::history::Details::default(),
-                }],
-                &LinkHosts::default(),
-            ),
-        ),
-    ]
-}
-
 /// Pages showing the longest spelling, five of the longest words: what the
 /// layouts must hold without clipping.
 fn longest_fingerprint_pages() -> Vec<(&'static str, Html)> {
@@ -544,7 +469,7 @@ fn longest_fingerprint_pages() -> Vec<(&'static str, Html)> {
 
 /// The pages of each kind of access added after the first three.
 fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
-    commit_signing_pages()
+    signing_fixtures::commit_signing_pages()
         .into_iter()
         .chain(github_fixtures::github_token_pages())
         .chain(github_fixtures::github_extras_pages())

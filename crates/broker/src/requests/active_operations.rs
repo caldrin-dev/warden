@@ -10,7 +10,7 @@ use super::transition::detached;
 use super::{LISTED_BY_WRONG_CLOCK, RequestError, Requests, is_unusable, over_by, parse};
 use crate::AppState;
 use crate::audit::AuditError;
-use crate::operation::{Error, Ledger};
+use crate::operation::{Error, Ledger, is_over};
 
 /// How far an approved call is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,16 +86,14 @@ fn state_of(row: &PgRow) -> Result<Option<OperationState>, RequestError> {
     let envelope: Vec<u8> = row.try_get("envelope")?;
     // The ledger compares the whole record before it sends anything, so it refuses the call,
     // and each step after it, if the record is damaged.
-    let Ok(op) = Operation::decode(&envelope) else {
+    if Operation::decode(&envelope).is_err() {
         return Ok(None);
-    };
-    Ok(match row.try_get("phase")? {
-        "approved" => Some(OperationState::Ready),
-        "consumed" => Some(OperationState::Running),
-        // The plan of a deployment, whose approval covers the steps after it.
-        _ if op.scope().deployment.is_some() => Some(OperationState::Running),
-        _ => None,
-    })
+    }
+    Ok(Some(match row.try_get("phase")? {
+        "approved" => OperationState::Ready,
+        // Sent, or the answered plan of a deployment, whose approval covers the steps after it.
+        _ => OperationState::Running,
+    }))
 }
 
 fn read(
@@ -134,17 +132,13 @@ impl Requests {
         let wrong = is_unusable(now);
         // PostgreSQL treats a NULL limit as unbounded.
         let limit = wrong.then_some(i64::from(LISTED_BY_WRONG_CLOCK));
-        let mut rows = sqlx::query(
+        let mut rows = sqlx::query(concat!(
             "SELECT r.id, r.agent, r.fingerprint, r.body, o.phase, o.envelope, o.live_until
-             FROM proxy_operations o JOIN requests r ON r.id = o.request_id
-             WHERE o.phase IN ('approved', 'consumed', 'completed') AND NOT o.stopped
-               AND o.live_until > $1
-               AND NOT EXISTS (SELECT 1 FROM proxy_closed c
-                               WHERE (c.principal, c.generation) = (o.principal, o.generation))
-               AND NOT EXISTS (SELECT 1 FROM agents a
-                               WHERE 'agent:' || a.name = o.principal AND a.revoked_at IS NOT NULL)
-             ORDER BY o.live_until DESC, r.id DESC LIMIT $2",
-        )
+         FROM proxy_operations o JOIN requests r ON r.id = o.request_id
+         WHERE NOT ",
+            is_over!("$1"),
+            " ORDER BY o.live_until DESC, r.id DESC LIMIT $2",
+        ))
         .bind(over_by(now))
         .bind(limit)
         .fetch_all(&self.pool)

@@ -5,7 +5,7 @@ use warden_broker::testkit::upstream::Gate;
 use warden_broker::testkit::wait::until;
 
 use super::access::history;
-use super::deploy::{execute, propose};
+use super::deploy::{answered_with, execute, propose};
 use super::requests::{PATH, answer};
 use super::{CapturingNotifier, Fixture, Id, STANDARD, Scripted, StatusCode, TEST_START};
 use super::{TestBroker, TestResponse, Value, device, json, request, token};
@@ -43,11 +43,11 @@ fn job(id: &str, image: &str) -> Value {
 }
 
 /// The body of a proposal of `raw`, or of a deployment of `job` with a log if `logs`.
-fn proposal(f: &Fixture, raw: &Value) -> Value {
+pub(super) fn proposal(f: &Fixture, raw: &Value) -> Value {
     json!({"generation":f.generation,"request":raw})
 }
 
-fn deployment(f: &Fixture, image: &str, logs: bool) -> Value {
+pub(super) fn deployment(f: &Fixture, image: &str, logs: bool) -> Value {
     let spec = json!({"ID":"demo","Name":image,"Namespace":"default","Region":null});
     let plan = json!({"Job":spec,"Diff":true,"SecretID":"","Region":"","Namespace":""});
     let run = json!({"Job":spec,"EnforceIndex":true,"JobModifyIndex":8});
@@ -75,7 +75,7 @@ async fn save(f: &Fixture, path: &str, input: &Value) -> TestResponse {
 
 /// Always approve what `body` proposes to `action`. Returns the rule, the page that the
 /// owner reviewed and the reference to the call, which is approved with it.
-async fn always(f: &Fixture, action: &str, body: &Value) -> (Id, String, Value) {
+pub(super) async fn always(f: &Fixture, action: &str, body: &Value) -> (Id, String, Value) {
     // The page offers a rule only once there is a passkey to sign it with.
     f.broker.enroll_soft_passkey().await;
     let asked = f.post(action, body).await;
@@ -107,7 +107,7 @@ async fn enable(f: &Fixture, rule: &Id, expires_at: Option<i64>) -> String {
     save(f, &path, &input).await.body
 }
 
-async fn stop(f: &Fixture, rule: &Id, how: &str) {
+pub(super) async fn stop(f: &Fixture, rule: &Id, how: &str) {
     let path = format!("/automatic/{rule}/{how}");
     let done = f.broker.post_json(&path, &json!({})).await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
@@ -502,6 +502,37 @@ async fn an_ended_rule_approves_nothing() {
     assert_eq!(end, TEST_START + 120);
     f.broker.clock.advance(120);
     assert_eq!(asked(&f, "create", &body).await, "pending");
+}
+
+/// A call that a rule approved lives and ends like one that the owner approved, but the owner
+/// is never asked.
+#[tokio::test]
+async fn a_call_of_a_rule_has_five_minutes_and_its_answer_is_kept() {
+    let f = Fixture::new().await;
+    let body = proposal(&f, &request());
+    always(&f, "create", &body).await;
+    let rung = f.broker.capture.rung().len();
+    let approved = async || {
+        let made = f.post("create", &body).await.json();
+        assert_eq!(made["status"], "approved");
+        assert_eq!(f.pending().await, Vec::<String>::new());
+        assert!(!f.broker.get("/pending").await.body.contains("/v1/jobs"));
+        made["operation_b64"].clone()
+    };
+    answered_with(&f, &approved().await, &request(), 409).await;
+    let page = history(&f).await;
+    for said in [">Automatically approved</span>", "Nomad refused it (409)"] {
+        assert_eq!(page.matches(said).count(), 1, "{said}: {page}");
+    }
+    let events = f.broker.audit_events("proxy_operation").await;
+    assert_eq!(events.last().unwrap()["http_status"], 409);
+
+    let unsent = json!({"operation_b64":approved().await});
+    f.broker.clock.advance(299);
+    assert_eq!(f.status(&unsent).await, "approved");
+    f.broker.clock.advance(1);
+    assert_eq!(f.status(&unsent).await, "expired");
+    assert_eq!(f.broker.capture.rung().len(), rung);
 }
 
 #[tokio::test]

@@ -55,6 +55,16 @@ pub enum Provider {
     Nomad { namespace: String, region: String },
 }
 
+impl Provider {
+    /// The name that people know it by.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Nomad { .. } => "Nomad",
+        }
+    }
+}
+
 /// Inputs from authenticated launch state, the broker clock and policy.
 /// No part of this structure is a caller's claim to authority.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,26 +173,35 @@ pub struct OperationAccess {
     pub deployment: bool,
 }
 
-/// Longest path in [`OperationAccess::summary`], in bytes. It is ASCII.
-const SUMMARY_PATH: usize = 120;
+/// Longest path that is shown whole in one line or in a list, in bytes. It is ASCII.
+const SHOWN_PATH: usize = 120;
 
 impl OperationAccess {
+    /// The start of the path, if the path is too long to be shown whole in one line or in a
+    /// list. Whoever shows it says that it is shortened.
+    #[must_use]
+    pub fn shortened_path(&self) -> Option<&str> {
+        self.path
+            .get(..SHOWN_PATH)
+            .filter(|start| start.len() < self.path.len())
+    }
+
     /// The call in one line.
     #[must_use]
     pub fn summary(&self) -> String {
-        let Provider::Nomad { .. } = &self.provider;
         let what = if self.deployment {
             "deployment"
         } else {
             "call"
         };
         let (path, more) = self
-            .path
-            .get(..SUMMARY_PATH)
-            .map_or((self.path.as_str(), ""), |start| (start, "..."));
+            .shortened_path()
+            .map_or((self.path.as_str(), ""), |start| (start, "... (shortened)"));
         format!(
-            "Nomad {what} on {}: {} {path}{more}",
-            self.target, self.method
+            "{} {what} on {}: {} {path}{more}",
+            self.provider.name(),
+            self.target,
+            self.method
         )
     }
 }
